@@ -1,0 +1,216 @@
+use std::collections::VecDeque;
+use std::fmt::{Debug, Formatter};
+use std::ops::{Range, RangeBounds};
+
+use crate::time::{remap_clamp, Instant};
+
+pub struct IntervalList<T> {
+    intervals: VecDeque<Node<T>>,
+}
+
+pub struct IntervalListIter<'a, T> {
+    intervals: &'a VecDeque<Node<T>>,
+    next_idx: usize,
+    len: usize,
+}
+
+pub struct IntervalListValueIter<'a, T> {
+    intervals: &'a VecDeque<Node<T>>,
+    next_idx: usize,
+    len: usize,
+}
+
+struct Node<T> {
+    /// [start, end)
+    start: Instant,
+    /// [start, end)
+    end: Instant,
+    value: T,
+}
+
+impl<T> IntervalList<T> {
+    pub fn new() -> Self {
+        IntervalList {
+            intervals: VecDeque::new(),
+        }
+    }
+
+    /// Insert the half-open interval. Optimized for append/prepend operations, which are O(1).
+    ///
+    /// If `end` <= `start`, end is ignored and zero length interval is inserted at `start`.
+    ///
+    /// If interval already exists - . Keep order or not?.
+    /// If start is the same, but end is different - .
+    pub fn insert(&mut self, interval: Range<Instant>, value: T) {
+        let start = interval.start;
+        let end = interval.end;
+        let end = Instant(if end.0 <= start.0 { start.0 + 1 } else { end.0 });
+        let node = Node { start, end, value };
+        if self.intervals.len() >= 2 {
+            let first = self.intervals.get(0).expect("");
+            let last = self.intervals.get(self.intervals.len() - 1).expect("");
+            if start >= last.end {
+                self.intervals.push_back(node);
+            } else if end <= first.start {
+                self.intervals.push_front(node);
+            } else {
+                let idx_hint =
+                    remap_clamp(start, first.start..=last.start, 0..=self.intervals.len());
+                self.intervals.insert(idx_hint, node);
+                self.intervals
+                    .make_contiguous()
+                    .sort_unstable_by(|a, b| a.start.cmp(&b.start));
+            }
+        } else if let Some(first) = self.intervals.get(0) {
+            if start >= first.start {
+                self.intervals.push_back(node);
+            } else {
+                self.intervals.push_front(node);
+            }
+        } else {
+            self.intervals.push_back(node);
+        }
+    }
+
+    /// Insert zero length interval at instant `t`. Shortcut for `insert(t..t+1, value)`.
+    pub fn insert_delta(&mut self, t: Instant, value: T) {
+        self.insert(Instant(t.0)..Instant(t.0 + 1), value)
+    }
+
+    // TODO: pub fn insert_many(&mut self, intervals: &[(Range<Instant>, T)]) {
+    //
+    // }
+
+    /// Returns the time range of the interval list.
+    pub fn range(&self) -> Option<Range<Instant>> {
+        if self.intervals.len() >= 2 {
+            let first = self.intervals.get(0).expect("");
+            let last = self.intervals.get(self.intervals.len() - 1).expect("");
+            // TODO: This is incorrect if overlapping intervals are present, go back up to N and check
+            Some(first.start..last.end)
+        } else if let Some(first) = self.intervals.get(0) {
+            Some(first.start..first.end)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the last interval of the interval list.
+    /// TODO: If overlap_limit is > 1, and there are overlapping intervals at the end of the list, returns the biggest one?
+    pub fn last(&self) -> Option<(Range<Instant>, &T)> {
+        if let Some(last) = self.intervals.get(self.intervals.len() - 1) {
+            Some((last.start..last.end, &last.value))
+        } else {
+            None
+        }
+    }
+
+    pub fn modify_last_end(&mut self, new_end: Instant) {
+        if let Some(last) = self.intervals.get_mut(self.intervals.len() - 1) {
+            last.end = new_end;
+        }
+    }
+
+    /// Returns the amount of intervals in this interval list.
+    pub fn len(&self) -> usize {
+        self.intervals.len()
+    }
+
+    /// Returns `true` if this list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.intervals.is_empty()
+    }
+
+    /// Reserve capacity for at least `additional` more intervals to be inserted in the given
+    /// interval list.
+    /// The collection may reserve more space to speculatively avoid frequent reallocations.
+    pub fn reserve(&mut self, additional: usize) {
+        self.intervals.reserve(additional)
+    }
+
+    // TODO: use query
+    // pub fn iter(
+    //     &self,
+    //     query: impl RangeBounds<Instant>,
+    // ) -> impl Iterator<Item = (Range<Instant>, &T)> {
+    //     self.intervals.iter().map(|n| (n.start..n.end, &n.value))
+    // }
+    pub fn iter(&self, query: impl RangeBounds<Instant>) -> IntervalListIter<'_, T> {
+        IntervalListIter {
+            intervals: &self.intervals,
+            next_idx: 0,
+            len: self.intervals.len(),
+        }
+    }
+
+    pub fn values(&self, query: impl RangeBounds<Instant>) -> IntervalListValueIter<'_, T> {
+        IntervalListValueIter {
+            intervals: &self.intervals,
+            next_idx: 0,
+            len: self.intervals.len(),
+        }
+    }
+}
+
+impl<'a, T> Iterator for IntervalListIter<'a, T> {
+    type Item = (Range<Instant>, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next_idx < self.len {
+            let node = self.intervals.get(self.next_idx).expect("");
+            self.next_idx += 1;
+            Some((node.start..node.end, &node.value))
+        } else {
+            None
+        }
+    }
+}
+
+impl<'a, T> Iterator for IntervalListValueIter<'a, T> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next_idx < self.len {
+            let node = self.intervals.get(self.next_idx).expect("");
+            self.next_idx += 1;
+            Some(&node.value)
+        } else {
+            None
+        }
+    }
+}
+
+impl<T: Debug> Debug for IntervalList<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[")?;
+        let len = self.intervals.len();
+        for (idx, node) in self.intervals.iter().enumerate() {
+            if node.start.0 + 1 == node.end.0 {
+                write!(f, "{:?} => {:?}", node.start, node.value)?;
+            } else {
+                write!(f, "{:?}..{:?} => {:?}", node.start, node.end, node.value)?;
+            }
+            if idx < len - 1 {
+                write!(f, ", ")?;
+            }
+        }
+        write!(f, "]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::interval_list::IntervalList;
+    use crate::time::Instant;
+
+    #[test]
+    fn sanity_check() {
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        list.insert(Instant(10)..Instant(20), 'b');
+
+        println!("{list:?}");
+        assert_eq!(list.range(), Some(Instant(0)..Instant(20)));
+        assert_eq!(list.last(), Some((Instant(10)..Instant(20), &'b')));
+    }
+}
