@@ -1,21 +1,22 @@
-use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter};
-use std::ops::{Range, RangeBounds};
+use std::ops::{Range, RangeBounds, RangeInclusive};
 
 use crate::time::{remap_clamp, Instant};
+use crate::util::range_bounds_to_range;
 
 pub struct IntervalList<T> {
-    intervals: VecDeque<Node<T>>,
+    // intervals: VecDeque<Node<T>>,
+    intervals: Vec<Node<T>>,
 }
 
 pub struct IntervalListIter<'a, T> {
-    intervals: &'a VecDeque<Node<T>>,
+    intervals: &'a [Node<T>],
     next_idx: usize,
     len: usize,
 }
 
 pub struct IntervalListValueIter<'a, T> {
-    intervals: &'a VecDeque<Node<T>>,
+    intervals: &'a [Node<T>],
     next_idx: usize,
     len: usize,
 }
@@ -31,11 +32,11 @@ struct Node<T> {
 impl<T> IntervalList<T> {
     pub fn new() -> Self {
         IntervalList {
-            intervals: VecDeque::new(),
+            intervals: Vec::new(),
         }
     }
 
-    /// Insert the half-open interval. Optimized for append/prepend operations, which are O(1).
+    /// Insert the half-open interval. Optimized for append operations, which are O(1).
     ///
     /// If `end` <= `start`, end is ignored and zero length interval is inserted at `start`.
     ///
@@ -50,25 +51,25 @@ impl<T> IntervalList<T> {
             let first = self.intervals.get(0).expect("");
             let last = self.intervals.get(self.intervals.len() - 1).expect("");
             if start >= last.end {
-                self.intervals.push_back(node);
-            } else if end <= first.start {
-                self.intervals.push_front(node);
+                self.intervals.push(node);
+            } else if end < first.start {
+                self.intervals.insert(0, node);
             } else {
                 let idx_hint =
                     remap_clamp(start, first.start..=last.start, 0..=self.intervals.len());
                 self.intervals.insert(idx_hint, node);
                 self.intervals
-                    .make_contiguous()
+                    // .make_contiguous()
                     .sort_unstable_by(|a, b| a.start.cmp(&b.start));
             }
         } else if let Some(first) = self.intervals.get(0) {
             if start >= first.start {
-                self.intervals.push_back(node);
+                self.intervals.push(node);
             } else {
-                self.intervals.push_front(node);
+                self.intervals.insert(0, node);
             }
         } else {
-            self.intervals.push_back(node);
+            self.intervals.push(node);
         }
     }
 
@@ -106,7 +107,8 @@ impl<T> IntervalList<T> {
     }
 
     pub fn modify_last_end(&mut self, new_end: Instant) {
-        if let Some(last) = self.intervals.get_mut(self.intervals.len() - 1) {
+        let len = self.intervals.len();
+        if let Some(last) = self.intervals.get_mut(len - 1) {
             last.end = new_end;
         }
     }
@@ -128,26 +130,77 @@ impl<T> IntervalList<T> {
         self.intervals.reserve(additional)
     }
 
-    // TODO: use query
-    // pub fn iter(
-    //     &self,
-    //     query: impl RangeBounds<Instant>,
-    // ) -> impl Iterator<Item = (Range<Instant>, &T)> {
-    //     self.intervals.iter().map(|n| (n.start..n.end, &n.value))
-    // }
-    pub fn iter(&self, query: impl RangeBounds<Instant>) -> IntervalListIter<'_, T> {
+    fn iter_idx_range(&self, range: impl RangeBounds<Instant>) -> RangeInclusive<usize> {
+        let full_range = self.range().unwrap_or(Instant(0)..Instant(0));
+        let range = range_bounds_to_range(range, full_range);
+        // println!("{range:?}");
+        let start_idx = self
+            .intervals
+            .binary_search_by(|node| node.start.cmp(&range.start));
+        // println!("start: {start_idx:?}");
+        let start_idx = match start_idx {
+            Ok(i) => {
+                // range.start landed exactly at the start point of the interval at index i
+                i /* - overlap_limit */
+            }
+            Err(i) => {
+                // range.start is larger than the start point of the interval at index i - 1
+                let i = i.saturating_sub(1 /* + overlap_limit */);
+                let node = &self.intervals[i];
+                if node.end > range.start {
+                    i
+                } else {
+                    i + 1
+                }
+            }
+        };
+        let end_idx = self
+            .intervals
+            .binary_search_by(|node| node.start.cmp(&range.end));
+        // println!("end: {end_idx:?}");
+        let end_idx = match end_idx {
+            Ok(i) => {
+                i /* - overlap_limit */
+            }
+            Err(i) => {
+                let i = i.saturating_sub(1 /* - overlap_limit */);
+                i
+            }
+        };
+        start_idx..=end_idx
+    }
+
+    pub fn iter(&self, range: impl RangeBounds<Instant>) -> IntervalListIter<'_, T> {
+        if self.is_empty() {
+            return IntervalListIter {
+                intervals: &[],
+                next_idx: 0,
+                len: 0,
+            };
+        }
+        let idx_range = self.iter_idx_range(range);
+        let intervals = &self.intervals[idx_range];
         IntervalListIter {
-            intervals: &self.intervals,
+            intervals,
             next_idx: 0,
-            len: self.intervals.len(),
+            len: intervals.len(),
         }
     }
 
-    pub fn values(&self, query: impl RangeBounds<Instant>) -> IntervalListValueIter<'_, T> {
+    pub fn values(&self, range: impl RangeBounds<Instant>) -> IntervalListValueIter<'_, T> {
+        if self.is_empty() {
+            return IntervalListValueIter {
+                intervals: &[],
+                next_idx: 0,
+                len: 0,
+            };
+        }
+        let idx_range = self.iter_idx_range(range);
+        let intervals = &self.intervals[idx_range];
         IntervalListValueIter {
-            intervals: &self.intervals,
+            intervals,
             next_idx: 0,
-            len: self.intervals.len(),
+            len: intervals.len(),
         }
     }
 }
@@ -212,5 +265,86 @@ mod tests {
         println!("{list:?}");
         assert_eq!(list.range(), Some(Instant(0)..Instant(20)));
         assert_eq!(list.last(), Some((Instant(10)..Instant(20), &'b')));
+    }
+
+    #[test]
+    fn iterator_open_range() {
+        let list: IntervalList<char> = IntervalList::new();
+        let mut iter = list.iter(..);
+        assert!(iter.next().is_none());
+
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        let mut iter = list.iter(..);
+        assert_eq!(iter.next(), Some((Instant(0)..Instant(10), &'a')));
+        assert!(iter.next().is_none());
+
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        list.insert(Instant(10)..Instant(20), 'b');
+        let mut iter = list.iter(..);
+        assert_eq!(iter.next(), Some((Instant(0)..Instant(10), &'a')));
+        assert_eq!(iter.next(), Some((Instant(10)..Instant(20), &'b')));
+        assert!(iter.next().is_none());
+
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        list.insert(Instant(10)..Instant(20), 'b');
+        list.insert(Instant(20)..Instant(30), 'c');
+        let mut iter = list.iter(..);
+        assert_eq!(iter.next(), Some((Instant(0)..Instant(10), &'a')));
+        assert_eq!(iter.next(), Some((Instant(10)..Instant(20), &'b')));
+        assert_eq!(iter.next(), Some((Instant(20)..Instant(30), &'c')));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn iterator_bigger_range() {
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        list.insert(Instant(10)..Instant(20), 'b');
+        list.insert(Instant(30)..Instant(40), 'c');
+        let mut iter = list.iter(Instant(-10)..Instant(50));
+        assert_eq!(iter.next(), Some((Instant(0)..Instant(10), &'a')));
+        assert_eq!(iter.next(), Some((Instant(10)..Instant(20), &'b')));
+        assert_eq!(iter.next(), Some((Instant(30)..Instant(40), &'c')));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn iterator_mixed() {
+        let mut list = IntervalList::new();
+        list.insert(Instant(0)..Instant(10), 'a');
+        list.insert(Instant(10)..Instant(20), 'b');
+        list.insert(Instant(30)..Instant(40), 'c');
+        let mut iter = list.values(Instant(0)..Instant(5));
+        assert_eq!(iter.next(), Some(&'a'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(0)..Instant(10));
+        assert_eq!(iter.next(), Some(&'a'));
+        assert_eq!(iter.next(), Some(&'b'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(5)..Instant(15));
+        assert_eq!(iter.next(), Some(&'a'));
+        assert_eq!(iter.next(), Some(&'b'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(25)..Instant(50));
+        assert_eq!(iter.next(), Some(&'c'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(25)..Instant(30));
+        assert_eq!(iter.next(), Some(&'c'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(31)..Instant(39));
+        assert_eq!(iter.next(), Some(&'c'));
+        assert!(iter.next().is_none());
+
+        let mut iter = list.values(Instant(20)..Instant(30));
+        assert_eq!(iter.next(), Some(&'c'));
+        assert!(iter.next().is_none());
     }
 }

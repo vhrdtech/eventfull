@@ -8,3 +8,4 @@ pub mod event_generator;
 pub mod interval_list;
 pub mod time;
 pub mod timeline;
+mod util;
