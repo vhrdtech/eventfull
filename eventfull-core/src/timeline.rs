@@ -1,4 +1,4 @@
-use std::collections::{Bound, HashMap};
+use std::collections::HashMap;
 use std::ops::{Range, RangeBounds};
 use std::sync::Arc;
 
@@ -7,6 +7,8 @@ use tokio::sync::RwLock;
 use crate::event::{Event, EventTy, PeriodicEvent, TrackId};
 use crate::interval_list::{IntervalList, IntervalListIter, IntervalListValueIter};
 use crate::time::Instant;
+use crate::util::range_bounds_to_range;
+use crate::{Duration, SegmentedTrackIter};
 
 #[derive(Clone)]
 pub struct Timeline {
@@ -126,7 +128,6 @@ impl Track {
                 } else {
                     // extend existing and update index range
                     for (interval, event) in events {
-                        println!("for insert: {:?}, {:?}", interval, event);
                         latest_piece.non_periodic.insert(interval.clone(), *event);
                     }
                     self.index.modify_last_end(events_end_at);
@@ -158,23 +159,29 @@ impl Track {
         }
     }
 
-    pub fn iter(&self, range: impl RangeBounds<Instant> + Copy) -> TrackIter<'_> {
+    pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
         let full_range = self.range().unwrap_or(Instant(0)..Instant(0));
-        let start = match range.start_bound() {
-            Bound::Included(t) => *t,
-            Bound::Excluded(t) => Instant(t.0 + 1),
-            Bound::Unbounded => full_range.start,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(t) => Instant(t.0 + 1),
-            Bound::Excluded(t) => *t,
-            Bound::Unbounded => full_range.start,
-        };
+        let range = range_bounds_to_range(range, full_range);
         TrackIter {
-            range: start..end,
-            pieces_indices: self.index.values(start..end),
+            range: range.clone(),
+            pieces_indices: self.index.values(range),
             pieces: &self.pieces,
             current_piece_iter: None,
+        }
+    }
+
+    pub fn segmented(
+        &self,
+        range: impl RangeBounds<Instant>,
+        time_window: Duration,
+        len_window: usize,
+    ) -> SegmentedTrackIter<'_> {
+        let track_iter = self.iter(range);
+        SegmentedTrackIter {
+            track_iter,
+            time_window,
+            len_window,
+            next_segment: None,
         }
     }
 }
@@ -223,8 +230,8 @@ mod tests {
         let mut track = Track::new(TrackId(0), EventTy::RawBytes);
         track.max_intervals_per_piece = 4;
         track.push_non_periodic(&[(Instant(0)..Instant(10), Event::no_data(EventId(0)))]);
-        println!("index: {:?}", track.index);
-        println!("pieces: {:?}", track.pieces);
+        // println!("index: {:?}", track.index);
+        // println!("pieces: {:?}", track.pieces);
         assert_eq!(
             track.index.iter(..).collect::<Vec<_>>(),
             &[(Instant(0)..Instant(10), &0)]
@@ -245,7 +252,7 @@ mod tests {
         let mut track = Track::new(TrackId(0), EventTy::RawBytes);
         track.max_intervals_per_piece = 4;
         track.push_non_periodic(&[(Instant(0)..Instant(10), Event::no_data(EventId(0)))]);
-        println!("pieces: {:?}", track.pieces);
+        // println!("pieces: {:?}", track.pieces);
         track.push_non_periodic(&[(Instant(10)..Instant(20), Event::no_data(EventId(1)))]);
         track.push_non_periodic(&[(Instant(20)..Instant(30), Event::no_data(EventId(2)))]);
         track.push_non_periodic(&[(Instant(30)..Instant(40), Event::no_data(EventId(3)))]);

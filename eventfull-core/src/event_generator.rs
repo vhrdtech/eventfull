@@ -58,7 +58,6 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
                 }
             }
         }
-        println!("pushing: {:?}", events);
         {
             let mut track = track.write().await;
             track.push_non_periodic(&events);
