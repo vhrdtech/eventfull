@@ -185,6 +185,29 @@ impl Track {
             next_segment: None,
         }
     }
+
+    /// Returns the total number of events indexed as non-periodic in this Track.
+    pub fn len_non_periodic_only(&self) -> u64 {
+        let mut len = 0;
+        for piece in &self.pieces {
+            len += piece.non_periodic.len() as u64;
+        }
+        len
+    }
+
+    /// Returns the total number of events indexed as periodic in this Track.
+    pub fn len_periodic_only(&self) -> u64 {
+        let mut len = 0;
+        for piece in &self.pieces {
+            len += piece.periodic_event_count;
+        }
+        len
+    }
+
+    /// Returns the total number of pieces this Track consists of.
+    pub fn len_pieces(&self) -> usize {
+        self.pieces.len()
+    }
 }
 
 impl<'a> Iterator for TrackIter<'a> {
