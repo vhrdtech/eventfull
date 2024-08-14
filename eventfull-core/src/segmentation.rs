@@ -56,6 +56,7 @@ impl<'a> Iterator for SegmentedTrackIter<'a> {
                         break;
                     }
                     segment.increment();
+                    segment_range.end = range.end;
                 }
             }
         }
