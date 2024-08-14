@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::event::{Event, EventTy, PeriodicEvent, TrackId};
+use crate::event::{Event, EventRun, EventTy, TrackId};
 use crate::interval_list::{IntervalList, IntervalListIter, IntervalListValueIter};
 use crate::time::Instant;
 use crate::util::range_bounds_to_range;
 use crate::{Duration, SegmentedTrackIter};
 
+/// Timeline is a collection of tracks, where each track represents a time series of events.
 #[derive(Clone)]
 pub struct Timeline {
     stable_order: Vec<TrackId>,
@@ -39,22 +40,45 @@ impl Timeline {
     }
 }
 
+/// Track is a collection of events stored as a sorted list of smaller [pieces](TrackPiece).
+///
+/// Potentially a Bloom filter associated with each piece could be used to quickly filter out pieces,
+/// that might contain an event of interest.
 pub struct Track {
     // start: NanoSeconds,
     // end: NanoSeconds,
     track_id: TrackId,
     ty: EventTy,
     index: IntervalList<usize>,
-    // pieces: IntervalMap<Instant, TrackPiece>,
+    // bloom filter for each piece?
     pieces: Vec<TrackPiece>,
     max_intervals_per_piece: usize,
 }
 
+/// Iterator yielding (`Range<Instant>`, [Event]) for a subset of the Track intersecting with a query.
 pub struct TrackIter<'a> {
     range: Range<Instant>,
     pieces_indices: IntervalListValueIter<'a, usize>,
     pieces: &'a [TrackPiece],
     current_piece_iter: Option<IntervalListIter<'a, Event>>,
+}
+
+/// Track piece keeps a bunch of [events](Event) each associated with a point or span in time, sorted by it.
+///
+/// Under the hood two types of event lists are kept - non-periodic where each individual event is
+/// stored separately. And periodic, which only stores a start of a run of events.
+///
+/// TODO: Implement non-periodic to periodic optimisation, finding subsets of events that fit a certain sample time.
+/// TODO: Implement periodic event support, so that outside interface stays the same.
+#[derive(Debug)]
+pub struct TrackPiece {
+    // start: NanoSeconds,
+    // end: NanoSeconds,
+    non_periodic: IntervalList<Event>,
+    periodic_event_count: u64,
+    periodic: IntervalList<EventRun>,
+    // non_periodic: HashMap<TrackId, IntervalMap<NanoSeconds, Event, u16>>,
+    // periodic: HashMap<TrackId, IntervalMap<NanoSeconds, PeriodicEvent, u16>>,
 }
 
 impl Track {
@@ -75,24 +99,6 @@ impl Track {
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
-    //
-    // pub fn events_in_range(&self, range: impl RangeBounds<Instant> + Copy) -> u64 {
-    //     let mut count = 0;
-    //     for piece_idx in self.index.values(range) {
-    //         let piece = self.pieces.get(*piece_idx).expect("");
-    //         if let Some(piece_range) = piece.non_periodic.range() {
-    //             // TODO: Is it correct? write a test.
-    //             if range.contains(&piece_range.start) && range.contains(&piece_range.end) {
-    //                 count += piece.non_periodic.len() as u64 + piece.periodic_event_count;
-    //                 continue;
-    //             }
-    //         }
-    //         for _ in piece.non_periodic.iter(range) {
-    //             count += 1;
-    //         }
-    //     }
-    //     count
-    // }
 
     /// Push a batch of non-periodic Events, ranges must be sorted
     /// TODO: Only appending case is covered
@@ -160,6 +166,7 @@ impl Track {
         }
     }
 
+    /// Get a (`Range<Instant>`, &[Event]) iterator over a subset intervals that intersects with `range`.
     pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
         let full_range = self.range().unwrap_or(Instant(0)..Instant(0));
         let range = range_bounds_to_range(range, full_range);
@@ -171,6 +178,9 @@ impl Track {
         }
     }
 
+    /// Get a segmented representation of this Track, combining consecutive runs of events so that
+    /// no more than `len_window` of events are grouped together. Additionally, keep track of gaps
+    /// between groups of events, so that a gap of more than `time_window` would yield a new group.
     pub fn segmented(
         &self,
         range: impl RangeBounds<Instant>,
@@ -230,17 +240,6 @@ impl<'a> Iterator for TrackIter<'a> {
             None
         }
     }
-}
-
-#[derive(Debug)]
-pub struct TrackPiece {
-    // start: NanoSeconds,
-    // end: NanoSeconds,
-    non_periodic: IntervalList<Event>,
-    periodic_event_count: u64,
-    periodic: IntervalList<PeriodicEvent>,
-    // non_periodic: HashMap<TrackId, IntervalMap<NanoSeconds, Event, u16>>,
-    // periodic: HashMap<TrackId, IntervalMap<NanoSeconds, PeriodicEvent, u16>>,
 }
 
 #[cfg(test)]

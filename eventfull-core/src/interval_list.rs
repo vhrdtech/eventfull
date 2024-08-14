@@ -4,17 +4,23 @@ use std::ops::{Range, RangeBounds, RangeInclusive};
 use crate::time::{remap_clamp, Instant};
 use crate::util::range_bounds_to_range;
 
+/// List of half-open intervals each containing additional data `T`.
+/// Intervals are kept in a sorted order, to guarantee `O(log(N))` access time. Append to the end
+/// of the list is `O(1)`.
+/// Range iterator is provided to iterate over a subset of intervals overlapping with a query.
 pub struct IntervalList<T> {
     // intervals: VecDeque<Node<T>>,
     intervals: Vec<Node<T>>,
 }
 
+/// Iterator yielding each interval and associated data for queried subset of intervals.
 pub struct IntervalListIter<'a, T> {
     intervals: &'a [Node<T>],
     next_idx: usize,
     len: usize,
 }
 
+/// Iterator yielding only associated data for queried subset of intervals.
 pub struct IntervalListValueIter<'a, T> {
     intervals: &'a [Node<T>],
     next_idx: usize,
@@ -82,7 +88,7 @@ impl<T> IntervalList<T> {
     //
     // }
 
-    /// Returns the time range of the interval list.
+    /// Returns the time range span of the interval list.
     pub fn range(&self) -> Option<Range<Instant>> {
         if self.intervals.len() >= 2 {
             let first = self.intervals.get(0).expect("");
@@ -106,6 +112,9 @@ impl<T> IntervalList<T> {
         }
     }
 
+    /// Modify the end of the latest interval in this list in O(1) time. Can be used to efficiently
+    /// grow the last interval without removing/adding or searching for it.
+    /// Does nothing if this list is empty.
     pub fn modify_last_end(&mut self, new_end: Instant) {
         let len = self.intervals.len();
         if let Some(last) = self.intervals.get_mut(len - 1) {
@@ -113,7 +122,7 @@ impl<T> IntervalList<T> {
         }
     }
 
-    /// Returns the amount of intervals in this interval list.
+    /// Returns the number of intervals in this interval list.
     pub fn len(&self) -> usize {
         self.intervals.len()
     }
@@ -170,6 +179,7 @@ impl<T> IntervalList<T> {
         start_idx..=end_idx
     }
 
+    /// Get a (range, value) iterator over a subset of intervals that intersects with `range`.
     pub fn iter(&self, range: impl RangeBounds<Instant>) -> IntervalListIter<'_, T> {
         if self.is_empty() {
             return IntervalListIter {
@@ -187,6 +197,7 @@ impl<T> IntervalList<T> {
         }
     }
 
+    /// Get a value iterator over a subset of intervals that intersects with `range`.
     pub fn values(&self, range: impl RangeBounds<Instant>) -> IntervalListValueIter<'_, T> {
         if self.is_empty() {
             return IntervalListValueIter {

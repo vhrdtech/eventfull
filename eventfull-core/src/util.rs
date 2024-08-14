@@ -2,6 +2,8 @@ use std::ops::{Bound, Range, RangeBounds};
 
 use crate::Instant;
 
+/// Convert a range bound produced by range syntax like `..`, `a..`, `..b`, `..=c`, `d..e`, or `f..=g`
+/// into a half-open range [start, end).
 pub(crate) fn range_bounds_to_range(
     range: impl RangeBounds<Instant>,
     full_range: Range<Instant>,

@@ -1,4 +1,4 @@
-pub use event::{Event, EventId, EventTy, PeriodicEvent};
+pub use event::{Event, EventId, EventRun, EventTy};
 pub use interval_list::IntervalList;
 pub use segmentation::{Segment, SegmentedTrackIter};
 pub use time::{Duration, Instant};

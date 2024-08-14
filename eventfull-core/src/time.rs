@@ -1,9 +1,15 @@
 use std::fmt::{Debug, Formatter};
 use std::ops::{Add, RangeInclusive, Sub};
 
+/// Instant represent a point in time, stored in `i64` nanoseconds.
+/// Enough to represent -294.47 to +294.47 years.
+///
+/// Signed integer is used to allow for prepending a bunch of events to a group of existing ones,
+/// without shifting.
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]
 pub struct Instant(pub i64);
 
+/// Duration between two instants, stored as `u64` nanoseconds.
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Debug)]
 pub struct Duration(pub u64);
 
