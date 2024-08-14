@@ -7,6 +7,20 @@ pub struct Instant(pub i64);
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Debug)]
 pub struct Duration(pub u64);
 
+impl Duration {
+    pub fn ns(ns: u64) -> Self {
+        Duration(ns)
+    }
+
+    pub fn us(us: u64) -> Self {
+        Duration(us * 1_000)
+    }
+
+    pub fn ms(ms: u64) -> Self {
+        Duration(ms * 1_000_000)
+    }
+}
+
 impl Debug for Instant {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}ns", self.0)
