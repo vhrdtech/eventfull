@@ -143,6 +143,7 @@ impl Track {
     fn insert_track_pieces(&mut self, events: &[(Range<Instant>, Event)]) {
         for chunk in events.chunks(self.max_intervals_per_piece) {
             let mut non_periodic = IntervalList::new();
+            non_periodic.reserve(self.max_intervals_per_piece);
             for (i, v) in chunk {
                 non_periodic.insert(i.clone(), *v);
             }
