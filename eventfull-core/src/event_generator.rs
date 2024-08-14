@@ -1,27 +1,31 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rand::Rng;
 use tokio::sync::RwLock;
 
 use crate::event::{Event, EventId};
+use crate::time::Duration as DurationNs;
 use crate::time::Instant;
 use crate::timeline::Track;
 
 #[derive(Clone)]
 pub struct Settings {
     pub paused: bool,
+    pub generator_step: Duration,
+
     pub start_from: Instant,
-    pub delay: Delay,
+    pub event_step: Delay,
     /// If None - events, if Some - spans
-    pub event_duration: Option<crate::time::Duration>,
+    pub event_duration: Option<DurationNs>,
     /// Batch N events together, sleeping N*delay in between
     pub batch: Option<u32>,
 }
 
 #[derive(Clone)]
 pub enum Delay {
-    Constant(crate::time::Duration),
-    // RandomInRange(NanoSeconds, NanoSeconds),
+    Constant(DurationNs),
+    RandomInRange(DurationNs, DurationNs),
     // RandomFromSet(Vec<NanoSeconds>),
 }
 
@@ -52,9 +56,13 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
                 .map(|d| Instant(event_time.0 + d.0 as i64))
                 .unwrap_or(Instant(event_time.0 + 1));
             events.push((event_time..event_end, event));
-            match settings.delay {
+            match settings.event_step {
                 Delay::Constant(delay) => {
                     event_time = Instant(event_time.0 + delay.0 as i64);
+                }
+                Delay::RandomInRange(smallest, biggest) => {
+                    let delay = rand::thread_rng().gen_range(smallest.0..biggest.0);
+                    event_time = Instant(event_time.0 + delay as i64);
                 }
             }
         }
@@ -63,10 +71,6 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
             track.push_non_periodic(&events);
         }
 
-        match settings.delay {
-            Delay::Constant(delay) => {
-                tokio::time::sleep(Duration::from_nanos(delay.0)).await;
-            }
-        };
+        tokio::time::sleep(settings.generator_step).await;
     }
 }

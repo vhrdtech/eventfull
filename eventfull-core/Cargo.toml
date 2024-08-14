@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 tokio = { version = "1.39", features = ["sync", "time"] }
+rand = "0.8"
