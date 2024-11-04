@@ -2,5 +2,7 @@
 resolver = "2"
 
 members = [
-    "eventfull-core"
+    "eventfull-core",
+    #    "eventfull_table",
+    #    "eventfull_timeline",
 ]
