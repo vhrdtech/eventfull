@@ -1,5 +1,7 @@
 use crate::time::Instant;
-use std::ops::RangeInclusive;
+use crate::util::range_bounds_to_range;
+use std::cmp::Ordering;
+use std::ops::{RangeBounds, RangeInclusive};
 
 pub struct Track {
     /// Actual data stored in this track.
@@ -17,6 +19,13 @@ pub struct Track {
     /// Comments, flags, colors.
     /// NonPeriodicComplex with built-in data type.
     _metadata: Vec<TrackPiece>,
+}
+
+pub struct TrackIter<'i> {
+    pieces: &'i [TrackPiece],
+    first_piece_start_idx: usize,
+    last_piece_end_idx: usize,
+    current_piece_idx: usize,
 }
 
 enum TrackPiece {
@@ -188,25 +197,9 @@ impl Track {
         let (Some(first_piece), Some(last_piece)) = (self.data.first(), self.data.last()) else {
             return None;
         };
-        let start = match first_piece {
-            TrackPiece::NonPeriodicComplex { starts, .. }
-            | TrackPiece::NonPeriodicPrimitive { starts, .. } => starts.first(),
-            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
-        };
-        let Some(start) = start else { return None };
-        let end = match last_piece {
-            TrackPiece::NonPeriodicComplex { starts, ends, .. }
-            | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
-                if let Some(ends) = ends {
-                    ends.last()
-                } else {
-                    starts.last()
-                }
-            }
-            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
-        };
-        let Some(end) = end else { return None };
-        Some(*start..=*end)
+        let start = *first_piece.range()?.start();
+        let end = *last_piece.range()?.end();
+        Some(start..=end)
     }
 
     pub fn set_active(&mut self, now: Instant, is_active: bool) {
@@ -216,9 +209,126 @@ impl Track {
         self.is_track_active = is_active;
         self.active_ranges.push((now, is_active));
     }
+
+    pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
+        let Some(full_range) = self.range() else {
+            return TrackIter::empty();
+        };
+        let range = range_bounds_to_range(range, full_range);
+        println!("Q: {range:?}");
+        let Some((first_piece_idx, first_piece_start_idx)) =
+            self.find_piece_and_idx(*range.start(), true)
+        else {
+            return TrackIter::empty();
+        };
+        dbg!(first_piece_idx, first_piece_start_idx);
+        let Some((last_piece_idx, last_piece_end_idx)) =
+            self.find_piece_and_idx(*range.end(), false)
+        else {
+            return TrackIter::empty();
+        };
+        dbg!(last_piece_idx, last_piece_end_idx);
+
+        TrackIter {
+            pieces: &self.data[first_piece_idx..=last_piece_idx],
+            first_piece_start_idx,
+            last_piece_end_idx,
+            current_piece_idx: first_piece_start_idx,
+        }
+    }
+
+    /// Find piece index and then event index inside, which start is equal to instant.
+    /// Then move event index to the left, if clamp_down == true, until different start or end of arrays is encountered.
+    /// Or to the right if clamp_down == false.
+    fn find_piece_and_idx(&self, instant: Instant, clamp_down: bool) -> Option<(usize, usize)> {
+        let piece_idx = self
+            .data
+            .as_slice()
+            .binary_search_by(|piece| {
+                let piece_range = piece.range().unwrap();
+                if piece_range.contains(&instant) {
+                    Ordering::Equal
+                } else if &instant < piece_range.start() {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            })
+            .ok()?;
+        let piece = self.data.get(piece_idx)?;
+        let idx = match piece {
+            TrackPiece::NonPeriodicComplex { starts, .. }
+            | TrackPiece::NonPeriodicPrimitive { starts, .. } => {
+                let mut idx = starts
+                    .as_slice()
+                    .binary_search_by(|start| start.cmp(&instant))
+                    .ok()?;
+                if clamp_down {
+                    while idx > 0 {
+                        if starts[idx - 1] == instant {
+                            idx -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                } else {
+                    while idx < starts.len() - 1 {
+                        if starts[idx + 1] == instant {
+                            idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                idx
+            }
+            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
+        };
+        Some((piece_idx, idx))
+    }
+}
+
+impl TrackPiece {
+    fn range(&self) -> Option<RangeInclusive<Instant>> {
+        let (start, end) = match self {
+            TrackPiece::NonPeriodicComplex { starts, ends, .. }
+            | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
+                let end = if let Some(ends) = ends {
+                    ends.last()
+                } else {
+                    starts.last()
+                };
+                (starts.first(), end)
+            }
+            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
+        };
+        if let (Some(start), Some(end)) = (start, end) {
+            Some(*start..=*end)
+        } else {
+            None
+        }
+    }
+}
+
+impl<'i> TrackIter<'i> {
+    pub fn empty() -> Self {
+        TrackIter {
+            pieces: &[],
+            first_piece_start_idx: 0,
+            last_piece_end_idx: 0,
+            current_piece_idx: 0,
+        }
+    }
 }
 
 impl Ty {
+    fn u8() -> Self {
+        Ty::Number {
+            is_signed: false,
+            bits: 8,
+        }
+    }
+
     fn u32() -> Self {
         Ty::Number {
             is_signed: false,
@@ -257,5 +367,31 @@ mod tests {
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
         assert_eq!(track.data.len(), 2);
         assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
+    }
+
+    #[test]
+    fn unit() {
+        let mut track = Track::new(Ty::Unit, false, 8);
+        track.insert(Instant(0)..=Instant(0), &[]);
+        track.insert(Instant(1)..=Instant(1), &[]);
+        track.insert(Instant(2)..=Instant(2), &[]);
+    }
+
+    #[test]
+    fn overlapping_events() {
+        let mut track = Track::new(Ty::u8(), false, 4);
+        track.insert(Instant(0)..=Instant(0), &[0]);
+        track.insert(Instant(1)..=Instant(1), &[1]);
+        track.insert(Instant(1)..=Instant(1), &[2]);
+        track.insert(Instant(1)..=Instant(1), &[3]);
+
+        track.insert(Instant(5)..=Instant(5), &[4]);
+        track.insert(Instant(10)..=Instant(10), &[5]);
+        track.insert(Instant(10)..=Instant(10), &[6]);
+        track.insert(Instant(15)..=Instant(15), &[7]);
+        let iter = track.iter(Instant(1)..=Instant(10));
+        assert_eq!(iter.first_piece_start_idx, 1);
+        assert_eq!(iter.last_piece_end_idx, 2);
+        assert_eq!(iter.pieces.len(), 2);
     }
 }
