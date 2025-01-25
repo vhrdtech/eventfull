@@ -5,6 +5,6 @@ edition = "2021"
 
 [dependencies]
 egui = "0.29"
-eventfull-core = { path = "../eventfull-core" }
+eventfull-core = { path = "../eventfull_core" }
 serde = { version = "1.0", features = ["derive"] }
 human-repr = "1.1.0"
