@@ -10,7 +10,7 @@
 // pub mod event_store;
 // pub mod segmentation;
 pub mod time;
-mod time_store;
+pub mod time_store;
 // pub mod timeline;
 // mod util;
 // pub use timeline::Timeline;

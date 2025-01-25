@@ -11,11 +11,12 @@ pub struct Track {
 
     /// Regions when this track was active, to distinguish no data vs not recording.
     /// NonPeriodicPrimitive with no data
-    sampling_regions: Vec<TrackPiece>,
+    active_ranges: Vec<(Instant, bool)>,
+    is_track_active: bool,
 
     /// Comments, flags, colors.
     /// NonPeriodicComplex with built-in data type.
-    metadata: Vec<TrackPiece>,
+    _metadata: Vec<TrackPiece>,
 }
 
 enum TrackPiece {
@@ -53,6 +54,7 @@ enum TrackPiece {
 }
 
 pub enum Ty {
+    Unit,
     Number {
         is_signed: bool,
         bits: u8,
@@ -80,8 +82,9 @@ impl Track {
             ty,
             data_capacity,
             is_periodic,
-            sampling_regions: vec![],
-            metadata: vec![],
+            active_ranges: vec![],
+            is_track_active: false,
+            _metadata: vec![],
         }
     }
 
@@ -92,6 +95,10 @@ impl Track {
                 // TODO: Log or count
                 return;
             }
+        }
+        if !self.is_track_active {
+            self.is_track_active = true;
+            self.active_ranges.push((*range.start(), true));
         }
         let Some(last_piece) = self.data.last_mut() else {
             self.insert_piece(range, value, self.data.len());
@@ -176,6 +183,39 @@ impl Track {
         ends.push(last_end);
         ends
     }
+
+    pub fn range(&self) -> Option<RangeInclusive<Instant>> {
+        let (Some(first_piece), Some(last_piece)) = (self.data.first(), self.data.last()) else {
+            return None;
+        };
+        let start = match first_piece {
+            TrackPiece::NonPeriodicComplex { starts, .. }
+            | TrackPiece::NonPeriodicPrimitive { starts, .. } => starts.first(),
+            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
+        };
+        let Some(start) = start else { return None };
+        let end = match last_piece {
+            TrackPiece::NonPeriodicComplex { starts, ends, .. }
+            | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
+                if let Some(ends) = ends {
+                    ends.last()
+                } else {
+                    starts.last()
+                }
+            }
+            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
+        };
+        let Some(end) = end else { return None };
+        Some(*start..=*end)
+    }
+
+    pub fn set_active(&mut self, now: Instant, is_active: bool) {
+        if self.is_track_active == is_active {
+            return;
+        }
+        self.is_track_active = is_active;
+        self.active_ranges.push((now, is_active));
+    }
 }
 
 impl Ty {
@@ -188,6 +228,7 @@ impl Ty {
 
     fn is_complex(&self) -> bool {
         match self {
+            Ty::Unit => false,
             Ty::Number { .. } => false,
             Ty::Utf8String => true,
             Ty::ByteBuffer => true,
@@ -196,6 +237,7 @@ impl Ty {
 
     fn len(&self) -> Option<usize> {
         match self {
+            Ty::Unit => Some(0),
             Ty::Number { bits, .. } => Some(*bits as usize / 8),
             Ty::Utf8String => None,
             Ty::ByteBuffer => None,
@@ -208,9 +250,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanity() {
-        let mut track = Track::new(Ty::u32(), false, 1024);
-        track.insert(Instant(0)..=Instant(0), &123u32.to_le_bytes());
-        track.insert(Instant(5)..=Instant(5), &456u32.to_le_bytes());
+    fn non_periodic_primitive() {
+        let mut track = Track::new(Ty::u32(), false, 8);
+        track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
+        track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
+        track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
+        assert_eq!(track.data.len(), 2);
+        assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
     }
 }
