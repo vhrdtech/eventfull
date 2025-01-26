@@ -1,5 +1,5 @@
 use crate::time::Instant;
-use crate::util::range_bounds_to_range;
+use crate::util::{clamp_to_range, range_bounds_to_range};
 use std::cmp::Ordering;
 use std::ops::{RangeBounds, RangeInclusive};
 
@@ -165,7 +165,7 @@ impl Track {
         }
         let starts = vec![*range.start()];
         let ends = if range.start() != range.end() {
-            Some(vec![*range.start()])
+            Some(vec![*range.end()])
         } else {
             None
         };
@@ -215,7 +215,14 @@ impl Track {
         let Some(full_range) = self.range() else {
             return TrackIter::empty();
         };
-        let range = range_bounds_to_range(range, full_range);
+        let range = range_bounds_to_range(range, full_range.clone());
+        if range.end() < range.start() {
+            return TrackIter::empty();
+        }
+        if range.start() > full_range.end() || range.end() < full_range.start() {
+            return TrackIter::empty();
+        }
+        let range = clamp_to_range(range, full_range);
         println!("Q: {range:?}");
         let Some((first_piece_idx, first_piece_start_idx)) =
             self.find_piece_and_idx(*range.start(), true)
@@ -242,20 +249,27 @@ impl Track {
     /// Then move event index to the left, if clamp_down == true, until different start or end of arrays is encountered.
     /// Or to the right if clamp_down == false. This is needed because there could be events with the same start.
     fn find_piece_and_idx(&self, instant: Instant, clamp_down: bool) -> Option<(usize, usize)> {
-        let piece_idx = self
-            .data
-            .as_slice()
-            .binary_search_by(|piece| {
-                let piece_range = piece.range().unwrap();
-                if piece_range.contains(&instant) {
-                    Ordering::Equal
-                } else if &instant < piece_range.start() {
-                    Ordering::Greater
+        let piece_idx = self.data.as_slice().binary_search_by(|piece| {
+            let piece_range = piece.range().unwrap();
+            if piece_range.contains(&instant) {
+                Ordering::Equal
+            } else if &instant < piece_range.start() {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
+        });
+        let piece_idx = match piece_idx {
+            Ok(idx) => idx,
+            Err(idx) => {
+                // if query lands after this piece and next one exists, choose it
+                if idx < self.data.len() {
+                    idx
                 } else {
-                    Ordering::Less
+                    return None;
                 }
-            })
-            .ok()?;
+            }
+        };
         let piece = self.data.get(piece_idx)?;
         let idx = match piece {
             TrackPiece::NonPeriodicComplex { starts, ends, .. }
@@ -290,14 +304,16 @@ impl Track {
                         // instant is larger than the start point of the event at index idx - 1
                         // no need to scan in this case, but need to check the ends
                         let idx = idx.saturating_sub(1 /* + overlap_limit */);
-                        let end = ends
-                            .as_ref()
-                            .map(|ends| ends.as_slice()[idx])
-                            .unwrap_or(starts.as_slice()[idx]);
-                        if end > instant {
-                            idx
+                        if clamp_down {
+                            // need to check the end if it exists
+                            let end = ends.as_ref().map(|ends| ends[idx]).unwrap_or(starts[idx]);
+                            if end >= instant {
+                                idx
+                            } else {
+                                idx + 1
+                            }
                         } else {
-                            idx + 1
+                            idx
                         }
                     }
                 }
@@ -316,12 +332,12 @@ impl<'i> Iterator for TrackIter<'i> {
             match piece {
                 TrackPiece::NonPeriodicComplex { starts, .. }
                 | TrackPiece::NonPeriodicPrimitive { starts, .. } => {
-                    let last_idx = if self.pieces.len() == 1 {
+                    let last_idx_plus_1 = if self.pieces.len() == 1 {
                         self.last_piece_end_idx + 1
                     } else {
                         starts.len()
                     };
-                    if self.current_piece_idx < last_idx {
+                    if self.current_piece_idx < last_idx_plus_1 {
                         let r = get_data(piece, self.current_piece_idx, self.primitive_ty_len);
                         self.current_piece_idx += 1;
                         Some(r)
@@ -461,6 +477,20 @@ mod tests {
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
         assert_eq!(track.data.len(), 2);
         assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
+        let mut iter = track.iter(..);
+        assert_eq!(
+            iter.next(),
+            Some((Instant(0)..=Instant(0), &[1, 0, 0, 0][..]))
+        );
+        assert_eq!(
+            iter.next(),
+            Some((Instant(5)..=Instant(5), &[2, 0, 0, 0][..]))
+        );
+        assert_eq!(
+            iter.next(),
+            Some((Instant(10)..=Instant(10), &[3, 0, 0, 0][..]))
+        );
+        assert!(iter.next().is_none());
     }
 
     #[test]
@@ -486,6 +516,28 @@ mod tests {
     }
 
     #[test]
+    fn iter_open_range() {
+        let track = Track::new(Ty::u8(), false, 4);
+        let mut iter = track.iter(..);
+        assert!(iter.next().is_none());
+
+        let mut track = Track::new(Ty::u8(), false, 4);
+        track.insert(Instant(0)..=Instant(0), &[0]);
+        let mut iter = track.iter(..);
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn iter_bigger_range() {
+        let mut track = Track::new(Ty::u8(), false, 4);
+        track.insert(Instant(0)..=Instant(0), &[0]);
+        let mut iter = track.iter(Instant(-10)..=Instant(10));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
     fn iter_sanity() {
         let mut track = Track::new(Ty::u8(), false, 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
@@ -498,7 +550,7 @@ mod tests {
         track.insert(Instant(10)..=Instant(10), &[6]);
         track.insert(Instant(15)..=Instant(20), &[7]);
 
-        track.insert(Instant(21)..=Instant(21), &[8]);
+        track.insert(Instant(21)..=Instant(25), &[8]);
         track.insert(Instant(25)..=Instant(30), &[9]);
         track.insert(Instant(30)..=Instant(30), &[10]);
         track.insert(Instant(31)..=Instant(31), &[11]);
@@ -510,6 +562,13 @@ mod tests {
         assert_eq!(iter.next(), Some((Instant(5)..=Instant(5), &[4][..])));
         assert_eq!(iter.next(), Some((Instant(10)..=Instant(10), &[5][..])));
         assert_eq!(iter.next(), Some((Instant(10)..=Instant(10), &[6][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(-10)..=Instant(-1));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(-10)..=Instant(0));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
         assert!(iter.next().is_none());
     }
 
@@ -529,5 +588,67 @@ mod tests {
         assert_eq!(iter.current_piece_idx, 1);
         assert_eq!(iter.last_piece_end_idx, 2);
         assert_eq!(iter.pieces.len(), 2);
+    }
+
+    #[test]
+    fn iterator_mixed() {
+        let mut track = Track::new(Ty::u8(), false, 4);
+        track.insert(Instant(0)..=Instant(10), &[0]);
+        track.insert(Instant(10)..=Instant(20), &[1]);
+        track.insert(Instant(30)..=Instant(40), &[2]);
+
+        let mut iter = track.iter(Instant(0)..=Instant(5));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(0)..Instant(10));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(0)..=Instant(10));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        assert_eq!(iter.next(), Some((Instant(10)..=Instant(20), &[1][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(5)..=Instant(15));
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        assert_eq!(iter.next(), Some((Instant(10)..=Instant(20), &[1][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(25)..=Instant(50));
+        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(25)..=Instant(30));
+        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(31)..=Instant(39));
+        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn end_is_last_in_piece() {
+        let mut track = Track::new(Ty::u8(), false, 4);
+        track.insert(Instant(0)..=Instant(10), &[0]);
+        track.insert(Instant(10)..=Instant(20), &[1]);
+        track.insert(Instant(30)..=Instant(40), &[2]);
+        track.insert(Instant(50)..=Instant(55), &[3]);
+        track.insert(Instant(60)..=Instant(60), &[4]);
+
+        let mut iter = track.iter(Instant(54)..);
+        assert_eq!(iter.next(), Some((Instant(50)..=Instant(55), &[3][..])));
+        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(55)..);
+        assert_eq!(iter.next(), Some((Instant(50)..=Instant(55), &[3][..])));
+        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert!(iter.next().is_none());
+
+        let mut iter = track.iter(Instant(56)..);
+        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert!(iter.next().is_none());
     }
 }

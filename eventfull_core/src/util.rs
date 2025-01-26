@@ -21,6 +21,23 @@ pub(crate) fn range_bounds_to_range(
     start..=end
 }
 
+pub(crate) fn clamp_to_range(
+    src: RangeInclusive<Instant>,
+    dst: RangeInclusive<Instant>,
+) -> RangeInclusive<Instant> {
+    let start = if src.start() < dst.start() {
+        dst.start()
+    } else {
+        src.start()
+    };
+    let end = if src.end() > dst.end() {
+        dst.end()
+    } else {
+        src.end()
+    };
+    *start..=*end
+}
+
 /// Linearly remap a timestamp from time range to index range,
 /// so that when `x <= from.start()` returns `to.start()` and when `x >= from.end()` returns `to.end()`.
 pub(crate) fn remap_clamp(
