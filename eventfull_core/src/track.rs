@@ -84,6 +84,17 @@ impl Track {
     /// `data_capacity` determines maximum amount of bytes that can be stored in one piece, when reached,
     /// new piece is created. This amount is pre-allocated when creating a piece.
     pub fn new(id: TrackId, ty: Ty, max_events_per_piece: usize, data_capacity: usize) -> Self {
+        // Set data_capacity to zero for Unit type to not waste any memory.
+        let data_capacity = match ty.len() {
+            Some(len) => {
+                if len == 0 {
+                    0
+                } else {
+                    data_capacity
+                }
+            }
+            None => data_capacity,
+        };
         Self {
             id,
             data: vec![],
@@ -475,6 +486,14 @@ mod tests {
         track.insert(Instant(0)..=Instant(0), &[]);
         track.insert(Instant(1)..=Instant(1), &[]);
         track.insert(Instant(2)..=Instant(2), &[]);
+        assert!(matches!(
+            &track.data[0],
+            TrackPiece::NonPeriodicPrimitive { .. }
+        ));
+        if let TrackPiece::NonPeriodicPrimitive { data, .. } = &track.data[0] {
+            assert_eq!(data.capacity(), 0);
+            assert_eq!(data.len(), 0);
+        }
     }
 
     #[test]
