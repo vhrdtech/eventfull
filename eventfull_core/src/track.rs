@@ -1,15 +1,26 @@
 use crate::time::Instant;
+use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
 use std::cmp::Ordering;
 use std::ops::{RangeBounds, RangeInclusive};
 
+/// Track is a collection of time ranges and associated data.
+/// Track can be iterated with a time range query, yielding respective time ranges and data.
+///
+/// Track keeps metadata pinned to time instants, that can hold comments and other things.
+/// Additionally, Track keeps track of active ranges, to distinguish empty regions vs disabled regions.
+///
+/// Time range can be zero length (start == end), in which case only start instants are held in memory.
+///
+/// Data can be "primitive" - arrays of fixed size, for example holding u32 or a struct with fixed size.
+/// Data can also be "complex" - arrays of variable size, in which case additional array of lengths is kept.
 pub struct Track {
+    pub(crate) id: TrackId,
     /// Actual data stored in this track.
     data: Vec<TrackPiece>,
     /// Type of binary data stored.
     ty: Ty,
     data_capacity: usize,
-    is_periodic: bool,
 
     /// Regions when this track was active, to distinguish no data vs not recording.
     /// NonPeriodicPrimitive with no data
@@ -20,6 +31,9 @@ pub struct Track {
     /// NonPeriodicComplex with built-in data type.
     _metadata: Vec<TrackPiece>,
 }
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub struct TrackId(pub String);
 
 pub struct TrackIter<'i> {
     pieces: &'i [TrackPiece],
@@ -54,50 +68,22 @@ enum TrackPiece {
 
         data: Vec<u8>,
     },
-    // PeriodicComplex {
-    //
-    // },
-    /// ADC samples, bit samples.
-    /// sampling_regions is used to determine
-    PeriodicPrimitive { data: Vec<u8>, bit_idx: u8 },
-}
-
-pub enum Ty {
-    Unit,
-    Number {
-        is_signed: bool,
-        bits: u8,
-        // unit: Option<SI>
-    },
-    // FloatingPoint {
-    //     bits: u8,
-    //     unit: Option<SI>
-    // },
-    Utf8String,
-    ByteBuffer,
-    // FixedByteBuffer,
-    // Option(Box<Ty>),
-    // Result(Box<Ty>, Box<Ty>),
-    // Struct {},
-    // Map {},
-    // Array {},
-    // Vec {},
 }
 
 impl Track {
-    pub fn new(ty: Ty, is_periodic: bool, data_capacity: usize) -> Self {
+    pub fn new(id: TrackId, ty: Ty, data_capacity: usize) -> Self {
         Self {
+            id,
             data: vec![],
             ty,
             data_capacity,
-            is_periodic,
             active_ranges: vec![],
             is_track_active: false,
             _metadata: vec![],
         }
     }
 
-    /// Range with 0 duration (start == end): 0..=0
+    /// Range with 0 duration (start == end)
     pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
         if let Some(primitive_len) = self.ty.len() {
             if primitive_len != value.len() {
@@ -155,14 +141,10 @@ impl Track {
                     // TODO: find another piece, where we can append, but not in the middle
                 }
             }
-            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
         }
     }
 
     fn insert_piece(&mut self, range: RangeInclusive<Instant>, value: &[u8], index: usize) {
-        if self.is_periodic {
-            unimplemented!()
-        }
         let starts = vec![*range.start()];
         let ends = if range.start() != range.end() {
             Some(vec![*range.end()])
@@ -223,19 +205,19 @@ impl Track {
             return TrackIter::empty();
         }
         let range = clamp_to_range(range, full_range);
-        println!("Q: {range:?}");
+        // println!("Q: {range:?}");
         let Some((first_piece_idx, first_piece_start_idx)) =
             self.find_piece_and_idx(*range.start(), true)
         else {
             return TrackIter::empty();
         };
-        dbg!(first_piece_idx, first_piece_start_idx);
+        // dbg!(first_piece_idx, first_piece_start_idx);
         let Some((last_piece_idx, last_piece_end_idx)) =
             self.find_piece_and_idx(*range.end(), false)
         else {
             return TrackIter::empty();
         };
-        dbg!(last_piece_idx, last_piece_end_idx);
+        // dbg!(last_piece_idx, last_piece_end_idx);
 
         TrackIter {
             pieces: &self.data[first_piece_idx..=last_piece_idx],
@@ -318,7 +300,6 @@ impl Track {
                     }
                 }
             }
-            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
         };
         Some((piece_idx, idx))
     }
@@ -353,7 +334,6 @@ impl<'i> Iterator for TrackIter<'i> {
                         }
                     }
                 }
-                TrackPiece::PeriodicPrimitive { .. } => unreachable!(),
             }
         } else {
             None
@@ -394,7 +374,6 @@ fn get_data(
             };
             (start..=end, value)
         }
-        TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
     }
 }
 
@@ -410,7 +389,6 @@ impl TrackPiece {
                 };
                 (starts.first(), end)
             }
-            TrackPiece::PeriodicPrimitive { .. } => unimplemented!(),
         };
         if let (Some(start), Some(end)) = (start, end) {
             Some(*start..=*end)
@@ -431,47 +409,13 @@ impl<'i> TrackIter<'i> {
     }
 }
 
-impl Ty {
-    fn u8() -> Self {
-        Ty::Number {
-            is_signed: false,
-            bits: 8,
-        }
-    }
-
-    fn u32() -> Self {
-        Ty::Number {
-            is_signed: false,
-            bits: 32,
-        }
-    }
-
-    fn is_complex(&self) -> bool {
-        match self {
-            Ty::Unit => false,
-            Ty::Number { .. } => false,
-            Ty::Utf8String => true,
-            Ty::ByteBuffer => true,
-        }
-    }
-
-    fn len(&self) -> Option<usize> {
-        match self {
-            Ty::Unit => Some(0),
-            Ty::Number { bits, .. } => Some(*bits as usize / 8),
-            Ty::Utf8String => None,
-            Ty::ByteBuffer => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn non_periodic_primitive() {
-        let mut track = Track::new(Ty::u32(), false, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::u32(), 8);
         track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
         track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
@@ -495,7 +439,7 @@ mod tests {
 
     #[test]
     fn non_periodic_complex() {
-        let mut track = Track::new(Ty::ByteBuffer, false, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 8);
         track.insert(Instant(0)..=Instant(0), b"abcdef");
         track.insert(Instant(5)..=Instant(5), b"ghij");
         track.insert(Instant(10)..=Instant(10), b"klm");
@@ -509,7 +453,7 @@ mod tests {
 
     #[test]
     fn unit() {
-        let mut track = Track::new(Ty::Unit, false, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 8);
         track.insert(Instant(0)..=Instant(0), &[]);
         track.insert(Instant(1)..=Instant(1), &[]);
         track.insert(Instant(2)..=Instant(2), &[]);
@@ -517,11 +461,11 @@ mod tests {
 
     #[test]
     fn iter_open_range() {
-        let track = Track::new(Ty::u8(), false, 4);
+        let track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         let mut iter = track.iter(..);
         assert!(iter.next().is_none());
 
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
@@ -530,7 +474,7 @@ mod tests {
 
     #[test]
     fn iter_bigger_range() {
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         let mut iter = track.iter(Instant(-10)..=Instant(10));
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
@@ -539,7 +483,7 @@ mod tests {
 
     #[test]
     fn iter_sanity() {
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         track.insert(Instant(1)..=Instant(1), &[1]);
         track.insert(Instant(1)..=Instant(1), &[2]);
@@ -574,7 +518,7 @@ mod tests {
 
     #[test]
     fn overlapping_events() {
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         track.insert(Instant(1)..=Instant(1), &[1]);
         track.insert(Instant(1)..=Instant(1), &[2]);
@@ -592,7 +536,7 @@ mod tests {
 
     #[test]
     fn iterator_mixed() {
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(10), &[0]);
         track.insert(Instant(10)..=Instant(20), &[1]);
         track.insert(Instant(30)..=Instant(40), &[2]);
@@ -630,7 +574,7 @@ mod tests {
 
     #[test]
     fn end_is_last_in_piece() {
-        let mut track = Track::new(Ty::u8(), false, 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
         track.insert(Instant(0)..=Instant(10), &[0]);
         track.insert(Instant(10)..=Instant(20), &[1]);
         track.insert(Instant(30)..=Instant(40), &[2]);

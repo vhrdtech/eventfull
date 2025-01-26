@@ -5,5 +5,5 @@ edition = "2021"
 
 [dependencies]
 #arrow = { version = "54", default-features = false }
-#tokio = { version = "1.39", features = ["sync", "time"] }
+tokio = { version = "1.43", features = ["sync"] }
 #rand = "0.8"
