@@ -34,7 +34,7 @@ pub struct Track {
 
 struct TrackInner {
     /// Actual data stored in this track.
-    data: Vec<TrackPiece>,
+    pieces: Vec<TrackPiece>,
     data_capacity: usize,
     max_events_per_piece: usize,
     is_complex_ty: bool,
@@ -88,6 +88,7 @@ impl Track {
     ///
     /// `max_events_per_piece` determines maximum amount of events per piece, when reached, new
     /// piece is created, unused data bytes at this point might be reclaimed (shrink_to_fit is called).
+    /// If 0, no splits will be performed based on event count.
     ///
     /// `data_capacity` determines maximum amount of bytes that can be stored in one piece, when reached,
     /// new piece is created. This amount is pre-allocated when creating a piece.
@@ -106,7 +107,7 @@ impl Track {
         Self {
             id,
             inner: TrackInner {
-                data: vec![],
+                pieces: vec![],
                 data_capacity,
                 max_events_per_piece,
                 is_complex_ty: ty.is_complex(),
@@ -117,7 +118,7 @@ impl Track {
             is_track_active: false,
             segmented: vec![],
             _metadata: Box::new(TrackInner {
-                data: vec![],
+                pieces: vec![],
                 data_capacity: 1024,
                 max_events_per_piece: 0, // TODO: meta track pieces should track main pieces?
                 is_complex_ty: true,
@@ -126,7 +127,17 @@ impl Track {
         }
     }
 
-    /// Range with 0 duration (start == end)
+    /// Insert time range with associated data onto this Track. Only two cases are supported:
+    /// * appending to the end;
+    /// * appending to the end of a chunk of events that is not at the end.
+    ///
+    /// Second case example: appending real time data to the end, while simultaneously loading old
+    /// data from disk. I.e. no insertions in the middle of chunks of events are allowed.
+    ///
+    /// Range with 0 duration is when start == end (only starts stored in memory in this case).
+    ///
+    /// In case of a primitive type being stored, value must be of the same and correct length for each event,
+    /// otherwise insert will be ignored.
     pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
         if let Some(primitive_len) = self.ty.len() {
             if primitive_len != value.len() {
@@ -138,30 +149,111 @@ impl Track {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
-        self.inner.insert(range, value);
+        self.inner.insert(range.clone(), value);
+        for (level, segmented_track) in &mut self.segmented {
+            if segmented_track.is_empty() {
+                let v = 0u32;
+                segmented_track.insert(range.clone(), &v.to_le_bytes());
+            } else {
+                let mut start_new_group = false;
+                segmented_track.modify_last(|group_range, value| {
+                    let mut state = u32::from_le_bytes(value.try_into().expect("internal error"));
+                    if range.end().0 - group_range.start().0 <= level.0 as i64 {
+                        // grow group
+                        state += 1;
+                        value.copy_from_slice(&state.to_le_bytes());
+                        Some(*range.end())
+                    } else {
+                        if state == 0 {
+                            if range.start().0 - group_range.end().0 <= level.0 as i64 {
+                                // stop bypass and start a group
+                                start_new_group = true;
+                                None
+                            } else {
+                                // grow bypass
+                                Some(*range.end())
+                            }
+                        } else {
+                            start_new_group = true;
+                            None
+                        }
+                    }
+                });
+                if start_new_group {
+                    let v = 0u32;
+                    segmented_track.insert(range.clone(), &v.to_le_bytes());
+                }
+            }
+        }
     }
 
+    /// Returns full time span of this track (first event start till last event end).
     pub fn range(&self) -> Option<RangeInclusive<Instant>> {
         self.inner.range()
     }
 
+    /// Set this track active or not, to distinguish between periods of no data and no sampling.
     pub fn set_active(&mut self, now: Instant, is_active: bool) {
         if self.is_track_active == is_active {
             return;
         }
+        let now = if let Some(range) = self.range() {
+            if now < *range.end() {
+                *range.end()
+            } else {
+                now
+            }
+        } else {
+            now
+        };
         self.is_track_active = is_active;
         self.active_ranges.push((now, is_active));
     }
 
+    /// Iterate over (time range - value) pairs of this track in the given window.
     pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
         self.inner.iter(range)
+    }
+
+    /// Enable segmentation with provided window widths. Events will be grouped up to width and their
+    /// count stored. When blank spots are encountered, internal "bypass" regions are kept on a
+    /// respective segmentation level. When iterating with segmentation, "bypass" regions are
+    /// transparently resolved using lower segmentation levels or actual Track data.
+    ///
+    /// Two types are provided:
+    /// * Group(N) - indicating that there are N events in the given range;
+    /// * Event(value) - individual event that falls outside the requested segmentation window.
+    pub fn enable_segmentation(&mut self, levels: impl IntoIterator<Item = Duration>) {
+        let mut levels = levels.into_iter().collect::<Vec<_>>();
+        levels.sort_unstable();
+        levels.dedup();
+        levels.retain(|l| {
+            self.segmented
+                .iter()
+                .find(|(existing, _)| l == existing)
+                .is_none()
+        });
+        for l in levels {
+            self.segmented.push((
+                l,
+                TrackInner {
+                    pieces: vec![],
+                    data_capacity: 1024, // TODO: Tune this? add enable_split and disable it in this case?
+                    max_events_per_piece: 0,
+                    is_complex_ty: false,
+                    primitive_ty_len: 4,
+                },
+            ));
+        }
+        self.segmented
+            .sort_unstable_by(|(l1, _), (l2, _)| l1.cmp(l2));
     }
 }
 
 impl TrackInner {
     fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
-        let Some(last_piece) = self.data.last_mut() else {
-            self.insert_piece(range, value, self.data.len());
+        let Some(last_piece) = self.pieces.last_mut() else {
+            self.insert_piece(range, value, self.pieces.len());
             return;
         };
         match last_piece {
@@ -176,7 +268,11 @@ impl TrackInner {
                 };
                 if is_append_to_latest {
                     let will_fit = data.capacity() - data.len() >= value.len();
-                    let will_fit = will_fit & (starts.len() < self.max_events_per_piece);
+                    let will_fit = if self.max_events_per_piece > 0 {
+                        will_fit & (starts.len() < self.max_events_per_piece)
+                    } else {
+                        will_fit
+                    };
                     if will_fit {
                         // most common case - simply append
                         starts.push(*range.start());
@@ -189,6 +285,8 @@ impl TrackInner {
                                     ends.push(*range.end());
                                 }
                             }
+                        } else if let Some(ends) = ends {
+                            ends.push(*range.end());
                         }
                         data.extend_from_slice(value);
                         if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
@@ -205,7 +303,7 @@ impl TrackInner {
                         if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
                             data_size.shrink_to_fit();
                         }
-                        self.insert_piece(range, value, self.data.len());
+                        self.insert_piece(range, value, self.pieces.len());
                     }
                 } else {
                     // TODO: find another piece, where we can append, but not in the middle
@@ -234,7 +332,7 @@ impl TrackInner {
         } else {
             TrackPiece::NonPeriodicPrimitive { starts, ends, data }
         };
-        self.data.insert(index, piece);
+        self.pieces.insert(index, piece);
     }
 
     fn populate_ends(starts: &Vec<Instant>, last_end: Instant) -> Vec<Instant> {
@@ -247,7 +345,8 @@ impl TrackInner {
     }
 
     pub fn range(&self) -> Option<RangeInclusive<Instant>> {
-        let (Some(first_piece), Some(last_piece)) = (self.data.first(), self.data.last()) else {
+        let (Some(first_piece), Some(last_piece)) = (self.pieces.first(), self.pieces.last())
+        else {
             return None;
         };
         let start = *first_piece.range()?.start();
@@ -282,7 +381,7 @@ impl TrackInner {
         // dbg!(last_piece_idx, last_piece_end_idx);
 
         TrackIter {
-            pieces: &self.data[first_piece_idx..=last_piece_idx],
+            pieces: &self.pieces[first_piece_idx..=last_piece_idx],
             last_piece_end_idx,
             current_piece_idx: first_piece_start_idx,
             primitive_ty_len: self.primitive_ty_len,
@@ -293,7 +392,7 @@ impl TrackInner {
     /// Then move event index to the left, if clamp_down == true, until different start or end of arrays is encountered.
     /// Or to the right if clamp_down == false. This is needed because there could be events with the same start.
     fn find_piece_and_idx(&self, instant: Instant, clamp_down: bool) -> Option<(usize, usize)> {
-        let piece_idx = self.data.as_slice().binary_search_by(|piece| {
+        let piece_idx = self.pieces.as_slice().binary_search_by(|piece| {
             let piece_range = piece.range().unwrap();
             if piece_range.contains(&instant) {
                 Ordering::Equal
@@ -307,14 +406,14 @@ impl TrackInner {
             Ok(idx) => idx,
             Err(idx) => {
                 // if query lands after this piece and next one exists, choose it
-                if idx < self.data.len() {
+                if idx < self.pieces.len() {
                     idx
                 } else {
                     return None;
                 }
             }
         };
-        let piece = self.data.get(piece_idx)?;
+        let piece = self.pieces.get(piece_idx)?;
         let idx = match piece {
             TrackPiece::NonPeriodicComplex { starts, ends, .. }
             | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
@@ -364,6 +463,65 @@ impl TrackInner {
             }
         };
         Some((piece_idx, idx))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pieces.is_empty()
+    }
+
+    // TODO: change to modify by index to be able to modify metadata for example
+    fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8]) -> Option<Instant>>(
+        &mut self,
+        mut f: F,
+    ) {
+        let Some(last_piece) = self.pieces.last() else {
+            return;
+        };
+        let (time_range, byte_range) = match last_piece {
+            TrackPiece::NonPeriodicComplex { starts, ends, .. }
+            | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
+                let Some(start) = starts.last().cloned() else {
+                    return;
+                };
+                let end = ends
+                    .as_ref()
+                    .and_then(|ends| ends.last().cloned())
+                    .unwrap_or(start);
+
+                let idx = starts.len() - 1;
+                let byte_range =
+                    if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
+                        let last_byte_idx = data_size[idx] as usize;
+                        let first_byte_idx = if idx >= 1 {
+                            data_size[idx - 1] as usize
+                        } else {
+                            0
+                        };
+                        first_byte_idx..last_byte_idx
+                    } else {
+                        let first_byte_idx = self.primitive_ty_len * idx;
+                        let last_byte_idx = first_byte_idx + self.primitive_ty_len;
+                        first_byte_idx..last_byte_idx
+                    };
+                (start..=end, byte_range)
+            }
+        };
+        match self.pieces.last_mut().expect("") {
+            TrackPiece::NonPeriodicComplex {
+                starts, ends, data, ..
+            }
+            | TrackPiece::NonPeriodicPrimitive {
+                starts, ends, data, ..
+            } => {
+                if let Some(new_end) = f(time_range, &mut data[byte_range]) {
+                    if let Some(ends) = ends {
+                        *ends.last_mut().unwrap() = new_end;
+                    } else {
+                        *ends = Some(Self::populate_ends(starts, new_end));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -481,7 +639,7 @@ mod tests {
         track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
         track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
-        assert_eq!(track.inner.data.len(), 2);
+        assert_eq!(track.inner.pieces.len(), 2);
         assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
         let mut iter = track.iter(..);
         assert_eq!(
@@ -505,7 +663,7 @@ mod tests {
         track.insert(Instant(0)..=Instant(0), b"abcdef");
         track.insert(Instant(5)..=Instant(5), b"ghij");
         track.insert(Instant(10)..=Instant(10), b"klm");
-        assert_eq!(track.inner.data.len(), 2);
+        assert_eq!(track.inner.pieces.len(), 2);
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &b"abcdef"[..])));
         assert_eq!(iter.next(), Some((Instant(5)..=Instant(5), &b"ghij"[..])));
@@ -520,10 +678,10 @@ mod tests {
         track.insert(Instant(1)..=Instant(1), &[]);
         track.insert(Instant(2)..=Instant(2), &[]);
         assert!(matches!(
-            &track.inner.data[0],
+            &track.inner.pieces[0],
             TrackPiece::NonPeriodicPrimitive { .. }
         ));
-        if let TrackPiece::NonPeriodicPrimitive { data, .. } = &track.inner.data[0] {
+        if let TrackPiece::NonPeriodicPrimitive { data, .. } = &track.inner.pieces[0] {
             assert_eq!(data.capacity(), 0);
             assert_eq!(data.len(), 0);
         }
@@ -674,6 +832,21 @@ mod tests {
         track.insert(Instant(30)..=Instant(40), &[2]);
         track.insert(Instant(50)..=Instant(55), &[3]);
         track.insert(Instant(60)..=Instant(60), &[4]);
-        assert_eq!(track.inner.data.len(), 2);
+        assert_eq!(track.inner.pieces.len(), 2);
+    }
+
+    #[test]
+    fn modify_last() {
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
+        track.insert(Instant(0)..=Instant(10), &[0]);
+        track.inner.modify_last(|range, value| {
+            assert_eq!(range, Instant(0)..=Instant(10));
+            assert_eq!(value, &[0]);
+            value[0] = 1;
+            Some(Instant(20))
+        });
+        let mut iter = track.iter(..);
+        assert_eq!(iter.next(), Some((Instant(0)..=Instant(20), &[1][..])));
+        assert!(iter.next().is_none());
     }
 }
