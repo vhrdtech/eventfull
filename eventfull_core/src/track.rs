@@ -1,6 +1,7 @@
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
+use crate::Duration;
 use std::cmp::Ordering;
 use std::ops::{RangeBounds, RangeInclusive};
 
@@ -16,21 +17,28 @@ use std::ops::{RangeBounds, RangeInclusive};
 /// Data can also be "complex" - arrays of variable size, in which case additional array of lengths is kept.
 pub struct Track {
     pub(crate) id: TrackId,
-    /// Actual data stored in this track.
-    data: Vec<TrackPiece>,
+    inner: TrackInner,
     /// Type of binary data stored.
     ty: Ty,
-    data_capacity: usize,
-    max_events_per_piece: usize,
 
     /// Regions when this track was active, to distinguish no data vs not recording.
-    /// NonPeriodicPrimitive with no data
     active_ranges: Vec<(Instant, bool)>,
     is_track_active: bool,
 
+    segmented: Vec<(Duration, TrackInner)>,
+
     /// Comments, flags, colors.
     /// NonPeriodicComplex with built-in data type.
-    _metadata: Vec<TrackPiece>,
+    _metadata: Box<TrackInner>,
+}
+
+struct TrackInner {
+    /// Actual data stored in this track.
+    data: Vec<TrackPiece>,
+    data_capacity: usize,
+    max_events_per_piece: usize,
+    is_complex_ty: bool,
+    primitive_ty_len: usize, // 0 if complex
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -97,13 +105,24 @@ impl Track {
         };
         Self {
             id,
-            data: vec![],
+            inner: TrackInner {
+                data: vec![],
+                data_capacity,
+                max_events_per_piece,
+                is_complex_ty: ty.is_complex(),
+                primitive_ty_len: ty.len().unwrap_or(0),
+            },
             ty,
-            data_capacity,
-            max_events_per_piece,
             active_ranges: vec![],
             is_track_active: false,
-            _metadata: vec![],
+            segmented: vec![],
+            _metadata: Box::new(TrackInner {
+                data: vec![],
+                data_capacity: 1024,
+                max_events_per_piece: 0, // TODO: meta track pieces should track main pieces?
+                is_complex_ty: true,
+                primitive_ty_len: 0,
+            }),
         }
     }
 
@@ -119,6 +138,28 @@ impl Track {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
+        self.inner.insert(range, value);
+    }
+
+    pub fn range(&self) -> Option<RangeInclusive<Instant>> {
+        self.inner.range()
+    }
+
+    pub fn set_active(&mut self, now: Instant, is_active: bool) {
+        if self.is_track_active == is_active {
+            return;
+        }
+        self.is_track_active = is_active;
+        self.active_ranges.push((now, is_active));
+    }
+
+    pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
+        self.inner.iter(range)
+    }
+}
+
+impl TrackInner {
+    fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
         let Some(last_piece) = self.data.last_mut() else {
             self.insert_piece(range, value, self.data.len());
             return;
@@ -182,7 +223,7 @@ impl Track {
         };
         let mut data = Vec::with_capacity(self.data_capacity);
         data.extend_from_slice(value);
-        let piece = if self.ty.is_complex() {
+        let piece = if self.is_complex_ty {
             let data_size = vec![data.len() as u32];
             TrackPiece::NonPeriodicComplex {
                 starts,
@@ -212,14 +253,6 @@ impl Track {
         let start = *first_piece.range()?.start();
         let end = *last_piece.range()?.end();
         Some(start..=end)
-    }
-
-    pub fn set_active(&mut self, now: Instant, is_active: bool) {
-        if self.is_track_active == is_active {
-            return;
-        }
-        self.is_track_active = is_active;
-        self.active_ranges.push((now, is_active));
     }
 
     pub fn iter(&self, range: impl RangeBounds<Instant>) -> TrackIter<'_> {
@@ -252,7 +285,7 @@ impl Track {
             pieces: &self.data[first_piece_idx..=last_piece_idx],
             last_piece_end_idx,
             current_piece_idx: first_piece_start_idx,
-            primitive_ty_len: self.ty.len().unwrap_or(0),
+            primitive_ty_len: self.primitive_ty_len,
         }
     }
 
@@ -448,7 +481,7 @@ mod tests {
         track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
         track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
-        assert_eq!(track.data.len(), 2);
+        assert_eq!(track.inner.data.len(), 2);
         assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
         let mut iter = track.iter(..);
         assert_eq!(
@@ -472,7 +505,7 @@ mod tests {
         track.insert(Instant(0)..=Instant(0), b"abcdef");
         track.insert(Instant(5)..=Instant(5), b"ghij");
         track.insert(Instant(10)..=Instant(10), b"klm");
-        assert_eq!(track.data.len(), 2);
+        assert_eq!(track.inner.data.len(), 2);
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &b"abcdef"[..])));
         assert_eq!(iter.next(), Some((Instant(5)..=Instant(5), &b"ghij"[..])));
@@ -487,10 +520,10 @@ mod tests {
         track.insert(Instant(1)..=Instant(1), &[]);
         track.insert(Instant(2)..=Instant(2), &[]);
         assert!(matches!(
-            &track.data[0],
+            &track.inner.data[0],
             TrackPiece::NonPeriodicPrimitive { .. }
         ));
-        if let TrackPiece::NonPeriodicPrimitive { data, .. } = &track.data[0] {
+        if let TrackPiece::NonPeriodicPrimitive { data, .. } = &track.inner.data[0] {
             assert_eq!(data.capacity(), 0);
             assert_eq!(data.len(), 0);
         }
@@ -641,6 +674,6 @@ mod tests {
         track.insert(Instant(30)..=Instant(40), &[2]);
         track.insert(Instant(50)..=Instant(55), &[3]);
         track.insert(Instant(60)..=Instant(60), &[4]);
-        assert_eq!(track.data.len(), 2);
+        assert_eq!(track.inner.data.len(), 2);
     }
 }
