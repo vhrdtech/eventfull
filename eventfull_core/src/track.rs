@@ -21,6 +21,7 @@ pub struct Track {
     /// Type of binary data stored.
     ty: Ty,
     data_capacity: usize,
+    max_events_per_piece: usize,
 
     /// Regions when this track was active, to distinguish no data vs not recording.
     /// NonPeriodicPrimitive with no data
@@ -71,12 +72,24 @@ enum TrackPiece {
 }
 
 impl Track {
-    pub fn new(id: TrackId, ty: Ty, data_capacity: usize) -> Self {
+    /// Creates a new empty track with specified id and type. Type determines whether this track
+    /// works with slices of fixed or variable size.
+    ///
+    /// Internally Track consists of multiple pieces, to keep array sizes reasonable and allow
+    /// partial offloading to disk.
+    ///
+    /// `max_events_per_piece` determines maximum amount of events per piece, when reached, new
+    /// piece is created, unused data bytes at this point might be reclaimed (shrink_to_fit is called).
+    ///
+    /// `data_capacity` determines maximum amount of bytes that can be stored in one piece, when reached,
+    /// new piece is created. This amount is pre-allocated when creating a piece.
+    pub fn new(id: TrackId, ty: Ty, max_events_per_piece: usize, data_capacity: usize) -> Self {
         Self {
             id,
             data: vec![],
             ty,
             data_capacity,
+            max_events_per_piece,
             active_ranges: vec![],
             is_track_active: false,
             _metadata: vec![],
@@ -111,6 +124,7 @@ impl Track {
                 };
                 if is_append_to_latest {
                     let will_fit = data.capacity() - data.len() >= value.len();
+                    let will_fit = will_fit & (starts.len() < self.max_events_per_piece);
                     if will_fit {
                         // most common case - simply append
                         starts.push(*range.start());
@@ -134,6 +148,10 @@ impl Track {
                         starts.shrink_to_fit();
                         if let Some(ends) = ends {
                             ends.shrink_to_fit();
+                        }
+                        data.shrink_to_fit();
+                        if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
+                            data_size.shrink_to_fit();
                         }
                         self.insert_piece(range, value, self.data.len());
                     }
@@ -415,7 +433,7 @@ mod tests {
 
     #[test]
     fn non_periodic_primitive() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u32(), 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::u32(), 1024, 8);
         track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
         track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
         track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
@@ -439,7 +457,7 @@ mod tests {
 
     #[test]
     fn non_periodic_complex() {
-        let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 1024, 8);
         track.insert(Instant(0)..=Instant(0), b"abcdef");
         track.insert(Instant(5)..=Instant(5), b"ghij");
         track.insert(Instant(10)..=Instant(10), b"klm");
@@ -453,7 +471,7 @@ mod tests {
 
     #[test]
     fn unit() {
-        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 8);
         track.insert(Instant(0)..=Instant(0), &[]);
         track.insert(Instant(1)..=Instant(1), &[]);
         track.insert(Instant(2)..=Instant(2), &[]);
@@ -461,11 +479,11 @@ mod tests {
 
     #[test]
     fn iter_open_range() {
-        let track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         let mut iter = track.iter(..);
         assert!(iter.next().is_none());
 
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
@@ -474,7 +492,7 @@ mod tests {
 
     #[test]
     fn iter_bigger_range() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         let mut iter = track.iter(Instant(-10)..=Instant(10));
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
@@ -483,7 +501,7 @@ mod tests {
 
     #[test]
     fn iter_sanity() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         track.insert(Instant(1)..=Instant(1), &[1]);
         track.insert(Instant(1)..=Instant(1), &[2]);
@@ -518,7 +536,7 @@ mod tests {
 
     #[test]
     fn overlapping_events() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(0), &[0]);
         track.insert(Instant(1)..=Instant(1), &[1]);
         track.insert(Instant(1)..=Instant(1), &[2]);
@@ -536,7 +554,7 @@ mod tests {
 
     #[test]
     fn iterator_mixed() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(10), &[0]);
         track.insert(Instant(10)..=Instant(20), &[1]);
         track.insert(Instant(30)..=Instant(40), &[2]);
@@ -574,7 +592,7 @@ mod tests {
 
     #[test]
     fn end_is_last_in_piece() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4);
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
         track.insert(Instant(0)..=Instant(10), &[0]);
         track.insert(Instant(10)..=Instant(20), &[1]);
         track.insert(Instant(30)..=Instant(40), &[2]);
@@ -594,5 +612,16 @@ mod tests {
         let mut iter = track.iter(Instant(56)..);
         assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
         assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn max_events_per_piece() {
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
+        track.insert(Instant(0)..=Instant(10), &[0]);
+        track.insert(Instant(10)..=Instant(20), &[1]);
+        track.insert(Instant(30)..=Instant(40), &[2]);
+        track.insert(Instant(50)..=Instant(55), &[3]);
+        track.insert(Instant(60)..=Instant(60), &[4]);
+        assert_eq!(track.data.len(), 2);
     }
 }
