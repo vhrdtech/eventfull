@@ -1,67 +1,109 @@
-// Iterator that yields segments if more than one event fits inside the time_window or if more than
-// len_window events are already grouped.
-//
-// For example: given events: `||||||| ||| |`, time window = 1 space and len window = 4.
-// Output: `G(0..4), G(4..6), G(7..9), E(9)`.
-// pub struct SegmentedTrackIter<'a> {
-//     pub(crate) track_iter: TrackIter<'a>,
-//     pub(crate) time_window: Duration,
-//     pub(crate) len_window: usize,
-//     pub(crate) next_segment: Option<(Range<Instant>, Segment<'a>)>,
-// }
-//
-// #[derive(Copy, Clone)]
-// pub enum Segment<'a> {
-//     Single(&'a Event),
-//     Group(usize),
-// }
-//
-// impl<'a> Segment<'a> {
-//     fn len(&self) -> usize {
-//         match self {
-//             Segment::Single(_) => 1,
-//             Segment::Group(len) => *len,
-//         }
-//     }
-//
-//     fn increment(&mut self) {
-//         *self = match self {
-//             Segment::Single(_) => Segment::Group(2),
-//             Segment::Group(len) => Segment::Group(*len + 1),
-//         }
-//     }
-// }
-//
-// impl<'a> Iterator for SegmentedTrackIter<'a> {
-//     type Item = (Range<Instant>, Segment<'a>);
-//
-//     fn next(&mut self) -> Option<Self::Item> {
-//         let mut current_segment = self.next_segment.take();
-//         while let Some((range, event)) = self.track_iter.next() {
-//             match &mut current_segment {
-//                 None => {
-//                     current_segment = Some((range, Segment::Single(event)));
-//                     continue;
-//                 }
-//                 Some((segment_range, segment)) => {
-//                     if segment.len() >= self.len_window
-//                         || range.start - segment_range.end > self.time_window
-//                     {
-//                         self.next_segment = Some((range, Segment::Single(event)));
-//                         break;
-//                     }
-//                     segment.increment();
-//                     segment_range.end = range.end;
-//                 }
-//             }
-//         }
-//         current_segment
-//     }
-// }
-
-use crate::track::{TrackInner, TrackPiece};
+use crate::track::{TrackInner, TrackIter, TrackPiece};
 use crate::{Duration, Instant};
 use std::ops::RangeInclusive;
+
+/// Iterator that yields groups of events if more than one event fits inside the time_window.
+/// Additionally, events flags are logically ORed together, to get insight into what a group might
+/// contain.
+///
+/// Iterator yields one of the two:
+/// * Group(range, N, flags) - indicating that there are N events in the given range;
+/// * Single(range, flags) - individual event that falls outside the requested segmentation window.
+pub struct SegmentedTrackIter<'a> {
+    pub(crate) main_track: &'a TrackInner,
+    // pub(crate) segmented_tracks: &'a [(Duration, TrackInner)],
+    // pub(crate) current_segmentation_level: Option<usize>,
+    // pub(crate) iters: Vec<(bool, TrackIter<'a>)>,
+    pub(crate) main_iter: Option<TrackIter<'a>>,
+    pub(crate) segmented_iter: Option<TrackIter<'a>>,
+    pub(crate) requested_window: Duration,
+    pub(crate) level_window: Option<Duration>,
+    pub(crate) lookahead: Option<Segment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Group {
+        range: RangeInclusive<Instant>,
+        count: u32,
+        // flags: u32
+    },
+    Single {
+        range: RangeInclusive<Instant>,
+        // flags: u32
+    },
+}
+
+impl<'a> SegmentedTrackIter<'a> {
+    /// Returns current segmentation level window size being used for this iterator.
+    /// If main track is used, None is returned.
+    pub fn level_window(&self) -> Option<Duration> {
+        self.level_window
+    }
+
+    fn next_impl(&mut self) -> Option<Segment> {
+        if let Some(main_iter) = &mut self.main_iter {
+            if let Some((range, _)) = main_iter.next() {
+                return Some(Segment::Single { range });
+            } else {
+                self.main_iter = None;
+            }
+        }
+        if let Some(segmented_iter) = &mut self.segmented_iter {
+            if let Some((range, state)) = segmented_iter.next() {
+                let state = u32::from_le_bytes(state.try_into().expect("internal error"));
+                return if state == STATE_BYPASS {
+                    self.main_iter = Some(self.main_track.iter(range));
+                    self.next_impl()
+                } else {
+                    Some(Segment::Group {
+                        range,
+                        count: state + 1,
+                    })
+                };
+            } else {
+                self.segmented_iter = None
+            }
+        }
+        None
+    }
+
+    fn merge_if_too_small(&mut self, mut segment: Segment) -> Option<Segment> {
+        if segment.width() >= self.requested_window.0 {
+            Some(segment)
+        } else {
+            while segment.width() < self.requested_window.0 {
+                match self.next_impl() {
+                    Some(next_segment) => {
+                        let would_be_segment = segment.merge(&next_segment);
+                        if would_be_segment.width() >= self.requested_window.0 {
+                            self.lookahead = Some(next_segment);
+                            break;
+                        }
+                        segment = would_be_segment;
+                    }
+                    None => break,
+                }
+            }
+            Some(segment)
+        }
+    }
+}
+
+impl<'a> Iterator for SegmentedTrackIter<'a> {
+    type Item = Segment;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // self.next_impl()
+        match self.lookahead.take() {
+            Some(segment) => self.merge_if_too_small(segment),
+            None => {
+                let segment = self.next_impl()?;
+                self.merge_if_too_small(segment.clone())
+            }
+        }
+    }
+}
 
 const STATE_BYPASS: u32 = 0;
 
@@ -133,8 +175,53 @@ pub(crate) fn force_new_segmented_piece(
     }
 }
 
+impl Segment {
+    pub fn range(&self) -> RangeInclusive<Instant> {
+        match self {
+            Segment::Group { range, .. } => range.clone(),
+            Segment::Single { range, .. } => range.clone(),
+        }
+    }
+
+    fn merge(&self, other: &Segment) -> Segment {
+        let new_range = *self.range().start()..=*other.range().end();
+        let prev_count = match self {
+            Segment::Group { count, .. } => *count,
+            Segment::Single { .. } => 1,
+        };
+        match other {
+            Segment::Group { count, .. } => Segment::Group {
+                count: prev_count + *count,
+                range: new_range,
+            },
+            Segment::Single { .. } => Segment::Group {
+                count: prev_count + 1,
+                range: new_range,
+            },
+        }
+    }
+
+    fn width(&self) -> u64 {
+        (self.range().end().0 - self.range().start().0) as u64
+    }
+
+    fn group(range: RangeInclusive<i64>, count: u32) -> Self {
+        Segment::Group {
+            range: Instant(*range.start())..=Instant(*range.end()),
+            count,
+        }
+    }
+
+    fn single(range: RangeInclusive<i64>) -> Self {
+        Segment::Single {
+            range: Instant(*range.start())..=Instant(*range.end()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::segmentation::Segment;
     use crate::{Duration, Instant, Track, TrackId, Ty};
 
     #[test]
@@ -146,16 +233,53 @@ mod tests {
         ] {
             track.insert(Instant(instant)..=Instant(instant), &[]);
         }
-        track.set_active(Instant(100), false);
+        let mut iter = track.segmented_iter(Duration(10), ..);
+        assert!(iter.main_iter.is_none());
+        assert!(iter.segmented_iter.is_some());
+        assert_eq!(iter.next(), Some(Segment::group(0..=4, 5)));
+        assert_eq!(iter.next(), Some(Segment::group(30..=37, 5)));
+        assert_eq!(iter.next(), Some(Segment::single(50..=50)));
+        assert!(iter.main_iter.is_some());
+        assert_eq!(iter.next(), Some(Segment::single(61..=61)));
+        assert_eq!(iter.next(), Some(Segment::single(100..=100)));
+
+        // This event should technically be in the next group, but it's not that important,
+        // because segmented iter is used as a rendering optimization, and it saves some compute time.
+        // assert_eq!(iter.next(), Some(Segment::single(120..=120)));
+        // assert_eq!(iter.next(), Some(Segment::group(121..=125, 5)));
+
+        // Above is fixed because of additional merging in iterator impl, in the data structures 120 event is separate
+        assert_eq!(iter.next(), Some(Segment::group(120..=125, 6)));
+        assert_eq!(iter.next(), None);
     }
 
     #[test]
-    fn main_force_splits_segmented() {
-        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 4, 0);
+    fn full_bypass() {
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
         track.enable_segmentation([Duration(10)]);
-        for instant in [0, 1, 2, 3, 4, 30, 31, 33] {
+        for instant in [10, 30, 50, 70, 90] {
             track.insert(Instant(instant)..=Instant(instant), &[]);
         }
-        track.set_active(Instant(100), false);
+        let mut iter = track.segmented_iter(Duration(5), ..);
+        assert!(iter.main_iter.is_some());
+        assert!(iter.segmented_iter.is_none());
+        assert_eq!(iter.next(), Some(Segment::single(10..=10)));
+        assert_eq!(iter.next(), Some(Segment::single(30..=30)));
+        assert_eq!(iter.next(), Some(Segment::single(50..=50)));
+        assert_eq!(iter.next(), Some(Segment::single(70..=70)));
+        assert_eq!(iter.next(), Some(Segment::single(90..=90)));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn group_while_iterating() {
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
+        track.enable_segmentation([Duration(10)]);
+        for instant in [1, 2, 3, 4, 10, 11, 12, 13, 20, 21, 22, 23] {
+            track.insert(Instant(instant)..=Instant(instant), &[]);
+        }
+        let mut iter = track.segmented_iter(Duration(100), ..);
+        assert_eq!(iter.next(), Some(Segment::group(1..=23, 12)));
+        assert!(iter.next().is_none());
     }
 }

@@ -1,4 +1,4 @@
-use crate::segmentation::{force_new_segmented_piece, segment_track};
+use crate::segmentation::{force_new_segmented_piece, segment_track, SegmentedTrackIter};
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
@@ -193,10 +193,6 @@ impl Track {
     /// count stored. When blank spots are encountered, internal "bypass" regions are kept on a
     /// respective segmentation level. When iterating with segmentation, "bypass" regions are
     /// transparently resolved using lower segmentation levels or actual Track data.
-    ///
-    /// Two types are provided:
-    /// * Group(N) - indicating that there are N events in the given range;
-    /// * Event(value) - individual event that falls outside the requested segmentation window.
     pub fn enable_segmentation(&mut self, levels: impl IntoIterator<Item = Duration>) {
         let mut levels = levels.into_iter().collect::<Vec<_>>();
         levels.sort_unstable();
@@ -222,6 +218,33 @@ impl Track {
         }
         self.segmented
             .sort_unstable_by(|(l1, _), (l2, _)| l1.cmp(l2));
+    }
+
+    pub fn segmented_iter(
+        &self,
+        window: Duration,
+        range: impl RangeBounds<Instant>,
+    ) -> SegmentedTrackIter<'_> {
+        let (main_iter, segmented_iter, level_window) =
+            match self.segmented.iter().position(|(w, _)| w.0 <= window.0) {
+                Some(idx) => {
+                    let segmented_iter = self.segmented[idx].1.iter(range);
+                    let level_window = self.segmented[idx].0;
+                    (None, Some(segmented_iter), Some(level_window))
+                }
+                None => {
+                    let main_iter = self.iter(range);
+                    (Some(main_iter), None, None)
+                }
+            };
+        SegmentedTrackIter {
+            main_track: &self.inner,
+            main_iter,
+            segmented_iter,
+            requested_window: window,
+            level_window,
+            lookahead: None,
+        }
     }
 }
 
@@ -836,5 +859,15 @@ mod tests {
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant(0)..=Instant(20), &[1][..])));
         assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn main_force_splits_segmented() {
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 4, 0);
+        track.enable_segmentation([Duration(10)]);
+        for instant in [0, 1, 2, 3, 4, 30, 31, 33] {
+            track.insert(Instant(instant)..=Instant(instant), &[]);
+        }
+        assert_eq!(track.segmented[0].1.pieces.len(), 2);
     }
 }
