@@ -110,11 +110,13 @@ const STATE_BYPASS: u32 = 0;
 pub(crate) fn segment_track(
     range: RangeInclusive<Instant>,
     segmented: &mut [(Duration, TrackInner)],
-) {
+) -> usize {
+    let mut added_bytes = 0;
     for (level, segmented_track) in segmented {
         if segmented_track.is_empty() {
             let state = STATE_BYPASS;
             segmented_track.insert(range.clone(), &state.to_le_bytes());
+            added_bytes += 4 + 16;
         } else {
             let mut start_new_group = false;
             segmented_track.modify_last(|group_range, value| {
@@ -143,9 +145,11 @@ pub(crate) fn segment_track(
             if start_new_group {
                 let v = STATE_BYPASS;
                 segmented_track.insert(range.clone(), &v.to_le_bytes());
+                added_bytes += 4 + 16;
             }
         }
     }
+    added_bytes
 }
 
 pub(crate) fn force_new_segmented_piece(

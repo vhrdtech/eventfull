@@ -31,6 +31,8 @@ pub struct Track {
     /// Comments, flags, colors.
     /// NonPeriodicComplex with built-in data type.
     _metadata: Box<TrackInner>,
+
+    stats: TrackStats,
 }
 
 pub(crate) struct TrackInner {
@@ -51,6 +53,14 @@ pub struct TrackIter<'i> {
     last_piece_end_idx: usize,
     current_piece_idx: usize,
     primitive_ty_len: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct TrackStats {
+    pub insert_errors: usize,
+    pub event_count: usize,
+    pub data_size_bytes: usize,
+    pub segmented_tracks_size_bytes: usize,
 }
 
 pub(crate) enum TrackPiece {
@@ -128,6 +138,7 @@ impl Track {
                 primitive_ty_len: 0,
                 enable_pieces: false,
             }),
+            stats: Default::default(),
         }
     }
 
@@ -145,20 +156,24 @@ impl Track {
     pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
         if let Some(primitive_len) = self.ty.len() {
             if primitive_len != value.len() {
-                // TODO: Log or count
+                self.stats.insert_errors += 1;
                 return;
             }
         }
+        self.stats.data_size_bytes += value.len();
+        self.stats.event_count += 1;
         if !self.is_track_active {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
         let is_new_piece_created = self.inner.insert(range.clone(), value);
-        if is_new_piece_created {
+        let added_bytes = if is_new_piece_created {
             force_new_segmented_piece(range, &mut self.segmented);
+            self.segmented.len() * (4 + 16)
         } else {
-            segment_track(range, &mut self.segmented);
-        }
+            segment_track(range, &mut self.segmented)
+        };
+        self.stats.segmented_tracks_size_bytes += added_bytes;
     }
 
     /// Returns full time span of this track (first event start till last event end).
@@ -245,6 +260,10 @@ impl Track {
             level_window,
             lookahead: None,
         }
+    }
+
+    pub fn stats(&self) -> &TrackStats {
+        &self.stats
     }
 }
 
