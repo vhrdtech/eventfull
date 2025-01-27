@@ -59,6 +59,80 @@
 //     }
 // }
 
+use crate::track::{TrackInner, TrackPiece};
+use crate::{Duration, Instant};
+use std::ops::RangeInclusive;
+
+const STATE_BYPASS: u32 = 0;
+
+pub(crate) fn segment_track(
+    range: RangeInclusive<Instant>,
+    segmented: &mut [(Duration, TrackInner)],
+) {
+    for (level, segmented_track) in segmented {
+        if segmented_track.is_empty() {
+            let state = STATE_BYPASS;
+            segmented_track.insert(range.clone(), &state.to_le_bytes());
+        } else {
+            let mut start_new_group = false;
+            segmented_track.modify_last(|group_range, value| {
+                let mut state = u32::from_le_bytes(value.try_into().expect("internal error"));
+                if range.end().0 - group_range.start().0 <= level.0 as i64 {
+                    // grow group
+                    state += 1;
+                    value.copy_from_slice(&state.to_le_bytes());
+                    Some(*range.end())
+                } else {
+                    if state == STATE_BYPASS {
+                        if range.start().0 - group_range.end().0 <= level.0 as i64 {
+                            // stop bypass and start a group
+                            start_new_group = true;
+                            None
+                        } else {
+                            // grow bypass
+                            Some(*range.end())
+                        }
+                    } else {
+                        start_new_group = true;
+                        None
+                    }
+                }
+            });
+            if start_new_group {
+                let v = STATE_BYPASS;
+                segmented_track.insert(range.clone(), &v.to_le_bytes());
+            }
+        }
+    }
+}
+
+pub(crate) fn force_new_segmented_piece(
+    range: RangeInclusive<Instant>,
+    segmented: &mut [(Duration, TrackInner)],
+) {
+    for (_, segmented_track) in segmented {
+        if let Some(last_piece) = segmented_track.pieces.last_mut() {
+            match last_piece {
+                TrackPiece::NonPeriodicComplex {
+                    starts, ends, data, ..
+                }
+                | TrackPiece::NonPeriodicPrimitive { starts, ends, data } => {
+                    starts.shrink_to_fit();
+                    if let Some(ends) = ends {
+                        ends.shrink_to_fit();
+                    }
+                    data.shrink_to_fit();
+                    if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
+                        data_size.shrink_to_fit();
+                    }
+                }
+            }
+        };
+        let state = STATE_BYPASS.to_le_bytes();
+        segmented_track.insert_new_piece(range.clone(), &state, segmented_track.pieces.len());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Duration, Instant, Track, TrackId, Ty};
@@ -70,6 +144,16 @@ mod tests {
         for instant in [
             0, 1, 2, 3, 4, 30, 31, 33, 35, 37, 50, 61, 100, 120, 121, 122, 123, 124, 125,
         ] {
+            track.insert(Instant(instant)..=Instant(instant), &[]);
+        }
+        track.set_active(Instant(100), false);
+    }
+
+    #[test]
+    fn main_force_splits_segmented() {
+        let mut track = Track::new(TrackId("test".into()), Ty::Unit, 4, 0);
+        track.enable_segmentation([Duration(10)]);
+        for instant in [0, 1, 2, 3, 4, 30, 31, 33] {
             track.insert(Instant(instant)..=Instant(instant), &[]);
         }
         track.set_active(Instant(100), false);

@@ -1,3 +1,4 @@
+use crate::segmentation::{force_new_segmented_piece, segment_track};
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
@@ -32,13 +33,14 @@ pub struct Track {
     _metadata: Box<TrackInner>,
 }
 
-struct TrackInner {
+pub(crate) struct TrackInner {
     /// Actual data stored in this track.
-    pieces: Vec<TrackPiece>,
+    pub(crate) pieces: Vec<TrackPiece>,
     data_capacity: usize,
     max_events_per_piece: usize,
     is_complex_ty: bool,
     primitive_ty_len: usize, // 0 if complex
+    enable_pieces: bool, // if false - do not create new pieces even if Vec is going to be reallocated
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -51,7 +53,7 @@ pub struct TrackIter<'i> {
     primitive_ty_len: usize,
 }
 
-enum TrackPiece {
+pub(crate) enum TrackPiece {
     /// Frames, packets, events with complex variable length data.
     NonPeriodicComplex {
         /// i64 timestamps in ns of event starts in case of non-periodic.
@@ -112,6 +114,7 @@ impl Track {
                 max_events_per_piece,
                 is_complex_ty: ty.is_complex(),
                 primitive_ty_len: ty.len().unwrap_or(0),
+                enable_pieces: true,
             },
             ty,
             active_ranges: vec![],
@@ -123,6 +126,7 @@ impl Track {
                 max_events_per_piece: 0, // TODO: meta track pieces should track main pieces?
                 is_complex_ty: true,
                 primitive_ty_len: 0,
+                enable_pieces: false,
             }),
         }
     }
@@ -149,41 +153,11 @@ impl Track {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
-        self.inner.insert(range.clone(), value);
-        for (level, segmented_track) in &mut self.segmented {
-            if segmented_track.is_empty() {
-                let v = 0u32;
-                segmented_track.insert(range.clone(), &v.to_le_bytes());
-            } else {
-                let mut start_new_group = false;
-                segmented_track.modify_last(|group_range, value| {
-                    let mut state = u32::from_le_bytes(value.try_into().expect("internal error"));
-                    if range.end().0 - group_range.start().0 <= level.0 as i64 {
-                        // grow group
-                        state += 1;
-                        value.copy_from_slice(&state.to_le_bytes());
-                        Some(*range.end())
-                    } else {
-                        if state == 0 {
-                            if range.start().0 - group_range.end().0 <= level.0 as i64 {
-                                // stop bypass and start a group
-                                start_new_group = true;
-                                None
-                            } else {
-                                // grow bypass
-                                Some(*range.end())
-                            }
-                        } else {
-                            start_new_group = true;
-                            None
-                        }
-                    }
-                });
-                if start_new_group {
-                    let v = 0u32;
-                    segmented_track.insert(range.clone(), &v.to_le_bytes());
-                }
-            }
+        let is_new_piece_created = self.inner.insert(range.clone(), value);
+        if is_new_piece_created {
+            force_new_segmented_piece(range, &mut self.segmented);
+        } else {
+            segment_track(range, &mut self.segmented);
         }
     }
 
@@ -242,6 +216,7 @@ impl Track {
                     max_events_per_piece: 0,
                     is_complex_ty: false,
                     primitive_ty_len: 4,
+                    enable_pieces: false,
                 },
             ));
         }
@@ -251,10 +226,11 @@ impl Track {
 }
 
 impl TrackInner {
-    fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
+    /// Find or create a piece and append range, value pair to it. Return true if new piece was created.
+    pub(crate) fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) -> bool {
         let Some(last_piece) = self.pieces.last_mut() else {
-            self.insert_piece(range, value, self.pieces.len());
-            return;
+            self.insert_new_piece(range, value, self.pieces.len());
+            return true;
         };
         match last_piece {
             TrackPiece::NonPeriodicComplex {
@@ -267,11 +243,15 @@ impl TrackInner {
                     true
                 };
                 if is_append_to_latest {
-                    let will_fit = data.capacity() - data.len() >= value.len();
-                    let will_fit = if self.max_events_per_piece > 0 {
-                        will_fit & (starts.len() < self.max_events_per_piece)
+                    let will_fit = if self.enable_pieces {
+                        let will_fit = data.capacity() - data.len() >= value.len();
+                        if self.max_events_per_piece > 0 {
+                            will_fit & (starts.len() < self.max_events_per_piece)
+                        } else {
+                            will_fit
+                        }
                     } else {
-                        will_fit
+                        true
                     };
                     if will_fit {
                         // most common case - simply append
@@ -293,6 +273,7 @@ impl TrackInner {
                             let prev = data_size.first().cloned().unwrap_or(0);
                             data_size.push(prev + value.len() as u32);
                         }
+                        false
                     } else {
                         // finish with this piece and append a new one
                         starts.shrink_to_fit();
@@ -303,16 +284,23 @@ impl TrackInner {
                         if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
                             data_size.shrink_to_fit();
                         }
-                        self.insert_piece(range, value, self.pieces.len());
+                        self.insert_new_piece(range, value, self.pieces.len());
+                        true
                     }
                 } else {
                     // TODO: find another piece, where we can append, but not in the middle
+                    false
                 }
             }
         }
     }
 
-    fn insert_piece(&mut self, range: RangeInclusive<Instant>, value: &[u8], index: usize) {
+    pub(crate) fn insert_new_piece(
+        &mut self,
+        range: RangeInclusive<Instant>,
+        value: &[u8],
+        index: usize,
+    ) {
         let starts = vec![*range.start()];
         let ends = if range.start() != range.end() {
             Some(vec![*range.end()])
@@ -388,7 +376,7 @@ impl TrackInner {
         }
     }
 
-    /// Find piece index and then event index inside, which start is equal to instant.
+    /// Find piece index and then event index inside, which start is within an event's range.
     /// Then move event index to the left, if clamp_down == true, until different start or end of arrays is encountered.
     /// Or to the right if clamp_down == false. This is needed because there could be events with the same start.
     fn find_piece_and_idx(&self, instant: Instant, clamp_down: bool) -> Option<(usize, usize)> {
@@ -465,12 +453,12 @@ impl TrackInner {
         Some((piece_idx, idx))
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.pieces.is_empty()
     }
 
     // TODO: change to modify by index to be able to modify metadata for example
-    fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8]) -> Option<Instant>>(
+    pub(crate) fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8]) -> Option<Instant>>(
         &mut self,
         mut f: F,
     ) {
