@@ -4,10 +4,9 @@ use std::time::Duration;
 use rand::Rng;
 use tokio::sync::RwLock;
 
-use crate::event::{Event, EventId};
 use crate::time::Duration as DurationNs;
 use crate::time::Instant;
-use crate::timeline::Track;
+use crate::Track;
 
 #[derive(Clone)]
 pub struct Settings {
@@ -30,7 +29,7 @@ pub enum Delay {
 }
 
 pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Settings>>) {
-    let mut event_id = 0;
+    // let mut event_id = 0;
     let mut event_time = Instant(0);
     loop {
         let settings = settings.read().await.clone();
@@ -46,16 +45,11 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
             .map(|b| if b == 0 { 1 } else { b })
             .unwrap_or(1)
         {
-            let event = Event {
-                event_id: EventId(event_id),
-                data: None,
-            };
-            event_id += 1;
             let event_end = settings
                 .event_duration
                 .map(|d| Instant(event_time.0 + d.0 as i64))
                 .unwrap_or(Instant(event_time.0 + 1));
-            events.push((event_time..event_end, event));
+            events.push(event_time..=event_end);
             match settings.event_step {
                 Delay::Constant(delay) => {
                     event_time = Instant(event_time.0 + delay.0 as i64);
@@ -68,7 +62,9 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
         }
         {
             let mut track = track.write().await;
-            track.push_non_periodic(&events);
+            for r in events {
+                track.insert(r, &[], 0);
+            }
         }
 
         tokio::time::sleep(settings.generator_step).await;

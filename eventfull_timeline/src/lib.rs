@@ -6,18 +6,19 @@ use egui::{
     pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, LayerId, PointerButton, Rect, Response,
     Rgba, ScrollArea, Sense, Shape, Stroke, TextStyle, Ui,
 };
+use eventfull_core::segmentation::Segment;
 use eventfull_core::{Duration, Instant, Timeline};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 
-pub struct TimeWarp {
+pub struct TimelineView {
     // pub options: Options,
     frame_number: u32,
 }
 
-impl Default for TimeWarp {
+impl Default for TimelineView {
     fn default() -> Self {
-        TimeWarp { frame_number: 0 }
+        TimelineView { frame_number: 0 }
     }
 }
 
@@ -145,7 +146,7 @@ enum PaintResult {
     Normal,
 }
 
-impl TimeWarp {
+impl TimelineView {
     pub fn new() -> Self {
         Self {
             // options: Default::default(),
@@ -331,8 +332,8 @@ fn ui_canvas(
             // for (range, event) in track.iter(visible_range.clone()) {
             //     paint_event(info, options, range, event, 0, cursor_y);
             // }
-            for (range, event) in track.segmented(visible_range.clone(), minimum_width, 1000) {
-                let _ = paint_event(info, options, range, event, 0, cursor_y);
+            for segment in track.segmented_iter(minimum_width, visible_range.clone()) {
+                let _ = paint_event(info, options, segment, 0, cursor_y);
             }
         }
 
@@ -407,7 +408,7 @@ fn ui_canvas(
 fn paint_event(
     info: &Info,
     options: &mut Options,
-    range: Range<Instant>,
+    // range: Range<Instant>,
     // event: &eventfull_core::Event,
     segment: Segment,
     depth: usize,
@@ -417,7 +418,7 @@ fn paint_event(
 
     // let start = range.start.0;
     // let stop = range.end.0;
-    let result = paint_event_inner(info, options, range, segment, top_y);
+    let result = paint_event_inner(info, options, segment.clone(), top_y);
 
     if result != PaintResult::Culled {
         // let mut num_children = 0;
@@ -443,12 +444,8 @@ fn paint_event(
                     // ));
                     // ui.monospace(format!("children: {num_children:3}"));
                     let text = match segment {
-                        Segment::Single(event) => {
-                            format!("Event: {event:?}")
-                        }
-                        Segment::Group(len) => {
-                            format!("Chunk of {len} events")
-                        }
+                        Segment::Single { .. } => "Event: single",
+                        Segment::Group { .. } => "Event: group",
                     };
                     ui.monospace(text);
                 },
@@ -462,15 +459,16 @@ fn paint_event(
 fn paint_event_inner(
     info: &Info,
     options: &mut Options,
-    range: Range<Instant>,
+    // range: Range<Instant>,
     // event: &eventfull_core::Event,
     segment: Segment,
     top_y: f32,
 ) -> PaintResult {
     // let start_x = info.point_from_ns(options, scope_data.start_ns);
     // let stop_x = info.point_from_ns(options, scope_data.stop_ns());
-    let start_x = info.point_from_ns(options, range.start.0);
-    let stop_x = info.point_from_ns(options, range.end.0);
+    let range = segment.range();
+    let start_x = info.point_from_ns(options, range.start().0);
+    let stop_x = info.point_from_ns(options, range.end().0);
 
     if (info.canvas.max.x as f64) < start_x
         || stop_x < (info.canvas.min.x as f64)
@@ -516,11 +514,11 @@ fn paint_event_inner(
     let rect_color = if is_hovered {
         HOVER_COLOR
     } else {
-        if matches!(segment, Segment::Single(_)) {
+        if matches!(segment, Segment::Single { .. }) {
             Rgba::from(Color32::RED)
         } else {
             // color_from_duration(scope_data.duration_ns)
-            color_from_duration((range.end - range.start).0)
+            color_from_duration((range.end().0 - range.start().0) as u64)
         }
     };
 
@@ -554,16 +552,15 @@ fn paint_event_inner(
 
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
-            Segment::Single(event) => {
-                format!(
-                    "E: start: {} stop: {} id: {:?}",
-                    range.start.0, range.end.0, event.event_id
-                )
+            Segment::Single { range, .. } => {
+                format!("E: start: {} stop: {}", range.start().0, range.end().0)
             }
-            Segment::Group(len) => {
+            Segment::Group { range, count, .. } => {
                 format!(
-                    "G: start: {} stop: {} len: {:?}",
-                    range.start.0, range.end.0, len
+                    "G: start: {} stop: {} count: {:?}",
+                    range.start().0,
+                    range.end().0,
+                    count
                 )
             }
         };

@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-#arrow = { version = "54", default-features = false }
+tokio = { version = "1.43", features = ["sync", "time"] }
+rand = "0.9"
 #binary-layout = "4"
-tokio = { version = "1.43", features = ["sync"] }
-#rand = "0.8"
