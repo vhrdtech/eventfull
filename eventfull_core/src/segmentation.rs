@@ -26,11 +26,11 @@ pub enum Segment {
     Group {
         range: RangeInclusive<Instant>,
         count: u32,
-        // flags: u32
+        flags: u32,
     },
     Single {
         range: RangeInclusive<Instant>,
-        // flags: u32
+        flags: u32,
     },
 }
 
@@ -43,15 +43,15 @@ impl<'a> SegmentedTrackIter<'a> {
 
     fn next_impl(&mut self) -> Option<Segment> {
         if let Some(main_iter) = &mut self.main_iter {
-            if let Some((range, _)) = main_iter.next() {
-                return Some(Segment::Single { range });
+            if let Some((range, _, flags)) = main_iter.next() {
+                return Some(Segment::Single { range, flags });
             } else {
                 self.main_iter = None;
             }
         }
         if let Some(segmented_iter) = &mut self.segmented_iter {
-            if let Some((range, state)) = segmented_iter.next() {
-                let state = u32::from_le_bytes(state.try_into().expect("internal error"));
+            if let Some((range, state, flags)) = segmented_iter.next() {
+                let state = u32::from_be_bytes(state.try_into().expect("internal error"));
                 return if state == STATE_BYPASS {
                     self.main_iter = Some(self.main_track.iter(range));
                     self.next_impl()
@@ -59,6 +59,7 @@ impl<'a> SegmentedTrackIter<'a> {
                     Some(Segment::Group {
                         range,
                         count: state + 1,
+                        flags,
                     })
                 };
             } else {
@@ -109,22 +110,25 @@ const STATE_BYPASS: u32 = 0;
 
 pub(crate) fn segment_track(
     range: RangeInclusive<Instant>,
+    set_flags: u32,
     segmented: &mut [(Duration, TrackInner)],
 ) -> usize {
     let mut added_bytes = 0;
+
     for (level, segmented_track) in segmented {
         if segmented_track.is_empty() {
             let state = STATE_BYPASS;
-            segmented_track.insert(range.clone(), &state.to_le_bytes());
+            segmented_track.insert(range.clone(), &state.to_be_bytes(), set_flags);
             added_bytes += 4 + 16;
         } else {
             let mut start_new_group = false;
-            segmented_track.modify_last(|group_range, value| {
-                let mut state = u32::from_le_bytes(value.try_into().expect("internal error"));
+            segmented_track.modify_last(|group_range, value, flags| {
+                let mut state = u32::from_be_bytes(value.try_into().expect("internal error"));
                 if range.end().0 - group_range.start().0 <= level.0 as i64 {
                     // grow group
                     state += 1;
-                    value.copy_from_slice(&state.to_le_bytes());
+                    *flags |= set_flags;
+                    value.copy_from_slice(&state.to_be_bytes());
                     Some(*range.end())
                 } else {
                     if state == STATE_BYPASS {
@@ -144,7 +148,7 @@ pub(crate) fn segment_track(
             });
             if start_new_group {
                 let v = STATE_BYPASS;
-                segmented_track.insert(range.clone(), &v.to_le_bytes());
+                segmented_track.insert(range.clone(), &v.to_be_bytes(), set_flags);
                 added_bytes += 4 + 16;
             }
         }
@@ -154,6 +158,7 @@ pub(crate) fn segment_track(
 
 pub(crate) fn force_new_segmented_piece(
     range: RangeInclusive<Instant>,
+    set_flags: u32,
     segmented: &mut [(Duration, TrackInner)],
 ) {
     for (_, segmented_track) in segmented {
@@ -162,7 +167,9 @@ pub(crate) fn force_new_segmented_piece(
                 TrackPiece::NonPeriodicComplex {
                     starts, ends, data, ..
                 }
-                | TrackPiece::NonPeriodicPrimitive { starts, ends, data } => {
+                | TrackPiece::NonPeriodicPrimitive {
+                    starts, ends, data, ..
+                } => {
                     starts.shrink_to_fit();
                     if let Some(ends) = ends {
                         ends.shrink_to_fit();
@@ -174,8 +181,13 @@ pub(crate) fn force_new_segmented_piece(
                 }
             }
         };
-        let state = STATE_BYPASS.to_le_bytes();
-        segmented_track.insert_new_piece(range.clone(), &state, segmented_track.pieces.len());
+        let state = STATE_BYPASS;
+        segmented_track.insert_new_piece(
+            range.clone(),
+            &state.to_be_bytes(),
+            set_flags,
+            segmented_track.pieces.len(),
+        );
     }
 }
 
@@ -189,18 +201,20 @@ impl Segment {
 
     fn merge(&self, other: &Segment) -> Segment {
         let new_range = *self.range().start()..=*other.range().end();
-        let prev_count = match self {
-            Segment::Group { count, .. } => *count,
-            Segment::Single { .. } => 1,
+        let (prev_count, prev_flags) = match self {
+            Segment::Group { count, flags, .. } => (*count, *flags),
+            Segment::Single { flags, .. } => (1, *flags),
         };
         match other {
-            Segment::Group { count, .. } => Segment::Group {
+            Segment::Group { count, flags, .. } => Segment::Group {
                 count: prev_count + *count,
                 range: new_range,
+                flags: prev_flags | *flags,
             },
-            Segment::Single { .. } => Segment::Group {
+            Segment::Single { flags, .. } => Segment::Group {
                 count: prev_count + 1,
                 range: new_range,
+                flags: prev_flags | *flags,
             },
         }
     }
@@ -209,16 +223,18 @@ impl Segment {
         (self.range().end().0 - self.range().start().0) as u64
     }
 
-    fn group(range: RangeInclusive<i64>, count: u32) -> Self {
+    fn group(range: RangeInclusive<i64>, count: u32, flags: u32) -> Self {
         Segment::Group {
             range: Instant(*range.start())..=Instant(*range.end()),
             count,
+            flags,
         }
     }
 
-    fn single(range: RangeInclusive<i64>) -> Self {
+    fn single(range: RangeInclusive<i64>, flags: u32) -> Self {
         Segment::Single {
             range: Instant(*range.start())..=Instant(*range.end()),
+            flags,
         }
     }
 }
@@ -232,20 +248,38 @@ mod tests {
     fn varying_density() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
         track.enable_segmentation([Duration(10)]);
-        for instant in [
-            0, 1, 2, 3, 4, 30, 31, 33, 35, 37, 50, 61, 100, 120, 121, 122, 123, 124, 125,
+        for (instant, flags) in [
+            (0, 0b1),
+            (1, 0b10),
+            (2, 0b1),
+            (3, 0),
+            (4, 0b1000),
+            (30, 0),
+            (31, 0b1),
+            (33, 0b1000),
+            (35, 0),
+            (37, 0),
+            (50, 0),
+            (61, 0b1),
+            (100, 0b1),
+            (120, 0b10),
+            (121, 0b100),
+            (122, 0b1000),
+            (123, 0),
+            (124, 0b10000),
+            (125, 0b1000000),
         ] {
-            track.insert(Instant(instant)..=Instant(instant), &[]);
+            track.insert(Instant::delta(instant), &[], flags);
         }
         let mut iter = track.segmented_iter(Duration(10), ..);
         assert!(iter.main_iter.is_none());
         assert!(iter.segmented_iter.is_some());
-        assert_eq!(iter.next(), Some(Segment::group(0..=4, 5)));
-        assert_eq!(iter.next(), Some(Segment::group(30..=37, 5)));
-        assert_eq!(iter.next(), Some(Segment::single(50..=50)));
+        assert_eq!(iter.next(), Some(Segment::group(0..=4, 5, 0b1011)));
+        assert_eq!(iter.next(), Some(Segment::group(30..=37, 5, 0b1001)));
+        assert_eq!(iter.next(), Some(Segment::single(50..=50, 0)));
         assert!(iter.main_iter.is_some());
-        assert_eq!(iter.next(), Some(Segment::single(61..=61)));
-        assert_eq!(iter.next(), Some(Segment::single(100..=100)));
+        assert_eq!(iter.next(), Some(Segment::single(61..=61, 0b1)));
+        assert_eq!(iter.next(), Some(Segment::single(100..=100, 0b1)));
 
         // This event should technically be in the next group, but it's not that important,
         // because segmented iter is used as a rendering optimization, and it saves some compute time.
@@ -253,7 +287,7 @@ mod tests {
         // assert_eq!(iter.next(), Some(Segment::group(121..=125, 5)));
 
         // Above is fixed because of additional merging in iterator impl, in the data structures 120 event is separate
-        assert_eq!(iter.next(), Some(Segment::group(120..=125, 6)));
+        assert_eq!(iter.next(), Some(Segment::group(120..=125, 6, 0b1011110)));
         assert_eq!(iter.next(), None);
     }
 
@@ -261,17 +295,17 @@ mod tests {
     fn full_bypass() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
         track.enable_segmentation([Duration(10)]);
-        for instant in [10, 30, 50, 70, 90] {
-            track.insert(Instant(instant)..=Instant(instant), &[]);
+        for (instant, flags) in [(10, 0b101), (30, 0b1000), (50, 0b1), (70, 0b11), (90, 0b0)] {
+            track.insert(Instant::delta(instant), &[], flags);
         }
         let mut iter = track.segmented_iter(Duration(5), ..);
         assert!(iter.main_iter.is_some());
         assert!(iter.segmented_iter.is_none());
-        assert_eq!(iter.next(), Some(Segment::single(10..=10)));
-        assert_eq!(iter.next(), Some(Segment::single(30..=30)));
-        assert_eq!(iter.next(), Some(Segment::single(50..=50)));
-        assert_eq!(iter.next(), Some(Segment::single(70..=70)));
-        assert_eq!(iter.next(), Some(Segment::single(90..=90)));
+        assert_eq!(iter.next(), Some(Segment::single(10..=10, 0b101)));
+        assert_eq!(iter.next(), Some(Segment::single(30..=30, 0b1000)));
+        assert_eq!(iter.next(), Some(Segment::single(50..=50, 0b1)));
+        assert_eq!(iter.next(), Some(Segment::single(70..=70, 0b11)));
+        assert_eq!(iter.next(), Some(Segment::single(90..=90, 0)));
         assert!(iter.next().is_none());
     }
 
@@ -279,11 +313,24 @@ mod tests {
     fn group_while_iterating() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
         track.enable_segmentation([Duration(10)]);
-        for instant in [1, 2, 3, 4, 10, 11, 12, 13, 20, 21, 22, 23] {
-            track.insert(Instant(instant)..=Instant(instant), &[]);
+        for (instant, flags) in [
+            (1, 0),
+            (2, 0),
+            (3, 0b1),
+            (4, 0b10),
+            (10, 0),
+            (11, 0b100),
+            (12, 0),
+            (13, 0),
+            (20, 0b1),
+            (21, 0),
+            (22, 0),
+            (23, 0b1000),
+        ] {
+            track.insert(Instant::range(instant..=instant), &[], flags);
         }
         let mut iter = track.segmented_iter(Duration(100), ..);
-        assert_eq!(iter.next(), Some(Segment::group(1..=23, 12)));
+        assert_eq!(iter.next(), Some(Segment::group(1..=23, 12, 0b1111)));
         assert!(iter.next().is_none());
     }
 }

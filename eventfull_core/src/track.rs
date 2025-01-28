@@ -73,12 +73,11 @@ pub(crate) enum TrackPiece {
 
         /// Binary data in one chunk, treated differently depending on data_size:
         /// * collection of binary arrays of variable length
-        /// * collection of fixed size arrays (for example u32 or f32 samples)
-        /// * collection of bits, 8 bit per byte
-        /// * u2 - u7, u9 and others are not supported
         data: Vec<u8>,
         /// Monotonically increasing offsets in bytes.
         data_size: Vec<u32>,
+
+        flags: Option<Vec<u32>>,
     },
     /// Bit transitions, event IDs, on demands samples.
     NonPeriodicPrimitive {
@@ -87,7 +86,13 @@ pub(crate) enum TrackPiece {
         /// i64 timestamps in ns of event ends in case of non-periodic.
         ends: Option<Vec<Instant>>,
 
+        /// Binary data in one chunk, treated differently depending on data_size:
+        /// * collection of fixed size arrays (for example u32 or f32 samples)
+        /// * collection of bits, 8 bit per byte
+        /// * u2 - u7, u9 and others are not supported
         data: Vec<u8>,
+
+        flags: Option<Vec<u32>>,
     },
 }
 
@@ -153,7 +158,7 @@ impl Track {
     ///
     /// In case of a primitive type being stored, value must be of the same and correct length for each event,
     /// otherwise insert will be ignored.
-    pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) {
+    pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8], set_flags: u32) {
         if let Some(primitive_len) = self.ty.len() {
             if primitive_len != value.len() {
                 self.stats.insert_errors += 1;
@@ -166,12 +171,12 @@ impl Track {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
-        let is_new_piece_created = self.inner.insert(range.clone(), value);
+        let is_new_piece_created = self.inner.insert(range.clone(), value, set_flags);
         let added_bytes = if is_new_piece_created {
-            force_new_segmented_piece(range, &mut self.segmented);
+            force_new_segmented_piece(range, set_flags, &mut self.segmented);
             self.segmented.len() * (4 + 16)
         } else {
-            segment_track(range, &mut self.segmented)
+            segment_track(range, set_flags, &mut self.segmented)
         };
         self.stats.segmented_tracks_size_bytes += added_bytes;
     }
@@ -269,16 +274,31 @@ impl Track {
 
 impl TrackInner {
     /// Find or create a piece and append range, value pair to it. Return true if new piece was created.
-    pub(crate) fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8]) -> bool {
+    pub(crate) fn insert(
+        &mut self,
+        range: RangeInclusive<Instant>,
+        value: &[u8],
+        set_flags: u32,
+    ) -> bool {
         let Some(last_piece) = self.pieces.last_mut() else {
-            self.insert_new_piece(range, value, self.pieces.len());
+            self.insert_new_piece(range, value, set_flags, self.pieces.len());
             return true;
         };
         match last_piece {
             TrackPiece::NonPeriodicComplex {
-                starts, ends, data, ..
+                starts,
+                ends,
+                data,
+                flags,
+                ..
             }
-            | TrackPiece::NonPeriodicPrimitive { starts, ends, data } => {
+            | TrackPiece::NonPeriodicPrimitive {
+                starts,
+                ends,
+                data,
+                flags,
+                ..
+            } => {
                 let is_append_to_latest = if let Some(latest_start) = starts.last() {
                     range.end().0 >= latest_start.0
                 } else {
@@ -311,6 +331,20 @@ impl TrackInner {
                             ends.push(*range.end());
                         }
                         data.extend_from_slice(value);
+                        if set_flags != 0 || flags.is_some() {
+                            match flags {
+                                None => {
+                                    *flags = Some(Self::populate_flags(
+                                        starts.capacity(),
+                                        starts.len() - 1,
+                                        set_flags,
+                                    ));
+                                }
+                                Some(flags) => {
+                                    flags.push(set_flags);
+                                }
+                            }
+                        }
                         if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
                             let prev = data_size.first().cloned().unwrap_or(0);
                             data_size.push(prev + value.len() as u32);
@@ -326,7 +360,7 @@ impl TrackInner {
                         if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
                             data_size.shrink_to_fit();
                         }
-                        self.insert_new_piece(range, value, self.pieces.len());
+                        self.insert_new_piece(range, value, set_flags, self.pieces.len());
                         true
                     }
                 } else {
@@ -341,11 +375,17 @@ impl TrackInner {
         &mut self,
         range: RangeInclusive<Instant>,
         value: &[u8],
+        set_flags: u32,
         index: usize,
     ) {
         let starts = vec![*range.start()];
         let ends = if range.start() != range.end() {
             Some(vec![*range.end()])
+        } else {
+            None
+        };
+        let flags = if set_flags != 0 {
+            Some(vec![set_flags])
         } else {
             None
         };
@@ -358,9 +398,15 @@ impl TrackInner {
                 ends,
                 data,
                 data_size,
+                flags,
             }
         } else {
-            TrackPiece::NonPeriodicPrimitive { starts, ends, data }
+            TrackPiece::NonPeriodicPrimitive {
+                starts,
+                ends,
+                data,
+                flags,
+            }
         };
         self.pieces.insert(index, piece);
     }
@@ -372,6 +418,15 @@ impl TrackInner {
         }
         ends.push(last_end);
         ends
+    }
+
+    fn populate_flags(capacity: usize, zeros: usize, last: u32) -> Vec<u32> {
+        let mut flags = Vec::with_capacity(capacity);
+        for _ in 0..zeros {
+            flags.push(0);
+        }
+        flags.push(last);
+        flags
     }
 
     pub fn range(&self) -> Option<RangeInclusive<Instant>> {
@@ -500,14 +555,16 @@ impl TrackInner {
     }
 
     // TODO: change to modify by index to be able to modify metadata for example
-    pub(crate) fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8]) -> Option<Instant>>(
+    pub(crate) fn modify_last<
+        F: FnMut(RangeInclusive<Instant>, &mut [u8], &mut u32) -> Option<Instant>,
+    >(
         &mut self,
         mut f: F,
     ) {
         let Some(last_piece) = self.pieces.last() else {
             return;
         };
-        let (time_range, byte_range) = match last_piece {
+        let (time_range, byte_range, idx) = match last_piece {
             TrackPiece::NonPeriodicComplex { starts, ends, .. }
             | TrackPiece::NonPeriodicPrimitive { starts, ends, .. } => {
                 let Some(start) = starts.last().cloned() else {
@@ -533,22 +590,44 @@ impl TrackInner {
                         let last_byte_idx = first_byte_idx + self.primitive_ty_len;
                         first_byte_idx..last_byte_idx
                     };
-                (start..=end, byte_range)
+                (start..=end, byte_range, idx)
             }
         };
         match self.pieces.last_mut().expect("") {
             TrackPiece::NonPeriodicComplex {
-                starts, ends, data, ..
+                starts,
+                ends,
+                data,
+                flags,
+                ..
             }
             | TrackPiece::NonPeriodicPrimitive {
-                starts, ends, data, ..
+                starts,
+                ends,
+                data,
+                flags,
+                ..
             } => {
-                if let Some(new_end) = f(time_range, &mut data[byte_range]) {
+                let mut new_flags = 0;
+                let is_flags_none = flags.is_none();
+                let set_flags = if let Some(flags) = flags {
+                    &mut flags[idx]
+                } else {
+                    &mut new_flags
+                };
+                if let Some(new_end) = f(time_range, &mut data[byte_range], set_flags) {
                     if let Some(ends) = ends {
                         *ends.last_mut().unwrap() = new_end;
                     } else {
                         *ends = Some(Self::populate_ends(starts, new_end));
                     }
+                }
+                if *set_flags != 0 && is_flags_none {
+                    *flags = Some(Self::populate_flags(
+                        starts.capacity(),
+                        starts.len(),
+                        *set_flags,
+                    ));
                 }
             }
         }
@@ -556,7 +635,7 @@ impl TrackInner {
 }
 
 impl<'i> Iterator for TrackIter<'i> {
-    type Item = (RangeInclusive<Instant>, &'i [u8]);
+    type Item = (RangeInclusive<Instant>, &'i [u8], u32);
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(piece) = self.pieces.first() {
@@ -595,13 +674,21 @@ fn get_data(
     piece: &TrackPiece,
     idx: usize,
     primitive_ty_len: usize,
-) -> (RangeInclusive<Instant>, &[u8]) {
+) -> (RangeInclusive<Instant>, &[u8], u32) {
     match piece {
         TrackPiece::NonPeriodicComplex {
-            starts, ends, data, ..
+            starts,
+            ends,
+            data,
+            flags,
+            ..
         }
         | TrackPiece::NonPeriodicPrimitive {
-            starts, ends, data, ..
+            starts,
+            ends,
+            data,
+            flags,
+            ..
         } => {
             let start = starts[idx];
             let end = if let Some(ends) = ends {
@@ -609,6 +696,7 @@ fn get_data(
             } else {
                 start
             };
+            let flags = flags.as_ref().map(|f| f[idx]).unwrap_or(0);
             let value = if let TrackPiece::NonPeriodicComplex { data_size, .. } = piece {
                 let last_byte_idx = data_size[idx] as usize;
                 let first_byte_idx = if idx >= 1 {
@@ -622,7 +710,7 @@ fn get_data(
                 let last_byte_idx = first_byte_idx + primitive_ty_len;
                 &data[first_byte_idx..last_byte_idx]
             };
-            (start..=end, value)
+            (start..=end, value, flags)
         }
     }
 }
@@ -666,23 +754,17 @@ mod tests {
     #[test]
     fn non_periodic_primitive() {
         let mut track = Track::new(TrackId("test".into()), Ty::u32(), 1024, 8);
-        track.insert(Instant(0)..=Instant(0), &1u32.to_le_bytes());
-        track.insert(Instant(5)..=Instant(5), &2u32.to_le_bytes());
-        track.insert(Instant(10)..=Instant(10), &3u32.to_le_bytes());
+        track.insert(Instant::delta(0), &1u32.to_le_bytes(), 0);
+        track.insert(Instant::delta(5), &2u32.to_le_bytes(), 0);
+        track.insert(Instant::delta(10), &3u32.to_le_bytes(), 0);
         assert_eq!(track.inner.pieces.len(), 2);
-        assert_eq!(track.range(), Some(Instant(0)..=Instant(10)));
+        assert_eq!(track.range(), Some(Instant::range(0..=10)));
         let mut iter = track.iter(..);
+        assert_eq!(iter.next(), Some((Instant::delta(0), &[1, 0, 0, 0][..], 0)),);
+        assert_eq!(iter.next(), Some((Instant::delta(5), &[2, 0, 0, 0][..], 0)));
         assert_eq!(
             iter.next(),
-            Some((Instant(0)..=Instant(0), &[1, 0, 0, 0][..]))
-        );
-        assert_eq!(
-            iter.next(),
-            Some((Instant(5)..=Instant(5), &[2, 0, 0, 0][..]))
-        );
-        assert_eq!(
-            iter.next(),
-            Some((Instant(10)..=Instant(10), &[3, 0, 0, 0][..]))
+            Some((Instant::delta(10), &[3, 0, 0, 0][..], 0))
         );
         assert!(iter.next().is_none());
     }
@@ -690,23 +772,23 @@ mod tests {
     #[test]
     fn non_periodic_complex() {
         let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 1024, 8);
-        track.insert(Instant(0)..=Instant(0), b"abcdef");
-        track.insert(Instant(5)..=Instant(5), b"ghij");
-        track.insert(Instant(10)..=Instant(10), b"klm");
+        track.insert(Instant::delta(0), b"abcdef", 0);
+        track.insert(Instant::delta(5), b"ghij", 0);
+        track.insert(Instant::delta(10), b"klm", 0);
         assert_eq!(track.inner.pieces.len(), 2);
         let mut iter = track.iter(..);
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &b"abcdef"[..])));
-        assert_eq!(iter.next(), Some((Instant(5)..=Instant(5), &b"ghij"[..])));
-        assert_eq!(iter.next(), Some((Instant(10)..=Instant(10), &b"klm"[..])));
+        assert_eq!(iter.next(), Some((Instant::delta(0), &b"abcdef"[..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(5), &b"ghij"[..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(10), &b"klm"[..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn unit() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 8);
-        track.insert(Instant(0)..=Instant(0), &[]);
-        track.insert(Instant(1)..=Instant(1), &[]);
-        track.insert(Instant(2)..=Instant(2), &[]);
+        track.insert(Instant::delta(0), &[], 0);
+        track.insert(Instant::delta(1), &[], 0);
+        track.insert(Instant::delta(2), &[], 0);
         assert!(matches!(
             &track.inner.pieces[0],
             TrackPiece::NonPeriodicPrimitive { .. }
@@ -724,69 +806,69 @@ mod tests {
         assert!(iter.next().is_none());
 
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(0), &[0]);
+        track.insert(Instant::delta(0), &[0], 0);
         let mut iter = track.iter(..);
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
+        assert_eq!(iter.next(), Some((Instant::delta(0), &[0][..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn iter_bigger_range() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(0), &[0]);
-        let mut iter = track.iter(Instant(-10)..=Instant(10));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
+        track.insert(Instant::delta(0), &[0], 0);
+        let mut iter = track.iter(Instant::range(-10..=10));
+        assert_eq!(iter.next(), Some((Instant::delta(0), &[0][..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn iter_sanity() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(0), &[0]);
-        track.insert(Instant(1)..=Instant(1), &[1]);
-        track.insert(Instant(1)..=Instant(1), &[2]);
-        track.insert(Instant(2)..=Instant(3), &[3]);
+        track.insert(Instant::delta(0), &[0], 0);
+        track.insert(Instant::delta(1), &[1], 0);
+        track.insert(Instant::delta(1), &[2], 0);
+        track.insert(Instant::range(2..=3), &[3], 0);
 
-        track.insert(Instant(5)..=Instant(5), &[4]);
-        track.insert(Instant(10)..=Instant(10), &[5]);
-        track.insert(Instant(10)..=Instant(10), &[6]);
-        track.insert(Instant(15)..=Instant(20), &[7]);
+        track.insert(Instant::delta(5), &[4], 0);
+        track.insert(Instant::delta(10), &[5], 0);
+        track.insert(Instant::delta(10), &[6], 0);
+        track.insert(Instant::range(15..=20), &[7], 0);
 
-        track.insert(Instant(21)..=Instant(25), &[8]);
-        track.insert(Instant(25)..=Instant(30), &[9]);
-        track.insert(Instant(30)..=Instant(30), &[10]);
-        track.insert(Instant(31)..=Instant(31), &[11]);
+        track.insert(Instant::range(21..=25), &[8], 0);
+        track.insert(Instant::range(25..=30), &[9], 0);
+        track.insert(Instant::delta(30), &[10], 0);
+        track.insert(Instant::delta(31), &[11], 0);
 
         let mut iter = track.iter(Instant(1)..=Instant(10));
-        assert_eq!(iter.next(), Some((Instant(1)..=Instant(1), &[1][..])));
-        assert_eq!(iter.next(), Some((Instant(1)..=Instant(1), &[2][..])));
-        assert_eq!(iter.next(), Some((Instant(2)..=Instant(3), &[3][..])));
-        assert_eq!(iter.next(), Some((Instant(5)..=Instant(5), &[4][..])));
-        assert_eq!(iter.next(), Some((Instant(10)..=Instant(10), &[5][..])));
-        assert_eq!(iter.next(), Some((Instant(10)..=Instant(10), &[6][..])));
+        assert_eq!(iter.next(), Some((Instant::delta(1), &[1][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(1), &[2][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(2..=3), &[3][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(5), &[4][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(10), &[5][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::delta(10), &[6][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(-10)..=Instant(-1));
+        let mut iter = track.iter(Instant::range(-10..=-1));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(-10)..=Instant(0));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(0), &[0][..])));
+        let mut iter = track.iter(Instant::range(-10..=0));
+        assert_eq!(iter.next(), Some((Instant::delta(0), &[0][..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn overlapping_events() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(0), &[0]);
-        track.insert(Instant(1)..=Instant(1), &[1]);
-        track.insert(Instant(1)..=Instant(1), &[2]);
-        track.insert(Instant(1)..=Instant(1), &[3]);
+        track.insert(Instant::delta(0), &[0], 0);
+        track.insert(Instant::delta(1), &[1], 0);
+        track.insert(Instant::delta(1), &[2], 0);
+        track.insert(Instant::delta(1), &[3], 0);
 
-        track.insert(Instant(5)..=Instant(5), &[4]);
-        track.insert(Instant(10)..=Instant(10), &[5]);
-        track.insert(Instant(10)..=Instant(10), &[6]);
-        track.insert(Instant(15)..=Instant(15), &[7]);
-        let iter = track.iter(Instant(1)..=Instant(10));
+        track.insert(Instant::delta(5), &[4], 0);
+        track.insert(Instant::delta(10), &[5], 0);
+        track.insert(Instant::delta(10), &[6], 0);
+        track.insert(Instant::delta(15), &[7], 0);
+        let iter = track.iter(Instant::range(1..=10));
         assert_eq!(iter.current_piece_idx, 1);
         assert_eq!(iter.last_piece_end_idx, 2);
         assert_eq!(iter.pieces.len(), 2);
@@ -795,88 +877,88 @@ mod tests {
     #[test]
     fn iterator_mixed() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(10), &[0]);
-        track.insert(Instant(10)..=Instant(20), &[1]);
-        track.insert(Instant(30)..=Instant(40), &[2]);
+        track.insert(Instant::range(0..=10), &[0], 0);
+        track.insert(Instant::range(10..=20), &[1], 0);
+        track.insert(Instant::range(30..=40), &[2], 0);
 
-        let mut iter = track.iter(Instant(0)..=Instant(5));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        let mut iter = track.iter(Instant::range(0..=5));
+        assert_eq!(iter.next(), Some((Instant::range(0..=10), &[0][..], 0)));
         assert!(iter.next().is_none());
 
         let mut iter = track.iter(Instant(0)..Instant(10));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
+        assert_eq!(iter.next(), Some((Instant::range(0..=10), &[0][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(0)..=Instant(10));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
-        assert_eq!(iter.next(), Some((Instant(10)..=Instant(20), &[1][..])));
+        let mut iter = track.iter(Instant::range(0..=10));
+        assert_eq!(iter.next(), Some((Instant::range(0..=10), &[0][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(10..=20), &[1][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(5)..=Instant(15));
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(10), &[0][..])));
-        assert_eq!(iter.next(), Some((Instant(10)..=Instant(20), &[1][..])));
+        let mut iter = track.iter(Instant::range(5..=15));
+        assert_eq!(iter.next(), Some((Instant::range(0..=10), &[0][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(10..=20), &[1][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(25)..=Instant(50));
-        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        let mut iter = track.iter(Instant::range(25..=50));
+        assert_eq!(iter.next(), Some((Instant::range(30..=40), &[2][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(25)..=Instant(30));
-        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        let mut iter = track.iter(Instant::range(25..=30));
+        assert_eq!(iter.next(), Some((Instant::range(30..=40), &[2][..], 0)));
         assert!(iter.next().is_none());
 
-        let mut iter = track.iter(Instant(31)..=Instant(39));
-        assert_eq!(iter.next(), Some((Instant(30)..=Instant(40), &[2][..])));
+        let mut iter = track.iter(Instant::range(31..=39));
+        assert_eq!(iter.next(), Some((Instant::range(30..=40), &[2][..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn end_is_last_in_piece() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
-        track.insert(Instant(0)..=Instant(10), &[0]);
-        track.insert(Instant(10)..=Instant(20), &[1]);
-        track.insert(Instant(30)..=Instant(40), &[2]);
-        track.insert(Instant(50)..=Instant(55), &[3]);
-        track.insert(Instant(60)..=Instant(60), &[4]);
+        track.insert(Instant::range(0..=10), &[0], 0);
+        track.insert(Instant::range(10..=20), &[1], 0);
+        track.insert(Instant::range(30..=40), &[2], 0);
+        track.insert(Instant::range(50..=55), &[3], 0);
+        track.insert(Instant::range(60..=60), &[4], 0);
 
         let mut iter = track.iter(Instant(54)..);
-        assert_eq!(iter.next(), Some((Instant(50)..=Instant(55), &[3][..])));
-        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert_eq!(iter.next(), Some((Instant::range(50..=55), &[3][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(60..=60), &[4][..], 0)));
         assert!(iter.next().is_none());
 
         let mut iter = track.iter(Instant(55)..);
-        assert_eq!(iter.next(), Some((Instant(50)..=Instant(55), &[3][..])));
-        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert_eq!(iter.next(), Some((Instant::range(50..=55), &[3][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(60..=60), &[4][..], 0)));
         assert!(iter.next().is_none());
 
         let mut iter = track.iter(Instant(56)..);
-        assert_eq!(iter.next(), Some((Instant(60)..=Instant(60), &[4][..])));
+        assert_eq!(iter.next(), Some((Instant::range(60..=60), &[4][..], 0)));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn max_events_per_piece() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
-        track.insert(Instant(0)..=Instant(10), &[0]);
-        track.insert(Instant(10)..=Instant(20), &[1]);
-        track.insert(Instant(30)..=Instant(40), &[2]);
-        track.insert(Instant(50)..=Instant(55), &[3]);
-        track.insert(Instant(60)..=Instant(60), &[4]);
+        track.insert(Instant::range(0..=10), &[0], 0);
+        track.insert(Instant::range(10..=20), &[1], 0);
+        track.insert(Instant::range(30..=40), &[2], 0);
+        track.insert(Instant::range(50..=55), &[3], 0);
+        track.insert(Instant::range(60..=60), &[4], 0);
         assert_eq!(track.inner.pieces.len(), 2);
     }
 
     #[test]
     fn modify_last() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
-        track.insert(Instant(0)..=Instant(10), &[0]);
-        track.inner.modify_last(|range, value| {
-            assert_eq!(range, Instant(0)..=Instant(10));
+        track.insert(Instant::range(0..=10), &[0], 0);
+        track.inner.modify_last(|range, value, _| {
+            assert_eq!(range, Instant::range(0..=10));
             assert_eq!(value, &[0]);
             value[0] = 1;
             Some(Instant(20))
         });
         let mut iter = track.iter(..);
-        assert_eq!(iter.next(), Some((Instant(0)..=Instant(20), &[1][..])));
+        assert_eq!(iter.next(), Some((Instant::range(0..=20), &[1][..], 0)));
         assert!(iter.next().is_none());
     }
 
@@ -885,8 +967,21 @@ mod tests {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 4, 0);
         track.enable_segmentation([Duration(10)]);
         for instant in [0, 1, 2, 3, 4, 30, 31, 33] {
-            track.insert(Instant(instant)..=Instant(instant), &[]);
+            track.insert(Instant::range(instant..=instant), &[], 0);
         }
         assert_eq!(track.segmented[0].1.pieces.len(), 2);
+    }
+
+    #[test]
+    fn flags() {
+        let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
+        track.insert(Instant::range(0..=10), &[0], 0);
+        track.insert(Instant::range(20..=30), &[1], 7);
+        track.insert(Instant::range(30..=50), &[2], 8);
+        let mut iter = track.iter(..);
+        assert_eq!(iter.next(), Some((Instant::range(0..=10), &[0][..], 0)));
+        assert_eq!(iter.next(), Some((Instant::range(20..=30), &[1][..], 7)));
+        assert_eq!(iter.next(), Some((Instant::range(30..=50), &[2][..], 8)));
+        assert!(iter.next().is_none());
     }
 }

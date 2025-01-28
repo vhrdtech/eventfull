@@ -6,7 +6,7 @@ use egui::{
     pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, LayerId, PointerButton, Rect, Response,
     Rgba, ScrollArea, Sense, Shape, Stroke, TextStyle, Ui,
 };
-use eventfull_core::{Duration, Instant, Segment, Timeline};
+use eventfull_core::{Duration, Instant, Timeline};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 

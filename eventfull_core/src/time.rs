@@ -1,5 +1,5 @@
 use std::fmt::{Debug, Formatter};
-use std::ops::{Add, Sub};
+use std::ops::{Add, RangeInclusive, Sub};
 
 /// Instant represent a point in time, stored in `i64` nanoseconds.
 /// Enough to represent -294.47 to +294.47 years.
@@ -55,5 +55,15 @@ impl Sub<Instant> for Instant {
             // TODO: Log negative duration?
             Duration(0)
         }
+    }
+}
+
+impl Instant {
+    pub fn range(range: RangeInclusive<i64>) -> RangeInclusive<Instant> {
+        Instant(*range.start())..=Instant(*range.end())
+    }
+
+    pub fn delta(instant: i64) -> RangeInclusive<Instant> {
+        Instant(instant)..=Instant(instant)
     }
 }
