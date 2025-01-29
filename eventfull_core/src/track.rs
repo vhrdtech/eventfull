@@ -240,6 +240,14 @@ impl Track {
             .sort_unstable_by(|(l1, _), (l2, _)| l1.cmp(l2));
     }
 
+    /// Get an iterator that yields groups of events if more than one event fits inside the window.
+    /// Ensure to enable segmentation levels with [enable_segmentation()](Track::enable_segmentation).
+    ///
+    /// If requested window is smaller than any of the segmentation levels enabled, Track itself will be
+    /// transparently iterated.
+    ///
+    /// If requested window is larger than ano of the segmentation levels enabled, then grouping takes
+    /// place while iterating. Both are less performant options, but consumes less memory.
     pub fn segmented_iter(
         &self,
         window: Duration,
@@ -267,6 +275,7 @@ impl Track {
         }
     }
 
+    /// Get access to various statistics and counter
     pub fn stats(&self) -> &TrackStats {
         &self.stats
     }
@@ -751,6 +760,7 @@ impl<'i> TrackIter<'i> {
 mod tests {
     use super::*;
 
+    /// Sanity checks with fixed size data
     #[test]
     fn non_periodic_primitive() {
         let mut track = Track::new(TrackId("test".into()), Ty::u32(), 1024, 8);
@@ -769,6 +779,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Sanity checks with variable length data
     #[test]
     fn non_periodic_complex() {
         let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 1024, 8);
@@ -783,6 +794,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Sanity check with zero length data
     #[test]
     fn unit() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 8);
@@ -799,6 +811,7 @@ mod tests {
         }
     }
 
+    /// Check that open range iterator yields correct results
     #[test]
     fn iter_open_range() {
         let track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
@@ -812,6 +825,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Check that bigger that Track range iterator yields correct results
     #[test]
     fn iter_bigger_range() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
@@ -821,6 +835,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Checks various iterator queries
     #[test]
     fn iter_sanity() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
@@ -856,6 +871,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Checks with events with same start instants
     #[test]
     fn overlapping_events() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
@@ -912,6 +928,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Check queries landing in between pieces
     #[test]
     fn end_is_last_in_piece() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 1024, 4);
@@ -936,6 +953,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Ensure that a new piece is created when max_events_per_piece is reached
     #[test]
     fn max_events_per_piece() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
@@ -947,21 +965,34 @@ mod tests {
         assert_eq!(track.inner.pieces.len(), 2);
     }
 
+    /// Check modify last, also check that flags vector is only created when some flags are set.
     #[test]
     fn modify_last() {
         let mut track = Track::new(TrackId("test".into()), Ty::u8(), 4, 64);
         track.insert(Instant::range(0..=10), &[0], 0);
-        track.inner.modify_last(|range, value, _| {
+        assert!(matches!(
+            track.inner.pieces[0],
+            TrackPiece::NonPeriodicPrimitive { .. }
+        ));
+        if let TrackPiece::NonPeriodicPrimitive { flags, .. } = &track.inner.pieces[0] {
+            assert!(flags.is_none());
+        }
+        track.inner.modify_last(|range, value, set_flags| {
             assert_eq!(range, Instant::range(0..=10));
             assert_eq!(value, &[0]);
             value[0] = 1;
+            *set_flags = 1;
             Some(Instant(20))
         });
+        if let TrackPiece::NonPeriodicPrimitive { flags, .. } = &track.inner.pieces[0] {
+            assert!(flags.is_some());
+        }
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant::range(0..=20), &[1][..], 0)));
         assert!(iter.next().is_none());
     }
 
+    /// Ensure that segmented tracks get pieced when main Track is pieced.
     #[test]
     fn main_force_splits_segmented() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 4, 0);

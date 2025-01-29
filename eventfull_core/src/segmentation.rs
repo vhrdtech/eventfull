@@ -244,6 +244,7 @@ mod tests {
     use crate::segmentation::Segment;
     use crate::{Duration, Instant, Track, TrackId, Ty};
 
+    /// Check that events get grouped and that flags are logically ORed within a group
     #[test]
     fn varying_density() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
@@ -291,6 +292,7 @@ mod tests {
         assert_eq!(iter.next(), None);
     }
 
+    /// Check that when window is smaller than gaps between events, main track iterator is used underneath
     #[test]
     fn full_bypass() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
@@ -309,6 +311,7 @@ mod tests {
         assert!(iter.next().is_none());
     }
 
+    /// Check that when requested window is larger than enabled segmentation levels, events are still grouped while iterating
     #[test]
     fn group_while_iterating() {
         let mut track = Track::new(TrackId("test".into()), Ty::Unit, 1024, 0);
