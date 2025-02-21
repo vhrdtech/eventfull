@@ -10,6 +10,7 @@ use eventfull_core::segmentation::Segment;
 use eventfull_core::{Duration, Instant, Timeline};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
+use tracing::{debug, trace};
 
 pub struct TimelineView {
     // pub options: Options,
@@ -28,7 +29,7 @@ const HOVER_COLOR: Rgba = Rgba::from_rgb(0.8, 0.8, 0.8);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 // #[cfg_attr(feature = "serde", serde(default))]
-pub struct Options {
+pub struct TimelineOptions {
     // --------------------
     // View:
     /// Controls zoom
@@ -60,7 +61,7 @@ pub struct Options {
     zoom_to_relative_ns_range: Option<(f64, (i64, i64))>,
 }
 
-impl Default for Options {
+impl Default for TimelineOptions {
     fn default() -> Self {
         Self {
             canvas_width_ns: 0.0,
@@ -113,7 +114,7 @@ impl Info {
     //         + self.canvas.width() * ((ns - self.start_ns) as f32) / options.canvas_width_ns
     // }
     //
-    fn point_from_ns(&self, options: &Options, ns: i64) -> f64 {
+    fn point_from_ns(&self, options: &TimelineOptions, ns: i64) -> f64 {
         let canvas_min_x = self.canvas.min.x as f64;
         let sideways_pan_pt = options.sideways_pan_in_points;
         let canvas_width = self.canvas.width() as f64;
@@ -130,7 +131,7 @@ impl Info {
     // }
 }
 
-impl Options {
+impl TimelineOptions {
     fn span_ns(&self, info: &Info) -> Range<Instant> {
         let ns_per_pt = self.canvas_width_ns / info.canvas.width() as f64;
         let t1 = (ns_per_pt * (-self.sideways_pan_in_points)) as i64;
@@ -154,7 +155,9 @@ impl TimelineView {
         }
     }
 
-    pub fn ui(&mut self, timeline: &Timeline, options: &mut Options, ui: &mut Ui) {
+    pub fn ui(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, ui: &mut Ui) {
+        timeline.process_events();
+
         Frame::dark_canvas(ui.style()).show(ui, |ui| {
             ui.visuals_mut().clip_rect_margin = 0.0;
 
@@ -187,18 +190,18 @@ impl TimelineView {
                 };
 
                 if self.frame_number % 6 == 0 {
-                    // println!("viewport: {viewport}");
-                    println!("sideways_pan: {}", options.sideways_pan_in_points);
-                    println!("canvas width: {}", info.canvas.width());
-                    println!("canvas_width_ns: {}", options.canvas_width_ns);
-                    println!("canvas min x: {}", info.canvas.min.x);
+                    // trace!("viewport: {viewport}");
+                    trace!("sideways_pan: {}", options.sideways_pan_in_points);
+                    trace!("canvas width: {}", info.canvas.width());
+                    trace!("canvas_width_ns: {}", options.canvas_width_ns);
+                    trace!("canvas min x: {}", info.canvas.min.x);
                     let range = options.span_ns(&info);
-                    println!(
+                    trace!(
                         "span ms: {} .. {}",
                         (range.start.0 as f32) / 1e6,
                         (range.end.0 as f32) / 1e6
                     );
-                    // println!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
+                    // trace!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
                 }
                 //
                 // if reset_view {
@@ -215,7 +218,7 @@ impl TimelineView {
                 let paint_start = std::time::Instant::now();
                 let max_y = ui_canvas(options, &info, timeline, (min_ns, max_ns));
                 let _paint_took = std::time::Instant::now() - paint_start;
-                // println!("paint took: {}ms", _paint_took.as_millis());
+                // trace!("paint took: {}ms", _paint_took.as_millis());
 
                 let mut used_rect = canvas;
                 used_rect.max.y = max_y;
@@ -233,7 +236,7 @@ impl TimelineView {
     }
 }
 
-fn interact_with_canvas(options: &mut Options, response: &Response, info: &Info) {
+fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info: &Info) {
     if response.drag_delta().x != 0.0 {
         options.sideways_pan_in_points += response.drag_delta().x as f64;
         options.zoom_to_relative_ns_range = None;
@@ -298,7 +301,7 @@ fn interact_with_canvas(options: &mut Options, response: &Response, info: &Info)
 }
 
 fn ui_canvas(
-    options: &mut Options,
+    options: &mut TimelineOptions,
     info: &Info,
     timeline: &Timeline,
     (min_ns, max_ns): (i64, i64),
@@ -407,7 +410,7 @@ fn ui_canvas(
 
 fn paint_event(
     info: &Info,
-    options: &mut Options,
+    options: &mut TimelineOptions,
     // range: Range<Instant>,
     // event: &eventfull_core::Event,
     segment: Segment,
@@ -458,7 +461,7 @@ fn paint_event(
 
 fn paint_event_inner(
     info: &Info,
-    options: &mut Options,
+    options: &mut TimelineOptions,
     // range: Range<Instant>,
     // event: &eventfull_core::Event,
     segment: Segment,
@@ -497,7 +500,7 @@ fn paint_event_inner(
                 // options
                 //     .scope_name_filter
                 //     .set_filter(scope_details.name().to_string());
-                println!("Set filter");
+                debug!("Set filter");
             }
         }
     } else if is_hovered && info.response.clicked() {
@@ -508,7 +511,7 @@ fn paint_event_inner(
         //         scope_data.stop_ns() - info.start_ns,
         //     ),
         // ));
-        println!("Highlight one");
+        debug!("Highlight one");
     }
 
     let rect_color = if is_hovered {
@@ -586,7 +589,12 @@ fn paint_event_inner(
     }
 }
 
-fn paint_timeline(info: &Info, canvas: Rect, options: &Options, start_ns: i64) -> Vec<Shape> {
+fn paint_timeline(
+    info: &Info,
+    canvas: Rect,
+    options: &TimelineOptions,
+    start_ns: i64,
+) -> Vec<Shape> {
     let mut shapes = vec![];
 
     if options.canvas_width_ns <= 0.0 {
@@ -605,7 +613,7 @@ fn paint_timeline(info: &Info, canvas: Rect, options: &Options, start_ns: i64) -
     let max_lines = canvas.width() as f64 / 4.0;
     // let mut grid_spacing_ns = (options.grid_spacing_micros * 1_000.) as i64;
     let mut grid_spacing_ns = 1;
-    println!("\n* max_lines: {max_lines}, grid_spacing_ns: {grid_spacing_ns}");
+    trace!("\n* max_lines: {max_lines}, grid_spacing_ns: {grid_spacing_ns}");
     while options.canvas_width_ns / (grid_spacing_ns as f64) > max_lines {
         grid_spacing_ns *= 10;
     }
@@ -618,8 +626,8 @@ fn paint_timeline(info: &Info, canvas: Rect, options: &Options, start_ns: i64) -
     let medium_alpha = remap_clamp(zoom_factor, 0.0..=1.0, 0.1..=0.5);
     let tiny_alpha = remap_clamp(zoom_factor, 0.0..=1.0, 0.0..=0.1);
 
-    println!("* grid_spacing_ns adj: {grid_spacing_ns}, num_tiny_lines: {num_tiny_lines}");
-    // println!("* zoom_factor: {zoom_factor}, big_alpha: {big_alpha}, medium_alpha: {medium_alpha}, tiny_alpha: {tiny_alpha}");
+    trace!("* grid_spacing_ns adj: {grid_spacing_ns}, num_tiny_lines: {num_tiny_lines}");
+    // trace!("* zoom_factor: {zoom_factor}, big_alpha: {big_alpha}, medium_alpha: {medium_alpha}, tiny_alpha: {tiny_alpha}");
 
     let mut grid_ns = 0i64;
 
@@ -628,7 +636,7 @@ fn paint_timeline(info: &Info, canvas: Rect, options: &Options, start_ns: i64) -
     loop {
         let line_x = info.point_from_ns(options, start_ns + grid_ns);
         // if i < 5 {
-        //     println!("line_x: {line_x}");
+        //     trace!("line_x: {line_x}");
         //     i += 1;
         // }
         if line_x > canvas.max.x as f64 {
@@ -700,7 +708,7 @@ fn paint_timeline(info: &Info, canvas: Rect, options: &Options, start_ns: i64) -
         grid_ns += grid_spacing_ns;
         iters += 1;
     }
-    println!("* iters: {iters}, shapes: {}", shapes.len());
+    trace!("* iters: {iters}, shapes: {}", shapes.len());
 
     shapes
 }
