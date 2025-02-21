@@ -1,5 +1,5 @@
 [package]
-name = "eventfull-core"
+name = "eventfull_core"
 version = "0.1.0"
 edition = "2021"
 
