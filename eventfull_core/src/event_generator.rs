@@ -55,7 +55,7 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
                     event_time = Instant(event_time.0 + delay.0 as i64);
                 }
                 Delay::RandomInRange(smallest, biggest) => {
-                    let delay = rand::thread_rng().gen_range(smallest.0..biggest.0);
+                    let delay = rand::rng().random_range(smallest.0..biggest.0);
                     event_time = Instant(event_time.0 + delay as i64);
                 }
             }

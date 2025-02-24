@@ -167,11 +167,6 @@ impl TimelineView {
                 canvas.max.y = f32::INFINITY;
                 let response = ui.interact(canvas, ui.id().with("canvas"), Sense::click_and_drag());
 
-                // let (min_ns, max_ns) = if self.options.merge_scopes {
-                //     frames.merged_range_ns
-                // } else {
-                //     frames.raw_range_ns
-                // };
                 let min_ns = 0i64;
                 let max_ns = 1_000_000;
 
@@ -274,30 +269,6 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
             (0, info.stop_ns - info.start_ns),
         ));
     }
-
-    // if let Some((start_time, (start_ns, end_ns))) = options.zoom_to_relative_ns_range {
-    //     const ZOOM_DURATION: f32 = 0.75;
-    //     let t = (info.ctx.input(|i| i.time - start_time) as f32 / ZOOM_DURATION).min(1.0);
-    //
-    //     let canvas_width = response.rect.width();
-    //
-    //     let target_canvas_width_ns = (end_ns - start_ns) as f32;
-    //     let target_pan_in_points = -canvas_width * start_ns as f32 / target_canvas_width_ns;
-    //
-    //     options.canvas_width_ns = lerp(
-    //         options.canvas_width_ns.recip()..=target_canvas_width_ns.recip(),
-    //         t,
-    //     )
-    //         .recip();
-    //     options.sideways_pan_in_points =
-    //         lerp(options.sideways_pan_in_points..=target_pan_in_points, t);
-    //
-    //     if t >= 1.0 {
-    //         options.zoom_to_relative_ns_range = None;
-    //     }
-    //
-    //     info.ctx.request_repaint();
-    // }
 }
 
 fn ui_canvas(
@@ -339,97 +310,22 @@ fn ui_canvas(
                 let _ = paint_event(info, options, segment, 0, cursor_y);
             }
         }
-
-        // let max_depth = frames.threads[&thread_info].max_depth;
-        // let max_depth = 10;
-        // cursor_y += max_depth as f32 * (options.rect_height + options.spacing);
-        // }
-        // cursor_y += info.text_height; // Extra spacing between threads
     }
-
-    // for thread_info in 0..20 {
-    // let thread_visualization = options
-    //     .flamegraph_threads
-    //     .entry(thread_info.name.clone())
-    //     .or_default();
-    //
-    // if !thread_visualization.flamegraph_show {
-    //     continue;
-    // }
-
-    // let text_pos = pos2(info.canvas.min.x, cursor_y);
-
-    // paint_thread_info(
-    //     info,
-    //     &thread_info,
-    //     text_pos,
-    //     &mut thread_visualization.flamegraph_collapse,
-    // );
-
-    // draw on top of thread info background:
-    // info.painter.line_segment(
-    //     [
-    //         pos2(info.canvas.min.x, line_y),
-    //         pos2(info.canvas.max.x, line_y),
-    //     ],
-    //     Stroke::new(1.0, Rgba::from_white_alpha(0.5)),
-    // );
-
-    // if !thread_visualization.flamegraph_collapse {
-    // let mut paint_streams = || -> Result<()> {
-    // if options.merge_scopes {
-    //     for merge in &frames.threads[&thread_info].merged_scopes {
-    //         paint_merge_scope(info, options, 0, merge, 0, cursor_y);
-    //     }
-    // } else {
-    //     for stream_info in &frames.threads[&thread_info].streams {
-    //         let top_scopes = Reader::from_start(&stream_info.stream).read_top_scopes()?;
-    // for scope in 1..500 {
-    //     paint_track(info, options, (), scope, 0, cursor_y);
-    // }
-    // }
-    // }
-    //     Ok(())
-    // };
-
-    // if let Err(err) = paint_streams() {
-    //     let text = format!("Profiler stream error: {err:?}");
-    //     info.painter.text(
-    //         pos2(info.canvas.min.x, cursor_y),
-    //         Align2::LEFT_TOP,
-    //         text,
-    //         info.font_id.clone(),
-    //         ERROR_COLOR,
-    //     );
-    // }
-
-    // }
-
     cursor_y
 }
 
 fn paint_event(
     info: &Info,
     options: &mut TimelineOptions,
-    // range: Range<Instant>,
-    // event: &eventfull_core::Event,
     segment: Segment,
     depth: usize,
     min_y: f32,
 ) -> Result<PaintResult, &'static str> {
     let top_y = min_y + (depth as f32) * (options.rect_height + options.spacing);
 
-    // let start = range.start.0;
-    // let stop = range.end.0;
     let result = paint_event_inner(info, options, segment.clone(), top_y);
 
     if result != PaintResult::Culled {
-        // let mut num_children = 0;
-        // for child_scope in Reader::with_offset(stream, scope.child_begin_position)? {
-        //     paint_scope(info, options, stream, &child_scope?, depth + 1, min_y)?;
-        //     num_children += 1;
-        // }
-
         if result == PaintResult::Hovered {
             // let Some(scope_details) = info.scope_collection.fetch_by_id(&scope.id) else {
             //     return Ok(PaintResult::Culled);
@@ -439,13 +335,6 @@ fn paint_event(
                 info.layer_id,
                 Id::new("puffin_profiler_tooltip"),
                 |ui| {
-                    // paint_scope_details(ui, scope.id, scope.record.data, scope_details);
-                    //
-                    // ui.monospace(format!(
-                    //     "duration: {:7.3} ms",
-                    //     to_ms(scope.record.duration_ns)
-                    // ));
-                    // ui.monospace(format!("children: {num_children:3}"));
                     let text = match segment {
                         Segment::Single { .. } => "Event: single",
                         Segment::Group { .. } => "Event: group",

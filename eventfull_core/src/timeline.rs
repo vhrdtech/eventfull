@@ -4,7 +4,7 @@ use postage::prelude::{Sink, Stream};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{error, trace, Event};
+use tracing::{error, trace};
 
 /// Timeline is a collection of tracks, where each track represents a time series of events.
 #[derive(Clone)]

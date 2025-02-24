@@ -223,6 +223,7 @@ impl Segment {
         (self.range().end().0 - self.range().start().0) as u64
     }
 
+    #[cfg(test)]
     fn group(range: RangeInclusive<i64>, count: u32, flags: u32) -> Self {
         Segment::Group {
             range: Instant(*range.start())..=Instant(*range.end()),
@@ -231,6 +232,7 @@ impl Segment {
         }
     }
 
+    #[cfg(test)]
     fn single(range: RangeInclusive<i64>, flags: u32) -> Self {
         Segment::Single {
             range: Instant(*range.start())..=Instant(*range.end()),

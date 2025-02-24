@@ -38,25 +38,25 @@ pub(crate) fn clamp_to_range(
     *start..=*end
 }
 
-/// Linearly remap a timestamp from time range to index range,
-/// so that when `x <= from.start()` returns `to.start()` and when `x >= from.end()` returns `to.end()`.
-pub(crate) fn remap_clamp(
-    x: Instant,
-    from: impl Into<RangeInclusive<Instant>>,
-    to: impl Into<RangeInclusive<usize>>,
-) -> usize {
-    let from = from.into();
-    let to = to.into();
-    if x <= *from.start() {
-        *to.start()
-    } else if x >= *from.end() {
-        *to.end()
-    } else {
-        let to_span = (to.end() - to.start()) as i64;
-        let t = (to_span * (x.0 - from.start().0)) / (from.end().0 - from.start().0);
-        usize::try_from(t).unwrap()
-    }
-}
+// Linearly remap a timestamp from time range to index range,
+// so that when `x <= from.start()` returns `to.start()` and when `x >= from.end()` returns `to.end()`.
+// pub(crate) fn remap_clamp(
+//     x: Instant,
+//     from: impl Into<RangeInclusive<Instant>>,
+//     to: impl Into<RangeInclusive<usize>>,
+// ) -> usize {
+//     let from = from.into();
+//     let to = to.into();
+//     if x <= *from.start() {
+//         *to.start()
+//     } else if x >= *from.end() {
+//         *to.end()
+//     } else {
+//         let to_span = (to.end() - to.start()) as i64;
+//         let t = (to_span * (x.0 - from.start().0)) / (from.end().0 - from.start().0);
+//         usize::try_from(t).unwrap()
+//     }
+// }
 
 #[cfg(test)]
 mod tests {
