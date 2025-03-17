@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use egui::emath::GuiRounding;
 use egui::{
     pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, LayerId, PointerButton, Rect, Response,
     Rgba, ScrollArea, Sense, Shape, Stroke, TextStyle, Ui,
@@ -15,15 +16,19 @@ use tracing::{debug, trace};
 pub struct TimelineView {
     // pub options: Options,
     frame_number: u32,
+    last_range: Option<Range<Instant>>,
 }
 
 impl Default for TimelineView {
     fn default() -> Self {
-        TimelineView { frame_number: 0 }
+        TimelineView {
+            frame_number: 0,
+            last_range: None,
+        }
     }
 }
 
-const ERROR_COLOR: Color32 = Color32::RED;
+// const ERROR_COLOR: Color32 = Color32::RED;
 const HOVER_COLOR: Rgba = Rgba::from_rgb(0.8, 0.8, 0.8);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,10 +154,11 @@ enum PaintResult {
 
 impl TimelineView {
     pub fn new() -> Self {
-        Self {
-            // options: Default::default(),
-            frame_number: 0,
-        }
+        Default::default()
+    }
+
+    pub fn range(&self) -> &Option<Range<Instant>> {
+        &self.last_range
     }
 
     pub fn ui(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, ui: &mut Ui) {
@@ -162,7 +168,7 @@ impl TimelineView {
             ui.visuals_mut().clip_rect_margin = 0.0;
 
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
-            ScrollArea::vertical().show_viewport(ui, |ui, viewport| {
+            ScrollArea::vertical().show_viewport(ui, |ui, _viewport| {
                 let mut canvas = ui.available_rect_before_wrap();
                 canvas.max.y = f32::INFINITY;
                 let response = ui.interact(canvas, ui.id().with("canvas"), Sense::click_and_drag());
@@ -184,6 +190,7 @@ impl TimelineView {
                     // scope_collection,
                 };
 
+                self.last_range = Some(options.span_ns(&info));
                 if self.frame_number % 6 == 0 {
                     // trace!("viewport: {viewport}");
                     trace!("sideways_pan: {}", options.sideways_pan_in_points);
@@ -460,7 +467,7 @@ fn paint_event_inner(
             start_x as f32 + 4.0,
             top_y + 0.5 * (options.rect_height - info.text_height),
         );
-        let pos = painter.round_pos_to_pixels(pos);
+        let pos = pos.round_to_pixels(painter.pixels_per_point());
         const TEXT_COLOR: Color32 = Color32::BLACK;
         painter.text(
             pos,

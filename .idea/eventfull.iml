@@ -5,6 +5,8 @@
       <sourceFolder url="file://$MODULE_DIR$/eventfull_table/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/eventfull_timeline/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/eventfull_core/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/eventfull_timeline/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/examples/basic_timeline_view/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

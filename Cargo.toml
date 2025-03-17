@@ -5,4 +5,5 @@ members = [
     "eventfull_core",
     #    "eventfull_table",
     "eventfull_timeline",
+    "examples/*"
 ]

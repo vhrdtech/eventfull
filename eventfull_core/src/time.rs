@@ -1,4 +1,5 @@
-use std::fmt::{Debug, Formatter};
+use human_repr::HumanDuration;
+use std::fmt::{Debug, Display, Formatter};
 use std::ops::{Add, RangeInclusive, Sub};
 
 /// Instant represent a point in time, stored in `i64` nanoseconds.
@@ -29,7 +30,12 @@ impl Duration {
 
 impl Debug for Instant {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}ns", self.0)
+        if f.alternate() {
+            let secs = (self.0 as f32) / 1e9;
+            write!(f, "{}", secs.human_duration())
+        } else {
+            write!(f, "{}ns", self.0)
+        }
     }
 }
 
