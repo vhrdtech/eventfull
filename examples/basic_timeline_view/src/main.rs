@@ -1,5 +1,9 @@
+use eframe::Frame;
+use egui::Ui;
 use eventfull_core::{Instant, Timeline, Track, TrackId, Ty};
 use eventfull_timeline::{TimelineOptions, TimelineView};
+use human_repr::HumanDuration;
+use rand::random_range;
 
 struct TimelineViewBasicExample {
     timeline: Timeline,
@@ -9,15 +13,24 @@ struct TimelineViewBasicExample {
 
 impl Default for TimelineViewBasicExample {
     fn default() -> Self {
-        let mut track = Track::new(TrackId("track_a".into()), Ty::ByteBuffer, 1024, 1024 * 1024);
-        track.insert(Instant(0)..=Instant(5), b"data instant 0", 0);
-        track.insert(Instant(10)..=Instant(15), b"data instant 10", 0);
-        track.insert(Instant(20)..=Instant(25), b"data instant 20", 0);
-        track.insert(Instant(30)..=Instant(35), b"data instant 30", 0);
-        track.insert(Instant(100)..=Instant(105), b"data instant 100", 0);
+        let create_track = |name: String| {
+            let mut track = Track::new(TrackId(name.clone()), Ty::Utf8String, 1024, 1024 * 1024);
+            let mut start = 0;
+            for _ in 0..1000 {
+                track.insert(
+                    Instant(start)..=Instant(start + 5),
+                    format!("track {name} data {start}").as_bytes(),
+                    1 << random_range(0..=31),
+                );
+                start += random_range(10..100);
+            }
+            track
+        };
 
         let mut timeline = Timeline::new();
-        timeline.push_track(track);
+        for i in 0..30 {
+            timeline.push_track(create_track(format!("track_{}", i)));
+        }
 
         Self {
             timeline,
@@ -28,7 +41,7 @@ impl Default for TimelineViewBasicExample {
 }
 
 impl eframe::App for TimelineViewBasicExample {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("MenuBar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.separator();
@@ -38,16 +51,35 @@ impl eframe::App for TimelineViewBasicExample {
         });
         egui::TopBottomPanel::bottom("BottomPanel").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("span:");
-                if let Some(span) = self.view.range() {
-                    ui.label(format!("{:#?}", span));
-                }
+                self.bottom_panel_stats(frame, ui);
             });
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             self.view.ui(&mut self.timeline, &mut self.options, ui);
         });
+    }
+}
+
+impl TimelineViewBasicExample {
+    fn bottom_panel_stats(&self, frame: &mut Frame, ui: &mut Ui) {
+        ui.label("span:");
+        if let Some(span) = self.view.range() {
+            ui.label(format!("{:#?}", span));
+        }
+        ui.separator();
+
+        ui.label("render time:");
+        let whole_frame = frame.info().cpu_usage;
+        if let (Some(timeline), Some(whole_frame)) = (self.view.paint_duration(), whole_frame) {
+            let timeline = timeline.as_micros() as f32 / 1e6;
+            ui.label(format!(
+                "P: {}({:.01}%) T: {}",
+                timeline.human_duration(),
+                (timeline / whole_frame) * 100.0,
+                whole_frame.human_duration()
+            ));
+        }
     }
 }
 

@@ -5,10 +5,10 @@ use std::ops::Range;
 use egui::emath::GuiRounding;
 use egui::{
     pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, LayerId, PointerButton, Rect, Response,
-    Rgba, ScrollArea, Sense, Shape, Stroke, TextStyle, Ui,
+    Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui,
 };
 use eventfull_core::segmentation::Segment;
-use eventfull_core::{Duration, Instant, Timeline};
+use eventfull_core::{Duration, Instant, Timeline, Track, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, trace};
@@ -16,14 +16,20 @@ use tracing::{debug, trace};
 pub struct TimelineView {
     // pub options: Options,
     frame_number: u32,
+    panel_expanded: bool,
+
     last_range: Option<Range<Instant>>,
+    paint_took: Option<core::time::Duration>,
 }
 
 impl Default for TimelineView {
     fn default() -> Self {
         TimelineView {
             frame_number: 0,
+            panel_expanded: true,
+
             last_range: None,
+            paint_took: None,
         }
     }
 }
@@ -91,7 +97,7 @@ impl Default for TimelineOptions {
 }
 
 /// Context for painting a frame.
-struct Info {
+struct PaintContext {
     ctx: egui::Context,
     /// Bounding box of canvas in points:
     canvas: Rect,
@@ -112,7 +118,7 @@ struct Info {
     // scope_collection: &'a ScopeCollection,
 }
 
-impl Info {
+impl PaintContext {
     // fn point_from_ns(&self, options: &Options, ns: i64) -> f32 {
     //     self.canvas.min.x
     //         + options.sideways_pan_in_points
@@ -137,7 +143,7 @@ impl Info {
 }
 
 impl TimelineOptions {
-    fn span_ns(&self, info: &Info) -> Range<Instant> {
+    fn span_ns(&self, info: &PaintContext) -> Range<Instant> {
         let ns_per_pt = self.canvas_width_ns / info.canvas.width() as f64;
         let t1 = (ns_per_pt * (-self.sideways_pan_in_points)) as i64;
         let t2 = t1 + self.canvas_width_ns as i64;
@@ -161,6 +167,10 @@ impl TimelineView {
         &self.last_range
     }
 
+    pub fn paint_duration(&self) -> Option<core::time::Duration> {
+        self.paint_took
+    }
+
     pub fn ui(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, ui: &mut Ui) {
         timeline.process_events();
 
@@ -168,6 +178,24 @@ impl TimelineView {
             ui.visuals_mut().clip_rect_margin = 0.0;
 
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
+
+            SidePanel::left("timeline_view_side_panel") // TODO: mix in view id as well
+                .resizable(false)
+                // .default_width(100.0)
+                .width_range(10.0..=200.0)
+                .show_inside(ui, |ui| {
+                    ui.toggle_value(&mut self.panel_expanded, "E");
+                    if self.panel_expanded {
+                        let mut r = ui.max_rect();
+                        r.set_width(100.0);
+                        r.set_height(20.0);
+                        ui.allocate_rect(r, Sense::empty());
+                        ui.label("Panel expanded");
+                    } else {
+                        ui.label("P");
+                    }
+                });
+
             ScrollArea::vertical().show_viewport(ui, |ui, _viewport| {
                 let mut canvas = ui.available_rect_before_wrap();
                 canvas.max.y = f32::INFINITY;
@@ -176,7 +204,7 @@ impl TimelineView {
                 let min_ns = 0i64;
                 let max_ns = 1_000_000;
 
-                let info = Info {
+                let info = PaintContext {
                     ctx: ui.ctx().clone(),
                     canvas,
                     response,
@@ -184,10 +212,8 @@ impl TimelineView {
                     text_height: 15.0, // TODO
                     start_ns: 0,
                     stop_ns: 1_000_000,
-                    // num_frames: frames.frames.len(),
                     layer_id: ui.layer_id(),
                     font_id: TextStyle::Body.resolve(ui.style()),
-                    // scope_collection,
                 };
 
                 self.last_range = Some(options.span_ns(&info));
@@ -197,12 +223,6 @@ impl TimelineView {
                     trace!("canvas width: {}", info.canvas.width());
                     trace!("canvas_width_ns: {}", options.canvas_width_ns);
                     trace!("canvas min x: {}", info.canvas.min.x);
-                    let range = options.span_ns(&info);
-                    trace!(
-                        "span ms: {} .. {}",
-                        (range.start.0 as f32) / 1e6,
-                        (range.end.0 as f32) / 1e6
-                    );
                     // trace!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
                 }
                 //
@@ -219,7 +239,7 @@ impl TimelineView {
 
                 let paint_start = std::time::Instant::now();
                 let max_y = ui_canvas(options, &info, timeline, (min_ns, max_ns));
-                let _paint_took = std::time::Instant::now() - paint_start;
+                self.paint_took = Some(std::time::Instant::now() - paint_start);
                 // trace!("paint took: {}ms", _paint_took.as_millis());
 
                 let mut used_rect = canvas;
@@ -238,7 +258,7 @@ impl TimelineView {
     }
 }
 
-fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info: &Info) {
+fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info: &PaintContext) {
     if response.drag_delta().x != 0.0 {
         options.sideways_pan_in_points += response.drag_delta().x as f64;
         options.zoom_to_relative_ns_range = None;
@@ -280,7 +300,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 
 fn ui_canvas(
     options: &mut TimelineOptions,
-    info: &Info,
+    info: &PaintContext,
     timeline: &Timeline,
     (min_ns, max_ns): (i64, i64),
 ) -> f32 {
@@ -314,7 +334,7 @@ fn ui_canvas(
             //     paint_event(info, options, range, event, 0, cursor_y);
             // }
             for segment in track.segmented_iter(minimum_width, visible_range.clone()) {
-                let _ = paint_event(info, options, segment, 0, cursor_y);
+                let _ = paint_event(info, options, &track, segment, 0, cursor_y);
             }
         }
     }
@@ -322,15 +342,16 @@ fn ui_canvas(
 }
 
 fn paint_event(
-    info: &Info,
+    info: &PaintContext,
     options: &mut TimelineOptions,
+    track: &Track,
     segment: Segment,
     depth: usize,
     min_y: f32,
 ) -> Result<PaintResult, &'static str> {
     let top_y = min_y + (depth as f32) * (options.rect_height + options.spacing);
 
-    let result = paint_event_inner(info, options, segment.clone(), top_y);
+    let result = paint_event_inner(info, options, track, segment.clone(), top_y);
 
     if result != PaintResult::Culled {
         if result == PaintResult::Hovered {
@@ -340,13 +361,30 @@ fn paint_event(
             egui::show_tooltip_at_pointer(
                 &info.ctx,
                 info.layer_id,
-                Id::new("puffin_profiler_tooltip"),
+                Id::new("eventfull_tooltip"),
                 |ui| {
-                    let text = match segment {
-                        Segment::Single { .. } => "Event: single",
-                        Segment::Group { .. } => "Event: group",
+                    match segment {
+                        Segment::Single { key, flags, .. } => {
+                            ui.label(format!("{key:?}"));
+                            ui.label(format!("flags: {:032b}", flags));
+                            let (_range, data, _flags) = track.get(key).unwrap();
+                            let data = if track.ty() == Ty::Utf8String {
+                                format!(
+                                    "str: {} '{}'",
+                                    data.len(),
+                                    core::str::from_utf8(data).unwrap()
+                                )
+                            } else {
+                                format!("bytes: {} {data:02x?}", data.len())
+                            };
+                            ui.add(egui::Label::new(data).wrap_mode(TextWrapMode::Extend));
+                        }
+                        Segment::Group { count, flags, .. } => {
+                            ui.label(format!("Event group {}", count));
+                            ui.label(format!("flags: {:032b}", flags));
+                        }
                     };
-                    ui.monospace(text);
+                    // ui.monospace(text);
                 },
             );
         }
@@ -356,10 +394,11 @@ fn paint_event(
 }
 
 fn paint_event_inner(
-    info: &Info,
+    info: &PaintContext,
     options: &mut TimelineOptions,
     // range: Range<Instant>,
     // event: &eventfull_core::Event,
+    _track: &Track,
     segment: Segment,
     top_y: f32,
 ) -> PaintResult {
@@ -413,12 +452,17 @@ fn paint_event_inner(
     let rect_color = if is_hovered {
         HOVER_COLOR
     } else {
-        if matches!(segment, Segment::Single { .. }) {
-            Rgba::from(Color32::RED)
+        let flags = segment.flags();
+        let color = if flags & 1 != 0 {
+            Color32::RED
+        } else if flags & (1 << 1) != 0 {
+            Color32::YELLOW
+        } else if flags & (1 << 2) != 0 {
+            Color32::GREEN
         } else {
-            // color_from_duration(scope_data.duration_ns)
-            color_from_duration((range.end().0 - range.start().0) as u64)
-        }
+            Color32::LIGHT_GRAY
+        };
+        Rgba::from(color)
     };
 
     let min_width = options.min_width;
@@ -486,7 +530,7 @@ fn paint_event_inner(
 }
 
 fn paint_timeline(
-    info: &Info,
+    info: &PaintContext,
     canvas: Rect,
     options: &TimelineOptions,
     start_ns: i64,
