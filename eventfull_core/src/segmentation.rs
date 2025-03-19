@@ -1,4 +1,4 @@
-use crate::track::{TrackInner, TrackIter, TrackPiece};
+use crate::track::{EntryKey, TrackInner, TrackIter, TrackPiece};
 use crate::{Duration, Instant};
 use std::ops::RangeInclusive;
 
@@ -30,6 +30,7 @@ pub enum Segment {
     },
     Single {
         range: RangeInclusive<Instant>,
+        key: EntryKey,
         flags: u32,
     },
 }
@@ -43,14 +44,14 @@ impl<'a> SegmentedTrackIter<'a> {
 
     fn next_impl(&mut self) -> Option<Segment> {
         if let Some(main_iter) = &mut self.main_iter {
-            if let Some((range, _, flags)) = main_iter.next() {
-                return Some(Segment::Single { range, flags });
+            if let Some((range, key, _, flags)) = main_iter.next() {
+                return Some(Segment::Single { range, key, flags });
             } else {
                 self.main_iter = None;
             }
         }
         if let Some(segmented_iter) = &mut self.segmented_iter {
-            if let Some((range, state, flags)) = segmented_iter.next() {
+            if let Some((range, _, state, flags)) = segmented_iter.next() {
                 let state = u32::from_be_bytes(state.try_into().expect("internal error"));
                 return if state == STATE_BYPASS {
                     self.main_iter = Some(self.main_track.iter(range));
@@ -162,12 +163,12 @@ pub(crate) fn force_new_segmented_piece(
     segmented: &mut [(Duration, TrackInner)],
 ) {
     for (_, segmented_track) in segmented {
-        if let Some(last_piece) = segmented_track.pieces.last_mut() {
+        if let Some((last_piece, _key)) = segmented_track.pieces.last_mut() {
             match last_piece {
-                TrackPiece::NonPeriodicComplex {
+                TrackPiece::NonPeriodicVariableSize {
                     starts, ends, data, ..
                 }
-                | TrackPiece::NonPeriodicPrimitive {
+                | TrackPiece::NonPeriodicFixedSize {
                     starts, ends, data, ..
                 } => {
                     starts.shrink_to_fit();
@@ -175,7 +176,11 @@ pub(crate) fn force_new_segmented_piece(
                         ends.shrink_to_fit();
                     }
                     data.shrink_to_fit();
-                    if let TrackPiece::NonPeriodicComplex { data_size, .. } = last_piece {
+                    if let TrackPiece::NonPeriodicVariableSize {
+                        data_offsets: data_size,
+                        ..
+                    } = last_piece
+                    {
                         data_size.shrink_to_fit();
                     }
                 }
@@ -219,6 +224,12 @@ impl Segment {
         }
     }
 
+    pub fn flags(&self) -> u32 {
+        match self {
+            Segment::Group { flags, .. } | Segment::Single { flags, .. } => *flags,
+        }
+    }
+
     fn width(&self) -> u64 {
         (self.range().end().0 - self.range().start().0) as u64
     }
@@ -233,9 +244,10 @@ impl Segment {
     }
 
     #[cfg(test)]
-    fn single(range: RangeInclusive<i64>, flags: u32) -> Self {
+    fn single(range: RangeInclusive<i64>, key: EntryKey, flags: u32) -> Self {
         Segment::Single {
             range: Instant(*range.start())..=Instant(*range.end()),
+            key,
             flags,
         }
     }
@@ -244,6 +256,7 @@ impl Segment {
 #[cfg(test)]
 mod tests {
     use crate::segmentation::Segment;
+    use crate::track::ek;
     use crate::{Duration, Instant, Track, TrackId, Ty};
 
     /// Check that events get grouped and that flags are logically ORed within a group
@@ -279,10 +292,13 @@ mod tests {
         assert!(iter.segmented_iter.is_some());
         assert_eq!(iter.next(), Some(Segment::group(0..=4, 5, 0b1011)));
         assert_eq!(iter.next(), Some(Segment::group(30..=37, 5, 0b1001)));
-        assert_eq!(iter.next(), Some(Segment::single(50..=50, 0)));
+        assert_eq!(iter.next(), Some(Segment::single(50..=50, ek(0, 10), 0)));
         assert!(iter.main_iter.is_some());
-        assert_eq!(iter.next(), Some(Segment::single(61..=61, 0b1)));
-        assert_eq!(iter.next(), Some(Segment::single(100..=100, 0b1)));
+        assert_eq!(iter.next(), Some(Segment::single(61..=61, ek(0, 11), 0b1)));
+        assert_eq!(
+            iter.next(),
+            Some(Segment::single(100..=100, ek(0, 12), 0b1))
+        );
 
         // This event should technically be in the next group, but it's not that important,
         // because segmented iter is used as a rendering optimization, and it saves some compute time.
@@ -305,11 +321,14 @@ mod tests {
         let mut iter = track.segmented_iter(Duration(5), ..);
         assert!(iter.main_iter.is_some());
         assert!(iter.segmented_iter.is_none());
-        assert_eq!(iter.next(), Some(Segment::single(10..=10, 0b101)));
-        assert_eq!(iter.next(), Some(Segment::single(30..=30, 0b1000)));
-        assert_eq!(iter.next(), Some(Segment::single(50..=50, 0b1)));
-        assert_eq!(iter.next(), Some(Segment::single(70..=70, 0b11)));
-        assert_eq!(iter.next(), Some(Segment::single(90..=90, 0)));
+        assert_eq!(iter.next(), Some(Segment::single(10..=10, ek(0, 0), 0b101)));
+        assert_eq!(
+            iter.next(),
+            Some(Segment::single(30..=30, ek(0, 1), 0b1000))
+        );
+        assert_eq!(iter.next(), Some(Segment::single(50..=50, ek(0, 2), 0b1)));
+        assert_eq!(iter.next(), Some(Segment::single(70..=70, ek(0, 3), 0b11)));
+        assert_eq!(iter.next(), Some(Segment::single(90..=90, ek(0, 4), 0)));
         assert!(iter.next().is_none());
     }
 

@@ -1,5 +1,5 @@
 use human_repr::HumanDuration;
-use std::fmt::{Debug, Display, Formatter};
+use std::fmt::{Debug, Formatter};
 use std::ops::{Add, RangeInclusive, Sub};
 
 /// Instant represent a point in time, stored in `i64` nanoseconds.

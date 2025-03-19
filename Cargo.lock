@@ -465,6 +465,8 @@ dependencies = [
  "egui",
  "eventfull_core",
  "eventfull_timeline",
+ "human-repr",
+ "rand 0.9.0",
 ]
 
 [[package]]

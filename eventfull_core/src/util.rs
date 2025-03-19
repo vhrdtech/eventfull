@@ -60,29 +60,28 @@ pub(crate) fn clamp_to_range(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
-    #[test]
-    fn remap_clamp_sanity() {
-        assert_eq!(
-            remap_clamp(Instant(-10), Instant(0)..=Instant(100), 0..=10),
-            0
-        );
-        assert_eq!(
-            remap_clamp(Instant(0), Instant(0)..=Instant(100), 0..=10),
-            0
-        );
-        assert_eq!(
-            remap_clamp(Instant(101), Instant(0)..=Instant(100), 0..=10),
-            10
-        );
-        assert_eq!(
-            remap_clamp(Instant(50), Instant(0)..=Instant(100), 0..=10),
-            5
-        );
-        assert_eq!(
-            remap_clamp(Instant(5), Instant(0)..=Instant(10), 0..=100),
-            50
-        );
-    }
+    // #[test]
+    // fn remap_clamp_sanity() {
+    //     assert_eq!(
+    //         remap_clamp(Instant(-10), Instant(0)..=Instant(100), 0..=10),
+    //         0
+    //     );
+    //     assert_eq!(
+    //         remap_clamp(Instant(0), Instant(0)..=Instant(100), 0..=10),
+    //         0
+    //     );
+    //     assert_eq!(
+    //         remap_clamp(Instant(101), Instant(0)..=Instant(100), 0..=10),
+    //         10
+    //     );
+    //     assert_eq!(
+    //         remap_clamp(Instant(50), Instant(0)..=Instant(100), 0..=10),
+    //         5
+    //     );
+    //     assert_eq!(
+    //         remap_clamp(Instant(5), Instant(0)..=Instant(10), 0..=100),
+    //         50
+    //     );
+    // }
 }

@@ -1,3 +1,4 @@
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Ty {
     Unit,
     Number {
@@ -35,7 +36,7 @@ impl Ty {
         }
     }
 
-    pub fn is_complex(&self) -> bool {
+    pub fn is_variable_size(&self) -> bool {
         match self {
             Ty::Unit => false,
             Ty::Number { .. } => false,
@@ -44,7 +45,7 @@ impl Ty {
         }
     }
 
-    pub fn len(&self) -> Option<usize> {
+    pub fn fixed_len(&self) -> Option<usize> {
         match self {
             Ty::Unit => Some(0),
             Ty::Number { bits, .. } => Some(*bits as usize / 8),
