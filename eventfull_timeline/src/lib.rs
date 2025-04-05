@@ -584,7 +584,7 @@ fn paint_timeline(
         }
 
         if canvas.min.x as f64 <= line_x {
-            let big_line = grid_ns % (grid_spacing_ns * 100) == 0;
+            let big_line = grid_ns % (grid_spacing_ns * 100) == 0; // TODO: panicks: attempt to multiply with overflow
             let medium_line = grid_ns % (grid_spacing_ns * 10) == 0;
 
             let line_alpha = if big_line {
@@ -675,6 +675,7 @@ fn grid_text(grid_ns: i64) -> String {
     // }
 }
 
+#[allow(dead_code)]
 fn color_from_duration(ns: u64) -> Rgba {
     let ms = (ns / 1_000_000) as f32;
     // Brighter = more time.

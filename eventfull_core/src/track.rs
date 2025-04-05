@@ -6,6 +6,8 @@ use crate::Duration;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Track is a collection of time ranges and associated data.
 /// Track can be iterated with a time range query, yielding respective time ranges and data.
@@ -159,6 +161,10 @@ impl Track {
         }
     }
 
+    pub fn into_shared(self) -> Arc<RwLock<Self>> {
+        Arc::new(RwLock::new(self))
+    }
+
     /// Insert time range with associated data onto this Track. Only two cases are supported:
     /// * appending to the end;
     /// * appending to the end of a chunk of events that is not at the end.
@@ -297,6 +303,7 @@ impl Track {
         Some(get_data(piece, key.entry_idx, self.inner.primitive_ty_len))
     }
 
+    #[cfg(test)]
     fn ek(key: u32, index: usize) -> EntryKey {
         EntryKey {
             piece_stable_key: PieceStableKey(key),
@@ -807,6 +814,16 @@ impl Debug for EntryKey {
             f,
             "EntryKey({}.{})",
             self.piece_stable_key.0, self.entry_idx
+        )
+    }
+}
+
+impl Debug for Track {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Track({} of {:?}, {}B, {} events)",
+            self.id.0, self.ty, self.stats.data_size_bytes, self.stats.event_count
         )
     }
 }

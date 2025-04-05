@@ -24,12 +24,14 @@ impl Default for TimelineViewBasicExample {
                 );
                 start += random_range(10..100);
             }
-            track
+            track.into_shared()
         };
 
         let mut timeline = Timeline::new();
         for i in 0..30 {
-            timeline.push_track(create_track(format!("track_{}", i)));
+            timeline
+                .try_push_track(create_track(format!("track_{}", i)))
+                .unwrap();
         }
 
         Self {

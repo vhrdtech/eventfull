@@ -6,6 +6,7 @@ pub mod track;
 pub mod ty;
 mod util;
 
+pub use postage;
 pub use time::{Duration, Instant};
 pub use timeline::Timeline;
 pub use track::{Track, TrackId};
