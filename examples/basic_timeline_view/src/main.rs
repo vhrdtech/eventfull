@@ -87,6 +87,13 @@ impl TimelineViewBasicExample {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    tracing_subscriber::registry()
+        .with(EnvFilter::from_default_env())
+        .init();
+
     use eframe::App;
 
     eframe::run_simple_native(

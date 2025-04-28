@@ -880,6 +880,7 @@ impl Debug for TrackStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ty::BinaryFormat;
 
     /// Sanity checks with fixed size data
     #[test]
@@ -922,7 +923,14 @@ mod tests {
     /// Sanity checks with variable length data
     #[test]
     fn non_periodic_variable_size() {
-        let mut track = Track::new(TrackId("test".into()), Ty::ByteBuffer, 1024, 8);
+        let mut track = Track::new(
+            TrackId("test".into()),
+            Ty::ByteBuffer {
+                format: BinaryFormat::Raw,
+            },
+            1024,
+            8,
+        );
         track.insert(Instant::delta(0), b"abcdef", 0);
         track.insert(Instant::delta(5), b"ghij", 0);
         track.insert(Instant::delta(10), b"klm", 0);

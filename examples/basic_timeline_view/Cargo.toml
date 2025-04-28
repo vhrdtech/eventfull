@@ -10,3 +10,4 @@ eventfull_core = { path = "../../eventfull_core" }
 eventfull_timeline = { path = "../../eventfull_timeline" }
 rand = "0.9"
 human-repr = "1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -11,7 +11,9 @@ pub enum Ty {
     //     unit: Option<SI>
     // },
     Utf8String,
-    ByteBuffer,
+    ByteBuffer {
+        format: BinaryFormat,
+    },
     // FixedByteBuffer,
     // Option(Box<Ty>),
     // Result(Box<Ty>, Box<Ty>),
@@ -19,6 +21,16 @@ pub enum Ty {
     // Map {},
     // Array {},
     // Vec {},
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+pub enum BinaryFormat {
+    Raw,
+    ShrinkWrap {
+        global_type_id: u32,
+        version_major: u32,
+        version_minor: u32,
+    },
 }
 
 impl Ty {
@@ -41,7 +53,7 @@ impl Ty {
             Ty::Unit => false,
             Ty::Number { .. } => false,
             Ty::Utf8String => true,
-            Ty::ByteBuffer => true,
+            Ty::ByteBuffer { .. } => true,
         }
     }
 
@@ -50,7 +62,7 @@ impl Ty {
             Ty::Unit => Some(0),
             Ty::Number { bits, .. } => Some(*bits as usize / 8),
             Ty::Utf8String => None,
-            Ty::ByteBuffer => None,
+            Ty::ByteBuffer { .. } => None,
         }
     }
 }

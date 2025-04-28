@@ -1,13 +1,16 @@
 //! Inspired by: https://github.com/EmbarkStudios/puffin.git
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use egui::emath::GuiRounding;
 use egui::{
-    pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, Label, LayerId, PointerButton, Rect,
-    Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui,
+    pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton,
+    Pos2, Rect, Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle,
+    TextWrapMode, Ui,
 };
 use eventfull_core::segmentation::Segment;
+use eventfull_core::ty::BinaryFormat;
 use eventfull_core::{Duration, Instant, Timeline, Track, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
@@ -20,7 +23,13 @@ pub struct TimelineView {
 
     last_range: Option<Range<Instant>>,
     paint_took: Option<core::time::Duration>,
+
+    tooltip_decoders: HashMap<BinaryFormat, TooltipDecoder>,
+    event_decoders: HashMap<BinaryFormat, EventDecoder>,
 }
+
+pub type TooltipDecoder = fn(bytes: &[u8], ui: &mut Ui);
+pub type EventDecoder = fn(bytes: &[u8], painter: &Painter, pos: Pos2, font_id: FontId);
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -30,6 +39,8 @@ impl Default for TimelineView {
 
             last_range: None,
             paint_took: None,
+            tooltip_decoders: Default::default(),
+            event_decoders: Default::default(),
         }
     }
 }
@@ -41,16 +52,12 @@ const HOVER_COLOR: Rgba = Rgba::from_rgb(0.8, 0.8, 0.8);
 #[serde(default)]
 // #[cfg_attr(feature = "serde", serde(default))]
 pub struct TimelineOptions {
-    // --------------------
-    // View:
     /// Controls zoom
     pub canvas_width_ns: f64,
 
     /// How much we have panned sideways:
-    pub sideways_pan_in_points: f64,
+    pub sideways_pan_points: f64,
 
-    // --------------------
-    // Visuals:
     /// Events shorter than this many points aren't painted
     pub cull_width: f32,
     /// Draw each item with at least this width (only makes sense if [`Self::cull_width`] is 0)
@@ -61,14 +68,11 @@ pub struct TimelineOptions {
     pub rounding: f32,
 
     pub frame_list_height: f32,
-    /// Distance between subsequent frames in the frame view.
+    /// Distance between later frames in the frame view.
     pub frame_width: f32,
 
-    /// Aggregate child scopes with the same id?
-    pub merge_scopes: bool,
-
     /// Set when user clicks a scope.
-    /// First part is `now()`, second is range.
+    /// The First part is `now()`, the second is range.
     zoom_to_relative_ns_range: Option<(f64, (i64, i64))>,
 }
 
@@ -76,7 +80,7 @@ impl Default for TimelineOptions {
     fn default() -> Self {
         Self {
             canvas_width_ns: 0.0,
-            sideways_pan_in_points: 0.0,
+            sideways_pan_points: 0.0,
 
             // cull_width: 0.5, // save some CPU?
             cull_width: 0.0, // no culling
@@ -88,8 +92,6 @@ impl Default for TimelineOptions {
 
             frame_list_height: 48.0,
             frame_width: 10.,
-
-            merge_scopes: false, // off, because it really only works well for single-threaded profiling
 
             zoom_to_relative_ns_range: None,
         }
@@ -105,10 +107,6 @@ struct PaintContext {
     response: Response,
     painter: egui::Painter,
     text_height: f32,
-    /// Time of first event
-    start_ns: i64,
-    /// Time of last event
-    stop_ns: i64,
     /// How many frames we are viewing
     // num_frames: usize,
     /// LayerId to use as parent for tooltips
@@ -127,11 +125,11 @@ impl PaintContext {
     //
     fn point_from_ns(&self, options: &TimelineOptions, ns: i64) -> f64 {
         let canvas_min_x = self.canvas.min.x as f64;
-        let sideways_pan_pt = options.sideways_pan_in_points;
+        let sideways_pan_pt = options.sideways_pan_points;
         let canvas_width = self.canvas.width() as f64;
         let pt = canvas_min_x
             + sideways_pan_pt
-            + canvas_width * ((ns - self.start_ns) as f64) / options.canvas_width_ns;
+            + canvas_width * ((ns - /*self.start_ns*/0) as f64) / options.canvas_width_ns;
         pt
         // pt as f32
     }
@@ -145,7 +143,7 @@ impl PaintContext {
 impl TimelineOptions {
     fn span_ns(&self, info: &PaintContext) -> Range<Instant> {
         let ns_per_pt = self.canvas_width_ns / info.canvas.width() as f64;
-        let t1 = (ns_per_pt * (-self.sideways_pan_in_points)) as i64;
+        let t1 = (ns_per_pt * (-self.sideways_pan_points)) as i64;
         let t2 = t1 + self.canvas_width_ns as i64;
         Instant(t1)..Instant(t2)
     }
@@ -213,28 +211,23 @@ impl TimelineView {
                 canvas.max.y = f32::INFINITY;
                 let response = ui.interact(canvas, ui.id().with("canvas"), Sense::click_and_drag());
 
-                let min_ns = 0i64;
-                let max_ns = 1_000_000;
-
-                let info = PaintContext {
+                let paint_cx = PaintContext {
                     ctx: ui.ctx().clone(),
                     canvas,
                     response,
                     painter: ui.painter_at(canvas),
                     text_height: 15.0, // TODO
-                    start_ns: 0,
-                    stop_ns: 1_000_000,
                     layer_id: ui.layer_id(),
                     font_id: TextStyle::Body.resolve(ui.style()),
                 };
 
-                self.last_range = Some(options.span_ns(&info));
+                self.last_range = Some(options.span_ns(&paint_cx));
                 if self.frame_number % 6 == 0 {
                     // trace!("viewport: {viewport}");
-                    trace!("sideways_pan: {}", options.sideways_pan_in_points);
-                    trace!("canvas width: {}", info.canvas.width());
+                    trace!("sideways_pan: {}", options.sideways_pan_points);
+                    trace!("canvas width: {}", paint_cx.canvas.width());
                     trace!("canvas_width_ns: {}", options.canvas_width_ns);
-                    trace!("canvas min x: {}", info.canvas.min.x);
+                    trace!("canvas min x: {}", paint_cx.canvas.min.x);
                     // trace!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
                 }
                 //
@@ -245,12 +238,18 @@ impl TimelineView {
                 //     ));
                 // }
 
-                interact_with_canvas(options, &info.response, &info);
+                interact_with_canvas(options, &paint_cx.response, &paint_cx);
 
-                let where_to_put_timeline = info.painter.add(Shape::Noop);
+                let where_to_put_grid = paint_cx.painter.add(Shape::Noop);
 
                 let paint_start = std::time::Instant::now();
-                let max_y = ui_canvas(options, &info, timeline, (min_ns, max_ns));
+                let max_y = paint_tracks(
+                    options,
+                    &paint_cx,
+                    timeline,
+                    &self.tooltip_decoders,
+                    &self.event_decoders,
+                );
                 self.paint_took = Some(std::time::Instant::now() - paint_start);
                 // trace!("paint took: {}ms", _paint_took.as_millis());
 
@@ -260,26 +259,33 @@ impl TimelineView {
                 // Fill out space that we don't use so that the `ScrollArea` doesn't collapse in height:
                 used_rect.max.y = used_rect.max.y.max(used_rect.min.y + available_height);
 
-                let timeline = paint_timeline(&info, used_rect, &options, min_ns);
-                info.painter
-                    .set(where_to_put_timeline, Shape::Vec(timeline));
+                let grid = paint_grid(&paint_cx, used_rect, &options);
+                paint_cx.painter.set(where_to_put_grid, Shape::Vec(grid));
 
                 ui.allocate_rect(used_rect, Sense::hover());
             });
         });
     }
+
+    pub fn add_binary_tooltip_decoder(&mut self, format: BinaryFormat, decoder: TooltipDecoder) {
+        self.tooltip_decoders.insert(format, decoder);
+    }
+
+    pub fn add_binary_event_decoder(&mut self, format: BinaryFormat, decoder: EventDecoder) {
+        self.event_decoders.insert(format, decoder);
+    }
 }
 
 fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info: &PaintContext) {
     if response.drag_delta().x != 0.0 {
-        options.sideways_pan_in_points += response.drag_delta().x as f64;
+        options.sideways_pan_points += response.drag_delta().x as f64;
         options.zoom_to_relative_ns_range = None;
     }
 
     if response.hovered() {
         // Sideways pan with e.g. a touch pad:
         if info.ctx.input(|i| i.smooth_scroll_delta.x != 0.0) {
-            options.sideways_pan_in_points += info.ctx.input(|i| i.smooth_scroll_delta.x as f64);
+            options.sideways_pan_points += info.ctx.input(|i| i.smooth_scroll_delta.x as f64);
             options.zoom_to_relative_ns_range = None;
         }
 
@@ -294,8 +300,8 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 
             if let Some(mouse_pos) = response.hover_pos() {
                 let zoom_center = (mouse_pos.x - info.canvas.min.x) as f64;
-                options.sideways_pan_in_points =
-                    (options.sideways_pan_in_points - zoom_center) * zoom_factor + zoom_center;
+                options.sideways_pan_points =
+                    (options.sideways_pan_points - zoom_center) * zoom_factor + zoom_center;
             }
             options.zoom_to_relative_ns_range = None;
         }
@@ -303,41 +309,40 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 
     if response.double_clicked() {
         // Reset view
-        options.zoom_to_relative_ns_range = Some((
-            info.ctx.input(|i| i.time),
-            (0, info.stop_ns - info.start_ns),
-        ));
+        options.zoom_to_relative_ns_range = Some((info.ctx.input(|i| i.time), (0, 0)));
     }
 }
 
-fn ui_canvas(
+fn paint_tracks(
     options: &mut TimelineOptions,
-    info: &PaintContext,
+    paint_cx: &PaintContext,
     timeline: &Timeline,
-    (min_ns, max_ns): (i64, i64),
+    tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
+    event_ui: &HashMap<BinaryFormat, EventDecoder>,
 ) -> f32 {
     if options.canvas_width_ns <= 0.0 {
-        options.canvas_width_ns = (max_ns - min_ns) as f64;
+        options.canvas_width_ns = 1000.0; // TODO: Remove??
         options.zoom_to_relative_ns_range = None;
     }
 
-    let visible_range = options.span_ns(info);
-    let ns_per_pt = (visible_range.end - visible_range.start).0 as f32 / info.canvas.width();
+    let visible_range = options.span_ns(paint_cx);
+    let ns_per_pt = (visible_range.end - visible_range.start).0 as f32 / paint_cx.canvas.width();
     let minimum_width = Duration((ns_per_pt * 2.0) as u64);
 
-    let mut cursor_y = info.canvas.top();
-    cursor_y += info.text_height; // Leave room for time labels
+    let mut cursor_y = paint_cx.canvas.top();
+    cursor_y += paint_cx.text_height; // Leave room for time labels
 
     for track_id in timeline.tracks() {
         cursor_y += 2.0;
-        cursor_y += info.text_height; // ?
+        cursor_y += paint_cx.text_height; // ?
 
         // TODO: Do not paint tracks that are not visible
-        // TODO: Do not paint events that are not visible
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
             for segment in track.segmented_iter(minimum_width, visible_range.clone()) {
-                let _ = paint_event(info, options, &track, segment, 0, cursor_y);
+                let _ = paint_event(
+                    paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui,
+                );
             }
         }
     }
@@ -351,10 +356,12 @@ fn paint_event(
     segment: Segment,
     depth: usize,
     min_y: f32,
+    tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
+    event_ui: &HashMap<BinaryFormat, EventDecoder>,
 ) -> Result<PaintResult, &'static str> {
     let top_y = min_y + (depth as f32) * (options.rect_height + options.spacing);
 
-    let result = paint_event_inner(info, options, track, segment.clone(), top_y);
+    let result = paint_event_inner(info, options, track, &segment, top_y, event_ui);
 
     if result != PaintResult::Culled {
         if result == PaintResult::Hovered {
@@ -371,16 +378,28 @@ fn paint_event(
                             ui.label(format!("{key:?}"));
                             ui.label(format!("flags: {:032b}", flags));
                             let (_range, data, _flags) = track.get(key).unwrap();
-                            let data = if track.ty() == Ty::Utf8String {
-                                format!(
-                                    "str: {} '{}'",
-                                    data.len(),
-                                    core::str::from_utf8(data).unwrap()
-                                )
-                            } else {
-                                format!("bytes: {} {data:02x?}", data.len())
-                            };
-                            ui.add(egui::Label::new(data).wrap_mode(TextWrapMode::Extend));
+                            match track.ty() {
+                                Ty::Unit => {}
+                                Ty::Number { .. } => {}
+                                Ty::Utf8String => {
+                                    if let Ok(s) = core::str::from_utf8(data) {
+                                        ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+                                    } else {
+                                        ui.colored_label(Color32::ORANGE, "Invalid UTF-8");
+                                    }
+                                }
+                                Ty::ByteBuffer { format } => match format {
+                                    BinaryFormat::Raw => {
+                                        let s = format!("bytes: {} {data:02x?}", data.len());
+                                        ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+                                    }
+                                    BinaryFormat::ShrinkWrap { .. } => {
+                                        if let Some(tooltip_ui) = tooltip_ui.get(&format) {
+                                            tooltip_ui(data, ui);
+                                        }
+                                    }
+                                },
+                            }
                         }
                         Segment::Group { count, flags, .. } => {
                             ui.label(format!("Event group {}", count));
@@ -397,22 +416,19 @@ fn paint_event(
 }
 
 fn paint_event_inner(
-    info: &PaintContext,
+    paint_cx: &PaintContext,
     options: &mut TimelineOptions,
-    // range: Range<Instant>,
-    // event: &eventfull_core::Event,
-    _track: &Track,
-    segment: Segment,
+    track: &Track,
+    segment: &Segment,
     top_y: f32,
+    event_ui: &HashMap<BinaryFormat, EventDecoder>,
 ) -> PaintResult {
-    // let start_x = info.point_from_ns(options, scope_data.start_ns);
-    // let stop_x = info.point_from_ns(options, scope_data.stop_ns());
     let range = segment.range();
-    let start_x = info.point_from_ns(options, range.start().0);
-    let stop_x = info.point_from_ns(options, range.end().0);
+    let start_x = paint_cx.point_from_ns(options, range.start().0);
+    let stop_x = paint_cx.point_from_ns(options, range.end().0);
 
-    if (info.canvas.max.x as f64) < start_x
-        || stop_x < (info.canvas.min.x as f64)
+    if (paint_cx.canvas.max.x as f64) < start_x
+        || stop_x < (paint_cx.canvas.min.x as f64)
         || stop_x - start_x < (options.cull_width as f64)
     {
         return PaintResult::Culled;
@@ -422,7 +438,7 @@ fn paint_event_inner(
 
     let rect = Rect::from_min_max(pos2(start_x as f32, top_y), pos2(stop_x as f32, bottom_y));
 
-    let is_hovered = if let Some(mouse_pos) = info.response.hover_pos() {
+    let is_hovered = if let Some(mouse_pos) = paint_cx.response.hover_pos() {
         rect.contains(mouse_pos)
     } else {
         false
@@ -432,8 +448,8 @@ fn paint_event_inner(
     //     return PaintResult::Culled;
     // };
 
-    if info.response.double_clicked() {
-        if let Some(mouse_pos) = info.response.interact_pointer_pos() {
+    if paint_cx.response.double_clicked() {
+        if let Some(mouse_pos) = paint_cx.response.interact_pointer_pos() {
             if rect.contains(mouse_pos) {
                 // options
                 //     .scope_name_filter
@@ -441,7 +457,7 @@ fn paint_event_inner(
                 debug!("Set filter");
             }
         }
-    } else if is_hovered && info.response.clicked() {
+    } else if is_hovered && paint_cx.response.clicked() {
         // options.zoom_to_relative_ns_range = Some((
         //     info.ctx.input(|i| i.time),
         //     (
@@ -462,6 +478,8 @@ fn paint_event_inner(
             Color32::YELLOW
         } else if flags & (1 << 2) != 0 {
             Color32::GREEN
+        } else if flags & (1 << 3) != 0 {
+            Color32::MAGENTA
         } else {
             Color32::LIGHT_GRAY
         };
@@ -470,59 +488,80 @@ fn paint_event_inner(
 
     let min_width = options.min_width;
 
-    // if !options.scope_name_filter.is_empty() {
-    //     if options.scope_name_filter.include(scope_details.name()) {
-    //         // keep full opacity
-    //         min_width *= 2.0; // make it more visible even when thin
-    //     } else {
-    //         // fade to highlight others
-    //         rect_color = lerp(Rgba::BLACK..=rect_color, 0.075);
-    //     }
-    // }
-
     if rect.width() <= min_width {
         // faster to draw it as a thin line
-        info.painter.line_segment(
+        paint_cx.painter.line_segment(
             [rect.center_top(), rect.center_bottom()],
             Stroke::new(min_width, rect_color),
         );
     } else {
-        info.painter.rect_filled(rect, options.rounding, rect_color);
+        paint_cx
+            .painter
+            .rect_filled(rect, options.rounding, rect_color);
     }
 
     let wide_enough_for_text = stop_x - start_x > 32.0;
     if wide_enough_for_text {
-        let painter = info.painter.with_clip_rect(rect.intersect(info.canvas));
-
-        // let scope_name = scope_details.name();
+        let painter = paint_cx
+            .painter
+            .with_clip_rect(rect.intersect(paint_cx.canvas));
+        let pos = pos2(
+            start_x as f32 + 4.0,
+            top_y + 0.5 * (options.rect_height - paint_cx.text_height),
+        );
+        let pos = pos.round_to_pixels(painter.pixels_per_point());
 
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
-            Segment::Single { range, .. } => {
-                format!("E: start: {} stop: {}", range.start().0, range.end().0)
+            Segment::Single { range, key, .. } => {
+                if let Some((_range, data, _flags)) = track.get(*key) {
+                    match track.ty() {
+                        Ty::Unit => Some("()".into()),
+                        Ty::Number { .. } => Some("number todo".into()),
+                        Ty::Utf8String => {
+                            if let Ok(s) = core::str::from_utf8(data) {
+                                Some(s.to_string())
+                            } else {
+                                Some("non-utf8 string".into())
+                            }
+                        }
+                        Ty::ByteBuffer { format } => match format {
+                            BinaryFormat::Raw => Some(format!("{data:02X?}")),
+                            BinaryFormat::ShrinkWrap { .. } => {
+                                if let Some(event_ui) = event_ui.get(&format) {
+                                    event_ui(data, &painter, pos, paint_cx.font_id.clone());
+                                    None
+                                } else {
+                                    Some(format!("SWnd:{data:02X?}"))
+                                }
+                            }
+                        },
+                    }
+                } else {
+                    Some(format!(
+                        "E: start: {} stop: {}",
+                        range.start().0,
+                        range.end().0
+                    ))
+                }
             }
-            Segment::Group { range, count, .. } => {
-                format!(
-                    "G: start: {} stop: {} count: {:?}",
-                    range.start().0,
-                    range.end().0,
-                    count
-                )
-            }
+            Segment::Group { range, count, .. } => Some(format!(
+                "G: start: {} stop: {} count: {:?}",
+                range.start().0,
+                range.end().0,
+                count
+            )),
         };
-        let pos = pos2(
-            start_x as f32 + 4.0,
-            top_y + 0.5 * (options.rect_height - info.text_height),
-        );
-        let pos = pos.round_to_pixels(painter.pixels_per_point());
         const TEXT_COLOR: Color32 = Color32::BLACK;
-        painter.text(
-            pos,
-            Align2::LEFT_TOP,
-            text,
-            info.font_id.clone(),
-            TEXT_COLOR,
-        );
+        if let Some(text) = text {
+            painter.text(
+                pos,
+                Align2::LEFT_TOP,
+                text,
+                paint_cx.font_id.clone(),
+                TEXT_COLOR,
+            );
+        }
     }
 
     if is_hovered {
@@ -532,26 +571,15 @@ fn paint_event_inner(
     }
 }
 
-fn paint_timeline(
-    info: &PaintContext,
-    canvas: Rect,
-    options: &TimelineOptions,
-    start_ns: i64,
-) -> Vec<Shape> {
+fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) -> Vec<Shape> {
     let mut shapes = vec![];
-
     if options.canvas_width_ns <= 0.0 {
         return shapes;
     }
+    let span = options.span_ns(paint_cx);
+    let start_ns = span.start.0;
 
-    // let alpha_multiplier = if options.scope_name_filter.is_empty() {
-    //     0.3
-    // } else {
-    //     0.1
-    // };
     let alpha_multiplier = 0.3;
-
-    // We show all measurements relative to start_ns
 
     let max_lines = canvas.width() as f64 / 4.0;
     // let mut grid_spacing_ns = (options.grid_spacing_micros * 1_000.) as i64;
@@ -577,17 +605,18 @@ fn paint_timeline(
     // let mut i = 0;
     let mut iters = 0;
     loop {
-        let line_x = info.point_from_ns(options, start_ns + grid_ns);
+        let line_x = paint_cx.point_from_ns(options, start_ns + grid_ns);
         // if i < 5 {
         //     trace!("line_x: {line_x}");
         //     i += 1;
         // }
+
         if line_x > canvas.max.x as f64 {
             break;
         }
 
         if canvas.min.x as f64 <= line_x {
-            let big_line = grid_ns % (grid_spacing_ns * 100) == 0; // TODO: panicks: attempt to multiply with overflow
+            let big_line = grid_ns % (grid_spacing_ns * 100) == 0; // TODO: panics: attempt to multiply with overflow
             let medium_line = grid_ns % (grid_spacing_ns * 10) == 0;
 
             let line_alpha = if big_line {
@@ -618,30 +647,30 @@ fn paint_timeline(
             };
 
             if text_alpha > 0.0 {
-                let text = grid_text(grid_ns);
+                let text = grid_text(start_ns + grid_ns);
                 let text_x = line_x + 4.0;
                 let text_color = Rgba::from_white_alpha((text_alpha as f32 * 2.0).min(1.0)).into();
 
-                info.painter.fonts(|f| {
+                paint_cx.painter.fonts(|f| {
                     // Text at top:
                     shapes.push(Shape::text(
                         f,
                         pos2(text_x as f32, canvas.min.y),
                         Align2::LEFT_TOP,
                         &text,
-                        info.font_id.clone(),
+                        paint_cx.font_id.clone(),
                         text_color,
                     ));
                 });
 
-                info.painter.fonts(|f| {
+                paint_cx.painter.fonts(|f| {
                     // Text at bottom:
                     shapes.push(Shape::text(
                         f,
-                        pos2(text_x as f32, canvas.max.y - info.text_height),
+                        pos2(text_x as f32, canvas.max.y - paint_cx.text_height),
                         Align2::LEFT_TOP,
                         &text,
-                        info.font_id.clone(),
+                        paint_cx.font_id.clone(),
                         text_color,
                     ));
                 });
