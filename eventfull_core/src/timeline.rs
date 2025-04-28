@@ -85,12 +85,12 @@ impl Timeline {
         Ok(())
     }
 
-    pub fn get(&self, track_id: TrackId) -> Option<Arc<RwLock<Track>>> {
-        self.tracks.get(&track_id).map(|t| t.clone())
+    pub fn get(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
+        self.tracks.get(track_id).map(|t| t.clone())
     }
 
-    pub fn tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.stable_order.iter().cloned()
+    pub fn tracks(&self) -> impl Iterator<Item = &TrackId> + '_ {
+        self.stable_order.iter()
     }
 
     pub fn process_events(&mut self) {

@@ -3,6 +3,7 @@ use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
 use crate::Duration;
+use human_repr::HumanCount;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
@@ -58,12 +59,16 @@ pub struct TrackIter<'i> {
     primitive_ty_len: usize,
 }
 
-#[derive(Debug, Default)]
+// TODO: count with saturating_add, show warning when exceeds?
+// TODO: calculate stats lazily if insert performance is affected?
+#[derive(Default)]
 pub struct TrackStats {
-    pub insert_errors: usize,
     pub event_count: usize,
     pub data_size_bytes: usize,
+    pub insert_errors: usize,
     pub segmented_tracks_size_bytes: usize,
+    pub pieces_count: usize,
+    pub only_starts_in_memory: bool,
 }
 
 /// Index that uniquely identifies an entry on a Track, even if multiple entries have the same time range.
@@ -189,9 +194,13 @@ impl Track {
             self.is_track_active = true;
             self.active_ranges.push((*range.start(), true));
         }
+        if range.start() != range.end() {
+            self.stats.only_starts_in_memory = false;
+        }
         let is_new_piece_created = self.inner.insert(range.clone(), value, set_flags);
         let added_bytes = if is_new_piece_created {
             force_new_segmented_piece(range, set_flags, &mut self.segmented);
+            self.stats.pieces_count += 1;
             self.segmented.len() * (4 + 16)
         } else {
             segment_track(range, set_flags, &mut self.segmented)
@@ -833,6 +842,38 @@ pub(crate) fn ek(key: u32, index: usize) -> EntryKey {
     EntryKey {
         piece_stable_key: PieceStableKey(key),
         entry_idx: index,
+    }
+}
+
+impl Debug for TrackStats {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TrackStats(")?;
+        write!(f, "event_count: {}, ", self.event_count)?;
+        write!(
+            f,
+            "data_size: {}, ",
+            self.data_size_bytes.human_count_bytes()
+        )?;
+        let timestamps_size = if self.only_starts_in_memory {
+            self.event_count
+        } else {
+            self.event_count * 2
+        };
+        let timestamps_size = timestamps_size * 8;
+        write!(
+            f,
+            "timestamps_size: {}, ",
+            timestamps_size.human_count_bytes()
+        )?;
+        write!(f, "only_starts_in_memory: {}, ", self.only_starts_in_memory)?;
+        write!(f, "insert_errors: {}, ", self.insert_errors)?;
+        write!(f, "pieces_count: {}, ", self.pieces_count)?;
+        write!(
+            f,
+            "segmented_tracks_size: {}",
+            self.segmented_tracks_size_bytes.human_count_bytes()
+        )?;
+        write!(f, ")")
     }
 }
 

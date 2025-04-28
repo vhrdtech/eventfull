@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use egui::emath::GuiRounding;
 use egui::{
-    pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, LayerId, PointerButton, Rect, Response,
-    Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui,
+    pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, Label, LayerId, PointerButton, Rect,
+    Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::{Duration, Instant, Timeline, Track, Ty};
@@ -185,14 +185,26 @@ impl TimelineView {
                 .width_range(10.0..=200.0)
                 .show_inside(ui, |ui| {
                     ui.toggle_value(&mut self.panel_expanded, "E");
-                    if self.panel_expanded {
-                        let mut r = ui.max_rect();
-                        r.set_width(100.0);
-                        r.set_height(20.0);
-                        ui.allocate_rect(r, Sense::empty());
-                        ui.label("Panel expanded");
-                    } else {
-                        ui.label("P");
+                    // if self.panel_expanded {
+                    //     let mut r = ui.max_rect();
+                    //     r.set_width(100.0);
+                    //     r.set_height(20.0);
+                    //     ui.allocate_rect(r, Sense::empty());
+                    //     ui.label("Panel expanded");
+                    // } else {
+                    //     ui.label("P");
+                    // }
+
+                    for track_id in timeline.tracks() {
+                        let r =
+                            ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
+                        r.on_hover_ui(|ui| {
+                            if let Some(track) = timeline.get(track_id) {
+                                let track = track.blocking_read();
+                                ui.label(format!("{:?}", track.stats()));
+                                ui.label(format!("{:?}", track.range()));
+                            }
+                        });
                     }
                 });
 
@@ -312,27 +324,18 @@ fn ui_canvas(
     let visible_range = options.span_ns(info);
     let ns_per_pt = (visible_range.end - visible_range.start).0 as f32 / info.canvas.width();
     let minimum_width = Duration((ns_per_pt * 2.0) as u64);
-    // let minimum_width = Duration(10_000_000);
 
-    // We paint the threads top-down
     let mut cursor_y = info.canvas.top();
     cursor_y += info.text_height; // Leave room for time labels
 
-    // let threads = frames.threads.keys().cloned().collect();
-    // let threads = options.sorting.sort(threads);
     for track_id in timeline.tracks() {
-        // Visual separator between tracks:
         cursor_y += 2.0;
-
         cursor_y += info.text_height; // ?
 
         // TODO: Do not paint tracks that are not visible
         // TODO: Do not paint events that are not visible
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
-            // for (range, event) in track.iter(visible_range.clone()) {
-            //     paint_event(info, options, range, event, 0, cursor_y);
-            // }
             for segment in track.segmented_iter(minimum_width, visible_range.clone()) {
                 let _ = paint_event(info, options, &track, segment, 0, cursor_y);
             }
