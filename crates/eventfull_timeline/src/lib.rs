@@ -556,19 +556,21 @@ fn paint_event_inner(
                         }
                         Ty::ByteBuffer { format } => match format {
                             BinaryFormat::Raw => Some(format!("{data:02X?}")),
-                            BinaryFormat::ShrinkWrap { .. } => {
+                            BinaryFormat::ShrinkWrap { global_type_id, .. } => {
                                 if let Some(event_ui) = event_ui.get(&format) {
                                     event_ui(data, &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
-                                    Some(format!("SWnd:{data:02X?}"))
+                                    Some(format!(
+                                        "Missing decoder for type id: {global_type_id}: {data:02X?}"
+                                    ))
                                 }
                             }
                         },
                     }
                 } else {
                     Some(format!(
-                        "E: start: {} stop: {}",
+                        "Internal error? start: {} stop: {}",
                         range.start().0,
                         range.end().0
                     ))
