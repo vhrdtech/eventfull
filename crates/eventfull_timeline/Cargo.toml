@@ -1,0 +1,12 @@
+[package]
+name = "eventfull_timeline"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+egui = "0.31"
+tracing = "0.1"
+eventfull_core = { path = "../eventfull_core" }
+serde = { version = "1.0", features = ["derive"] }
+human-repr = "1.1.0"
+tokio = { version = "1.43", features = ["rt"] }
