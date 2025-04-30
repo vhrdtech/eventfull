@@ -1110,6 +1110,7 @@ dependencies = [
  "eventfull_core",
  "human-repr",
  "serde",
+ "tokio",
  "tracing",
 ]
 

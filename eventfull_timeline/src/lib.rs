@@ -11,7 +11,7 @@ use egui::{
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
-use eventfull_core::{Duration, Instant, Timeline, Track, Ty};
+use eventfull_core::{Duration, Instant, Timeline, Track, TrackId, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, trace};
@@ -23,6 +23,7 @@ pub struct TimelineView {
 
     last_range: Option<Range<Instant>>,
     paint_took: Option<core::time::Duration>,
+    window_size: Duration,
 
     tooltip_decoders: HashMap<BinaryFormat, TooltipDecoder>,
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
@@ -39,6 +40,7 @@ impl Default for TimelineView {
 
             last_range: None,
             paint_took: None,
+            window_size: Duration::ns(0),
             tooltip_decoders: Default::default(),
             event_decoders: Default::default(),
         }
@@ -105,7 +107,7 @@ struct PaintContext {
     canvas: Rect,
     /// Interaction with the profiler canvas
     response: Response,
-    painter: egui::Painter,
+    painter: Painter,
     text_height: f32,
     /// How many frames we are viewing
     // num_frames: usize,
@@ -169,6 +171,10 @@ impl TimelineView {
         self.paint_took
     }
 
+    pub fn window_size(&self) -> Duration {
+        self.window_size
+    }
+
     pub fn ui(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, ui: &mut Ui) {
         timeline.process_events();
 
@@ -196,6 +202,18 @@ impl TimelineView {
                     for track_id in timeline.tracks() {
                         let r =
                             ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
+                        r.context_menu(|ui| {
+                            if ui.button("Repeating sequences").clicked() {
+                                // TODO: run from user code?
+                                let timeline_clone = timeline.clone();
+                                let src = track_id.clone();
+                                let dst = TrackId(format!("{}_RSEQ2", track_id.0));
+                                tokio::spawn(async move {
+                                    eventfull_core::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
+                                });
+                                ui.close_menu();
+                            }
+                        });
                         r.on_hover_ui(|ui| {
                             if let Some(track) = timeline.get(track_id) {
                                 let track = track.blocking_read();
@@ -249,6 +267,7 @@ impl TimelineView {
                     timeline,
                     &self.tooltip_decoders,
                     &self.event_decoders,
+                    &mut self.window_size,
                 );
                 self.paint_took = Some(std::time::Instant::now() - paint_start);
                 // trace!("paint took: {}ms", _paint_took.as_millis());
@@ -319,6 +338,7 @@ fn paint_tracks(
     timeline: &Timeline,
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
+    window_size: &mut Duration,
 ) -> f32 {
     if options.canvas_width_ns <= 0.0 {
         options.canvas_width_ns = 1000.0; // TODO: Remove??
@@ -327,7 +347,7 @@ fn paint_tracks(
 
     let visible_range = options.span_ns(paint_cx);
     let ns_per_pt = (visible_range.end - visible_range.start).0 as f32 / paint_cx.canvas.width();
-    let minimum_width = Duration((ns_per_pt * 2.0) as u64);
+    *window_size = Duration((ns_per_pt * 2.0) as u64);
 
     let mut cursor_y = paint_cx.canvas.top();
     cursor_y += paint_cx.text_height; // Leave room for time labels
@@ -339,7 +359,7 @@ fn paint_tracks(
         // TODO: Do not paint tracks that are not visible
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
-            for segment in track.segmented_iter(minimum_width, visible_range.clone()) {
+            for segment in track.segmented_iter(*window_size, visible_range.clone()) {
                 let _ = paint_event(
                     paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui,
                 );
@@ -481,7 +501,7 @@ fn paint_event_inner(
         } else if flags & (1 << 3) != 0 {
             Color32::MAGENTA
         } else {
-            Color32::LIGHT_GRAY
+            Color32::GRAY
         };
         Rgba::from(color)
     };

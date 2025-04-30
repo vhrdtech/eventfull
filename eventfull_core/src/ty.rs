@@ -1,4 +1,4 @@
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Ty {
     Unit,
     Number {
@@ -14,6 +14,9 @@ pub enum Ty {
     ByteBuffer {
         format: BinaryFormat,
     },
+    // List {
+    //     ty: Box<Ty>,
+    // },
     // FixedByteBuffer,
     // Option(Box<Ty>),
     // Result(Box<Ty>, Box<Ty>),
@@ -54,6 +57,7 @@ impl Ty {
             Ty::Number { .. } => false,
             Ty::Utf8String => true,
             Ty::ByteBuffer { .. } => true,
+            // Ty::List { .. } => true,
         }
     }
 
@@ -63,6 +67,7 @@ impl Ty {
             Ty::Number { bits, .. } => Some(*bits as usize / 8),
             Ty::Utf8String => None,
             Ty::ByteBuffer { .. } => None,
+            // Ty::List { .. } => None,
         }
     }
 }

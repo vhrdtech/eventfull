@@ -1,4 +1,5 @@
 pub mod event_generator;
+pub mod repeating_sequences;
 pub mod segmentation;
 pub mod time;
 pub mod timeline;

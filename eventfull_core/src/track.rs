@@ -312,21 +312,31 @@ impl Track {
         Some(get_data(piece, key.entry_idx, self.inner.primitive_ty_len))
     }
 
-    #[cfg(test)]
-    fn ek(key: u32, index: usize) -> EntryKey {
-        EntryKey {
-            piece_stable_key: PieceStableKey(key),
-            entry_idx: index,
-        }
-    }
+    // #[cfg(test)]
+    // fn ek(key: u32, index: usize) -> EntryKey {
+    //     EntryKey {
+    //         piece_stable_key: PieceStableKey(key),
+    //         entry_idx: index,
+    //     }
+    // }
 
     pub fn ty(&self) -> Ty {
-        self.ty
+        self.ty.clone()
     }
 
     /// Get access to various statistics and counter
     pub fn stats(&self) -> &TrackStats {
         &self.stats
+    }
+
+    pub fn clear(&mut self) {
+        self.inner.clear();
+        self.active_ranges.clear();
+        self.is_track_active = false;
+        for (_, segmented) in self.segmented.iter_mut() {
+            segmented.clear();
+        }
+        self.stats = TrackStats::default();
     }
 }
 
@@ -693,6 +703,10 @@ impl TrackInner {
                 }
             }
         }
+    }
+
+    fn clear(&mut self) {
+        self.pieces.clear();
     }
 }
 
