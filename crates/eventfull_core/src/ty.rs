@@ -1,0 +1,73 @@
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Ty {
+    Unit,
+    Number {
+        is_signed: bool,
+        bits: u8,
+        // unit: Option<SI>
+    },
+    // FloatingPoint {
+    //     bits: u8,
+    //     unit: Option<SI>
+    // },
+    Utf8String,
+    ByteBuffer {
+        format: BinaryFormat,
+    },
+    // List {
+    //     ty: Box<Ty>,
+    // },
+    // FixedByteBuffer,
+    // Option(Box<Ty>),
+    // Result(Box<Ty>, Box<Ty>),
+    // Struct {},
+    // Map {},
+    // Array {},
+    // Vec {},
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+pub enum BinaryFormat {
+    Raw,
+    ShrinkWrap {
+        global_type_id: u32,
+        version_major: u32,
+        version_minor: u32,
+    },
+}
+
+impl Ty {
+    pub fn u8() -> Self {
+        Ty::Number {
+            is_signed: false,
+            bits: 8,
+        }
+    }
+
+    pub fn u32() -> Self {
+        Ty::Number {
+            is_signed: false,
+            bits: 32,
+        }
+    }
+
+    pub fn is_variable_size(&self) -> bool {
+        match self {
+            Ty::Unit => false,
+            Ty::Number { .. } => false,
+            Ty::Utf8String => true,
+            Ty::ByteBuffer { .. } => true,
+            // Ty::List { .. } => true,
+        }
+    }
+
+    pub fn fixed_len(&self) -> Option<usize> {
+        match self {
+            Ty::Unit => Some(0),
+            Ty::Number { bits, .. } => Some(*bits as usize / 8),
+            Ty::Utf8String => None,
+            Ty::ByteBuffer { .. } => None,
+            // Ty::List { .. } => None,
+        }
+    }
+}
