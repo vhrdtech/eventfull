@@ -1,10 +1,13 @@
 [package]
 name = "eventfull_core"
-version = "0.1.0"
-edition = "2021"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
 
 [dependencies]
-tokio = { version = "1.43", features = ["sync", "time"] }
+tokio = { workspace = true }
 rand = "0.9"
 #binary-layout = "4"
 postage = "0.5"
