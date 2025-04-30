@@ -1,8 +1,8 @@
-use crate::segmentation::{force_new_segmented_piece, segment_track, SegmentedTrackIter};
+use crate::Duration;
+use crate::segmentation::{SegmentedTrackIter, force_new_segmented_piece, segment_track};
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
-use crate::Duration;
 use human_repr::HumanCount;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
@@ -38,6 +38,8 @@ pub struct Track {
 
     stats: TrackStats,
 }
+
+pub type SharedTrack = Arc<RwLock<Track>>;
 
 pub(crate) struct TrackInner {
     /// Actual data stored in this track.
@@ -166,7 +168,7 @@ impl Track {
         }
     }
 
-    pub fn into_shared(self) -> Arc<RwLock<Self>> {
+    pub fn into_shared(self) -> SharedTrack {
         Arc::new(RwLock::new(self))
     }
 
@@ -607,11 +609,7 @@ impl TrackInner {
                         if clamp_down {
                             // need to check the end if it exists
                             let end = ends.as_ref().map(|ends| ends[idx]).unwrap_or(starts[idx]);
-                            if end >= instant {
-                                idx
-                            } else {
-                                idx + 1
-                            }
+                            if end >= instant { idx } else { idx + 1 }
                         } else {
                             idx
                         }

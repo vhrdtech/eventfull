@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use egui::emath::GuiRounding;
 use egui::{
-    pos2, remap_clamp, Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton,
-    Pos2, Rect, Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle,
-    TextWrapMode, Ui,
+    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, Pos2, Rect,
+    Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui, pos2,
+    remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
@@ -175,7 +175,15 @@ impl TimelineView {
         self.window_size
     }
 
-    pub fn ui(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, ui: &mut Ui) {
+    pub fn ui<M>(
+        &mut self,
+        timeline: &mut Timeline,
+        options: &mut TimelineOptions,
+        mut menu: M,
+        ui: &mut Ui,
+    ) where
+        M: FnMut(&TrackId, &mut Ui),
+    {
         timeline.process_events();
 
         Frame::dark_canvas(ui.style()).show(ui, |ui| {
@@ -213,6 +221,7 @@ impl TimelineView {
                                 });
                                 ui.close_menu();
                             }
+                            menu(track_id, ui);
                         });
                         r.on_hover_ui(|ui| {
                             if let Some(track) = timeline.get(track_id) {

@@ -1,4 +1,4 @@
-use crate::track::{Track, TrackId};
+use crate::track::{SharedTrack, Track, TrackId};
 use postage::broadcast;
 use postage::prelude::{Sink, Stream};
 use postage::sink::TrySendError;
@@ -28,7 +28,7 @@ impl Timeline {
         }
     }
 
-    pub fn try_push_track(&mut self, track: Arc<RwLock<Track>>) -> Result<(), TrySendError<()>> {
+    pub fn try_push_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
         self.broadcast_tx
             .try_send(BroadcastMessage::AddTrack(track.clone()))
             .map_err(|e| match e {
@@ -40,10 +40,7 @@ impl Timeline {
         Ok(())
     }
 
-    pub fn try_broadcast_track(
-        &mut self,
-        track: Arc<RwLock<Track>>,
-    ) -> Result<(), TrySendError<()>> {
+    pub fn try_broadcast_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
         self.broadcast_tx
             .try_send(BroadcastMessage::AddTrack(track))
             .map_err(|e| match e {
@@ -54,10 +51,7 @@ impl Timeline {
         Ok(())
     }
 
-    pub fn try_push_tracks(
-        &mut self,
-        tracks: Vec<Arc<RwLock<Track>>>,
-    ) -> Result<(), TrySendError<()>> {
+    pub fn try_push_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
         self.broadcast_tx
             .try_send(BroadcastMessage::AddManyTracks(tracks.clone()))
             .map_err(|e| match e {
@@ -73,7 +67,7 @@ impl Timeline {
 
     pub fn try_broadcast_tracks(
         &mut self,
-        tracks: Vec<Arc<RwLock<Track>>>,
+        tracks: Vec<SharedTrack>,
     ) -> Result<(), TrySendError<()>> {
         self.broadcast_tx
             .try_send(BroadcastMessage::AddManyTracks(tracks))
