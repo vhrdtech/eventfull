@@ -29,8 +29,8 @@ pub struct TimelineView {
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
 }
 
-pub type TooltipDecoder = fn(bytes: &[u8], ui: &mut Ui);
-pub type EventDecoder = fn(bytes: &[u8], painter: &Painter, pos: Pos2, font_id: FontId);
+pub type TooltipDecoder = fn(bytes: &[u8], u32, ui: &mut Ui);
+pub type EventDecoder = fn(bytes: &[u8], u32, painter: &Painter, pos: Pos2, font_id: FontId);
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -424,7 +424,7 @@ fn paint_event(
                                     }
                                     BinaryFormat::ShrinkWrap { .. } => {
                                         if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                            tooltip_ui(data, ui);
+                                            tooltip_ui(data, flags, ui);
                                         }
                                     }
                                 },
@@ -543,7 +543,7 @@ fn paint_event_inner(
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
             Segment::Single { range, key, .. } => {
-                if let Some((_range, data, _flags)) = track.get(*key) {
+                if let Some((_range, data, flags)) = track.get(*key) {
                     match track.ty() {
                         Ty::Unit => Some("()".into()),
                         Ty::Number { .. } => Some("number todo".into()),
@@ -558,7 +558,7 @@ fn paint_event_inner(
                             BinaryFormat::Raw => Some(format!("{data:02X?}")),
                             BinaryFormat::ShrinkWrap { global_type_id, .. } => {
                                 if let Some(event_ui) = event_ui.get(&format) {
-                                    event_ui(data, &painter, pos, paint_cx.font_id.clone());
+                                    event_ui(data, flags, &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
                                     Some(format!(
