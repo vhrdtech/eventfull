@@ -4,6 +4,7 @@ pub enum Ty {
     Number {
         is_signed: bool,
         bits: u8,
+        is_big_endian: bool,
         // unit: Option<SI>
     },
     // FloatingPoint {
@@ -41,13 +42,15 @@ impl Ty {
         Ty::Number {
             is_signed: false,
             bits: 8,
+            is_big_endian: false,
         }
     }
 
-    pub fn u32() -> Self {
+    pub fn u32_be() -> Self {
         Ty::Number {
             is_signed: false,
             bits: 32,
+            is_big_endian: true,
         }
     }
 

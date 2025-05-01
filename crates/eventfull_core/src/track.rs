@@ -897,7 +897,7 @@ mod tests {
     /// Sanity checks with fixed size data
     #[test]
     fn non_periodic_primitive() {
-        let mut track = Track::new(TrackId("test".into()), Ty::u32(), 1024, 8);
+        let mut track = Track::new(TrackId("test".into()), Ty::u32_be(), 1024, 8);
         track.insert(Instant::delta(0), &1u32.to_le_bytes(), 0);
         track.insert(Instant::delta(5), &2u32.to_le_bytes(), 0);
         track.insert(Instant::delta(10), &3u32.to_le_bytes(), 0);
