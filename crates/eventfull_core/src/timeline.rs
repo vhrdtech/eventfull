@@ -29,35 +29,29 @@ impl Timeline {
     }
 
     pub fn try_push_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx
-            .try_send(BroadcastMessage::AddTrack(track.clone()))
-            .map_err(|e| match e {
-                TrySendError::Pending(_) => TrySendError::Pending(()),
-                TrySendError::Rejected(_) => TrySendError::Rejected(()),
-            })?;
+        self.broadcast_tx.try_send(BroadcastMessage::AddTrack(track.clone())).map_err(|e| match e {
+            TrySendError::Pending(_) => TrySendError::Pending(()),
+            TrySendError::Rejected(_) => TrySendError::Rejected(()),
+        })?;
 
         self.add_track(track);
         Ok(())
     }
 
     pub fn try_broadcast_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx
-            .try_send(BroadcastMessage::AddTrack(track))
-            .map_err(|e| match e {
-                TrySendError::Pending(_) => TrySendError::Pending(()),
-                TrySendError::Rejected(_) => TrySendError::Rejected(()),
-            })?;
+        self.broadcast_tx.try_send(BroadcastMessage::AddTrack(track)).map_err(|e| match e {
+            TrySendError::Pending(_) => TrySendError::Pending(()),
+            TrySendError::Rejected(_) => TrySendError::Rejected(()),
+        })?;
 
         Ok(())
     }
 
     pub fn try_push_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx
-            .try_send(BroadcastMessage::AddManyTracks(tracks.clone()))
-            .map_err(|e| match e {
-                TrySendError::Pending(_) => TrySendError::Pending(()),
-                TrySendError::Rejected(_) => TrySendError::Rejected(()),
-            })?;
+        self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks.clone())).map_err(|e| match e {
+            TrySendError::Pending(_) => TrySendError::Pending(()),
+            TrySendError::Rejected(_) => TrySendError::Rejected(()),
+        })?;
 
         for track in tracks.into_iter() {
             self.add_track(track);
@@ -65,16 +59,11 @@ impl Timeline {
         Ok(())
     }
 
-    pub fn try_broadcast_tracks(
-        &mut self,
-        tracks: Vec<SharedTrack>,
-    ) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx
-            .try_send(BroadcastMessage::AddManyTracks(tracks))
-            .map_err(|e| match e {
-                TrySendError::Pending(_) => TrySendError::Pending(()),
-                TrySendError::Rejected(_) => TrySendError::Rejected(()),
-            })?;
+    pub fn try_broadcast_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
+        self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks)).map_err(|e| match e {
+            TrySendError::Pending(_) => TrySendError::Pending(()),
+            TrySendError::Rejected(_) => TrySendError::Rejected(()),
+        })?;
 
         Ok(())
     }

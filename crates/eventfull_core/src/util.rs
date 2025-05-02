@@ -4,10 +4,7 @@ use crate::time::Instant;
 
 /// Convert a range bound produced by range syntax like `..`, `a..`, `..b`, `..=c`, `d..e`, or `f..=g`
 /// into a closed range `[start, end]`.
-pub(crate) fn range_bounds_to_range(
-    range: impl RangeBounds<Instant>,
-    full_range: RangeInclusive<Instant>,
-) -> RangeInclusive<Instant> {
+pub(crate) fn range_bounds_to_range(range: impl RangeBounds<Instant>, full_range: RangeInclusive<Instant>) -> RangeInclusive<Instant> {
     let start = match range.start_bound() {
         Bound::Included(t) => *t,
         Bound::Excluded(t) => Instant(t.0.saturating_add(1)),
@@ -21,20 +18,9 @@ pub(crate) fn range_bounds_to_range(
     start..=end
 }
 
-pub(crate) fn clamp_to_range(
-    src: RangeInclusive<Instant>,
-    dst: RangeInclusive<Instant>,
-) -> RangeInclusive<Instant> {
-    let start = if src.start() < dst.start() {
-        dst.start()
-    } else {
-        src.start()
-    };
-    let end = if src.end() > dst.end() {
-        dst.end()
-    } else {
-        src.end()
-    };
+pub(crate) fn clamp_to_range(src: RangeInclusive<Instant>, dst: RangeInclusive<Instant>) -> RangeInclusive<Instant> {
+    let start = if src.start() < dst.start() { dst.start() } else { src.start() };
+    let end = if src.end() > dst.end() { dst.end() } else { src.end() };
     *start..=*end
 }
 

@@ -57,11 +57,7 @@ impl<'a> SegmentedTrackIter<'a> {
                     self.main_iter = Some(self.main_track.iter(range));
                     self.next_impl()
                 } else {
-                    Some(Segment::Group {
-                        range,
-                        count: state + 1,
-                        flags,
-                    })
+                    Some(Segment::Group { range, count: state + 1, flags })
                 };
             } else {
                 self.segmented_iter = None
@@ -109,11 +105,7 @@ impl<'a> Iterator for SegmentedTrackIter<'a> {
 
 const STATE_BYPASS: u32 = 0;
 
-pub(crate) fn segment_track(
-    range: RangeInclusive<Instant>,
-    set_flags: u32,
-    segmented: &mut [(Duration, TrackInner)],
-) -> usize {
+pub(crate) fn segment_track(range: RangeInclusive<Instant>, set_flags: u32, segmented: &mut [(Duration, TrackInner)]) -> usize {
     let mut added_bytes = 0;
 
     for (level, segmented_track) in segmented {
@@ -157,42 +149,25 @@ pub(crate) fn segment_track(
     added_bytes
 }
 
-pub(crate) fn force_new_segmented_piece(
-    range: RangeInclusive<Instant>,
-    set_flags: u32,
-    segmented: &mut [(Duration, TrackInner)],
-) {
+pub(crate) fn force_new_segmented_piece(range: RangeInclusive<Instant>, set_flags: u32, segmented: &mut [(Duration, TrackInner)]) {
     for (_, segmented_track) in segmented {
         if let Some((last_piece, _key)) = segmented_track.pieces.last_mut() {
             match last_piece {
-                TrackPiece::NonPeriodicVariableSize {
-                    starts, ends, data, ..
-                }
-                | TrackPiece::NonPeriodicFixedSize {
-                    starts, ends, data, ..
-                } => {
+                TrackPiece::NonPeriodicVariableSize { starts, ends, data, .. }
+                | TrackPiece::NonPeriodicFixedSize { starts, ends, data, .. } => {
                     starts.shrink_to_fit();
                     if let Some(ends) = ends {
                         ends.shrink_to_fit();
                     }
                     data.shrink_to_fit();
-                    if let TrackPiece::NonPeriodicVariableSize {
-                        data_offsets: data_size,
-                        ..
-                    } = last_piece
-                    {
+                    if let TrackPiece::NonPeriodicVariableSize { data_offsets: data_size, .. } = last_piece {
                         data_size.shrink_to_fit();
                     }
                 }
             }
         };
         let state = STATE_BYPASS;
-        segmented_track.insert_new_piece(
-            range.clone(),
-            &state.to_be_bytes(),
-            set_flags,
-            segmented_track.pieces.len(),
-        );
+        segmented_track.insert_new_piece(range.clone(), &state.to_be_bytes(), set_flags, segmented_track.pieces.len());
     }
 }
 
@@ -295,10 +270,7 @@ mod tests {
         assert_eq!(iter.next(), Some(Segment::single(50..=50, ek(0, 10), 0)));
         assert!(iter.main_iter.is_some());
         assert_eq!(iter.next(), Some(Segment::single(61..=61, ek(0, 11), 0b1)));
-        assert_eq!(
-            iter.next(),
-            Some(Segment::single(100..=100, ek(0, 12), 0b1))
-        );
+        assert_eq!(iter.next(), Some(Segment::single(100..=100, ek(0, 12), 0b1)));
 
         // This event should technically be in the next group, but it's not that important,
         // because segmented iter is used as a rendering optimization, and it saves some compute time.
@@ -322,10 +294,7 @@ mod tests {
         assert!(iter.main_iter.is_some());
         assert!(iter.segmented_iter.is_none());
         assert_eq!(iter.next(), Some(Segment::single(10..=10, ek(0, 0), 0b101)));
-        assert_eq!(
-            iter.next(),
-            Some(Segment::single(30..=30, ek(0, 1), 0b1000))
-        );
+        assert_eq!(iter.next(), Some(Segment::single(30..=30, ek(0, 1), 0b1000)));
         assert_eq!(iter.next(), Some(Segment::single(50..=50, ek(0, 2), 0b1)));
         assert_eq!(iter.next(), Some(Segment::single(70..=70, ek(0, 3), 0b11)));
         assert_eq!(iter.next(), Some(Segment::single(90..=90, ek(0, 4), 0)));

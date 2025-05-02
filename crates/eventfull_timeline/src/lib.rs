@@ -5,9 +5,8 @@ use std::ops::Range;
 
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, Pos2, Rect,
-    Response, Rgba, ScrollArea, Sense, Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui, pos2,
-    remap_clamp,
+    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, Pos2, Rect, Response, Rgba, ScrollArea, Sense, Shape,
+    SidePanel, Stroke, TextStyle, TextWrapMode, Ui, pos2, remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
@@ -129,9 +128,7 @@ impl PaintContext {
         let canvas_min_x = self.canvas.min.x as f64;
         let sideways_pan_pt = options.sideways_pan_points;
         let canvas_width = self.canvas.width() as f64;
-        let pt = canvas_min_x
-            + sideways_pan_pt
-            + canvas_width * ((ns - /*self.start_ns*/0) as f64) / options.canvas_width_ns;
+        let pt = canvas_min_x + sideways_pan_pt + canvas_width * ((ns - /*self.start_ns*/0) as f64) / options.canvas_width_ns;
         pt
         // pt as f32
     }
@@ -175,13 +172,8 @@ impl TimelineView {
         self.window_size
     }
 
-    pub fn ui<M>(
-        &mut self,
-        timeline: &mut Timeline,
-        options: &mut TimelineOptions,
-        mut menu: M,
-        ui: &mut Ui,
-    ) where
+    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, mut menu: M, ui: &mut Ui)
+    where
         M: FnMut(&TrackId, &mut Ui),
     {
         timeline.process_events();
@@ -208,8 +200,7 @@ impl TimelineView {
                     // }
 
                     for track_id in timeline.tracks() {
-                        let r =
-                            ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
+                        let r = ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
                         r.context_menu(|ui| {
                             if ui.button("Repeating sequences").clicked() {
                                 // TODO: run from user code?
@@ -270,14 +261,7 @@ impl TimelineView {
                 let where_to_put_grid = paint_cx.painter.add(Shape::Noop);
 
                 let paint_start = std::time::Instant::now();
-                let max_y = paint_tracks(
-                    options,
-                    &paint_cx,
-                    timeline,
-                    &self.tooltip_decoders,
-                    &self.event_decoders,
-                    &mut self.window_size,
-                );
+                let max_y = paint_tracks(options, &paint_cx, timeline, &self.tooltip_decoders, &self.event_decoders, &mut self.window_size);
                 self.paint_took = Some(std::time::Instant::now() - paint_start);
                 // trace!("paint took: {}ms", _paint_took.as_millis());
 
@@ -328,8 +312,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 
             if let Some(mouse_pos) = response.hover_pos() {
                 let zoom_center = (mouse_pos.x - info.canvas.min.x) as f64;
-                options.sideways_pan_points =
-                    (options.sideways_pan_points - zoom_center) * zoom_factor + zoom_center;
+                options.sideways_pan_points = (options.sideways_pan_points - zoom_center) * zoom_factor + zoom_center;
             }
             options.zoom_to_relative_ns_range = None;
         }
@@ -369,9 +352,7 @@ fn paint_tracks(
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
             for segment in track.segmented_iter(*window_size, visible_range.clone()) {
-                let _ = paint_event(
-                    paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui,
-                );
+                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui);
             }
         }
     }
@@ -397,47 +378,42 @@ fn paint_event(
             // let Some(scope_details) = info.scope_collection.fetch_by_id(&scope.id) else {
             //     return Ok(PaintResult::Culled);
             // };
-            egui::show_tooltip_at_pointer(
-                &info.ctx,
-                info.layer_id,
-                Id::new("eventfull_tooltip"),
-                |ui| {
-                    match segment {
-                        Segment::Single { key, flags, .. } => {
-                            ui.label(format!("{key:?}"));
-                            ui.label(format!("flags: {:032b}", flags));
-                            let (_range, data, _flags) = track.get(key).unwrap();
-                            match track.ty() {
-                                Ty::Unit => {}
-                                Ty::Number { .. } => {}
-                                Ty::Utf8String => {
-                                    if let Ok(s) = core::str::from_utf8(data) {
-                                        ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
-                                    } else {
-                                        ui.colored_label(Color32::ORANGE, "Invalid UTF-8");
+            egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
+                match segment {
+                    Segment::Single { key, flags, .. } => {
+                        ui.label(format!("{key:?}"));
+                        ui.label(format!("flags: {:032b}", flags));
+                        let (_range, data, _flags) = track.get(key).unwrap();
+                        match track.ty() {
+                            Ty::Unit => {}
+                            Ty::Number { .. } => {}
+                            Ty::Utf8String => {
+                                if let Ok(s) = core::str::from_utf8(data) {
+                                    ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+                                } else {
+                                    ui.colored_label(Color32::ORANGE, "Invalid UTF-8");
+                                }
+                            }
+                            Ty::ByteBuffer { format } => match format {
+                                BinaryFormat::Raw => {
+                                    let s = format!("bytes: {} {data:02x?}", data.len());
+                                    ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+                                }
+                                BinaryFormat::ShrinkWrap { .. } => {
+                                    if let Some(tooltip_ui) = tooltip_ui.get(&format) {
+                                        tooltip_ui(data, flags, ui);
                                     }
                                 }
-                                Ty::ByteBuffer { format } => match format {
-                                    BinaryFormat::Raw => {
-                                        let s = format!("bytes: {} {data:02x?}", data.len());
-                                        ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
-                                    }
-                                    BinaryFormat::ShrinkWrap { .. } => {
-                                        if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                            tooltip_ui(data, flags, ui);
-                                        }
-                                    }
-                                },
-                            }
+                            },
                         }
-                        Segment::Group { count, flags, .. } => {
-                            ui.label(format!("Event group {}", count));
-                            ui.label(format!("flags: {:032b}", flags));
-                        }
-                    };
-                    // ui.monospace(text);
-                },
-            );
+                    }
+                    Segment::Group { count, flags, .. } => {
+                        ui.label(format!("Event group {}", count));
+                        ui.label(format!("flags: {:032b}", flags));
+                    }
+                };
+                // ui.monospace(text);
+            });
         }
     }
 
@@ -456,9 +432,7 @@ fn paint_event_inner(
     let start_x = paint_cx.point_from_ns(options, range.start().0);
     let stop_x = paint_cx.point_from_ns(options, range.end().0);
 
-    if (paint_cx.canvas.max.x as f64) < start_x
-        || stop_x < (paint_cx.canvas.min.x as f64)
-        || stop_x - start_x < (options.cull_width as f64)
+    if (paint_cx.canvas.max.x as f64) < start_x || stop_x < (paint_cx.canvas.min.x as f64) || stop_x - start_x < (options.cull_width as f64)
     {
         return PaintResult::Culled;
     }
@@ -519,25 +493,17 @@ fn paint_event_inner(
 
     if rect.width() <= min_width {
         // faster to draw it as a thin line
-        paint_cx.painter.line_segment(
-            [rect.center_top(), rect.center_bottom()],
-            Stroke::new(min_width, rect_color),
-        );
-    } else {
         paint_cx
             .painter
-            .rect_filled(rect, options.rounding, rect_color);
+            .line_segment([rect.center_top(), rect.center_bottom()], Stroke::new(min_width, rect_color));
+    } else {
+        paint_cx.painter.rect_filled(rect, options.rounding, rect_color);
     }
 
     let wide_enough_for_text = stop_x - start_x > 32.0;
     if wide_enough_for_text {
-        let painter = paint_cx
-            .painter
-            .with_clip_rect(rect.intersect(paint_cx.canvas));
-        let pos = pos2(
-            start_x as f32 + 4.0,
-            top_y + 0.5 * (options.rect_height - paint_cx.text_height),
-        );
+        let painter = paint_cx.painter.with_clip_rect(rect.intersect(paint_cx.canvas));
+        let pos = pos2(start_x as f32 + 4.0, top_y + 0.5 * (options.rect_height - paint_cx.text_height));
         let pos = pos.round_to_pixels(painter.pixels_per_point());
 
         // let duration_ms = to_ms(scope_data.duration_ns);
@@ -561,45 +527,26 @@ fn paint_event_inner(
                                     event_ui(data, flags, &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
-                                    Some(format!(
-                                        "Missing decoder for type id: {global_type_id}: {data:02X?}"
-                                    ))
+                                    Some(format!("Missing decoder for type id: {global_type_id}: {data:02X?}"))
                                 }
                             }
                         },
                     }
                 } else {
-                    Some(format!(
-                        "Internal error? start: {} stop: {}",
-                        range.start().0,
-                        range.end().0
-                    ))
+                    Some(format!("Internal error? start: {} stop: {}", range.start().0, range.end().0))
                 }
             }
-            Segment::Group { range, count, .. } => Some(format!(
-                "G: start: {} stop: {} count: {:?}",
-                range.start().0,
-                range.end().0,
-                count
-            )),
+            Segment::Group { range, count, .. } => {
+                Some(format!("G: start: {} stop: {} count: {:?}", range.start().0, range.end().0, count))
+            }
         };
         const TEXT_COLOR: Color32 = Color32::BLACK;
         if let Some(text) = text {
-            painter.text(
-                pos,
-                Align2::LEFT_TOP,
-                text,
-                paint_cx.font_id.clone(),
-                TEXT_COLOR,
-            );
+            painter.text(pos, Align2::LEFT_TOP, text, paint_cx.font_id.clone(), TEXT_COLOR);
         }
     }
 
-    if is_hovered {
-        PaintResult::Hovered
-    } else {
-        PaintResult::Normal
-    }
+    if is_hovered { PaintResult::Hovered } else { PaintResult::Normal }
 }
 
 fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) -> Vec<Shape> {
@@ -659,14 +606,8 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
             };
 
             shapes.push(Shape::line_segment(
-                [
-                    pos2(line_x as f32, canvas.min.y),
-                    pos2(line_x as f32, canvas.max.y),
-                ],
-                Stroke::new(
-                    1.0,
-                    Rgba::from_white_alpha((line_alpha * alpha_multiplier) as f32),
-                ),
+                [pos2(line_x as f32, canvas.min.y), pos2(line_x as f32, canvas.max.y)],
+                Stroke::new(1.0, Rgba::from_white_alpha((line_alpha * alpha_multiplier) as f32)),
             ));
 
             let text_alpha = if big_line {
@@ -717,9 +658,7 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
 }
 
 fn grid_text(grid_ns: i64) -> String {
-    let human_readable = std::time::Duration::from_nanos(grid_ns as u64)
-        .human_duration()
-        .to_string();
+    let human_readable = std::time::Duration::from_nanos(grid_ns as u64).human_duration().to_string();
     human_readable
     // let grid_ms = grid_ns as f64 * 1e-6;
     // if grid_ns % 1_000_000 == 0 {

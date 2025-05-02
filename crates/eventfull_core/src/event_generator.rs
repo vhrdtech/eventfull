@@ -4,9 +4,9 @@ use std::time::Duration;
 use rand::Rng;
 use tokio::sync::RwLock;
 
+use crate::Track;
 use crate::time::Duration as DurationNs;
 use crate::time::Instant;
-use crate::Track;
 
 #[derive(Clone)]
 pub struct Settings {
@@ -40,11 +40,7 @@ pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Set
         }
 
         let mut events = vec![];
-        for _ in 0..settings
-            .batch
-            .map(|b| if b == 0 { 1 } else { b })
-            .unwrap_or(1)
-        {
+        for _ in 0..settings.batch.map(|b| if b == 0 { 1 } else { b }).unwrap_or(1) {
             let event_end = settings
                 .event_duration
                 .map(|d| Instant(event_time.0 + d.0 as i64))

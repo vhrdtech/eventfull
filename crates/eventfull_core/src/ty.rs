@@ -39,19 +39,11 @@ pub enum BinaryFormat {
 
 impl Ty {
     pub fn u8() -> Self {
-        Ty::Number {
-            is_signed: false,
-            bits: 8,
-            is_big_endian: false,
-        }
+        Ty::Number { is_signed: false, bits: 8, is_big_endian: false }
     }
 
     pub fn u32_be() -> Self {
-        Ty::Number {
-            is_signed: false,
-            bits: 32,
-            is_big_endian: true,
-        }
+        Ty::Number { is_signed: false, bits: 32, is_big_endian: true }
     }
 
     pub fn is_variable_size(&self) -> bool {
