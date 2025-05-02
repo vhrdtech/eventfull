@@ -172,7 +172,7 @@ impl TimelineView {
         self.window_size
     }
 
-    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, mut menu: M, ui: &mut Ui)
+    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, mut menu: M, id: Id, ui: &mut Ui)
     where
         M: FnMut(&TrackId, &mut Ui),
     {
@@ -183,7 +183,7 @@ impl TimelineView {
 
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
 
-            SidePanel::left("timeline_view_side_panel") // TODO: mix in view id as well
+            SidePanel::left(id.with("timeline_view_side_panel"))
                 .resizable(false)
                 // .default_width(100.0)
                 .width_range(10.0..=200.0)
