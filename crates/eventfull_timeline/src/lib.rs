@@ -13,7 +13,7 @@ use eventfull_core::ty::BinaryFormat;
 use eventfull_core::{Duration, Instant, Timeline, Track, TrackId, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, trace};
+use tracing::{debug, error, trace};
 
 pub struct TimelineView {
     // pub options: Options,
@@ -280,10 +280,16 @@ impl TimelineView {
     }
 
     pub fn add_binary_tooltip_decoder(&mut self, format: BinaryFormat, decoder: TooltipDecoder) {
+        if self.tooltip_decoders.contains_key(&format) {
+            error!("Replacing tooltip decoder with {format:?} (id collision)");
+        }
         self.tooltip_decoders.insert(format, decoder);
     }
 
     pub fn add_binary_event_decoder(&mut self, format: BinaryFormat, decoder: EventDecoder) {
+        if self.event_decoders.contains_key(&format) {
+            error!("Replacing binary event decoder with {format:?} (id collision)");
+        }
         self.event_decoders.insert(format, decoder);
     }
 }
