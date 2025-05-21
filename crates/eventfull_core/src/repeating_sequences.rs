@@ -15,7 +15,7 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
         return;
     }
     let is_dst_unit = dst.ty() == Ty::Unit;
-    let mut history: Vec<(RangeInclusive<Instant>, Vec<u8>, u32)> = Vec::with_capacity(depth);
+    let mut history: Vec<HistoryItem> = Vec::with_capacity(depth);
     let mut state = State::Searching;
     for (range, _key, data, flags) in src.iter(..) {
         let mut save_to_history = true;
@@ -24,22 +24,24 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
         if !history.is_empty() {
             match &mut state {
                 State::Searching => {
-                    for (idx, (h_range, h_data, _)) in history.iter().enumerate() {
-                        if data == h_data {
+                    for (idx, h) in history.iter_mut().enumerate() {
+                        if data == h.data {
+                            // TODO: compare flags as well, make it a setting
                             state = State::PotentialMatch {
-                                acc_range: *h_range.start()..=*range.end(),
+                                acc_range: *h.first_match_range.start()..=*range.end(),
                                 idx,
                                 acc_flags: flags,
                                 matched: false,
                             };
                             save_to_history = false;
+                            h.last_match_range = range.clone();
                             break;
                         }
                     }
                 }
                 State::PotentialMatch { acc_range, idx, acc_flags, matched } => {
-                    if let Some((_, h_data, _)) = history.get(*idx) {
-                        if h_data == data {
+                    if let Some(h) = history.get(*idx) {
+                        if h.data == data {
                             *acc_flags |= flags;
                             *acc_range = *acc_range.start()..=*range.end();
                             *matched = true;
@@ -47,31 +49,41 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
                         } else {
                             // try to match further
                             let next_idx = *idx + 1;
-                            let mut matched_at_least_once = false;
+                            let mut matched_at_least_once = *matched;
                             let next_idx = if next_idx >= depth {
                                 matched_at_least_once = true;
                                 0
                             } else {
                                 next_idx
                             };
-                            if next_idx == depth - 1 {
-                                matched_at_least_once = true;
-                            }
-                            if history.get(next_idx).map(|(_, h_data, _)| data == h_data).unwrap_or(false) {
+                            if history.get(next_idx).map(|h| data == h.data).unwrap_or(false) {
                                 state = State::PotentialMatch {
                                     acc_range: *acc_range.start()..=*range.end(),
                                     idx: next_idx,
                                     acc_flags: *acc_flags | flags,
-                                    matched: matched_at_least_once | *matched,
+                                    // when track ends on a match, see starts_from_match_end_on_match test
+                                    matched: matched_at_least_once || next_idx == depth - 1,
                                 };
                                 save_to_history = false;
                             } else {
-                                // println!("emit {:?} {:?}", acc_range, h_data);
-                                let data = if is_dst_unit { &[] } else { h_data.as_slice() };
-                                let flags = if propagate_flags { *acc_flags } else { 0 };
-                                dst.insert(acc_range.clone(), data, flags);
-                                clear_history = true;
-                                state = State::Searching;
+                                if matched_at_least_once {
+                                    // println!("emit {:?} {:?}", acc_range, h.data);
+                                    let data = if is_dst_unit { &[] } else { h.data.as_slice() };
+                                    let flags = if propagate_flags { *acc_flags } else { 0 };
+                                    dst.insert(acc_range.clone(), data, flags);
+                                    clear_history = true;
+                                    state = State::Searching;
+                                } else {
+                                    // replace unmatched sample with a new one, to not lose data, see test bait
+                                    if next_idx < history.len() {
+                                        history.remove(next_idx);
+                                    }
+                                    for h in &mut history {
+                                        h.bump_to_last();
+                                    }
+                                    save_to_history = true;
+                                    state = State::Searching;
+                                }
                             }
                         }
                     }
@@ -84,14 +96,11 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
         if save_to_history {
             // println!("saving");
             if history.len() < depth {
-                history.push((range, data.to_vec(), flags));
+                history.push(HistoryItem::new(range, data, flags));
             } else {
                 history.rotate_left(1);
-                if let Some((last_range, last_data, last_flags)) = history.last_mut() {
-                    *last_range = range;
-                    last_data.resize(data.len(), 0);
-                    last_data.copy_from_slice(data);
-                    *last_flags = flags;
+                if let Some(h) = history.last_mut() {
+                    h.replace(range, data, flags);
                 }
             }
         }
@@ -99,8 +108,8 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
     }
     if let State::PotentialMatch { acc_range, idx, acc_flags, matched } = state {
         if matched {
-            if let Some((_, h_data, _)) = history.get(idx) {
-                let data = if is_dst_unit { &[] } else { h_data.as_slice() };
+            if let Some(h) = history.get(idx) {
+                let data = if is_dst_unit { &[] } else { h.data.as_slice() };
                 let flags = if propagate_flags { acc_flags } else { 0 };
                 dst.insert(acc_range, data, flags);
             }
@@ -118,6 +127,37 @@ enum State {
         acc_flags: u32,
         matched: bool,
     },
+}
+
+#[derive(Debug)]
+struct HistoryItem {
+    first_match_range: RangeInclusive<Instant>,
+    data: Vec<u8>,
+    flags: u32,
+    last_match_range: RangeInclusive<Instant>,
+}
+
+impl HistoryItem {
+    fn new(range: RangeInclusive<Instant>, data: &[u8], flags: u32) -> Self {
+        Self {
+            first_match_range: range.clone(),
+            last_match_range: range,
+            data: data.to_vec(),
+            flags,
+        }
+    }
+
+    fn replace(&mut self, range: RangeInclusive<Instant>, data: &[u8], flags: u32) {
+        self.first_match_range = range.clone();
+        self.last_match_range = range;
+        self.data.resize(data.len(), 0);
+        self.data.copy_from_slice(data);
+        self.flags = flags;
+    }
+
+    fn bump_to_last(&mut self) {
+        self.first_match_range = self.last_match_range.clone();
+    }
 }
 
 pub async fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, dst: TrackId, depth: usize) {
@@ -198,6 +238,25 @@ mod tests {
         repeating_sequences(&track, &mut dst, 2, false);
         let mut iter = dst.iter(..);
         assert_eq!(iter.next(), Some((Instant::range(0..=3), ek(0, 0), &[][..], 0)));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn incomplete() {
+        let track = create_byte_buffer_track(&[7, 6, 5, 1, 2, 1, 7, 6]);
+        let mut dst = create_unit_track();
+        repeating_sequences(&track, &mut dst, 2, false);
+        let mut iter = dst.iter(..);
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn bait() {
+        let track = create_byte_buffer_track(&[7, 6, 5, 1, 2, 1, 3, 1, 3, 7, 6]);
+        let mut dst = create_unit_track();
+        repeating_sequences(&track, &mut dst, 2, false);
+        let mut iter = dst.iter(..);
+        assert_eq!(iter.next(), Some((Instant::range(5..=8), ek(0, 0), &[][..], 0)));
         assert!(iter.next().is_none());
     }
 }
