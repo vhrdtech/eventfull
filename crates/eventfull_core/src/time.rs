@@ -10,6 +10,12 @@ use std::ops::{Add, RangeInclusive, Sub};
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]
 pub struct Instant(pub i64);
 
+impl Instant {
+    pub fn ns(ns: i64) -> Instant {
+        Instant(ns)
+    }
+}
+
 /// Duration between two instants, stored as `u64` nanoseconds.
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Debug)]
 pub struct Duration(pub u64);
@@ -25,6 +31,10 @@ impl Duration {
 
     pub fn ms(ms: u64) -> Self {
         Duration(ms * 1_000_000)
+    }
+
+    pub fn as_std_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0)
     }
 }
 

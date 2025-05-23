@@ -48,6 +48,9 @@ impl Timeline {
     }
 
     pub fn try_push_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
         self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks.clone())).map_err(|e| match e {
             TrySendError::Pending(_) => TrySendError::Pending(()),
             TrySendError::Rejected(_) => TrySendError::Rejected(()),
@@ -60,6 +63,9 @@ impl Timeline {
     }
 
     pub fn try_broadcast_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
         self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks)).map_err(|e| match e {
             TrySendError::Pending(_) => TrySendError::Pending(()),
             TrySendError::Rejected(_) => TrySendError::Rejected(()),
