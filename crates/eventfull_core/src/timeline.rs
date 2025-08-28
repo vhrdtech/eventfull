@@ -17,6 +17,10 @@ pub struct Timeline {
     broadcast_rx: broadcast::Receiver<BroadcastMessage>,
 }
 
+pub struct TrackIdsRandomIter {
+    not_yielded: Vec<TrackId>,
+}
+
 impl Timeline {
     pub fn new() -> Self {
         let (broadcast_tx, broadcast_rx) = broadcast::channel(128);
@@ -78,8 +82,12 @@ impl Timeline {
         self.tracks.get(track_id).map(|t| t.clone())
     }
 
-    pub fn tracks(&self) -> impl Iterator<Item = &TrackId> + '_ {
+    pub fn track_ids_iter_stable(&self) -> impl Iterator<Item = &TrackId> + '_ {
         self.stable_order.iter()
+    }
+
+    pub fn track_ids_iter_random(&self) -> TrackIdsRandomIter {
+        TrackIdsRandomIter { not_yielded: self.stable_order.clone() }
     }
 
     pub fn process_events(&mut self) {
@@ -113,4 +121,16 @@ impl Timeline {
 enum BroadcastMessage {
     AddTrack(Arc<RwLock<Track>>),
     AddManyTracks(Vec<Arc<RwLock<Track>>>),
+}
+
+impl Iterator for TrackIdsRandomIter {
+    type Item = TrackId;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.not_yielded.is_empty() {
+            return None;
+        }
+        let random_idx = rand::random_range(0..=self.not_yielded.len());
+        Some(self.not_yielded.remove(random_idx))
+    }
 }

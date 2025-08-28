@@ -199,7 +199,7 @@ impl TimelineView {
                     //     ui.label("P");
                     // }
 
-                    for track_id in timeline.tracks() {
+                    for track_id in timeline.track_ids_iter_stable() {
                         let r = ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
                         r.context_menu(|ui| {
                             if ui.button("Repeating sequences").clicked() {
@@ -350,7 +350,7 @@ fn paint_tracks(
     let mut cursor_y = paint_cx.canvas.top();
     cursor_y += paint_cx.text_height; // Leave room for time labels
 
-    for track_id in timeline.tracks() {
+    for track_id in timeline.track_ids_iter_stable() {
         cursor_y += 2.0;
         cursor_y += paint_cx.text_height; // ?
 
