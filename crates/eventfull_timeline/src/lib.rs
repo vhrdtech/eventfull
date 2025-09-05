@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, Pos2, Rect, Response, Rgba, ScrollArea, Sense, Shape,
-    SidePanel, Stroke, TextStyle, TextWrapMode, Ui, pos2, remap_clamp,
+    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba, ScrollArea, Sense,
+    Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui, UiKind, pos2, remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
@@ -210,7 +210,7 @@ impl TimelineView {
                                 tokio::spawn(async move {
                                     eventfull_core::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
                                 });
-                                ui.close_menu();
+                                ui.close_kind(UiKind::Menu);
                             }
                             menu(track_id, ui);
                         });
@@ -301,7 +301,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
     }
 
     if response.hovered() {
-        // Sideways pan with e.g. a touch pad:
+        // Sideways pan with e.g. a touchpad:
         if info.ctx.input(|i| i.smooth_scroll_delta.x != 0.0) {
             options.sideways_pan_points += info.ctx.input(|i| i.smooth_scroll_delta.x as f64);
             options.zoom_to_relative_ns_range = None;
@@ -384,7 +384,9 @@ fn paint_event(
             // let Some(scope_details) = info.scope_collection.fetch_by_id(&scope.id) else {
             //     return Ok(PaintResult::Culled);
             // };
-            egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
+            egui::Tooltip::always_open(info.ctx.clone(), info.layer_id, Id::new("eventfull_tooltip"), PopupAnchor::Pointer).show(|ui| {
+                // });
+                // egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
                 match segment {
                     Segment::Single { key, flags, .. } => {
                         ui.label(format!("{key:?}"));
