@@ -4,6 +4,7 @@ use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
 use human_repr::HumanCount;
+use std::any::Any;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
@@ -37,6 +38,8 @@ pub struct Track {
     _metadata: Box<TrackInner>,
 
     stats: TrackStats,
+
+    pub user_data: Option<Box<dyn Any + Send + Sync>>,
 }
 
 pub type SharedTrack = Arc<RwLock<Track>>;
@@ -165,6 +168,7 @@ impl Track {
                 enable_pieces: false,
             }),
             stats: Default::default(),
+            user_data: None,
         }
     }
 
@@ -208,6 +212,20 @@ impl Track {
             segment_track(range, set_flags, &mut self.segmented)
         };
         self.stats.segmented_tracks_size_bytes += added_bytes;
+    }
+
+    /// Same as insert, but use current time as delta range.
+    pub fn insert_now(&mut self, t0: std::time::Instant, value: &[u8], set_flags: u32) {
+        let now = std::time::Instant::now().duration_since(t0);
+        let now = now.as_nanos() as i64;
+        self.insert(Instant(now)..=Instant(now), value, set_flags);
+    }
+
+    /// Same as insert, but use range of std::time::Instant.
+    pub fn insert_std(&mut self, t0: std::time::Instant, range: RangeInclusive<std::time::Instant>, value: &[u8], set_flags: u32) {
+        let start = range.start().duration_since(t0).as_nanos() as i64;
+        let end = range.end().duration_since(t0).as_nanos() as i64;
+        self.insert(Instant(start)..=Instant(end), value, set_flags);
     }
 
     /// Returns full time span of this track (first event start till last event end).

@@ -1,5 +1,6 @@
 //! Inspired by: https://github.com/EmbarkStudios/puffin.git
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -28,8 +29,9 @@ pub struct TimelineView {
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
 }
 
-pub type TooltipDecoder = fn(bytes: &[u8], u32, ui: &mut Ui);
-pub type EventDecoder = fn(bytes: &[u8], u32, painter: &Painter, pos: Pos2, font_id: FontId);
+pub type TooltipDecoder = fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, ui: &mut Ui);
+pub type EventDecoder =
+    fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, painter: &Painter, pos: Pos2, font_id: FontId);
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -141,7 +143,14 @@ impl PaintContext {
 
 impl TimelineOptions {
     fn span_ns(&self, info: &PaintContext) -> Range<Instant> {
-        let ns_per_pt = self.canvas_width_ns / info.canvas.width() as f64;
+        let info_canvas_width = info.canvas.width() as f64;
+        let info_canvas_width = if info_canvas_width > 0.0 {
+            info_canvas_width
+        } else {
+            println!("weird canvas width");
+            1.0
+        };
+        let ns_per_pt = self.canvas_width_ns / info_canvas_width;
         let t1 = (ns_per_pt * (-self.sideways_pan_points)) as i64;
         let t2 = t1 + self.canvas_width_ns as i64;
         Instant(t1)..Instant(t2)
@@ -183,46 +192,47 @@ impl TimelineView {
 
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
 
-            SidePanel::left(id.with("timeline_view_side_panel"))
-                .resizable(false)
-                // .default_width(100.0)
-                .width_range(10.0..=200.0)
-                .show_inside(ui, |ui| {
-                    ui.toggle_value(&mut self.panel_expanded, "E");
-                    // if self.panel_expanded {
-                    //     let mut r = ui.max_rect();
-                    //     r.set_width(100.0);
-                    //     r.set_height(20.0);
-                    //     ui.allocate_rect(r, Sense::empty());
-                    //     ui.label("Panel expanded");
-                    // } else {
-                    //     ui.label("P");
-                    // }
-
-                    for track_id in timeline.track_ids_iter_stable() {
-                        let r = ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
-                        r.context_menu(|ui| {
-                            if ui.button("Repeating sequences").clicked() {
-                                // TODO: run from user code?
-                                let timeline_clone = timeline.clone();
-                                let src = track_id.clone();
-                                let dst = TrackId(format!("{}_RSEQ2", track_id.0));
-                                tokio::spawn(async move {
-                                    eventfull_core::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
-                                });
-                                ui.close_kind(UiKind::Menu);
-                            }
-                            menu(track_id, ui);
-                        });
-                        r.on_hover_ui(|ui| {
-                            if let Some(track) = timeline.get(track_id) {
-                                let track = track.blocking_read();
-                                ui.label(format!("{:?}", track.stats()));
-                                ui.label(format!("{:?}", track.range()));
-                            }
-                        });
-                    }
-                });
+            // crashes on 0.32, canvas width becomes 0
+            // SidePanel::left(id.with("timeline_view_side_panel"))
+            //     .resizable(false)
+            //     // .default_width(100.0)
+            //     .width_range(10.0..=200.0)
+            //     .show_inside(ui, |ui| {
+            //         ui.toggle_value(&mut self.panel_expanded, "E");
+            //         // if self.panel_expanded {
+            //         //     let mut r = ui.max_rect();
+            //         //     r.set_width(100.0);
+            //         //     r.set_height(20.0);
+            //         //     ui.allocate_rect(r, Sense::empty());
+            //         //     ui.label("Panel expanded");
+            //         // } else {
+            //         //     ui.label("P");
+            //         // }
+            //
+            //         for track_id in timeline.track_ids_iter_stable() {
+            //             let r = ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
+            //             r.context_menu(|ui| {
+            //                 if ui.button("Repeating sequences").clicked() {
+            //                     // TODO: run from user code?
+            //                     let timeline_clone = timeline.clone();
+            //                     let src = track_id.clone();
+            //                     let dst = TrackId(format!("{}_RSEQ2", track_id.0));
+            //                     tokio::spawn(async move {
+            //                         eventfull_core::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
+            //                     });
+            //                     ui.close_kind(UiKind::Menu);
+            //                 }
+            //                 menu(track_id, ui);
+            //             });
+            //             r.on_hover_ui(|ui| {
+            //                 if let Some(track) = timeline.get(track_id) {
+            //                     let track = track.blocking_read();
+            //                     ui.label(format!("{:?}", track.stats()));
+            //                     ui.label(format!("{:?}", track.range()));
+            //                 }
+            //             });
+            //         }
+            //     });
 
             ScrollArea::vertical().show_viewport(ui, |ui, _viewport| {
                 let mut canvas = ui.available_rect_before_wrap();
@@ -407,9 +417,9 @@ fn paint_event(
                                     let s = format!("bytes: {} {data:02x?}", data.len());
                                     ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
                                 }
-                                BinaryFormat::ShrinkWrap { .. } => {
+                                BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                     if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                        tooltip_ui(data, flags, ui);
+                                        tooltip_ui(data, flags, &track.user_data, ui);
                                     }
                                 }
                             },
@@ -438,7 +448,14 @@ fn paint_event_inner(
 ) -> PaintResult {
     let range = segment.range();
     let start_x = paint_cx.point_from_ns(options, range.start().0);
-    let stop_x = paint_cx.point_from_ns(options, range.end().0);
+
+    // TODO: remove this and improve hover by considering space gap to previous event?
+    let range_end = if (range.end().0 - range.start().0) < 1_000_000 {
+        range.start().0 + 1_000_000
+    } else {
+        range.end().0
+    };
+    let stop_x = paint_cx.point_from_ns(options, range_end);
 
     if (paint_cx.canvas.max.x as f64) < start_x || stop_x < (paint_cx.canvas.min.x as f64) || stop_x - start_x < (options.cull_width as f64)
     {
@@ -530,12 +547,12 @@ fn paint_event_inner(
                         }
                         Ty::ByteBuffer { format } => match format {
                             BinaryFormat::Raw => Some(format!("{data:02X?}")),
-                            BinaryFormat::ShrinkWrap { global_type_id, .. } => {
+                            BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                 if let Some(event_ui) = event_ui.get(&format) {
-                                    event_ui(data, flags, &painter, pos, paint_cx.font_id.clone());
+                                    event_ui(data, flags, &track.user_data, &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
-                                    Some(format!("Missing decoder for type id: {global_type_id}: {data:02X?}"))
+                                    Some(format!("Missing decoder for type id: {:?}: {data:02X?}", track.ty()))
                                 }
                             }
                         },

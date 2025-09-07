@@ -35,6 +35,9 @@ pub enum BinaryFormat {
         version_major: u32,
         version_minor: u32,
     },
+    User {
+        ty: &'static str,
+    },
 }
 
 impl Ty {
