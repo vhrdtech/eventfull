@@ -329,6 +329,11 @@ impl Track {
         &self.stats
     }
 
+    /// Total count of events on this track, shorthand for stats().event_count.
+    pub fn len(&self) -> usize {
+        self.stats.event_count
+    }
+
     pub fn clear(&mut self) {
         self.inner.clear();
         self.active_ranges.clear();

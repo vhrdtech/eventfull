@@ -130,7 +130,7 @@ impl Iterator for TrackIdsRandomIter {
         if self.not_yielded.is_empty() {
             return None;
         }
-        let random_idx = rand::random_range(0..=self.not_yielded.len());
+        let random_idx = rand::random_range(0..self.not_yielded.len());
         Some(self.not_yielded.remove(random_idx))
     }
 }
