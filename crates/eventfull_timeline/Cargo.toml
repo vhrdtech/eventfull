@@ -12,4 +12,4 @@ tracing = "0.1"
 eventfull_core = { path = "../eventfull_core" }
 serde = { workspace = true }
 human-repr = "1.1.0"
-tokio = { workspace = true }
+bitfield-struct = { workspace = true }

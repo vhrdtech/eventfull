@@ -1,5 +1,8 @@
 //! Inspired by: https://github.com/EmbarkStudios/puffin.git
 
+pub mod colorizer;
+pub use colorizer::GenericTrackFlags;
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,11 +30,13 @@ pub struct TimelineView {
 
     tooltip_decoders: HashMap<BinaryFormat, TooltipDecoder>,
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
+    colorizers: HashMap<BinaryFormat, Colorizer>,
 }
 
 pub type TooltipDecoder = fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, ui: &mut Ui);
 pub type EventDecoder =
     fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, painter: &Painter, pos: Pos2, font_id: FontId);
+pub type Colorizer = fn(bytes: Option<&[u8]>, flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>) -> Color32;
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -44,12 +49,13 @@ impl Default for TimelineView {
             window_size: Duration::ns(0),
             tooltip_decoders: Default::default(),
             event_decoders: Default::default(),
+            colorizers: Default::default(),
         }
     }
 }
 
 // const ERROR_COLOR: Color32 = Color32::RED;
-const HOVER_COLOR: Rgba = Rgba::from_rgb(0.8, 0.8, 0.8);
+// const HOVER_COLOR: Rgba = Rgba::from_rgb(0.8, 0.8, 0.8);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -271,7 +277,15 @@ impl TimelineView {
                 let where_to_put_grid = paint_cx.painter.add(Shape::Noop);
 
                 let paint_start = std::time::Instant::now();
-                let max_y = paint_tracks(options, &paint_cx, timeline, &self.tooltip_decoders, &self.event_decoders, &mut self.window_size);
+                let max_y = paint_tracks(
+                    options,
+                    &paint_cx,
+                    timeline,
+                    &self.tooltip_decoders,
+                    &self.event_decoders,
+                    &self.colorizers,
+                    &mut self.window_size,
+                );
                 self.paint_took = Some(std::time::Instant::now() - paint_start);
                 // trace!("paint took: {}ms", _paint_took.as_millis());
 
@@ -301,6 +315,13 @@ impl TimelineView {
             error!("Replacing binary event decoder with {format:?} (id collision)");
         }
         self.event_decoders.insert(format, decoder);
+    }
+
+    pub fn add_binary_colorizer(&mut self, format: BinaryFormat, colorizer: Colorizer) {
+        if self.colorizers.contains_key(&format) {
+            error!("Replacing binary event colorizer with {format:?} (id collision)");
+        }
+        self.colorizers.insert(format, colorizer);
     }
 }
 
@@ -346,6 +367,7 @@ fn paint_tracks(
     timeline: &Timeline,
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
+    colorizers: &HashMap<BinaryFormat, Colorizer>,
     window_size: &mut Duration,
 ) -> f32 {
     if options.canvas_width_ns <= 0.0 {
@@ -368,7 +390,7 @@ fn paint_tracks(
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
             for segment in track.segmented_iter(*window_size, visible_range.clone()) {
-                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui);
+                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers);
             }
         }
     }
@@ -384,10 +406,11 @@ fn paint_event(
     min_y: f32,
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
+    colorizers: &HashMap<BinaryFormat, Colorizer>,
 ) -> Result<PaintResult, &'static str> {
     let top_y = min_y + (depth as f32) * (options.rect_height + options.spacing);
 
-    let result = paint_event_inner(info, options, track, &segment, top_y, event_ui);
+    let result = paint_event_inner(info, options, track, &segment, top_y, event_ui, colorizers);
 
     if result != PaintResult::Culled {
         if result == PaintResult::Hovered {
@@ -445,6 +468,7 @@ fn paint_event_inner(
     segment: &Segment,
     top_y: f32,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
+    colorizers: &HashMap<BinaryFormat, Colorizer>,
 ) -> PaintResult {
     let range = segment.range();
     let start_x = paint_cx.point_from_ns(options, range.start().0);
@@ -496,26 +520,25 @@ fn paint_event_inner(
         debug!("Highlight one");
     }
 
-    let rect_color = if is_hovered {
-        HOVER_COLOR
-    } else {
-        let flags = segment.flags();
-        let color = if flags & 1 != 0 {
-            Color32::RED
-        } else if flags & (1 << 1) != 0 {
-            Color32::YELLOW
-        } else if flags & (1 << 2) != 0 {
-            Color32::GREEN
-        } else if flags & (1 << 3) != 0 {
-            Color32::MAGENTA
-        } else {
-            Color32::GRAY
-        };
-        Rgba::from(color)
-    };
-
     let min_width = options.min_width;
-
+    let (flags, data) = match segment {
+        Segment::Single { key, flags, .. } => (*flags, track.get(*key).map(|(_, data, _)| data)),
+        Segment::Group { range, count, flags } => (*flags, None),
+    };
+    let rect_color = if let Ty::ByteBuffer { format } = track.ty() {
+        if let BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } = format {
+            if let Some(colorize_fn) = colorizers.get(&format) {
+                colorize_fn(data, flags, &track.user_data)
+            } else {
+                colorizer::standard_track_colors(flags)
+            }
+        } else {
+            colorizer::standard_track_colors(flags)
+        }
+    } else {
+        colorizer::standard_track_colors(flags)
+    };
+    let rect_color = if is_hovered { rect_color.gamma_multiply(0.7) } else { rect_color };
     if rect.width() <= min_width {
         // faster to draw it as a thin line
         paint_cx
@@ -534,7 +557,7 @@ fn paint_event_inner(
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
             Segment::Single { range, key, .. } => {
-                if let Some((_range, data, flags)) = track.get(*key) {
+                if let Some(data) = data {
                     match track.ty() {
                         Ty::Unit => Some("()".into()),
                         Ty::Number { .. } => Some("number todo".into()),
