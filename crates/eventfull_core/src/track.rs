@@ -40,6 +40,7 @@ pub struct Track {
     stats: TrackStats,
 
     pub user_data: Option<Box<dyn Any + Send + Sync>>,
+    pub user_type_id: Option<&'static str>,
 }
 
 pub type SharedTrack = Arc<RwLock<Track>>;
@@ -169,6 +170,7 @@ impl Track {
             }),
             stats: Default::default(),
             user_data: None,
+            user_type_id: None,
         }
     }
 
@@ -310,6 +312,10 @@ impl Track {
     pub fn get(&self, key: EntryKey) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
         let piece = self.inner.pieces.iter().find(|(_p, k)| k == &key.piece_stable_key).map(|(p, _k)| p)?;
         Some(get_data(piece, key.entry_idx, self.inner.primitive_ty_len))
+    }
+
+    pub fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8], &mut u32) -> Option<Instant>>(&mut self, f: F) {
+        self.inner.modify_last(f);
     }
 
     // #[cfg(test)]
