@@ -31,6 +31,8 @@ pub struct TimelineView {
     tooltip_decoders: HashMap<BinaryFormat, TooltipDecoder>,
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
     colorizers: HashMap<BinaryFormat, Colorizer>,
+
+    colorizers_new: HashMap<&'static str, Colorizer>,
 }
 
 pub type TooltipDecoder = fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, ui: &mut Ui);
@@ -50,6 +52,7 @@ impl Default for TimelineView {
             tooltip_decoders: Default::default(),
             event_decoders: Default::default(),
             colorizers: Default::default(),
+            colorizers_new: Default::default(),
         }
     }
 }
@@ -284,6 +287,7 @@ impl TimelineView {
                     &self.tooltip_decoders,
                     &self.event_decoders,
                     &self.colorizers,
+                    &self.colorizers_new,
                     &mut self.window_size,
                 );
                 self.paint_took = Some(std::time::Instant::now() - paint_start);
@@ -322,6 +326,13 @@ impl TimelineView {
             error!("Replacing binary event colorizer with {format:?} (id collision)");
         }
         self.colorizers.insert(format, colorizer);
+    }
+
+    pub fn add_binary_colorizer2(&mut self, user_track_id: &'static str, colorizer: Colorizer) {
+        if self.colorizers_new.contains_key(user_track_id) {
+            error!("Replacing custom colorizer {user_track_id} (id collision)");
+        }
+        self.colorizers_new.insert(user_track_id, colorizer);
     }
 }
 
@@ -368,6 +379,7 @@ fn paint_tracks(
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
     colorizers: &HashMap<BinaryFormat, Colorizer>,
+    colorizers_new: &HashMap<&'static str, Colorizer>,
     window_size: &mut Duration,
 ) -> f32 {
     if options.canvas_width_ns <= 0.0 {
@@ -390,7 +402,7 @@ fn paint_tracks(
         if let Some(track) = timeline.get(track_id) {
             let track = track.blocking_read();
             for segment in track.segmented_iter(*window_size, visible_range.clone()) {
-                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers);
+                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
             }
         }
     }
@@ -407,10 +419,11 @@ fn paint_event(
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
     colorizers: &HashMap<BinaryFormat, Colorizer>,
+    colorizers_new: &HashMap<&'static str, Colorizer>,
 ) -> Result<PaintResult, &'static str> {
     let top_y = min_y + (depth as f32) * (options.rect_height + options.spacing);
 
-    let result = paint_event_inner(info, options, track, &segment, top_y, event_ui, colorizers);
+    let result = paint_event_inner(info, options, track, &segment, top_y, event_ui, colorizers, colorizers_new);
 
     if result != PaintResult::Culled {
         if result == PaintResult::Hovered {
@@ -469,6 +482,7 @@ fn paint_event_inner(
     top_y: f32,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
     colorizers: &HashMap<BinaryFormat, Colorizer>,
+    colorizers_new: &HashMap<&'static str, Colorizer>,
 ) -> PaintResult {
     let range = segment.range();
     let start_x = paint_cx.point_from_ns(options, range.start().0);
@@ -532,6 +546,12 @@ fn paint_event_inner(
             } else {
                 colorizer::standard_track_colors(flags)
             }
+        } else {
+            colorizer::standard_track_colors(flags)
+        }
+    } else if let Some(user_type_id) = track.user_type_id {
+        if let Some(colorize_fn) = colorizers_new.get(&user_type_id) {
+            colorize_fn(data, flags, &track.user_data)
         } else {
             colorizer::standard_track_colors(flags)
         }
