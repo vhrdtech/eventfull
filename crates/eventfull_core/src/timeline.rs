@@ -1,19 +1,13 @@
 use crate::track::{SharedTrack, Track, TrackId};
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, RwLockWriteGuard};
-use tracing::error;
-
-const MAX_UN_SYNC_DURATION: Duration = Duration::from_millis(50);
 
 /// Timeline is a collection of tracks, where each track consists of events associated with time ranges.
 #[derive(Clone)]
 pub struct Timeline {
-    tracks: RefCell<HashMap<TrackId, SharedTrack>>,
+    tracks: HashMap<TrackId, SharedTrack>,
     shared_tracks: Arc<RwLock<HashMap<TrackId, SharedTrack>>>,
-    last_sync: Cell<Option<Instant>>,
 }
 
 pub struct TrackIdsRandomIter {
@@ -25,18 +19,17 @@ impl Timeline {
         Timeline {
             tracks: Default::default(),
             shared_tracks: Arc::new(Default::default()),
-            last_sync: Cell::new(Some(Instant::now())),
         }
     }
 
     pub fn insert_blocking(&mut self, track: SharedTrack) -> Option<TrackId> {
         let wr = self.shared_tracks.blocking_write();
-        Self::insert_inner(track, wr, self.tracks.get_mut())
+        Self::insert_inner(track, wr, &mut self.tracks)
     }
 
     pub async fn insert(&mut self, track: SharedTrack) -> Option<TrackId> {
         let wr = self.shared_tracks.write().await;
-        Self::insert_inner(track, wr, self.tracks.get_mut())
+        Self::insert_inner(track, wr, &mut self.tracks)
     }
 
     fn insert_inner(
@@ -74,45 +67,23 @@ impl Timeline {
         }
     }
 
-    fn maybe_sync(&self) {
-        if let Some(last_sync) = self.last_sync.get() {
-            if let Some(dt) = Instant::now().checked_duration_since(last_sync) {
-                if dt < MAX_UN_SYNC_DURATION {
-                    return;
-                }
-            }
-        }
-        if let Ok(mut tracks) = self.tracks.try_borrow_mut() {
-            let shared = self.shared_tracks.blocking_read();
-            tracks.retain(|local_id, _| shared.contains_key(local_id));
-            self.last_sync.replace(Some(Instant::now()));
-        }
+    pub fn sync_blocking(&mut self) {
+        let shared = self.shared_tracks.blocking_read();
+        self.tracks.retain(|local_id, _| shared.contains_key(local_id));
     }
 
-    pub fn get(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
-        self.maybe_sync();
-        if let Ok(tracks) = self.tracks.try_borrow() {
-            tracks.get(track_id).map(|t| t.inner.clone())
-        } else {
-            error!("internal error: get track returned None because RefCell was borrowed");
-            None
-        }
+    pub async fn sync(&mut self) {
+        let shared = self.shared_tracks.read().await;
+        self.tracks.retain(|local_id, _| shared.contains_key(local_id));
+    }
+
+    pub fn get_by_id(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
+        self.tracks.get(track_id).map(|t| t.inner.clone())
     }
 
     pub fn iter_random(&self) -> TrackIdsRandomIter {
-        if let Ok(tracks) = self.tracks.try_borrow() {
-            TrackIdsRandomIter { not_yielded: tracks.keys().cloned().collect() }
-        } else {
-            error!("internal error: iter_random returned an empty iter because RefCell was borrowed");
-            TrackIdsRandomIter { not_yielded: vec![] }
-        }
+        TrackIdsRandomIter { not_yielded: self.tracks.keys().cloned().collect() }
     }
-}
-
-#[derive(Clone)]
-enum BroadcastMessage {
-    AddTrack(Arc<RwLock<Track>>),
-    AddManyTracks(Vec<Arc<RwLock<Track>>>),
 }
 
 impl Iterator for TrackIdsRandomIter {

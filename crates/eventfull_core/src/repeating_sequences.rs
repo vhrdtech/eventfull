@@ -161,7 +161,7 @@ impl HistoryItem {
 }
 
 pub async fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, dst: TrackId, depth: usize) {
-    let Some(src) = timeline.get(&src) else {
+    let Some(src) = timeline.get_by_id(&src) else {
         return;
     };
     let src = src.read().await;

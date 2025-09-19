@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Track is a collection of time ranges and associated data.
 /// Track can be iterated with a time range query, yielding respective time ranges and data.
@@ -46,6 +46,28 @@ pub struct Track {
 pub struct SharedTrack {
     pub(crate) inner: Arc<RwLock<Track>>,
     pub(crate) header: TrackHeader,
+}
+
+impl SharedTrack {
+    pub fn blocking_write(&mut self) -> RwLockWriteGuard<'_, Track> {
+        self.inner.blocking_write()
+    }
+
+    pub async fn write(&mut self) -> RwLockWriteGuard<'_, Track> {
+        self.inner.write().await
+    }
+
+    pub fn blocking_read(&mut self) -> RwLockReadGuard<'_, Track> {
+        self.inner.blocking_read()
+    }
+
+    pub async fn read(&mut self) -> RwLockReadGuard<'_, Track> {
+        self.inner.read().await
+    }
+
+    pub fn header(&self) -> &TrackHeader {
+        &self.header
+    }
 }
 
 #[derive(Clone)]
@@ -369,6 +391,14 @@ impl Track {
 
     pub fn user_data_mut(&mut self) -> &mut Option<Box<dyn Any + Send + Sync>> {
         &mut self.user_data
+    }
+
+    pub fn user_type_id(&self) -> Option<&'static str> {
+        self.header.user_type_id
+    }
+
+    pub fn set_user_type_id(&mut self, id: &'static str) {
+        self.header.user_type_id = Some(id);
     }
 }
 
