@@ -1,20 +1,19 @@
 use crate::track::{SharedTrack, Track, TrackId};
-use postage::broadcast;
-use postage::prelude::{Sink, Stream};
-use postage::sink::TrySendError;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use tracing::{trace, warn};
+use std::time::{Duration, Instant};
+use tokio::sync::{RwLock, RwLockWriteGuard};
+use tracing::error;
 
-/// Timeline is a collection of tracks, where each track represents a time series of events.
+const MAX_UN_SYNC_DURATION: Duration = Duration::from_millis(50);
+
+/// Timeline is a collection of tracks, where each track consists of events associated with time ranges.
 #[derive(Clone)]
 pub struct Timeline {
-    stable_order: Vec<TrackId>,
-    tracks: HashMap<TrackId, Arc<RwLock<Track>>>,
-
-    broadcast_tx: broadcast::Sender<BroadcastMessage>,
-    broadcast_rx: broadcast::Receiver<BroadcastMessage>,
+    tracks: RefCell<HashMap<TrackId, SharedTrack>>,
+    shared_tracks: Arc<RwLock<HashMap<TrackId, SharedTrack>>>,
+    last_sync: Cell<Option<Instant>>,
 }
 
 pub struct TrackIdsRandomIter {
@@ -23,96 +22,89 @@ pub struct TrackIdsRandomIter {
 
 impl Timeline {
     pub fn new() -> Self {
-        let (broadcast_tx, broadcast_rx) = broadcast::channel(128);
         Timeline {
-            stable_order: vec![],
             tracks: Default::default(),
-            broadcast_tx,
-            broadcast_rx,
+            shared_tracks: Arc::new(Default::default()),
+            last_sync: Cell::new(Some(Instant::now())),
         }
     }
 
-    pub fn try_push_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx.try_send(BroadcastMessage::AddTrack(track.clone())).map_err(|e| match e {
-            TrySendError::Pending(_) => TrySendError::Pending(()),
-            TrySendError::Rejected(_) => TrySendError::Rejected(()),
-        })?;
-
-        self.add_track(track);
-        Ok(())
+    pub fn insert_blocking(&mut self, track: SharedTrack) -> Option<TrackId> {
+        let wr = self.shared_tracks.blocking_write();
+        Self::insert_inner(track, wr, self.tracks.get_mut())
     }
 
-    pub fn try_broadcast_track(&mut self, track: SharedTrack) -> Result<(), TrySendError<()>> {
-        self.broadcast_tx.try_send(BroadcastMessage::AddTrack(track)).map_err(|e| match e {
-            TrySendError::Pending(_) => TrySendError::Pending(()),
-            TrySendError::Rejected(_) => TrySendError::Rejected(()),
-        })?;
-
-        Ok(())
+    pub async fn insert(&mut self, track: SharedTrack) -> Option<TrackId> {
+        let wr = self.shared_tracks.write().await;
+        Self::insert_inner(track, wr, self.tracks.get_mut())
     }
 
-    pub fn try_push_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
-        if tracks.is_empty() {
-            return Ok(());
+    fn insert_inner(
+        track: SharedTrack,
+        mut wr: RwLockWriteGuard<HashMap<TrackId, SharedTrack>>,
+        tracks: &mut HashMap<TrackId, SharedTrack>,
+    ) -> Option<TrackId> {
+        let (unique_id, was_non_unique) = if wr.contains_key(&track.header.id) {
+            (Self::next_unique_id(&track.header.id, &wr), true)
+        } else {
+            (track.header.id.clone(), false)
+        };
+        wr.insert(unique_id.clone(), track.clone());
+        drop(wr);
+
+        if was_non_unique {
+            tracks.insert(unique_id.clone(), track);
+            Some(unique_id)
+        } else {
+            tracks.insert(unique_id, track);
+            None
         }
-        self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks.clone())).map_err(|e| match e {
-            TrySendError::Pending(_) => TrySendError::Pending(()),
-            TrySendError::Rejected(_) => TrySendError::Rejected(()),
-        })?;
-
-        for track in tracks.into_iter() {
-            self.add_track(track);
-        }
-        Ok(())
     }
 
-    pub fn try_broadcast_tracks(&mut self, tracks: Vec<SharedTrack>) -> Result<(), TrySendError<()>> {
-        if tracks.is_empty() {
-            return Ok(());
-        }
-        self.broadcast_tx.try_send(BroadcastMessage::AddManyTracks(tracks)).map_err(|e| match e {
-            TrySendError::Pending(_) => TrySendError::Pending(()),
-            TrySendError::Rejected(_) => TrySendError::Rejected(()),
-        })?;
-
-        Ok(())
-    }
-
-    pub fn get(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
-        self.tracks.get(track_id).map(|t| t.clone())
-    }
-
-    pub fn track_ids_iter_stable(&self) -> impl Iterator<Item = &TrackId> + '_ {
-        self.stable_order.iter()
-    }
-
-    pub fn track_ids_iter_random(&self) -> TrackIdsRandomIter {
-        TrackIdsRandomIter { not_yielded: self.stable_order.clone() }
-    }
-
-    pub fn process_events(&mut self) {
-        while let Ok(msg) = self.broadcast_rx.try_recv() {
-            match msg {
-                BroadcastMessage::AddTrack(track) => {
-                    self.add_track(track);
-                }
-                BroadcastMessage::AddManyTracks(tracks) => {
-                    for track in tracks.into_iter() {
-                        self.add_track(track);
-                    }
-                }
+    fn next_unique_id(non_unique: &TrackId, wr: &RwLockWriteGuard<HashMap<TrackId, SharedTrack>>) -> TrackId {
+        let mut idx = 0;
+        loop {
+            let id = TrackId(format!("{}_{idx}", non_unique.0));
+            if wr.contains_key(&id) {
+                idx += 1;
+                continue;
+            } else {
+                return id;
             }
         }
     }
 
-    fn add_track(&mut self, track: Arc<RwLock<Track>>) {
-        let track_id = track.blocking_read().id.clone();
-        if !self.tracks.contains_key(&track_id) {
-            trace!("track added: {:?}", track_id);
-            self.stable_order.push(track_id.clone());
-            self.tracks.insert(track_id, track);
+    fn maybe_sync(&self) {
+        if let Some(last_sync) = self.last_sync.get() {
+            if let Some(dt) = Instant::now().checked_duration_since(last_sync) {
+                if dt < MAX_UN_SYNC_DURATION {
+                    return;
+                }
+            }
+        }
+        if let Ok(mut tracks) = self.tracks.try_borrow_mut() {
+            let shared = self.shared_tracks.blocking_read();
+            tracks.retain(|local_id, _| shared.contains_key(local_id));
+            self.last_sync.replace(Some(Instant::now()));
+        }
+    }
+
+    pub fn get(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
+        self.maybe_sync();
+        if let Ok(tracks) = self.tracks.try_borrow() {
+            tracks.get(track_id).map(|t| t.inner.clone())
         } else {
-            warn!("Track is being replaced: {track_id:?}");
+            error!("internal error: get track returned None because RefCell was borrowed");
+            None
+        }
+    }
+
+    pub fn iter_random(&self) -> TrackIdsRandomIter {
+        if let Ok(tracks) = self.tracks.try_borrow() {
+            TrackIdsRandomIter { not_yielded: tracks.keys().cloned().collect() }
+        } else {
+            error!("internal error: iter_random returned an empty iter because RefCell was borrowed");
+            TrackIdsRandomIter { not_yielded: vec![] }
         }
     }
 }

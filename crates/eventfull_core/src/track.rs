@@ -22,10 +22,8 @@ use tokio::sync::RwLock;
 /// Data can be "primitive" - arrays of fixed size, for example holding u32 or a struct with fixed size.
 /// Data can also be "complex" - arrays of variable size, in which case additional array of lengths is kept.
 pub struct Track {
-    pub(crate) id: TrackId,
+    header: TrackHeader,
     inner: TrackInner,
-    /// Type of binary data stored.
-    ty: Ty,
 
     /// Regions when this track was active, to distinguish no data vs not recording.
     active_ranges: Vec<(Instant, bool)>,
@@ -39,11 +37,26 @@ pub struct Track {
 
     stats: TrackStats,
 
-    pub user_data: Option<Box<dyn Any + Send + Sync>>,
-    pub user_type_id: Option<&'static str>,
+    user_data: Option<Box<dyn Any + Send + Sync>>,
 }
 
-pub type SharedTrack = Arc<RwLock<Track>>;
+// pub type SharedTrack = Arc<RwLock<Track>>;
+
+#[derive(Clone)]
+pub struct SharedTrack {
+    pub(crate) inner: Arc<RwLock<Track>>,
+    pub(crate) header: TrackHeader,
+}
+
+#[derive(Clone)]
+pub struct TrackHeader {
+    pub id: TrackId,
+    pub ty: Ty,
+    pub user_type_id: Option<&'static str>,
+    // user_marker: String,
+    // or kv: HashMap<String, String/Value>?
+    // parent_track: Option<TrackId>,
+}
 
 pub(crate) struct TrackInner {
     /// Actual data stored in this track.
@@ -146,17 +159,17 @@ impl Track {
             }
             None => data_capacity,
         };
+        let inner = TrackInner {
+            pieces: vec![],
+            data_capacity,
+            max_events_per_piece,
+            is_complex_ty: ty.is_variable_size(),
+            primitive_ty_len: ty.fixed_len().unwrap_or(0),
+            enable_pieces: true,
+        };
         Self {
-            id,
-            inner: TrackInner {
-                pieces: vec![],
-                data_capacity,
-                max_events_per_piece,
-                is_complex_ty: ty.is_variable_size(),
-                primitive_ty_len: ty.fixed_len().unwrap_or(0),
-                enable_pieces: true,
-            },
-            ty,
+            header: TrackHeader { id, ty, user_type_id: None },
+            inner,
             active_ranges: vec![],
             is_track_active: false,
             segmented: vec![],
@@ -170,12 +183,12 @@ impl Track {
             }),
             stats: Default::default(),
             user_data: None,
-            user_type_id: None,
         }
     }
 
     pub fn into_shared(self) -> SharedTrack {
-        Arc::new(RwLock::new(self))
+        let header = self.header.clone();
+        SharedTrack { inner: Arc::new(RwLock::new(self)), header }
     }
 
     /// Insert time range with associated data onto this Track. Only two cases are supported:
@@ -190,7 +203,7 @@ impl Track {
     /// In case of a primitive type being stored, value must be of the same and correct length for each event,
     /// otherwise insert will be ignored.
     pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8], set_flags: u32) {
-        if let Some(primitive_len) = self.ty.fixed_len() {
+        if let Some(primitive_len) = self.header.ty.fixed_len() {
             if primitive_len != value.len() {
                 self.stats.insert_errors += 1;
                 return;
@@ -327,7 +340,7 @@ impl Track {
     // }
 
     pub fn ty(&self) -> Ty {
-        self.ty.clone()
+        self.header.ty.clone()
     }
 
     /// Get access to various statistics and counter
@@ -348,6 +361,14 @@ impl Track {
             segmented.clear();
         }
         self.stats = TrackStats::default();
+    }
+
+    pub fn user_data(&self) -> &Option<Box<dyn Any + Send + Sync>> {
+        &self.user_data
+    }
+
+    pub fn user_data_mut(&mut self) -> &mut Option<Box<dyn Any + Send + Sync>> {
+        &mut self.user_data
     }
 }
 
@@ -727,7 +748,7 @@ impl Debug for Track {
         write!(
             f,
             "Track({} of {:?}, {}B, {} events)",
-            self.id.0, self.ty, self.stats.data_size_bytes, self.stats.event_count
+            self.header.id.0, self.header.ty, self.stats.data_size_bytes, self.stats.event_count
         )
     }
 }

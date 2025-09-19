@@ -168,7 +168,7 @@ pub async fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, ds
     let mut dst = Track::new(dst, Ty::Unit, 1024, 0);
     let instant = std::time::Instant::now();
     repeating_sequences(&src, &mut dst, depth, false);
-    let r = timeline.try_broadcast_track(dst.into_shared());
+    let r = timeline.insert(dst.into_shared()).await;
     let dt = std::time::Instant::now() - instant;
     info!("repeating_sequences_worker: {r:?}, took {}ms", dt.as_millis());
 }
