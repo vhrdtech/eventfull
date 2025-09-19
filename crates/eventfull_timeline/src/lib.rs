@@ -5,7 +5,7 @@ pub use colorizer::GenericTrackFlags;
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use egui::emath::GuiRounding;
 use egui::{
@@ -36,9 +36,17 @@ pub struct TimelineView {
     colorizers_new: HashMap<&'static str, Colorizer>,
 }
 
-pub type TooltipDecoder = fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, ui: &mut Ui);
-pub type EventDecoder =
-    fn(bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, painter: &Painter, pos: Pos2, font_id: FontId);
+pub type TooltipDecoder =
+    fn(range: RangeInclusive<Instant>, bytes: &[u8], flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>, ui: &mut Ui);
+pub type EventDecoder = fn(
+    range: RangeInclusive<Instant>,
+    bytes: &[u8],
+    flags: u32,
+    user_data: &Option<Box<dyn Any + Send + Sync>>,
+    painter: &Painter,
+    pos: Pos2,
+    font_id: FontId,
+);
 pub type Colorizer = fn(bytes: Option<&[u8]>, flags: u32, user_data: &Option<Box<dyn Any + Send + Sync>>) -> Color32;
 
 impl Default for TimelineView {
@@ -200,6 +208,7 @@ impl TimelineView {
             timeline.sync_blocking();
             for track_id in timeline.iter_random() {
                 if !self.tracks.contains(&track_id) {
+                    println!("TimelineView: got track: {}", track_id.0);
                     self.tracks.push(track_id);
                 }
             }
@@ -450,7 +459,7 @@ fn paint_event(
                     Segment::Single { key, flags, .. } => {
                         ui.label(format!("{key:?}"));
                         ui.label(format!("flags: {:032b}", flags));
-                        let (_range, data, _flags) = track.get(key).unwrap();
+                        let (range, data, _flags) = track.get(key).unwrap();
                         match track.ty() {
                             Ty::Unit => {}
                             Ty::Number { .. } => {}
@@ -468,7 +477,7 @@ fn paint_event(
                                 }
                                 BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                     if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                        tooltip_ui(data, flags, track.user_data(), ui);
+                                        tooltip_ui(range, data, flags, track.user_data(), ui);
                                     }
                                 }
                             },
@@ -605,7 +614,7 @@ fn paint_event_inner(
                             BinaryFormat::Raw => Some(format!("{data:02X?}")),
                             BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                 if let Some(event_ui) = event_ui.get(&format) {
-                                    event_ui(data, flags, track.user_data(), &painter, pos, paint_cx.font_id.clone());
+                                    event_ui(range.clone(), data, flags, track.user_data(), &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
                                     Some(format!("Missing decoder for type id: {:?}: {data:02X?}", track.ty()))
