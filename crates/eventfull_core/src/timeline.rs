@@ -1,4 +1,4 @@
-use crate::track::{SharedTrack, Track, TrackId};
+use crate::track::{SharedTrack, TrackId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{RwLock, RwLockWriteGuard};
@@ -77,8 +77,8 @@ impl Timeline {
         self.tracks.retain(|local_id, _| shared.contains_key(local_id));
     }
 
-    pub fn get_by_id(&self, track_id: &TrackId) -> Option<Arc<RwLock<Track>>> {
-        self.tracks.get(track_id).map(|t| t.inner.clone())
+    pub fn get_by_id(&self, track_id: &TrackId) -> Option<SharedTrack> {
+        self.tracks.get(track_id).cloned()
     }
 
     pub fn iter_random(&self) -> TrackIdsRandomIter {

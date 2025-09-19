@@ -57,11 +57,11 @@ impl SharedTrack {
         self.inner.write().await
     }
 
-    pub fn blocking_read(&mut self) -> RwLockReadGuard<'_, Track> {
+    pub fn blocking_read(&self) -> RwLockReadGuard<'_, Track> {
         self.inner.blocking_read()
     }
 
-    pub async fn read(&mut self) -> RwLockReadGuard<'_, Track> {
+    pub async fn read(&self) -> RwLockReadGuard<'_, Track> {
         self.inner.read().await
     }
 

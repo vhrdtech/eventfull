@@ -10,7 +10,7 @@ use std::ops::Range;
 use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba, ScrollArea, Sense,
-    Shape, SidePanel, Stroke, TextStyle, TextWrapMode, Ui, UiKind, pos2, remap_clamp,
+    Shape, Stroke, TextStyle, TextWrapMode, Ui, pos2, remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
@@ -20,9 +20,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, error, trace};
 
 pub struct TimelineView {
+    tracks: Vec<TrackId>,
     // pub options: Options,
     frame_number: u32,
-    panel_expanded: bool,
+    _panel_expanded: bool,
 
     last_range: Option<Range<Instant>>,
     paint_took: Option<core::time::Duration>,
@@ -43,8 +44,9 @@ pub type Colorizer = fn(bytes: Option<&[u8]>, flags: u32, user_data: &Option<Box
 impl Default for TimelineView {
     fn default() -> Self {
         TimelineView {
+            tracks: vec![],
             frame_number: 0,
-            panel_expanded: true,
+            _panel_expanded: true,
 
             last_range: None,
             paint_took: None,
@@ -190,11 +192,18 @@ impl TimelineView {
         self.window_size
     }
 
-    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, mut menu: M, id: Id, ui: &mut Ui)
+    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, _menu: M, _id: Id, ui: &mut Ui)
     where
         M: FnMut(&TrackId, &mut Ui),
     {
-        timeline.process_events();
+        if self.frame_number % 60 == 0 {
+            timeline.sync_blocking();
+            for track_id in timeline.iter_random() {
+                if !self.tracks.contains(&track_id) {
+                    self.tracks.push(track_id);
+                }
+            }
+        }
 
         Frame::dark_canvas(ui.style()).show(ui, |ui| {
             ui.visuals_mut().clip_rect_margin = 0.0;
@@ -259,14 +268,14 @@ impl TimelineView {
                 };
 
                 self.last_range = Some(options.span_ns(&paint_cx));
-                if self.frame_number % 6 == 0 {
-                    // trace!("viewport: {viewport}");
-                    trace!("sideways_pan: {}", options.sideways_pan_points);
-                    trace!("canvas width: {}", paint_cx.canvas.width());
-                    trace!("canvas_width_ns: {}", options.canvas_width_ns);
-                    trace!("canvas min x: {}", paint_cx.canvas.min.x);
-                    // trace!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
-                }
+                // if self.frame_number % 6 == 0 {
+                // trace!("viewport: {viewport}");
+                // trace!("sideways_pan: {}", options.sideways_pan_points);
+                // trace!("canvas width: {}", paint_cx.canvas.width());
+                // trace!("canvas_width_ns: {}", options.canvas_width_ns);
+                // trace!("canvas min x: {}", paint_cx.canvas.min.x);
+                // trace!("zoom_delta_2d: {:?}", ui.input(|i| i.multi_touch()));
+                // }
                 //
                 // if reset_view {
                 //     options.zoom_to_relative_ns_range = Some((
@@ -283,6 +292,7 @@ impl TimelineView {
                 let max_y = paint_tracks(
                     options,
                     &paint_cx,
+                    &self.tracks,
                     timeline,
                     &self.tooltip_decoders,
                     &self.event_decoders,
@@ -305,6 +315,8 @@ impl TimelineView {
                 ui.allocate_rect(used_rect, Sense::hover());
             });
         });
+
+        self.frame_number += 1;
     }
 
     pub fn add_binary_tooltip_decoder(&mut self, format: BinaryFormat, decoder: TooltipDecoder) {
@@ -375,6 +387,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 fn paint_tracks(
     options: &mut TimelineOptions,
     paint_cx: &PaintContext,
+    tracks: &[TrackId],
     timeline: &Timeline,
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
@@ -394,12 +407,12 @@ fn paint_tracks(
     let mut cursor_y = paint_cx.canvas.top();
     cursor_y += paint_cx.text_height; // Leave room for time labels
 
-    for track_id in timeline.track_ids_iter_stable() {
+    for track_id in tracks {
         cursor_y += 2.0;
         cursor_y += paint_cx.text_height; // ?
 
         // TODO: Do not paint tracks that are not visible
-        if let Some(track) = timeline.get(track_id) {
+        if let Some(track) = timeline.get_by_id(track_id) {
             let track = track.blocking_read();
             for segment in track.segmented_iter(*window_size, visible_range.clone()) {
                 let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
@@ -455,7 +468,7 @@ fn paint_event(
                                 }
                                 BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                     if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                        tooltip_ui(data, flags, &track.user_data, ui);
+                                        tooltip_ui(data, flags, track.user_data(), ui);
                                     }
                                 }
                             },
@@ -537,21 +550,21 @@ fn paint_event_inner(
     let min_width = options.min_width;
     let (flags, data) = match segment {
         Segment::Single { key, flags, .. } => (*flags, track.get(*key).map(|(_, data, _)| data)),
-        Segment::Group { range, count, flags } => (*flags, None),
+        Segment::Group { range: _, count: _, flags } => (*flags, None),
     };
     let rect_color = if let Ty::ByteBuffer { format } = track.ty() {
         if let BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } = format {
             if let Some(colorize_fn) = colorizers.get(&format) {
-                colorize_fn(data, flags, &track.user_data)
+                colorize_fn(data, flags, track.user_data())
             } else {
                 colorizer::standard_track_colors(flags)
             }
         } else {
             colorizer::standard_track_colors(flags)
         }
-    } else if let Some(user_type_id) = track.user_type_id {
+    } else if let Some(user_type_id) = track.user_type_id() {
         if let Some(colorize_fn) = colorizers_new.get(&user_type_id) {
-            colorize_fn(data, flags, &track.user_data)
+            colorize_fn(data, flags, track.user_data())
         } else {
             colorizer::standard_track_colors(flags)
         }
@@ -576,7 +589,7 @@ fn paint_event_inner(
 
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
-            Segment::Single { range, key, .. } => {
+            Segment::Single { range, key: _, .. } => {
                 if let Some(data) = data {
                     match track.ty() {
                         Ty::Unit => Some("()".into()),
@@ -592,7 +605,7 @@ fn paint_event_inner(
                             BinaryFormat::Raw => Some(format!("{data:02X?}")),
                             BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
                                 if let Some(event_ui) = event_ui.get(&format) {
-                                    event_ui(data, flags, &track.user_data, &painter, pos, paint_cx.font_id.clone());
+                                    event_ui(data, flags, track.user_data(), &painter, pos, paint_cx.font_id.clone());
                                     None
                                 } else {
                                     Some(format!("Missing decoder for type id: {:?}: {data:02X?}", track.ty()))
