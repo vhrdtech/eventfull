@@ -1,13 +1,13 @@
 use crate::track::{SharedTrack, TrackId};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{RwLock, RwLockWriteGuard};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Timeline is a collection of tracks, where each track consists of events associated with time ranges.
 #[derive(Clone)]
 pub struct Timeline {
-    tracks: HashMap<TrackId, SharedTrack>,
-    shared_tracks: Arc<RwLock<HashMap<TrackId, SharedTrack>>>,
+    local: HashMap<TrackId, SharedTrack>,
+    shared: Arc<RwLock<HashMap<TrackId, SharedTrack>>>,
 }
 
 pub struct TrackIdsRandomIter {
@@ -16,20 +16,17 @@ pub struct TrackIdsRandomIter {
 
 impl Timeline {
     pub fn new() -> Self {
-        Timeline {
-            tracks: Default::default(),
-            shared_tracks: Arc::new(Default::default()),
-        }
+        Timeline { local: Default::default(), shared: Arc::new(Default::default()) }
     }
 
     pub fn insert_blocking(&mut self, track: SharedTrack) -> Option<TrackId> {
-        let wr = self.shared_tracks.blocking_write();
-        Self::insert_inner(track, wr, &mut self.tracks)
+        let wr = self.shared.blocking_write();
+        Self::insert_inner(track, wr, &mut self.local)
     }
 
     pub async fn insert(&mut self, track: SharedTrack) -> Option<TrackId> {
-        let wr = self.shared_tracks.write().await;
-        Self::insert_inner(track, wr, &mut self.tracks)
+        let wr = self.shared.write().await;
+        Self::insert_inner(track, wr, &mut self.local)
     }
 
     fn insert_inner(
@@ -68,21 +65,31 @@ impl Timeline {
     }
 
     pub fn sync_blocking(&mut self) {
-        let shared = self.shared_tracks.blocking_read();
-        self.tracks.retain(|local_id, _| shared.contains_key(local_id));
+        let shared = self.shared.blocking_read();
+        Self::sync_inner(&mut self.local, shared);
     }
 
     pub async fn sync(&mut self) {
-        let shared = self.shared_tracks.read().await;
-        self.tracks.retain(|local_id, _| shared.contains_key(local_id));
+        let shared = self.shared.read().await;
+        Self::sync_inner(&mut self.local, shared);
+    }
+
+    fn sync_inner(local: &mut HashMap<TrackId, SharedTrack>, shared: RwLockReadGuard<HashMap<TrackId, SharedTrack>>) {
+        local.retain(|local_id, _| shared.contains_key(local_id));
+        for (shared_id, track) in shared.iter() {
+            if local.contains_key(shared_id) {
+                continue;
+            }
+            local.insert(shared_id.clone(), track.clone());
+        }
     }
 
     pub fn get_by_id(&self, track_id: &TrackId) -> Option<SharedTrack> {
-        self.tracks.get(track_id).cloned()
+        self.local.get(track_id).cloned()
     }
 
     pub fn iter_random(&self) -> TrackIdsRandomIter {
-        TrackIdsRandomIter { not_yielded: self.tracks.keys().cloned().collect() }
+        TrackIdsRandomIter { not_yielded: self.local.keys().cloned().collect() }
     }
 }
 
