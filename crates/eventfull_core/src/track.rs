@@ -353,6 +353,14 @@ impl Track {
         self.inner.modify_last(f);
     }
 
+    pub fn drag_last_std(&mut self, t0: std::time::Instant, till: std::time::Instant) {
+        self.inner.modify_last(|_range, _bytes, _flags| {
+            let new_end = till.duration_since(t0);
+            let new_end = new_end.as_nanos() as i64;
+            Some(Instant(new_end))
+        });
+    }
+
     // #[cfg(test)]
     // fn ek(key: u32, index: usize) -> EntryKey {
     //     EntryKey {

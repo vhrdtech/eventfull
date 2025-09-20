@@ -88,6 +88,10 @@ impl Timeline {
         self.local.get(track_id).cloned()
     }
 
+    pub fn get_by_user_type_id(&self, user_type_id: &'static str) -> Vec<SharedTrack> {
+        self.local.values().filter(|t| t.header.user_type_id == Some(user_type_id)).cloned().collect()
+    }
+
     pub fn iter_random(&self) -> TrackIdsRandomIter {
         TrackIdsRandomIter { not_yielded: self.local.keys().cloned().collect() }
     }
