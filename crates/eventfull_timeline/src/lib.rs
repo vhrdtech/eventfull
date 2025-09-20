@@ -204,13 +204,11 @@ impl TimelineView {
     where
         M: FnMut(&TrackId, &mut Ui),
     {
-        if self.frame_number % 60 == 0 {
-            timeline.sync_blocking();
-            for track_id in timeline.iter_random() {
-                if !self.tracks.contains(&track_id) {
-                    println!("TimelineView: got track: {}", track_id.0);
-                    self.tracks.push(track_id);
-                }
+        timeline.sync_blocking();
+        for track_id in timeline.iter_random() {
+            if !self.tracks.contains(&track_id) {
+                println!("TimelineView: got track: {}", track_id.0);
+                self.tracks.push(track_id);
             }
         }
 
