@@ -436,7 +436,7 @@ fn paint_event(
     segment: Segment,
     depth: usize,
     min_y: f32,
-    tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
+    tooltip_decoders: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
     colorizers: &HashMap<BinaryFormat, Colorizer>,
     colorizers_new: &HashMap<&'static str, Colorizer>,
@@ -453,37 +453,24 @@ fn paint_event(
             egui::Tooltip::always_open(info.ctx.clone(), info.layer_id, Id::new("eventfull_tooltip"), PopupAnchor::Pointer).show(|ui| {
                 // });
                 // egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
+                let weak = ui.visuals().weak_text_color();
                 match segment {
                     Segment::Single { key, flags, .. } => {
-                        ui.label(format!("{key:?}"));
-                        ui.label(format!("flags: {:032b}", flags));
+                        ui.colored_label(weak, format!("{key:?}"));
+                        ui.colored_label(weak, format!("flags: {:032b}", flags));
+                        ui.add_space(8.0);
                         let (range, data, _flags) = track.get(key).unwrap();
-                        match track.ty() {
-                            Ty::Unit => {}
-                            Ty::Number { .. } => {}
-                            Ty::Utf8String => {
-                                if let Ok(s) = core::str::from_utf8(data) {
-                                    ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
-                                } else {
-                                    ui.colored_label(Color32::ORANGE, "Invalid UTF-8");
-                                }
-                            }
-                            Ty::ByteBuffer { format } => match format {
-                                BinaryFormat::Raw => {
-                                    let s = format!("bytes: {} {data:02x?}", data.len());
-                                    ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
-                                }
-                                BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
-                                    if let Some(tooltip_ui) = tooltip_ui.get(&format) {
-                                        tooltip_ui(range, data, flags, track.user_data(), ui);
-                                    }
-                                }
-                            },
-                        }
+                        tooltip_ui(track, tooltip_decoders, ui, flags, range, data);
                     }
-                    Segment::Group { count, flags, .. } => {
-                        ui.label(format!("Event group {}", count));
-                        ui.label(format!("flags: {:032b}", flags));
+                    Segment::Group { range, count, flags } => {
+                        ui.colored_label(weak, format!("Event group {}", count));
+                        ui.colored_label(weak, format!("flags: {:032b}", flags));
+                        ui.add_space(8.0);
+                        if count <= 16 {
+                            for (range, _ek, bytes, flags) in track.iter(range) {
+                                tooltip_ui(track, tooltip_decoders, ui, flags, range, bytes);
+                            }
+                        }
                     }
                 };
                 // ui.monospace(text);
@@ -492,6 +479,38 @@ fn paint_event(
     }
 
     Ok(result)
+}
+
+fn tooltip_ui(
+    track: &Track,
+    tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
+    ui: &mut Ui,
+    flags: u32,
+    range: RangeInclusive<Instant>,
+    data: &[u8],
+) {
+    match track.ty() {
+        Ty::Unit => {}
+        Ty::Number { .. } => {}
+        Ty::Utf8String => {
+            if let Ok(s) = core::str::from_utf8(data) {
+                ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+            } else {
+                ui.colored_label(Color32::ORANGE, "Invalid UTF-8");
+            }
+        }
+        Ty::ByteBuffer { format } => match format {
+            BinaryFormat::Raw => {
+                let s = format!("bytes: {} {data:02x?}", data.len());
+                ui.add(Label::new(s).wrap_mode(TextWrapMode::Extend));
+            }
+            BinaryFormat::ShrinkWrap { .. } | BinaryFormat::User { .. } => {
+                if let Some(tooltip_ui) = tooltip_ui.get(&format) {
+                    tooltip_ui(range, data, flags, track.user_data(), ui);
+                }
+            }
+        },
+    }
 }
 
 fn paint_event_inner(
