@@ -260,12 +260,7 @@ impl Track {
 
     /// Insert with a range from last event end (or 0) till now using std::time::Instant.
     pub fn insert_till_now_std(&mut self, t0: std::time::Instant, value: &[u8], set_flags: u32) {
-        let mut last_end = None;
-        self.modify_last(|range, _, _| {
-            last_end = Some(*range.end());
-            None
-        });
-        let last_end = last_end.unwrap_or(Instant(0));
+        let last_end = self.last().map(|(r, _, _)| *r.end()).unwrap_or(Instant(0));
         let now = std::time::Instant::now().duration_since(t0);
         let now = now.as_nanos() as i64;
         self.insert(last_end..=Instant(now), value, set_flags);
@@ -362,6 +357,22 @@ impl Track {
         Some(get_data(piece, key.entry_idx, self.inner.primitive_ty_len))
     }
 
+    pub fn first(&self) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
+        let (piece, _) = self.inner.pieces.first()?;
+        if piece.len() == 0 {
+            return None;
+        }
+        Some(get_data(piece, 0, self.inner.primitive_ty_len))
+    }
+
+    pub fn last(&self) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
+        let (piece, _) = self.inner.pieces.last()?;
+        if piece.len() == 0 {
+            return None;
+        }
+        Some(get_data(piece, piece.len() - 1, self.inner.primitive_ty_len))
+    }
+
     pub fn modify_last<F: FnMut(RangeInclusive<Instant>, &mut [u8], &mut u32) -> Option<Instant>>(&mut self, f: F) {
         self.inner.modify_last(f);
     }
@@ -372,6 +383,15 @@ impl Track {
             let new_end = new_end.as_nanos() as i64;
             Some(Instant(new_end))
         });
+    }
+
+    /// Move all starts and ends on this track by dt (potentially slow on large tracks).
+    /// TODO: implement offset as well?
+    pub fn timeshift(&mut self, dt: i64) {
+        self.inner.timeshift(dt);
+        for (instant, _) in &mut self.active_ranges {
+            instant.0 += dt;
+        }
     }
 
     // #[cfg(test)]
@@ -698,6 +718,12 @@ impl TrackInner {
     fn clear(&mut self) {
         self.pieces.clear();
     }
+
+    fn timeshift(&mut self, dt: i64) {
+        for (piece, _) in &mut self.pieces {
+            piece.timeshift(dt);
+        }
+    }
 }
 
 impl<'i> Iterator for TrackIter<'i> {
@@ -773,6 +799,37 @@ impl TrackPiece {
             Some(*start..=*end)
         } else {
             None
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            TrackPiece::NonPeriodicVariableSize { starts, .. } | TrackPiece::NonPeriodicFixedSize { starts, .. } => starts.len(),
+        }
+    }
+
+    fn timeshift(&mut self, dt: i64) {
+        match self {
+            TrackPiece::NonPeriodicVariableSize { starts, ends, .. } => {
+                for instant in starts {
+                    instant.0 += dt;
+                }
+                if let Some(ends) = ends {
+                    for instant in ends {
+                        instant.0 += dt;
+                    }
+                }
+            }
+            TrackPiece::NonPeriodicFixedSize { starts, ends, .. } => {
+                for instant in starts {
+                    instant.0 += dt;
+                }
+                if let Some(ends) = ends {
+                    for instant in ends {
+                        instant.0 += dt;
+                    }
+                }
+            }
         }
     }
 }
