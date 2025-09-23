@@ -251,11 +251,24 @@ impl Track {
         self.stats.segmented_tracks_size_bytes += added_bytes;
     }
 
-    /// Same as insert, but use current time as delta range.
-    pub fn insert_now(&mut self, t0: std::time::Instant, value: &[u8], set_flags: u32) {
+    /// Same as insert, but use current time as delta range and uses std::time::Instant.
+    pub fn insert_now_std(&mut self, t0: std::time::Instant, value: &[u8], set_flags: u32) {
         let now = std::time::Instant::now().duration_since(t0);
         let now = now.as_nanos() as i64;
         self.insert(Instant(now)..=Instant(now), value, set_flags);
+    }
+
+    /// Insert with a range from last event end (or 0) till now using std::time::Instant.
+    pub fn insert_till_now_std(&mut self, t0: std::time::Instant, value: &[u8], set_flags: u32) {
+        let mut last_end = None;
+        self.modify_last(|range, _, _| {
+            last_end = Some(*range.end());
+            None
+        });
+        let last_end = last_end.unwrap_or(Instant(0));
+        let now = std::time::Instant::now().duration_since(t0);
+        let now = now.as_nanos() as i64;
+        self.insert(last_end..=Instant(now), value, set_flags);
     }
 
     /// Same as insert, but use range of std::time::Instant.
