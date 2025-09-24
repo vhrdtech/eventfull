@@ -84,7 +84,7 @@ pub(crate) struct TrackInner {
     /// Actual data stored in this track.
     pub(crate) pieces: Vec<(TrackPiece, PieceStableKey)>,
     data_capacity: usize,
-    max_events_per_piece: usize,
+    max_events_per_piece: u32,
     is_complex_ty: bool,
     primitive_ty_len: usize, // 0 if complex
     enable_pieces: bool,     // if false - do not create new pieces even if Vec is going to be reallocated
@@ -96,7 +96,7 @@ pub struct TrackId(pub String);
 pub struct TrackIter<'i> {
     pieces: &'i [(TrackPiece, PieceStableKey)],
     last_piece_end_idx: usize,
-    current_piece_idx: usize,
+    current_piece_idx: u32,
     primitive_ty_len: usize,
 }
 
@@ -116,7 +116,7 @@ pub struct TrackStats {
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct EntryKey {
     piece_stable_key: PieceStableKey,
-    entry_idx: usize,
+    entry_idx: u32,
 }
 
 /// Index that doesn't change even if more track pieces are pushed to the front (i.e. older data load).
@@ -169,7 +169,7 @@ impl Track {
     ///
     /// `data_capacity` determines maximum amount of bytes that can be stored in one piece, when reached,
     /// new piece is created. This amount is pre-allocated when creating a piece.
-    pub fn new(id: TrackId, ty: Ty, max_events_per_piece: usize, data_capacity: usize) -> Self {
+    pub fn new(id: TrackId, ty: Ty, max_events_per_piece: u32, data_capacity: usize) -> Self {
         // Set data_capacity to zero for Unit type to not waste any memory.
         let data_capacity = match ty.fixed_len() {
             Some(len) => {
@@ -354,7 +354,7 @@ impl Track {
 
     pub fn get(&self, key: EntryKey) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
         let piece = self.inner.pieces.iter().find(|(_p, k)| k == &key.piece_stable_key).map(|(p, _k)| p)?;
-        Some(get_data(piece, key.entry_idx, self.inner.primitive_ty_len))
+        Some(get_data(piece, key.entry_idx as usize, self.inner.primitive_ty_len))
     }
 
     pub fn first(&self) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
@@ -462,7 +462,7 @@ impl TrackInner {
                     let will_fit = if self.enable_pieces {
                         let will_fit = data.capacity() - data.len() >= value.len();
                         if self.max_events_per_piece > 0 {
-                            will_fit & (starts.len() < self.max_events_per_piece)
+                            will_fit & (starts.len() < self.max_events_per_piece as usize)
                         } else {
                             will_fit
                         }
@@ -592,7 +592,7 @@ impl TrackInner {
         TrackIter {
             pieces: &self.pieces[first_piece_idx..=last_piece_idx],
             last_piece_end_idx,
-            current_piece_idx: first_piece_start_idx,
+            current_piece_idx: first_piece_start_idx as u32,
             primitive_ty_len: self.primitive_ty_len,
         }
     }
@@ -738,8 +738,8 @@ impl<'i> Iterator for TrackIter<'i> {
                     } else {
                         starts.len()
                     };
-                    if self.current_piece_idx < last_idx_plus_1 {
-                        let r = get_data(piece, self.current_piece_idx, self.primitive_ty_len);
+                    if self.current_piece_idx < (last_idx_plus_1 as u32) {
+                        let r = get_data(piece, self.current_piece_idx as usize, self.primitive_ty_len);
                         let entry_index = EntryKey {
                             piece_stable_key: *piece_stable_key,
                             entry_idx: self.current_piece_idx,
@@ -862,7 +862,7 @@ impl Debug for Track {
 }
 
 #[cfg(test)]
-pub(crate) fn ek(key: u32, index: usize) -> EntryKey {
+pub(crate) fn ek(key: u32, index: u32) -> EntryKey {
     EntryKey { piece_stable_key: PieceStableKey(key), entry_idx: index }
 }
 
