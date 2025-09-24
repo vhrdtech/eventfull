@@ -9,8 +9,8 @@ use std::ops::{Range, RangeInclusive};
 
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba, ScrollArea, Sense,
-    Shape, Stroke, TextStyle, TextWrapMode, Ui, pos2, remap_clamp,
+    Align2, Color32, CornerRadius, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba,
+    ScrollArea, Sense, Shape, Stroke, TextStyle, TextWrapMode, Ui, Vec2, pos2, remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
 use eventfull_core::ty::BinaryFormat;
@@ -29,6 +29,7 @@ pub struct TimelineView {
     paint_took: Option<core::time::Duration>,
     window_size: Duration,
 
+    // TODO: retire old decoders and use user type id
     tooltip_decoders: HashMap<BinaryFormat, TooltipDecoder>,
     event_decoders: HashMap<BinaryFormat, EventDecoder>,
     colorizers: HashMap<BinaryFormat, Colorizer>,
@@ -526,12 +527,14 @@ fn paint_event_inner(
     let range = segment.range();
     let start_x = paint_cx.point_from_ns(options, range.start().0);
 
+    // TODO: render delta events as a triangle or arrow _|_
     // TODO: remove this and improve hover by considering space gap to previous event?
-    let range_end = if (range.end().0 - range.start().0) < 1_000_000 {
-        range.start().0 + 1_000_000
-    } else {
-        range.end().0
-    };
+    // let range_end = if (range.end().0 - range.start().0) < 1_000_000 {
+    //     range.start().0 + 1_000_000
+    // } else {
+    //     range.end().0
+    // };
+    let range_end = range.end().0;
     let stop_x = paint_cx.point_from_ns(options, range_end);
 
     if (paint_cx.canvas.max.x as f64) < start_x || stop_x < (paint_cx.canvas.min.x as f64) || stop_x - start_x < (options.cull_width as f64)
@@ -543,8 +546,16 @@ fn paint_event_inner(
 
     let rect = Rect::from_min_max(pos2(start_x as f32, top_y), pos2(stop_x as f32, bottom_y));
 
+    const MIN_HOVER_WIDTH_WINDOW: f32 = 8.0;
     let is_hovered = if let Some(mouse_pos) = paint_cx.response.hover_pos() {
-        rect.contains(mouse_pos)
+        let hover_rect = if rect.width() < MIN_HOVER_WIDTH_WINDOW {
+            let r = rect.expand2(Vec2::new((MIN_HOVER_WIDTH_WINDOW - rect.width()) / 2., 0.0));
+            // paint_cx.painter.rect_filled(r, CornerRadius::same(0), Color32::RED.gamma_multiply(0.25));
+            r
+        } else {
+            rect
+        };
+        hover_rect.contains(mouse_pos)
     } else {
         false
     };
@@ -765,8 +776,13 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
 }
 
 fn grid_text(grid_ns: i64) -> String {
-    let human_readable = std::time::Duration::from_nanos(grid_ns as u64).human_duration().to_string();
-    human_readable
+    if grid_ns >= 0 {
+        let human_readable = std::time::Duration::from_nanos(grid_ns as u64).human_duration().to_string();
+        human_readable
+    } else {
+        let human_readable = std::time::Duration::from_nanos((-grid_ns) as u64).human_duration();
+        format!("-{human_readable}")
+    }
     // let grid_ms = grid_ns as f64 * 1e-6;
     // if grid_ns % 1_000_000 == 0 {
     //     format!("{grid_ms:.0} ms")
