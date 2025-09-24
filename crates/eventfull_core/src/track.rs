@@ -93,13 +93,6 @@ pub(crate) struct TrackInner {
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct TrackId(pub String);
 
-pub struct TrackIter<'i> {
-    pieces: &'i [(TrackPiece, PieceStableKey)],
-    last_piece_end_idx: usize,
-    current_piece_idx: u32,
-    primitive_ty_len: usize,
-}
-
 // TODO: count with saturating_add, show warning when exceeds?
 // TODO: calculate stats lazily if insert performance is affected?
 #[derive(Default)]
@@ -357,6 +350,7 @@ impl Track {
         Some(get_data(piece, key.entry_idx as usize, self.inner.primitive_ty_len))
     }
 
+    // TODO: check correctness with regards to indexing, after inserting data before start, same for last()
     pub fn first(&self) -> Option<(RangeInclusive<Instant>, &[u8], u32)> {
         let (piece, _) = self.inner.pieces.first()?;
         if piece.len() == 0 {
@@ -385,10 +379,11 @@ impl Track {
         });
     }
 
-    /// Move all starts and ends on this track by dt (potentially slow on large tracks).
+    /// Move starts and ends on this track by dt (potentially slow on large tracks), optionally starting from some instant till the end.
     /// TODO: implement offset as well?
-    pub fn timeshift(&mut self, dt: i64) {
-        self.inner.timeshift(dt);
+    pub fn timeshift(&mut self, starting_from: Option<Instant>, dt: i64) {
+        self.inner.timeshift(starting_from, dt);
+        // TODO: fix active_ranges timeshift not using starting_from
         for (instant, _) in &mut self.active_ranges {
             instant.0 += dt;
         }
@@ -591,7 +586,7 @@ impl TrackInner {
 
         TrackIter {
             pieces: &self.pieces[first_piece_idx..=last_piece_idx],
-            last_piece_end_idx,
+            last_piece_end_idx: last_piece_end_idx as u32,
             current_piece_idx: first_piece_start_idx as u32,
             primitive_ty_len: self.primitive_ty_len,
         }
@@ -719,49 +714,65 @@ impl TrackInner {
         self.pieces.clear();
     }
 
-    fn timeshift(&mut self, dt: i64) {
-        for (piece, _) in &mut self.pieces {
-            piece.timeshift(dt);
+    fn timeshift(&mut self, starting_from: Option<Instant>, dt: i64) {
+        let Some(starting_from) = starting_from else {
+            for (piece, _) in &mut self.pieces {
+                piece.timeshift(0, dt);
+            }
+            return;
+        };
+        let Some((first_piece_idx, first_piece_start_idx)) = self.find_piece_and_idx(starting_from, true) else {
+            return;
+        };
+        let mut first_piece_start_idx = Some(first_piece_start_idx);
+        for (piece, _) in &mut self.pieces[first_piece_idx..] {
+            piece.timeshift(first_piece_start_idx.take().unwrap_or(0), dt);
         }
     }
+}
+
+pub struct TrackIter<'i> {
+    pieces: &'i [(TrackPiece, PieceStableKey)],
+    last_piece_end_idx: u32,
+    current_piece_idx: u32,
+    primitive_ty_len: usize,
 }
 
 impl<'i> Iterator for TrackIter<'i> {
     type Item = (RangeInclusive<Instant>, EntryKey, &'i [u8], u32);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some((piece, piece_stable_key)) = self.pieces.first() {
-            match piece {
-                TrackPiece::NonPeriodicVariableSize { starts, .. } | TrackPiece::NonPeriodicFixedSize { starts, .. } => {
-                    let last_idx_plus_1 = if self.pieces.len() == 1 {
-                        self.last_piece_end_idx + 1
-                    } else {
-                        starts.len()
+        let Some((piece, piece_stable_key)) = self.pieces.first() else {
+            return None;
+        };
+        match piece {
+            TrackPiece::NonPeriodicVariableSize { starts, .. } | TrackPiece::NonPeriodicFixedSize { starts, .. } => {
+                let last_idx_plus_1 = if self.pieces.len() == 1 {
+                    self.last_piece_end_idx + 1
+                } else {
+                    starts.len() as u32
+                };
+                if self.current_piece_idx < last_idx_plus_1 {
+                    let r = get_data(piece, self.current_piece_idx as usize, self.primitive_ty_len);
+                    let entry_index = EntryKey {
+                        piece_stable_key: *piece_stable_key,
+                        entry_idx: self.current_piece_idx,
                     };
-                    if self.current_piece_idx < (last_idx_plus_1 as u32) {
-                        let r = get_data(piece, self.current_piece_idx as usize, self.primitive_ty_len);
-                        let entry_index = EntryKey {
-                            piece_stable_key: *piece_stable_key,
-                            entry_idx: self.current_piece_idx,
-                        };
-                        self.current_piece_idx += 1;
-                        Some((r.0, entry_index, r.1, r.2))
+                    self.current_piece_idx += 1;
+                    Some((r.0, entry_index, r.1, r.2))
+                } else {
+                    if self.pieces.len() == 1 {
+                        self.pieces = &[];
+                        None
                     } else {
-                        if self.pieces.len() == 1 {
-                            self.pieces = &[];
-                            None
-                        } else {
-                            self.pieces = &self.pieces[1..];
-                            let r = get_data(&self.pieces[0].0, 0, self.primitive_ty_len);
-                            let entry_index = EntryKey { piece_stable_key: self.pieces[0].1, entry_idx: 0 };
-                            self.current_piece_idx = 1;
-                            Some((r.0, entry_index, r.1, r.2))
-                        }
+                        self.pieces = &self.pieces[1..];
+                        let r = get_data(&self.pieces[0].0, 0, self.primitive_ty_len);
+                        let entry_index = EntryKey { piece_stable_key: self.pieces[0].1, entry_idx: 0 };
+                        self.current_piece_idx = 1;
+                        Some((r.0, entry_index, r.1, r.2))
                     }
                 }
             }
-        } else {
-            None
         }
     }
 }
@@ -808,24 +819,24 @@ impl TrackPiece {
         }
     }
 
-    fn timeshift(&mut self, dt: i64) {
+    fn timeshift(&mut self, start_idx: usize, dt: i64) {
         match self {
             TrackPiece::NonPeriodicVariableSize { starts, ends, .. } => {
-                for instant in starts {
+                for instant in &mut starts[start_idx..] {
                     instant.0 += dt;
                 }
                 if let Some(ends) = ends {
-                    for instant in ends {
+                    for instant in &mut ends[start_idx..] {
                         instant.0 += dt;
                     }
                 }
             }
             TrackPiece::NonPeriodicFixedSize { starts, ends, .. } => {
-                for instant in starts {
+                for instant in &mut starts[start_idx..] {
                     instant.0 += dt;
                 }
                 if let Some(ends) = ends {
-                    for instant in ends {
+                    for instant in &mut ends[start_idx..] {
                         instant.0 += dt;
                     }
                 }
@@ -1120,6 +1131,7 @@ mod tests {
         let mut iter = track.iter(..);
         assert_eq!(iter.next(), Some((Instant::range(0..=20), ek(0, 0), &[1][..], 0)));
         assert!(iter.next().is_none());
+        // TODO: add modify_last() test that creates ends vector from delta only track
     }
 
     /// Ensure that segmented tracks get pieced when main Track is pieced.
