@@ -7,10 +7,10 @@ pub enum Ty {
         is_big_endian: bool,
         // unit: Option<SI>
     },
-    // FloatingPoint {
-    //     bits: u8,
-    //     unit: Option<SI>
-    // },
+    FloatingPoint {
+        bits: u8,
+        //     unit: Option<SI>
+    },
     Utf8String,
     ByteBuffer {
         format: BinaryFormat,
@@ -53,6 +53,7 @@ impl Ty {
         match self {
             Ty::Unit => false,
             Ty::Number { .. } => false,
+            Ty::FloatingPoint { .. } => false,
             Ty::Utf8String => true,
             Ty::ByteBuffer { .. } => true,
             // Ty::List { .. } => true,
@@ -62,7 +63,7 @@ impl Ty {
     pub fn fixed_len(&self) -> Option<usize> {
         match self {
             Ty::Unit => Some(0),
-            Ty::Number { bits, .. } => Some(*bits as usize / 8),
+            Ty::Number { bits, .. } | Ty::FloatingPoint { bits, .. } => Some(*bits as usize / 8),
             Ty::Utf8String => None,
             Ty::ByteBuffer { .. } => None,
             // Ty::List { .. } => None,

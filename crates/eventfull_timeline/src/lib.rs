@@ -9,10 +9,11 @@ use std::ops::{Range, RangeInclusive};
 
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba,
-    ScrollArea, Sense, Shape, Stroke, TextStyle, TextWrapMode, Ui, Vec2, pos2, remap_clamp,
+    Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba, ScrollArea, Sense,
+    Shape, Stroke, TextStyle, TextWrapMode, Ui, Vec2, pos2, remap_clamp,
 };
 use eventfull_core::segmentation::Segment;
+use eventfull_core::track::TrackIter;
 use eventfull_core::ty::BinaryFormat;
 use eventfull_core::{Duration, Instant, Timeline, Track, TrackId, Ty};
 use human_repr::HumanDuration;
@@ -422,12 +423,40 @@ fn paint_tracks(
         // TODO: Do not paint tracks that are not visible
         if let Some(track) = timeline.get_by_id(track_id) {
             let track = track.blocking_read();
-            for segment in track.segmented_iter(*window_size, visible_range.clone()) {
-                let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
+            if matches!(track.ty(), Ty::FloatingPoint { .. }) {
+                let iter = track.iter(visible_range.clone());
+                paint_plot(paint_cx, options, iter);
+            } else {
+                for segment in track.segmented_iter(*window_size, visible_range.clone()) {
+                    let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
+                }
             }
         }
     }
     cursor_y
+}
+
+fn paint_plot(paint_cx: &PaintContext, options: &TimelineOptions, iter: TrackIter<'_>) {
+    const HEIGHT: f32 = 120.0; // TODO: un-hardcode
+    let mut clip = paint_cx.painter.clip_rect();
+    clip.set_height(HEIGHT);
+    let painter = paint_cx.painter.with_clip_rect(clip);
+
+    let mid = clip.y_range().center();
+    let mut prev_point = None;
+    for (range, _key, sample, _flags) in iter {
+        // TODO: support f16 and f64
+        let sample: Result<[u8; 4], _> = sample.try_into();
+        let sample = sample.map(|s| f32::from_be_bytes(s)).unwrap_or(0.0); // TODO: render error somehow instead of assuming 0.0
+        let y = mid + sample;
+
+        let x = paint_cx.point_from_ns(options, range.start().0) as f32;
+        let current_point = Pos2::new(x, y);
+        if let Some(prev_point) = prev_point {
+            painter.line_segment([prev_point, current_point], Stroke::new(1.0, Color32::LIGHT_GREEN));
+        }
+        prev_point = Some(current_point);
+    }
 }
 
 fn paint_event(
@@ -511,6 +540,7 @@ fn tooltip_ui(
                 }
             }
         },
+        Ty::FloatingPoint { .. } => {}
     }
 }
 
@@ -649,6 +679,7 @@ fn paint_event_inner(
                                 }
                             }
                         },
+                        Ty::FloatingPoint { .. } => None,
                     }
                 } else {
                     Some(format!("Internal error? start: {} stop: {}", range.start().0, range.end().0))
