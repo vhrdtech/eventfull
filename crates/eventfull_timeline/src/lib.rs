@@ -772,7 +772,7 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
                 let text_x = line_x + 4.0;
                 let text_color = Rgba::from_white_alpha((text_alpha as f32 * 2.0).min(1.0)).into();
 
-                paint_cx.painter.fonts(|f| {
+                paint_cx.painter.fonts_mut(|f| {
                     // Text at top:
                     shapes.push(Shape::text(
                         f,
@@ -784,7 +784,7 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
                     ));
                 });
 
-                paint_cx.painter.fonts(|f| {
+                paint_cx.painter.fonts_mut(|f| {
                     // Text at bottom:
                     shapes.push(Shape::text(
                         f,
