@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
 use std::sync::Arc;
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Track is a collection of time ranges and associated data.
 /// Track can be iterated with a time range query, yielding respective time ranges and data.
@@ -55,6 +55,10 @@ impl SharedTrack {
 
     pub async fn write(&mut self) -> RwLockWriteGuard<'_, Track> {
         self.inner.write().await
+    }
+
+    pub async fn write_owned(self) -> OwnedRwLockWriteGuard<Track> {
+        self.inner.write_owned().await
     }
 
     pub fn blocking_read(&self) -> RwLockReadGuard<'_, Track> {
