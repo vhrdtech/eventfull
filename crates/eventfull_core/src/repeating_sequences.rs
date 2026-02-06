@@ -160,15 +160,15 @@ impl HistoryItem {
     }
 }
 
-pub async fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, dst: TrackId, depth: usize) {
+pub fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, dst: TrackId, depth: usize) {
     let Some(src) = timeline.get_by_id(&src) else {
         return;
     };
-    let src = src.read().await;
+    let src = src.blocking_read();
     let mut dst = Track::new(dst, Ty::Unit, 1024, 0);
     let instant = std::time::Instant::now();
     repeating_sequences(&src, &mut dst, depth, false);
-    let r = timeline.insert(dst.into_shared()).await;
+    let r = timeline.insert_blocking(dst.into_shared());
     let dt = std::time::Instant::now() - instant;
     info!("repeating_sequences_worker: {r:?}, took {}ms", dt.as_millis());
 }

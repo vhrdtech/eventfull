@@ -1,15 +1,16 @@
-use crate::Duration;
+use crate::dispatcher::TrackCommand;
 use crate::segmentation::{SegmentedTrackIter, force_new_segmented_piece, segment_track};
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
+use crate::{Duration, TrackSink};
 use human_repr::HumanCount;
 use std::any::Any;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
 use std::sync::Arc;
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 /// Track is a collection of time ranges and associated data.
 /// Track can be iterated with a time range query, yielding respective time ranges and data.
@@ -46,6 +47,7 @@ pub struct Track {
 pub struct SharedTrack {
     pub(crate) inner: Arc<RwLock<Track>>,
     pub(crate) header: TrackHeader,
+    pub(crate) cmd_tx: mpsc::UnboundedSender<TrackCommand>,
 }
 
 impl SharedTrack {
@@ -71,6 +73,11 @@ impl SharedTrack {
 
     pub fn header(&self) -> &TrackHeader {
         &self.header
+    }
+
+    /// Return a command channel for this track that can be used to asynchronously submit data to it.
+    pub fn cmd_tx(&self) -> TrackSink {
+        TrackSink::new(self.cmd_tx.clone())
     }
 }
 
@@ -205,9 +212,15 @@ impl Track {
         }
     }
 
+    /// Start a dispatcher tokio task that processes asynchronous commands and convert self into SharedTrack.
+    /// Data sources that only commit data, can use [cmd_tx()](SharedTrack::cmd_tx) channel to do without blocking or holding locks.
     pub fn into_shared(self) -> SharedTrack {
         let header = self.header.clone();
-        SharedTrack { inner: Arc::new(RwLock::new(self)), header }
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let shared = SharedTrack { inner: Arc::new(RwLock::new(self)), header, cmd_tx };
+        let shared_clone = shared.clone();
+        tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, shared_clone) });
+        shared
     }
 
     /// Insert time range with associated data onto this Track. Only two cases are supported:
