@@ -39,6 +39,9 @@ pub struct Track {
     stats: TrackStats,
 
     user_data: Option<Box<dyn Any + Send + Sync>>,
+
+    /// Command sender to the dispatcher task, created once when [SharedTrack::sink_blocking] is called
+    dispatcher_cmd_tx: Option<mpsc::UnboundedSender<TrackCommand>>,
 }
 
 // pub type SharedTrack = Arc<RwLock<Track>>;
@@ -47,7 +50,6 @@ pub struct Track {
 pub struct SharedTrack {
     pub(crate) inner: Arc<RwLock<Track>>,
     pub(crate) header: TrackHeader,
-    pub(crate) cmd_tx: mpsc::UnboundedSender<TrackCommand>,
 }
 
 impl SharedTrack {
@@ -75,9 +77,23 @@ impl SharedTrack {
         &self.header
     }
 
-    /// Return a command channel for this track that can be used to asynchronously submit data to it.
-    pub fn cmd_tx(&self) -> TrackSink {
-        TrackSink::new(self.cmd_tx.clone())
+    /// Returns a command channel for this track that can be used to asynchronously submit data to it.
+    /// Data sources that only commit data to a track, can use [TrackSink] to avoid holding locks.
+    ///
+    /// NOTE: Starts a dispatcher tokio task that processes asynchronous commands when called for the first time.
+    /// Must be called from the context of a Tokio runtime.
+    pub fn sink_blocking(&self) -> TrackSink {
+        let cmd_tx = self.inner.blocking_read().dispatcher_cmd_tx.clone();
+        let cmd_tx = if let Some(cmd_tx) = cmd_tx {
+            cmd_tx
+        } else {
+            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            let self_clone = self.clone();
+            self.inner.blocking_write().dispatcher_cmd_tx = Some(cmd_tx.clone());
+            tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, self_clone) });
+            cmd_tx
+        };
+        TrackSink::new(cmd_tx)
     }
 }
 
@@ -209,17 +225,14 @@ impl Track {
             }),
             stats: Default::default(),
             user_data: None,
+            dispatcher_cmd_tx: None,
         }
     }
 
-    /// Start a dispatcher tokio task that processes asynchronous commands and convert self into SharedTrack.
-    /// Data sources that only commit data, can use [cmd_tx()](SharedTrack::cmd_tx) channel to do without blocking or holding locks.
+    /// Convert self into SharedTrack (Arc<tokio::sync::RwLock<Track>>).
     pub fn into_shared(self) -> SharedTrack {
         let header = self.header.clone();
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let shared = SharedTrack { inner: Arc::new(RwLock::new(self)), header, cmd_tx };
-        let shared_clone = shared.clone();
-        tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, shared_clone) });
+        let shared = SharedTrack { inner: Arc::new(RwLock::new(self)), header };
         shared
     }
 
