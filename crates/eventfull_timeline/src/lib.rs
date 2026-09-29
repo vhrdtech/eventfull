@@ -453,7 +453,7 @@ fn paint_plot(paint_cx: &PaintContext, options: &TimelineOptions, iter: TrackIte
         let x = paint_cx.point_from_ns(options, range.start().0) as f32;
         let current_point = Pos2::new(x, y);
         if let Some(prev_point) = prev_point {
-            painter.line_segment([prev_point, current_point], Stroke::new(1.0, Color32::LIGHT_GREEN));
+            painter.line_segment([prev_point, current_point], Stroke::new(1.0f32, Color32::LIGHT_GREEN));
         }
         prev_point = Some(current_point);
     }
@@ -756,7 +756,7 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
 
             shapes.push(Shape::line_segment(
                 [pos2(line_x as f32, canvas.min.y), pos2(line_x as f32, canvas.max.y)],
-                Stroke::new(1.0, Rgba::from_white_alpha((line_alpha * alpha_multiplier) as f32)),
+                Stroke::new(1.0f32, Rgba::from_white_alpha((line_alpha * alpha_multiplier) as f32)),
             ));
 
             let text_alpha = if big_line {
