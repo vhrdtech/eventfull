@@ -1,0 +1,100 @@
+# Working on eventfull
+
+Guidance for AI agents and contributors. Read this before changing code.
+
+eventfull is an in-memory event database for timestamped data streams (`eventfull_core`) plus an egui timeline
+widget to render them (`eventfull_timeline`). It was split out of [IOWeaver](https://github.com/vhrdtech/io_weaver)
+on 7 Oct 2026 (history kept) because a second app, RockFace, needed the same storage and timeline. Both apps
+depend on this repo by git; see *Consumers*.
+
+## FEATURES.md is the source of truth
+
+[FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with
+stable IDs per area (`CORE-1`, `TL-1`, ...).
+
+- **Read the relevant area before starting.** A "new" bug or idea is often already recorded.
+- **Name IDs with a short slug when talking to the user** (answers, plans, summaries, tables):
+  `CORE-3 channel-sink`, never a bare `CORE-3`. The slug is 2-4 kebab-case words from the item's title. Commit
+  messages, CHANGELOG and code `TODO`s keep the bare ID.
+- **Update it in the same commit** as the code: mark items ✅/🚧/🐛 with a pointer to the code, add bugs you find
+  but don't fix (next free ID of the area), move obsolete items to *Dropped and superseded*. Never renumber or
+  reuse IDs.
+- Don't track status anywhere else (README checklists, TODO files, Notion). Code `TODO`s that matter reference
+  an ID: `// TODO(CORE-3): ...`.
+
+## CHANGELOG.md records every change
+
+[CHANGELOG.md](CHANGELOG.md) is the history, FEATURES.md the current state; keep both.
+
+- Every change a consumer would notice gets an entry under `## [Unreleased]` in the same commit: `### Added`,
+  `### Changed`, `### Fixed`, `### Removed`. Short, with the feature ID in parentheses.
+- Also record: breaking API changes (what callers in IOWeaver/RockFace need to update), changes to types that
+  cross the egui boundary (`eventfull_timeline`), and dependency bumps that matter (egui).
+- Pure refactors and typo fixes don't need an entry.
+- A commit that bumps the version (see *Versions*) moves the `[Unreleased]` entries under a new
+  `## [x.y.z] - YYYY-MM-DD` heading and leaves `[Unreleased]` empty, so every version has its own section.
+- Questions like "what's new" or "what changed since X" are answered from CHANGELOG.md, newest sections first,
+  with FEATURES.md for current status.
+
+## Layout
+
+Cargo workspace (`crates/*`), edition 2024, one shared version.
+
+- `crates/eventfull_core/` — `track.rs` (the core event storage and query API), `timeline.rs` (a set of tracks
+  kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
+  `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`
+  wrapping `std::time` for serializability).
+- `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
+  pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`.
+
+Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI): a protocol decoder
+belongs in the app that knows the protocol, registered with `eventfull_timeline` through the `TooltipDecoder` /
+`EventDecoder` / `Colorizer` function pointers, not inside this repo.
+
+## Consumers
+
+- [IOWeaver](https://github.com/vhrdtech/io_weaver) — protocol analyzer, the original home of this code.
+- RockFace — shares the same core and timeline widget.
+
+Both take this repo as a `git` dependency (see each repo's `Cargo.toml`). A change here that breaks a consumer's
+build is a breaking change: say so in the CHANGELOG and, if practical, open the matching fix in that repo too.
+
+## Commands
+
+```sh
+cargo build --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all                              # max_width 140 (rustfmt.toml)
+cargo test --workspace
+```
+
+Before declaring a change done: build, clippy without new warnings, fmt, tests.
+
+## Code conventions
+
+- No `unwrap`/`expect` on data that can come from a caller (bytes from a track, user-supplied timestamps);
+  internal invariants (e.g. indices this crate itself produced) may assume they hold.
+- `eventfull_core` has no UI dependency; don't add one. `eventfull_timeline` depends on `egui` only, kept in
+  `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version.
+- Big data stays fast: `segmentation.rs` exists so the timeline draws a bounded number of shapes regardless of
+  track length; don't reintroduce an O(track length) pass per frame.
+
+## Tests
+
+Pure logic (`track.rs`, `segmentation.rs`, `repeating_sequences.rs`): unit tests, as already present in
+`track.rs`. UI behavior in `eventfull_timeline`: headless egui_kittest tests, as egui_tabular does
+(`../egui_tabular/tests/ui/`), once there's enough surface to warrant them. A bug fix starts with a failing test
+when the bug can be reproduced in one.
+
+## Commits
+
+Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `build: ...`, scopes `core`,
+`timeline`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
+(`feat(core): channel-based TrackSink for non-blocking submission (CORE-3)`).
+
+## Versions
+
+- Session commits add CHANGELOG entries under `[Unreleased]` without bumping. Landing turns them into the next
+  version's section with the manifest bump in one `release: x.y.z` commit: minor for Added/Changed/Removed,
+  else patch; major only when the owner says so.
+- Docs-only and no-behaviour-change refactors land without a bump.
