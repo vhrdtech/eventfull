@@ -5,9 +5,12 @@ and AI agents alike. [CHANGELOG.md](CHANGELOG.md) records what changed and when;
 state.
 
 Split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026, with git history
-(`crates/eventfull_core`, `crates/eventfull_timeline`). Status below was set by reading the code at the split
-commit, not by re-auditing every function; treat items without a bug marker as "believed working, used daily by
-IOWeaver" rather than "verified here".
+(`crates/eventfull_core`, `crates/eventfull_timeline`). This repo already existed (Aug 2024 - Apr 2025, as a
+standalone prototype) before IOWeaver absorbed it by squashed `git subtree add`; that older history has been
+grafted back on as real ancestry (`git replace --graft` + `git filter-repo`), so `git log` now traces continuously
+from the original prototype through the IOWeaver years to today. Status below was set by reading the code at the
+split commit, not by re-auditing every function; treat items without a bug marker as "believed working, used daily
+by IOWeaver" rather than "verified here".
 
 ## How to use this file
 
@@ -95,4 +98,10 @@ IOWeaver" rather than "verified here".
 
 ## Dropped and superseded
 
-(none yet)
+- ❌ **eventfull_table**: a `cargo new --lib` stub (unimplemented, commented out of the old repo's own workspace)
+  from the pre-IOWeaver prototype, reachable in git history (`crates/eventfull_table` at the `cde206f` graft
+  point) but not carried forward as a current crate.
+- 💡 **basic_timeline_view example**: the pre-IOWeaver prototype's `examples/basic_timeline_view`
+  (`eframe` demo app) doesn't build against the current `Timeline`/`TimelineView` API (`try_push_track`,
+  `TimelineOptions` as a separate argument and the `ui()` signature all changed since Apr 2025). Reachable in
+  git history at the same graft point; porting it forward to a current example is an idea, not scheduled.

@@ -14,3 +14,5 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Split `eventfull_core` and `eventfull_timeline` out of IOWeaver into their own repo, with history, as a
   standalone two-crate workspace. IOWeaver and RockFace now take it as a git dependency.
+- Grafted the pre-IOWeaver prototype history (Aug 2024 - Apr 2025) back onto this repo as real ancestry, so the
+  full history from the original prototype is reachable from `main`.
