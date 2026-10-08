@@ -10,14 +10,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-08
+
 ### Changed
 
 - Split `eventfull_core` and `eventfull_timeline` out of IOWeaver into their own repo, with history, as a
   standalone two-crate workspace. IOWeaver and RockFace now take it as a git dependency.
 - Grafted the pre-IOWeaver prototype history (Aug 2024 - Apr 2025) back onto this repo as real ancestry, so the
   full history from the original prototype is reachable from `main`.
-- `egui` 0.33 -> 0.36 in `[workspace.dependencies]`; `eventfull_timeline` crosses the `egui` boundary, so
-  consumers (IOWeaver, RockFace) need the matching `egui` version (TL-10). Dropped
+- **Breaking:** `egui` 0.33 -> 0.36 in `[workspace.dependencies]`; `eventfull_timeline` crosses the `egui`
+  boundary, so consumers (IOWeaver, RockFace) need the matching `egui` version (TL-10). Dropped
   `ui.visuals_mut().clip_rect_margin = 0.0`, removed from egui 0.36 (the new default is already 0 (TL-10).
 
 ### Fixed
