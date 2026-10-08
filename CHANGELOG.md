@@ -16,3 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
   standalone two-crate workspace. IOWeaver and RockFace now take it as a git dependency.
 - Grafted the pre-IOWeaver prototype history (Aug 2024 - Apr 2025) back onto this repo as real ancestry, so the
   full history from the original prototype is reachable from `main`.
+- `egui` 0.33 -> 0.36 in `[workspace.dependencies]`; `eventfull_timeline` crosses the `egui` boundary, so
+  consumers (IOWeaver, RockFace) need the matching `egui` version (TL-10). Dropped
+  `ui.visuals_mut().clip_rect_margin = 0.0`, removed from egui 0.36 (the new default is already 0 (TL-10).
+
+### Fixed
+
+- `Track::sink_blocking()`'s dispatcher task never actually ran: the spawned future wasn't awaited, so
+  `TrackSink` sends were silently dropped (CORE-11).
+- Cleaned up the rest of the pre-existing `cargo clippy --workspace --all-targets -- -D warnings` warnings in
+  `eventfull_core` and `eventfull_timeline` (CORE-11).

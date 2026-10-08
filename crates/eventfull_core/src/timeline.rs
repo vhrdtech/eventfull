@@ -14,6 +14,12 @@ pub struct TrackIdsRandomIter {
     not_yielded: Vec<TrackId>,
 }
 
+impl Default for Timeline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Timeline {
     pub fn new() -> Self {
         Timeline { local: Default::default(), shared: Arc::new(Default::default()) }
@@ -85,7 +91,7 @@ impl Timeline {
         tracks: &mut HashMap<TrackId, SharedTrack>,
     ) -> Option<TrackId> {
         let (unique_id, was_non_unique) = if wr.contains_key(&track.header.id) {
-            (Self::next_unique_id(&track.header.id, &wr), true)
+            (Self::next_unique_id(&track.header.id, wr), true)
         } else {
             (track.header.id.clone(), false)
         };

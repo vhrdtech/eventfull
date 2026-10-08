@@ -90,7 +90,7 @@ impl SharedTrack {
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
             let self_clone = self.clone();
             self.inner.blocking_write().dispatcher_cmd_tx = Some(cmd_tx.clone());
-            tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, self_clone) });
+            tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, self_clone).await });
             cmd_tx
         };
         TrackSink::new(cmd_tx)
@@ -232,8 +232,7 @@ impl Track {
     /// Convert self into SharedTrack (Arc<tokio::sync::RwLock<Track>>).
     pub fn into_shared(self) -> SharedTrack {
         let header = self.header.clone();
-        let shared = SharedTrack { inner: Arc::new(RwLock::new(self)), header };
-        shared
+        SharedTrack { inner: Arc::new(RwLock::new(self)), header }
     }
 
     /// Insert time range with associated data onto this Track. Only two cases are supported:
@@ -342,7 +341,7 @@ impl Track {
                 },
             ));
         }
-        self.segmented.sort_unstable_by(|(l1, _), (l2, _)| l1.cmp(l2));
+        self.segmented.sort_unstable_by_key(|(l, _)| *l);
     }
 
     /// Get an iterator that yields groups of events if more than one event fits inside the window.
@@ -439,6 +438,10 @@ impl Track {
     /// Total count of events on this track, shorthand for stats().event_count.
     pub fn len(&self) -> usize {
         self.stats.event_count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stats.event_count == 0
     }
 
     pub fn clear(&mut self) {
@@ -576,9 +579,7 @@ impl TrackInner {
 
     fn populate_flags(capacity: usize, zeros: usize, last: u32) -> Vec<u32> {
         let mut flags = Vec::with_capacity(capacity);
-        for _ in 0..zeros {
-            flags.push(0);
-        }
+        flags.extend(std::iter::repeat_n(0, zeros));
         flags.push(last);
         flags
     }
@@ -772,9 +773,7 @@ impl<'i> Iterator for TrackIter<'i> {
     type Item = (RangeInclusive<Instant>, EntryKey, &'i [u8], u32);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let Some((piece, piece_stable_key)) = self.pieces.first() else {
-            return None;
-        };
+        let (piece, piece_stable_key) = self.pieces.first()?;
         match piece {
             TrackPiece::NonPeriodicVariableSize { starts, .. } | TrackPiece::NonPeriodicFixedSize { starts, .. } => {
                 let last_idx_plus_1 = if self.pieces.len() == 1 {

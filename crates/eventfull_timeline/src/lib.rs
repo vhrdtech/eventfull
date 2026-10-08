@@ -151,9 +151,7 @@ impl PaintContext {
         let canvas_min_x = self.canvas.min.x as f64;
         let sideways_pan_pt = options.sideways_pan_points;
         let canvas_width = self.canvas.width() as f64;
-        let pt = canvas_min_x + sideways_pan_pt + canvas_width * ((ns - /*self.start_ns*/0) as f64) / options.canvas_width_ns;
-        pt
-        // pt as f32
+        canvas_min_x + sideways_pan_pt + canvas_width * (ns as f64) / options.canvas_width_ns
     }
     // fn point_from_ns(&self, options: &Options, ns: u64) -> f32 {
     //     self.canvas.min.x
@@ -215,8 +213,6 @@ impl TimelineView {
         }
 
         Frame::dark_canvas(ui.style()).show(ui, |ui| {
-            ui.visuals_mut().clip_rect_margin = 0.0;
-
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
 
             // crashes on 0.32, canvas width becomes 0
@@ -318,7 +314,7 @@ impl TimelineView {
                 // Fill out space that we don't use so that the `ScrollArea` doesn't collapse in height:
                 used_rect.max.y = used_rect.max.y.max(used_rect.min.y + available_height);
 
-                let grid = paint_grid(&paint_cx, used_rect, &options);
+                let grid = paint_grid(&paint_cx, used_rect, options);
                 paint_cx.painter.set(where_to_put_grid, Shape::Vec(grid));
 
                 ui.allocate_rect(used_rect, Sense::hover());
@@ -393,6 +389,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_tracks(
     options: &mut TimelineOptions,
     paint_cx: &PaintContext,
@@ -447,7 +444,7 @@ fn paint_plot(paint_cx: &PaintContext, options: &TimelineOptions, iter: TrackIte
     for (range, _key, sample, _flags) in iter {
         // TODO: support f16 and f64
         let sample: Result<[u8; 4], _> = sample.try_into();
-        let sample = sample.map(|s| f32::from_be_bytes(s)).unwrap_or(0.0); // TODO: render error somehow instead of assuming 0.0
+        let sample = sample.map(f32::from_be_bytes).unwrap_or(0.0); // TODO: render error somehow instead of assuming 0.0
         let y = mid + sample;
 
         let x = paint_cx.point_from_ns(options, range.start().0) as f32;
@@ -459,6 +456,7 @@ fn paint_plot(paint_cx: &PaintContext, options: &TimelineOptions, iter: TrackIte
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_event(
     info: &PaintContext,
     options: &mut TimelineOptions,
@@ -475,37 +473,35 @@ fn paint_event(
 
     let result = paint_event_inner(info, options, track, &segment, top_y, event_ui, colorizers, colorizers_new);
 
-    if result != PaintResult::Culled {
-        if result == PaintResult::Hovered {
-            // let Some(scope_details) = info.scope_collection.fetch_by_id(&scope.id) else {
-            //     return Ok(PaintResult::Culled);
-            // };
-            egui::Tooltip::always_open(info.ctx.clone(), info.layer_id, Id::new("eventfull_tooltip"), PopupAnchor::Pointer).show(|ui| {
-                // });
-                // egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
-                let weak = ui.visuals().weak_text_color();
-                match segment {
-                    Segment::Single { key, flags, .. } => {
-                        ui.colored_label(weak, format!("{key:?}"));
-                        ui.colored_label(weak, format!("flags: {:032b}", flags));
-                        ui.add_space(8.0);
-                        let (range, data, _flags) = track.get(key).unwrap();
-                        tooltip_ui(track, tooltip_decoders, ui, flags, range, data);
-                    }
-                    Segment::Group { range, count, flags } => {
-                        ui.colored_label(weak, format!("Event group {}", count));
-                        ui.colored_label(weak, format!("flags: {:032b}", flags));
-                        ui.add_space(8.0);
-                        if count <= 16 {
-                            for (range, _ek, bytes, flags) in track.iter(range) {
-                                tooltip_ui(track, tooltip_decoders, ui, flags, range, bytes);
-                            }
+    if result != PaintResult::Culled && result == PaintResult::Hovered {
+        // let Some(scope_details) = info.scope_collection.fetch_by_id(&scope.id) else {
+        //     return Ok(PaintResult::Culled);
+        // };
+        egui::Tooltip::always_open(info.ctx.clone(), info.layer_id, Id::new("eventfull_tooltip"), PopupAnchor::Pointer).show(|ui| {
+            // });
+            // egui::show_tooltip_at_pointer(&info.ctx, info.layer_id, Id::new("eventfull_tooltip"), |ui| {
+            let weak = ui.visuals().weak_text_color();
+            match segment {
+                Segment::Single { key, flags, .. } => {
+                    ui.colored_label(weak, format!("{key:?}"));
+                    ui.colored_label(weak, format!("flags: {:032b}", flags));
+                    ui.add_space(8.0);
+                    let (range, data, _flags) = track.get(key).unwrap();
+                    tooltip_ui(track, tooltip_decoders, ui, flags, range, data);
+                }
+                Segment::Group { range, count, flags } => {
+                    ui.colored_label(weak, format!("Event group {}", count));
+                    ui.colored_label(weak, format!("flags: {:032b}", flags));
+                    ui.add_space(8.0);
+                    if count <= 16 {
+                        for (range, _ek, bytes, flags) in track.iter(range) {
+                            tooltip_ui(track, tooltip_decoders, ui, flags, range, bytes);
                         }
                     }
-                };
-                // ui.monospace(text);
-            });
-        }
+                }
+            };
+            // ui.monospace(text);
+        });
     }
 
     Ok(result)
@@ -544,6 +540,7 @@ fn tooltip_ui(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_event_inner(
     paint_cx: &PaintContext,
     options: &mut TimelineOptions,
@@ -656,7 +653,7 @@ fn paint_event_inner(
 
         // let duration_ms = to_ms(scope_data.duration_ns);
         let text = match segment {
-            Segment::Single { range, key: _, .. } => {
+            Segment::Single { range, .. } => {
                 if let Some(data) = data {
                     match track.ty() {
                         Ty::Unit => Some("()".into()),
@@ -808,8 +805,7 @@ fn paint_grid(paint_cx: &PaintContext, canvas: Rect, options: &TimelineOptions) 
 
 fn grid_text(grid_ns: i64) -> String {
     if grid_ns >= 0 {
-        let human_readable = std::time::Duration::from_nanos(grid_ns as u64).human_duration().to_string();
-        human_readable
+        std::time::Duration::from_nanos(grid_ns as u64).human_duration().to_string()
     } else {
         let human_readable = std::time::Duration::from_nanos((-grid_ns) as u64).human_duration();
         format!("-{human_readable}")

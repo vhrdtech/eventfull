@@ -64,11 +64,13 @@ by IOWeaver" rather than "verified here".
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
   layout tag used to pick a decoder (`ty.rs`).
 - ✅ **CORE-10 Instant/Duration**: serializable wrappers around `std::time` (`time.rs`).
-- 🐛 **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
-  over from IOWeaver, not yet cleaned up): missing `Default` for `Timeline`, a double-dereference, an async fn
-  returning an awaitable type, a `let` binding returned directly from a block in `segmentation.rs`,
-  `sort_unstable_by_key` suggestion, `Track::len` without `is_empty`, `same_item_push` in a flags-init loop,
-  a `let...else` that could be `?` in `track.rs`.
+- ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
+  over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
+  real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed
+  inside the spawned task, so the dispatcher never ran and `TrackSink` sends were silently dropped (`track.rs`
+  `sink_blocking`). The rest were style-only (missing `Default` for `Timeline`, a double-dereference,
+  `sort_unstable_by_key`, `Track::len` without `is_empty`, `same_item_push`, a `let...else` that could be `?`)
+  (`timeline.rs`, `track.rs`).
 - 📋 **CORE-12 Count with `saturating_add`, warn on overflow** (`track.rs:123` TODO).
 - 📋 **CORE-13 Lazy stats** if insert performance needs it (`track.rs:124` TODO).
 - 📋 **CORE-14 `timeshift` `starting_from` doesn't update `active_ranges`** (`track.rs:416` TODO).
@@ -95,6 +97,13 @@ by IOWeaver" rather than "verified here".
 - 📋 **TL-8 f16/f64 sample support in the float value renderer**, currently f32 only, silently falls back to 0.0 on
   a decode error instead of showing it (`lib.rs:448-450` TODO).
 - 📋 **TL-9 Render delta events as a directional marker** instead of the current shape (`lib.rs:560` TODO).
+- ✅ **TL-10 egui 0.33 -> 0.36**: bumped `egui` in `[workspace.dependencies]` (part of vhrd_egui PLT-1
+  one-egui-version). Only API change needed was dropping `ui.visuals_mut().clip_rect_margin = 0.0` (the field
+  was removed in 0.36; it's zero by default since 0.36's `Window` margin rework, so no visual change)
+  (`lib.rs`). Also cleaned up the pre-existing clippy backlog in both crates since clippy now runs against this
+  bump too (see CORE-11), including some `eventfull_timeline`-local warnings (too-many-arguments, a redundant
+  closure, a collapsible `if`, an identity op, two more let-and-returns, a needless borrow, an unneeded `..`
+  pattern) that weren't previously tracked here.
 
 ## Dropped and superseded
 
