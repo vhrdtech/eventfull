@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-13
+
 ### Added
 
 - `justfile` with `test` (nextest, then doctests), `lint` (fmt check, clippy `-D warnings`; checks only),
