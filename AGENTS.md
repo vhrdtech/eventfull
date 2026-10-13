@@ -62,13 +62,22 @@ build is a breaking change: say so in the CHANGELOG and, if practical, open the 
 ## Commands
 
 ```sh
-cargo build --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all                              # max_width 140 (rustfmt.toml)
-cargo test --workspace
+just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
+just lint        # cargo fmt --check and cargo clippy -D warnings; checks only, never edits
+cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
+just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNGs
+just install     # libraries are not installed: builds the workspace with the deploy profile
+just deploy      # refuses on local changes, git pull --ff-only, build, test
 ```
 
-Before declaring a change done: build, clippy without new warnings, fmt, tests.
+Before declaring a change done: `just lint` and `just test` are green.
+
+Build defaults (tpm area/ops/build-speed.md): `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
+and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
+
+CI: `.github/workflows/ci.yml` runs the same `just lint` and `just test`, but is **manual-only**
+(`workflow_dispatch`): there is no paid GitHub plan for Actions on this private repo, so the checks run locally.
+Keep the justfile recipes a superset of what the workflow does.
 
 ## Code conventions
 
@@ -82,8 +91,13 @@ Before declaring a change done: build, clippy without new warnings, fmt, tests.
 ## Tests
 
 Pure logic (`track.rs`, `segmentation.rs`, `repeating_sequences.rs`): unit tests, as already present in
-`track.rs`. UI behavior in `eventfull_timeline`: headless egui_kittest tests, as egui_tabular does
-(`../egui_tabular/tests/ui/`), once there's enough surface to warrant them. A bug fix starts with a failing test
+`track.rs`. UI behavior in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one
+test binary, as egui_tabular does), driving `app.rs`, a small app of synthetic tracks made with
+`eventfull_core::event_generator::fill_track`. The timeline paints with the painter, so shapes are not in the
+AccessKit tree: assert on `TimelineOptions`/`TimelineView::range()`, on the calls the hooks receive (`app::LOG`),
+on tooltip labels, and on pixels read back from `render()`; image snapshots (`tests/snapshots/`) tolerate a few
+pixels so they pass on a GPU and on the software renderer (lavapipe). Snapshots show one track (row order is random,
+TL-13). Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
 when the bug can be reproduced in one.
 
 ## Commits

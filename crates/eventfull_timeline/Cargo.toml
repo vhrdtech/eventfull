@@ -13,3 +13,7 @@ eventfull_core = { path = "../eventfull_core" }
 serde = { workspace = true }
 human-repr = "1.1.0"
 bitfield-struct = { workspace = true }
+
+[dev-dependencies]
+# Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
+egui_kittest = { workspace = true }

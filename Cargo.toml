@@ -15,6 +15,7 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 egui = "0.36"
+egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full", "sync"] }
 tracing = "0.1"
@@ -23,9 +24,16 @@ bitfield-struct = "0.13"
 [profile.dev]
 opt-level = 1 # Make debug builds run faster
 debug = false
+# debug info in .dwo files next to the objects, not packed into every test binary (tpm area/ops/build-speed.md row 1)
+split-debuginfo = "unpacked"
 
 [profile.release]
 opt-level = 3
+
+# just install / just deploy: release plus incremental compilation, so a one-file change recompiles that crate only
+[profile.deploy]
+inherits = "release"
+incremental = true
 
 [profile.dev.package."*"]
 opt-level = 2

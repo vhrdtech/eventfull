@@ -1,0 +1,30 @@
+# eventfull is a library workspace (eventfull_core, eventfull_timeline): apps depend on it by git.
+
+# Bare `just` only lists the recipes
+default:
+    @just --list
+
+# Unit tests, the egui_kittest UI tests, then the doctests (nextest does not run those)
+test:
+    cargo nextest run --workspace --all-targets
+    cargo test --workspace --doc
+
+# Checks only, never edits (`cargo fmt --all` fixes formatting)
+lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
+snapshots:
+    UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
+
+# Libraries are not installed; this builds the workspace with the deploy profile
+install:
+    cargo build --workspace --profile deploy
+
+# Bring this checkout up to main: refuses on local changes, then pull, build, test
+deploy:
+    test -z "$(git status --porcelain)" || { echo "local changes, refusing to deploy"; exit 1; }
+    git pull --ff-only
+    just install
+    just test

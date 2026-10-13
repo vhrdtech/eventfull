@@ -1,0 +1,40 @@
+name: CI
+
+# MANUAL ONLY, on purpose (user, 13 Oct 2026): there is no paid GitHub plan to run Actions on this private repo,
+# so the checks run locally with `just lint` and `just test` (the same commands as below). This file is kept ready:
+# to switch it on later, add `push` (branches: [main]) and `pull_request` to `on:`.
+# Modeled on wire_weaver's ci.yml, cut down to one Linux job to keep the minutes low.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The kittest UI tests render with wgpu: mesa's lavapipe is the software Vulkan renderer (no GPU on runners), found through
+      # the default Vulkan ICD path, nothing to configure
+      - name: Install the software renderer
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      # cargo fmt --check, then clippy -D warnings
+      - run: just lint
+      # nextest (unit tests and the kittest suite in crates/eventfull_timeline/tests/ui), then the doctests
+      - run: just test

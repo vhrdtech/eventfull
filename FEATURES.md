@@ -71,6 +71,12 @@ by IOWeaver" rather than "verified here".
   `sink_blocking`). The rest were style-only (missing `Default` for `Timeline`, a double-dereference,
   `sort_unstable_by_key`, `Track::len` without `is_empty`, `same_item_push`, a `let...else` that could be `?`)
   (`timeline.rs`, `track.rs`).
+- ✅ **CORE-18 fill-track generator**: `event_generator::fill_track` inserts N synthetic events synchronously
+  (deterministic with `Delay::Constant`), sharing `next_events` with the async `event_generator` loop; used by the
+  timeline tests (`event_generator.rs`, unit tests there).
+- 🐛 **CORE-17 start-from-ignored**: the async `event_generator` always starts at `Instant(0)`, `Settings::start_from`
+  is read by nothing there (`fill_track` does honor it). Left as is: IOWeaver may rely on the zero start
+  (`event_generator.rs`, `// CORE-17`).
 - 📋 **CORE-12 Count with `saturating_add`, warn on overflow** (`track.rs:123` TODO).
 - 📋 **CORE-13 Lazy stats** if insert performance needs it (`track.rs:124` TODO).
 - 📋 **CORE-14 `timeshift` `starting_from` doesn't update `active_ranges`** (`track.rs:416` TODO).
@@ -93,7 +99,8 @@ by IOWeaver" rather than "verified here".
 - 📋 **TL-5 Skip painting tracks outside the visible rect** (`lib.rs:423` TODO).
 - 📋 **TL-6 Un-hardcode row height** (`HEIGHT: f32 = 120.0`, `lib.rs:440` TODO).
 - 🐛 **TL-7 Grid line spacing can overflow** multiplying `grid_spacing_ns * 100` (`lib.rs:746` TODO, marked
-  "panics" in the source).
+  "panics" in the source). Reproduced at a window of 1e20 ns by the ignored test `bugs.rs`
+  `zooming_far_out_does_not_panic`.
 - 📋 **TL-8 f16/f64 sample support in the float value renderer**, currently f32 only, silently falls back to 0.0 on
   a decode error instead of showing it (`lib.rs:448-450` TODO).
 - 📋 **TL-9 Render delta events as a directional marker** instead of the current shape (`lib.rs:560` TODO).
@@ -104,6 +111,37 @@ by IOWeaver" rather than "verified here".
   bump too (see CORE-11), including some `eventfull_timeline`-local warnings (too-many-arguments, a redundant
   closure, a collapsible `if`, an identity op, two more let-and-returns, a needless borrow, an unneeded `..`
   pattern) that weren't previously tracked here.
+
+- ✅ **TL-11 kittest-suite**: headless egui_kittest tests drive `TimelineView` in a small example app of synthetic
+  tracks (`fill_track`, CORE-18): pan (drag, scroll), zoom (in/out, point under the pointer stays), one row per
+  track, tooltip, event-paint and colorizer hooks (by `BinaryFormat` and by `user_type_id`, with the standard-color
+  fallback), segmented rendering on a 100k-event track, float plot, hover dimming, three image snapshots. They
+  observe state, hook calls (the painter's shapes are not in the AccessKit tree), tooltip labels and pixels read
+  back from a wgpu render; snapshots tolerate 40 pixels so they pass on a GPU and on lavapipe, and show a single
+  track because of TL-13. `crates/eventfull_timeline/tests/ui/`. Known bugs are `#[ignore]`d tests in `bugs.rs` and
+  `segmented.rs` (run: `cargo nextest run -p eventfull_timeline --run-ignored only`). Not covered: the grid and its
+  time labels beyond the snapshots, click/double-click (nothing happens, TL-12), `TimelineView` in a real window.
+- 🐛 **TL-12 double-click-reset-dead**: double-clicking the canvas sets `zoom_to_relative_ns_range` ("Reset view"),
+  but nothing reads that field any more (the code that consumed it is commented out), so the view isn't reset
+  (`lib.rs` `interact_with_canvas`).
+- 🐛 **TL-13 random-row-order**: `TimelineView::ui` appends tracks in the order `Timeline::iter_random` yields them,
+  so with several tracks present at the first frame the row order differs from run to run (after that it is stable).
+  Test: `bugs.rs` `row_order_is_the_same_on_every_run` (ignored).
+- 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
+  groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
+  anchor): they stack. Test: `segmented.rs` `one_tooltip_while_hovering_narrow_groups` (ignored).
+
+## Build and CI (`BUILD`)
+
+- ✅ **BUILD-1 test-and-ci-foundation**: `justfile` (`default` lists, `test` = `cargo nextest run` + doctests, `lint`
+  = `cargo fmt --check` + `cargo clippy -D warnings`, checks only; `snapshots`, `install` = deploy-profile build,
+  `deploy` = refuse on local changes, `pull --ff-only`, build, test; libraries are not installed anywhere),
+  `split-debuginfo = "unpacked"` for dev and test, `[profile.deploy]`.
+- 🚧 **BUILD-2 ci-workflow**: `.github/workflows/ci.yml` (one Linux job: `just lint`, `just test`, software wgpu
+  renderer via mesa lavapipe, cached toolchain/target) is written but **`workflow_dispatch` only**: there is no paid
+  GitHub plan to run Actions on this private repo (user, 13 Oct 2026). The checks run locally through
+  `just lint` and `just test`, which cover everything the workflow does. Never run on GitHub, so untested there;
+  to enable it add `push`/`pull_request` triggers.
 
 ## Dropped and superseded
 

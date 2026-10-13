@@ -10,6 +10,31 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `justfile` with `test` (nextest, then doctests), `lint` (fmt check, clippy `-D warnings`; checks only),
+  `snapshots`, `install` and `deploy` (BUILD-1).
+- egui_kittest UI tests for `eventfull_timeline` (`crates/eventfull_timeline/tests/ui`): pan, zoom, per-track rows,
+  tooltip/event-paint/colorizer hooks, segmented rendering on a large track, float plot, three image snapshots; known
+  bugs as `#[ignore]`d tests (TL-11, TL-7, TL-13, TL-14).
+- `eventfull_core::event_generator::fill_track`, a synchronous, deterministic counterpart of the async generator
+  loop (CORE-18).
+- `.github/workflows/ci.yml` (fmt, clippy, nextest, doctests, kittest on a software renderer), **manual
+  (`workflow_dispatch`) only**: no paid GitHub plan to run it; the checks run locally with `just lint` and
+  `just test` (BUILD-2).
+
+### Changed
+
+- `egui_kittest` is a dev-dependency of `eventfull_timeline` (`[workspace.dependencies]`, features `snapshot`,
+  `wgpu`); it pulls in wgpu for test builds only.
+- Build defaults: `split-debuginfo = "unpacked"` for dev and test, `[profile.deploy]` (release, incremental) (BUILD-1).
+
+### Known bugs found by the new tests (not fixed)
+
+- `Settings::start_from` is ignored by the async `event_generator` (CORE-17); double-click "reset view" does nothing
+  (TL-12); row order of tracks is random between runs (TL-13); narrow neighbouring groups stack their tooltips
+  (TL-14); grid overflow at extreme zoom-out (TL-7, already known).
+
 ## [0.2.0] - 2026-10-08
 
 ### Changed
