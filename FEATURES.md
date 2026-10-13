@@ -30,6 +30,9 @@ by IOWeaver" rather than "verified here".
   [Dropped and superseded](#dropped-and-superseded) with a one-line reason.
 - A bug you find but don't fix gets an entry (🐛 on the feature, or a new item) with what triggers it.
 - Small code-level gaps stay as `TODO` comments; only those that limit users or block a feature get an item.
+- Items that came from the [survey of other tools](#survey-of-other-timelines-13-oct-2026) end with a class in
+  italics: *expected* (users will assume it is there), *differentiator* (few tools do it well) or *delight* (not
+  expected, liked once seen), and name the tools it was seen in. *Expected* ones are 📋, the rest 💡 until picked.
 
 ## Crates
 
@@ -185,6 +188,42 @@ the note says so.
 - 🔍 **CORE-39 arrow-storage**: "refactor to Arrow" was planned for Oct 2024 (Roadmap v2) and never done; the
   storage went its own way since. Check whether it is still wanted before closing.
 
+From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): what the widget items below need from
+the storage.
+
+- 📋 **CORE-55 last-at-or-before**: a cheap query for the last event of a track at or before a time. It feeds the
+  value-at-cursor readout (TRK-2), replay (IX-15) and every "state at time T" view of an app (Foxglove "message
+  latching", rerun). *expected*
+- 📋 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
+  defmt span and its log lines, the address / data / ack parts of one I2C transfer with their own times. Drawn by
+  TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected*
+- 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
+  ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
+  Compass arrows; Tracy users have asked for it since #149). *differentiator*
+- 📋 **CORE-54 bucket-representative**: a segment of a zoomed-out window carries a representative event (the
+  longest or the most severe, never just the first) and rate, not only a count; bucket widths snap to a fixed
+  ladder so results are reused while a zoom animates; track data is prepared off the UI thread and the last
+  result is kept for drawing (Perfetto mipmaps, Tracy). Extends CORE-4; drawn by TL-42. *expected*
+- 📋 **CORE-57 severity-model**: severities beyond the user flags (note, warning, error) with a group (checksum,
+  malformed, sequence, timing), so errors can be summarised, counted and muted per kind (Wireshark expert info).
+  Used by AX-10. *expected*
+- 📋 **CORE-56 retention-ring-buffer**: for long live captures keep the last N seconds or bytes and drop the oldest,
+  with a pre / post window kept around a trigger (CORE-43); the evicted range and any range where data was lost
+  are recorded so TL-26 can draw them (CANoe global buffer, SystemView overflow). Today the storage only grows.
+  *expected*
+- 💡 **CORE-58 several-timestamps-per-event**: one event holds device time and host receive time, and has a
+  sequence index; any of them can drive the axis (TL-58) (rerun timelines, Foxglove timestamp source, SystemView
+  target / recording time). Related: CORE-28, CORE-29. *differentiator*
+- 💡 **CORE-59 decoder-field-schema**: a decoder describes its events to the library: named fields with a path
+  that addresses one (the thing dragged in TBL-6), a kind key ("same CAN id"), label variants from long to short
+  (TL-43), and a "boring" mark on fields and events (TL-57). Today decoders are three function pointers (TL-2).
+  *differentiator*
+- 💡 **CORE-61 view-time-duration-filter**: hide events shorter than a minimum on one track, at query time, without
+  touching the data and adjustable after the capture (Saleae's glitch filter must be set before capturing, a
+  standing complaint). *differentiator*
+- 💡 **CORE-60 capture-filter**: drop events on ingest by a filter. Low priority: every tool that has both says
+  keep everything and filter the view (Wireshark, Total Phase). *expected*
+
 ## Timeline widget (`TL`)
 
 - ✅ **TL-1 TimelineView**: egui widget drawing a set of tracks against a shared time axis, with pan and zoom
@@ -305,6 +344,425 @@ the note says so.
 - 💡 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
   as track content (N#36).
 
+From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
+
+- 📋 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
+  pattern, and the count printed in place of the name; a merged bubble lists the first values and the count. The
+  representative is the longest or most severe (CORE-54); errors never merge into normal events; a lone event
+  never disappears (1 px minimum); the collapse decision doesn't flicker at the screen edges; double-click a
+  group zooms to fit it (Tracy, Perfetto, Saleae, Vampir, vis-timeline). Supersedes the ad-hoc part of TL-30 and
+  TL-3. *expected*
+- 📋 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
+  zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
+  Godot, Tracy messages). Settles the minimum-width question of TL-35 and TL-9. *expected*
+- 📋 **TL-43 label-fitting**: the decoder offers several label lengths ("0x123 [8] 01 02..", "0x123", "123") and
+  the widget draws the longest that fits, more detail as the event gets wider; the full text is always on hover;
+  one key cycles the amount of text on the canvas: none, labels, labels and values (Tracy name shortening, Sonic
+  Visualiser; Perfetto #142 is the complaint). Needs CORE-59. *expected*
+- 📋 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
+  with a dot per sample once samples are about 4 px apart (the dots say "these are real samples"); hover reads
+  min / mean / max of the bucket when zoomed out. Step or linear interpolation, a gap policy (connect never,
+  always, under a threshold), Y range that follows the visible window or is locked, log scale, reference lines,
+  off-scale values hidden, clipped or overlapping. The value axis in the header is the control: drag pans, wheel
+  zooms, double-click autoscales, right-click picks units; tracks with the same unit share a scale unless
+  unlinked. Stack and fit commands, a normalised overlay, a derivative view, a min / max band (Audacity,
+  Joulescope, Vivado, iZotope RX, Vampir, Grafana, asammdf, After Effects). The drawing side of TL-20; data from
+  CORE-50. *expected*
+- 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
+  equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
+  too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to
+  compress rows (Grafana state timeline, Foxglove State Transitions, SystemView). Details for TL-39 and CORE-45.
+  *expected*
+- 📋 **TL-47 ruler-design**: two tiers, a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of
+  offsets ("+250 ms"); the leftmost label is the absolute time of the window and ticks are offsets from it;
+  digit grouping for full precision ("1:23 456,789,012 ns"); the largest unit that needs no fractions; hover
+  shows the exact time; several rulers stacked (since capture start, wall clock, since a marker, device uptime,
+  sample or event index), each with a unit menu on right-click; named zoom presets in 1-2-5 steps on keys
+  (Tracy, Surfer, GTKWave, Pro Tools, Gantt timescales, SystemView). The "proper time strip" of TL-15 and the
+  cure for TL-7. *expected*
+- 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
+  chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
+  ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
+  scrollbar with draggable ends when a few pixels high, a fully interactive second timeline when tall (DaVinci
+  Resolve's cut page), or a 2D minimap with tracks as rows for 50+ tracks (Pro Tools Universe). The top peaks get
+  a label ("burst: 4.2k frames/s", "first error") and jump on click; hovering shows a small card with a miniature
+  of that window, the time and the highest-priority events there; a stacked histogram by severity or kind is one
+  of its layers (lnav, Wireshark's scrollbar, klogg, YouTube "most replayed", Premiere, iZotope RX, Kibana).
+  *expected* for the strip, *differentiator* for the layers
+- 📋 **TL-53 colour-rules-and-modes**: the user switches the colour mode per track at run time: by kind (hash of
+  the kind key), by flags, by duration, by a numeric field with a scale, with a legend and with severity winning
+  a merge. On top, user rules: an ordered list of (name, filter expression, colours), first match wins, each can
+  be switched off, imported and exported, and the event says which rule coloured it; Ctrl+1..9 colours the
+  selected kind for the session (Wireshark colouring rules, Tracy, Vampir, Ellisys, klogg). Builds on TL-40 and
+  CORE-24. *expected*
+- 📋 **TL-55 tooltip-rules**: a delay, flipping at the screen edges, pin a tooltip to keep it open and copy from
+  it, duration and delta to the previous event of the kind always present (vis-timeline, Trace Compass, Ellisys).
+  With TL-35 and TL-14. *expected*
+- 📋 **TL-59 themes-and-accessibility**: palettes for colour-blind users, UI scale, a black-and-white mode for
+  print, the overview window and selection readable in both themes, high-DPI (Surfer's Petroff themes, GTKWave;
+  the Pro Tools overview is unreadable in dark mode). *expected*
+- 📋 **TL-60 smooth-feel**: animated zoom and reveal so the eye keeps its place; while new data is computed the
+  last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
+  starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's
+  manual warns about its own ambiguous label handles). *expected*
+- 💡 **TL-50 gap-collapse**: a view rule "fold idle time longer than T on all visible tracks to N px". Each break is
+  a torn column labelled with the hidden duration, a click expands one, a toggle restores true time, rulers and
+  measurements keep reporting real time, and a list of bursts with their timestamps comes with it. While the
+  view sits in a long empty span and true time is kept, a "Skip 4.2 s idle" pill jumps to the next activity.
+  Never silent, never changes data (rerun's zigzag cuts, vis-timeline `hiddenDates`, Descript, chart axis
+  breaks, R&S history). Related: TL-26, TL-31. *differentiator*
+- 💡 **TL-52 event-link-arrows**: arrows between linked events (CORE-52) across tracks, drawn only for the hovered
+  or selected event so the view doesn't fill with lines; follow a link forward or backward by key; "show chain"
+  highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be panned; the
+  user can draw a link between two events as an annotation; a sequence-chart view (a line per endpoint, an arrow
+  per event) and the critical path of a chain (Perfetto, Trace Compass, Tracy, Gantt dependencies, Wireshark flow
+  graph, Chrome annotations, Grafana Tempo). TBL-1 "races" is the same data in the table. *differentiator*
+- 💡 **TL-49 cycle-ruler**: for periodic systems (a control loop tick, CAN SYNC, a sample period) a row under the
+  ruler with one cell per cycle, whose label shrinks with width, separators projected over all tracks, and an
+  overview bar per cycle: height is duration, colour is against the target (under half, under, over, far over),
+  the maximum wins when cycles merge, a click goes to the worst one; the overrun part is painted on the timeline
+  (Tracy frame sets and frame-time graph, Trace Compass periodic marker sets). Related: TL-32, CORE-36.
+  *differentiator*
+- 💡 **TL-48 anchored-period-grid**: besides the adaptive 1-2-5 grid, a grid with a user period and phase taken
+  from a marker pair or an event: the bit time of a bus, a 10 ms frame, with cycle numbers on the ruler; with
+  snapping (IX-6) it gives "step one bit at a time" (Ableton's tempo grid, Surfer clock highlighting, GTKWave
+  ruler marks). *differentiator*
+- 💡 **TL-56 timing-violations**: an expected period with tolerance, or a timeout, per kind, optionally learned
+  from the data; late, early and missing events are marked (a missing one as a gap marker), counted in the error
+  overview (AX-10) and reachable with "next violation" (Ellisys, SavvyCAN's sniffer). The rule behind TL-33.
+  *differentiator*
+- 💡 **TL-54 semantic-zoom**: zoomed out, a group shows rate, throughput or error ratio and not only a count, and
+  an explicit mark says "more here than drawn" (Ellisys Instant Timing, Trace Compass, lnav). With TL-42.
+  *differentiator*
+- 💡 **TL-58 alternate-axes**: switch the whole view between device time, host receive time and plain event order
+  with equal spacing (rerun, Foxglove, SavvyCAN, SystemView). Needs CORE-58. *differentiator*
+- 💡 **TL-62 log-text-details**: several saved searches at once, each with its own colour; the matched text
+  highlighted inside the line; a severity threshold filter; a thin marker lane of log messages on a track with
+  two-way hover to the log table (Chipmunk, lnav, klogg, Tracy messages). Details for TL-39 and TL-28. *expected*
+- 💡 **TL-57 hide-boring**: fields and events the decoder marks as boring (a valid CRC, reserved bits, polls and
+  empty packets) are hidden by default and shown automatically when they are wrong (Ellisys). Needs CORE-59.
+  *delight*
+- 💡 **TL-61 export-view-image**: the timeline as an image, for a report or a bug (Trace Compass PNG, Wireshark
+  graphs, PCAN Plotter; rerun #2305). *delight*
+
+## Interaction (`IX`)
+
+Three independent reports of the survey said the same thing first: the list covered what to draw and almost
+nothing of how the user works with it. There was no cursor, no selection and no view navigation. This area is
+that model; the new viewer starts here.
+
+- 📋 **IX-1 cursor-and-skimmer**: two cursors. A parked cursor stays where the user clicked and is the reference
+  instant for every side view (table, register viewer, gauges). A skimmer is a thin full-height line that follows
+  the pointer with no click and shows its time and the live delta to the parked cursor: a measurement for free.
+  Side views preview the skimmer and revert when the pointer leaves; it can be switched off (Final Cut Pro
+  skimming; Vivado, Tracy, DSView for the cursor). *expected* for the cursor, *differentiator* for the pair
+- 📋 **IX-2 selection-model**: three separate things: the hovered event, the selected events, and a time selection
+  (a span, optionally limited to some tracks). Click selects an event, drag on the background selects time,
+  Shift extends either, Esc clears; one key turns the selected event into a time selection with its bounds;
+  "select all of the same kind" and "select what happened on every track at this instant". Everything else
+  consumes it: zoom, measure, statistics, export, filter, annotate (Perfetto, Trace Compass, Ableton, Pro Tools,
+  Sonic Visualiser, Blender). *expected*
+- 📋 **IX-3 selection-readout**: a fixed info bar: cursor time, selection start, end, duration and 1/duration as a
+  frequency, the visible span; the fields are editable ("select exactly 10 ms", go to a time). A details panel
+  gives, per track and kind in the selection, count, rate, total and mean duration, and min / avg / max and delta
+  for numeric tracks, plus the raw events as a list. Every analysis view can be scoped to the selection or to
+  the window (Perfetto, Chrome, Ellisys, Audition, Audacity, Praat, Otii, Joulescope). Engine: CORE-23, CORE-41.
+  *expected*
+- 📋 **IX-4 measure-cursors**: cursor pairs with a readout of delta time, frequency and the event count per track
+  between them; several pairs, pinned so they stay visible; between any two events on any tracks; a typed
+  delta; on analog tracks also delta value and slope. A throwaway variant: drag from A to B and read it, pin to
+  keep it as an annotation (PulseView, Saleae, DSView, Vivado, GTKWave, Ellisys, Sonic Visualiser, Tracy,
+  Simulink). The "measurements" word of TL-24; a slow marker workflow is the top Saleae complaint. *expected*
+- 📋 **IX-5 hover-measurement**: pointing at an event shows, with no click, its duration, the gap to the previous
+  and next one of its kind and the local rate; click, move, click gives the distance between events on two
+  tracks, with a live count of what lies between (DSView's hover, counter and edge-distance tools). *expected*
+- 📋 **IX-6 snapping**: the cursor, selection edges, measure ends and marker drags snap, within about 6-8 px, to
+  event starts and ends on the track under the pointer, then to markers, then to visible grid lines, from
+  visible tracks only. A full-height guide and a badge name the target ("CAN1 #48211 end"), a mark on the cursor
+  says whether it is locked to an edge or free, one modifier inverts snapping for the gesture, and the snapped
+  position doesn't shift by a pixel between zoom levels (Vivado, Sonic Visualiser, Reaper, Ableton, Premiere;
+  Perfetto #154 and Saleae users ask for it). *expected*
+- 📋 **IX-7 edge-stepping**: Tab moves the cursor to the next event edge on the focused track, Shift+Tab extends
+  the time selection to it: two keys select "this frame to the next" and the readout shows the exact delta.
+  With several tracks focused it goes to the nearest edge on any of them; `.` and `,` step on any visible
+  track; a small previous / next button sits at each end of a row for the next event that is off screen; a
+  repeat count (Pro Tools tab-to-transient, Vivado, Saleae, Perfetto, Trace Compass, GTKWave). Makes the jumps of
+  TL-27 cursor movements. *differentiator*
+- 📋 **IX-8 zoom-gestures**: zoom to a dragged range, to the selection, fit everything, fit one event or group on
+  double-click, centre on the cursor, and one key that toggles between fit and the previous view. After a range
+  zoom, fit to the activity inside it, so a small blip takes one try. What stays fixed is a rule: the pointer
+  for wheel and pinch, the cursor for keys, the live edge while following; fast or inertial scrolling can't run
+  away; vertical zoom of a track has its own modifier (GTKWave, DSView, Saleae, Ableton, Logic, Premiere, Unity,
+  Ardour's zoom focus). Replaces the dead reset of TL-12. *expected*
+- 📋 **IX-9 view-history**: back and forward through views like a browser (Alt+Left / Alt+Right): time window,
+  vertical scroll, optionally track heights. Pushed on discrete jumps (fit, zoom to selection, go to, search
+  hit, step into), not on every wheel tick; a breadcrumb for step-ins; hold a key to peek at a marker or hit and
+  release to come back (Ableton, Logic, Cubase, Vampir, Chrome breadcrumbs, DSView, Wireshark's selection
+  history). *differentiator*
+- 📋 **IX-14 follow-mode**: live capture has three explicit states: follow (the "now" line pinned at about 85 % of
+  the width), fit, and free. Zooming keeps following and changes the span; any pan leaves follow at once and
+  visibly, with a "Live" pill that re-attaches on a click or End; it never resumes on its own. Smooth or page
+  scrolling; markers and selections stay put while data streams; typing a comment freezes the view. Like a
+  scope, a trigger (CORE-43) can drive the view: always show the latest match, or once and then stop (Ableton,
+  Sonic Visualiser, Tracy, SystemView, Foxglove, PulseView, vis-timeline `rollingMode`). The view moving under
+  the user is the most hated behaviour in every family surveyed. *expected*
+- 📋 **IX-10 keyboard-map**: a full map that works without the mouse: W / S zoom and A / D pan (shared by
+  Perfetto, Chrome, Tracy, Trace Compass, Speedscope), F fit selection, 0 fit all, + / - zoom, arrows for events
+  and rows, Ctrl+F find with Enter / Shift+Enter, `?` shows the keys, every button's tooltip names its key.
+  *expected*
+- 📋 **IX-11 input-mapping**: (context, button, modifiers, gesture) maps to a command through a table the host app
+  can replace: what a plain drag does (pan or select), what the wheel does (zoom or scroll). Presets for people
+  arriving from Saleae, Perfetto, Wireshark or a DAW; pinch and two-finger pan always work (Reaper's mouse
+  modifiers, Chrome's classic and modern navigation). The tools disagree on every convention, so it has to be a
+  setting. *differentiator*
+- 📋 **IX-12 command-registry**: everything the widget can do is a named command with an id and arguments ("zoom
+  to selection", "next error", "go to 100 ns", "pin tracks matching ..."). The host lists them in a palette,
+  binds keys, chains macros, runs a set at start-up, and drives the view from a script or another tool; the
+  kittest suite (TL-11) drives commands, not pixels (Perfetto commands and macros, Reaper's action list, Surfer's
+  command prompt and remote control; an automation API was Saleae's top request). *differentiator*
+- 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
+  anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
+  band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
+- 💡 **IX-15 replay-transport**: the cursor plays through recorded time so tables, gauges and the register viewer
+  animate: play, pause, J / K / L speed ladder forward and back, step by event or by time, loop the selection,
+  stop when a condition is met, and an event-paced mode (constant events per second), since real-time replay
+  of a ten-minute idle gap is useless; a hands-free auto-pan (every video editor, Foxglove, rerun, SavvyCAN,
+  Tektronix Wave Inspector). Needs CORE-55. Different from TL-29, which hides data. *differentiator*
+- 💡 **IX-16 focus-on-kind**: click a CAN id or a log module to lock focus: its events go to full contrast on all
+  tracks, in the overview and in the table, everything else fades, and the jump keys walk only those; Esc
+  clears. Hovering any event outlines all of its kind at once (League of Legends Pro View, Tracy, Unreal
+  Insights). Sticky form of TL-28. *differentiator*
+- 📋 **IX-17 hidden-state-indicators**: whenever something is hidden or altered (a filter, solo, shy rows, focus,
+  collapsed gaps, a timeshift, a rollback) a badge sits on the control that undoes it, with a count ("12 of 40
+  tracks"), and one popover lists everything that is hidden with a reset each (Final Cut, Unreal, Tracy's
+  reminder icons). An analysis tool that hides data silently loses trust. *expected*
+- 💡 **IX-18 range-arithmetic**: keys on the time selection: shift it by its own length (step a periodic signal
+  window by window with the statistics following), double or halve it, select between two adjacent markers
+  (Ableton's loop brace). *delight*
+- 💡 **IX-19 multi-range-selection**: several time ranges at once, to compare their statistics, export only those
+  or view them with the gaps removed; per-track rectangular areas independent of the time selection (Sonic
+  Visualiser, ocenaudio, Reaper razor edits). *delight*
+- 💡 **IX-20 gesture-overlay**: a drag with the middle button is a gesture, shown as an overlay of directions:
+  left or right zooms to the span, up-left fits, up-right zooms out, down goes to the start or end (Surfer).
+  *delight*
+
+## Tracks and layout (`TRK`)
+
+- 📋 **TRK-1 header-switches**: per track: solo (show only these, click adds with Ctrl), mute (dim to a thin strip,
+  and leave out of search, jumps and statistics), shy with one global "hide shy" toggle, lock (offset and height
+  can't be dragged), pin (stays at the top while the rest scrolls, in an area with its own scrollbar), rename
+  with F2 (After Effects, Unreal Sequencer, Unity, Perfetto, Cubase). Extends TL-17. *expected*
+- 📋 **TRK-2 value-at-cursor**: the header column shows each track's value at the cursor, the last event at or
+  before it, muted when it is not an exact sample, updating while the cursor is dragged, with copy (GTKWave,
+  Surfer, Foxglove, Simulink, asammdf). Reading thirty tracks at one instant without hovering each. Needs
+  CORE-55. *expected*
+- 📋 **TRK-3 track-finder-and-filter**: a fuzzy finder to jump to a track, a filter box (several words, each a
+  substring), chips ("has errors", "has events in view"), tracks with nothing to show at this zoom hidden
+  automatically (Perfetto, Blender, Unreal, Tracy, Trace Compass, Tracealyzer). With IX-17. *expected*
+- 💡 **TRK-4 visibility-rules**: one-click rules for which tracks show: with events in the selection, with data
+  at the cursor, with errors in view; assignable to keys (Cubase / Nuendo visibility agents). With sixty tracks
+  and a 2 ms window this is how one sees what happened. *differentiator*
+- 📋 **TRK-5 height-presets**: stepped heights where each step is a defined layout: micro (a density or tick
+  strip, never nothing), small (one line), medium (decoded labels), large (labels and bytes, or a plot). A
+  modifier applies a change to all or to the selected tracks, also when dragging a border; fit all tracks to
+  the window; reset all (Pro Tools, Ableton; coarse heights and no reset are standing Ableton complaints).
+  Answers TL-16 and TL-6. *expected*
+- 💡 **TRK-6 zoom-toggle**: one key makes the selection fill the window in time and its tracks fill it in
+  height with the detailed layout; the same key restores exactly what was there (Pro Tools). *delight*
+- 💡 **TRK-7 split-by-key**: one click splits a track into lanes by a key (CAN id, I2C address, log level,
+  module, direction) and merges them back, without touching the storage; one lane can be focused while the
+  rest shrink to tick strips; colour follows the key (Final Cut roles and lanes, Ellisys "by master", Foxglove
+  dynamic series, SavvyCAN). RockFace TL-7 is one case of it. *differentiator*
+- 📋 **TRK-8 nested-rows**: a track shows parent and child events (CORE-53) as lanes inside the row, its height
+  following the depth, with a depth limit control; folded, the parent keeps the error flags of its children.
+  A compound item (a transaction, a repeating sequence of CORE-7, an "N similar" group of CORE-38, a virtual
+  event of CORE-47) expands in place into child rows, or is stepped into: the view fits it, shows only the
+  tracks that take part, and a breadcrumb leads back (`capture > boot #3 > I2C init`). A layer selector shows
+  all layers or one. Decoder chains show as child rows that fold (Tracy, Chrome, Ellisys, Total Phase, PulseView
+  and DSView decoder stacks, compound clips). *expected* for protocol work
+- 💡 **TRK-9 field-sub-rows**: a frame track opens into one sub-row per decoded field, each a state or value
+  strip; one key shows only the fields whose value changes in the window or selection (After Effects twirl-down
+  and its "show what changed" key). The general form of TL-31's sub-track columns. *differentiator*
+- 💡 **TRK-10 layers-in-a-row**: a row holds layers that share time and each have their own vertical scale: the
+  raw signal, the frames decoded from it, error instants from a checker, a derived value, a user annotation
+  layer; one is active, each can be hidden. A small closed set of generic layer kinds: instants, time values
+  (points, stems, curve), regions, boxes (a time by value rectangle: "the voltage stays within this window
+  during this interval"), text; each imports and exports CSV, so an external script can annotate a capture. A
+  slider blends two renderings of the same data (Sonic Visualiser, iZotope RX, Audacity multi-view). Would unify
+  TL-20, TL-24, TL-28, TL-33 and TL-39. *differentiator*
+- 📋 **TRK-11 group-summary-row**: a collapsed group shows a merged strip of its children: activity, density, the
+  worst flag, so collapsing never hides an error; middle-click on a label zooms to the extent of its contents
+  (Blender's summary row, SystemView's unified row, Tracealyzer, Tracy). For TL-19. *expected*
+- 📋 **TRK-12 row-housekeeping**: dividers with labels, blank and comment rows, multi-select of rows by drag,
+  select by regex, sort, a colour per row and a colour cycle, cut / copy / paste of rows, a resizable label
+  column, and undo / redo of layout changes, separate from view history (Surfer, GTKWave, Vivado; losing drag
+  multi-select is a Saleae Logic 2 complaint). *expected*
+- 💡 **TRK-13 track-manager**: the track table (TBL-2) with show / hide cells to click or sweep, a text filter,
+  double-click scrolls the track into view, selection mirrored with the timeline, rows dragged to reorder
+  (Reaper track manager, Cubase visibility tab). *expected* at 30+ tracks
+- 💡 **TRK-14 track-versions**: one row holds alternatives, switched in place: run 1, 2, 3 of a test, or the
+  same bytes under other decoder settings (baud rate, endianness, DBC version); switching one switches all rows
+  to the version with the same id (Cubase track versions, Final Cut auditions). *delight*
+- 📋 **TRK-15 time-shift-gestures**: Ctrl+drag shifts one track in time, releasing the modifier first cancels;
+  pick an event on each of two tracks and "align these" computes the offset; two pairs give a linear correction
+  for drift; keys nudge; auto-align by correlating event patterns. The applied offset is a badge on the header
+  with a reset, it is shown on each event, and tracks that move together carry a group badge (GTKWave,
+  Wireshark time shift, DaVinci Resolve auto-align, asammdf, Audacity sync-lock). The UI of CORE-3, CORE-28 and
+  TL-23. *expected*
+- 📋 **TRK-16 value-formats-and-maps**: per track, without code: hex, decimal, signed, binary, ASCII, fixed point
+  with N bits; a value to name map from a text file, with an optional colour; a translator in an external
+  process or a wasm module (GTKWave, Surfer, Saleae's radix). Beside the decoders in code of TL-2. *expected*
+
+## Markers and annotations (`MRK`)
+
+TL-24 and TL-25 are the one-line origin of this area; these items say what they have to be.
+
+- 📋 **MRK-1 marker-objects**: a marker is a point or a range with a colour, a name, a note and a type (with its
+  icon). `M` drops one at the cursor, also during a live capture: the name field opens inline and typing never
+  pauses the capture; with a selection the same key makes a range; Alt-drag splits a point into a range; the
+  duration is always shown and can be typed. The rule for where it lands is explicit: on the hovered or
+  selected event if there is one, otherwise on the timeline (Premiere, DaVinci Resolve, After Effects, Audacity,
+  Ableton; hidden duration and markers on the wrong target are their complaints). *expected*
+- 📋 **MRK-2 quick-marker-slots**: Shift+1..9 sets a numbered marker at the cursor, 1..9 jumps to it; a small
+  window shows the time differences between all markers and the cursor (Surfer, GTKWave's named markers, After
+  Effects; single-key markers are what Saleae Logic 1 users miss most). *expected*
+- 📋 **MRK-3 marker-lanes**: several named lanes under the ruler ("my notes", "test steps" written by the test
+  script, "triggers", "decoder errors"), each hideable, one of them the target for new markers; a range marker
+  is also a zoom target and an export range; a lane can be filled by a query (Pro Tools marker rulers, Cubase
+  cycle markers, WaveLab typed markers, Grafana annotation queries, Trace Compass marker axis). *differentiator*
+- 📋 **MRK-4 marker-manager**: a table of all markers: number, name, start, end, length, colour, tags; a click
+  jumps (or only selects); filter by text, colour or tag; batch recolour and delete; export as CSV or Markdown
+  with timestamps, the report of a debugging session, and import, so markers travel with a capture (Reaper,
+  Pro Tools, Nuendo, Premiere, Resolve's edit index). Plain export stays even if sync is added later.
+  *expected*
+- 📋 **MRK-6 time-references**: set t = 0 at a marker, an event or the trigger, by right-click; several references
+  at once; times left of zero are negative; a second, floating ruler shows time from the reference while the
+  absolute ruler stays. In the table, time columns as delta to the previous event, to the previous visible one,
+  to the previous of the same kind, and to the reference, with a precision setting; references aren't hidden by
+  a filter and are saved with the capture (Wireshark time references, Vivado's floating ruler, Saleae, SystemView,
+  CanKing; Wireshark loses them on close). Extends TL-22. *expected*
+- 📋 **MRK-7 annotation-anchors**: an annotation is anchored to an event (and survives a timeshift, a clock-domain
+  shift or a backfill), to a time, to a track, time and value, or to one field of an event; default to the
+  event when dropped on one. Zoomed out it collapses to a pin; it can carry attachments (text, a file, a URL);
+  the capture has notes of its own. Whether annotations live in the capture file or beside it is decided with
+  CORE-19 (Tracy's sidecar gets lost when a trace is passed on; Chrome saves them in the file) (LeCroy markers,
+  Keysight bookmarks; PicoScope users asked for years for notes that stay with the data). *expected*
+- 📋 **MRK-12 trigger-markers**: each trigger hit is a fixed line that can't be moved, with a key to jump to it,
+  an automatic jump when a capture ends, and the trigger as a choice for t = 0 (PulseView, Saleae). Widget side
+  of CORE-43. *expected*
+- 💡 **MRK-5 comment-threads**: a comment has an author, a time, replies and a resolved state; `#tags` in the
+  text become filters; arrows and boxes belong to a comment and are drawn only while it is focused, which also
+  settles the overlay collisions of TL-24; a range comment zooms to its range (Frame.io). For captures passed
+  between people. *differentiator*
+- 💡 **MRK-9 saved-views**: a numbered slot stores the view of a finding: time range, which tracks show and at
+  what height, optionally the selection and the filter, with a checkbox per property so a layout can be recalled
+  without moving in time. "Bus-off at T+12.4 s, only CAN1 and the power rail, zoomed to 2 ms" is one key, and it
+  travels with the capture (Pro Tools memory locations, Reaper screensets, Ardour, Tracy annotations).
+  *differentiator*
+- 💡 **MRK-10 chapters**: the capture is cut into chapters from structure the apps already find (a device
+  reset, connect and disconnect, a power state, a test step, a trigger hit) and from manual chapter markers;
+  the overview is segmented, the current chapter is named in the header, keys go to the previous and next
+  (YouTube and Twitch chapters). *differentiator*
+- 💡 **MRK-8 tagging-panel**: user events (TL-25) from a panel of named buttons with hotkeys ("glitch seen",
+  "button pressed", "motor stalled"), each with a lead and a lag time, because people react after the fact; the
+  results land on a track per tag, and a matrix counts tags against tracks or kinds (Hudl Sportscode, Dartfish).
+  Feeds CORE-44. *differentiator*
+- 💡 **MRK-13 saved-searches**: a search saved under a name is a live collection that fills itself, listed
+  with the markers and shown as its own track (CORE-47); a flag put on a kind shows on every instance of it, in
+  every view (DaVinci Resolve smart bins and flags). *differentiator*
+- 💡 **MRK-11 aligned-boundaries**: on annotation and state lanes, a small handle where the cursor crosses each
+  lane inserts a boundary at exactly that time; boundaries at the same time on several lanes drag together
+  (Praat, Audacity). *delight*
+
+## Analysis (`AX`)
+
+- 📋 **AX-11 search-ui**: a find bar with "n of m" and next / previous; search highlights and dims without hiding,
+  filter hides, and one click flips between them keeping position and selection ("what was just before this");
+  a split layout with everything above and the matches below. The filter field shows valid or invalid while
+  typing and completes field names; a filter is built by right-clicking a value; filters can be saved as
+  buttons, a search can be promoted to a filter and its hits to markers; `-term` excludes; hits are ticks on
+  the ruler and overview. A trigger and a search share one definition (Wireshark, Total Phase LiveSearch and
+  LiveFilter, klogg, Ellisys, Trace Compass, Tektronix Wave Inspector; Saleae's string-only search is a
+  complaint). The UI of CORE-24, CORE-43 and CORE-46. *expected*
+- 📋 **AX-10 error-overview**: all warnings and errors (CORE-57) grouped by severity and by kind with counts and
+  a text filter; a click jumps to each; one indicator shows the worst severity in the capture; a kind known to
+  be benign can be muted, since a summary is where to start looking and not a verdict (Wireshark expert info,
+  Ellisys). *expected*
+- 📋 **AX-12 analysis-scopes**: search, statistics, export and decoders all accept "between marker A and B" or
+  the selection; each analysis window can hold its own time limit, drawn as a striped region in its colour
+  while that window is open, with draggable edges and "limit to view" (Tracy time-range limits, DSView decoder
+  regions; Tracy #729). *differentiator*
+- 📋 **AX-1 instance-table**: one row per event of a kind, with its duration, the gap to the previous one and
+  its fields; sort by any column and the one late frame in a million is at the top; double-click zooms to it
+  (PicoScope DeepMeasure, Tracealyzer). TBL-1 sorts by time only; CORE-41 has aggregates only. *differentiator*
+- 📋 **AX-2 distribution-histogram**: the distribution of duration or of inter-arrival time of a kind: mean,
+  median, standard deviation, P75 to P99.9, log axes, bars as count or as total time. Dragging across part of it
+  highlights those events on the timeline and filters the list; hovering an event on the timeline pulses its
+  bin; groups overlay (Tracy's find-zone histogram, LeCroy ScanHisto). Jitter of a periodic CAN message, the
+  slowest 0.1 % of responses. *differentiator*
+- 💡 **AX-6 measurement-as-track**: one click plots a measure of a kind against time as a track on the same
+  axis: its period, its rate, a field; in general a row is a filter plus a function (count, sum, min, max, avg,
+  load) per interval, with a moving average; a click on the plot selects the event (Wireshark I/O graphs,
+  Tracealyzer, scope trend plots). Extends CORE-41. *differentiator*
+- 💡 **AX-7 series-transforms**: a small fixed set that covers most needs without a scripting language: delta,
+  time delta, derivative, integral, moving average, scale and offset; and a regex with a capture group over
+  log text becomes a live numeric track (Foxglove, PlotJuggler, asammdf, Chipmunk). The cheap part of CORE-37.
+  *expected*
+- 💡 **AX-8 threshold-to-state**: a state or event track derived from a numeric one by a threshold, or two
+  levels for hysteresis, with the bands shaded on the source and the result usable by decoders (PulseView's
+  analog to logic conversion). For CORE-45. *differentiator*
+- 💡 **AX-5 intervals-from-event-pairs**: declare "from event A to event B, matched on a field" once and get
+  labelled intervals: nestable, saved with the layout, with time-in-state statistics and a graph of
+  transitions, usable as a selection, a scope (AX-12) and a histogram input (AX-2) (WPA regions of interest,
+  Tracealyzer intervals and state machines). The simple form of CORE-45 to CORE-47. *differentiator*
+- 💡 **AX-9 compare-captures**: a good run against a bad run: two captures stacked or as ghost tracks, aligned
+  on a chosen event, cursors linked, with a diff list (missing or extra events, differing payloads, timing
+  beyond a tolerance) whose entries reveal on click, and overlaid histograms (DaVinci Resolve, Tracy, Vampir,
+  Foxglove, Sonic Visualiser, Otii). The most upvoted open request in Perfetto (#2780) and one of Saleae's most
+  requested; no engineering tool does it well. *differentiator*
+- 💡 **AX-3 unusual-search**: a search by measurement with statistical filters: the rarest events, beyond the
+  mean by 1, 3 or 5 sigma; all hits drawn on top of each other, aligned; keeps scanning a live capture with an
+  action on a find (LeCroy WaveScan). *differentiator*
+- 💡 **AX-4 outlier-explanation**: select the odd events and every field's value distribution inside the
+  selection is charted against the rest, ranked by how much they differ: "all of them have DLC = 3", "all come
+  after id 0x2A0"; a click on a value adds a filter (Honeycomb BubbleUp). A concrete, cheap form of CORE-44.
+  *delight*
+- 💡 **AX-13 query-to-track**: a query result becomes a track in one step: time, duration and name make events,
+  time and value a counter; "pivot on" a column makes one track per distinct value (Perfetto debug tracks).
+  With CORE-25 and CORE-47. *differentiator*
+- 💡 **AX-14 reference-diff**: compare an event bit by bit with a reference event of its kind, a fixed one or
+  the previous: newly set and newly cleared bits coloured; "notch" stops highlighting the bits that changed in
+  a learning window, so pressing a button on the device shows only the bits it affects (SavvyCAN flow view and
+  sniffer). The primitive is here, the grid view in the app. *delight*
+- 💡 **AX-15 selection-compare**: selections saved under names and compared side by side in a statistics table
+  the user sets up (Otii, Joulescope). With IX-3. *differentiator*
+
+## Widget API (`API`)
+
+- 📋 **API-1 view-context**: a small shared object (cursor time, hovered event, selection, visible window) that
+  several timeline views, the table, plots and the app's own widgets read and write. Views sharing it are
+  linked both ways; a view can be pinned to stay on its own range, which gives a zoomed-out context over a
+  zoomed-in detail or two captures side by side; stacked views align their time axes to the pixel (CANoe,
+  Ellisys "all views are linked", Trace Compass, Grafana shared crosshair, uPlot sync keys, Praat's Group
+  button, Surfer viewports). Today the view state is private to `TimelineView`. *expected*
+- 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
+  time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
+  items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
+  and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). Today the
+  host gets three function pointers. *expected*
+- 📋 **API-2 view-state**: one serialisable value holds the layout: rows and their order, heights, groups,
+  pinned and hidden rows, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
+  a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one
+  automatically from what a capture contains (PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles,
+  rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
+  *expected*
+- 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
+  index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
+  into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
+- 💡 **API-5 editable-user-items**: user items (markers, user events, replay ranges) that can be moved and
+  resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
+  (vis-timeline). *differentiator*
+
 ## Build and CI (`BUILD`)
 
 - ✅ **BUILD-1 test-and-ci-foundation**: `justfile` (`default` lists, `test` = `cargo nextest run` + doctests, `lint`
@@ -347,6 +805,79 @@ stays in the apps is open; what it needs from `eventfull_core` is tracked here e
   whether a track is being saved to disk after some time or limit, a blink when new events arrive, and the
   relations: which data comes from where, through which decoders and hardware (IOWeaver VIEW-9, N#148, for CAN and
   rePort). `TrackStats` (CORE-2) has the counts.
+
+From the [survey of other tools](#survey-of-other-timelines-13-oct-2026):
+
+- 📋 **TBL-3 table-timeline-link**: the link works both ways: a row selects and reveals on the timeline, a
+  selection on the timeline scrolls the table to its row; hovering either highlights the other; a "follow the
+  view" toggle; the cursor is a line between two rows that moves down the list; a time selection highlights
+  every row inside it, and selected rows highlight their span. Tabs for events, markers, tracks and search
+  results in one panel. A virtualised table keeps a truthful scrollbar and Home / End (Saleae, DSView, Otii's
+  log sync, Tektronix, Final Cut's timeline index, CANoe). Through API-1. *expected*
+- 📋 **TBL-4 fixed-position-table**: a mode with one row per kind, updated in place, that expands into decoded
+  fields; values that rose and fell are coloured and fade; "notch" hides the bits that keep changing (CANoe and
+  CanKing fixed position, SavvyCAN sniffer). What CAN users open first. *expected*
+- 📋 **TBL-5 terminal-view**: a byte stream as text, in time order across sources, with no row cap, where every
+  character jumps to its event (Saleae's terminal has none of the three, and users ask for each). *expected*
+- 💡 **TBL-6 field-drag**: drag a field out of a decoded event: onto the table it becomes a column, onto a
+  plot a series, onto the track list a state or value track, onto the filter box a condition; a path syntax
+  with slices and filters addresses the field (Ellisys, Foxglove message paths, CANoe, asammdf). Needs CORE-59.
+  *differentiator*
+
+## Survey of other timelines (13 Oct 2026)
+
+Five families of tools were read for what this list lacked: logic analyzers, scopes and waveform viewers; tracing
+and profiling; bus, automotive, robotics and log tools; audio workstations; video, animation and other timelines.
+The items it produced are IX-1..20, TRK-1..16, MRK-1..13, AX-1..15, API-1..5, TL-42..62, TBL-3..6 and
+CORE-52..61, each naming the tools it was seen in.
+
+What the reports rest on: the Tracy, SEGGER SystemView and Vampir manuals, the Ellisys feature tour and the CANoe
+slides were read in full; most other tools through their documentation pages and forum or issue threads; some
+only from search snippets. Not reached: Verdi, SimVision, Questa, Instruments beyond a snippet, Superluminal,
+Orbit, the Digilent WaveForms, Nordic PPK2 and Otii manuals, Adobe's help pages, most of the Blender manual.
+Details of Premiere, After Effects and Blender gestures come from memory of those tools. Before building an item,
+check the named tool again: exact keys in particular were not always confirmed. The full reports, with a link
+per finding, were not kept in the repo.
+
+Three findings came back from three or more families independently and lead the list:
+
+- there is no cursor, no selection and no view navigation (IX-1, IX-2, IX-8, IX-9);
+- views don't share state (API-1), and the layout can't be saved (API-2);
+- nobody in the engineering tools compares two captures well, and users of Perfetto and Saleae ask for it more
+  than for anything else (AX-9).
+
+### What users hate in other timelines
+
+Rules for the new viewer, each from complaints found in the survey:
+
+- **The view never moves on its own.** A pan leaves follow mode and it stays left until the user returns; nothing
+  snaps back to the cursor on a click or a stop (Premiere, Studio One, Logic, Resolve threads). IX-14.
+- **Zoom keeps what the user is looking at.** The pointer for the wheel, the cursor for keys, never the screen
+  centre by surprise; no runaway on fast scrolling; time-only zoom doesn't drag the value axis along (Premiere
+  24.4, Saleae, Cubase, Wireshark). IX-8.
+- **No modes for navigation.** A zoom tool that has to be picked loses to the wheel, the ruler and keys; a plain
+  click always means the same thing (Pro Tools' zoom tool, blade tools). Tools stay for annotation only.
+- **Nothing is hidden silently.** Filters, hidden tracks, collapsed gaps and shifted clocks all show a badge and
+  a way back (Cubase's "find tracks", Final Cut, Tracy). IX-17.
+- **Nothing moves or merges without being asked.** Gap collapse, lanes and auto-align are explicit, marked and
+  one click to undo (the Final Cut magnetic timeline costs editors their sync).
+- **Process after capture, not before.** A filter or decoder option that must be chosen before capturing and
+  can't be changed later is a trap; data shows up while it arrives (Saleae's glitch filter and its live lag).
+  CORE-61.
+- **Filtering never loses data or place.** One click shows what was around a hit (Total Phase, klogg). AX-11.
+- **State survives closing the file.** Time references, markers, layout, track heights (Wireshark, Ableton,
+  Tracy). API-2, MRK-7.
+- **Markers are fast.** One key to drop, one to jump, readouts that stay, the same Esc and Del everywhere,
+  panning allowed while placing (Saleae Logic 2 against Logic 1). MRK-1, MRK-2, IX-4.
+- **Side panels show together** when there is room, not one at a time (Saleae).
+- **Truncated text is always readable somewhere**, and an annotation stays on its data when zooming (Perfetto
+  #142, PicoScope). TL-43, MRK-7.
+- **Row order is stable and the user's** (Perfetto #378, #555, #764; here TL-13).
+- **Handles are unambiguous and drags have a threshold** (Audacity's label handles, Sonic Visualiser's drag
+  resistance). TL-60.
+- **Don't simplify until capability is lost**, and keep a plain export next to any sync (Descript, Frame.io V4).
+- **A summary is a starting point, not a verdict**: severities can be muted per kind, and the first matching
+  colour rule is shown by name (Wireshark). AX-10, TL-53.
 
 ## Where the collected items come from
 
