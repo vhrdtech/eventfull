@@ -837,7 +837,7 @@ only from search snippets. Not reached: Verdi, SimVision, Questa, Instruments be
 Orbit, the Digilent WaveForms, Nordic PPK2 and Otii manuals, Adobe's help pages, most of the Blender manual.
 Details of Premiere, After Effects and Blender gestures come from memory of those tools. Before building an item,
 check the named tool again: exact keys in particular were not always confirmed. The full reports, with a link
-per finding, were not kept in the repo.
+per finding and the exact gestures, are in [docs/research/](docs/research/README.md).
 
 Three findings came back from three or more families independently and lead the list:
 
