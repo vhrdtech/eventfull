@@ -95,7 +95,8 @@ the note says so.
 - 📋 **CORE-19 save-load-file-format**: save a timeline to a file and load it back. Open questions from the
   tracker: the binary format (custom, rkyv in the `TrackPiece` enum, WireWeaver for some blocks), forward and
   backward compatibility, resilience to errors and corrupted files, reading recordings made elsewhere (IOWeaver
-  TL-1, N#36; RockFace TL-10, RF N#66).
+  TL-1, N#36; RockFace TL-10, RF N#66). Parquet was the other candidate (N#67 "Saving and loading with Parquet",
+  see CORE-39).
 - 📋 **CORE-20 track-compression**: compressed storage modes, float XOR, delta, delta-delta; live XOR-diff for
   analog tracks (IOWeaver TL-1 and TL-15, N#36, N#162).
 - 📋 **CORE-21 runtime-user-types**: `Ty` defined by the user at run time, saved to and read from files, valid
@@ -107,7 +108,9 @@ the note says so.
 - 📋 **CORE-23 aggregate-operators**: generic min / max / avg / sum / count over a track or a time range (EF
   sub-tracker).
 - 📋 **CORE-24 query-filter**: a generic filter operator over the data structure, expressions only (EF
-  sub-tracker). The apps' search features build on it, see *Related items that stay in the apps*.
+  sub-tracker); a query language or syntax on top of it (N#110). Search by number, exact or in a range, trying
+  the number kinds asked for (u8, u16, ...) and ignoring a set of known ids (IOWeaver ANA-4, N#96), filtered-only
+  views (N#92) and click-to-filter-out (N#73) are its first users. CORE-46 is the search over sequences.
 - 📋 **CORE-25 sql-query**: SQL query support (EF sub-tracker).
 - 📋 **CORE-26 dynamic-segmentation**: when an iteration visits more than k × the view width in pixels, add a
   segmentation step at the nearest round window size, instead of only the windows given to
@@ -117,7 +120,8 @@ the note says so.
   N#36; RockFace TL-13, RF N#199).
 - 📋 **CORE-28 clock-domains**: tracks belong to a clock domain; domains shift relative to each other, and one
   track can be stretched to fit the start and stop points of another, with a warning when the stretch looks too
-  large (N#36). The widget side is TL-23.
+  large (N#36). Clock sync between devices without external wires feeds the same model (N#131, for CAN and
+  rePort). The widget side is TL-23.
 - 📋 **CORE-29 wall-clock-timestamps**: clock timestamps instead of `Instant`, and the time calculation in
   general; say so when time jumps after a clock change (RockFace TL-4, RF N#44). RockFace BUG-5 "timestamps drift
   over long periods" is probably the same ground (`time.rs:56`, `time.rs:71` TODOs).
@@ -128,6 +132,45 @@ the note says so.
   (IOWeaver `decoder_core/src/writer.rs:167` and `csv_importer/i2c.rs:469` TODOs).
 - 📋 **CORE-32 timing-instrumentation**: time injection, segmentation and rendering, and graph the numbers (N#66).
   Feeds TL-34.
+- 📋 **CORE-41 kind-statistics**: per kind of event (a CAN id, a higher-level protocol id, an I2C address): a
+  running total since the start of the capture, since the last device reset or since a chosen time mark (N#87
+  "Count of kind"), the count in the previous N seconds, the time of the previous and the next one, and the
+  frequency, shown or graphed (N#89; journal 1 Jun 2024). Builds on CORE-23.
+- 📋 **CORE-43 triggers**: trigger on some amount of events within a window (N#93) and on a sequence of events
+  (N#94); "configurable triggers that catch rare events and show them clearly" was already in the 2024 log
+  collector concept (tpm `ideas/P2405-logweaver/notes.md`).
+- 📋 **CORE-45 state-tracks**: read a sequence of input signals as a state and inject it as events, such as
+  power and sleep states from the power rails (N#53 "State decoder / observer"); a track kind for state
+  transitions to hold them (N#36). Drawn by TL-39.
+- 📋 **CORE-46 structural-search**: search for a sequence across the events of one or several tracks, such as
+  `read(0x13) == 0x21; delay(1ms); write(0x14, 0x00)`. Extractors: register read / write with an optional address
+  and value or bitmask, positive or negative pulse with an optional duration, positive or negative edge,
+  sequences, OR / AND / XOR, and sources mixed (a write on I2C, then a transmit on USART, then an IRQ pulse). Open:
+  a strict syntax that covers all cases, and whether it reads as expressions or as function calls (IOWeaver ANA-2,
+  N#30). The extractors that know a protocol come from the app; the engine is here.
+- 📋 **CORE-47 virtual-events**: events generated from configurable conditions or a structural search and written
+  to a track, to look at them on the timeline (IOWeaver ANA-3, N#45). Needs CORE-46.
+- 📋 **CORE-48 late-events-backfill**: after a lost connection, load everything the device recorded meanwhile and
+  put it into the past of a live track (N#103 "Real time reload of missed events"); the same for a recording
+  pulled from an SD card later, with the ranges that exist on the device but are not pulled yet shown on the
+  timeline (IOWeaver DEV-17, N#71; TL-26 draws them).
+- 📋 **CORE-49 import-export-formats**: export tracks to CSV, XLS, JSON, RON, Matlab (N#107) and import existing
+  formats for analysis or to add to a capture (N#106), VCD / GTKWave among them (N#129). IOWeaver has importers
+  for CSV (CAN, I2C) and MDF of its own; what is generic about them would move here. Not the native format, which
+  is CORE-19.
+- 📋 **CORE-50 bucket-downsampling**: min / avg / max per time bucket for f32 tracks, in tiers (1 s, 1 min, 15 min,
+  1 h). Today segmentation only counts the events of a window (`Segment::Group` count), there is no numeric
+  aggregation. Wanted by tpm_mesh_dash for its load history (APP-23 there; tpm P2555 `#7oct-1749`). Related:
+  CORE-23, TL-20.
+- 📋 **CORE-51 sync-track**: a `Track` usable from a plain thread, without the tokio `RwLock` and postage that
+  `SharedTrack` brings (tpm P2555 `#7oct-1749`, same consumer as CORE-50).
+- 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
+  lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
+  already holds counts per window; check what this would add.
+- 💡 **CORE-44 causality-analysis**: "probably caused by / probably causes", with a confidence where possible;
+  use differences to tell going up from going down, and all permutations when the structure is unknown. With
+  user events (TL-25) marked several times as positive and negative, let the system work out the most probable
+  cause (N#90, N#95; journal 1 Jun 2024).
 - 💡 **CORE-33 contiguous-array-iteration**: return contiguous arrays instead of one element at a time and compare
   the speed; vectorization should give a large gain (N#66).
 - 💡 **CORE-34 parallel-segment-inject**: segment and inject data on several tracks at once (EF sub-tracker).
@@ -137,6 +180,8 @@ the note says so.
   compiled to wasm, a JIT-able scripting language or Python (N#36 "Expressions").
 - 💡 **CORE-38 event-compacter**: group similar events, show the first few, then "… N similar", then the latest
   (P2555 backlog). `repeating_sequences` (CORE-7) is the existing piece; IOWeaver ANA-1 wants it wired to a view.
+  The patterns to recognise, from N#147: polling (R→R→R→R, W→R→W→R or RS→RS→RS until a different value is read)
+  and keep-alive (the same loop that ends in a different write: nothing new was read and something else was done).
 - 🔍 **CORE-39 arrow-storage**: "refactor to Arrow" was planned for Oct 2024 (Roadmap v2) and never done; the
   storage went its own way since. Check whether it is still wanted before closing.
 
@@ -193,7 +238,9 @@ the note says so.
 
 - 🚧 **TL-20 analog-track**: a quick plot of numeric tracks exists (Oct 2025, f32 only, see TL-8). Open: auto and
   manual limits, scaling, styling, a plot on a track or on a separate canvas, other plot kinds (enum states, angle
-  arrows / 2D orientation) (IOWeaver TL-4, N#161, N#36; RockFace TL-9, RF N#171, N#173).
+  arrows / 2D orientation, FFT), a "quick graph" button on any numeric value, several values on one chart
+  (IOWeaver TL-4 and VIEW-8, N#161, N#50, N#36; RockFace TL-9, RF N#134, N#133, N#154, N#171, N#173, N#177; journal
+  1 Jun 2024).
 - 🐛 **TL-36 bottom-track-hidden**: the view can't scroll to the bottom track, it stays hidden (RockFace BUG-9,
   RF NB#12; not reproduced on 3 Oct 2026). Related: TL-5, TL-6.
 - 📋 **TL-15 pan-zoom-controls**: drag, scroll and pointer-anchored zoom work (TL-1, tested by TL-11). Open:
@@ -221,7 +268,9 @@ the note says so.
   (`set_active`, CORE-3; see CORE-14).
 - 📋 **TL-27 jump-navigation**: jump to the next / previous / first / last event by button and arrow keys, a
   short toast saying how far the jump went, jump here from a list view or a search, Go To (N#36 "Navigation";
-  IOWeaver ANA-5, N#121).
+  IOWeaver ANA-5, N#121). Also by kind: jump to a similar event (N#86), to the previous / next of the same kind
+  (N#88), of the same transaction, the same id or length, the next error, the next event on a different track
+  (N#64 "Buttons to go backwards/forwards").
 - 📋 **TL-28 highlight-and-dim**: dim parts of a track or whole tracks, highlight single events, groups and time
   ranges, driven by search results or by a decoder's results in another track; blink on a search result (N#36
   "Highlight"; IOWeaver ANA-6, N#124). Hover dimming exists (TL-11 tests it).
@@ -229,7 +278,9 @@ the note says so.
   with pause and resume, and a switch back to real time; needs the data processing behind it (N#36 "Rollback";
   IOWeaver TL-10, N#133, for CAN).
 - 📋 **TL-30 density-view**: density of event clumps as a count, brightness, colour or a tiny histogram, and a
-  density mode on the vertical axis like a chart (IOWeaver TL-13, N#97, N#36).
+  density mode on the vertical axis like a chart (IOWeaver TL-13, N#97, N#36). Or encode it into the vertical
+  line itself with dots or stripes, and spread the clump out when zoomed all the way in or when there is room;
+  where decoded numbers exist, draw the clump as a candle like on a trading chart (N#97; journal 1 Jun 2024).
 - 📋 **TL-31 transpose-waterfall**: tracks run from top to bottom (waterfall); a table mode that removes the gaps
   between events; sub-track columns with headers and resize handles (IOWeaver TL-11, N#160, N#36).
 - 📋 **TL-32 striping**: alternating stripes in the timeline (IOWeaver TL-12, N#63).
@@ -241,6 +292,14 @@ the note says so.
   or raise their minimum width to 3-4 px, show some of the real data when hovering a group (in a scroll area),
   and no tooltips at all when more than a few events overlap (N#66, N#36; `lib.rs:558` TODO). TL-14 is the bug
   this would also fix.
+- 📋 **TL-39 builtin-track-renderers**: ready-made rendering for the kinds every app has, so each app doesn't
+  write its own: bytes of a stream (USART), text and log lines with level and module, state transitions (CORE-45),
+  notes at a time. Protocol frames (CAN, I2C) stay with the app's decoders (N#36 list of track kinds; RockFace
+  LOG-8 plain-text track, RF N#120).
+- 📋 **TL-40 colour-by-event-type**: ask a track for the colour or the type of an event, so a track can be
+  coloured by event kind and not only by flags (N#36 "Color coding"). Errors and warnings already propagate up
+  through the flags of a group (CORE-4), and `Colorizer` is the hook (TL-2, TL-4).
+- 💡 **TL-41 hdr-charts**: HDR output for charts and FFTs (N#143).
 - 💡 **TL-37 phosphor-glow**: float tracks drawn like an oscilloscope's phosphor (IOWeaver TL-16, N#163; EF
   sub-tracker).
 - 💡 **TL-38 media-tracks**: pictures, video frames, a 3D orientation view (a rotating model) and stack traces
@@ -257,6 +316,37 @@ the note says so.
   GitHub plan to run Actions on this private repo (user, 13 Oct 2026). The checks run locally through
   `just lint` and `just test`, which cover everything the workflow does. Never run on GitHub, so untested there;
   to enable it add `push`/`pull_request` triggers.
+- 📋 **BUILD-3 core-test-depth**: property tests for segmentation and range queries against a naive model,
+  `TrackSink` / dispatcher under concurrency, criterion benches on millions of events with a regression check (tpm
+  P2555 `#13oct-1537e`).
+- 📋 **BUILD-4 cd-and-downstream-check**: rustdoc built and checked, and a check that IOWeaver and RockFace still
+  build against this repo's `main` (tpm P2555 `#13oct-1537f`). Tagged releases already come from `tpm land`.
+
+## Event table (`TBL`)
+
+A second view of the same tracks: events as rows. The prototype's `eventfull_table` crate was an empty stub and
+was dropped (see below); IOWeaver plans this view as VIEW-6 on egui_tabular. Whether it becomes a crate here or
+stays in the apps is open; what it needs from `eventfull_core` is tracked here either way.
+
+- 📋 **TBL-1 event-table-view**: events as a growing table with filters, sorting and search results (IOWeaver
+  VIEW-6, N#64, for CAN and rePort, launch). From the tracker:
+  - table decoders: per track, the number of columns and the type of each; getters into a variant with a standard
+    cell UI for standard types, a user UI function for a custom type;
+  - several track types in one table: common columns as usual and the rest in a one-cell representation
+    (standard, or a custom single-cell UI); three modes: common plus single cell, single cell only, regular only;
+  - colour follows the tracks, the flags, the source track, the kind, or is set by hand;
+  - filters by standard column type, and a custom filter a track type provides; click-and-filter-out (N#73) and
+    separate views of only the filtered events (N#92);
+  - sort by time, up or down; stick to the end for live data (an open range);
+  - buttons to go backwards and forwards (the list is in TL-27), and click a row to jump on the timeline;
+  - "races": vertical lines in a tool column showing relations between rows (`races()` gives the races and their
+    spans, `get_race_info()` per row the race id);
+  - striping every n rows (N#63), a comment or colour on one event or on all of a kind (N#78), flag and count
+    chosen events with given data or a range of it in a small custom table (journal 1 Jun 2024).
+- 📋 **TBL-2 track-overview-table**: a table and tree of the tracks: sizes, counts, whether there are errors,
+  whether a track is being saved to disk after some time or limit, a blink when new events arrive, and the
+  relations: which data comes from where, through which decoders and hardware (IOWeaver VIEW-9, N#148, for CAN and
+  rePort). `TrackStats` (CORE-2) has the counts.
 
 ## Where the collected items come from
 
@@ -269,7 +359,15 @@ trackers, which had carried it since before the split. Each collected item names
 - **RockFace `XX-n`**: rockface `FEATURES.md`; **RF N#n** / **RF NB#n**: its Notion features and bugs (tpm
   `prj/P2536-rockface/notion-tracker.md`).
 - **EF sub-tracker**, **Roadmap v2**, **P2555 backlog**: tpm `prj/P2555-eventfull/notion-tracker.md` and
-  `notes.md`.
+  `notes.md`; **tpm P2555 `#id`**: a task in tpm `prj/P2555-eventfull/tasks.md`.
+- **journal 1 Jun 2024**: `~/sync/db/Journals/2024/2024_06_01.md`, the first list of event-view and timeline
+  ideas ("can weaver").
+
+A second pass the same day read the whole IOWeaver tracker (144 features), not only its Timeline section, and
+added what sits on the storage without being a timeline feature: search, triggers, statistics, import / export
+and the event table. The Notion workspace itself was exported and curated on 3 Oct 2026 without keeping a raw
+copy (tpm `notion-import.md`), so a page that isn't in those snapshots is not here either; the "DB bookmarks" that
+N#36 points to for compression modes are one such gap.
 
 The apps' own files still list these items; they were not edited. From here on the item here is the one to
 update, and the app's line should become a pointer to it.
@@ -282,11 +380,12 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
   needs nothing from this repo yet), DEC-2 (I2C, CAN); RockFace TL-1 (target state, probe, RTT, defmt tracks), TL-2
   (defmt timestamps and timeshift), TL-7 (split the defmt track), TL-8 (tracks per MCU).
 - Reset detection: IOWeaver TL-6; RockFace TL-3, TL-5, TL-6, TL-11.
-- Other views of the same tracks: IOWeaver VIEW-6 (event / list view), VIEW-8 (plot view), VIEW-9 (track overview
-  table and tree), VIEW-16, VIEW-17 (filtered views).
-- Search and analysis on top of the storage: IOWeaver ANA-1 (repeated sections collapsed, uses CORE-7), ANA-2
-  (structural search), ANA-3 (virtual events), ANA-4 (search by number). If the engine turns out to be generic,
-  it moves here under CORE-24.
+- Other views fed from tracks: count view (IOWeaver VIEW-3, N#42), bus load (VIEW-5, N#98), register viewer
+  (VIEW-7, N#29), widget grid, gauges and LEDs (N#41, N#99-N#102, N#134), hex and ASCII viewers (VIEW-11, VIEW-12),
+  rerun for 3D data and pictures (N#51). The event table and the track overview are tracked here as TBL-1 and
+  TBL-2, the plot as TL-20.
+- Search and analysis: the engines are here (CORE-24, CORE-41, CORE-43, CORE-46, CORE-47, CORE-38); the app keeps
+  what knows a protocol, such as register extractors for I2C, DBC for CAN (N#109) and the UI around them.
 - Recording and replay: IOWeaver DEV-17 (recorded-but-not-pulled data on the timeline), TX-7 (replay onto the
   timeline).
 
