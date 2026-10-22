@@ -66,7 +66,7 @@ just test        # cargo nextest run (unit tests + the kittest suite), then carg
 just lint        # cargo fmt --check and cargo clippy -D warnings; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNGs
-just install     # libraries are not installed: builds the workspace with the deploy profile
+just install     # no binary crate, nothing to put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test
 ```
 

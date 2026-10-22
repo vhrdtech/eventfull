@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `just install` comment says why it is only a build check: eventfull has no binary crate to put on PATH.
+
 ## [0.3.0] - 2026-10-13
 
 ### Added

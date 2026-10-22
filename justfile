@@ -18,7 +18,8 @@ lint:
 snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
 
-# Libraries are not installed; this builds the workspace with the deploy profile
+# No binary crate here (eventfull_core, eventfull_timeline are libraries; apps depend on them by git), so there is
+# nothing to put on PATH: install is a build check in the deploy profile.
 install:
     cargo build --workspace --profile deploy
 
