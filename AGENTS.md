@@ -7,6 +7,9 @@ widget to render them (`eventfull_timeline`). It was split out of [IOWeaver](htt
 on 7 Oct 2026 (history kept) because a second app, RockFace, needed the same storage and timeline. Both apps
 depend on this repo by git; see *Consumers*.
 
+Design of the store, file format and time rework (P2555): tpm `prj/P2555-eventfull/design/` (`architecture.md`,
+`architecture-review.md`, `time-storage.md`); the tasks there link to it.
+
 ## FEATURES.md is the source of truth
 
 [FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with
