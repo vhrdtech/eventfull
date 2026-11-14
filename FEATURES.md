@@ -39,6 +39,7 @@ by IOWeaver" rather than "verified here".
 | Crate | Role |
 |---|---|
 | `eventfull_core` | Time-series event storage: tracks, timeline (a synced set of tracks), segmentation for fast zoomed-out iteration, repeating-sequence detection, a channel-based non-blocking sink. No UI dependency. |
+| `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_core` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
 
 ## Core storage (`CORE`)
@@ -779,6 +780,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   P2555 `#13oct-1537e`).
 - 📋 **BUILD-4 cd-and-downstream-check**: rustdoc built and checked, and a check that IOWeaver and RockFace still
   build against this repo's `main` (tpm P2555 `#13oct-1537f`). Tagged releases already come from `tpm land`.
+- ✅ **BUILD-5 synthetic-workloads**: `eventfull_datagen`, seeded generators of event and span tracks: bursty
+  traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
+  small tracks (`crates/eventfull_datagen/src/lib.rs`). Taken from the P2555 time-storage bench.
 
 ## Event table (`TBL`)
 

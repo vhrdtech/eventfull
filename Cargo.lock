@@ -718,6 +718,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_datagen"
+version = "0.3.2"
+
+[[package]]
 name = "eventfull_timeline"
 version = "0.3.2"
 dependencies = [

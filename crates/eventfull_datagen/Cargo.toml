@@ -1,0 +1,14 @@
+[package]
+name = "eventfull_datagen"
+description = "Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

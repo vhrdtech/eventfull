@@ -44,6 +44,8 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
   `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`
   wrapping `std::time` for serializability).
+- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
+  and benches; no dependencies.
 - `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
   pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`.
 
