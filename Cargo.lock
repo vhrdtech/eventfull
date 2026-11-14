@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "human-repr",
  "postage",
@@ -719,11 +719,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bitfield-struct",
  "egui",

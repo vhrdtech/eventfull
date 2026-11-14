@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-11-14
+
 ### Added
 
 - `eventfull_datagen`: seeded synthetic event and span workloads for tests, demos and benches (BUILD-5).
