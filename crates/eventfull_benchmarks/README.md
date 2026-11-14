@@ -1,0 +1,15 @@
+# eventfull_benchmarks
+
+Benchmarks of event time representations: candidate codecs for the start ticks of a sealed chunk (raw i64,
+fixed-width offsets, frame of reference, linear frame of reference, delta and delta-of-delta bit-packing and
+varints, Elias-Fano), live append with a reorder window, bit layouts for SIMD decoding, and per-pixel rendering of a
+timeline row. Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
+
+```sh
+cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
+cargo run --release -p eventfull_benchmarks -- simd
+RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
+```
+
+Every codec is checked against the raw sequence before it is timed; `cargo test -p eventfull_benchmarks` runs the
+same checks on small workloads.

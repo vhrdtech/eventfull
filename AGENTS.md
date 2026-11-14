@@ -49,6 +49,8 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   wrapping `std::time` for serializability).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
+- `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
+  eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
   pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`.
 

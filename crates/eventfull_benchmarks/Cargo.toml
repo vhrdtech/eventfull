@@ -1,0 +1,15 @@
+[package]
+name = "eventfull_benchmarks"
+description = "Benchmarks of event time representations, chunk codecs and row rendering on generated and real workloads"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_datagen = { workspace = true }
+
+[lints]
+workspace = true

@@ -707,6 +707,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_benchmarks"
+version = "0.3.3"
+dependencies = [
+ "eventfull_datagen",
+]
+
+[[package]]
 name = "eventfull_core"
 version = "0.3.3"
 dependencies = [

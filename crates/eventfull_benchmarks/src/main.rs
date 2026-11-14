@@ -1,0 +1,531 @@
+//! Benchmarks of event time representations: candidate codecs for the start ticks of a sealed chunk, measured on
+//! generated and real workloads (design and results: tpm `prj/P2555-eventfull/design/time-storage.md`).
+//!
+//! - `run DATA_DIR [--quick] [WORKLOAD]`: bytes per event and operation times of every codec, per workload
+//!   (`CHUNK=N` sets the chunk size, default 4096). Real captures in DATA_DIR are used when present, else skipped.
+//! - `live [WINDOW]`: live append with a reorder window and a reader beside the writer.
+//! - `simd`: bit layouts of a group of 128 residuals, with run-time and const widths.
+//! - `widths DATA_DIR`: how many groups need more than 32 bits.
+//! - `render`: per-pixel counts and flags for one widget row, three methods.
+//! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
+#![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
+
+mod bits;
+mod codec;
+mod data;
+mod live;
+mod render;
+mod simd;
+mod track;
+
+use codec::*;
+use data::{Rng, Workload};
+use std::hint::black_box;
+use std::time::Instant;
+use track::Track;
+
+const Q: usize = 1 << 20;
+
+/// Best of three runs, ns per call of `f`.
+fn ns_per(iters: usize, mut f: impl FnMut(usize) -> u64) -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let mut acc = 0u64;
+        for i in 0..iters {
+            acc = acc.wrapping_add(f(i));
+        }
+        black_box(acc);
+        best = best.min(t.elapsed().as_nanos() as f64 / iters as f64);
+    }
+    best
+}
+
+struct Queries {
+    idx: Vec<usize>,
+    ts: Vec<i64>,
+}
+
+fn queries(v: &[i64]) -> Queries {
+    let mut r = Rng::new(42);
+    let n = v.len();
+    let (lo, hi) = (v[0], v[n - 1]);
+    let idx = (0..Q).map(|_| (r.next_u64() % n as u64) as usize).collect();
+    // half uniform over the time range (a viewport), half near an item (a click on data)
+    let ts = (0..Q)
+        .map(|k| {
+            if k % 2 == 0 {
+                r.range(lo, hi)
+            } else {
+                v[(r.next_u64() % n as u64) as usize] + r.range(-1000, 1000)
+            }
+        })
+        .collect();
+    Queries { idx, ts }
+}
+
+/// 2001 column edges over `[t0, t1)`: the widget's per-frame boundary search. Returns the sum of counts.
+fn frame<C: Codec>(t: &Track<C>, t0: i64, t1: i64) -> u64 {
+    let mut prev = t.lower_bound(t0);
+    let mut sum = 0u64;
+    for k in 1..=2000i64 {
+        let e = t.lower_bound(t0 + ((t1 - t0) as i128 * k as i128 / 2000) as i64);
+        sum += (e - prev) as u64;
+        prev = e;
+    }
+    sum
+}
+
+fn run_codec<C: Codec>(w: &Workload, chunk: usize, q: &Queries, quick: bool) {
+    let v = &w.starts;
+    let n = v.len();
+    let t = Instant::now();
+    let tr: Track<C> = Track::build(v, chunk);
+    let enc_ns = t.elapsed().as_nanos() as f64;
+    let seal_us = enc_ns / tr.chunks.len() as f64 / 1000.0;
+    let bpe = tr.bytes() as f64 / n as f64;
+    // correctness spot checks against the raw sequence
+    for k in 0..2000 {
+        let i = q.idx[k];
+        assert_eq!(tr.get(i), v[i], "{} get {i}", C::NAME);
+        let ts = q.ts[k];
+        assert_eq!(tr.lower_bound(ts), v.partition_point(|&x| x < ts), "{} lower_bound {ts}", C::NAME);
+    }
+    let iters = if quick { Q / 8 } else { Q };
+    let get = ns_per(iters, |k| tr.get(q.idx[k]) as u64);
+    let lb = ns_per(iters, |k| tr.lower_bound(q.ts[k]) as u64);
+    let la = ns_per(iters, |k| tr.last_at_or_before(q.ts[k]).unwrap_or(0) as u64);
+    let span = 100_000.min(n);
+    let starts: Vec<usize> = q.idx.iter().take(16).map(|&i| i.min(n - span)).collect();
+    let fwd = ns_per(starts.len(), |k| {
+        let mut s = 0u64;
+        tr.for_each(starts[k], starts[k] + span, &mut |x| s = s.wrapping_add(x as u64));
+        s
+    }) / span as f64;
+    let rev = ns_per(starts.len(), |k| {
+        let mut s = 0u64;
+        tr.for_each_rev(starts[k], starts[k] + span, &mut |x| s = s.wrapping_add(x as u64));
+        s
+    }) / span as f64;
+    let mut sum = 0u64;
+    tr.for_each(0, n, &mut |x| sum = sum.wrapping_add(x as u64));
+    assert_eq!(sum, v.iter().fold(0u64, |a, &x| a.wrapping_add(x as u64)), "{} for_each", C::NAME);
+    let f_all = ns_per(8, |_| frame(&tr, v[0], v[n - 1] + 1)) / 1000.0;
+    let w1 = (n / 100).max(1);
+    let f_1 = ns_per(8, |_| frame(&tr, v[n / 2 - w1 / 2], v[n / 2 + w1 / 2])) / 1000.0;
+    let cnt = ns_per(iters / 2, |k| {
+        let (a, b) = (q.ts[2 * k].min(q.ts[2 * k + 1]), q.ts[2 * k].max(q.ts[2 * k + 1]));
+        (tr.lower_bound(b) - tr.lower_bound(a)) as u64
+    });
+    println!(
+        "  {:<18} {:>6.3} B/ev | seal {:>7.1} us/chunk ({:>5.1} ns/ev) | get {:>5.1} | lb {:>5.1} | last<= {:>5.1} | count {:>5.1} ns | fwd {:>5.2} rev {:>5.2} ns/ev | frame all {:>6.1} 1% {:>6.1} us",
+        C::NAME,
+        bpe,
+        seal_us,
+        enc_ns / n as f64,
+        get,
+        lb,
+        la,
+        cnt,
+        fwd,
+        rev,
+        f_all,
+        f_1
+    );
+}
+
+fn run_all(w: &Workload, chunk: usize, quick: bool) {
+    let v = &w.starts;
+    let n = v.len();
+    let ooo = v.windows(2).filter(|p| p[1] < p[0]).count();
+    println!("\n== {} ({}), n = {n}, chunk = {chunk}, out of order pairs = {ooo}", w.name, w.source);
+    let q = queries(v);
+    // warm-up: page faults and frequency ramp land here, not on the first codec
+    black_box(Track::<Raw>::build(v, chunk).bytes());
+    run_codec::<Raw>(w, chunk, &q, quick);
+    run_codec::<Fixed>(w, chunk, &q, quick);
+    run_codec::<For128>(w, chunk, &q, quick);
+    run_codec::<Lin64>(w, chunk, &q, quick);
+    run_codec::<Lin128>(w, chunk, &q, quick);
+    run_codec::<Lin256>(w, chunk, &q, quick);
+    run_codec::<LinC128>(w, chunk, &q, quick);
+    run_codec::<LinC256>(w, chunk, &q, quick);
+    run_codec::<Delta128>(w, chunk, &q, quick);
+    run_codec::<Dod128>(w, chunk, &q, quick);
+    run_codec::<DeltaVar>(w, chunk, &q, quick);
+    run_codec::<DodVar>(w, chunk, &q, quick);
+    run_codec::<EliasFano>(w, chunk, &q, quick);
+    // the plan's column without a skip index
+    let nos: usize = v.chunks(chunk).map(DodVar::encode).map(|c| c.bytes() - c.skip_bytes()).sum();
+    println!("  dod-varint, no skip index: {:.3} B/ev", nos as f64 / n as f64);
+    if let Some(e) = &w.ends {
+        ends_report(v, e, chunk);
+    }
+}
+
+fn ends_report(s: &[i64], e: &[i64], chunk: usize) {
+    let n = s.len() as f64;
+    let (mut raw, mut dur, mut same, mut same_ok, mut abs_ok) = (0, 0, 0, 0usize, 0usize);
+    let chunks = s.chunks(chunk).zip(e.chunks(chunk));
+    let nc = s.len().div_ceil(chunk);
+    for (cs, ce) in chunks {
+        let z = end_sizes(cs, ce);
+        raw += z.raw;
+        dur += z.durations;
+        if let Some(x) = z.same_as_next {
+            same += x;
+            same_ok += 1;
+        }
+        if z.absent.is_some() {
+            abs_ok += 1;
+        }
+    }
+    let d: Vec<i64> = s.iter().zip(e).map(|(a, b)| b - a).collect();
+    let max_d = *d.iter().max().expect("non-empty");
+    let dc = Durations::encode(&d);
+    let mut r = Rng::new(9);
+    let idx: Vec<usize> = (0..Q).map(|_| (r.next_u64() % s.len() as u64) as usize).collect();
+    let get = ns_per(Q, |k| dc.get(idx[k]) as u64);
+    println!(
+        "  ends: raw {:.3} B/ev | durations FOR-bp128 {:.3} B/ev (get {:.1} ns, max duration {} ticks) | same-as-next-start in {same_ok}/{nc} chunks{} | instants in {abs_ok}/{nc} chunks",
+        raw as f64 / n,
+        dur as f64 / n,
+        get,
+        max_d,
+        if same_ok == nc {
+            format!(" ({:.4} B/ev)", same as f64 / n)
+        } else {
+            String::new()
+        }
+    );
+}
+
+fn many_tracks(chunk_framing: usize) {
+    println!("\n== many-tracks (1000 tracks x 100 events, gaps 1 us-1 s log-uniform, one chunk per track)");
+    let tracks: Vec<Vec<i64>> = (0..1000).map(data::small_track).collect();
+    fn one<C: Codec>(tracks: &[Vec<i64>], framing: usize) {
+        let total: usize = tracks.iter().map(|t| C::encode(t).bytes()).sum();
+        let n = tracks.len() * 100;
+        println!(
+            "  {:<18} {:>6.3} B/ev codec, {:>6.3} B/ev with {framing} B block framing per chunk",
+            C::NAME,
+            total as f64 / n as f64,
+            (total + framing * tracks.len()) as f64 / n as f64
+        );
+    }
+    one::<Raw>(&tracks, chunk_framing);
+    one::<Fixed>(&tracks, chunk_framing);
+    one::<For128>(&tracks, chunk_framing);
+    one::<Lin128>(&tracks, chunk_framing);
+    one::<LinC128>(&tracks, chunk_framing);
+    one::<Delta128>(&tracks, chunk_framing);
+    one::<DeltaVar>(&tracks, chunk_framing);
+    one::<DodVar>(&tracks, chunk_framing);
+    one::<EliasFano>(&tracks, chunk_framing);
+}
+
+/// Flags OR per column for the zoomed-out view: raw u32 flags, with an OR per 128 items to skip whole blocks.
+fn flags_frame(w: &Workload, chunk: usize) {
+    let v = &w.starts;
+    let n = v.len();
+    let mut r = Rng::new(11);
+    let flags: Vec<u32> = (0..n).map(|_| if r.next_u64() % 100 == 0 { 1 << (r.next_u64() % 8) } else { 0 }).collect();
+    let block_or: Vec<u32> = flags.chunks(128).map(|c| c.iter().fold(0, |a, &f| a | f)).collect();
+    let tr: Track<Lin128> = Track::build(v, chunk);
+    let or_range = |a: usize, b: usize| -> u32 {
+        let mut acc = 0;
+        let mut i = a;
+        while i < b {
+            if i % 128 == 0 && i + 128 <= b {
+                acc |= block_or[i / 128];
+                i += 128;
+            } else {
+                acc |= flags[i];
+                i += 1;
+            }
+        }
+        acc
+    };
+    for (label, a, b) in [
+        ("all", 0, n - 1),
+        ("1%", n / 2, n / 2 + n / 100),
+        ("0.01%", n / 2, n / 2 + n / 10_000),
+    ] {
+        let (t0, t1) = (v[a], v[b] + 1);
+        let us = ns_per(8, |_| {
+            let mut prev = tr.lower_bound(t0);
+            let mut acc = 0u64;
+            for k in 1..=2000i64 {
+                let e = tr.lower_bound(t0 + ((t1 - t0) as i128 * k as i128 / 2000) as i64);
+                acc += (e - prev) as u64 + or_range(prev, e) as u64;
+                prev = e;
+            }
+            acc
+        }) / 1000.0;
+        println!(
+            "  flags frame {label:>6} ({} events visible): {us:.1} us for 2000 columns (count + flags OR)",
+            b - a
+        );
+    }
+}
+
+/// Rescale a tick by an exact fraction with floor or ceil, i128 intermediate: the once-per-query clock conversion.
+#[inline(never)]
+fn rescale(t: i64, num: u64, den: u64, ceil: bool) -> Option<i64> {
+    let p = t as i128 * num as i128;
+    let q = p.div_euclid(den as i128);
+    let q = if ceil && q * den as i128 != p { q + 1 } else { q };
+    i64::try_from(q).ok()
+}
+
+fn conversion() {
+    let mut r = Rng::new(12);
+    let ts: Vec<i64> = (0..Q).map(|_| r.range(-(1 << 60), 1 << 60)).collect();
+    // a map of 1000 segments: find the segment, then b0 + (a - a0) * num / den
+    let segs: Vec<(i64, i64, u64, u64)> = (0..1000).map(|k| ((k as i64 - 500) << 50, k as i64 * 7, 1_000_000_007, 1_000_000_000)).collect();
+    let one = ns_per(Q, |k| rescale(ts[k], 60_000, 1_000_000_000, k & 1 == 1).unwrap_or(0) as u64);
+    let mapped = ns_per(Q, |k| {
+        let i = segs.partition_point(|s| s.0 <= ts[k]).saturating_sub(1);
+        let (a0, b0, num, den) = segs[i];
+        rescale(ts[k] - a0, num, den, false).map(|x| x + b0).unwrap_or(0) as u64
+    });
+    println!("\n== clock conversion: rescale by a fraction {one:.1} ns; through a 1000-segment map {mapped:.1} ns (per query edge)");
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("capture-timer") => {
+            let v = data::capture_timer(args[3].parse()?);
+            data::save_i64(&args[2], &v)?;
+        }
+        Some("import-journal") => {
+            let v = data::parse_journal(&args[2])?;
+            data::save_i64(&args[3], &v)?;
+        }
+        Some("simd") => simd::run(),
+        Some("widths") => {
+            let dir = &args[2];
+            let ws = vec![
+                data::Workload {
+                    name: "journal-real",
+                    source: String::new(),
+                    starts: {
+                        let mut v = data::load_i64(&format!("{dir}/journal_us.bin"))?;
+                        v.sort();
+                        v
+                    },
+                    ends: None,
+                },
+                data::load_i64(&format!("{dir}/timer_ns.bin")).map(|v| data::Workload {
+                    name: "timer-real",
+                    source: String::new(),
+                    starts: v,
+                    ends: None,
+                })?,
+                data::bursty(10_000_000, false),
+                data::jitter(10_000_000),
+                data::sparse(),
+                data::spans_back_to_back(10_000_000),
+                data::spans_gaps(10_000_000),
+                data::spans_nested(10_000_000),
+            ];
+            for w in ws {
+                let mut h = [0usize; 65];
+                for c in w.starts.chunks(4096) {
+                    for x in Lin128::encode(c).widths() {
+                        h[x as usize] += 1;
+                    }
+                }
+                let total: usize = h.iter().sum();
+                let over: usize = h[33..].iter().sum();
+                let max = h.iter().rposition(|&c| c > 0).unwrap_or(0);
+                println!(
+                    "widths {:<20} groups {total:>7}, over 32 bits {over:>6} ({:.1} %), widest {max}",
+                    w.name,
+                    100.0 * over as f64 / total.max(1) as f64
+                );
+            }
+        }
+        Some("render") => render::run(),
+        Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
+        Some("run") => {
+            let dir = &args[2];
+            let quick = args.iter().any(|a| a == "--quick");
+            let only: Option<&String> = args.iter().skip(3).find(|a| !a.starts_with("--"));
+            let chunk = std::env::var("CHUNK").ok().and_then(|s| s.parse().ok()).unwrap_or(4096);
+            let n = if quick { 1_000_000 } else { 10_000_000 };
+            let mut ws: Vec<Box<dyn Fn() -> Option<Workload>>> = vec![
+                Box::new(move || Some(data::bursty(n, false))),
+                Box::new(move || Some(data::bursty(n, true))),
+                Box::new(move || Some(data::jitter(n))),
+                Box::new(move || Some(data::exact_gaps(n))),
+                Box::new(move || Some(data::frames(n / 10, false))),
+                Box::new(move || Some(data::frames(n / 10, true))),
+                Box::new(|| Some(data::sparse())),
+                Box::new(move || Some(data::spans_back_to_back(n))),
+                Box::new(move || Some(data::spans_gaps(n))),
+                Box::new(move || Some(data::spans_nested(n))),
+            ];
+            let dir2 = dir.clone();
+            ws.insert(
+                0,
+                Box::new(move || {
+                    let Ok(mut v) = data::load_i64(&format!("{dir2}/journal_us.bin")) else {
+                        println!("\n== journal-real skipped: {dir2}/journal_us.bin missing");
+                        return None;
+                    };
+                    let ooo = v.windows(2).filter(|p| p[1] < p[0]).count();
+                    let mut disp = 0usize;
+                    let mut maxpos = 0usize;
+                    let mut s = v.clone();
+                    s.sort();
+                    // displacement: how far back an out-of-order item must move
+                    for i in 1..v.len() {
+                        if v[i] < v[i - 1] {
+                            let p = v[..i].partition_point(|&x| x <= v[i]);
+                            maxpos = maxpos.max(i - p);
+                            disp += 1;
+                        }
+                        if disp > 100_000 {
+                            break;
+                        }
+                    }
+                    v = s;
+                    Some(Workload {
+                        name: "journal-real",
+                        source: format!(
+                            "systemd journal of build-1, 20 days, 1 us ticks; {ooo} out-of-order arrivals, max displacement {maxpos} items (sorted for sealing)"
+                        ),
+                        starts: v,
+                        ends: None,
+                    })
+                }),
+            );
+            let dir3 = dir.clone();
+            ws.insert(
+                1,
+                Box::new(move || {
+                    let Ok(v) = data::load_i64(&format!("{dir3}/timer_ns.bin")) else {
+                        println!("\n== timer-real skipped: {dir3}/timer_ns.bin missing");
+                        return None;
+                    };
+                    let d: Vec<i64> = v.windows(2).map(|w| w[1] - w[0] - 1_000_000).collect();
+                    let mut ds = d.clone();
+                    ds.sort();
+                    let pct = |p: f64| ds[((ds.len() - 1) as f64 * p) as usize];
+                    Some(Workload {
+                        name: "timer-real",
+                        source: format!(
+                            "1 ms spin-timer capture on build-1, 1 ns ticks; period error p1 {} p50 {} p99 {} p99.9 {} max {} ns",
+                            pct(0.01),
+                            pct(0.5),
+                            pct(0.99),
+                            pct(0.999),
+                            ds[ds.len() - 1]
+                        ),
+                        starts: v,
+                        ends: None,
+                    })
+                }),
+            );
+            for mk in &ws {
+                let Some(w) = mk() else { continue };
+                if only.is_some_and(|o| !w.name.contains(o.as_str())) {
+                    continue;
+                }
+                run_all(&w, chunk, quick);
+                if w.name == "bursty" && w.ends.is_none() {
+                    flags_frame(&w, chunk);
+                }
+            }
+            if only.is_none() {
+                many_tracks(36);
+                conversion();
+            }
+        }
+        _ => eprintln!(
+            "usage: eventfull_benchmarks run DATA_DIR [--quick] [WORKLOAD] | live [WINDOW] | capture-timer OUT SECS | import-journal IN OUT"
+        ),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every codec against the raw sequence: get, lower bound, last at or before, iteration both ways.
+    fn check<C: Codec>(v: &[i64], chunk: usize) {
+        let tr: Track<C> = Track::build(v, chunk);
+        let mut r = Rng::new(3);
+        for _ in 0..2000 {
+            let i = (r.next_u64() % v.len() as u64) as usize;
+            assert_eq!(tr.get(i), v[i], "{} get {i}", C::NAME);
+            let t = v[i] + r.range(-2000, 2000);
+            assert_eq!(tr.lower_bound(t), v.partition_point(|&x| x < t), "{} lower_bound {t}", C::NAME);
+            assert_eq!(tr.last_at_or_before(t), v.partition_point(|&x| x <= t).checked_sub(1), "{}", C::NAME);
+        }
+        let (a, b) = (v.len() / 3, v.len() / 3 + 777);
+        let mut fwd = vec![];
+        tr.for_each(a, b, &mut |x| fwd.push(x));
+        assert_eq!(fwd, v[a..b], "{} for_each", C::NAME);
+        let mut rev = vec![];
+        tr.for_each_rev(a, b, &mut |x| rev.push(x));
+        rev.reverse();
+        assert_eq!(rev, v[a..b], "{} for_each_rev", C::NAME);
+    }
+
+    fn all(v: &[i64]) {
+        for chunk in [300, 4096] {
+            check::<Raw>(v, chunk);
+            check::<Fixed>(v, chunk);
+            check::<For128>(v, chunk);
+            check::<Lin64>(v, chunk);
+            check::<Lin128>(v, chunk);
+            check::<Lin256>(v, chunk);
+            check::<LinC128>(v, chunk);
+            check::<LinC256>(v, chunk);
+            check::<Delta128>(v, chunk);
+            check::<Dod128>(v, chunk);
+            check::<DeltaVar>(v, chunk);
+            check::<DodVar>(v, chunk);
+            check::<EliasFano>(v, chunk);
+        }
+    }
+
+    #[test]
+    fn codecs_match_raw_on_every_workload() {
+        for w in [
+            data::bursty(20_000, false),
+            data::jitter(20_000),
+            data::exact_gaps(20_000),
+            data::frames(20_000, false),
+            data::frames(20_000, true),
+            data::sparse(),
+            data::spans_back_to_back(20_000),
+            data::spans_nested(20_000),
+        ] {
+            all(&w.starts);
+        }
+    }
+
+    #[test]
+    fn end_modes_are_detected() {
+        let b2b = data::spans_back_to_back(5000);
+        let z = end_sizes(&b2b.starts, b2b.ends.as_ref().expect("spans"));
+        assert!(z.same_as_next.is_some());
+        let gaps = data::spans_gaps(5000);
+        let z = end_sizes(&gaps.starts, gaps.ends.as_ref().expect("spans"));
+        assert!(z.same_as_next.is_none() && z.absent.is_none());
+        assert!(z.durations < z.raw);
+    }
+
+    #[test]
+    fn rescale_rounds_outward() {
+        assert_eq!(rescale(7, 1, 2, false), Some(3));
+        assert_eq!(rescale(7, 1, 2, true), Some(4));
+        assert_eq!(rescale(-7, 1, 2, false), Some(-4));
+        assert_eq!(rescale(i64::MAX, 2, 1, false), None);
+    }
+}
