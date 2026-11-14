@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-11-14
+
 ### Added
 
 - `eventfull_benchmarks`: benchmarks of event time codecs, live append, SIMD layouts and row rendering (BUILD-6).
