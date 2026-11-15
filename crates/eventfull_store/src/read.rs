@@ -13,11 +13,11 @@
 //! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records of its chain,
 //! and read as runs of consecutive samples ([ChainReader::samples]). A [ResultReader] opens every chain of a result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Range;
 
-use eventfull_core::TrackId;
+use eventfull_core::{ChainRef, TrackId};
 use eventfull_time::TickSpan;
 use ww_tape::index::IndexEntry;
 use ww_tape::payloads::Payloads;
@@ -573,20 +573,63 @@ impl ChainReader<std::fs::File> {
 }
 
 /// Every chain of one result: the events chain and each series track's.
+///
+/// Every chain carries the result's manifest, the chains of the result and their tracks by id; the reader takes the
+/// union of all it finds. A chain a manifest names that is not in the folder is [missing](Self::missing); an absent
+/// or empty events chain reads as an empty chain beside whatever series chains there are; a chain that can't be read
+/// at all is [failed](Self::failed) and hides no other.
 pub struct ResultReader {
+    /// The events chain; empty when the folder has none.
     pub events: ChainReader<std::fs::File>,
     /// The chain of each series track, by track id.
     pub series: BTreeMap<TrackId, ChainReader<std::fs::File>>,
+    /// The result's chains and their tracks, the union of every chain's manifest.
+    pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
+    /// Chains the manifest names that are not in the folder (the events chain when it has no piece).
+    pub missing: Vec<ChainRef>,
+    /// Chains that could not be read, with why.
+    pub failed: Vec<(ChainRef, StoreError)>,
 }
 
 impl ResultReader {
-    /// Read the chains of the result in `dir`: its events chain and every folder named as a series track's.
+    /// Read the chains of the result in `dir`: its events chain and every folder named as a series track's. Fails only
+    /// when the result's folder can't be listed.
     pub fn open(dir: &ResultDir, mode: ReadMode) -> Result<Self, StoreError> {
-        let events = ChainReader::open_dir(&dir.events(), mode)?;
+        let mut failed = Vec::new();
+        let events_dir = dir.events();
+        let opened = if events_dir.is_dir() {
+            ChainReader::open_dir(&events_dir, mode)
+        } else {
+            ChainReader::open(Vec::new(), mode)
+        };
+        let events = match opened {
+            Ok(r) => r,
+            Err(e) => {
+                failed.push((ChainRef::Events, e));
+                ChainReader::open(Vec::new(), mode)?
+            }
+        };
         let mut series = BTreeMap::new();
         for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
-            series.insert(id, ChainReader::open_dir(&path, mode)?);
+            match ChainReader::open_dir(&path, mode) {
+                Ok(r) => {
+                    series.insert(id, r);
+                }
+                Err(e) => failed.push((ChainRef::Series(id), e)),
+            }
         }
-        Ok(ResultReader { events, series })
+        let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
+        for r in std::iter::once(&events).chain(series.values()) {
+            for (chain, tracks) in &r.described().manifest {
+                manifest.entry(*chain).or_default().extend(tracks.iter().copied());
+            }
+        }
+        let present = |c: &ChainRef| match c {
+            ChainRef::Events => !events.pieces().is_empty(),
+            ChainRef::Series(id) => series.contains_key(id),
+            _ => true,
+        };
+        let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
+        Ok(ResultReader { events, series, manifest, missing, failed })
     }
 }

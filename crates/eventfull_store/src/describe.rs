@@ -4,9 +4,9 @@
 //! `TrackDef`; the [RunRecord](eventfull_core::RunRecord) and an [Abort](eventfull_core::Abort) ride as typed items
 //! named by `eventfull_core`'s [type_ref](eventfull_core::type_ref), with `eventfull_core`'s bundle beside them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{AbortOwned, RunRecordOwned};
+use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, ResultId, ResultManifestOwned, RunRecordOwned, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -20,6 +20,8 @@ use crate::error::{Refused, StoreError};
 pub const RUN_RECORD_PATH: &str = "RunRecord";
 /// Path of the abort reason in `eventfull_core`'s bundle.
 pub const ABORT_PATH: &str = "Abort";
+/// Path of the result manifest in `eventfull_core`'s bundle.
+pub const MANIFEST_PATH: &str = "ResultManifest";
 
 /// ww_tape's clock origin of an `eventfull_time` one.
 pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
@@ -83,7 +85,7 @@ impl Numbers {
 }
 
 /// Which chain a describe set is for: the events chain holds every events track, a series chain its own track and
-/// the aligned layout.
+/// the aligned layout; each also holds the result's manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     Events,
@@ -97,16 +99,21 @@ pub(crate) struct DescribeState {
     /// Track definitions by number, encoded, with whether the track is a series
     tracks: BTreeMap<u32, (bool, Vec<u8>)>,
     clocks: Numbers,
+    result: ResultId,
+    /// The result's chains and the ids of their tracks, in the order added
+    manifest: BTreeMap<ChainRef, Vec<TrackId>>,
 }
 
 impl DescribeState {
     /// The set of a result: its producer, the run record and, when `bundles` (hash, bytes) are given, those and
     /// `eventfull_core`'s bundle.
-    pub fn new(run: &RunRecordOwned, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
+    pub fn new(run: &RunRecordOwned, result: ResultId, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
         let mut s = DescribeState {
             common: Vec::new(),
             tracks: BTreeMap::new(),
             clocks: Numbers::default(),
+            result,
+            manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
         };
         s.push_common(&DescribeOwned::Producer(ProducerOwned { name: run.producer.id.clone() }))?;
         if let Some(bundles) = bundles {
@@ -172,6 +179,12 @@ impl DescribeState {
             self.tracks.remove(&number);
             return Err(e);
         }
+        let id = track_def_id(def);
+        if series {
+            self.manifest.entry(ChainRef::Series(id)).or_default();
+        } else {
+            self.manifest.entry(ChainRef::Events).or_default().push(id);
+        }
         Ok(())
     }
 
@@ -191,6 +204,7 @@ impl DescribeState {
         for r in &self.common {
             insert(&mut set, r)?;
         }
+        insert(&mut set, &self.manifest_record()?)?;
         if let Scope::Series(_) = scope {
             insert(&mut set, &DescribeOwned::Layout(Layout::ALIGNED).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
         }
@@ -204,6 +218,21 @@ impl DescribeState {
             }
         }
         Ok(set)
+    }
+
+    /// The manifest as it is now, as a describe record.
+    fn manifest_record(&self) -> Result<Vec<u8>, StoreError> {
+        let chains = self
+            .manifest
+            .iter()
+            .map(|(chain, tracks)| ChainEntryOwned { chain: *chain, tracks: tracks.clone() })
+            .collect();
+        let value = ResultManifestOwned { result: self.result, chains }
+            .to_ww_bytes_owned()
+            .map_err(StoreError::Encode)?;
+        DescribeOwned::Item(eventfull_item(MANIFEST_PATH, value))
+            .to_ww_bytes_owned()
+            .map_err(StoreError::Encode)
     }
 
     /// The set of chain `scope` as describe blocks numbered from `seq` on, the newest items of sticky tracks after
@@ -250,6 +279,8 @@ pub struct Described {
     pub run: Option<RunRecordOwned>,
     /// Some when the run was aborted.
     pub abort: Option<AbortOwned>,
+    /// The result's chains and their tracks: the union of every manifest read.
+    pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Hashes of the API bundles.
     pub bundles: Vec<Vec<u8>>,
     /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
@@ -305,6 +336,12 @@ impl Described {
             && let Ok(abort) = AbortOwned::from_ww_bytes_owned(&item.value)
         {
             self.abort = Some(abort);
+        } else if is_eventfull(&item, MANIFEST_PATH)
+            && let Ok(m) = ResultManifestOwned::from_ww_bytes_owned(&item.value)
+        {
+            for c in m.chains {
+                self.manifest.entry(c.chain).or_default().extend(c.tracks);
+            }
         } else if !self.items.contains(&item) {
             self.items.push(item);
         }

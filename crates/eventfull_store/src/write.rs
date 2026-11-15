@@ -274,6 +274,9 @@ struct Chain {
     /// The describe set changed since it was last written to this chain; it is written before the next chunk or the
     /// finish
     describe_dirty: bool,
+    /// The manifest grew since the describe set was last written to this chain; the next piece and the finish get a
+    /// new set
+    manifest_stale: bool,
 }
 
 impl Chain {
@@ -303,6 +306,7 @@ impl Chain {
             started: Instant::now(),
             finished: Vec::new(),
             describe_dirty: true,
+            manifest_stale: false,
         })
     }
 
@@ -327,6 +331,9 @@ impl Chain {
         self.seq += 1;
         self.chunks = 0;
         self.started = Instant::now();
+        if self.manifest_stale {
+            self.describe_dirty = true;
+        }
         Ok(())
     }
 
@@ -338,6 +345,7 @@ impl Chain {
                 writer.write_block(&b)?;
             }
             self.describe_dirty = false;
+            self.manifest_stale = false;
         }
         Ok(())
     }
@@ -373,7 +381,7 @@ impl ResultWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the result folder", dir.path())(e)),
         }
-        let describe = DescribeState::new(run, options.embed_bundles.then_some(options.bundles.as_slice()))?;
+        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
         let chain = Chain::create(dir.events(), Scope::Events, id, &options)?;
         let mut w = ResultWriter {
             dir,
@@ -390,6 +398,17 @@ impl ResultWriter {
     /// The result's folder.
     pub fn dir(&self) -> &ResultDir {
         &self.dir
+    }
+
+    /// The manifest grew: every chain writes it with its next piece and its finish, except series track `written`'s,
+    /// which has it already.
+    fn manifest_grew(&mut self, written: Option<u32>) {
+        self.chain.manifest_stale = true;
+        for (n, s) in &mut self.series {
+            if Some(*n) != written {
+                s.chain.manifest_stale = true;
+            }
+        }
     }
 
     /// Mark every chain's describe set as changed.
@@ -462,6 +481,7 @@ impl ResultWriter {
         };
         self.tracks.insert(number, t);
         self.chain.describe_dirty = true;
+        self.manifest_grew(None);
         Ok(())
     }
 
@@ -521,6 +541,7 @@ impl ResultWriter {
         let writer = t.chain.writer()?;
         t.buf.restart_summaries(writer, Some(start))?;
         self.series.insert(number, t);
+        self.manifest_grew(Some(number));
         Ok(())
     }
 
@@ -788,11 +809,14 @@ impl ResultWriter {
             self.describe.add_abort(reason)?;
             self.describe_changed();
         }
+        // each chain's finish follows a describe set with the whole manifest
+        self.chain.describe_dirty |= self.chain.manifest_stale;
         self.flush_events_describe()?;
         let mut series = BTreeMap::new();
         for mut t in std::mem::take(&mut self.series).into_values() {
             let writer = t.chain.writer()?;
             t.buf.restart_summaries(writer, None)?;
+            t.chain.describe_dirty |= t.chain.manifest_stale;
             Self::flush_series_describe(&self.describe, &mut t)?;
             series.insert(TrackId(t.id), t.chain.finish(state)?);
         }

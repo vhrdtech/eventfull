@@ -131,7 +131,8 @@ the note says so.
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
   segments, with a salvaging mode that reads on after damage and marks suspect items; `ResultReader` opens every
-  chain of a result (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix, for events and
+  chain of a result and names a chain the result's manifest lists but the folder lacks; every chain's describe set
+  carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix, for events and
   series; deterministic mode writes the same bytes twice; a result of events and two series round-trips
   (`tests/it/`).
 - 📋 **CORE-65 tape-provisions-swap**: take ww_tape's format provisions revision in `eventfull_store`: sticky

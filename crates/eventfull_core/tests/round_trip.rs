@@ -343,3 +343,34 @@ fn records_ride_in_a_tape_describe() {
     assert_eq!(read.ty, eventfull_core::type_ref("RunRecord"));
     assert_eq!(RunRecordOwned::from_ww_bytes_owned(read.value.as_slice()).expect("record decodes"), record);
 }
+
+#[test]
+fn result_manifest() {
+    rt(&ResultManifestOwned {
+        result: result(3),
+        chains: vec![
+            ChainEntryOwned { chain: ChainRef::Events, tracks: vec![TrackId(1), TrackId(2)] },
+            ChainEntryOwned { chain: ChainRef::Series(TrackId(9)), tracks: vec![] },
+        ],
+    });
+}
+
+#[test]
+fn a_manifest_costs_a_few_bytes_per_track() {
+    let events = |n: u64| ResultManifestOwned {
+        result: result(1),
+        chains: vec![ChainEntryOwned { chain: ChainRef::Events, tracks: (0..n).map(TrackId).collect() }],
+    };
+    let series = |n: u64| ResultManifestOwned {
+        result: result(1),
+        chains: std::iter::once(ChainEntryOwned { chain: ChainRef::Events, tracks: vec![] })
+            .chain((0..n).map(|i| ChainEntryOwned { chain: ChainRef::Series(TrackId(i)), tracks: vec![] }))
+            .collect(),
+    };
+    for n in [10u64, 1_000, 10_000] {
+        let (e, s) = (rt(&events(n)).len(), rt(&series(n)).len());
+        println!("{n} tracks: {e} B as events, {s} B as series");
+        assert!(e as u64 <= 64 + 9 * n, "{n} events tracks: {e} B");
+        assert!(s as u64 <= 64 + 16 * n, "{n} series tracks: {s} B");
+    }
+}

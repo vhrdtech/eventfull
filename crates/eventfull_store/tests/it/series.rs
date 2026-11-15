@@ -332,3 +332,89 @@ fn series_chunks_stay_within_a_block() {
     assert_eq!(runs.len(), 1);
     assert!(runs[0].values == values);
 }
+
+#[test]
+fn a_reader_names_exactly_the_chain_that_is_missing() {
+    use eventfull_core::ChainRef;
+    let chains = [ChainRef::Events, ChainRef::Series(id(&voltage())), ChainRef::Series(id(&iq()))];
+    for gone in chains {
+        let root = tempfile::tempdir().expect("scratch");
+        let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
+        let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        assert!(r.missing.is_empty() && r.failed.is_empty());
+        assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
+        let dir = match gone {
+            ChainRef::Series(t) => done.dir.series(t),
+            _ => done.dir.events(),
+        };
+        std::fs::remove_dir_all(dir).expect("remove a chain");
+        let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("a missing chain is no error");
+        assert_eq!(r.missing, [gone], "{gone:?} removed");
+        assert!(r.failed.is_empty());
+        // what is there still reads
+        if gone != ChainRef::Events {
+            common::assert_items(&r.events, &written);
+        }
+        if let Some(v) = r.series.get(&id(&voltage())) {
+            assert_eq!(v.samples::<i32>(id(&voltage()), None).expect("samples")[0].values, volts.all());
+        }
+        if let Some(q) = r.series.get(&id(&iq())) {
+            assert_eq!(q.samples::<i16>(id(&iq()), None).expect("samples")[0].values, iq_values);
+        }
+    }
+}
+
+#[test]
+fn an_empty_events_chain_reads_as_missing_beside_the_series() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, _, _, iq_values) = write_all(root.path(), small_chunks());
+    std::fs::remove_dir_all(done.dir.events()).expect("remove the events chain");
+    // what a crash right after the events folder was made leaves
+    std::fs::create_dir(done.dir.events()).expect("an empty events chain");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
+    assert!(r.events.pieces().is_empty());
+    assert_eq!(r.events.finish_state(), None);
+    assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
+    assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples")[0].values, iq_values);
+}
+
+#[test]
+fn a_series_started_late_is_in_the_manifests_written_after_it() {
+    use eventfull_core::ChainRef;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = small_chunks();
+    o.cut.chunks = 2;
+    let mut w = common::start(root.path(), 13, o);
+    let written = common::push_events(&mut w, 400, 13);
+    let v = voltage();
+    w.add_series_track(&v, Tick(V_START), default_codec(Element::I32)).expect("voltage");
+    let before = wave_i32(3000, 1);
+    w.push_samples(10, &before).expect("samples");
+    let late = series_track(12, 1, "adc.late", SampleShape::scalar(Element::I16), period_48k(), Magnitude::ONE);
+    w.add_series_track(&late, Tick(V_START), default_codec(Element::I16)).expect("late track");
+    let late_values = wave_i16(3000, 7);
+    w.push_samples(12, &late_values).expect("late samples");
+    let after = wave_i32(3000, 2);
+    w.push_samples(10, &after).expect("samples");
+    let done = w.finish().expect("finish");
+
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    assert!(r.missing.is_empty());
+    assert_eq!(
+        r.manifest.keys().copied().collect::<Vec<_>>(),
+        [ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))]
+    );
+    common::assert_items(&r.events, &written);
+    assert_eq!(r.series[&id(&late)].samples::<i16>(id(&late), None).expect("samples")[0].values, late_values);
+    assert_eq!(r.series[&id(&v)].samples::<i32>(id(&v), None).expect("samples")[0].values, [before, after].concat());
+
+    let lists_late = |path: &Path| {
+        let r = ChainReader::open(vec![std::fs::read(path).expect("read")], ReadMode::Prefix).expect("a piece");
+        r.described().manifest.contains_key(&ChainRef::Series(id(&late)))
+    };
+    let pieces = &done.series[&id(&v)];
+    assert!(pieces.len() > 2, "{} pieces", pieces.len());
+    assert!(!lists_late(&pieces[0].path), "a piece written before the late track doesn't name it");
+    assert!(lists_late(&pieces[pieces.len() - 1].path), "the newest piece names it");
+    assert!(lists_late(&done.events[done.events.len() - 1].path), "the events chain's finish names it");
+}

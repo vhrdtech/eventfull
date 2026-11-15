@@ -59,6 +59,32 @@ pub struct Abort<'i> {
     pub reason: &'i str,
 }
 
+/// The chains of a result as of the describe set holding it: a typed describe item every chain carries, so any one
+/// file names its siblings and a reader finds a chain that is missing. It names chains and tracks by id only; each
+/// track's definition is in the chain that holds it. It only grows: a chain started later is in every manifest
+/// written after it, and a reader takes the union. It is not part of the [RunRecord], so the [ResultId] doesn't
+/// depend on it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct ResultManifest<'i> {
+    pub result: ResultId,
+    pub chains: RefVec<'i, ChainEntry<'i>>,
+}
+
+/// One chain of a result and the tracks it holds.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct ChainEntry<'i> {
+    pub chain: ChainRef,
+    /// The events chain's tracks; empty for a series chain, whose one track the chain names.
+    pub tracks: RefVec<'i, TrackId>,
+}
+
+/// Which chain of a result: the one of its event and span tracks, or a series track's own.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u4)]
+pub enum ChainRef {
+    Events,
+    Series(TrackId),
+}
+
 #[cfg(feature = "std")]
 impl RunRecordOwned {
     /// The id of a result of this record with `nonce` (0 in deterministic mode): the first 16 bytes of SHA-256 over
