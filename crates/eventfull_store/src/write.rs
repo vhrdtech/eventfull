@@ -22,18 +22,20 @@ use std::time::{Duration, Instant};
 use eventfull_core::{ResultId, RunRecordOwned, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
+use ww_tape::chunk::chunk_len;
+use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::piece::piece_name;
 use ww_tape::summary::{EventTree, SeriesStart};
 use ww_tape::times::EncodedTimes;
 use ww_tape::{
-    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, CutPolicy, Ends, EventFields, EventsDef, FinishState, Finished, IndexPolicy,
-    Magnitude, PieceHead, PieceId, PieceIdent, Ratio64, Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, SyncPolicy, TapeWriter,
-    TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, EventsDef, FinishState,
+    Finished, IndexPolicy, MAX_BLOCK_LEN, Magnitude, PieceHead, PieceId, PieceIdent, Ratio64, Sample, SampleShape, SeriesSegment,
+    SeriesTimeline, Sticky, SyncPolicy, TapeWriter, TrackDefOwned, TrackKindOwned,
 };
 
 use crate::describe::{DescribeState, Scope, track_def_id};
-use crate::error::{CodecError, Refused, StoreError, io};
+use crate::error::{CodecError, ItemRule, Refused, StoreError, io};
 use crate::layout::ResultDir;
 use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
 
@@ -135,6 +137,46 @@ impl OpenChunk {
             self.payload.get(from..at).expect("lengths add up to the payload bytes, pushed together")
         })
     }
+}
+
+/// Whether a chunk of this one item fits a block.
+fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<bool, StoreError> {
+    let times = EncodedTimes::encode(&[start], (kind.ends == Ends::Spans).then_some(&[end][..]), kind.flags.then_some(&[flags][..]))
+        .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
+    let payloads = match EncodedPayloads::encode([payload]) {
+        Ok(p) => p,
+        Err(ww_tape::payloads::EncodeError::TooLong { .. }) => return Ok(false),
+        Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
+    };
+    let specs: Vec<ColumnSpec> = times.columns().chain(payloads.columns()).map(|(spec, _)| spec).collect();
+    Ok(chunk_len(&specs, 0) <= MAX_BLOCK_LEN)
+}
+
+/// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
+/// not even one does.
+fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<u64> {
+    let fits = |frames: u64| {
+        usize::try_from(frames)
+            .ok()
+            .and_then(|f| ww_tape::samples::max_encoded_len(codec, shape, f).ok())
+            .is_some_and(|len| {
+                let spec = ColumnSpec { kind: ColumnKind::Samples, codec, param: 0, len };
+                chunk_len(&[spec], ALIGNMENT as usize - 1) <= MAX_BLOCK_LEN
+            })
+    };
+    if fits(wanted) {
+        return Some(wanted);
+    }
+    if !fits(1) {
+        return None;
+    }
+    // fits(lo) and not fits(hi)
+    let (mut lo, mut hi) = (1, wanted);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) { lo = mid } else { hi = mid }
+    }
+    Some(lo)
 }
 
 /// One events track being written.
@@ -454,7 +496,9 @@ impl ResultWriter {
         let mut timeline = SeriesTimeline::new(series.period);
         timeline.push(SeriesSegment::start(0, first_tick.0, series.scale)).map_err(series_err)?;
         let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
-        let chunk_frames = ((self.options.chunk_bytes as u64 * 8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        let wanted = ((self.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        let chunk_frames =
+            series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         self.describe.add_track(def)?;
         let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), &self.options)?;
         let mut t = SeriesTrack {
@@ -495,25 +539,35 @@ impl ResultWriter {
         let t = self.tracks.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
         if t.last_start.is_some_and(|last| start.0 < last) {
-            return Err(bad("starts before the item before it"));
+            return Err(bad(ItemRule::StartsBefore));
         }
         if end < start {
-            return Err(bad("ends before it starts"));
+            return Err(bad(ItemRule::EndsBeforeStart));
         }
         if t.kind.ends == Ends::Instants && end != start {
-            return Err(bad("a span on a track of instants"));
+            return Err(bad(ItemRule::SpanOnInstants));
         }
         if !t.kind.flags && flags != 0 {
-            return Err(bad("flags on a track without them"));
+            return Err(bad(ItemRule::FlagsWithout));
         }
-        let len = u32::try_from(payload.len()).map_err(|_e| bad("a payload over 4 GiB"))?;
+        let len = u32::try_from(payload.len()).map_err(|_e| bad(ItemRule::TooLarge { len: payload.len() }))?;
+        // an item that may not fit a block with others is checked alone and gets a chunk of its own
+        let big = lz4_max_len(payload.len()) >= self.options.chunk_bytes.min(MAX_BLOCK_LEN / 2);
+        if big {
+            if !item_fits(t.kind, start.0, end.0, flags, payload)? {
+                return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::TooLarge { len: payload.len() } }));
+            }
+            self.seal(track)?;
+        }
+        let t = self.tracks.get_mut(&track).expect("looked up above");
         t.open.starts.push(start.0);
         t.open.ends.push(end.0);
         t.open.flags.push(flags);
         t.open.lengths.push(len);
         t.open.payload.extend_from_slice(payload);
         t.last_start = Some(start.0);
-        let full = t.open.starts.len() >= self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize
+        let full = big
+            || t.open.starts.len() >= self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize
             || t.open.payload.len() >= self.options.chunk_bytes;
         if full { self.seal(track) } else { Ok(()) }
     }
@@ -523,14 +577,10 @@ impl ResultWriter {
     pub fn push_samples<T: Sample + Send + 'static>(&mut self, track: u32, values: &[T]) -> Result<(), StoreError> {
         let t = self.series.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
-        let buf = t
-            .buf
-            .as_any_mut()
-            .downcast_mut::<SeriesBuf<T>>()
-            .ok_or(bad("samples of another type than the track's element"))?;
+        let buf = t.buf.as_any_mut().downcast_mut::<SeriesBuf<T>>().ok_or(bad(ItemRule::WrongSampleType))?;
         let lanes = buf.lanes;
         if values.len() % lanes != 0 {
-            return Err(bad("not whole frames of the track's channels"));
+            return Err(bad(ItemRule::NotWholeFrames));
         }
         let mut rest = values;
         while !rest.is_empty() {
@@ -571,10 +621,7 @@ impl ResultWriter {
         }
         if t.next_index == current.first_index {
             // no sample in the current segment: it gives way to the new one
-            return Err(StoreError::Refused(Refused::BadItem {
-                track,
-                why: "a new segment before any sample of the current one",
-            }));
+            return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::EmptySegment }));
         }
         t.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
         // the record is the segment; describe sets written from here on repeat it as the track's sticky record
@@ -605,30 +652,59 @@ impl ResultWriter {
             self.cut_events()?;
         }
         self.flush_events_describe()?;
+        let n = self.tracks.get(&number).map_or(0, |t| t.open.starts.len());
+        self.write_events(number, 0, n)?;
         let t = self.tracks.get_mut(&number).expect("looked up above");
-        let ends = (t.kind.ends == Ends::Spans).then_some(t.open.ends.as_slice());
-        let flags = t.kind.flags.then_some(t.open.flags.as_slice());
-        let times = EncodedTimes::encode(&t.open.starts, ends, flags).map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
-        let payloads = EncodedPayloads::encode(t.open.payloads()).map_err(|e| StoreError::Codec(CodecError::Payloads(e)))?;
-        let head = times.head.chunk_head(t.id, t.number, t.next_item);
-        let columns: Vec<_> = times.columns().chain(payloads.columns()).collect();
-        self.chain.chunks += 1;
-        let writer = self.chain.writer()?;
-        writer.write_chunk(&head, &columns)?;
-        for ((s, e), f) in t.open.starts.iter().zip(&t.open.ends).zip(&t.open.flags) {
-            t.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-        }
-        for b in t.tree.take_blocks() {
-            writer.defer_block(b)?;
-        }
         if t.sticky
             && let (Some(start), Some(payload)) = (t.open.starts.last(), t.open.payloads().last())
         {
             // TODO(CORE-65): the item's end and flags too, as ww_tape's EventRecord
             t.newest = Some((*start, payload.to_vec()));
         }
-        t.next_item += t.open.starts.len() as u64;
+        t.next_item += n as u64;
         t.open.clear();
+        Ok(())
+    }
+
+    /// Write items `from..to` of events track `number`'s open chunk as chunks: one, or halves of them when one chunk
+    /// would be longer than a block.
+    fn write_events(&mut self, number: u32, from: usize, to: usize) -> Result<(), StoreError> {
+        let t = self.tracks.get_mut(&number).expect("sealed tracks exist");
+        let starts = t.open.starts.get(from..to).expect("a range of the open chunk");
+        let ends = t.open.ends.get(from..to).expect("a range of the open chunk");
+        let flags = t.open.flags.get(from..to).expect("a range of the open chunk");
+        let times = EncodedTimes::encode(starts, (t.kind.ends == Ends::Spans).then_some(ends), t.kind.flags.then_some(flags))
+            .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
+        let payloads = match EncodedPayloads::encode(t.open.payloads().skip(from).take(to - from)) {
+            Ok(p) => Some(p),
+            Err(ww_tape::payloads::EncodeError::TooLong { .. }) => None,
+            Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
+        };
+        let columns: Option<Vec<_>> = payloads.as_ref().map(|p| times.columns().chain(p.columns()).collect());
+        let fits = columns.as_ref().is_some_and(|c| {
+            let specs: Vec<ColumnSpec> = c.iter().map(|(spec, _)| *spec).collect();
+            chunk_len(&specs, 0) <= MAX_BLOCK_LEN
+        });
+        if !fits {
+            if to - from < 2 {
+                // push checks every item that may not fit alone
+                return Err(StoreError::Refused(Refused::BadItem { track: number, why: ItemRule::TooLarge { len: 0 } }));
+            }
+            let mid = from + (to - from) / 2;
+            self.write_events(number, from, mid)?;
+            return self.write_events(number, mid, to);
+        }
+        let columns = columns.expect("checked by fits");
+        let head = times.head.chunk_head(t.id, t.number, t.next_item + from as u64);
+        self.chain.chunks += 1;
+        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        writer.write_chunk(&head, &columns)?;
+        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+            t.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        }
+        for b in t.tree.take_blocks() {
+            writer.defer_block(b)?;
+        }
         Ok(())
     }
 

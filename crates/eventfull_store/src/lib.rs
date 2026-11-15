@@ -19,7 +19,7 @@ mod series;
 pub mod write;
 
 pub use describe::Described;
-pub use error::{Refused, StoreError};
+pub use error::{CodecError, ItemRule, Refused, StoreError};
 pub use layout::ResultDir;
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, PieceAt, ReadMode, ResultReader, SampleRun};
 pub use series::default_codec;

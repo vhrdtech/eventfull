@@ -304,3 +304,31 @@ fn a_gap_writes_its_segment_record_not_the_describe_set() {
     let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
     assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.segments().len(), gaps as usize + 1);
 }
+
+#[test]
+fn series_chunks_stay_within_a_block() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_bytes = usize::MAX;
+    let mut w = common::start(root.path(), 8, o);
+    let channels = 65_535;
+    let def = series_track(10, 1, "wide", SampleShape::new(Element::I64, channels), period_48k(), Magnitude::ONE);
+    let def = TrackDefOwned {
+        kind: match def.kind {
+            TrackKindOwned::Series(s) => TrackKindOwned::Series(SeriesDefOwned { summaries: None, ..s }),
+            k => k,
+        },
+        ..def
+    };
+    w.add_series_track(&def, Tick(0), ww_tape::Codec::RAW).expect("track");
+    // 130 frames of 512 KiB: 65 MiB, over a block
+    let values: Vec<i64> = (0..130 * i64::from(channels)).collect();
+    w.push_samples(10, &values).expect("samples");
+    let done = w.finish().expect("finish");
+    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    assert!(r.chunks(id(&def)).len() >= 2);
+    assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
+    let runs = r.samples::<i64>(id(&def), None).expect("samples");
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].values == values);
+}

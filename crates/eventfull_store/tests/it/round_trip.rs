@@ -1,6 +1,6 @@
 //! A result written and read back: items, clocks, maps, tracks, run record, finish.
 
-use eventfull_store::ReadMode;
+use eventfull_store::{ReadMode, ResultReader};
 use ww_tape::FinishState;
 
 use crate::common::{self, DEV, HOST};
@@ -119,4 +119,68 @@ fn the_writer_refuses_items_out_of_rule() {
     ));
     let again = eventfull_store::ResultWriter::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic());
     assert!(matches!(again, Err(StoreError::Refused(Refused::Exists))));
+}
+
+/// `n` bytes lz4 can't shrink, from a seed.
+fn noise(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[test]
+fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
+    use eventfull_store::{ItemRule, Refused, StoreError};
+    use eventfull_time::Tick;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 21, eventfull_store::ResultOptions::deterministic());
+    let def = common::track(1, 1, "blobs", "a", eventfull_core::EventsDef::INSTANTS);
+    w.add_events_track(&def).expect("track");
+    w.push(1, Tick(1), Tick(1), 0, b"before").expect("push");
+    let huge = noise(ww_tape::MAX_BLOCK_LEN + (6 << 20), 1);
+    assert!(matches!(
+        w.push(1, Tick(2), Tick(2), 0, &huge),
+        Err(StoreError::Refused(Refused::BadItem { why: ItemRule::TooLarge { .. }, .. }))
+    ));
+    drop(huge);
+    // large but within a block: a chunk of its own, after the open one
+    let large = noise(40 << 20, 2);
+    w.push(1, Tick(3), Tick(3), 0, &large).expect("a large item");
+    w.push(1, Tick(4), Tick(4), 0, b"after").expect("push");
+    let done = w.finish().expect("the result finishes");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(&def);
+    let items = r.events.items(id, None).expect("items");
+    let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
+    assert_eq!(payloads, [b"before".as_slice(), &large, b"after"]);
+    assert_eq!(r.events.chunks(id).len(), 3, "the large item alone in its chunk");
+}
+
+#[test]
+fn an_open_chunk_over_a_block_is_written_as_several() {
+    use eventfull_time::Tick;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::ResultOptions::deterministic();
+    o.chunk_bytes = usize::MAX;
+    let mut w = common::start(root.path(), 22, o);
+    let def = common::track(1, 1, "blobs", "a", eventfull_core::EventsDef::INSTANTS);
+    w.add_events_track(&def).expect("track");
+    // 4096 items of 20 KiB: 80 MiB in one open chunk, over a block
+    let items: Vec<Vec<u8>> = (0..4096u64).map(|i| noise(20 << 10, i + 3)).collect();
+    for (i, p) in items.iter().enumerate() {
+        w.push(1, Tick(i as i64), Tick(i as i64), 0, p).expect("push");
+    }
+    let done = w.finish().expect("finish");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(&def);
+    assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");
+    let back = r.events.items(id, None).expect("items");
+    assert_eq!(back.len(), items.len());
+    assert!(back.iter().zip(&items).all(|(b, w)| &b.payload == w));
 }

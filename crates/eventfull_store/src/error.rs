@@ -77,13 +77,33 @@ pub enum Refused {
     WrongKind { number: u32 },
     /// The result holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
-    /// An item that breaks its track's rules: a start before the previous item's, an end before the start, a span on
-    /// a track of instants, flags on a track without them.
-    BadItem { track: u32, why: &'static str },
+    /// An item or samples that break their track's rules.
+    BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.
     TooMany,
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
+}
+
+/// The rule of its track an item or a batch of samples breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemRule {
+    /// It starts before the item before it.
+    StartsBefore,
+    /// It ends before it starts.
+    EndsBeforeStart,
+    /// A span on a track of instants.
+    SpanOnInstants,
+    /// Flags on a track without them.
+    FlagsWithout,
+    /// A chunk of this item alone would be longer than a block (ww_tape's `MAX_BLOCK_LEN`); `len` is its payload.
+    TooLarge { len: usize },
+    /// Samples of another type than the track's element.
+    WrongSampleType,
+    /// Values that are not whole frames of the track's channels.
+    NotWholeFrames,
+    /// A new segment before any sample of the current one.
+    EmptySegment,
 }
 
 impl core::fmt::Display for StoreError {
