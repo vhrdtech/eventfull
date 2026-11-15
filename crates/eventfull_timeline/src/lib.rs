@@ -12,10 +12,10 @@ use egui::{
     Align2, Color32, FontId, Frame, Id, Label, LayerId, Painter, PointerButton, PopupAnchor, Pos2, Rect, Response, Rgba, ScrollArea, Sense,
     Shape, Stroke, TextStyle, TextWrapMode, Ui, Vec2, pos2, remap_clamp,
 };
-use eventfull_core::segmentation::Segment;
-use eventfull_core::track::TrackIter;
-use eventfull_core::ty::BinaryFormat;
-use eventfull_core::{Duration, Instant, Timeline, Track, TrackId, Ty};
+use eventfull_legacy::segmentation::Segment;
+use eventfull_legacy::track::TrackIter;
+use eventfull_legacy::ty::BinaryFormat;
+use eventfull_legacy::{Duration, Instant, Timeline, Track, TrackId, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, trace};
@@ -241,7 +241,7 @@ impl TimelineView {
             //                     let src = track_id.clone();
             //                     let dst = TrackId(format!("{}_RSEQ2", track_id.0));
             //                     tokio::spawn(async move {
-            //                         eventfull_core::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
+            //                         eventfull_legacy::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
             //                     });
             //                     ui.close_kind(UiKind::Menu);
             //                 }

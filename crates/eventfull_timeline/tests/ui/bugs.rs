@@ -1,7 +1,7 @@
 //! Known bugs as ignored tests: each describes the intended behavior and fails today.
 //! When one starts passing, drop the `ignore` and move the item to done in FEATURES.md.
 
-use eventfull_core::Duration;
+use eventfull_legacy::Duration;
 
 use crate::app::*;
 

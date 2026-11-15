@@ -1,5 +1,5 @@
 //! The small example app the tests drive: a `Timeline` of synthetic tracks (made with
-//! `eventfull_core::event_generator::fill_track`, CORE-8) shown by a `TimelineView`.
+//! `eventfull_legacy::event_generator::fill_track`, CORE-8) shown by a `TimelineView`.
 //!
 //! Hooks are plain `fn` pointers, so they log into a thread-local [`LOG`] (each test runs on its own thread).
 
@@ -7,10 +7,10 @@ use std::cell::RefCell;
 
 use egui::{Color32, Id, Painter, Pos2, Vec2, pos2};
 use egui_kittest::{Harness, HarnessBuilder};
-use eventfull_core::event_generator::{Delay, Settings, fill_track};
-use eventfull_core::track::SharedTrack;
-use eventfull_core::ty::BinaryFormat;
-use eventfull_core::{Duration, Instant, Timeline, Track, TrackId, Ty};
+use eventfull_legacy::event_generator::{Delay, Settings, fill_track};
+use eventfull_legacy::track::SharedTrack;
+use eventfull_legacy::ty::BinaryFormat;
+use eventfull_legacy::{Duration, Instant, Timeline, Track, TrackId, Ty};
 use eventfull_timeline::{TimelineOptions, TimelineView};
 
 /// Tracks of this format go through the `BinaryFormat`-keyed hooks (tooltip, event paint, colorizer).

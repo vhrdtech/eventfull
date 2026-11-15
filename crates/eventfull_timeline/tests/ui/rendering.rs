@@ -5,7 +5,7 @@
 
 use egui::Color32;
 use egui_kittest::SnapshotOptions;
-use eventfull_core::{Duration, Instant, Track, TrackId, Ty};
+use eventfull_legacy::{Duration, Instant, Track, TrackId, Ty};
 
 use crate::app::*;
 

@@ -1,5 +1,6 @@
 [package]
-name = "eventfull_core"
+description = "The in-memory event engine the timeline widget runs on until the store replaces it"
+name = "eventfull_legacy"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
