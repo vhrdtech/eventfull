@@ -130,30 +130,16 @@ fn time_types() {
 }
 
 #[test]
-fn track_definitions() {
-    let events = TrackDefOwned {
-        identity: identity(),
-        clock: ClockKey(1),
-        label: "vad.speech".into(),
-        sticky: false,
-        kind: TrackKindOwned::Events(EventsDefOwned { item: type_ref("Label"), ends: Ends::Spans, flags: true }),
-    };
-    rt(&events);
-    let series = TrackDefOwned {
-        identity: TrackIdentityOwned::new(0xa0d1, []).expect("no dimensions"),
-        clock: ClockKey(3),
-        label: "mic".into(),
-        sticky: false,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            element: Element::I16,
-            channels: UNib32(2),
-            period: Period::new(Ratio64::new(62_500, 3).expect("positive")),
-            format: SampleFormat::Packed { bits: 12, signed: true },
-            summaries: vec![Summary::Min, Summary::Max, Summary::Sum, Summary::SumOfSquares, Summary::Clipped],
-            media: Some(MediaStreamRef { media: hash(8), stream: UNib32(1) }),
-        }),
-    };
-    rt(&series);
+fn track_kinds() {
+    rt(&TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }));
+    rt(&TrackKindOwned::Series(SeriesDefOwned {
+        element: Element::I16,
+        channels: UNib32(2),
+        period: Period::new(Ratio64::new(62_500, 3).expect("positive")),
+        format: SampleFormat::Packed { bits: 12, signed: true },
+        summaries: vec![Summary::Min, Summary::Max, Summary::Sum, Summary::SumOfSquares, Summary::Clipped],
+        media: Some(MediaStreamRef { media: hash(8), stream: UNib32(1) }),
+    }));
     rt(&SeriesSegment { start: Tick(-9), first_index: 48_000 });
     for e in [Element::F64, Element::ComplexF32, Element::Bool, Element::U64] {
         rt(&e);
@@ -178,21 +164,20 @@ fn run_record() -> RunRecordOwned {
 fn results() {
     let record = run_record();
     rt(&record);
-    rt(&FinishOwned {
-        outcome: OutcomeOwned::Complete,
-        content: hash(1),
-        tracks: vec![TrackTotals {
-            track: TrackId(5),
-            count: 4096,
-            first: Some(Tick(0)),
-            last: Some(Tick(9)),
-        }],
-    });
-    rt(&FinishOwned {
-        outcome: OutcomeOwned::Aborted { reason: "killed".into() },
-        content: hash(2),
-        tracks: vec![],
-    });
+    rt(&AbortOwned { reason: "killed".into() });
+}
+
+#[test]
+fn result_id_maps_onto_a_tape_result_id() {
+    let id = result(7);
+    let tape = id.to_tape();
+    assert_eq!(&tape.0[..16], &id.record);
+    assert_eq!(&tape.0[16..24], &id.nonce.to_le_bytes());
+    assert_eq!(&tape.0[24..], &[0; 8]);
+    assert_eq!(ResultId::from_tape(&tape), Some(id));
+    let mut other = tape;
+    other.0[31] = 1;
+    assert_eq!(ResultId::from_tape(&other), None);
 }
 
 #[test]

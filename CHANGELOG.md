@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_core` `Abort` item and `ResultId::to_tape` / `from_tape` onto ww_tape's 32-byte result id (CORE-19).
+
+### Removed
+
+- **Breaking:** `eventfull_core` `Finish`, `Outcome`, `TrackTotals` and `TrackDef`: ww_tape's finish block and `TrackDef` replace them (CORE-19).
+
 ## [0.4.0] - 2026-11-15
 
 ### Added

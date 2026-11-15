@@ -1,4 +1,4 @@
-//! Results: one producer run's immutable output, its run record and its finish record.
+//! Results: one producer run's immutable output: its run record, and why it was aborted when it was.
 
 use shrink_wrap::prelude::*;
 use ww_version::FullVersion;
@@ -8,8 +8,8 @@ use ww_version::FullVersionOwned;
 #[cfg(feature = "std")]
 use ww_tape::TypedItemOwned;
 
-use crate::ids::{ContentHash, ResultId, TrackId};
-use eventfull_time::{ClockSpan, Tick};
+use crate::ids::{ResultId, TrackId};
+use eventfull_time::ClockSpan;
 use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
@@ -51,34 +51,12 @@ pub struct InputRead<'i> {
     pub range: Option<ClockSpan>,
 }
 
-/// The last record of a result: how it ended and what it holds. A result without one is live or was cut off.
+/// Why a producer stopped a run early: a typed describe item written just before ww_tape's finish block in state
+/// aborted. How a run ended, its content hash and what each track holds are the finish block's own (ww_tape `Finish`,
+/// `TrackRange`); this is the one thing it doesn't carry.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct Finish<'i> {
-    pub outcome: Outcome<'i>,
-    /// Hash of every byte before the finish record, see [ContentHash].
-    pub content: ContentHash,
-    /// Per track, in ascending order of id: how many items or samples it holds and the ticks they span.
-    pub tracks: RefVec<'i, TrackTotals>,
-}
-
-/// How a run ended.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = u4)]
-pub enum Outcome<'i> {
-    /// Everything the run record promises is written.
-    Complete,
-    /// The producer stopped early; what is written stays readable.
-    Aborted { reason: &'i str },
-}
-
-/// What one track of a finished result holds.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
-pub struct TrackTotals {
-    pub track: TrackId,
-    /// Items of an events track, samples of a series.
-    pub count: u64,
-    /// First tick of the first item and the last tick reached; none for an empty track.
-    pub first: Option<Tick>,
-    pub last: Option<Tick>,
+pub struct Abort<'i> {
+    pub reason: &'i str,
 }
 
 #[cfg(feature = "std")]

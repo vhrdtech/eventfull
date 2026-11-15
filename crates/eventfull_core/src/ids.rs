@@ -84,6 +84,41 @@ pub struct ResultId {
     pub nonce: u64,
 }
 
+impl ResultId {
+    /// Bytes of a result id: the record hash, then the nonce (u64 LE).
+    pub const LEN: usize = 24;
+
+    /// The id as ww_tape's opaque 32-byte result id of a tape piece: [Self::LEN] bytes, then zeros.
+    pub fn to_tape(&self) -> ww_tape::ResultId {
+        let mut b = [0u8; 32];
+        let (record, rest) = b.split_at_mut(16);
+        record.copy_from_slice(&self.record);
+        if let Some(nonce) = rest.get_mut(..8) {
+            nonce.copy_from_slice(&self.nonce.to_le_bytes());
+        }
+        ww_tape::ResultId(b)
+    }
+
+    /// The id a tape piece names, None when its last 8 bytes are not zeros: not a result of this layout.
+    pub fn from_tape(id: &ww_tape::ResultId) -> Option<ResultId> {
+        let (record, rest) = id.0.split_at(16);
+        let (nonce, zeros) = rest.split_at(8);
+        if zeros.iter().any(|b| *b != 0) {
+            return None;
+        }
+        Some(ResultId {
+            record: record.try_into().ok()?,
+            nonce: u64::from_le_bytes(nonce.try_into().ok()?),
+        })
+    }
+}
+
+impl From<ww_tape::ContentHash> for ContentHash {
+    fn from(h: ww_tape::ContentHash) -> Self {
+        ContentHash(h.0)
+    }
+}
+
 /// One item of a stored track: its result, track and ordinal (0 is the first item). Stable while the result exists:
 /// a deep link, a `based_on` reference, an anchor's optional exact item.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]

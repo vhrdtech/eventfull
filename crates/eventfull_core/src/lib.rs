@@ -1,9 +1,11 @@
 //! The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.
 //!
 //! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
-//! - Tracks: a [TrackDef] names its clock and is [events](EventsDef) or a fixed-rate [series](SeriesDef).
-//! - Results: a [RunRecord] says what a producer run was, its [ResultId] is the record's hash plus a nonce (R4), a
-//!   [Finish] record ends it. The store journal ([JournalEntry]) holds pointer layers, deletions and run times (R2).
+//! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
+//!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
+//! - Results: a [RunRecord] says what a producer run was, its [ResultId] is the record's hash plus a nonce (R4).
+//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted. The store journal
+//!   ([JournalEntry]) holds pointer layers, deletions and run times (R2).
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
@@ -32,8 +34,8 @@ pub use eventfull_time::{
 pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
-pub use result::{Finish, InputRead, Outcome, Producer, RunRecord, TrackTotals};
-pub use track::{Element, Ends, EventsDef, MediaStreamRef, SampleFormat, SeriesDef, SeriesSegment, Summary, TrackDef, TrackKind};
+pub use result::{Abort, InputRead, Producer, RunRecord};
+pub use track::{Element, Ends, EventsDef, MediaStreamRef, SampleFormat, SeriesDef, SeriesSegment, Summary, TrackKind};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]
@@ -45,9 +47,9 @@ pub use journal::{JournalEntryOwned, JournalKindOwned};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
-pub use result::{FinishOwned, InputReadOwned, OutcomeOwned, ProducerOwned, RunRecordOwned};
+pub use result::{AbortOwned, InputReadOwned, ProducerOwned, RunRecordOwned};
 #[cfg(feature = "std")]
-pub use track::{EventsDefOwned, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+pub use track::{SeriesDefOwned, TrackKindOwned};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 

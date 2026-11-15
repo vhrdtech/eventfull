@@ -82,10 +82,11 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   store uses it. Feature `shrink_wrap`: the wire forms on these types, `ClockSpan`, and `ClockDef` / `ClockMapDef`
   records for `Clock` and `ClockMap` (`wire.rs`), refusing on read what the constructors refuse (CORE-63).
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
-  same `TrackId` as ww_tape) and `TrackDef` (events with ends and flags, or a series with element, channels, exact
-  period, sample format, declared summaries and an optional media stream) (`ids.rs`, `track.rs`); `RunRecord` with
-  settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a nonce, `Finish`
-  (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
+  same `TrackId` as ww_tape) and `TrackKind` (events with ends and flags, or a series with element, channels, exact
+  period, sample format, declared summaries and an optional media stream) beside ww_tape's `TrackDef` (`ids.rs`,
+  `track.rs`); `RunRecord` with settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a
+  nonce and its place in ww_tape's result id, `Abort` with the reason of an aborted run; how a run ended is ww_tape's
+  finish block (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire

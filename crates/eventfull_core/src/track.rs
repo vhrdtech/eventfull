@@ -1,46 +1,25 @@
-//! Track definitions: what a track is, on which clock, and what its items or samples are.
+//! Track kinds: how a track's items or samples are stored. A track's identity, clock, item type, label and
+//! stickiness are ww_tape's `TrackDef`.
 
 use shrink_wrap::prelude::*;
 
-#[cfg(feature = "std")]
-use crate::ids::TrackIdentityOwned;
-use crate::ids::{ContentHash, TrackIdentity};
-use eventfull_time::{ClockKey, Period, Tick};
-use ww_tape::TypeRef;
-#[cfg(feature = "std")]
-use ww_tape::TypeRefOwned;
+use crate::ids::ContentHash;
+use eventfull_time::{Period, Tick};
 
-/// One track of a result.
-///
-/// The identity, clock, item type, label and stickiness are those ww_tape's `TrackDef` has; the [kind](Self::kind)
-/// is what eventfull adds.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
-pub struct TrackDef<'i> {
-    pub identity: TrackIdentity<'i>,
-    /// The clock the track's ticks count.
-    pub clock: ClockKey,
-    /// A name for people (`link[1].rx.frames`); readers go by the identity.
-    pub label: &'i str,
-    /// A reader joining late gets the newest item: state, read with "last at or before" (CORE-55).
-    pub sticky: bool,
-    pub kind: TrackKind<'i>,
-}
-
-/// How a track's items are stored.
+/// How a track's items are stored: what a track has beside ww_tape's `TrackDef` (identity, clock, item type, label,
+/// stickiness).
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
 pub enum TrackKind<'i> {
     /// Items with a start tick, an optional end and flags, and a payload. Clock maps are event tracks of
     /// [MapSegment](crate::MapSegment)s, video frame indexes of [Frame](crate::Frame)s.
-    Events(EventsDef<'i>),
+    Events(EventsDef),
     /// Samples at an exact period, no time per sample.
     Series(SeriesDef<'i>),
 }
 
 /// An events track.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
-pub struct EventsDef<'i> {
-    /// The payload type, from its bundle.
-    pub item: TypeRef<'i>,
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct EventsDef {
     pub ends: Ends,
     /// Items carry a `u32` flags word (severity in its low bits, CORE-57), which summaries OR together.
     pub flags: bool,
