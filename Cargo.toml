@@ -15,6 +15,10 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_time = { path = "crates/eventfull_time" }
+# no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
+exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 egui = "0.36"
 egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }
 serde = { version = "1", features = ["derive"] }

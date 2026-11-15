@@ -1,0 +1,18 @@
+[package]
+name = "eventfull_time"
+description = "Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+exact_units = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
