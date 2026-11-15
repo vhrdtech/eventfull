@@ -228,8 +228,10 @@ the note says so.
   (50 ms by default, `ResultWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
   result whose writer stopped (`tests/it/livelog.rs`). Two processes (`tests/it/procs.rs`): a reader follows each
   item (31 ms worst measured), a writer killed with SIGKILL loses only what its log had not written. A reader at 60
-  frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Still to come here: recovery replay and `Store::memory` (both
-  wait on ww_tape).
+  frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Still to come here, both
+  waiting on ww_tape (P2401#15nov-2301): recovery replay (`TapeWriter::resume` keeps each chain's good prefix, the
+  writer's state is rebuilt from its entries, and `ChainReader::unsealed` items go back into the open chunks), and
+  `Store::memory` (a `TapeWriter` over memory).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).
