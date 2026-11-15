@@ -120,21 +120,23 @@ the note says so.
   hover the DEFMT status-bar item, wait about 10 s; zoomed on the start, only the negative-time events disappear
   (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
   drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
-- 🚧 **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
+- ✅ **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
   `<result id>/events/<seq>.wwt` (all event and span tracks) and `<result id>/<track id>/<seq>.wwt` per series
-  track, each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). Done for events and spans:
-  `ResultWriter` writes the describe set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track
-  definitions, the run record as a typed item), chunks sealed by item count and payload bytes, each piece's item
-  tree, cuts by size or chunk count, a finish complete or aborted with an `Abort` reason (`write.rs`, `describe.rs`);
-  `ChainReader` finds pieces by tail or checkpoint, checks the chain (whole, head cut, open), keeps a chunk directory
-  by (piece, offset) and reads items by range, with a salvaging mode that reads on after damage and marks suspect
-  items (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix; deterministic mode writes the
-  same bytes twice (`tests/it/`). Open: series chains (waits on ww_tape's sample codecs and series track kind), and
-  ww_tape's payload codec in place of `payload.rs`.
+  track, each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `ResultWriter` writes each chain's
+  describe set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record
+  as a typed item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with
+  ww_tape's time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for
+  fixed point by default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky
+  records, series summaries per piece and segment, cuts by size or chunk count, a finish complete or aborted with an
+  `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
+  the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
+  segments, with a salvaging mode that reads on after damage and marks suspect items; `ResultReader` opens every
+  chain of a result (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix, for events and
+  series; deterministic mode writes the same bytes twice; a result of events and two series round-trips
+  (`tests/it/`).
 - 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
-  and one pass copying each track's blocks into a chain of its own (time-storage Q43). Needs the series track kind
-  in ww_tape's `TrackDef`, since the folder no longer says which tracks are series.
+  and one pass copying each track's blocks into a chain of its own (time-storage Q43).
 - 📋 **CORE-20 track-compression**: compressed storage modes, float XOR, delta, delta-delta; live XOR-diff for
   analog tracks (IOWeaver TL-1 and TL-15, N#36, N#162).
 - 📋 **CORE-22 per-record-metadata**: a fixed number of bytes per record for metadata, such as the decoded

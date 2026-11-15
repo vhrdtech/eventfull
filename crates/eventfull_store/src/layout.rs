@@ -43,6 +43,29 @@ impl ResultDir {
     pub fn series(&self, track: TrackId) -> PathBuf {
         self.path.join(format!("{:016x}", track.0))
     }
+
+    /// The series chains in the folder, by track id: every folder named as [Self::series] names one.
+    pub fn series_chains(&self) -> std::io::Result<Vec<(TrackId, PathBuf)>> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(&self.path)? {
+            let path = e?.path();
+            if let Some(id) = path.file_name().and_then(|n| n.to_str()).and_then(parse_series_dir_name)
+                && path.is_dir()
+            {
+                out.push((id, path));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+/// The track id of a series chain's folder name: 16 lowercase hex digits.
+pub fn parse_series_dir_name(name: &str) -> Option<TrackId> {
+    if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    u64::from_str_radix(name, 16).ok().map(TrackId)
 }
 
 /// The folder name of a result: its id in hex, the record hash then the nonce (big endian), 48 digits.
@@ -99,6 +122,8 @@ mod tests {
         assert_eq!(parse_result_dir_name(&name), Some(id));
         assert_eq!(parse_result_dir_name(&name.to_uppercase()), None);
         assert_eq!(parse_result_dir_name("events"), None);
+        assert_eq!(parse_series_dir_name("00000000000000ab"), Some(TrackId(0xab)));
+        assert_eq!(parse_series_dir_name("events"), None);
     }
 
     #[test]

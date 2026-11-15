@@ -33,7 +33,7 @@ pub fn clock(key: ClockKey, label: &str) -> Clock {
     Clock::with_tick_resolution(key, ClockOrigin::Boot, rate, label.into()).expect("a clock")
 }
 
-pub fn track(number: u32, clock: u32, label: &str, input: &str) -> TrackDefOwned {
+pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef) -> TrackDefOwned {
     TrackDefOwned {
         number: UNib32(number),
         key: ww_tape::track_key(0xabc, &[number]),
@@ -45,7 +45,7 @@ pub fn track(number: u32, clock: u32, label: &str, input: &str) -> TrackDefOwned
         item: None,
         label: label.into(),
         sticky: false,
-        kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+        kind: ww_tape::TrackKindOwned::Events(kind),
     }
 }
 
@@ -56,7 +56,7 @@ pub struct Written {
 }
 
 /// The tracks of [write]: bursty instants with flags, spans, periodic instants on the device clock.
-pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, EventsDef, Vec<EventItem>)> {
+pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, Vec<EventItem>)> {
     let bursty = eventfull_datagen::bursty(n, seed);
     let spans = eventfull_datagen::bursty_spans(n, seed + 1);
     let periodic = eventfull_datagen::periodic_jitter(n, seed + 2, 1000, 100);
@@ -75,40 +75,45 @@ pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, EventsDef, Vec<Even
             .collect()
     };
     vec![
-        (track(1, 1, "rx.frames", "a"), EventsDef { ends: Ends::Instants, flags: true }, items(&bursty, true)),
+        (track(1, 1, "rx.frames", "a", EventsDef { ends: Ends::Instants, flags: true }), items(&bursty, true)),
         (
-            track(2, 1, "rx.transfers", "a"),
-            EventsDef { ends: Ends::Spans, flags: false },
+            track(2, 1, "rx.transfers", "a", EventsDef { ends: Ends::Spans, flags: false }),
             items(&spans, false),
         ),
-        (
-            track(3, 2, "dev.tick", "b"),
-            EventsDef { ends: Ends::Instants, flags: false },
-            items(&periodic, false),
-        ),
+        (track(3, 2, "dev.tick", "b", EventsDef::INSTANTS), items(&periodic, false)),
     ]
 }
 
 /// Write the [workloads] as one result under `root`, interleaving the tracks by item.
 pub fn write(root: &Path, n: usize, seed: u64, options: ResultOptions) -> (ResultFinished, Vec<Written>) {
+    let mut w = start(root, seed, options);
+    let written = push_events(&mut w, n, seed);
+    (w.finish().expect("finish"), written)
+}
+
+/// A result of `run_record(seed)` with the host and device clocks and the map between them.
+pub fn start(root: &Path, seed: u64, options: ResultOptions) -> ResultWriter {
     let mut w = ResultWriter::create(root, &run_record(seed), options).expect("create");
     assert_eq!(w.add_clock(&clock(HOST, "host")).expect("clock"), 1);
     assert_eq!(w.add_clock(&clock(DEV, "dev")).expect("clock"), 2);
     let map = ClockMap::new(DEV, HOST, vec![MapSegment::new(Tick(0), None, Tick(500), Ratio64::ONE, 3).expect("segment")]).expect("map");
     w.add_map(&map).expect("map");
+    w
+}
+
+/// Add the [workloads] as events tracks and push their items, interleaved by item.
+pub fn push_events(w: &mut ResultWriter, n: usize, seed: u64) -> Vec<Written> {
     let tracks = workloads(n, seed);
-    for (def, kind, _) in &tracks {
-        w.add_events_track(def, *kind).expect("track");
+    for (def, _) in &tracks {
+        w.add_events_track(def).expect("track");
     }
     for i in 0..n {
-        for (def, _, items) in &tracks {
+        for (def, items) in &tracks {
             let it = &items[i];
             w.push(def.number.0, Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
         }
     }
-    let done = w.finish().expect("finish");
-    let written = tracks.into_iter().map(|(def, _, items)| Written { def, items }).collect();
-    (done, written)
+    tracks.into_iter().map(|(def, items)| Written { def, items }).collect()
 }
 
 /// Every item of every written track read back equals what was written.

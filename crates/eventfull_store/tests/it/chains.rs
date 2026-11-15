@@ -71,8 +71,8 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
     let mut w = eventfull_store::ResultWriter::create(root.path(), &common::run_record(24), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let tracks = common::workloads(1500, 24);
-    let (def, kind, items) = &tracks[0];
-    w.add_events_track(def, *kind).expect("track");
+    let (def, items) = &tracks[0];
+    w.add_events_track(def).expect("track");
     for it in items {
         w.push(1, eventfull_time::Tick(it.start), eventfull_time::Tick(it.end), it.flags, &it.payload)
             .expect("push");

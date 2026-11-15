@@ -10,7 +10,8 @@ use eventfull_core::{AbortOwned, RunRecordOwned};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, DescribeSet, ProducerOwned, Sticky, TrackDefOwned, TypeRefOwned, TypedItemOwned,
+    ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, DescribeSet, Layout, ProducerOwned, Sticky, TrackDefOwned, TrackKindOwned,
+    TypeRefOwned, TypedItemOwned,
 };
 
 use crate::error::{Refused, StoreError};
@@ -81,12 +82,21 @@ impl Numbers {
     }
 }
 
-/// What a result writer puts into its describe set, kept so the set is written again whole when it changes.
+/// Which chain a describe set is for: the events chain holds every events track, a series chain its own track and
+/// the aligned layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Events,
+    Series(u32),
+}
+
+/// What a result writer puts into its describe sets, kept so a chain's set is written again whole when it changes.
 pub(crate) struct DescribeState {
-    set: DescribeSet,
+    /// Records every chain carries, encoded: producer, bundles, run record, clocks, maps, abort reason
+    common: Vec<Vec<u8>>,
+    /// Track definitions by number, encoded, with whether the track is a series
+    tracks: BTreeMap<u32, (bool, Vec<u8>)>,
     clocks: Numbers,
-    /// Clock number of every track
-    track_clocks: BTreeMap<u32, u32>,
 }
 
 impl DescribeState {
@@ -94,31 +104,31 @@ impl DescribeState {
     /// `eventfull_core`'s bundle.
     pub fn new(run: &RunRecordOwned, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
         let mut s = DescribeState {
-            set: DescribeSet::new(),
+            common: Vec::new(),
+            tracks: BTreeMap::new(),
             clocks: Numbers::default(),
-            track_clocks: BTreeMap::new(),
         };
-        s.insert(&DescribeOwned::Producer(ProducerOwned { name: run.producer.id.clone() }))?;
+        s.push_common(&DescribeOwned::Producer(ProducerOwned { name: run.producer.id.clone() }))?;
         if let Some(bundles) = bundles {
-            s.insert(&DescribeOwned::Bundle {
+            s.push_common(&DescribeOwned::Bundle {
                 hash: eventfull_core::API_HASH.to_vec(),
                 bytes: eventfull_core::BUNDLE.to_vec(),
             })?;
             for (hash, bytes) in bundles {
-                s.insert(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
+                s.push_common(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
             }
         }
-        s.insert(&DescribeOwned::Item(eventfull_item(
+        s.push_common(&DescribeOwned::Item(eventfull_item(
             RUN_RECORD_PATH,
             run.to_ww_bytes_owned().map_err(StoreError::Encode)?,
         )))?;
         Ok(s)
     }
 
-    fn insert(&mut self, d: &DescribeOwned) -> Result<(), StoreError> {
+    fn push_common(&mut self, d: &DescribeOwned) -> Result<(), StoreError> {
         let bytes = d.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let d = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
-        self.set.insert(&d).map_err(StoreError::Describe)
+        self.common.push(bytes);
+        self.set(Scope::Events).map(drop)
     }
 
     /// Add a clock under the next number; refused when its key is there already.
@@ -127,7 +137,7 @@ impl DescribeState {
             return Err(StoreError::Refused(Refused::ClockTaken { key: c.key() }));
         }
         let number = u32::try_from(self.clocks.0.len() + 1).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
-        self.insert(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
+        self.push_common(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
         Ok(number)
     }
@@ -142,34 +152,66 @@ impl DescribeState {
             .map(segment_to_tape)
             .collect::<Option<Vec<_>>>()
             .ok_or(StoreError::Refused(Refused::BadMap))?;
-        self.insert(&DescribeOwned::Map(ClockMapOwned { from: UNib32(from), to: UNib32(to), segments }))
+        self.push_common(&DescribeOwned::Map(ClockMapOwned { from: UNib32(from), to: UNib32(to), segments }))
     }
 
     /// Add a track definition; its number must be new and its clock added before.
     pub fn add_track(&mut self, def: &TrackDefOwned) -> Result<(), StoreError> {
         let number = def.number.0;
-        if number == ww_tape::DESCRIBE_TRACK || self.track_clocks.contains_key(&number) {
+        if number == ww_tape::DESCRIBE_TRACK || self.tracks.contains_key(&number) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number }));
         }
         if !self.clocks.0.values().any(|n| *n == def.clock.0) {
             return Err(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }));
         }
-        self.insert(&DescribeOwned::Track(def.clone()))?;
-        self.track_clocks.insert(number, def.clock.0);
+        let series = matches!(def.kind, TrackKindOwned::Series(_));
+        let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.tracks.insert(number, (series, bytes));
+        let scope = if series { Scope::Series(number) } else { Scope::Events };
+        if let Err(e) = self.set(scope) {
+            self.tracks.remove(&number);
+            return Err(e);
+        }
         Ok(())
     }
 
     /// Add the reason of an aborted run.
     pub fn add_abort(&mut self, reason: &str) -> Result<(), StoreError> {
         let value = AbortOwned { reason: reason.to_owned() }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        self.insert(&DescribeOwned::Item(eventfull_item(ABORT_PATH, value)))
+        self.push_common(&DescribeOwned::Item(eventfull_item(ABORT_PATH, value)))
     }
 
-    /// The set as describe blocks numbered from `seq` on, the newest items of sticky tracks after it.
-    pub fn blocks(&self, seq: u64, sticky: &[Sticky<'_>]) -> Result<Vec<Vec<u8>>, StoreError> {
+    /// The describe set of the chain `scope` is for.
+    fn set(&self, scope: Scope) -> Result<DescribeSet, StoreError> {
+        let mut set = DescribeSet::new();
+        let insert = |set: &mut DescribeSet, bytes: &[u8]| {
+            let d = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)?;
+            set.insert(&d).map_err(StoreError::Describe)
+        };
+        for r in &self.common {
+            insert(&mut set, r)?;
+        }
+        if let Scope::Series(_) = scope {
+            insert(&mut set, &DescribeOwned::Layout(Layout::ALIGNED).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+        }
+        for (number, (series, bytes)) in &self.tracks {
+            let wanted = match scope {
+                Scope::Events => !series,
+                Scope::Series(n) => n == *number,
+            };
+            if wanted {
+                insert(&mut set, bytes)?;
+            }
+        }
+        Ok(set)
+    }
+
+    /// The set of chain `scope` as describe blocks numbered from `seq` on, the newest items of sticky tracks after
+    /// it.
+    pub fn blocks(&self, scope: Scope, seq: u64, sticky: &[Sticky<'_>]) -> Result<Vec<Vec<u8>>, StoreError> {
         let mut out = Vec::new();
         let mut seq = seq;
-        self.set
+        self.set(scope)?
             .write_blocks(&mut seq, DESCRIBE_BLOCK_BYTES, sticky, |b| out.push(b.to_vec()))
             .map_err(StoreError::Describe)?;
         Ok(out)

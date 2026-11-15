@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_core` `Abort` item and `ResultId::to_tape` / `from_tape` onto ww_tape's 32-byte result id (CORE-19).
 - `eventfull_store`: results as folders of ww_tape piece chains; `ResultWriter` writes event and span tracks (CORE-19).
 - `eventfull_store` `ChainReader`: chain check, chunk directory, items by range, crash recovery and salvage of damage (CORE-19).
+- `eventfull_store` series tracks: a chain per track, segments, sample codecs, summaries; `ResultReader` and `ChainReader::samples` (CORE-19).
 
 ### Removed
 

@@ -1,0 +1,178 @@
+//! The open chunk and summaries of one series track, over the sample type its element stores.
+//!
+//! A series track's numbers stay in their element's own type from the caller to the file: integers for fixed-point
+//! samples (the default), floats only for a float element. [SeriesBuf] holds the open chunk's frames and the summary
+//! builder of the current stretch; [AnySeries] lets the writer keep tracks of different types side by side.
+
+use std::any::Any;
+
+use ww_tape::chunk::{ColumnKind, ColumnSpec};
+use ww_tape::summary::{Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
+use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SummaryError, TapeWriter};
+
+use crate::error::{CodecError, StoreError};
+
+/// A summary builder of one stretch of a series.
+trait Summarizer<T>: Send {
+    fn push(&mut self, samples: &[T]) -> Result<(), SummaryError>;
+    fn finish(&mut self) -> Result<(), SummaryError>;
+    fn take_blocks(&mut self) -> Vec<Vec<u8>>;
+}
+
+impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
+    fn push(&mut self, samples: &[T]) -> Result<(), SummaryError> {
+        SeriesSummaries::push(self, samples, 0)
+    }
+    fn finish(&mut self) -> Result<(), SummaryError> {
+        SeriesSummaries::finish(self)
+    }
+    fn take_blocks(&mut self) -> Vec<Vec<u8>> {
+        SeriesSummaries::take_blocks(self)
+    }
+}
+
+/// Makes the summary builder of a stretch; refuses for a type ww_tape keeps no summaries of.
+type MakeSummaries<T> = fn(SeriesStart, SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError>;
+
+fn summaries_of<T: Scalar + Send>(start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError> {
+    Ok(Box::new(SeriesSummaries::<T>::new(start, spec)?))
+}
+
+fn no_summaries<T>(_start: SeriesStart, _spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError> {
+    Err(SummaryError::Invalid("no summaries of a series of bits"))
+}
+
+/// A series chunk to write: which samples, where on the grid, in which codec.
+pub(crate) struct SealAt {
+    pub track_id: u64,
+    pub track_number: u32,
+    pub first_item: u64,
+    pub first_tick: i64,
+    pub last_tick: i64,
+    pub codec: Codec,
+}
+
+/// One series track's open frames and summaries, whatever its sample type.
+pub(crate) trait AnySeries: Send {
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Frames (samples of every channel) in the open chunk.
+    fn open_frames(&self) -> u64;
+    /// Write the open frames as one chunk, feed them to the summaries, and clear them.
+    fn seal(&mut self, writer: &mut TapeWriter, at: &SealAt) -> Result<(), StoreError>;
+    /// End the current stretch's summaries, deferring their blocks, and start the next one at `next` (None: no next).
+    fn restart_summaries(&mut self, writer: &mut TapeWriter, next: Option<SeriesStart>) -> Result<(), StoreError>;
+}
+
+/// The open chunk and summaries of a series track of scalar type `T`.
+pub(crate) struct SeriesBuf<T: Sample> {
+    pub shape: SampleShape,
+    /// Scalars per frame: channels times the element's parts
+    pub lanes: usize,
+    pub open: Vec<T>,
+    spec: Option<SeriesSummarySpec>,
+    summaries: Option<Box<dyn Summarizer<T>>>,
+    make: MakeSummaries<T>,
+}
+
+impl<T: Sample + Send + 'static> SeriesBuf<T> {
+    fn new(shape: SampleShape, spec: Option<SeriesSummarySpec>, make: MakeSummaries<T>) -> Option<Self> {
+        let lanes = usize::try_from(shape.lanes()?).ok().filter(|l| *l > 0)?;
+        Some(SeriesBuf { shape, lanes, open: Vec::new(), spec, summaries: None, make })
+    }
+}
+
+impl<T: Sample + Send + 'static> AnySeries for SeriesBuf<T> {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn open_frames(&self) -> u64 {
+        (self.open.len() / self.lanes) as u64
+    }
+
+    fn seal(&mut self, writer: &mut TapeWriter, at: &SealAt) -> Result<(), StoreError> {
+        let frames = self.open_frames();
+        let Ok(count) = u32::try_from(frames) else {
+            return Err(StoreError::Refused(crate::Refused::TooMany));
+        };
+        if count == 0 {
+            return Ok(());
+        }
+        let codec_err = |e| StoreError::Codec(CodecError::Samples(e));
+        let max = ww_tape::samples::max_encoded_len(at.codec, self.shape, frames as usize).map_err(codec_err)?;
+        let mut column = vec![0u8; max];
+        let len = ww_tape::samples::encode(at.codec, self.shape, &self.open, &mut column).map_err(codec_err)?;
+        column.truncate(len);
+        let head = ChunkHead {
+            kind: BlockKind::Series,
+            track_id: at.track_id,
+            track_number: at.track_number,
+            first_item: at.first_item,
+            count,
+            first_tick: at.first_tick,
+            last_tick: at.last_tick,
+            latest_end: at.last_tick,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+        };
+        let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
+        writer.write_chunk(&head, &[(spec, &column)])?;
+        if let Some(s) = self.summaries.as_mut() {
+            s.push(&self.open).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+            for b in s.take_blocks() {
+                writer.defer_block(b)?;
+            }
+        }
+        self.open.clear();
+        Ok(())
+    }
+
+    fn restart_summaries(&mut self, writer: &mut TapeWriter, next: Option<SeriesStart>) -> Result<(), StoreError> {
+        let summary_err = |e| StoreError::Codec(CodecError::Summary(e));
+        if let Some(mut s) = self.summaries.take() {
+            s.finish().map_err(summary_err)?;
+            for b in s.take_blocks() {
+                writer.defer_block(b)?;
+            }
+        }
+        if let (Some(spec), Some(start)) = (self.spec, next) {
+            self.summaries = Some((self.make)(start, spec).map_err(summary_err)?);
+        }
+        Ok(())
+    }
+}
+
+/// The buffer of a series of `shape` with summaries `spec`; None for an element this writer doesn't know or a shape
+/// with no lanes.
+pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) -> Option<Box<dyn AnySeries>> {
+    fn of<T: Sample + Scalar + Send + 'static>(shape: SampleShape, spec: Option<SeriesSummarySpec>) -> Option<Box<dyn AnySeries>> {
+        Some(Box::new(SeriesBuf::<T>::new(shape, spec, summaries_of::<T>)?))
+    }
+    match shape.element.scalar() {
+        Element::I8 => of::<i8>(shape, spec),
+        Element::I16 => of::<i16>(shape, spec),
+        Element::I32 => of::<i32>(shape, spec),
+        Element::I64 => of::<i64>(shape, spec),
+        Element::U8 => of::<u8>(shape, spec),
+        Element::U16 => of::<u16>(shape, spec),
+        Element::U32 => of::<u32>(shape, spec),
+        Element::U64 => of::<u64>(shape, spec),
+        Element::F32 => of::<f32>(shape, spec),
+        Element::F64 => of::<f64>(shape, spec),
+        Element::Bool => Some(Box::new(SeriesBuf::<bool>::new(shape, spec, no_summaries::<bool>)?)),
+        _ => None,
+    }
+}
+
+/// The sample codec a series track gets by default: delta for integers (fixed point), XOR for floats, plain bits for
+/// `Bool`.
+pub fn default_codec(element: Element) -> Codec {
+    let scalar = element.scalar();
+    if scalar == Element::Bool {
+        Codec::RAW
+    } else if scalar.is_float() {
+        Codec::GORILLA
+    } else {
+        Codec::DELTA
+    }
+}

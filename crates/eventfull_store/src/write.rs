@@ -1,10 +1,15 @@
 //! [ResultWriter]: one producer run written as a result folder.
 //!
-//! The event and span tracks go into one chain of tape pieces, `events/<seq>.wwt`. Each piece starts with a piece
-//! head and the describe set (producer, bundles, clocks, maps, tracks, run record), holds sealed chunks of every
-//! track with their item trees, and ends with ww_tape's final index, finish block and tail. A track's items are
-//! sealed into a chunk when it holds [ResultOptions::chunk_items] items or [ResultOptions::chunk_bytes] bytes of
-//! payload; a piece is cut before a chunk by [ResultOptions::cut]. Each piece carries the item tree of its own items,
+//! The event and span tracks go into one chain of tape pieces, `events/<seq>.wwt`; each series track into a chain of
+//! its own, `<track id>/<seq>.wwt`, whose chunk payloads are aligned to 4 KiB. Each piece starts with a piece head
+//! and its chain's describe set (producer, bundles, clocks, maps, the chain's tracks, run record), holds sealed
+//! chunks with their summaries, and ends with ww_tape's final index, finish block and tail.
+//!
+//! An events track's items are sealed into a chunk when it holds [ResultOptions::chunk_items] items or
+//! [ResultOptions::chunk_bytes] bytes of payload. A series track's samples are sealed at [ResultOptions::chunk_bytes]
+//! bytes of values, and at every [SeriesSegment]: a gap, a restart or a change of scale. A segment is a record of the
+//! track, repeated in every later describe set, so each piece holds the segment its samples are in. A piece is cut
+//! before a chunk by [ResultOptions::cut]. Each piece carries the summaries of its own items, a series' per segment,
 //! so a piece reads alone and a chain whose first pieces were deleted keeps its summaries.
 //!
 //! In deterministic mode ([ResultOptions::deterministic]) the same calls give the same bytes: the nonce is 0, chunks
@@ -14,28 +19,32 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eventfull_core::{Ends, EventsDef, ResultId, RunRecordOwned};
+use eventfull_core::{ResultId, RunRecordOwned, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
+use ww_tape::payloads::EncodedPayloads;
 use ww_tape::piece::piece_name;
-use ww_tape::summary::EventTree;
+use ww_tape::summary::{EventTree, SeriesStart};
 use ww_tape::times::EncodedTimes;
 use ww_tape::{
-    ClockTime, CutPolicy, EventFields, FinishState, Finished, IndexPolicy, PieceHead, PieceId, PieceIdent, Sticky, SyncPolicy, TapeWriter,
-    TrackDefOwned,
+    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, CutPolicy, Ends, EventFields, EventsDef, FinishState, Finished, IndexPolicy,
+    Magnitude, PieceHead, PieceId, PieceIdent, Ratio64, Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, SyncPolicy, TapeWriter,
+    TrackDefOwned, TrackKindOwned,
 };
 
-use crate::describe::{DescribeState, track_def_id};
-use crate::error::{Refused, StoreError, io};
+use crate::describe::{DescribeState, Scope, track_def_id};
+use crate::error::{CodecError, Refused, StoreError, io};
 use crate::layout::ResultDir;
-use crate::payload::EncodedPayloads;
+use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
 
 /// Most items in an events chunk (time-storage Q26).
 pub const CHUNK_ITEMS_MAX: u32 = 4096;
-/// Default bytes of payload after which an events chunk is sealed early.
+/// Default bytes of payload (events) or of sample values (series) after which a chunk is sealed.
 pub const CHUNK_BYTES_DEFAULT: usize = 1 << 20;
 /// Default size after which a piece is cut: 256 MiB.
 pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
+/// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
+const SEGMENT_BLOCK_BYTES: usize = 256;
 
 /// How a [ResultWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,11 +53,11 @@ pub struct ResultOptions {
     pub nonce: u64,
     pub sync: SyncPolicy,
     pub index: IndexPolicy,
-    /// When a piece is cut, checked before each chunk. An interval makes the bytes depend on time.
+    /// When a piece of any chain is cut, checked before each chunk. An interval makes the bytes depend on time.
     pub cut: CutPolicy,
     /// Items after which an events chunk is sealed, 1 to [CHUNK_ITEMS_MAX].
     pub chunk_items: u32,
-    /// Bytes of payload after which an events chunk is sealed.
+    /// Bytes of payload (events) or of sample values as stored in memory (series) after which a chunk is sealed.
     pub chunk_bytes: usize,
     /// API bundles of the item types, as (hash, bytes), written with `eventfull_core`'s own.
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
@@ -94,6 +103,8 @@ pub struct ResultFinished {
     pub state: FinishState,
     /// The pieces of the events chain, in order.
     pub events: Vec<Finished>,
+    /// The pieces of each series track's chain, in order, by track id.
+    pub series: BTreeMap<TrackId, Vec<Finished>>,
 }
 
 /// A track's items not sealed yet.
@@ -113,6 +124,16 @@ impl OpenChunk {
         self.flags.clear();
         self.lengths.clear();
         self.payload.clear();
+    }
+
+    /// Each item's payload, in order.
+    fn payloads(&self) -> impl Iterator<Item = &[u8]> {
+        let mut at = 0usize;
+        self.lengths.iter().map(move |&len| {
+            let from = at;
+            at += len as usize;
+            self.payload.get(from..at).expect("lengths add up to the payload bytes, pushed together")
+        })
     }
 }
 
@@ -143,8 +164,63 @@ impl EventTrack {
     }
 }
 
-/// The events chain: the piece being written and those before it.
+/// One series track being written, with its own chain.
+struct SeriesTrack {
+    id: u64,
+    number: u32,
+    clock: u32,
+    codec: Codec,
+    shape: SampleShape,
+    period: Ratio64,
+    /// Frames after which the open chunk is sealed
+    chunk_frames: u64,
+    /// Index of the open chunk's first sample
+    next_index: u64,
+    /// The segments so far, checked as they come; the last is the current one
+    timeline: SeriesTimeline,
+    buf: Box<dyn AnySeries>,
+    chain: Chain,
+}
+
+impl SeriesTrack {
+    fn segment(&self) -> SeriesSegment {
+        *self.timeline.segments().last().expect("a series track starts with its first segment")
+    }
+
+    /// Where the series' summaries start again at sample `index`, on its segment's grid.
+    fn start_at(&self, index: u64) -> Result<SeriesStart, StoreError> {
+        let first_tick = self
+            .timeline
+            .tick(index)
+            .ok_or(StoreError::Codec(CodecError::Series(ww_tape::SeriesError::TickOverflow { index })))?;
+        Ok(SeriesStart {
+            track_id: self.id,
+            track_number: self.number,
+            shape: self.shape,
+            first_item: index,
+            first_tick,
+            period: self.period,
+        })
+    }
+
+    /// Write segment `s` as a record of the track at its first sample's tick.
+    fn write_segment(&mut self, s: &SeriesSegment) -> Result<(), StoreError> {
+        let tick = s.first_tick(self.period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
+        let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let writer = self.chain.writer()?;
+        let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
+        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_seq(), &[self.clock]);
+        b.push(self.number, ClockTime::new(self.clock, tick), &[&item])
+            .map_err(|_full| StoreError::Refused(Refused::TooMany))?;
+        let len = b.finish();
+        writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
+        Ok(())
+    }
+}
+
+/// One chain of tape pieces: the piece being written and those before it.
 struct Chain {
+    scope: Scope,
     dir: PathBuf,
     /// None once the chain failed or ended
     writer: Option<TapeWriter>,
@@ -152,11 +228,80 @@ struct Chain {
     chunks: u64,
     started: Instant,
     finished: Vec<Finished>,
+    /// The describe set changed since it was last written to this chain; it is written before the next chunk or the
+    /// finish
+    describe_dirty: bool,
 }
 
 impl Chain {
+    /// Start a chain in `dir` (which must not exist) with its first piece.
+    fn create(dir: PathBuf, scope: Scope, id: ResultId, options: &ResultOptions) -> Result<Self, StoreError> {
+        std::fs::create_dir(&dir).map_err(io("creating a chain folder", &dir))?;
+        let mut writer = TapeWriter::create(&dir.join(piece_name(0)), options.sync)?;
+        writer.set_index_policy(options.index);
+        if let Scope::Series(_) = scope {
+            writer.set_alignment(ALIGNMENT);
+        }
+        let tape_id = id.to_tape();
+        writer.begin_piece(
+            &PieceHead {
+                ident: PieceIdent { id: PieceId::first(&tape_id), result: tape_id, seq: 0 },
+                prev: None,
+            },
+            &[],
+        )?;
+        Ok(Chain {
+            scope,
+            dir,
+            writer: Some(writer),
+            seq: 0,
+            chunks: 0,
+            started: Instant::now(),
+            finished: Vec::new(),
+            describe_dirty: true,
+        })
+    }
+
     fn writer(&mut self) -> Result<&mut TapeWriter, StoreError> {
         self.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))
+    }
+
+    fn cut_due(&mut self, c: &CutPolicy) -> Result<bool, StoreError> {
+        let bytes = self.writer()?.bytes();
+        Ok((c.bytes > 0 && bytes >= c.bytes)
+            || (c.chunks > 0 && self.chunks >= c.chunks)
+            || c.interval.is_some_and(|t: Duration| self.started.elapsed() >= t))
+    }
+
+    /// End the current piece as continued and start the next.
+    fn cut(&mut self) -> Result<(), StoreError> {
+        let next_path = self.dir.join(piece_name(self.seq + 1));
+        let current = self.writer.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        let (done, next) = current.cut(&next_path)?;
+        self.finished.push(done);
+        self.writer = Some(next);
+        self.seq += 1;
+        self.chunks = 0;
+        self.started = Instant::now();
+        Ok(())
+    }
+
+    /// Write the chain's describe set when it changed, with the newest records of its sticky tracks.
+    fn flush_describe(&mut self, describe: &DescribeState, sticky: &[Sticky<'_>]) -> Result<(), StoreError> {
+        if self.describe_dirty {
+            let writer = self.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+            for b in describe.blocks(self.scope, writer.next_seq(), sticky)? {
+                writer.write_block(&b)?;
+            }
+            self.describe_dirty = false;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, state: FinishState) -> Result<Vec<Finished>, StoreError> {
+        let writer = self.writer.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        self.finished.push(writer.finish_as(state)?);
+        Ok(self.finished)
     }
 }
 
@@ -168,8 +313,8 @@ pub struct ResultWriter {
     chain: Chain,
     /// Events tracks by number
     tracks: BTreeMap<u32, EventTrack>,
-    /// The describe set changed since it was last written; it is written before the next chunk or the finish
-    describe_dirty: bool,
+    /// Series tracks by number
+    series: BTreeMap<u32, SeriesTrack>,
 }
 
 impl ResultWriter {
@@ -184,35 +329,17 @@ impl ResultWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the result folder", dir.path())(e)),
         }
-        let events = dir.events();
-        std::fs::create_dir(&events).map_err(io("creating the events folder", &events))?;
-        let mut writer = TapeWriter::create(&events.join(piece_name(0)), options.sync)?;
-        writer.set_index_policy(options.index);
-        let tape_id = id.to_tape();
-        writer.begin_piece(
-            &PieceHead {
-                ident: PieceIdent { id: PieceId::first(&tape_id), result: tape_id, seq: 0 },
-                prev: None,
-            },
-            &[],
-        )?;
         let describe = DescribeState::new(run, options.embed_bundles.then_some(options.bundles.as_slice()))?;
+        let chain = Chain::create(dir.events(), Scope::Events, id, &options)?;
         let mut w = ResultWriter {
             dir,
             options,
             describe,
-            chain: Chain {
-                dir: events,
-                writer: Some(writer),
-                seq: 0,
-                chunks: 0,
-                started: Instant::now(),
-                finished: Vec::new(),
-            },
+            chain,
             tracks: BTreeMap::new(),
-            describe_dirty: true,
+            series: BTreeMap::new(),
         };
-        w.flush_describe()?;
+        w.flush_events_describe()?;
         Ok(w)
     }
 
@@ -221,17 +348,16 @@ impl ResultWriter {
         &self.dir
     }
 
-    /// Write the describe set when it changed since it was last written.
-    fn flush_describe(&mut self) -> Result<(), StoreError> {
-        if self.describe_dirty {
-            self.write_describe()?;
-            self.describe_dirty = false;
+    /// Mark every chain's describe set as changed.
+    fn describe_changed(&mut self) {
+        self.chain.describe_dirty = true;
+        for s in self.series.values_mut() {
+            s.chain.describe_dirty = true;
         }
-        Ok(())
     }
 
-    /// Write the describe set as it is now, with the newest item of each sticky track.
-    fn write_describe(&mut self) -> Result<(), StoreError> {
+    /// Write the events chain's describe set when it changed, with the newest item of each sticky track.
+    fn flush_events_describe(&mut self) -> Result<(), StoreError> {
         let sticky: Vec<Sticky<'_>> = self
             .tracks
             .values()
@@ -242,38 +368,43 @@ impl ResultWriter {
                     .map(|(at, item)| Sticky { track: t.number, at: ClockTime::new(t.clock, *at), item })
             })
             .collect();
-        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        for b in self.describe.blocks(writer.next_seq(), &sticky)? {
-            writer.write_block(&b)?;
-        }
-        Ok(())
+        self.chain.flush_describe(&self.describe, &sticky)
     }
 
     /// Add a clock; returns its number in the result's files, which [TrackDefOwned::clock] names. Refused when a
     /// clock with its key was added before.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
         let n = self.describe.add_clock(clock)?;
-        self.describe_dirty = true;
+        self.describe_changed();
         Ok(n)
     }
 
     /// Add a map between two clocks added before.
     pub fn add_map(&mut self, map: &ClockMap) -> Result<(), StoreError> {
         self.describe.add_map(map)?;
-        self.describe_dirty = true;
+        self.describe_changed();
         Ok(())
     }
 
-    /// Add an events track: ww_tape's definition (a new number, a clock added before) and whether its items are
-    /// spans and carry flags.
-    pub fn add_events_track(&mut self, def: &TrackDefOwned, kind: EventsDef) -> Result<(), StoreError> {
+    /// Refused when a track with `def`'s identity was added before.
+    fn check_new_identity(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = track_def_id(def).0;
-        if self.tracks.values().any(|t| t.id == id) {
+        if self.tracks.values().any(|t| t.id == id) || self.series.values().any(|t| t.id == id) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
+        Ok(id)
+    }
+
+    /// Add an events track: ww_tape's definition of kind events, with a new number and a clock added before.
+    pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<(), StoreError> {
+        let TrackKindOwned::Events(kind) = def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        };
+        let id = self.check_new_identity(def)?;
         self.describe.add_track(def)?;
         let number = def.number.0;
-        let mut t = EventTrack {
+        let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
+        let t = EventTrack {
             id,
             number,
             clock: def.clock.0,
@@ -282,13 +413,78 @@ impl ResultWriter {
             next_item: 0,
             last_start: None,
             open: OpenChunk::default(),
-            tree: EventTree::new(id, number, EventFields::default(), 0),
+            tree: EventTree::new(id, number, fields, 0),
             newest: None,
         };
-        t.tree = EventTree::new(id, number, t.fields(), 0);
         self.tracks.insert(number, t);
-        self.describe_dirty = true;
+        self.chain.describe_dirty = true;
         Ok(())
+    }
+
+    /// Add a series track: ww_tape's definition of kind series (sticky, its sample type in the definition), its first
+    /// sample's tick and the codec of its sample columns ([default_codec](crate::default_codec) gives the usual one).
+    /// The track gets a chain of its own.
+    pub fn add_series_track(&mut self, def: &TrackDefOwned, first_tick: Tick, codec: Codec) -> Result<(), StoreError> {
+        let TrackKindOwned::Series(series) = &def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        };
+        let number = def.number.0;
+        let series_err = |e| StoreError::Codec(CodecError::Series(e));
+        if !def.sticky {
+            return Err(series_err(ww_tape::SeriesError::Def("a series track is sticky")));
+        }
+        if def.item.is_some() {
+            return Err(series_err(ww_tape::SeriesError::Def(
+                "a series names its sample type in its definition, not as the item",
+            )));
+        }
+        if series.media.is_some() {
+            return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a result")));
+        }
+        let shape = series.shape;
+        // checks the element, channels and summaries as a decoded definition is checked
+        let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        ww_tape::SeriesDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
+        ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
+        let buf =
+            series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
+        let id = self.check_new_identity(def)?;
+        let mut timeline = SeriesTimeline::new(series.period);
+        timeline.push(SeriesSegment::start(0, first_tick.0, series.scale)).map_err(series_err)?;
+        let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
+        let chunk_frames = ((self.options.chunk_bytes as u64 * 8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        self.describe.add_track(def)?;
+        let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), &self.options)?;
+        let mut t = SeriesTrack {
+            id,
+            number,
+            clock: def.clock.0,
+            codec,
+            shape,
+            period: series.period,
+            chunk_frames,
+            next_index: 0,
+            timeline,
+            buf,
+            chain,
+        };
+        let first = t.segment();
+        Self::flush_series_describe(&self.describe, &mut t)?;
+        t.write_segment(&first)?;
+        let start = t.start_at(0)?;
+        let writer = t.chain.writer()?;
+        t.buf.restart_summaries(writer, Some(start))?;
+        self.series.insert(number, t);
+        Ok(())
+    }
+
+    /// Write a series chain's describe set when it changed, with the track's current segment.
+    fn flush_series_describe(describe: &DescribeState, t: &mut SeriesTrack) -> Result<(), StoreError> {
+        let s = t.segment();
+        let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let tick = s.first_tick(t.period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
+        let sticky = [Sticky { track: t.number, at: ClockTime::new(t.clock, tick), item: &item }];
+        t.chain.flush_describe(describe, &sticky)
     }
 
     /// Append an item to events track `track`: its start, end (the start for an instant), flags and payload. Items
@@ -323,13 +519,83 @@ impl ResultWriter {
         if full { self.seal(track) } else { Ok(()) }
     }
 
-    /// Seal every track's open chunk now, so its items are in the file (a live writer's flush).
-    pub fn seal_all(&mut self) -> Result<(), StoreError> {
-        let numbers: Vec<u32> = self.tracks.keys().copied().collect();
-        numbers.into_iter().try_for_each(|n| self.seal(n))
+    /// Append samples to series track `track`: whole frames (every channel of a sample, a complex value as its two
+    /// parts), interleaved, as numbers of the track's element at the current segment's scale.
+    pub fn push_samples<T: Sample + Send + 'static>(&mut self, track: u32, values: &[T]) -> Result<(), StoreError> {
+        let t = self.series.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
+        let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
+        let buf = t
+            .buf
+            .as_any_mut()
+            .downcast_mut::<SeriesBuf<T>>()
+            .ok_or(bad("samples of another type than the track's element"))?;
+        let lanes = buf.lanes;
+        if values.len() % lanes != 0 {
+            return Err(bad("not whole frames of the track's channels"));
+        }
+        let mut rest = values;
+        while !rest.is_empty() {
+            let t = self.series.get_mut(&track).expect("looked up above");
+            let open = t.buf.open_frames();
+            let room = usize::try_from(t.chunk_frames.saturating_sub(open)).unwrap_or(usize::MAX).max(1);
+            let take = room.min(rest.len() / lanes) * lanes;
+            let (now, later) = rest.split_at(take);
+            let buf = t.buf.as_any_mut().downcast_mut::<SeriesBuf<T>>().expect("the type was checked above");
+            buf.open.extend_from_slice(now);
+            rest = later;
+            if t.buf.open_frames() >= t.chunk_frames {
+                self.seal_series(track)?;
+            }
+        }
+        Ok(())
     }
 
-    /// Seal track `number`'s open chunk, cutting to a new piece first when the policy says so.
+    /// Start a new stretch of series track `track` after a gap or a restart: its next sample is at `tick`, on a new
+    /// grid, at the current scale. Refused when `tick` is not after the last sample.
+    pub fn series_gap(&mut self, track: u32, tick: Tick) -> Result<(), StoreError> {
+        self.new_segment(track, |s, next| SeriesSegment::start(next, tick.0, s.scale))
+    }
+
+    /// Change the scale of series track `track` from its next sample on, keeping its time grid: what a stored number
+    /// is worth in the sample type's unit (a prefix change of an autoranging device).
+    pub fn series_rescale(&mut self, track: u32, scale: Magnitude) -> Result<(), StoreError> {
+        self.new_segment(track, |s, next| s.rescaled(next, scale))
+    }
+
+    fn new_segment(&mut self, track: u32, make: impl FnOnce(&SeriesSegment, u64) -> SeriesSegment) -> Result<(), StoreError> {
+        self.seal_series(track)?;
+        let t = self.series.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
+        let current = t.segment();
+        let s = make(&current, t.next_index);
+        if s.scale == current.scale && s.same_grid(&current) {
+            return Ok(());
+        }
+        if t.next_index == current.first_index {
+            // no sample in the current segment: it gives way to the new one
+            return Err(StoreError::Refused(Refused::BadItem {
+                track,
+                why: "a new segment before any sample of the current one",
+            }));
+        }
+        t.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
+        t.chain.describe_dirty = true;
+        Self::flush_series_describe(&self.describe, t)?;
+        t.write_segment(&s)?;
+        let start = t.start_at(t.next_index)?;
+        let writer = t.chain.writer()?;
+        t.buf.restart_summaries(writer, Some(start))?;
+        Ok(())
+    }
+
+    /// Seal every track's open chunk now, so its items and samples are in the files (a live writer's flush).
+    pub fn seal_all(&mut self) -> Result<(), StoreError> {
+        let numbers: Vec<u32> = self.tracks.keys().copied().collect();
+        numbers.into_iter().try_for_each(|n| self.seal(n))?;
+        let numbers: Vec<u32> = self.series.keys().copied().collect();
+        numbers.into_iter().try_for_each(|n| self.seal_series(n))
+    }
+
+    /// Seal events track `number`'s open chunk, cutting to a new piece first when the policy says so.
     fn seal(&mut self, number: u32) -> Result<(), StoreError> {
         let Some(t) = self.tracks.get(&number) else {
             return Ok(());
@@ -337,22 +603,22 @@ impl ResultWriter {
         if t.open.starts.is_empty() {
             return Ok(());
         }
-        if self.cut_due()? {
-            self.cut()?;
+        if self.chain.cut_due(&self.options.cut)? {
+            self.cut_events()?;
         }
-        self.flush_describe()?;
+        self.flush_events_describe()?;
         let t = self.tracks.get_mut(&number).expect("looked up above");
         let ends = (t.kind.ends == Ends::Spans).then_some(t.open.ends.as_slice());
         let flags = t.kind.flags.then_some(t.open.flags.as_slice());
-        let times = EncodedTimes::encode(&t.open.starts, ends, flags).map_err(StoreError::Times)?;
-        let payloads = EncodedPayloads::encode(&t.open.lengths, &t.open.payload);
+        let times = EncodedTimes::encode(&t.open.starts, ends, flags).map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
+        let payloads = EncodedPayloads::encode(t.open.payloads()).map_err(|e| StoreError::Codec(CodecError::Payloads(e)))?;
         let head = times.head.chunk_head(t.id, t.number, t.next_item);
         let columns: Vec<_> = times.columns().chain(payloads.columns()).collect();
-        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        writer.write_chunk(&head, &columns)?;
         self.chain.chunks += 1;
+        let writer = self.chain.writer()?;
+        writer.write_chunk(&head, &columns)?;
         for ((s, e), f) in t.open.starts.iter().zip(&t.open.ends).zip(&t.open.flags) {
-            t.tree.push(*s, *e, *f).map_err(StoreError::Summary)?;
+            t.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
         }
         for b in t.tree.take_blocks() {
             writer.defer_block(b)?;
@@ -362,19 +628,47 @@ impl ResultWriter {
         Ok(())
     }
 
-    fn cut_due(&mut self) -> Result<bool, StoreError> {
-        let c = self.options.cut;
-        let bytes = self.chain.writer()?.bytes();
-        Ok((c.bytes > 0 && bytes >= c.bytes)
-            || (c.chunks > 0 && self.chain.chunks >= c.chunks)
-            || c.interval.is_some_and(|t: Duration| self.chain.started.elapsed() >= t))
+    /// Seal series track `number`'s open chunk, cutting its chain to a new piece first when the policy says so.
+    fn seal_series(&mut self, number: u32) -> Result<(), StoreError> {
+        let Some(t) = self.series.get_mut(&number) else {
+            return Ok(());
+        };
+        let frames = t.buf.open_frames();
+        if frames == 0 {
+            return Ok(());
+        }
+        if t.chain.cut_due(&self.options.cut)? {
+            let writer = t.chain.writer()?;
+            t.buf.restart_summaries(writer, None)?;
+            t.chain.cut()?;
+            t.chain.describe_dirty = true;
+            let start = t.start_at(t.next_index)?;
+            let writer = t.chain.writer()?;
+            t.buf.restart_summaries(writer, Some(start))?;
+        }
+        Self::flush_series_describe(&self.describe, t)?;
+        let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
+        let (first_tick, last_tick) = t.timeline.chunk_ticks(t.next_index, count).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
+        let at = SealAt {
+            track_id: t.id,
+            track_number: t.number,
+            first_item: t.next_index,
+            first_tick,
+            last_tick,
+            codec: t.codec,
+        };
+        let writer = t.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        t.buf.seal(writer, &at)?;
+        t.chain.chunks += 1;
+        t.next_index += frames;
+        Ok(())
     }
 
-    /// End every track's item tree in the current piece.
+    /// End every events track's item tree in the current piece of the events chain.
     fn finish_trees(&mut self) -> Result<(), StoreError> {
         let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         for t in self.tracks.values_mut() {
-            t.tree.finish().map_err(StoreError::Summary)?;
+            t.tree.finish().map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
             for b in t.tree.take_blocks() {
                 writer.defer_block(b)?;
             }
@@ -382,33 +676,27 @@ impl ResultWriter {
         Ok(())
     }
 
-    /// End the current piece as continued and start the next, with new item trees and the describe set with the
-    /// newest sticky items.
-    fn cut(&mut self) -> Result<(), StoreError> {
+    /// End the current piece of the events chain and start the next, with new item trees and the describe set with
+    /// the newest sticky items.
+    fn cut_events(&mut self) -> Result<(), StoreError> {
         self.finish_trees()?;
-        let next_path = self.chain.dir.join(piece_name(self.chain.seq + 1));
-        let current = self.chain.writer.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        let (done, next) = current.cut(&next_path)?;
-        self.chain.finished.push(done);
-        self.chain.writer = Some(next);
-        self.chain.seq += 1;
-        self.chain.chunks = 0;
-        self.chain.started = Instant::now();
+        self.chain.cut()?;
         for t in self.tracks.values_mut() {
             t.tree = EventTree::new(t.id, t.number, t.fields(), t.next_item);
         }
         if self.tracks.values().any(|t| t.newest.is_some()) {
-            self.describe_dirty = true;
+            self.chain.describe_dirty = true;
         }
         Ok(())
     }
 
-    /// Seal everything and end the result as complete: every piece finished, the last renamed to its final name.
+    /// Seal everything and end the result as complete: every piece of every chain finished, the last ones renamed to
+    /// their final names.
     pub fn finish(self) -> Result<ResultFinished, StoreError> {
         self.end(FinishState::Complete, None)
     }
 
-    /// Seal everything written so far and end the result as aborted, with `reason` in its describe set.
+    /// Seal everything written so far and end the result as aborted, with `reason` in every chain's describe set.
     pub fn abort(self, reason: &str) -> Result<ResultFinished, StoreError> {
         self.end(FinishState::Aborted, Some(reason))
     }
@@ -418,12 +706,17 @@ impl ResultWriter {
         self.finish_trees()?;
         if let Some(reason) = reason {
             self.describe.add_abort(reason)?;
-            self.describe_dirty = true;
+            self.describe_changed();
         }
-        self.flush_describe()?;
-        let writer = self.chain.writer.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        let last = writer.finish_as(state)?;
-        self.chain.finished.push(last);
-        Ok(ResultFinished { dir: self.dir, state, events: self.chain.finished })
+        self.flush_events_describe()?;
+        let mut series = BTreeMap::new();
+        for mut t in std::mem::take(&mut self.series).into_values() {
+            let writer = t.chain.writer()?;
+            t.buf.restart_summaries(writer, None)?;
+            Self::flush_series_describe(&self.describe, &mut t)?;
+            series.insert(TrackId(t.id), t.chain.finish(state)?);
+        }
+        let events = self.chain.finish(state)?;
+        Ok(ResultFinished { dir: self.dir, state, events, series })
     }
 }

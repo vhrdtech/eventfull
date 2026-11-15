@@ -78,8 +78,8 @@ fn an_aborted_run_keeps_its_items_and_reason() {
         .expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(100, 1);
-    let (def, kind, items) = &tracks[0];
-    w.add_events_track(def, *kind).expect("track");
+    let (def, items) = &tracks[0];
+    w.add_events_track(def).expect("track");
     for it in items {
         w.push(1, eventfull_time::Tick(it.start), eventfull_time::Tick(it.end), it.flags, &it.payload)
             .expect("push");
@@ -101,11 +101,14 @@ fn the_writer_refuses_items_out_of_rule() {
         .expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(1, 1);
-    let (def, kind, _) = &tracks[0];
-    w.add_events_track(def, *kind).expect("track");
+    let (def, _) = &tracks[0];
+    w.add_events_track(def).expect("track");
     let refused = |r: Result<(), StoreError>| matches!(r, Err(StoreError::Refused(_)));
-    assert!(refused(w.add_events_track(def, *kind)), "the same number twice");
-    assert!(refused(w.add_events_track(&common::track(9, 7, "x", "a"), *kind)), "a clock not added");
+    assert!(refused(w.add_events_track(def)), "the same number twice");
+    assert!(
+        refused(w.add_events_track(&common::track(9, 7, "x", "a", eventfull_core::EventsDef::INSTANTS))),
+        "a clock not added"
+    );
     w.push(1, Tick(10), Tick(10), 0, b"a").expect("push");
     assert!(refused(w.push(1, Tick(9), Tick(9), 0, b"b")), "before the item before");
     assert!(refused(w.push(1, Tick(11), Tick(12), 0, b"b")), "a span on a track of instants");

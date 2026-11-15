@@ -23,16 +23,37 @@ pub enum StoreError {
     Describe(ww_tape::DescribeError),
     /// A record doesn't encode or decode.
     Encode(shrink_wrap::Error),
-    /// A chunk's times don't encode.
-    Times(ww_tape::times::EncodeError),
-    /// A chunk's times don't read.
-    TimesRead(ww_tape::times::TimesError),
-    /// A summary tree refused an item.
-    Summary(ww_tape::SummaryError),
+    /// A ww_tape codec refused a chunk's columns, a summary or a series segment.
+    Codec(CodecError),
     /// A clock record names a clock `eventfull_time` refuses.
     Clock(ClockError),
     /// The call breaks a rule of the writer or reader.
     Refused(Refused),
+}
+
+/// Why a ww_tape codec refused a chunk's columns, a summary or a series segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodecError {
+    /// A chunk's times don't encode.
+    Times(ww_tape::times::EncodeError),
+    /// A chunk's times don't read.
+    TimesRead(ww_tape::times::TimesError),
+    /// A chunk's payloads don't encode.
+    Payloads(ww_tape::payloads::EncodeError),
+    /// A chunk's payloads don't read.
+    PayloadsRead(ww_tape::payloads::PayloadsError),
+    /// A sample column doesn't encode or decode.
+    Samples(ww_tape::SampleError),
+    /// A series definition, segment or chunk breaks a rule of ww_tape's series.
+    Series(ww_tape::SeriesError),
+    /// A summary tree refused an item.
+    Summary(ww_tape::SummaryError),
+}
+
+impl From<CodecError> for StoreError {
+    fn from(e: CodecError) -> Self {
+        StoreError::Codec(e)
+    }
 }
 
 /// A call the writer or reader refuses.
@@ -50,8 +71,10 @@ pub enum Refused {
     BadMap,
     /// Track number 0, or a number or identity already used.
     TrackNumberTaken { number: u32 },
-    /// No events track has this number.
+    /// No track of the kind the call is for has this number.
     UnknownTrack { number: u32 },
+    /// A track definition whose kind the call isn't for: a series given as events, or the other way.
+    WrongKind { number: u32 },
     /// The result holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
     /// An item that breaks its track's rules: a start before the previous item's, an end before the start, a span on
@@ -72,9 +95,7 @@ impl core::fmt::Display for StoreError {
             StoreError::Block(e) => write!(f, "reading a block: {e:?}"),
             StoreError::Describe(e) => write!(f, "describe set: {e}"),
             StoreError::Encode(e) => write!(f, "encoding or decoding a record: {e:?}"),
-            StoreError::Times(e) => write!(f, "encoding a chunk's times: {e}"),
-            StoreError::TimesRead(e) => write!(f, "reading a chunk's times: {e}"),
-            StoreError::Summary(e) => write!(f, "summary tree: {e:?}"),
+            StoreError::Codec(e) => write!(f, "codec: {e:?}"),
             StoreError::Clock(e) => write!(f, "clock: {e}"),
             StoreError::Refused(r) => write!(f, "refused: {r:?}"),
         }
@@ -87,8 +108,6 @@ impl std::error::Error for StoreError {
             StoreError::Io { error, .. } => Some(error),
             StoreError::Write(e) => Some(e),
             StoreError::Read(e) => Some(e.as_ref()),
-            StoreError::Times(e) => Some(e),
-            StoreError::TimesRead(e) => Some(e),
             StoreError::Clock(e) => Some(e),
             _ => None,
         }

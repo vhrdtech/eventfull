@@ -7,3 +7,4 @@ mod cut;
 mod determinism;
 mod round_trip;
 mod salvage;
+mod series;

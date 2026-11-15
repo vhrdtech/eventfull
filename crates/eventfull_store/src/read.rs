@@ -7,21 +7,30 @@
 //!
 //! [ReadMode::Prefix], the default, trusts each piece's index and stops a piece at its first bad block.
 //! [ReadMode::Salvage] walks every byte instead ([Recovery::Resync]): it reads on after damage, takes chunk blocks
-//! whose payload is damaged but whose head is good, and marks the items that may be wrong ([EventItem::suspect]).
+//! whose payload is damaged but whose head is good, and marks the items that may be wrong ([EventItem::suspect],
+//! [SampleRun::suspect]).
+//!
+//! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records of its chain,
+//! and read as runs of consecutive samples ([ChainReader::samples]). A [ResultReader] opens every chain of a result.
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_time::TickSpan;
 use ww_tape::index::IndexEntry;
+use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
 use ww_tape::times::EventTimes;
-use ww_tape::{Block, BlockKind, ByteSource, FileBlocks, FileError, FinishState, PieceInfo, Recovery, TapeReader};
+use ww_tape::{
+    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape, Samples,
+    SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
+};
 
 use crate::describe::Described;
-use crate::error::{Refused, StoreError};
-use crate::payload::Payloads;
+use crate::error::{CodecError, Refused, StoreError};
+use crate::layout::ResultDir;
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,6 +93,17 @@ pub struct EventItem {
     pub suspect: bool,
 }
 
+/// Consecutive samples of a series track, frames interleaved as they were written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleRun<T> {
+    /// Index of the first sample in the track.
+    pub first_index: u64,
+    /// Every channel of each sample, a complex value as its two parts.
+    pub values: Vec<T>,
+    /// Read from a damaged column ([ReadMode::Salvage]): may be wrong.
+    pub suspect: bool,
+}
+
 /// The pieces of one chain, see the [module docs](self).
 pub struct ChainReader<S> {
     sources: Vec<TapeReader<S>>,
@@ -94,6 +114,8 @@ pub struct ChainReader<S> {
     described: Described,
     /// Chunks of every track by identity id, by first item
     chunks: BTreeMap<u64, Vec<ChunkRef>>,
+    /// Records of every track by number, as (tick, item), in the order found: record blocks and sticky repeats
+    records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
     damage: Vec<Damage>,
 }
 
@@ -168,6 +190,7 @@ where
             report,
             described: Described::default(),
             chunks: BTreeMap::new(),
+            records: BTreeMap::new(),
             damage: Vec::new(),
         };
         match mode {
@@ -193,9 +216,13 @@ where
                 match e.kind {
                     BlockKind::Describe => {
                         let block = src.read_block(at.piece, e, &mut buf).map_err(read_err)?;
-                        take_describe(&mut self.described, &block)?;
+                        take_describe(&mut self.described, &mut self.records, &block)?;
                     }
-                    BlockKind::Events => {
+                    BlockKind::Records => {
+                        let block = src.read_block(at.piece, e, &mut buf).map_err(read_err)?;
+                        take_records(&mut self.records, &block)?;
+                    }
+                    BlockKind::Events | BlockKind::Series => {
                         self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e));
                     }
                     _ => {}
@@ -241,8 +268,9 @@ where
                     damage.push(Damage { source: at.source, offset, len: block.len() as u64 });
                 }
                 match block.kind {
-                    BlockKind::Describe => take_describe(&mut self.described, &block)?,
-                    BlockKind::Events => {
+                    BlockKind::Describe => take_describe(&mut self.described, &mut self.records, &block)?,
+                    BlockKind::Records => take_records(&mut self.records, &block)?,
+                    BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
                             self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, &e));
                         }
@@ -321,6 +349,117 @@ where
         Ok(out)
     }
 
+    /// The records of the track numbered `number`, as (tick, item), in the order found.
+    pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {
+        self.records.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// The definition of series track `track`: its number, shape and the series definition's period.
+    fn series_def(&self, track: TrackId) -> Result<(u32, SampleShape, ww_tape::Ratio64), StoreError> {
+        let def = self
+            .described
+            .track_by_id(track)
+            .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
+        match &def.kind {
+            TrackKindOwned::Series(s) => Ok((def.number.0, s.shape, s.period)),
+            _ => Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 })),
+        }
+    }
+
+    /// The segments of series track `track` from its records, checked; the records that failed a check are left out
+    /// and their errors returned beside the timeline.
+    pub fn series_timeline(&self, track: TrackId) -> Result<(SeriesTimeline, Vec<SeriesError>), StoreError> {
+        let (number, _, period) = self.series_def(track)?;
+        Ok(SeriesTimeline::from_records(
+            period,
+            self.records(number).iter().map(|(t, item)| (*t, item.as_slice())),
+        ))
+    }
+
+    /// Samples of series track `track` whose indexes are in `range` (all of them for None), as runs of consecutive
+    /// samples: a sample missing from the chain (a cut, a lost chunk) ends a run. `T` is the scalar of the track's
+    /// element.
+    pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<Vec<SampleRun<T>>, StoreError> {
+        let (_, shape, _) = self.series_def(track)?;
+        let lanes = shape
+            .lanes()
+            .and_then(|l| usize::try_from(l).ok())
+            .ok_or(StoreError::Codec(CodecError::Samples(ww_tape::SampleError::BadShape)))?;
+        let range = range.unwrap_or(0..u64::MAX);
+        let mut runs: Vec<SampleRun<T>> = Vec::new();
+        let mut buf = Vec::new();
+        let mut next = range.start;
+        for c in self.chunks(track) {
+            let from = c.first_item.max(next);
+            let to = c.end_item().min(range.end);
+            if from >= to {
+                continue;
+            }
+            let Some((values, suspect)) = self.read_samples::<T>(c, shape, lanes, from - c.first_item, to - from, &mut buf)? else {
+                continue;
+            };
+            match runs.last_mut() {
+                Some(r) if r.first_index + (r.values.len() / lanes) as u64 == from && r.suspect == suspect => r.values.extend(values),
+                _ => runs.push(SampleRun { first_index: from, values, suspect }),
+            }
+            next = to;
+        }
+        Ok(runs)
+    }
+
+    /// `count` samples from sample `skip` of chunk `c`; None for a chunk a salvaging read can't decode.
+    fn read_samples<T: Sample>(
+        &self,
+        c: &ChunkRef,
+        shape: SampleShape,
+        lanes: usize,
+        skip: u64,
+        count: u64,
+        buf: &mut Vec<u8>,
+    ) -> Result<Option<(Vec<T>, bool)>, StoreError> {
+        let Some(block) = self.read_block(c, buf)? else { return Ok(None) };
+        let salvage = self.mode == ReadMode::Salvage;
+        let Some(chunk) = block.chunk() else { return Ok(None) };
+        let samples_err = |e| StoreError::Codec(CodecError::Samples(e));
+        let Some(column) = chunk.columns().find(|col| col.kind == ColumnKind::Samples) else {
+            return if salvage {
+                Ok(None)
+            } else {
+                Err(samples_err(ww_tape::SampleError::BadLength { len: 0 }))
+            };
+        };
+        let suspect = !block.is_intact() || chunk.column_damaged(&column);
+        let total = usize::try_from(chunk.head().count).expect("a chunk counts at most u32::MAX samples");
+        let decoded = Samples::of(&column, shape, total).and_then(|samples| {
+            let n = usize::try_from(count).map_err(|_e| ww_tape::SampleError::OutOfRange)?;
+            let first = usize::try_from(skip).map_err(|_e| ww_tape::SampleError::OutOfRange)?;
+            let mut out = vec![T::default(); n.checked_mul(lanes).ok_or(ww_tape::SampleError::BadShape)?];
+            samples.decode(first, &mut out).map(|()| out)
+        });
+        match decoded {
+            Ok(values) => Ok(Some((values, suspect))),
+            Err(_) if salvage => Ok(None),
+            Err(e) => Err(samples_err(e)),
+        }
+    }
+
+    /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage] (None when not even that
+    /// reads).
+    fn read_block<'b>(&self, c: &ChunkRef, buf: &'b mut Vec<u8>) -> Result<Option<Block<'b>>, StoreError> {
+        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+        let src = self.sources.get(at.source).expect("pieces name sources of this reader");
+        buf.resize(c.len as usize, 0);
+        src.source().read_at(c.offset, buf).map_err(|e| StoreError::Read(Box::new(SourceFailure(e))))?;
+        match (Block::read(buf), self.mode) {
+            (Ok(b), _) => Ok(Some(b)),
+            (Err(_), ReadMode::Salvage) => Ok(Block::salvage(buf).ok()),
+            (Err(error), ReadMode::Prefix) => Err(StoreError::Read(Box::new(ww_tape::ReadError::<SourceFailure<S::Error>>::Block {
+                offset: c.offset,
+                error,
+            }))),
+        }
+    }
+
     fn read_chunk(
         &self,
         c: &ChunkRef,
@@ -329,23 +468,7 @@ where
         range: Option<TickSpan>,
         out: &mut Vec<EventItem>,
     ) -> Result<(), StoreError> {
-        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
-        let src = self.sources.get(at.source).expect("pieces name sources of this reader");
-        buf.resize(c.len as usize, 0);
-        src.source().read_at(c.offset, buf).map_err(|e| StoreError::Read(Box::new(SourceFailure(e))))?;
-        let block = match (Block::read(buf), self.mode) {
-            (Ok(b), _) => b,
-            (Err(_), ReadMode::Salvage) => match Block::salvage(buf) {
-                Ok(b) => b,
-                Err(_) => return Ok(()),
-            },
-            (Err(error), ReadMode::Prefix) => {
-                return Err(StoreError::Read(Box::new(ww_tape::ReadError::<SourceFailure<S::Error>>::Block {
-                    offset: c.offset,
-                    error,
-                })));
-            }
-        };
+        let Some(block) = self.read_block(c, buf)? else { return Ok(()) };
         let Some(chunk) = block.chunk() else { return Ok(()) };
         let times = if block.is_intact() {
             EventTimes::read(&chunk)
@@ -355,10 +478,18 @@ where
         let times = match times {
             Ok(t) => t,
             Err(_) if !block.is_intact() => return Ok(()),
-            Err(e) => return Err(StoreError::TimesRead(e)),
+            Err(e) => return Err(StoreError::Codec(CodecError::TimesRead(e))),
         };
         let n = times.len();
-        let payloads = Payloads::read(&chunk, n);
+        let payloads = match if block.is_intact() {
+            Payloads::read(&chunk)
+        } else {
+            Payloads::salvage(&chunk)
+        } {
+            Ok(p) => p.map(|p| p.iter().map(|item| (item.bytes.to_vec(), item.suspect)).collect::<Vec<_>>()),
+            Err(_) if !block.is_intact() => Some(vec![(Vec::new(), true); n]),
+            Err(e) => return Err(StoreError::Codec(CodecError::PayloadsRead(e))),
+        };
         let first_item = chunk.head().first_item;
         let from = usize::try_from(skip).unwrap_or(usize::MAX).min(n);
         for i in from..n {
@@ -368,8 +499,10 @@ where
             {
                 continue;
             }
-            let (payload, payload_suspect) = match &payloads {
-                Some(p) => (p.get(i).to_vec(), p.is_suspect(i)),
+            let (payload, payload_suspect) = match payloads.as_ref().map(|p| p.get(i)) {
+                Some(Some((bytes, suspect))) => (bytes.clone(), *suspect),
+                // a chunk whose payload columns hold fewer items than its times
+                Some(None) => (Vec::new(), true),
                 None => (Vec::new(), false),
             };
             out.push(EventItem {
@@ -398,14 +531,30 @@ fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
     }
 }
 
-/// Take a describe block's records: describe records into `d`, the sticky records after them as each track's newest.
-fn take_describe(d: &mut Described, block: &Block<'_>) -> Result<(), StoreError> {
+/// Records of every track by number, as (tick, item).
+type TrackRecords = BTreeMap<u32, Vec<(i64, Vec<u8>)>>;
+
+/// Take a describe block's records: describe records into `d`, the sticky records after them as each track's newest
+/// and among its records.
+fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
         if r.track == ww_tape::DESCRIBE_TRACK {
             d.take(r.item)?;
         } else if let Some(at) = r.at {
             d.sticky.insert(r.track, (at.ticks, r.item.to_vec()));
+            records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
+        }
+    }
+    Ok(())
+}
+
+/// Take a record block's records of every track.
+fn take_records(records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+    for r in block.records() {
+        let r = r.map_err(StoreError::Block)?;
+        if let Some(at) = r.at {
+            records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
         }
     }
     Ok(())
@@ -420,5 +569,24 @@ impl ChainReader<std::fs::File> {
             .map(|p| std::fs::File::open(p).map_err(crate::error::io("opening a piece", p)))
             .collect::<Result<Vec<_>, _>>()?;
         Self::open(sources, mode)
+    }
+}
+
+/// Every chain of one result: the events chain and each series track's.
+pub struct ResultReader {
+    pub events: ChainReader<std::fs::File>,
+    /// The chain of each series track, by track id.
+    pub series: BTreeMap<TrackId, ChainReader<std::fs::File>>,
+}
+
+impl ResultReader {
+    /// Read the chains of the result in `dir`: its events chain and every folder named as a series track's.
+    pub fn open(dir: &ResultDir, mode: ReadMode) -> Result<Self, StoreError> {
+        let events = ChainReader::open_dir(&dir.events(), mode)?;
+        let mut series = BTreeMap::new();
+        for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
+            series.insert(id, ChainReader::open_dir(&path, mode)?);
+        }
+        Ok(ResultReader { events, series })
     }
 }
