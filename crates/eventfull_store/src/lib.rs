@@ -12,6 +12,7 @@
 //! ([read](mod@read)), opening piece files only while it reads them ([sources]).
 //! A piece being written is `<seq>.wwt.partial` until it is finished.
 
+mod chain;
 pub mod describe;
 mod error;
 pub mod layout;
