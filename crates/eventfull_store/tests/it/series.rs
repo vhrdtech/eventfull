@@ -1,5 +1,5 @@
-//! Series tracks: a result of events and two series round-trips, writes the same bytes twice, and a series piece cut
-//! at every byte reads its longest good prefix.
+//! Series tracks: a result of events and two series round-trips, writes the same bytes twice, keeps its segments
+//! and summaries, and reads what damage left.
 
 use std::path::Path;
 
@@ -34,7 +34,7 @@ fn series_track(number: u32, clock: u32, label: &str, shape: SampleShape, period
 }
 
 /// Millivolts on the host clock at 48 kHz, as fixed-point `i32`, with a gap and a change to microvolts.
-fn voltage() -> TrackDefOwned {
+pub fn voltage() -> TrackDefOwned {
     series_track(10, 1, "adc.v", SampleShape::scalar(Element::I32), period_48k(), Magnitude::pow10(-3))
 }
 
@@ -51,7 +51,7 @@ fn iq() -> TrackDefOwned {
 }
 
 /// A seeded ramp of `n` values that wraps inside `T`'s range.
-fn wave_i32(n: usize, seed: i32) -> Vec<i32> {
+pub fn wave_i32(n: usize, seed: i32) -> Vec<i32> {
     (0..n as i32).map(|i| (i.wrapping_mul(37) + seed).rem_euclid(20_000) - 10_000).collect()
 }
 
@@ -70,7 +70,7 @@ impl Volts {
     }
 }
 
-const V_START: i64 = 1_000_000;
+pub const V_START: i64 = 1_000_000;
 const V_GAP: i64 = 900_000_000;
 
 /// Write a result of the [common::workloads] and the two series; returns what was written.
@@ -100,7 +100,7 @@ fn small_chunks() -> ResultOptions {
     o
 }
 
-fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
+pub fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(def)
 }
 
@@ -239,44 +239,6 @@ fn a_series_chain_cut_at_its_head_keeps_its_segments() {
         timeline.tick(5999),
         Some(V_GAP + period_48k().apply_rounded(1999, ww_tape::Rounding::Floor).expect("fits"))
     );
-}
-
-#[test]
-fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
-    o.chunk_bytes = 256;
-    o.embed_bundles = false;
-    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
-    let mut w = common::start(root.path(), 3, o);
-    let def = voltage();
-    w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
-    let values = wave_i32(600, 4);
-    w.push_samples(10, &values).expect("samples");
-    let done = w.finish().expect("finish");
-    let pieces = &done.series[&id(&def)];
-    assert_eq!(pieces.len(), 1);
-    let bytes = std::fs::read(&pieces[0].path).expect("read");
-    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
-    let chunks = full.chunks(id(&def)).to_vec();
-    assert!(chunks.len() > 5, "{} chunks", chunks.len());
-    for len in 0..bytes.len() {
-        let whole = chunks
-            .iter()
-            .take_while(|c| c.offset + u64::from(c.len) <= len as u64)
-            .map(|c| c.count)
-            .sum::<u64>() as usize;
-        let r = ChainReader::from_bytes(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
-        let got = match r.samples::<i32>(id(&def), None) {
-            Ok(read) => {
-                assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
-                read.runs.into_iter().flat_map(|run| run.values).collect::<Vec<_>>()
-            }
-            Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::UnknownTrackId { .. })) => Vec::new(),
-            Err(e) => panic!("cut at {len}: {e}"),
-        };
-        assert_eq!(got, values[..whole], "cut at byte {len} of {}", bytes.len());
-    }
 }
 
 #[test]

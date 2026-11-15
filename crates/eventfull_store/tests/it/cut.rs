@@ -1,8 +1,12 @@
-//! A piece file cut at every byte reads its longest good prefix: every chunk that lies wholly before the cut.
+//! A piece file cut at every byte reads its longest good prefix: every chunk that lies wholly before the cut, for
+//! events and series chains.
 
-use eventfull_store::{ChainReader, ReadMode, StoreError};
+use eventfull_store::{ChainReader, ReadMode, ResultOptions, StoreError, default_codec};
+use eventfull_time::Tick;
+use ww_tape::Element;
 
 use crate::common::{self, Written};
+use crate::series::{V_START, id, voltage, wave_i32};
 
 fn options() -> eventfull_store::ResultOptions {
     let mut o = eventfull_store::ResultOptions::deterministic();
@@ -92,5 +96,43 @@ fn the_last_piece_of_a_chain_cut_at_every_byte() {
             expected(&full, &written, base as u64, len as u64),
             "cut at byte {len} of the last piece"
         );
+    }
+}
+
+#[test]
+fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_bytes = 256;
+    o.embed_bundles = false;
+    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
+    let mut w = common::start(root.path(), 3, o);
+    let def = voltage();
+    w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
+    let values = wave_i32(600, 4);
+    w.push_samples(10, &values).expect("samples");
+    let done = w.finish().expect("finish");
+    let pieces = &done.series[&id(&def)];
+    assert_eq!(pieces.len(), 1);
+    let bytes = std::fs::read(&pieces[0].path).expect("read");
+    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let chunks = full.chunks(id(&def)).to_vec();
+    assert!(chunks.len() > 5, "{} chunks", chunks.len());
+    for len in 0..bytes.len() {
+        let whole = chunks
+            .iter()
+            .take_while(|c| c.offset + u64::from(c.len) <= len as u64)
+            .map(|c| c.count)
+            .sum::<u64>() as usize;
+        let r = ChainReader::from_bytes(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
+        let got = match r.samples::<i32>(id(&def), None) {
+            Ok(read) => {
+                assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
+                read.runs.into_iter().flat_map(|run| run.values).collect::<Vec<_>>()
+            }
+            Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::UnknownTrackId { .. })) => Vec::new(),
+            Err(e) => panic!("cut at {len}: {e}"),
+        };
+        assert_eq!(got, values[..whole], "cut at byte {len} of {}", bytes.len());
     }
 }
