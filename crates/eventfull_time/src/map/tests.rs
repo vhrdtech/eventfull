@@ -142,3 +142,15 @@ fn a_slope_past_u64_is_refused_or_refitted_with_its_error() {
         Err(ComposeError::SlopeOverflow { first: 0, second: 0 })
     );
 }
+
+#[test]
+fn a_path_names_its_clocks() {
+    let ab = ClockMap::offset(A, B, Tick(0), Tick(10));
+    let bc = ClockMap::new(B, C, vec![seg(0, None, 0, 1000, 1, 1)]).expect("valid");
+    let path = MapPath::compose(&ab, core::slice::from_ref(&bc), Refit::Refuse).expect("composes");
+    assert_eq!(path.clocks(), &[A, B, C]);
+    assert_eq!(
+        path.map().convert(At::new(A, Tick(1)), Rounding::Floor),
+        Ok(Mapped { at: At::new(C, Tick(11_000)), error: 1 })
+    );
+}

@@ -408,6 +408,37 @@ impl ClockMap {
     }
 }
 
+/// A map along a path of clocks, composed, with the clocks it passed: a conversion through it can say which maps it
+/// used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapPath {
+    clocks: Vec<ClockKey>,
+    map: ClockMap,
+}
+
+impl MapPath {
+    /// `first`, then each of `rest` in order, composed by [ClockMap::then].
+    pub fn compose(first: &ClockMap, rest: &[ClockMap], refit: Refit) -> Result<MapPath, ComposeError> {
+        let mut clocks = alloc::vec![first.from, first.to];
+        let mut map = first.clone();
+        for next in rest {
+            map = map.then(next, refit)?;
+            clocks.push(next.to);
+        }
+        Ok(MapPath { clocks, map })
+    }
+
+    /// The clocks from source to target, every hop included.
+    pub fn clocks(&self) -> &[ClockKey] {
+        &self.clocks
+    }
+
+    /// The composed map.
+    pub fn map(&self) -> &ClockMap {
+        &self.map
+    }
+}
+
 /// The outward image of the instant at `a`: `[floor, ceil)` of its line value.
 fn instant_image(s: &MapSegment, a: Tick) -> Option<TickSpan> {
     TickSpan::new(s.map(a, Rounding::Floor)?, s.map(a, Rounding::Ceil)?)
