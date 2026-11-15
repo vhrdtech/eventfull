@@ -1,0 +1,40 @@
+[package]
+name = "eventfull_core"
+description = "The contract of eventfull: track identity and definitions, results, run records, user items and ops as wire_weaver types"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types (docs/evolution/versions.md in wire_weaver): w0, the design line, until the store rework
+# settles; `just api-check` passes on it and keeps no snapshot
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+default = ["std"]
+std = ["shrink_wrap/std", "exact_units/std", "ww_version/std", "dep:sha2"]
+
+[dependencies]
+eventfull_time = { workspace = true }
+exact_units = { workspace = true, features = ["shrink_wrap"] }
+shrink_wrap = { workspace = true }
+sha2 = { version = "0.10", optional = true }
+ww_version = { workspace = true }
+
+[build-dependencies]
+# build.rs: the crate's own bundle and ApiHash
+wire_weaver_core = { workspace = true }
+ww_self = { workspace = true }
+
+[dev-dependencies]
+# tests/evolution.rs: the wire_weaver evolution check
+wire_weaver_core = { workspace = true }
+wire_weaver_evolution = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

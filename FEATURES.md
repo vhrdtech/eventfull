@@ -38,17 +38,20 @@ by IOWeaver" rather than "verified here".
 
 | Crate | Role |
 |---|---|
-| `eventfull_core` | Time-series event storage: tracks, timeline (a synced set of tracks), segmentation for fast zoomed-out iteration, repeating-sequence detection, a channel-based non-blocking sink. No UI dependency. |
+| `eventfull_core` | The contract: track identity and definitions, results, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
+| `eventfull_legacy` | The in-memory engine the widget runs on until the store replaces it: tracks, timeline (a synced set of tracks), segmentation, repeating-sequence detection, a channel-based non-blocking sink, `Ty`. Nothing new depends on it. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
-| `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_core` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
+| `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
 
 ## Core storage (`CORE`)
 
+CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfull_core` the contract crate.
+
 - ✅ **CORE-1 Track**: append-only event storage keyed by time range (`insert`, `insert_std`/`_now_std`/`_till_now_std`
   helpers using `std::time::Instant`), typed by `Ty`, with user flags per event and optional `user_data`
-  (`crates/eventfull_core/src/track.rs`).
+  (`crates/eventfull_legacy/src/track.rs`).
 - ✅ **CORE-2 Track queries**: `iter` over a time range, `get`/`first`/`last` by key, `len`, `range`, `stats`
   (`TrackStats`) (`track.rs`).
 - ✅ **CORE-3 Track mutation**: `modify_last`, `drag_last_std` (extend the last event's end), `timeshift` (shift
@@ -68,7 +71,8 @@ by IOWeaver" rather than "verified here".
   (`repeating_sequences.rs`).
 - ✅ **CORE-8 Event generator**: synthetic event generation for tests/demos (`event_generator.rs`).
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
-  layout tag used to pick a decoder (`ty.rs`).
+  layout tag used to pick a decoder (`ty.rs`). Not in the contract: item types there come from wire_weaver bundles
+  (CORE-63).
 - ✅ **CORE-10 Instant/Duration**: serializable wrappers around `std::time` (`time.rs`).
 - ✅ **CORE-62 time-types**: crate `eventfull_time`. Clocks with key, origin, exact rate and resolution
   (`clock.rs`); `Tick`, `Ticks`, `At`, half-open `TickSpan` (`tick.rs`); exact `Period` and `SeriesTiming`
@@ -76,6 +80,15 @@ by IOWeaver" rather than "verified here".
   inverse, outward span images, composition that refuses or refits a slope past u64, `MapPath` (`map/mod.rs`);
   `EpochChain` and `WideTick` (`epoch.rs`); `AxisAnchor` and `Affine` (`axis.rs`). Replaces CORE-10 once the
   store uses it.
+- ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
+  same `TrackId` as ww_tape) and `TrackDef` (events with ends and flags, or a series with element, channels, exact
+  period, sample format, declared summaries and an optional media stream) (`ids.rs`, `track.rs`); `RunRecord` with
+  settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a nonce, `Finish`
+  (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
+  with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
+  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); wire forms of `eventfull_time` (`time.rs`). Wire
+  version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/evolution.rs`, `just
+  api-check`); `build.rs` embeds the crate's bundle and its ApiHash, which `type_ref` names.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed
@@ -111,9 +124,6 @@ the note says so.
   see CORE-39).
 - 📋 **CORE-20 track-compression**: compressed storage modes, float XOR, delta, delta-delta; live XOR-diff for
   analog tracks (IOWeaver TL-1 and TL-15, N#36, N#162).
-- 📋 **CORE-21 runtime-user-types**: `Ty` defined by the user at run time, saved to and read from files, valid
-  only on one `Timeline` so types of different timelines don't collide; WireWeaver is a candidate for describing
-  them (N#66). Related: TL-4.
 - 📋 **CORE-22 per-record-metadata**: a fixed number of bytes per record for metadata, such as the decoded
   message type; and metadata kept as a plain `Vec` instead of a `Track` (EF sub-tracker, N#66; `track.rs:221` and
   `track.rs:699` TODOs).
@@ -953,6 +963,9 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
   returns `Option<TrackId>`), so that file may be stale; IOWeaver FILE-2 tracks the panic there.
 
 ## Dropped and superseded
+
+- ❌ **CORE-21 runtime-user-types**: superseded by CORE-63. Item types are wire_weaver types from API bundles,
+  named by a `TypeRef` (bundle hash, crate version, type path), so a file carries its own types.
 
 - ❌ **eventfull_table**: a `cargo new --lib` stub (unimplemented, commented out of the old repo's own workspace)
   from the pre-IOWeaver prototype, reachable in git history (`crates/eventfull_table` at the `cde206f` graft

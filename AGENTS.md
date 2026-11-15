@@ -43,10 +43,16 @@ stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 Cargo workspace (`crates/*`), edition 2024, one shared version.
 
-- `crates/eventfull_core/` — `track.rs` (the core event storage and query API), `timeline.rs` (a set of tracks
+- `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, type
+  refs, result and item ids), `track.rs` (track definitions), `result.rs` (run and finish records), `journal.rs`
+  (the store journal), `user.rs` (the user log: ops, items, anchors, markers), `media.rs`, `time.rs` (wire forms
+  of `eventfull_time`). No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
+  `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
+  `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle and ApiHash (`BUNDLE`, `API_HASH`).
+- `crates/eventfull_legacy/` — the in-memory engine the widget runs on until widget-on-store (P2555#14nov-2105d)
+  deletes it; nothing new depends on it: `track.rs` (event storage and queries), `timeline.rs` (a set of tracks
   kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
-  `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`
-  wrapping `std::time` for serializability).
+  `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
   composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines). no_std with
   alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
@@ -93,7 +99,7 @@ Keep the justfile recipes a superset of what the workflow does.
 
 - No `unwrap`/`expect` on data that can come from a caller (bytes from a track, user-supplied timestamps);
   internal invariants (e.g. indices this crate itself produced) may assume they hold.
-- `eventfull_core` has no UI dependency; don't add one. `eventfull_timeline` depends on `egui` only, kept in
+- `eventfull_core` has no UI dependency and no I/O; don't add either. `eventfull_timeline` depends on `egui` only, kept in
   `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version.
 - Big data stays fast: `segmentation.rs` exists so the timeline draws a bounded number of shapes regardless of
   track length; don't reintroduce an O(track length) pass per frame.
@@ -103,7 +109,7 @@ Keep the justfile recipes a superset of what the workflow does.
 Pure logic (`track.rs`, `segmentation.rs`, `repeating_sequences.rs`): unit tests, as already present in
 `track.rs`. UI behavior in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one
 test binary, as egui_tabular does), driving `app.rs`, a small app of synthetic tracks made with
-`eventfull_core::event_generator::fill_track`. The timeline paints with the painter, so shapes are not in the
+`eventfull_legacy::event_generator::fill_track`. The timeline paints with the painter, so shapes are not in the
 AccessKit tree: assert on `TimelineOptions`/`TimelineView::range()`, on the calls the hooks receive (`app::LOG`),
 on tooltip labels, and on pixels read back from `render()`; image snapshots (`tests/snapshots/`) tolerate a few
 pixels so they pass on a GPU and on the software renderer (lavapipe). Snapshots show one track (row order is random,

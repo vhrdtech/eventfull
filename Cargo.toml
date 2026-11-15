@@ -17,6 +17,13 @@ members = ["crates/*"]
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_time = { path = "crates/eventfull_time" }
 # no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
+# wire_weaver by git, as exact_units takes it: one shrink_wrap in the build. Cargo.lock pins the commit.
+shrink_wrap = { version = "0.2.0", git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver" }
+wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver" }
+wire_weaver_snapshots = { git = "https://github.com/vhrdtech/wire_weaver" }
+ww_version = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+ww_self = { git = "https://github.com/vhrdtech/wire_weaver", features = ["std"] }
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["time", "counting"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 egui = "0.36"

@@ -1,0 +1,92 @@
+//! The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.
+//!
+//! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
+//! - Tracks: a [TrackDef] names its clock and is [events](EventsDef) or a fixed-rate [series](SeriesDef).
+//! - Results: a [RunRecord] says what a producer run was, its [ResultId] is the record's hash plus a nonce (R4), a
+//!   [Finish] record ends it. The store journal ([JournalEntry]) holds pointer layers, deletions and run times (R2).
+//! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
+//!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
+//! - Time: wire forms of `eventfull_time`'s clocks, ticks, spans, periods and map segments ([time]).
+//! - Media: [MediaRef] and the [Frame] item of a frame index.
+//!
+//! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
+//! The crate does no I/O.
+//!
+//! The types are on wire_weaver's wire version [VERSION], `w0.0`: the design line, checked by the evolution test
+//! but without a saved snapshot until the move to `w1.0`. [BUNDLE] is the crate's API bundle, made from its source
+//! at build time, and [API_HASH] its hash, which [type_ref]s to this crate's types name.
+#![cfg_attr(not(feature = "std"), no_std)]
+
+mod ids;
+mod journal;
+mod media;
+mod result;
+mod track;
+mod user;
+
+pub mod time;
+
+pub use ids::{BlobRef, ContentHash, Dimension, ItemRef, ResultId, TrackId, TrackIdentity, TypeRef, TypedValue, track_id};
+pub use journal::{JournalEntry, JournalKind, Layer};
+pub use media::{Frame, MediaRef, MediaStream};
+pub use result::{Finish, InputRead, Outcome, Producer, RunRecord, TrackTotals};
+pub use time::{At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Tick, TickSpan};
+pub use track::{Element, Ends, EventsDef, MediaStreamRef, SampleFormat, SeriesDef, SeriesSegment, Summary, TrackDef, TrackKind};
+pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
+
+#[cfg(feature = "std")]
+pub use ids::{DimensionOwned, TrackIdentityOwned, TypeRefOwned, TypedValueOwned};
+#[cfg(feature = "std")]
+pub use journal::{JournalEntryOwned, JournalKindOwned};
+#[cfg(feature = "std")]
+pub use media::{MediaRefOwned, MediaStreamOwned};
+#[cfg(feature = "std")]
+pub use result::{FinishOwned, InputReadOwned, OutcomeOwned, ProducerOwned, RunRecordOwned};
+#[cfg(feature = "std")]
+pub use time::{ClockDefOwned, ClockMapDefOwned};
+#[cfg(feature = "std")]
+pub use track::{EventsDefOwned, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+#[cfg(feature = "std")]
+pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
+
+pub use ww_version::{FullVersion, Version, WireVersion};
+
+/// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
+pub const VERSION: WireVersion = WireVersion::new(0, 0);
+
+/// This crate's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from its source when it is built: what a
+/// file's describe carries so a reader knows eventfull's types without this crate.
+pub const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.bin"));
+
+/// ApiHash of [BUNDLE] (`ww_self::signature::api_hash`), as `ww_tape`'s `Describe::Bundle` and `TypeRef` name it.
+pub const API_HASH: [u8; 8] = include!(concat!(env!("OUT_DIR"), "/api_hash.rs"));
+
+/// This crate and its version, as [TypeRef]s to its types name it.
+pub fn crate_version() -> FullVersion<'static> {
+    FullVersion::new(env!("CARGO_PKG_NAME"), Version::new(MAJOR, MINOR, PATCH))
+}
+
+const MAJOR: u32 = parse(env!("CARGO_PKG_VERSION_MAJOR"));
+const MINOR: u32 = parse(env!("CARGO_PKG_VERSION_MINOR"));
+const PATCH: u32 = parse(env!("CARGO_PKG_VERSION_PATCH"));
+
+const fn parse(s: &str) -> u32 {
+    let mut n = 0;
+    let mut b = s.as_bytes();
+    while let [d, rest @ ..] = b {
+        n = n * 10 + (*d - b'0') as u32;
+        b = rest;
+    }
+    n
+}
+
+/// A [TypeRef] to the type at `path` in this crate (`RunRecord`, `Marker`).
+pub fn type_ref(path: &str) -> TypeRef<'_> {
+    TypeRef {
+        bundle: RefVec::new_bytes(&API_HASH),
+        krate: crate_version(),
+        path,
+    }
+}
+
+use shrink_wrap::prelude::RefVec;

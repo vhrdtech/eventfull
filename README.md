@@ -9,9 +9,12 @@ app that wants a live or recorded event timeline in egui.
 
 ## Crates
 
-- `eventfull_core` — the event database: tracks, timeline, segmentation, repeating-sequence detection, a
-  channel-based sink for submitting data without blocking. No UI dependency.
-- `eventfull_timeline` — an egui widget (`TimelineView`) that renders `eventfull_core` tracks on a zoomable
+- `eventfull_core` — the contract: track identity and definitions, results, run records, user items and ops, as
+  wire_weaver types with a versioned schema snapshot. No I/O.
+- `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
+- `eventfull_legacy` — the in-memory event engine the widget runs on until the store replaces it: tracks,
+  timeline, segmentation, repeating-sequence detection, a channel-based sink. Nothing new depends on it.
+- `eventfull_timeline` — an egui widget (`TimelineView`) that renders `eventfull_legacy` tracks on a zoomable
   timeline, with pluggable per-protocol decoders, colorizers and tooltips.
 
 ## Status
@@ -23,7 +26,7 @@ for current status and [CHANGELOG.md](CHANGELOG.md) for what changed recently.
 
 ```toml
 [dependencies]
-eventfull_core = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
+eventfull_legacy = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
 eventfull_timeline = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
 ```
 

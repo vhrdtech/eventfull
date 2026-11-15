@@ -10,6 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_core` contract types as wire_weaver types: identity, track definitions, run records, journal, user log, media (CORE-63).
+- `eventfull_core` on wire_weaver wire `w0.0` with the evolution test, its embedded bundle and ApiHash (CORE-63).
+
+### Changed
+
+- **Breaking:** the in-memory engine (`Track`, `Timeline`, `Ty`, `BinaryFormat`) moved to `eventfull_legacy`; consumers rename the dependency (CORE-63).
+
 ## [0.3.8] - 2026-11-15
 
 ### Added
