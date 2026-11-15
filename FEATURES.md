@@ -134,6 +134,11 @@ the note says so.
   chain of a result (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix, for events and
   series; deterministic mode writes the same bytes twice; a result of events and two series round-trips
   (`tests/it/`).
+- 📋 **CORE-65 tape-provisions-swap**: take ww_tape's format provisions revision in `eventfull_store`: sticky
+  records of events tracks as ww_tape's `EventRecord` (end and flags with the payload; until then a sticky record
+  holds the newest sealed item's start and payload), `PieceId::first_of(result, chain)` per chain (until then every
+  chain uses `PieceId::first`), and series summaries started on the segment's grid (until then from the first
+  sample's tick, which can be 1 tick off after a mid-grid restart) (`write.rs`).
 - 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
   and one pass copying each track's blocks into a chain of its own (time-storage Q43).

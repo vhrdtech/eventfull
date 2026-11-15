@@ -151,7 +151,7 @@ struct EventTrack {
     open: OpenChunk,
     /// The item tree of the current piece
     tree: EventTree,
-    /// The newest item's start and payload, kept for a sticky track
+    /// The start and payload of the newest item in a sealed chunk, kept for a sticky track
     newest: Option<(i64, Vec<u8>)>,
 }
 
@@ -187,7 +187,8 @@ impl SeriesTrack {
         *self.timeline.segments().last().expect("a series track starts with its first segment")
     }
 
-    /// Where the series' summaries start again at sample `index`, on its segment's grid.
+    /// Where the series' summaries start again at sample `index`.
+    // TODO(CORE-65): on the segment's grid, not from the sample's rounded tick
     fn start_at(&self, index: u64) -> Result<SeriesStart, StoreError> {
         let first_tick = self
             .timeline
@@ -243,6 +244,7 @@ impl Chain {
             writer.set_alignment(ALIGNMENT);
         }
         let tape_id = id.to_tape();
+        // TODO(CORE-65): a first piece id per chain
         writer.begin_piece(
             &PieceHead {
                 ident: PieceIdent { id: PieceId::first(&tape_id), result: tape_id, seq: 0 },
@@ -511,9 +513,6 @@ impl ResultWriter {
         t.open.lengths.push(len);
         t.open.payload.extend_from_slice(payload);
         t.last_start = Some(start.0);
-        if t.sticky {
-            t.newest = Some((start.0, payload.to_vec()));
-        }
         let full = t.open.starts.len() >= self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize
             || t.open.payload.len() >= self.options.chunk_bytes;
         if full { self.seal(track) } else { Ok(()) }
@@ -621,6 +620,12 @@ impl ResultWriter {
         }
         for b in t.tree.take_blocks() {
             writer.defer_block(b)?;
+        }
+        if t.sticky
+            && let (Some(start), Some(payload)) = (t.open.starts.last(), t.open.payloads().last())
+        {
+            // TODO(CORE-65): the item's end and flags too, as ww_tape's EventRecord
+            t.newest = Some((*start, payload.to_vec()));
         }
         t.next_item += t.open.starts.len() as u64;
         t.open.clear();
