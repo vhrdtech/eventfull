@@ -10,8 +10,8 @@ use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, ResultId, ResultMani
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, DescribeSet, Layout, ProducerOwned, Sticky, TrackDefOwned, TrackKindOwned,
-    TypeRefOwned, TypedItemOwned,
+    BlockId, ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, DescribeSet, Layout, ProducerOwned, Sticky, TrackDefOwned,
+    TrackKindOwned, TypeRefOwned, TypedItemOwned,
 };
 
 use crate::error::{Refused, StoreError};
@@ -235,13 +235,12 @@ impl DescribeState {
             .map_err(StoreError::Encode)
     }
 
-    /// The set of chain `scope` as describe blocks numbered from `seq` on, the newest items of sticky tracks after
-    /// it.
-    pub fn blocks(&self, scope: Scope, seq: u64, sticky: &[Sticky<'_>]) -> Result<Vec<Vec<u8>>, StoreError> {
+    /// The set of chain `scope` as describe blocks with ids from `id` on, the newest items of sticky tracks after it.
+    pub fn blocks(&self, scope: Scope, id: BlockId, sticky: &[Sticky<'_>]) -> Result<Vec<Vec<u8>>, StoreError> {
         let mut out = Vec::new();
-        let mut seq = seq;
+        let mut id = id;
         self.set(scope)?
-            .write_blocks(&mut seq, DESCRIBE_BLOCK_BYTES, sticky, |b| out.push(b.to_vec()))
+            .write_blocks(&mut id, DESCRIBE_BLOCK_BYTES, sticky, |b| out.push(b.to_vec()))
             .map_err(StoreError::Describe)?;
         Ok(out)
     }

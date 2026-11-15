@@ -48,6 +48,8 @@ pub enum CodecError {
     Series(ww_tape::SeriesError),
     /// A summary tree refused an item.
     Summary(ww_tape::SummaryError),
+    /// An event's record item doesn't encode or decode.
+    EventRecord(ww_tape::EventRecordError),
 }
 
 impl From<CodecError> for StoreError {

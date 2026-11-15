@@ -29,9 +29,9 @@ use ww_tape::piece::piece_name;
 use ww_tape::summary::{EventTree, SeriesStart};
 use ww_tape::times::EncodedTimes;
 use ww_tape::{
-    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, EventsDef, FinishState,
-    Finished, IndexPolicy, MAX_BLOCK_LEN, Magnitude, PieceHead, PieceId, PieceIdent, Ratio64, Sample, SampleShape, SeriesSegment,
-    SeriesTimeline, Sticky, SyncPolicy, TapeWriter, TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, EventRecord, EventsDef,
+    FinishState, Finished, IndexPolicy, MAX_BLOCK_LEN, Magnitude, PieceHead, PieceId, PieceIdent, Ratio64, RunTag, Sample, SampleShape,
+    SeriesSegment, SeriesTimeline, Sticky, SyncPolicy, TapeWriter, TrackDefOwned, TrackKindOwned,
 };
 
 use crate::describe::{DescribeState, Scope, track_def_id};
@@ -47,6 +47,8 @@ pub const CHUNK_BYTES_DEFAULT: usize = 1 << 20;
 pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
 /// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
 const SEGMENT_BLOCK_BYTES: usize = 256;
+/// Chain number of the events chain in its piece ids; a series chain's is its track id.
+const EVENTS_CHAIN: u64 = 0;
 
 /// How a [ResultWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +154,15 @@ fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) 
     Ok(chunk_len(&specs, 0) <= MAX_BLOCK_LEN)
 }
 
+/// The record item of an event: its end and flags as the track's kind says, then the payload ([EventRecord]).
+fn event_record(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<Vec<u8>, StoreError> {
+    let r = EventRecord { end: (kind.ends == Ends::Spans).then_some(end), flags, payload };
+    let len = r.encoded_len(kind, start).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
+    let mut out = vec![0u8; len];
+    r.encode(kind, start, &mut out).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
+    Ok(out)
+}
+
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
 /// not even one does.
 fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<u64> {
@@ -193,7 +204,7 @@ struct EventTrack {
     open: OpenChunk,
     /// The item tree of the current piece
     tree: EventTree,
-    /// The start and payload of the newest item in a sealed chunk, kept for a sticky track
+    /// The start and record item ([EventRecord]) of the newest item in a sealed chunk, kept for a sticky track
     newest: Option<(i64, Vec<u8>)>,
 }
 
@@ -247,7 +258,7 @@ impl SeriesTrack {
         let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let writer = self.chain.writer()?;
         let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
-        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_seq(), &[self.clock]);
+        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[self.clock]);
         b.push(self.number, ClockTime::new(self.clock, tick), &[&item])
             .map_err(|_full| StoreError::Refused(Refused::TooMany))?;
         let len = b.finish();
@@ -275,8 +286,9 @@ struct Chain {
 }
 
 impl Chain {
-    /// Start a chain in `dir` (which must not exist) with its first piece.
-    fn create(dir: PathBuf, scope: Scope, id: ResultId, options: &ResultOptions) -> Result<Self, StoreError> {
+    /// Start chain `number` of result `id` in `dir` (which must not exist) with its first piece: the events chain is
+    /// 0, a series track's chain its track id, so each chain has its own piece ids and run tag.
+    fn create(dir: PathBuf, scope: Scope, id: ResultId, number: u64, options: &ResultOptions) -> Result<Self, StoreError> {
         std::fs::create_dir(&dir).map_err(io("creating a chain folder", &dir))?;
         let mut writer = TapeWriter::create(&dir.join(piece_name(0)), options.sync)?;
         writer.set_index_policy(options.index);
@@ -284,11 +296,12 @@ impl Chain {
             writer.set_alignment(ALIGNMENT);
         }
         let tape_id = id.to_tape();
-        // TODO(CORE-65): a first piece id per chain
         writer.begin_piece(
             &PieceHead {
-                ident: PieceIdent { id: PieceId::first(&tape_id), result: tape_id, seq: 0 },
+                ident: PieceIdent { id: PieceId::first_of(&tape_id, number), result: tape_id, seq: 0 },
                 prev: None,
+                // a new file: no run before it
+                prev_run: RunTag::NONE,
             },
             &[],
         )?;
@@ -336,7 +349,7 @@ impl Chain {
     fn flush_describe(&mut self, describe: &DescribeState, sticky: &[Sticky<'_>]) -> Result<(), StoreError> {
         if self.describe_dirty {
             let writer = self.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-            for b in describe.blocks(self.scope, writer.next_seq(), sticky)? {
+            for b in describe.blocks(self.scope, writer.next_id(), sticky)? {
                 writer.write_block(&b)?;
             }
             self.describe_dirty = false;
@@ -377,7 +390,7 @@ impl ResultWriter {
             Err(e) => return Err(io("creating the result folder", dir.path())(e)),
         }
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
-        let chain = Chain::create(dir.events(), Scope::Events, id, &options)?;
+        let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let mut w = ResultWriter {
             dir,
             options,
@@ -515,7 +528,7 @@ impl ResultWriter {
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         self.describe.add_track(def)?;
-        let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), &self.options)?;
+        let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), id, &self.options)?;
         let mut t = SeriesTrack {
             id,
             number,
@@ -672,10 +685,10 @@ impl ResultWriter {
         self.write_events(number, 0, n)?;
         let t = self.tracks.get_mut(&number).expect("looked up above");
         if t.sticky
-            && let (Some(start), Some(payload)) = (t.open.starts.last(), t.open.payloads().last())
+            && let (Some(&start), Some(&end), Some(&flags), Some(payload)) =
+                (t.open.starts.last(), t.open.ends.last(), t.open.flags.last(), t.open.payloads().last())
         {
-            // TODO(CORE-65): the item's end and flags too, as ww_tape's EventRecord
-            t.newest = Some((*start, payload.to_vec()));
+            t.newest = Some((start, event_record(t.kind, start, end, flags, payload)?));
         }
         t.next_item += n as u64;
         t.open.clear();

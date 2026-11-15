@@ -103,24 +103,25 @@ fn a_sticky_record_is_the_newest_sealed_item_of_an_earlier_piece() {
     let mut w = common::start(root.path(), 12, o);
     let def = ww_tape::TrackDefOwned {
         sticky: true,
-        ..common::track(1, 1, "state", "a", eventfull_core::EventsDef::INSTANTS)
+        ..common::track(1, 1, "state", "a", eventfull_core::EventsDef { ends: ww_tape::Ends::Spans, flags: true })
     };
     w.add_events_track(&def).expect("track");
     for i in 0..20u8 {
-        w.push(1, eventfull_time::Tick(i64::from(i) * 10), eventfull_time::Tick(i64::from(i) * 10), 0, &[i])
+        let start = i64::from(i) * 10;
+        w.push(1, eventfull_time::Tick(start), eventfull_time::Tick(start + 3), u32::from(i) << 4, &[i])
             .expect("push");
     }
     let done = w.finish().expect("finish");
     assert!(done.events.len() > 3, "{} pieces", done.events.len());
     let id = eventfull_store::describe::track_def_id(&def);
-    let mut last_before: Option<(i64, Vec<u8>)> = None;
+    let mut last_before: Option<eventfull_store::EventItem> = None;
     for f in &done.events {
         let r = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("a piece");
-        let sticky = r.described().sticky.get(&1).cloned();
-        // the newest item sealed before the piece's describe set, never one of the piece's own
+        let sticky = r.sticky_event(id).expect("decodes");
+        // the newest item sealed before the piece's describe set, never one of the piece's own, with its end and flags
         assert_eq!(sticky, last_before, "{}", f.path.display());
         if let Some(it) = r.items(id, None).expect("items").items.last() {
-            last_before = Some((it.start, it.payload.clone()));
+            last_before = Some(eventfull_store::EventItem { ordinal: 0, ..it.clone() });
         }
     }
 }

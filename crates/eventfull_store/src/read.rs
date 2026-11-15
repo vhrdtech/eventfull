@@ -28,8 +28,8 @@ use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
 use ww_tape::times::EventTimes;
 use ww_tape::{
-    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape, Samples,
-    SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, ColumnKind, EventRecord, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape,
+    Samples, SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
 };
 
 use crate::describe::Described;
@@ -189,9 +189,17 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
     StoreError::Read(Box::new(SourceFailure(e)))
 }
 
-/// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] each piece's index entries
-/// (None where they don't read).
-type SourceFound = (Vec<PieceInfo>, u64, Vec<Option<Vec<IndexEntry>>>);
+/// What pass one found of a piece in [ReadMode::Prefix]: its index entries and its first whole describe set.
+struct PieceFound {
+    entries: Vec<IndexEntry>,
+    /// The head's describe set, or the writer's copy of it when a block of the head's is damaged: offsets in the
+    /// piece and the blocks; empty when no set reads whole.
+    describe: Vec<(u64, Vec<u8>)>,
+}
+
+/// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
+/// where its index doesn't read).
+type SourceFound = (Vec<PieceInfo>, u64, Vec<Option<PieceFound>>);
 
 impl<P: PieceSources> ChainReader<P> {
     /// Read the pieces of `sources`, the files of one chain in any order. Damage never fails it: a source that
@@ -265,7 +273,12 @@ impl<P: PieceSources> ChainReader<P> {
         if self.mode == ReadMode::Prefix {
             for (piece, info) in t.pieces().iter().enumerate() {
                 match t.entries(piece) {
-                    Ok(e) => entries.push(Some(e)),
+                    Ok(e) => {
+                        // damage in every copy of the set leaves it empty: the piece's own describe blocks then
+                        // stop the read where they are bad
+                        let describe = t.describe_set(piece).unwrap_or_default();
+                        entries.push(Some(PieceFound { entries: e, describe }));
+                    }
                     Err(_) => {
                         // an index that doesn't read: the piece gives nothing after its head
                         self.damage.push(Damage { source: i, offset: info.start, len: info.end - info.start });
@@ -278,31 +291,46 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The chunk, describe and record blocks each piece's index lists, up to a describe or record block that doesn't
-    /// read.
-    fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<Vec<IndexEntry>>>>) -> Result<(), StoreError> {
+    /// read; the piece's first whole describe set first, so a damaged block of the head's set is read from its copy.
+    fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
         for (i, at) in self.pieces.iter().enumerate() {
-            let Some(list) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
+            let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
                 continue;
             };
             let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
+            for (_, bytes) in &found.describe {
+                let block = Block::read(bytes).map_err(StoreError::Block)?;
+                take_describe(&mut self.described, &mut self.records, &block)?;
+            }
+            let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
+            // the describe blocks before the first data block are the head's set: taken whole above when a set read
+            let data_from = found.entries.iter().find(|e| e.kind != BlockKind::Describe).map_or(u64::MAX, |e| e.offset);
+            let head = |offset: u64| !found.describe.is_empty() && offset < data_from;
             let src = self.sources.open(at.source)?;
             let mut buf = Vec::new();
-            for e in &list {
+            for e in &found.entries {
                 if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
                     self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e));
                     continue;
                 }
-                if !matches!(e.kind, BlockKind::Describe | BlockKind::Records) {
+                if !matches!(e.kind, BlockKind::Describe | BlockKind::Records) || in_set(e.offset) {
                     continue;
                 }
                 let offset = info.start + e.offset;
                 buf.resize(e.len as usize, 0);
                 src.read_at(offset, &mut buf).map_err(source_err)?;
                 let Ok(block) = Block::read(&buf) else {
-                    // a prefix read takes nothing of the piece past a bad block
                     self.damage.push(Damage { source: at.source, offset, len: u64::from(e.len) });
+                    if head(e.offset) {
+                        // its copy was taken instead
+                        continue;
+                    }
+                    // a prefix read takes nothing of the piece past a bad block
                     break;
                 };
+                if head(e.offset) {
+                    continue;
+                }
                 if e.kind == BlockKind::Describe {
                     take_describe(&mut self.described, &mut self.records, &block)?;
                 } else {
@@ -323,6 +351,8 @@ impl<P: PieceSources> ChainReader<P> {
             let src = self.sources.open(at.source)?;
             let rd = SourceRead { src: &*src, at: info.start, len };
             let mut blocks = FileBlocks::with_recovery(rd, Recovery::Resync);
+            // the track of the chunk block just taken, so a replacing copy of it takes its place
+            let mut last_chunk: Option<u64> = None;
             loop {
                 // the block borrows the walk: its bytes are taken out before the walk says where it was
                 let next = match blocks.next_block() {
@@ -337,13 +367,25 @@ impl<P: PieceSources> ChainReader<P> {
                         self.damage.push(Damage { source: at.source, offset: info.start + o, len: skipped });
                         continue;
                     }
-                    Err(FileError::Truncated { offset: o, len }) => {
+                    Err(
+                        FileError::Truncated { offset: o, len }
+                        | FileError::Gap { offset: o, len }
+                        | FileError::Stale { offset: o, len, .. },
+                    ) => {
                         self.damage.push(Damage { source: at.source, offset: info.start + o, len });
+                        continue;
+                    }
+                    Err(FileError::Replaced { .. }) => {
+                        // the block before had the same run and seq; the copy that comes next wins
+                        if let Some(track) = last_chunk.take() {
+                            self.chunks.get_mut(&track).and_then(Vec::pop);
+                        }
                         continue;
                     }
                     Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
                     Err(FileError::Cut { .. }) => break,
                 };
+                last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;
                 if !block.is_intact() {
                     self.damage.push(Damage { source: at.source, offset, len: block.len() as u64 });
@@ -354,6 +396,7 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
                             self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, &e));
+                            last_chunk = Some(e.track_id);
                         }
                     }
                     _ => {}
@@ -448,6 +491,30 @@ impl<P: PieceSources> ChainReader<P> {
     /// The records of the track numbered `number`, as (tick, item), in the order found.
     pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {
         self.records.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// The newest sticky record of events track `track` the describe sets carry, as an item ([EventRecord]); its
+    /// ordinal is not known from the record and is 0. None when the track has none.
+    pub fn sticky_event(&self, track: TrackId) -> Result<Option<EventItem>, StoreError> {
+        let def = self
+            .described
+            .track_by_id(track)
+            .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
+        let TrackKindOwned::Events(kind) = def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        };
+        let Some((start, item)) = self.described.sticky.get(&def.number.0) else {
+            return Ok(None);
+        };
+        let r = EventRecord::decode(kind, *start, item).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
+        Ok(Some(EventItem {
+            ordinal: 0,
+            start: *start,
+            end: r.end.unwrap_or(*start),
+            flags: r.flags,
+            payload: r.payload.to_vec(),
+            suspect: false,
+        }))
     }
 
     /// The definition of series track `track`: its number, shape and the series definition's period.
@@ -636,6 +703,8 @@ type TrackRecords = BTreeMap<u32, Vec<(i64, Vec<u8>)>>;
 /// Take a describe block's records: describe records into `d`, the sticky records after them as each track's newest
 /// and among its records.
 fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+    let mut buf = Vec::new();
+    let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
         if r.track == ww_tape::DESCRIBE_TRACK {
@@ -650,6 +719,8 @@ fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_
 
 /// Take a record block's records of every track.
 fn take_records(records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+    let mut buf = Vec::new();
+    let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
         if let Some(at) = r.at {

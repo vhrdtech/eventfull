@@ -250,7 +250,7 @@ fn the_writer_refuses_series_out_of_rule() {
     let not_sticky = TrackDefOwned { sticky: false, ..def.clone() };
     assert!(w.add_series_track(&not_sticky, Tick(0), default_codec(Element::I32)).is_err());
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
-    assert!(w.add_series_track(&def, Tick(0), ww_tape::Codec::GORILLA).is_err(), "a float codec for integers");
+    assert!(w.add_series_track(&def, Tick(0), ww_tape::Codec::ALP).is_err(), "a float codec for integers");
     w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
     assert!(w.series_gap(10, Tick(5)).is_err(), "a new segment before any sample");
     assert!(w.push_samples(10, &[1.0f32]).is_err(), "floats on an integer track");

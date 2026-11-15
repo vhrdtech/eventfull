@@ -136,10 +136,13 @@ the note says so.
   lacks; every chain's describe set carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte
   reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a result of
   events and two series round-trips (`tests/it/`).
-- 📋 **CORE-65 tape-provisions-swap**: take ww_tape's format provisions revision in `eventfull_store`: sticky
-  records of events tracks as ww_tape's `EventRecord` (end and flags with the payload; until then a sticky record
-  holds the newest sealed item's start and payload) and `PieceId::first_of(result, chain)` per chain (until then every
-  chain uses `PieceId::first`) (`write.rs`).
+- ✅ **CORE-65 tape-provisions-swap**: `eventfull_store` on ww_tape's format provisions revision (wire_weaver
+  f331f97). Sticky records of events tracks are ww_tape's `EventRecord` (end and flags with the payload,
+  `ChainReader::sticky_event`); each chain's first piece id is `PieceId::first_of(result, chain)`, chain 0 for events
+  and the track id for a series; blocks carry a `BlockId`; a prefix read takes a piece's describe set from its copy
+  when a block of the head's set is damaged (`TapeReader::describe_set`); records are read through `Block::decode`;
+  a salvaging walk passes over gaps and stale blocks and lets a replacing copy of a chunk win (`write.rs`,
+  `read.rs`). Floats default to `Codec::ALP` (`series.rs`).
 - 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
   and one pass copying each track's blocks into a chain of its own (time-storage Q43).

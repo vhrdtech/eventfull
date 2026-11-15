@@ -10,6 +10,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `eventfull_store` writes ww_tape's format provisions revision: per-chain piece ids, run tags, describe set marks (CORE-65).
+- `eventfull_store` sticky records of events tracks carry end and flags (ww_tape `EventRecord`); `ChainReader::sticky_event` reads them (CORE-65).
+- `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
+- `eventfull_store` float series default to ww_tape's ALP codec instead of Gorilla (CORE-65).
+
 ## [0.5.0] - 2026-11-15
 
 ### Added

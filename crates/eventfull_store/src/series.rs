@@ -181,14 +181,14 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
     }
 }
 
-/// The sample codec a series track gets by default: delta for integers (fixed point), XOR for floats, plain bits for
+/// The sample codec a series track gets by default: delta for integers (fixed point), ALP for floats, plain bits for
 /// `Bool`.
 pub fn default_codec(element: Element) -> Codec {
     let scalar = element.scalar();
     if scalar == Element::Bool {
         Codec::RAW
     } else if scalar.is_float() {
-        Codec::GORILLA
+        Codec::ALP
     } else {
         Codec::DELTA
     }

@@ -73,8 +73,9 @@ fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
     }
 }
 
-#[test]
-fn a_bad_describe_block_stops_only_its_piece() {
+/// The pieces of a result whose second piece's describe blocks are damaged where `pick` says, the clean read, and
+/// the damage each flipped byte made.
+fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexEntry>) -> DamagedDescribe {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::ResultOptions::deterministic();
     o.chunk_items = 200;
@@ -85,21 +86,63 @@ fn a_bad_describe_block_stops_only_its_piece() {
     let clean = ChainReader::from_bytes(pieces.clone(), ReadMode::Prefix).expect("open");
     let piece = pieces.get(1).expect("a second piece").clone();
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
-    let describe = *t
+    let describe: Vec<_> = t
         .entries(0)
         .expect("entries")
-        .iter()
-        .find(|e| e.kind == ww_tape::BlockKind::Describe)
-        .expect("a describe block");
-    let at = (t.pieces()[0].start + describe.offset) as usize + describe.len as usize / 2;
-    pieces[1][at] ^= 0x04;
+        .into_iter()
+        .filter(|e| e.kind == ww_tape::BlockKind::Describe)
+        .collect();
+    let mut damage = Vec::new();
+    for e in pick(&describe) {
+        let offset = t.pieces()[0].start + e.offset;
+        pieces[1][offset as usize + e.len as usize / 2] ^= 0x04;
+        damage.push(Damage { source: 1, offset, len: u64::from(e.len) });
+    }
+    DamagedDescribe {
+        _root: root,
+        pieces,
+        clean,
+        written,
+        damage,
+        piece_count: done.events.len(),
+    }
+}
 
-    let r = ChainReader::from_bytes(pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
-    let offset = t.pieces()[0].start + describe.offset;
-    assert_eq!(r.damage(), &[Damage { source: 1, offset, len: u64::from(describe.len) }]);
-    assert_eq!(r.pieces().len(), done.events.len(), "every piece is in the chain");
+struct DamagedDescribe {
+    _root: tempfile::TempDir,
+    pieces: Vec<Vec<u8>>,
+    clean: ChainReader<eventfull_store::PieceBytes>,
+    written: Vec<common::Written>,
+    damage: Vec<Damage>,
+    piece_count: usize,
+}
+
+#[test]
+fn a_bad_head_describe_block_is_read_from_its_copy() {
+    let d = damaged_describe(|describe| describe.first().copied().into_iter().collect());
+    let r = ChainReader::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
+    assert_eq!(r.damage(), d.damage.as_slice(), "the damage is reported");
+    assert_eq!(r.pieces().len(), d.piece_count);
+    for w in &d.written {
+        let read = r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items");
+        assert_eq!((read.items, read.stopped), (w.items.clone(), None), "track {}: nothing lost", w.def.label);
+    }
+}
+
+#[test]
+fn a_bad_describe_block_and_its_copy_stop_only_their_piece() {
+    // the head's first block and every copy of it: no whole set is left in the piece
+    let d = damaged_describe(|describe| {
+        let first_len = describe.first().expect("a describe block").len;
+        describe.iter().filter(|e| e.len == first_len).copied().collect()
+    });
+    let r = ChainReader::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
+    assert_eq!(r.damage().first(), d.damage.first(), "the read stops at the head's bad block");
+    assert_eq!(r.damage().len(), 1);
+    assert_eq!(r.pieces().len(), d.piece_count, "every piece is in the chain");
+    let clean = &d.clean;
     let mut lost_chunks = 0;
-    for w in &written {
+    for w in &d.written {
         let id = eventfull_store::describe::track_def_id(&w.def);
         // the second piece's chunks are lost, the others read
         let lost: Vec<_> = clean.chunks(id).iter().filter(|c| clean.pieces()[c.piece].source == 1).collect();
