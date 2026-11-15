@@ -4,7 +4,8 @@
 //! - `run DATA_DIR [--quick] [WORKLOAD]`: bytes per event and operation times of every codec, per workload
 //!   (`CHUNK=N` sets the chunk size, default 4096). Real captures in DATA_DIR are used when present, else skipped.
 //! - `live [WINDOW]`: live append with a reorder window and a reader beside the writer.
-//! - `simd`: bit layouts of a group of 128 residuals, with run-time and const widths.
+//! - `simd`: bit layouts of a group of 128 residuals, with run-time and const widths, then hand-written AVX-512
+//!   kernels (8 and 16 lanes, horizontal) on groups stored back to back, where the CPU has the features.
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
@@ -16,6 +17,7 @@ mod data;
 mod live;
 mod render;
 mod simd;
+mod simd_avx512;
 mod track;
 
 use codec::*;

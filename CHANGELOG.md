@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_benchmarks simd`: hand-written AVX-512 unpack and decode kernels for three group layouts (BUILD-6).
+
+### Changed
+
+- `eventfull_benchmarks` requires Rust 1.89, for the AVX-512 intrinsics (BUILD-6).
+
 ## [0.3.4] - 2026-11-14
 
 ### Added

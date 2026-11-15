@@ -788,6 +788,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
   delta-of-delta bit-packing and varints, Elias-Fano) with every operation timed, live append, SIMD bit layouts,
   per-pixel row rendering; unit tests check every codec, layout and renderer (`crates/eventfull_benchmarks/`).
+  Hand-written AVX-512 kernels (8-lane and 16-lane interleaved, horizontal with VBMI/VBMI2) unpack and decode
+  to i64 ticks for widths 0 to 32, behind run-time feature detection with a scalar fallback
+  (`crates/eventfull_benchmarks/src/simd_avx512.rs`).
 
 ## Event table (`TBL`)
 

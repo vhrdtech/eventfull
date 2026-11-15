@@ -6,22 +6,22 @@ use crate::data::Rng;
 use std::hint::black_box;
 use std::time::Instant;
 
-const N: usize = 128;
-const LANES: usize = 8;
+pub(crate) const N: usize = 128;
+pub(crate) const LANES: usize = 8;
 const ROWS: usize = N / LANES;
 /// Words of an interleaved group at width 32, plus one row so a straddling read stays in bounds.
-const VWORDS: usize = (ROWS + 1) * LANES;
+pub(crate) const VWORDS: usize = (ROWS + 1) * LANES;
 /// Bytes of a horizontal group at width 32, plus padding for the 8-byte load.
-const HBYTES: usize = N * 4 + 16;
+pub(crate) const HBYTES: usize = N * 4 + 16;
 
-type HGroup = [u8; HBYTES];
-type VGroup = [u32; VWORDS];
+pub(crate) type HGroup = [u8; HBYTES];
+pub(crate) type VGroup = [u32; VWORDS];
 
-fn mask32(w: u32) -> u32 {
+pub(crate) fn mask32(w: u32) -> u32 {
     if w >= 32 { u32::MAX } else { (1u32 << w) - 1 }
 }
 
-fn pack_h(vals: &[u32; N], w: u32) -> HGroup {
+pub(crate) fn pack_h(vals: &[u32; N], w: u32) -> HGroup {
     let mut out = [0u8; HBYTES];
     let mut acc: u128 = 0;
     let mut n = 0u32;
@@ -42,7 +42,7 @@ fn pack_h(vals: &[u32; N], w: u32) -> HGroup {
     out
 }
 
-fn pack_v(vals: &[u32; N], w: u32) -> VGroup {
+pub(crate) fn pack_v(vals: &[u32; N], w: u32) -> VGroup {
     let mut out = [0u32; VWORDS];
     for l in 0..LANES {
         let mut acc: u64 = 0;
@@ -66,7 +66,7 @@ fn pack_v(vals: &[u32; N], w: u32) -> VGroup {
 }
 
 #[inline(always)]
-fn unpack_h_rt(src: &HGroup, w: u32, out: &mut [u32; N]) {
+pub(crate) fn unpack_h_rt(src: &HGroup, w: u32, out: &mut [u32; N]) {
     let m = mask32(w) as u64;
     for (j, o) in out.iter_mut().enumerate() {
         let bit = j * w as usize;
@@ -88,7 +88,7 @@ fn unpack_h<const W: u32>(src: &HGroup, out: &mut [u32; N]) {
 }
 
 #[inline(always)]
-fn unpack_v_rt(src: &VGroup, w: u32, out: &mut [u32; N]) {
+pub(crate) fn unpack_v_rt(src: &VGroup, w: u32, out: &mut [u32; N]) {
     let m = mask32(w);
     for r in 0..ROWS {
         let bit = r as u32 * w;
@@ -107,7 +107,7 @@ fn unpack_v_rt(src: &VGroup, w: u32, out: &mut [u32; N]) {
 }
 
 #[inline(always)]
-fn unpack_v<const W: u32>(src: &VGroup, out: &mut [u32; N]) {
+pub(crate) fn unpack_v<const W: u32>(src: &VGroup, out: &mut [u32; N]) {
     let m = mask32(W);
     for r in 0..ROWS {
         let bit = r as u32 * W;
@@ -127,7 +127,7 @@ fn unpack_v<const W: u32>(src: &VGroup, out: &mut [u32; N]) {
 
 /// Residuals plus the group's line, as the time codec decodes: base + (j * slope >> 16) + r.
 #[inline(always)]
-fn add_line(base: i64, slope: i64, r: &[u32; N], out: &mut [i64; N]) {
+pub(crate) fn add_line(base: i64, slope: i64, r: &[u32; N], out: &mut [i64; N]) {
     // a running sum of the slope: adds only, no 64-bit multiply (AVX2 has none)
     let mut p = 0i64;
     for (o, &x) in out.iter_mut().zip(r) {
@@ -153,10 +153,10 @@ macro_rules! dispatch {
     };
 }
 
-const WIDTHS: [u32; 9] = [1, 4, 8, 10, 13, 16, 20, 27, 32];
+pub(crate) const WIDTHS: [u32; 9] = [1, 4, 8, 10, 13, 16, 20, 27, 32];
 
 /// ns per value, best of three, over `groups` groups decoded in turn.
-fn time_groups(groups: usize, mut f: impl FnMut(usize) -> u64) -> f64 {
+pub(crate) fn time_groups(groups: usize, mut f: impl FnMut(usize) -> u64) -> f64 {
     let mut best = f64::MAX;
     for _ in 0..3 {
         let t = Instant::now();
@@ -278,6 +278,7 @@ pub(crate) fn run() {
     let gh = time_groups(idx.len() / N, |g| idx[g * N..(g + 1) * N].iter().map(|&j| get_h(j) as u64).sum());
     let gv = time_groups(idx.len() / N, |g| idx[g * N..(g + 1) * N].iter().map(|&j| get_v(j) as u64).sum());
     println!("  get one value (w 13, hot): horizontal {gh:.2} ns, interleaved {gv:.2} ns");
+    crate::simd_avx512::run(ng);
 }
 
 #[cfg(test)]

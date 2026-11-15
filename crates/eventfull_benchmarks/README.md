@@ -11,5 +11,8 @@ cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
 
+`simd` also times hand-written AVX-512 kernels (`src/simd_avx512.rs`: interleaved over 8 or 16 lanes, and
+horizontal with VBMI byte permutes) when the CPU has AVX-512F, BW, VBMI and VBMI2; elsewhere the scalar code runs.
+
 Every codec is checked against the raw sequence before it is timed; `cargo test -p eventfull_benchmarks` runs the
 same checks on small workloads.
