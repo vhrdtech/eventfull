@@ -303,9 +303,8 @@ impl<P: PieceSources> ChainReader<P> {
                 take_describe(&mut self.described, &mut self.records, &block)?;
             }
             let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
-            // the describe blocks before the first data block are the head's set: taken whole above when a set read
-            let data_from = found.entries.iter().find(|e| e.kind != BlockKind::Describe).map_or(u64::MAX, |e| e.offset);
-            let head = |offset: u64| !found.describe.is_empty() && offset < data_from;
+            // a bad block before the set taken is of a set its copy replaces: the read goes on past it
+            let set_from = found.describe.first().map_or(0, |(o, _)| *o);
             let src = self.sources.open(at.source)?;
             let mut buf = Vec::new();
             for e in &found.entries {
@@ -321,16 +320,12 @@ impl<P: PieceSources> ChainReader<P> {
                 src.read_at(offset, &mut buf).map_err(source_err)?;
                 let Ok(block) = Block::read(&buf) else {
                     self.damage.push(Damage { source: at.source, offset, len: u64::from(e.len) });
-                    if head(e.offset) {
-                        // its copy was taken instead
+                    if e.kind == BlockKind::Describe && e.offset < set_from {
                         continue;
                     }
                     // a prefix read takes nothing of the piece past a bad block
                     break;
                 };
-                if head(e.offset) {
-                    continue;
-                }
                 if e.kind == BlockKind::Describe {
                     take_describe(&mut self.described, &mut self.records, &block)?;
                 } else {
