@@ -47,6 +47,9 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
   `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`
   wrapping `std::time` for serializability).
+- `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
+  composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines). no_std with
+  alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
@@ -110,7 +113,7 @@ when the bug can be reproduced in one.
 ## Commits
 
 Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `build: ...`, scopes `core`,
-`timeline`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
+`time`, `timeline`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
 (`feat(core): channel-based TrackSink for non-blocking submission (CORE-3)`).
 
 ## Versions

@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_time`: clocks with exact rate and resolution, ticks, spans, periods, epochs and axis anchors (CORE-62).
+- `eventfull_time` clock maps: error bounds, exact inverse, outward query spans, composition along a path (CORE-28).
+
 ## [0.3.7] - 2026-11-15
 
 ### Added

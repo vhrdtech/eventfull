@@ -39,6 +39,7 @@ by IOWeaver" rather than "verified here".
 | Crate | Role |
 |---|---|
 | `eventfull_core` | Time-series event storage: tracks, timeline (a synced set of tracks), segmentation for fast zoomed-out iteration, repeating-sequence detection, a channel-based non-blocking sink. No UI dependency. |
+| `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_core` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
@@ -69,6 +70,12 @@ by IOWeaver" rather than "verified here".
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
   layout tag used to pick a decoder (`ty.rs`).
 - ✅ **CORE-10 Instant/Duration**: serializable wrappers around `std::time` (`time.rs`).
+- ✅ **CORE-62 time-types**: crate `eventfull_time`. Clocks with key, origin, exact rate and resolution
+  (`clock.rs`); `Tick`, `Ticks`, `At`, half-open `TickSpan` (`tick.rs`); exact `Period` and `SeriesTiming`
+  (`period.rs`); `ClockMap` of strictly increasing `MapSegment`s with `Ratio64` slopes and error bounds, exact
+  inverse, outward span images, composition that refuses or refits a slope past u64, `MapPath` (`map/mod.rs`);
+  `EpochChain` and `WideTick` (`epoch.rs`); `AxisAnchor` and `Affine` (`axis.rs`). Replaces CORE-10 once the
+  store uses it.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed
@@ -120,16 +127,19 @@ the note says so.
 - 📋 **CORE-26 dynamic-segmentation**: when an iteration visits more than k × the view width in pixels, add a
   segmentation step at the nearest round window size, instead of only the windows given to
   `enable_segmentation` (N#36 "Performance"). Related: CORE-4.
-- 📋 **CORE-27 sub-ns-timebase**: a picosecond time base and an initial offset for FPGA captures and RF samples,
+- 🚧 **CORE-27 sub-ns-timebase**: a picosecond time base and an initial offset for FPGA captures and RF samples,
   or processing that doesn't depend on the time base at all; several time bases per piece (IOWeaver TL-14, N#116,
-  N#36; RockFace TL-13, RF N#199).
-- 📋 **CORE-28 clock-domains**: tracks belong to a clock domain; domains shift relative to each other, and one
+  N#36; RockFace TL-13, RF N#199). Time types done in CORE-62 (any exact rate, epochs for long captures); tracks
+  on them come with the store.
+- 🚧 **CORE-28 clock-domains**: tracks belong to a clock domain; domains shift relative to each other, and one
   track can be stretched to fit the start and stop points of another, with a warning when the stretch looks too
   large (N#36). Clock sync between devices without external wires feeds the same model (N#131, for CAN and
-  rePort). The widget side is TL-23.
-- 📋 **CORE-29 wall-clock-timestamps**: clock timestamps instead of `Instant`, and the time calculation in
+  rePort). The widget side is TL-23. Time types done in CORE-62 (clocks, maps with error bounds, composition);
+  map tracks, manual segments and path search come with the store.
+- 🚧 **CORE-29 wall-clock-timestamps**: clock timestamps instead of `Instant`, and the time calculation in
   general; say so when time jumps after a clock change (RockFace TL-4, RF N#44). RockFace BUG-5 "timestamps drift
-  over long periods" is probably the same ground (`time.rs:56`, `time.rs:71` TODOs).
+  over long periods" is probably the same ground (`time.rs:56`, `time.rs:71` TODOs). Time types done in CORE-62
+  (the wall clock is a clock, a jump is a new map segment, a backward step a gap); the store side comes later.
 - 📋 **CORE-30 track-clear-rewind**: clear all tracks and rewind to 0, keeping the last run when one is running
   (RockFace TL-12, RF N#186).
 - 📋 **CORE-31 track-error-notes**: a place on a track for errors that are about the track and not one event
