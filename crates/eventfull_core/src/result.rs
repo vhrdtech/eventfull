@@ -9,7 +9,7 @@ use ww_version::FullVersionOwned;
 use crate::ids::TypedValueOwned;
 
 use crate::ids::{ContentHash, ResultId, TrackId, TypedValue};
-use crate::time::{ClockSpan, Tick};
+use eventfull_time::{ClockSpan, Tick};
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///

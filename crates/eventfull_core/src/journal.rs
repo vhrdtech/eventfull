@@ -6,7 +6,7 @@
 use shrink_wrap::prelude::*;
 
 use crate::ids::{ResultId, TrackId};
-use crate::time::{ClockSpan, Tick};
+use eventfull_time::{ClockSpan, Tick};
 
 /// One entry of a store journal. `wall` is nanoseconds since the Unix epoch on the writing machine.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]

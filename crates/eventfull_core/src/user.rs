@@ -8,7 +8,7 @@ use shrink_wrap::prelude::*;
 #[cfg(feature = "std")]
 use crate::ids::TypedValueOwned;
 use crate::ids::{ItemRef, ResultId, TrackId, TypedValue};
-use crate::time::{ClockKey, MapSegment, Tick, TickSpan};
+use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
 
 /// Who acts: a person, an agent or a tool, by a stable hash of its name ([ActorDef]).
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]

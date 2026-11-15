@@ -3,15 +3,19 @@
 use core::fmt;
 
 use crate::clock::ClockKey;
+#[cfg(feature = "shrink_wrap")]
+use shrink_wrap::prelude::*;
 
 /// A point on a clock, in its ticks; signed, so data may come before tick 0.
 ///
 /// Which clock is said by the context (a track names its clock) or by [At]. At 1 GHz an `i64` spans 292 years;
 /// longer captures at fine ticks use [EpochChain](crate::EpochChain)s.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Tick(pub i64);
 
 /// An amount of ticks on one clock: the difference of two [Tick]s.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Ticks(pub i64);
 
@@ -79,6 +83,7 @@ impl core::error::Error for TimeError {}
 /// A point on a named clock.
 ///
 /// `At - At` is an amount, `At + Ticks` is a point, `At + At` does not exist. Points on different clocks don't mix.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct At {
     /// The clock the tick counts.
@@ -108,7 +113,9 @@ impl At {
     }
 }
 
-/// A half-open span `[start, end)` of ticks on one clock; an instant is `start == end`.
+/// A half-open span `[start, end)` of ticks on one clock; an instant is `start == end`. On the wire a span with
+/// `end < start` doesn't decode.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std"), validate = TickSpan::validate))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TickSpan {
     start: Tick,
@@ -116,6 +123,14 @@ pub struct TickSpan {
 }
 
 impl TickSpan {
+    #[cfg(feature = "shrink_wrap")]
+    fn validate(&self) -> Result<(), shrink_wrap::Error> {
+        match self.start <= self.end {
+            true => Ok(()),
+            false => Err(shrink_wrap::Error::SubtypeOutOfRange),
+        }
+    }
+
     /// `[start, end)`, `None` for `end < start`.
     pub fn new(start: Tick, end: Tick) -> Option<TickSpan> {
         (start <= end).then_some(TickSpan { start, end })
@@ -175,6 +190,15 @@ impl TickSpan {
     pub fn hull(self, other: TickSpan) -> TickSpan {
         TickSpan { start: self.start.min(other.start), end: self.end.max(other.end) }
     }
+}
+
+/// A span on a named clock: what a result covers, what an input was read over, what a pointer layer replaces.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClockSpan {
+    /// The clock the span counts.
+    pub clock: ClockKey,
+    pub span: TickSpan,
 }
 
 #[cfg(test)]

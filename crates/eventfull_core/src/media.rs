@@ -4,7 +4,7 @@ use exact_units::Ratio64;
 use shrink_wrap::prelude::*;
 
 use crate::ids::ContentHash;
-use crate::time::ClockKey;
+use eventfull_time::ClockKey;
 
 /// A media file a result refers to: where it was, what it is, and the clock of a stream's time base.
 ///

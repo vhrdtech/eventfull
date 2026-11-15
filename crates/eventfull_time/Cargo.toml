@@ -8,11 +8,32 @@ rust-version.workspace = true
 include.workspace = true
 publish = false
 
+# Wire version of the wire forms (feature shrink_wrap): w0, the design line, as eventfull_core's
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# Wire forms (wire_weaver's shrink_wrap) of the time types, and ClockDef / ClockMapDef for clocks and maps
+shrink_wrap = ["dep:shrink_wrap", "exact_units/shrink_wrap"]
+# The owned wire types (ClockDefOwned, ClockMapDefOwned) and owned (de)serialization
+std = ["shrink_wrap?/std", "exact_units/std"]
+
 [dependencies]
 exact_units = { workspace = true }
+shrink_wrap = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver_evolution = { workspace = true }
+
+[[test]]
+name = "wire"
+required-features = ["shrink_wrap", "std"]
+
+[[test]]
+name = "evolution"
+required-features = ["shrink_wrap"]
 
 [lints]
 workspace = true

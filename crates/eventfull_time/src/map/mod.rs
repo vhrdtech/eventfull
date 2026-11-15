@@ -9,12 +9,15 @@ use exact_units::{Ratio64, Rounding};
 use crate::arith::{best_ratio64, div_round, mul_slope, mul_slope_rounded};
 use crate::clock::ClockKey;
 use crate::tick::{At, Tick, TickSpan};
+#[cfg(feature = "shrink_wrap")]
+use shrink_wrap::prelude::*;
 
 /// `b = b0 + (a - a0) · slope` for `a` in `[a0, a1)` (`a1` none: to the end), within `± error` ticks of `b`.
 ///
 /// The slope is an exact positive fraction of target ticks per source tick, so a segment is strictly increasing. It
 /// is a [Ratio64], not a `Magnitude`: a fitted slope such as `1000000007/999999931` has primes a `Magnitude` can't
-/// hold. The fields are those of ww_tape's `MapSegment`, one to one.
+/// hold. The fields are those of ww_tape's `MapSegment`, one to one. On the wire an empty segment doesn't decode.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std"), validate = MapSegment::validate))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MapSegment {
     a0: Tick,
@@ -25,6 +28,14 @@ pub struct MapSegment {
 }
 
 impl MapSegment {
+    #[cfg(feature = "shrink_wrap")]
+    fn validate(&self) -> Result<(), shrink_wrap::Error> {
+        match self.a1.is_some_and(|a1| a1 <= self.a0) {
+            true => Err(shrink_wrap::Error::SubtypeOutOfRange),
+            false => Ok(()),
+        }
+    }
+
     /// A segment, `None` for an empty range (`a1 <= a0`).
     pub fn new(a0: Tick, a1: Option<Tick>, b0: Tick, slope: Ratio64, error: u64) -> Option<MapSegment> {
         if a1.is_some_and(|a1| a1 <= a0) {

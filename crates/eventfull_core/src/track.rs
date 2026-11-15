@@ -5,7 +5,7 @@ use shrink_wrap::prelude::*;
 use crate::ids::{ContentHash, TrackIdentity, TypeRef};
 #[cfg(feature = "std")]
 use crate::ids::{TrackIdentityOwned, TypeRefOwned};
-use crate::time::{ClockKey, Period, Tick};
+use eventfull_time::{ClockKey, Period, Tick};
 
 /// One track of a result.
 ///

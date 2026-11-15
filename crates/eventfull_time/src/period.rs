@@ -6,11 +6,14 @@ use exact_units::{Index, MagnitudeOf, Ratio64, Rounding};
 use crate::arith::{div_round, mul_slope, mul_slope_rounded};
 use crate::clock::Clock;
 use crate::tick::{Tick, Ticks};
+#[cfg(feature = "shrink_wrap")]
+use shrink_wrap::prelude::*;
 
 /// Samples per second of a series, exact and positive.
 pub type SampleRate = MagnitudeOf<Per<Sample, Second>>;
 
 /// Ticks per sample, an exact positive fraction: 48 kHz on a 1 ns clock is `62500/3`.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Period(Ratio64);
 

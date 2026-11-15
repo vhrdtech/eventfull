@@ -2,7 +2,6 @@
 
 use core::fmt::Debug;
 
-use eventfull_core::time::{Rate, Resolution};
 use eventfull_core::*;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
@@ -60,13 +59,7 @@ fn clock(key: u64) -> ClockDefOwned {
 }
 
 fn segment() -> MapSegment {
-    MapSegment {
-        a0: Tick(-5),
-        a1: Some(Tick(1_000_000)),
-        b0: Tick(7),
-        slope: Ratio64::new(50_000, 3).expect("positive"),
-        error: 12,
-    }
+    MapSegment::new(Tick(-5), Some(Tick(1_000_000)), Tick(7), Ratio64::new(50_000, 3).expect("positive"), 12).expect("not empty")
 }
 
 fn marker() -> MarkerOwned {
@@ -106,7 +99,7 @@ fn identity_and_ids() {
 }
 
 #[test]
-fn time_mirrors() {
+fn time_types() {
     rt(&ClockKey(u64::MAX));
     rt(&Tick(i64::MIN));
     rt(&span(-3, 3));
@@ -117,9 +110,13 @@ fn time_mirrors() {
     rt(&ClockMapDefOwned {
         from: ClockKey(2),
         to: ClockKey(1),
-        segments: vec![segment(), MapSegment { a0: Tick(1_000_000), a1: None, ..segment() }],
+        segments: vec![
+            segment(),
+            MapSegment::new(Tick(1_000_000), None, Tick(20_000_000_000), Ratio64::new(50_000, 3).expect("positive"), 12)
+                .expect("not empty"),
+        ],
     });
-    rt(&Period(Ratio64::new(62_500, 3).expect("positive")));
+    rt(&Period::new(Ratio64::new(62_500, 3).expect("positive")));
     for origin in [
         ClockOrigin::Free,
         ClockOrigin::Boot,
@@ -150,7 +147,7 @@ fn track_definitions() {
         kind: TrackKindOwned::Series(SeriesDefOwned {
             element: Element::I16,
             channels: UNib32(2),
-            period: Period(Ratio64::new(62_500, 3).expect("positive")),
+            period: Period::new(Ratio64::new(62_500, 3).expect("positive")),
             format: SampleFormat::Packed { bits: 12, signed: true },
             summaries: vec![Summary::Min, Summary::Max, Summary::Sum, Summary::SumOfSquares, Summary::Clipped],
             media: Some(MediaStreamRef { media: hash(8), stream: UNib32(1) }),
@@ -306,38 +303,6 @@ fn borrowed_reads_the_owned_bytes() {
     assert_eq!(read.payload.ty.path, "Marker");
     let marker = Marker::from_ww_bytes(read.payload.value.as_slice()).expect("payload decodes");
     assert_eq!(marker.name, "clap");
-}
-
-#[test]
-fn refused_on_the_wire() {
-    let mut scratch = [0u8; 64];
-    let backwards = TickSpan { start: Tick(5), end: Tick(4) };
-    let bytes = backwards.to_ww_bytes(&mut scratch).expect("encodes").to_vec();
-    assert!(TickSpan::from_ww_bytes(&bytes).is_err());
-    let empty = MapSegment { a1: Some(Tick(-5)), ..segment() };
-    let bytes = empty.to_ww_bytes(&mut scratch).expect("encodes").to_vec();
-    assert!(MapSegment::from_ww_bytes(&bytes).is_err());
-}
-
-#[test]
-fn eventfull_time_conversions() {
-    use eventfull_time as et;
-    let c = et::Clock::try_from(&clock(1)).expect("valid clock");
-    assert_eq!(ClockDefOwned::from(&c), clock(1));
-    let map = ClockMapDefOwned { from: ClockKey(2), to: ClockKey(1), segments: vec![segment()] };
-    let m = et::ClockMap::try_from(&map).expect("valid map");
-    assert_eq!(ClockMapDefOwned::from(&m), map);
-    let s = et::TickSpan::try_from(span(-1, 1)).expect("valid span");
-    assert_eq!(TickSpan::from(s), span(-1, 1));
-    assert!(et::TickSpan::try_from(TickSpan { start: Tick(1), end: Tick(0) }).is_err());
-    let p: et::Period = Period(Ratio64::new(1001, 1).expect("positive")).into();
-    assert_eq!(Period::from(p), Period(Ratio64::new(1001, 1).expect("positive")));
-    // a resolution under one tick is refused by eventfull_time, though the wire carries it
-    let fine = ClockDefOwned { resolution: Resolution::new(Magnitude::pow10(-12)), ..clock(1) };
-    assert!(et::Clock::try_from(&fine).is_err());
-    // overlapping segments too
-    let overlapping = ClockMapDefOwned { segments: vec![segment(), segment()], ..map };
-    assert!(et::ClockMap::try_from(&overlapping).is_err());
 }
 
 #[test]

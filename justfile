@@ -20,13 +20,13 @@ lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
 
-# wire_weaver evolution check of eventfull_core's types (also part of `just test`); passes on w0, the design line
+# wire_weaver evolution check of eventfull_core's and eventfull_time's types (also part of `just test`); passes on w0
 api-check:
-    cargo nextest run -p eventfull_core --test evolution --no-capture
+    cargo nextest run -p eventfull_core -p eventfull_time --features eventfull_time/shrink_wrap --test evolution --no-capture
 
-# Save eventfull_core's API snapshot of its current version (from w1.0 on; w0 keeps none), then check
+# Save their API snapshots of the current version (from w1.0 on; w0 keeps none), then check
 api-save:
-    WW_API_SAVE=1 cargo nextest run -p eventfull_core --test evolution --no-capture
+    WW_API_SAVE=1 cargo nextest run -p eventfull_core -p eventfull_time --features eventfull_time/shrink_wrap --test evolution --no-capture
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:

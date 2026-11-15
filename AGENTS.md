@@ -45,10 +45,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 
 - `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, type
   refs, result and item ids), `track.rs` (track definitions), `result.rs` (run and finish records), `journal.rs`
-  (the store journal), `user.rs` (the user log: ops, items, anchors, markers), `media.rs`, `time.rs` (wire forms
-  of `eventfull_time`). No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
+  (the store journal), `user.rs` (the user log: ops, items, anchors, markers), `media.rs`; time types are
+  `eventfull_time`'s own, re-exported. No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
   `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
-  `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle and ApiHash (`BUNDLE`, `API_HASH`).
+  `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle, with every definition in-line, and its
+  ApiHash (`BUNDLE`, `API_HASH`).
 - `crates/eventfull_legacy/` — the in-memory engine the widget runs on until widget-on-store (P2555#14nov-2105d)
   deletes it; nothing new depends on it: `track.rs` (event storage and queries), `timeline.rs` (a set of tracks
   kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
@@ -56,6 +57,9 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
   composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines). no_std with
   alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
+  Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors'
+  rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
+  Wire `w0.0`, checked by `tests/evolution.rs`.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p

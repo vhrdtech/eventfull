@@ -7,14 +7,18 @@ fn evolution() {
     wire_weaver_evolution::Check::new(env!("CARGO_MANIFEST_DIR")).require_current(true).assert();
 }
 
-/// [eventfull_core::VERSION] is the wire version the manifest declares, and [eventfull_core::BUNDLE] is the source's.
+/// [eventfull_core::VERSION] is the wire version the manifest declares; [eventfull_core::BUNDLE] is the source's
+/// bundle with every definition in-line, and [eventfull_core::API_HASH] its hash.
 #[test]
 fn version_and_bundle_follow_the_source() {
-    let bundle = wire_weaver_core::load_crate(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).expect("walks");
-    assert_eq!(bundle.wire, Some(eventfull_core::VERSION));
-    let bytes = ww_self::snapshot::encode(&bundle).expect("encodes");
-    assert_eq!(bytes, eventfull_core::BUNDLE);
-    assert_eq!(ww_self::signature::api_hash(&bytes), eventfull_core::API_HASH);
+    let walked = wire_weaver_core::load_crate(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).expect("walks");
+    assert_eq!(walked.wire, Some(eventfull_core::VERSION));
+    let bundle = ww_self::snapshot::decode(eventfull_core::BUNDLE).expect("decodes");
+    assert_eq!(bundle.ext_crates, walked.ext_crates);
+    assert_eq!(bundle.root.docs, walked.root.docs);
+    let skipped = bundle.types.iter().filter(|t| !matches!(t, ww_self::TypeLocationOwned::InLine { .. })).count();
+    assert_eq!(skipped, 0, "every definition in-line");
+    assert_eq!(ww_self::signature::api_hash(eventfull_core::BUNDLE), eventfull_core::API_HASH);
 }
 
 /// The bundle is a pure function of the source: two walks give the same bytes, and nothing of the machine is in them.

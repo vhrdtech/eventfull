@@ -15,10 +15,10 @@ wire = "w0.0"
 
 [features]
 default = ["std"]
-std = ["shrink_wrap/std", "exact_units/std", "ww_version/std", "dep:sha2"]
+std = ["shrink_wrap/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "dep:sha2"]
 
 [dependencies]
-eventfull_time = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
 exact_units = { workspace = true, features = ["shrink_wrap"] }
 shrink_wrap = { workspace = true }
 sha2 = { version = "0.10", optional = true }
@@ -28,6 +28,7 @@ ww_version = { workspace = true }
 # build.rs: the crate's own bundle and ApiHash
 wire_weaver_core = { workspace = true }
 ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # tests/evolution.rs: the wire_weaver evolution check

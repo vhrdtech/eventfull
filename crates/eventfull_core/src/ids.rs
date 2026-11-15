@@ -99,8 +99,8 @@ impl TrackIdentityOwned {
 }
 
 /// A type in an API bundle, as ww_tape's `TypeRef`: the bundle's hash, the crate the type is defined in and its path
-/// in that crate (`RunRecord`, `units::Volt`). eventfull's own types name [SCHEMA_HASH](crate::SCHEMA_HASH) and
-/// [schema_crate](crate::schema_crate).
+/// in that crate (`RunRecord`, `units::Volt`). eventfull's own types name [API_HASH](crate::API_HASH) and
+/// [crate_version](crate::crate_version), see [type_ref](crate::type_ref).
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct TypeRef<'i> {
     /// Hash of the bundle holding the definition; empty when not known.

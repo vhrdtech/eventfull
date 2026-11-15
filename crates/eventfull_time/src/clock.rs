@@ -8,6 +8,8 @@ use exact_units::{Exact, Magnitude, MagnitudeOf, Ratio64, Rounded, Rounding};
 
 use crate::arith::div_round;
 use crate::tick::{Tick, Ticks};
+#[cfg(feature = "shrink_wrap")]
+use shrink_wrap::prelude::*;
 
 /// Ticks per second of a clock, exact and positive.
 pub type Rate = MagnitudeOf<Per<TickUnit, Second>>;
@@ -19,10 +21,15 @@ pub type Resolution = MagnitudeOf<Second>;
 ///
 /// Made like a track key: the API root and the resource path of the thing that counts, plus an epoch such as a boot
 /// count (ww_tape's `clock_key`). A device restart is a new clock with a new key.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClockKey(pub u64);
 
 /// What tick 0 of a clock is, as an identity, never as a number.
+///
+/// On the wire an origin a later version adds doesn't decode (`no_future_version`), so the enum is the same with and
+/// without the `shrink_wrap` feature.
+#[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std"), ww_repr = u4, no_future_version))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockOrigin {
     /// A counter with no known start.

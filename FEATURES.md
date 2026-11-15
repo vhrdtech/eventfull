@@ -79,16 +79,17 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   (`period.rs`); `ClockMap` of strictly increasing `MapSegment`s with `Ratio64` slopes and error bounds, exact
   inverse, outward span images, composition that refuses or refits a slope past u64, `MapPath` (`map/mod.rs`);
   `EpochChain` and `WideTick` (`epoch.rs`); `AxisAnchor` and `Affine` (`axis.rs`). Replaces CORE-10 once the
-  store uses it.
+  store uses it. Feature `shrink_wrap`: the wire forms on these types, `ClockSpan`, and `ClockDef` / `ClockMapDef`
+  records for `Clock` and `ClockMap` (`wire.rs`), refusing on read what the constructors refuse (CORE-63).
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
   same `TrackId` as ww_tape) and `TrackDef` (events with ends and flags, or a series with element, channels, exact
   period, sample format, declared summaries and an optional media stream) (`ids.rs`, `track.rs`); `RunRecord` with
   settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a nonce, `Finish`
   (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
-  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); wire forms of `eventfull_time` (`time.rs`). Wire
+  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/evolution.rs`, `just
-  api-check`); `build.rs` embeds the crate's bundle and its ApiHash, which `type_ref` names.
+  api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

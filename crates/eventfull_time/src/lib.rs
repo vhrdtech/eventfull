@@ -28,7 +28,7 @@
 //! let ns = Clock::with_tick_resolution(host, ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).unwrap();
 //! assert_eq!(ns.display(frame.at.tick, Rounding::NearestEven).unwrap().to_string(), "51.050000 ms");
 //! ```
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
 
@@ -39,6 +39,8 @@ mod epoch;
 mod map;
 mod period;
 mod tick;
+#[cfg(feature = "shrink_wrap")]
+mod wire;
 
 pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor};
 pub use clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
@@ -46,4 +48,8 @@ pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};
 pub use map::{ClockMap, ComposeError, ConvertError, MapError, MapPath, MapSegment, Mapped, Refit, SpanImage};
 pub use period::{Period, SampleRate, SeriesTiming};
-pub use tick::{At, Tick, TickSpan, Ticks, TimeError};
+pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};
+#[cfg(feature = "shrink_wrap")]
+pub use wire::{ClockDef, ClockMapDef};
+#[cfg(all(feature = "shrink_wrap", feature = "std"))]
+pub use wire::{ClockDefOwned, ClockMapDefOwned};

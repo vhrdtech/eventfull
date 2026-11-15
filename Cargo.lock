@@ -871,6 +871,8 @@ version = "0.3.8"
 dependencies = [
  "exact_units",
  "proptest",
+ "shrink_wrap",
+ "wire_weaver_evolution",
 ]
 
 [[package]]

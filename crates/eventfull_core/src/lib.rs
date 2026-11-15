@@ -6,7 +6,7 @@
 //!   [Finish] record ends it. The store journal ([JournalEntry]) holds pointer layers, deletions and run times (R2).
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
-//! - Time: wire forms of `eventfull_time`'s clocks, ticks, spans, periods and map segments ([time]).
+//! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef] and the [Frame] item of a frame index.
 //!
 //! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
@@ -24,16 +24,20 @@ mod result;
 mod track;
 mod user;
 
-pub mod time;
-
+/// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
+pub use eventfull_time;
+pub use eventfull_time::{
+    At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
+};
 pub use ids::{BlobRef, ContentHash, Dimension, ItemRef, ResultId, TrackId, TrackIdentity, TypeRef, TypedValue, track_id};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use result::{Finish, InputRead, Outcome, Producer, RunRecord, TrackTotals};
-pub use time::{At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Tick, TickSpan};
 pub use track::{Element, Ends, EventsDef, MediaStreamRef, SampleFormat, SeriesDef, SeriesSegment, Summary, TrackDef, TrackKind};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
+#[cfg(feature = "std")]
+pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::{DimensionOwned, TrackIdentityOwned, TypeRefOwned, TypedValueOwned};
 #[cfg(feature = "std")]
@@ -42,8 +46,6 @@ pub use journal::{JournalEntryOwned, JournalKindOwned};
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
 pub use result::{FinishOwned, InputReadOwned, OutcomeOwned, ProducerOwned, RunRecordOwned};
-#[cfg(feature = "std")]
-pub use time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use track::{EventsDefOwned, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
 #[cfg(feature = "std")]
