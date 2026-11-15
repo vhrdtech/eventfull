@@ -19,9 +19,11 @@ mod events;
 pub mod follow;
 pub mod layout;
 pub mod live;
+pub mod notify;
 pub mod read;
 mod series;
 pub mod sources;
+pub mod store;
 pub mod write;
 
 pub use describe::Described;
@@ -32,4 +34,5 @@ pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveResult, LiveTrack, OpenChunk
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, ResultReader, SampleRun, SamplesRead};
 pub use series::default_codec;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
+pub use store::{Change, JournalRead, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
 pub use write::{ResultFinished, ResultOptions, ResultWriter};

@@ -220,8 +220,11 @@ the note says so.
   writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
   against a naive model at every step (`tests/it/live.rs`). A `ResultFollower` (`follow.rs`) follows a result
   another process writes from its files: finished pieces by their index, the piece being written block by block,
-  waiting at a block the end of the file cuts (`tests/it/follow.rs`). Still to come here: the store with two roots
-  and its journal, change notification, the live log of slow tracks.
+  waiting at a block the end of the file cuts (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
+  (results, user), journals the start and finish of each result per session (`<results>/journal/<session>.wwt`),
+  and follows results of other processes with a watcher thread (50 ms) or `Store::poll`; `Store::subscribe` gives
+  coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). Still
+  to come here: the live log of slow tracks, recovery replay and `Store::memory` (both wait on ww_tape).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).

@@ -16,6 +16,7 @@ use eventfull_time::TickSpan;
 use ww_tape::{Block, ByteSource, TrackDefOwned};
 
 use crate::error::StoreError;
+use crate::notify::{Hub, Notify};
 use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
 use crate::sources::OpenFiles;
 
@@ -210,11 +211,13 @@ pub struct LiveTrack {
     pub def: TrackDefOwned,
     pub id: TrackId,
     state: Mutex<TrackState>,
+    /// Its result's hub, raised after each change
+    notify: Arc<Notify>,
 }
 
 impl LiveTrack {
-    pub(crate) fn new(def: TrackDefOwned, id: TrackId) -> Self {
-        LiveTrack { def, id, state: Mutex::new(TrackState::default()) }
+    fn version_now(&self) -> u64 {
+        self.lock().version
     }
 
     fn lock(&self) -> MutexGuard<'_, TrackState> {
@@ -227,7 +230,10 @@ impl LiveTrack {
         let at = s.open.insert(start, end, flags, payload);
         s.open_copy = None;
         s.version += 1;
-        (at, s.open.len())
+        let len = s.open.len();
+        drop(s);
+        self.notify.raise();
+        (at, len)
     }
 
     /// Run `f` on the open chunk without changing it.
@@ -244,6 +250,8 @@ impl LiveTrack {
         }
         s.open_copy = None;
         s.version += 1;
+        drop(s);
+        self.notify.raise();
     }
 
     /// The track as it is now: its sealed chunks and a copy of its open chunk.
@@ -330,19 +338,58 @@ pub struct LiveResult {
     pub result: ResultId,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
     backfill: Mutex<Option<Arc<LiveResult>>>,
+    notify: Arc<Notify>,
 }
 
 impl LiveResult {
     pub(crate) fn new(result: ResultId) -> Arc<Self> {
-        Arc::new(LiveResult { result, tracks: Mutex::default(), backfill: Mutex::default() })
+        Arc::new(LiveResult {
+            result,
+            tracks: Mutex::default(),
+            backfill: Mutex::default(),
+            notify: Arc::default(),
+        })
     }
 
-    pub(crate) fn add_track(&self, t: Arc<LiveTrack>) {
-        self.tracks.lock().expect("no panic holds the track map").insert(t.id, t);
+    /// A new track of this result, raising its hub at each change.
+    pub(crate) fn add_track(&self, def: TrackDefOwned, id: TrackId) -> Arc<LiveTrack> {
+        let t = Arc::new(LiveTrack {
+            def,
+            id,
+            state: Mutex::new(TrackState::default()),
+            notify: Arc::clone(&self.notify),
+        });
+        self.tracks.lock().expect("no panic holds the track map").insert(id, Arc::clone(&t));
+        self.notify.raise();
+        t
     }
 
     pub(crate) fn set_backfill(&self, b: Arc<LiveResult>) {
+        if let Some(hub) = self.notify.hub() {
+            b.attach(hub);
+        }
         *self.backfill.lock().expect("no panic holds the backfill") = Some(b);
+        self.notify.raise();
+    }
+
+    /// Raise `hub` at every change of this result and its backfill results from now on.
+    pub(crate) fn attach(&self, hub: Arc<Hub>) {
+        let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
+        if let Some(b) = backfill {
+            b.attach(Arc::clone(&hub));
+        }
+        self.notify.set(hub);
+    }
+
+    /// Each track's changes so far, without copying anything; one track's lock at a time.
+    pub(crate) fn versions(&self, out: &mut Vec<(TrackId, u64)>) {
+        let tracks: Vec<Arc<LiveTrack>> = self.tracks.lock().expect("no panic holds the track map").values().cloned().collect();
+        out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
+    }
+
+    /// The result late items of this one go to, once there is one.
+    pub(crate) fn backfill(&self) -> Option<Arc<LiveResult>> {
+        self.backfill.lock().expect("no panic holds the backfill").clone()
     }
 
     /// Every track as it is now; each track's lock is taken once, one track at a time.

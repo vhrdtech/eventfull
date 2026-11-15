@@ -24,6 +24,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store` items later than the newest sealed one go to a backfill result naming the live one (CORE-48).
 - `eventfull_store` `ResultWriter::live` and `LiveResult::snapshot`: readers in the writer's process, without its locks (CORE-51).
 - `eventfull_store` `ResultFollower`: follows a result another process writes, from its files, sealed chunks only (CORE-51).
+- `eventfull_store` `Store`: result and user roots, a journal per session, watcher of other processes' results (CORE-51).
+- `eventfull_store` `Store::subscribe`: coalesced changes of results and tracks, waits and wakers without tokio (CORE-51).
 - `eventfull_core` `StoreNote`; `eventfull_store` notes a float series in every chain's describe set, `Described::notes` (CORE-19).
 
 ## [0.5.0] - 2026-11-15

@@ -6,7 +6,7 @@
 //! chunks with their summaries, and ends with ww_tape's final index, finish block and tail.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
-//! puts it ([LiveTrack]). The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk
+//! puts it ([LiveTrack](crate::LiveTrack)). The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk
 //! holds [ResultOptions::window] more, or its payload [ResultOptions::chunk_bytes] bytes (time-storage Q27). An item
 //! that starts before the newest sealed item is late: it goes to a backfill result of this one (A9), made when the
 //! first late item comes, whose run record names this result as its input. A series track's samples are sealed at [ResultOptions::chunk_bytes]
@@ -39,7 +39,7 @@ use crate::describe::{DescribeState, Scope, track_def_id};
 use crate::error::{CodecError, ItemRule, Refused, StoreError, io};
 use crate::events::{EventTrack, event_record, item_fits};
 use crate::layout::ResultDir;
-use crate::live::{LiveResult, LiveTrack, OpenChunk, PieceLoc};
+use crate::live::{LiveResult, OpenChunk, PieceLoc};
 use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
 
 /// Most items in an events chunk (time-storage Q26).
@@ -103,7 +103,7 @@ impl ResultOptions {
 }
 
 /// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id.
-fn unique_nonce() -> u64 {
+pub(crate) fn unique_nonce() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
@@ -342,8 +342,7 @@ impl ResultWriter {
         self.describe.add_track(def)?;
         let number = def.number.0;
         let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
-        let live = Arc::new(LiveTrack::new(def.clone(), TrackId(id)));
-        self.live.add_track(Arc::clone(&live));
+        let live = self.live.add_track(def.clone(), TrackId(id));
         let t = EventTrack {
             id,
             number,
