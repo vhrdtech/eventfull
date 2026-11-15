@@ -7,7 +7,8 @@
 
 use crate::data::Rng;
 use crate::simd::{
-    HBYTES, HGroup, LANES, N, VGroup, VWORDS, add_line, mask32, pack_h, pack_v, time_groups, unpack_h_rt, unpack_v, unpack_v_rt,
+    HBYTES, HGroup, LANES, N, VGroup, VWORDS, Width, add_line, by_width, mask32, pack_h, pack_v, time_groups, unpack_h_rt, unpack_v,
+    unpack_v_rt,
 };
 use std::hint::black_box;
 
@@ -28,13 +29,6 @@ enum Src<'a> {
     V8(&'a VGroup),
     V16(&'a V16Group),
     H(&'a HGroup),
-}
-
-/// Whether the kernel takes the width at run time or as a const parameter (33 monomorphised versions).
-#[derive(Clone, Copy, Debug)]
-enum Width {
-    Run,
-    Const,
 }
 
 fn pack_v16(vals: &[u32; N], w: u32) -> V16Group {
@@ -104,23 +98,6 @@ fn unpack_scalar(src: Src<'_>, w: u32, out: &mut [u32; N]) {
         Src::V16(s) => unpack_v16_scalar(s, w, out),
         Src::H(s) => unpack_h_rt(s, w, out),
     }
-}
-
-/// Picks the const-width instance for `w`; width 0 and the run-time path share instance 0.
-macro_rules! by_width {
-    ($w:expr, $f:ident ( $($a:expr),* )) => {
-        match $w {
-            1 => $f::<1>($($a),*), 2 => $f::<2>($($a),*), 3 => $f::<3>($($a),*), 4 => $f::<4>($($a),*),
-            5 => $f::<5>($($a),*), 6 => $f::<6>($($a),*), 7 => $f::<7>($($a),*), 8 => $f::<8>($($a),*),
-            9 => $f::<9>($($a),*), 10 => $f::<10>($($a),*), 11 => $f::<11>($($a),*), 12 => $f::<12>($($a),*),
-            13 => $f::<13>($($a),*), 14 => $f::<14>($($a),*), 15 => $f::<15>($($a),*), 16 => $f::<16>($($a),*),
-            17 => $f::<17>($($a),*), 18 => $f::<18>($($a),*), 19 => $f::<19>($($a),*), 20 => $f::<20>($($a),*),
-            21 => $f::<21>($($a),*), 22 => $f::<22>($($a),*), 23 => $f::<23>($($a),*), 24 => $f::<24>($($a),*),
-            25 => $f::<25>($($a),*), 26 => $f::<26>($($a),*), 27 => $f::<27>($($a),*), 28 => $f::<28>($($a),*),
-            29 => $f::<29>($($a),*), 30 => $f::<30>($($a),*), 31 => $f::<31>($($a),*), 32 => $f::<32>($($a),*),
-            _ => $f::<0>($($a),*),
-        }
-    };
 }
 
 /// Unpacks a group to its residuals, with the AVX-512 kernel where the CPU has it.
