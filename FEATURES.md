@@ -41,6 +41,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_core` | The contract: track identity and definitions, results, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
 | `eventfull_legacy` | The in-memory engine the widget runs on until the store replaces it: tracks, timeline (a synced set of tracks), segmentation, repeating-sequence detection, a channel-based non-blocking sink, `Ty`. Nothing new depends on it. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
+| `eventfull_store` | Results on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
@@ -120,11 +121,21 @@ the note says so.
   hover the DEFMT status-bar item, wait about 10 s; zoomed on the start, only the negative-time events disappear
   (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
   drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
-- 📋 **CORE-19 save-load-file-format**: save a timeline to a file and load it back. Open questions from the
-  tracker: the binary format (custom, rkyv in the `TrackPiece` enum, WireWeaver for some blocks), forward and
-  backward compatibility, resilience to errors and corrupted files, reading recordings made elsewhere (IOWeaver
-  TL-1, N#36; RockFace TL-10, RF N#66). Parquet was the other candidate (N#67 "Saving and loading with Parquet",
-  see CORE-39).
+- 🚧 **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
+  `<result id>/events/<seq>.wwt` (all event and span tracks) and `<result id>/<track id>/<seq>.wwt` per series
+  track, each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). Done for events and spans:
+  `ResultWriter` writes the describe set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track
+  definitions, the run record as a typed item), chunks sealed by item count and payload bytes, each piece's item
+  tree, cuts by size or chunk count, a finish complete or aborted with an `Abort` reason (`write.rs`, `describe.rs`);
+  `ChainReader` finds pieces by tail or checkpoint, checks the chain (whole, head cut, open), keeps a chunk directory
+  by (piece, offset) and reads items by range, with a salvaging mode that reads on after damage and marks suspect
+  items (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix; deterministic mode writes the
+  same bytes twice (`tests/it/`). Open: series chains (waits on ww_tape's sample codecs and series track kind), and
+  ww_tape's payload codec in place of `payload.rs`.
+- 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
+  when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
+  and one pass copying each track's blocks into a chain of its own (time-storage Q43). Needs the series track kind
+  in ww_tape's `TrackDef`, since the folder no longer says which tracks are series.
 - 📋 **CORE-20 track-compression**: compressed storage modes, float XOR, delta, delta-delta; live XOR-diff for
   analog tracks (IOWeaver TL-1 and TL-15, N#36, N#162).
 - 📋 **CORE-22 per-record-metadata**: a fixed number of bytes per record for metadata, such as the decoded

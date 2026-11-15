@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_store"
+description = "eventfull results on disk: folders of ww_tape piece chains, written, read back and recovered"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_datagen = { workspace = true }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

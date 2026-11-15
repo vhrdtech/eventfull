@@ -1,0 +1,111 @@
+//! Where a result's files are: `<root>/<result id>/events/<seq>.wwt` and `<root>/<result id>/<track id>/<seq>.wwt`.
+
+use std::path::{Path, PathBuf};
+
+use eventfull_core::{ResultId, TrackId};
+
+/// Name of the folder of a result's event and span tracks.
+pub const EVENTS_DIR: &str = "events";
+
+/// The folder of one result: its chains of tape pieces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultDir {
+    path: PathBuf,
+    id: ResultId,
+}
+
+impl ResultDir {
+    /// The folder of result `id` under `root`.
+    pub fn new(root: &Path, id: ResultId) -> Self {
+        ResultDir { path: root.join(result_dir_name(&id)), id }
+    }
+
+    /// A result folder at `path`, its id read from its name; None when the name is not a result id.
+    pub fn at(path: &Path) -> Option<Self> {
+        let id = parse_result_dir_name(path.file_name()?.to_str()?)?;
+        Some(ResultDir { path: path.to_path_buf(), id })
+    }
+
+    pub fn id(&self) -> ResultId {
+        self.id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The chain of the event and span tracks.
+    pub fn events(&self) -> PathBuf {
+        self.path.join(EVENTS_DIR)
+    }
+
+    /// The chain of series track `track`.
+    pub fn series(&self, track: TrackId) -> PathBuf {
+        self.path.join(format!("{:016x}", track.0))
+    }
+}
+
+/// The folder name of a result: its id in hex, the record hash then the nonce (big endian), 48 digits.
+pub fn result_dir_name(id: &ResultId) -> String {
+    let mut s = String::with_capacity(2 * ResultId::LEN);
+    for b in id.record {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s.push_str(&format!("{:016x}", id.nonce));
+    s
+}
+
+/// The result id of a folder name made by [result_dir_name].
+pub fn parse_result_dir_name(name: &str) -> Option<ResultId> {
+    if name.len() != 2 * ResultId::LEN || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let (record_hex, nonce_hex) = name.split_at(32);
+    let mut record = [0u8; 16];
+    for (i, b) in record.iter_mut().enumerate() {
+        *b = u8::from_str_radix(record_hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    let nonce = u64::from_str_radix(nonce_hex, 16).ok()?;
+    Some(ResultId { record, nonce })
+}
+
+/// The piece files of a chain folder, by name (which sorts in chain order); files not named as pieces are left out.
+pub fn piece_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_piece_name))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not.
+fn is_piece_name(name: &str) -> bool {
+    let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"));
+    stem.is_some_and(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_dir_names_round_trip() {
+        let id = ResultId { record: [0xab; 16], nonce: 0x0102_0304_0506_0708 };
+        let name = result_dir_name(&id);
+        assert_eq!(name.len(), 48);
+        assert!(name.ends_with("0102030405060708"));
+        assert_eq!(parse_result_dir_name(&name), Some(id));
+        assert_eq!(parse_result_dir_name(&name.to_uppercase()), None);
+        assert_eq!(parse_result_dir_name("events"), None);
+    }
+
+    #[test]
+    fn piece_names() {
+        assert!(is_piece_name(&ww_tape::piece::piece_name(3)));
+        assert!(is_piece_name("00000000.wwt.partial"));
+        assert!(!is_piece_name("0000000.wwt"));
+        assert!(!is_piece_name("notes.txt"));
+    }
+}

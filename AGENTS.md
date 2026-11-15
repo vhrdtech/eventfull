@@ -60,6 +60,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors'
   rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
   Wire `w0.0`, checked by `tests/evolution.rs`.
+- `crates/eventfull_store/` — results on disk (CORE-19): `layout.rs` (result folder, chain folders, piece files),
+  `describe.rs` (clocks, maps, tracks, run record and abort reason in a ww_tape describe set), `write.rs`
+  (`ResultWriter`: the events chain, chunks, item trees, cuts, finish), `read.rs` (`ChainReader`: pieces, chain
+  check, chunk directory, items, salvage), `payload.rs` (payload columns until ww_tape has its own codec). Uses
+  ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p

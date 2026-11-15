@@ -1,0 +1,88 @@
+//! A piece file cut at every byte reads its longest good prefix: every chunk that lies wholly before the cut.
+
+use eventfull_store::{ChainReader, ReadMode, StoreError};
+
+use crate::common::{self, Written};
+
+fn options() -> eventfull_store::ResultOptions {
+    let mut o = eventfull_store::ResultOptions::deterministic();
+    o.chunk_items = 16;
+    o.index = ww_tape::IndexPolicy { bytes: 1024, interval: None };
+    // the bundles are most of a small file's bytes and change nothing about where it can be cut
+    o.embed_bundles = false;
+    o
+}
+
+/// The items read from `bytes`, per written track; a track the cut left no trace of reads empty. `found` counts
+/// the pieces found from a checkpoint.
+fn read(bytes: &[u8], written: &[Written], found: &mut usize) -> Vec<Vec<eventfull_store::EventItem>> {
+    let r = ChainReader::open(vec![bytes.to_vec()], ReadMode::Prefix).expect("a cut file opens");
+    *found += (0..r.pieces().len())
+        .filter(|i| matches!(r.piece_info(*i).map(|p| p.found), Some(ww_tape::reader::Found::Checkpoint { .. })))
+        .count();
+    written
+        .iter()
+        .map(|w| match r.items(eventfull_store::describe::track_def_id(&w.def), None) {
+            Ok(items) => items,
+            Err(StoreError::Refused(eventfull_store::Refused::UnknownTrackId { .. })) => Vec::new(),
+            Err(e) => panic!("cut at {}: {e}", bytes.len()),
+        })
+        .collect()
+}
+
+/// Per track, the items of the chunks wholly within the first `len` bytes of the piece starting at `base`.
+fn expected(full: &ChainReader<Vec<u8>>, written: &[Written], base: u64, len: u64) -> Vec<Vec<eventfull_store::EventItem>> {
+    written
+        .iter()
+        .map(|w| {
+            let id = eventfull_store::describe::track_def_id(&w.def);
+            let whole = full
+                .chunks(id)
+                .iter()
+                .take_while(|c| c.offset + u64::from(c.len) <= base + len)
+                .map(|c| c.count)
+                .sum::<u64>();
+            w.items.iter().filter(|it| it.ordinal < whole).cloned().collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 60, 31, options());
+    assert_eq!(done.events.len(), 1);
+    let bytes = std::fs::read(&done.events[0].path).expect("read");
+    let full = ChainReader::open(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let mut found = 0;
+    assert_eq!(read(&bytes, &written, &mut found), written.iter().map(|w| w.items.clone()).collect::<Vec<_>>());
+    for len in 0..bytes.len() {
+        let got = read(&bytes[..len], &written, &mut found);
+        assert_eq!(got, expected(&full, &written, 0, len as u64), "cut at byte {len} of {}", bytes.len());
+    }
+    assert!(found > bytes.len() / 2, "most cuts recover from a checkpoint, not a scan from the start: {found}");
+}
+
+#[test]
+fn the_last_piece_of_a_chain_cut_at_every_byte() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options();
+    o.cut.chunks = 6;
+    let (done, written) = common::write(root.path(), 40, 32, o);
+    assert!(done.events.len() >= 2, "{} pieces", done.events.len());
+    let mut chain = Vec::new();
+    for f in &done.events {
+        chain.extend(std::fs::read(&f.path).expect("read"));
+    }
+    let last_len = std::fs::metadata(&done.events[done.events.len() - 1].path).expect("stat").len() as usize;
+    let base = chain.len() - last_len;
+    let full = ChainReader::open(vec![chain.clone()], ReadMode::Prefix).expect("open");
+    for len in 0..last_len {
+        let cut = &chain[..base + len];
+        assert_eq!(
+            read(cut, &written, &mut 0),
+            expected(&full, &written, base as u64, len as u64),
+            "cut at byte {len} of the last piece"
+        );
+    }
+}

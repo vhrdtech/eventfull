@@ -1,0 +1,94 @@
+//! Results cut into several pieces: whole chains, chains whose head was deleted, concatenated and open chains.
+
+use eventfull_store::{ChainReader, ReadMode};
+use ww_tape::FinishState;
+use ww_tape::piece::{ChainEnd, ChainLink};
+
+use crate::common;
+
+fn options() -> eventfull_store::ResultOptions {
+    let mut o = eventfull_store::ResultOptions::deterministic();
+    o.chunk_items = 200;
+    o.cut.chunks = 5;
+    o
+}
+
+#[test]
+fn a_chain_of_pieces_reads_as_one() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 3000, 21, options());
+    assert!(done.events.len() >= 9, "{} pieces", done.events.len());
+    let r = common::read_dir(&done.dir.events());
+    assert!(r.report().is_whole(), "{:?}", r.report());
+    assert_eq!(r.pieces().len(), done.events.len());
+    assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
+    common::assert_items(&r, &written);
+    // every piece reads alone: its describe set, its own chunks
+    let first = ChainReader::open(vec![std::fs::read(&done.events[1].path).expect("read")], ReadMode::Prefix).expect("open");
+    assert_eq!(first.described().tracks.len(), 3);
+    assert_eq!(first.described().run, Some(common::run_record(21)));
+    assert!(first.report().head_cut);
+}
+
+#[test]
+fn a_chain_whose_first_pieces_are_gone_is_head_cut() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 3000, 22, options());
+    for f in &done.events[..2] {
+        std::fs::remove_file(&f.path).expect("delete");
+    }
+    let r = common::read_dir(&done.dir.events());
+    assert!(r.report().head_cut);
+    assert_eq!(r.report().end, ChainEnd::Complete);
+    assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
+    for w in &written {
+        let id = eventfull_store::describe::track_def_id(&w.def);
+        let from = r.chunks(id).first().expect("chunks left").first_item;
+        assert!(from > 0, "the first chunks went with the first pieces");
+        let want: Vec<_> = w.items.iter().filter(|it| it.ordinal >= from).cloned().collect();
+        assert_eq!(r.items(id, None).expect("items"), want, "track {}", w.def.label);
+    }
+}
+
+#[test]
+fn concatenated_pieces_read_as_the_chain() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 2000, 23, options());
+    let mut all = Vec::new();
+    for f in &done.events {
+        all.extend(std::fs::read(&f.path).expect("read"));
+    }
+    let r = ChainReader::open(vec![all], ReadMode::Prefix).expect("open");
+    assert!(r.report().is_whole(), "{:?}", r.report());
+    common::assert_items(&r, &written);
+}
+
+#[test]
+fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut options = options();
+    options.index = ww_tape::IndexPolicy { bytes: 4096, interval: None };
+    let mut w = eventfull_store::ResultWriter::create(root.path(), &common::run_record(24), options).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let tracks = common::workloads(1500, 24);
+    let (def, kind, items) = &tracks[0];
+    w.add_events_track(def, *kind).expect("track");
+    for it in items {
+        w.push(1, eventfull_time::Tick(it.start), eventfull_time::Tick(it.end), it.flags, &it.payload)
+            .expect("push");
+    }
+    let dir = w.dir().events();
+    // a crash: the writer goes away without a finish, its last piece stays `.partial`
+    drop(w);
+    let r = common::read_dir(&dir);
+    assert_eq!(r.report().end, ChainEnd::Open);
+    assert_eq!(r.finish_state(), None);
+    let sealed = 1400; // 7 chunks of 200; the open chunk's 100 items were never written
+    assert_eq!(r.items(eventfull_store::describe::track_def_id(def), None).expect("items"), items[..sealed]);
+    let last = r.piece_info(r.pieces().len() - 1).expect("a piece");
+    assert!(matches!(
+        last.found,
+        ww_tape::reader::Found::Checkpoint { .. } | ww_tape::reader::Found::Scan { .. }
+    ));
+    assert!(r.finish_state() != Some(FinishState::Complete));
+}

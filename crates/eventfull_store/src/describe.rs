@@ -1,0 +1,281 @@
+//! eventfull's model in a ww_tape describe set: clocks, maps, tracks, the run record and the abort reason.
+//!
+//! Clocks and maps are `eventfull_time`'s, numbered for the file in the order they are added; tracks are ww_tape's
+//! `TrackDef`; the [RunRecord](eventfull_core::RunRecord) and an [Abort](eventfull_core::Abort) ride as typed items
+//! named by `eventfull_core`'s [type_ref](eventfull_core::type_ref), with `eventfull_core`'s bundle beside them.
+
+use std::collections::BTreeMap;
+
+use eventfull_core::{AbortOwned, RunRecordOwned};
+use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
+use shrink_wrap::prelude::*;
+use ww_tape::{
+    ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, DescribeSet, ProducerOwned, Sticky, TrackDefOwned, TypeRefOwned, TypedItemOwned,
+};
+
+use crate::error::{Refused, StoreError};
+
+/// Path of the run record in `eventfull_core`'s bundle.
+pub const RUN_RECORD_PATH: &str = "RunRecord";
+/// Path of the abort reason in `eventfull_core`'s bundle.
+pub const ABORT_PATH: &str = "Abort";
+
+/// ww_tape's clock origin of an `eventfull_time` one.
+pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
+    match o {
+        ClockOrigin::Free => ww_tape::ClockOrigin::Free,
+        ClockOrigin::Boot => ww_tape::ClockOrigin::Boot,
+        ClockOrigin::UnixEpoch => ww_tape::ClockOrigin::UnixEpoch,
+        ClockOrigin::MediaStart => ww_tape::ClockOrigin::MediaStart,
+        ClockOrigin::RunStart => ww_tape::ClockOrigin::RunStart,
+        ClockOrigin::Epoch => ww_tape::ClockOrigin::Epoch,
+    }
+}
+
+/// The `eventfull_time` clock origin of a ww_tape one; None for an origin of a newer writer.
+pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
+    Some(match o {
+        ww_tape::ClockOrigin::Free => ClockOrigin::Free,
+        ww_tape::ClockOrigin::Boot => ClockOrigin::Boot,
+        ww_tape::ClockOrigin::UnixEpoch => ClockOrigin::UnixEpoch,
+        ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
+        ww_tape::ClockOrigin::RunStart => ClockOrigin::RunStart,
+        ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
+        ww_tape::ClockOrigin::Unknown(_) => return None,
+    })
+}
+
+/// A clock as ww_tape describes it, numbered `number` in the file.
+pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
+    ClockDefOwned {
+        number: UNib32(number),
+        key: c.key().0,
+        rate: c.rate(),
+        resolution: c.resolution(),
+        origin: origin_to_tape(c.origin()),
+        label: c.label().to_owned(),
+    }
+}
+
+/// The clock of a ww_tape clock record, refused where `eventfull_time` refuses it.
+pub fn clock_from_tape(c: &ClockDefOwned) -> Result<Clock, StoreError> {
+    let origin = origin_from_tape(c.origin).ok_or(StoreError::Refused(Refused::UnknownOrigin))?;
+    Clock::new(ClockKey(c.key), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
+}
+
+fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
+    ww_tape::MapSegment::new(s.a0().0, s.a1().map(|t| t.0), s.b0().0, s.slope(), s.error())
+}
+
+fn segment_from_tape(s: &ww_tape::MapSegment) -> Option<MapSegment> {
+    MapSegment::new(Tick(s.a0), s.a1.map(Tick), Tick(s.b0), s.slope, s.error)
+}
+
+/// The clocks of a describe set by key, with their numbers.
+#[derive(Debug, Clone, Default)]
+struct Numbers(BTreeMap<ClockKey, u32>);
+
+impl Numbers {
+    fn of(&self, key: ClockKey) -> Result<u32, StoreError> {
+        self.0.get(&key).copied().ok_or(StoreError::Refused(Refused::UnknownClock { key }))
+    }
+}
+
+/// What a result writer puts into its describe set, kept so the set is written again whole when it changes.
+pub(crate) struct DescribeState {
+    set: DescribeSet,
+    clocks: Numbers,
+    /// Clock number of every track
+    track_clocks: BTreeMap<u32, u32>,
+}
+
+impl DescribeState {
+    /// The set of a result: its producer, the run record and, when `bundles` (hash, bytes) are given, those and
+    /// `eventfull_core`'s bundle.
+    pub fn new(run: &RunRecordOwned, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
+        let mut s = DescribeState {
+            set: DescribeSet::new(),
+            clocks: Numbers::default(),
+            track_clocks: BTreeMap::new(),
+        };
+        s.insert(&DescribeOwned::Producer(ProducerOwned { name: run.producer.id.clone() }))?;
+        if let Some(bundles) = bundles {
+            s.insert(&DescribeOwned::Bundle {
+                hash: eventfull_core::API_HASH.to_vec(),
+                bytes: eventfull_core::BUNDLE.to_vec(),
+            })?;
+            for (hash, bytes) in bundles {
+                s.insert(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
+            }
+        }
+        s.insert(&DescribeOwned::Item(eventfull_item(
+            RUN_RECORD_PATH,
+            run.to_ww_bytes_owned().map_err(StoreError::Encode)?,
+        )))?;
+        Ok(s)
+    }
+
+    fn insert(&mut self, d: &DescribeOwned) -> Result<(), StoreError> {
+        let bytes = d.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let d = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
+        self.set.insert(&d).map_err(StoreError::Describe)
+    }
+
+    /// Add a clock under the next number; refused when its key is there already.
+    pub fn add_clock(&mut self, c: &Clock) -> Result<u32, StoreError> {
+        if self.clocks.0.contains_key(&c.key()) {
+            return Err(StoreError::Refused(Refused::ClockTaken { key: c.key() }));
+        }
+        let number = u32::try_from(self.clocks.0.len() + 1).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
+        self.insert(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
+        self.clocks.0.insert(c.key(), number);
+        Ok(number)
+    }
+
+    /// Add a map between two clocks added before.
+    pub fn add_map(&mut self, m: &ClockMap) -> Result<(), StoreError> {
+        let from = self.clocks.of(m.from())?;
+        let to = self.clocks.of(m.to())?;
+        let segments = m
+            .segments()
+            .iter()
+            .map(segment_to_tape)
+            .collect::<Option<Vec<_>>>()
+            .ok_or(StoreError::Refused(Refused::BadMap))?;
+        self.insert(&DescribeOwned::Map(ClockMapOwned { from: UNib32(from), to: UNib32(to), segments }))
+    }
+
+    /// Add a track definition; its number must be new and its clock added before.
+    pub fn add_track(&mut self, def: &TrackDefOwned) -> Result<(), StoreError> {
+        let number = def.number.0;
+        if number == ww_tape::DESCRIBE_TRACK || self.track_clocks.contains_key(&number) {
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number }));
+        }
+        if !self.clocks.0.values().any(|n| *n == def.clock.0) {
+            return Err(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }));
+        }
+        self.insert(&DescribeOwned::Track(def.clone()))?;
+        self.track_clocks.insert(number, def.clock.0);
+        Ok(())
+    }
+
+    /// Add the reason of an aborted run.
+    pub fn add_abort(&mut self, reason: &str) -> Result<(), StoreError> {
+        let value = AbortOwned { reason: reason.to_owned() }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.insert(&DescribeOwned::Item(eventfull_item(ABORT_PATH, value)))
+    }
+
+    /// The set as describe blocks numbered from `seq` on, the newest items of sticky tracks after it.
+    pub fn blocks(&self, seq: u64, sticky: &[Sticky<'_>]) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut out = Vec::new();
+        let mut seq = seq;
+        self.set
+            .write_blocks(&mut seq, DESCRIBE_BLOCK_BYTES, sticky, |b| out.push(b.to_vec()))
+            .map_err(StoreError::Describe)?;
+        Ok(out)
+    }
+}
+
+/// Most bytes of a describe block a result writer makes (a record longer than that gets a block of its own).
+pub const DESCRIBE_BLOCK_BYTES: usize = 64 << 10;
+
+/// A typed item of `eventfull_core`'s type at `path`.
+fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
+    let ty = TypeRefOwned {
+        bundle: eventfull_core::API_HASH.to_vec(),
+        krate: eventfull_core::crate_version().make_owned(),
+        path: path.to_owned(),
+    };
+    TypedItemOwned { ty, value }
+}
+
+/// Whether a typed item is of `eventfull_core`'s type at `path`, of whatever version.
+fn is_eventfull(item: &TypedItemOwned, path: &str) -> bool {
+    item.ty.krate.crate_id == eventfull_core::crate_version().crate_id && item.ty.path == path
+}
+
+/// What a result's describe records say, merged in file order: a record replaces an earlier one of the same key.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Described {
+    /// The producer's name.
+    pub producer: Option<String>,
+    /// Clocks by number.
+    pub clocks: BTreeMap<u32, Clock>,
+    /// Maps by (from, to) clock number.
+    pub maps: BTreeMap<(u32, u32), ClockMap>,
+    /// Tracks by number.
+    pub tracks: BTreeMap<u32, TrackDefOwned>,
+    pub run: Option<RunRecordOwned>,
+    /// Some when the run was aborted.
+    pub abort: Option<AbortOwned>,
+    /// Hashes of the API bundles.
+    pub bundles: Vec<Vec<u8>>,
+    /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
+    pub items: Vec<TypedItemOwned>,
+    /// The newest sticky record of each track by number: its start tick and item.
+    pub sticky: BTreeMap<u32, (i64, Vec<u8>)>,
+}
+
+impl Described {
+    /// Take one describe record; records of variants this reader doesn't know are skipped.
+    pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
+        let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
+        match d {
+            DescribeOwned::Producer(p) => self.producer = Some(p.name),
+            DescribeOwned::Bundle { hash, .. } => {
+                if !self.bundles.contains(&hash) {
+                    self.bundles.push(hash);
+                }
+            }
+            DescribeOwned::Clock(c) => {
+                self.clocks.insert(c.number.0, clock_from_tape(&c)?);
+            }
+            DescribeOwned::Map(m) => {
+                let from = self.clocks.get(&m.from.0).map(Clock::key);
+                let to = self.clocks.get(&m.to.0).map(Clock::key);
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Err(StoreError::Refused(Refused::UnknownClockNumber { number: m.from.0.max(m.to.0) }));
+                };
+                let segments = m
+                    .segments
+                    .iter()
+                    .map(segment_from_tape)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(StoreError::Refused(Refused::BadMap))?;
+                let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
+                self.maps.insert((m.from.0, m.to.0), map);
+            }
+            DescribeOwned::Track(t) => {
+                self.tracks.insert(t.number.0, t);
+            }
+            DescribeOwned::Item(item) => self.take_item(item),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn take_item(&mut self, item: TypedItemOwned) {
+        if is_eventfull(&item, RUN_RECORD_PATH)
+            && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
+        {
+            self.run = Some(run);
+        } else if is_eventfull(&item, ABORT_PATH)
+            && let Ok(abort) = AbortOwned::from_ww_bytes_owned(&item.value)
+        {
+            self.abort = Some(abort);
+        } else if !self.items.contains(&item) {
+            self.items.push(item);
+        }
+    }
+
+    /// The track with identity id `id`.
+    pub fn track_by_id(&self, id: eventfull_core::TrackId) -> Option<&TrackDefOwned> {
+        self.tracks.values().find(|t| track_def_id(t) == id)
+    }
+}
+
+/// The identity id of a ww_tape track definition.
+pub fn track_def_id(def: &TrackDefOwned) -> eventfull_core::TrackId {
+    let dims = def.dimensions.iter().map(|d| ww_tape::Dimension { name: &d.name, value: &d.value });
+    eventfull_core::TrackId(ww_tape::track_id(def.key, dims))
+}
