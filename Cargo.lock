@@ -808,14 +808,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_benchmarks"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "eventfull_datagen",
 ]
 
 [[package]]
 name = "eventfull_core"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -830,11 +830,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.3.8"
+version = "0.4.0"
 
 [[package]]
 name = "eventfull_legacy"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "human-repr",
  "postage",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_time"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "exact_units",
  "proptest",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "bitfield-struct",
  "egui",

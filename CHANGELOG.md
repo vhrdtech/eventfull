@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-15
+
 ### Added
 
 - `eventfull_core` contract types as wire_weaver types: identity, track definitions, run records, journal, user log, media (CORE-63).
