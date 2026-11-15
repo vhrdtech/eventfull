@@ -7,6 +7,7 @@
 //! - `simd`: bit layouts of a group of 128 residuals, with run-time and const widths, then hand-written AVX-512
 //!   kernels (8 and 16 lanes, horizontal) and hand-written AVX2 horizontal kernels on groups stored back to back,
 //!   where the CPU has the features.
+//!   On aarch64, hand-written NEON kernels (horizontal, interleaved) instead.
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
@@ -20,6 +21,8 @@ mod render;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
+#[cfg(target_arch = "aarch64")]
+mod simd_neon;
 mod track;
 
 use codec::*;

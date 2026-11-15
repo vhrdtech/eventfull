@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_benchmarks simd`: hand-written NEON unpack and i64 decode kernels for both bit layouts on aarch64 (BUILD-6).
+
 ## [0.3.6] - 2026-11-15
 
 ### Added

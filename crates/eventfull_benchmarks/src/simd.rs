@@ -8,7 +8,7 @@ use std::time::Instant;
 
 pub(crate) const N: usize = 128;
 pub(crate) const LANES: usize = 8;
-const ROWS: usize = N / LANES;
+pub(crate) const ROWS: usize = N / LANES;
 /// Words of an interleaved group at width 32, plus one row so a straddling read stays in bounds.
 pub(crate) const VWORDS: usize = (ROWS + 1) * LANES;
 /// Bytes of a horizontal group at width 32, plus padding for the 8-byte load.
@@ -305,6 +305,8 @@ pub(crate) fn run() {
     println!("  get one value (w 13, hot): horizontal {gh:.2} ns, interleaved {gv:.2} ns");
     crate::simd_avx512::run(ng);
     crate::simd_avx2::run(ng);
+    #[cfg(target_arch = "aarch64")]
+    crate::simd_neon::run(ng);
 }
 
 #[cfg(test)]

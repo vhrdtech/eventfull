@@ -14,6 +14,8 @@ RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks 
 `simd` also times hand-written AVX-512 kernels (`src/simd_avx512.rs`: interleaved over 8 or 16 lanes, and
 horizontal with VBMI byte permutes) when the CPU has AVX-512F, BW, VBMI and VBMI2, and hand-written AVX2 kernels
 for the horizontal layout (`src/simd_avx2.rs`, pshufb byte gathers) when it has AVX2; elsewhere the scalar code runs.
+On aarch64 it times hand-written NEON kernels (`src/simd_neon.rs`: horizontal with tbl byte shuffles, interleaved
+over 8 lanes) instead.
 
 Every codec is checked against the raw sequence before it is timed; `cargo test -p eventfull_benchmarks` runs the
 same checks on small workloads.

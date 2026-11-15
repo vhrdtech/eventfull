@@ -792,6 +792,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   to i64 ticks for widths 0 to 32, behind run-time feature detection with a scalar fallback
   (`crates/eventfull_benchmarks/src/simd_avx512.rs`). Hand-written AVX2 kernels do the same for the horizontal
   layout with pshufb byte gathers and vpsrlvd shifts (`crates/eventfull_benchmarks/src/simd_avx2.rs`).
+  On aarch64, `simd` also times hand-written NEON kernels of both layouts (unpack and decode to i64 ticks, widths
+  1..=32), each checked against the scalar decode (`src/simd_neon.rs`).
 
 ## Event table (`TBL`)
 
