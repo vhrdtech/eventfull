@@ -2,10 +2,13 @@
 
 use shrink_wrap::prelude::*;
 
-use crate::ids::{ContentHash, TrackIdentity, TypeRef};
 #[cfg(feature = "std")]
-use crate::ids::{TrackIdentityOwned, TypeRefOwned};
+use crate::ids::TrackIdentityOwned;
+use crate::ids::{ContentHash, TrackIdentity};
 use eventfull_time::{ClockKey, Period, Tick};
+use ww_tape::TypeRef;
+#[cfg(feature = "std")]
+use ww_tape::TypeRefOwned;
 
 /// One track of a result.
 ///

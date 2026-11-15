@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_core` contract types as wire_weaver types: identity, track definitions, run records, journal, user log, media (CORE-63).
 - `eventfull_core` on wire_weaver wire `w0.0` with the evolution test, its embedded bundle and ApiHash (CORE-63).
+- `eventfull_core` takes `TypeRef`, `TypedItem`, `Dimension`, `track_id` and `track_key` from ww_tape (CORE-63).
 - `eventfull_time` feature `shrink_wrap`: wire forms of its own types, `ClockSpan`, `ClockDef`, `ClockMapDef` (CORE-62).
 
 ### Changed

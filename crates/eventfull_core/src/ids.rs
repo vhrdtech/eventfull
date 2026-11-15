@@ -1,16 +1,9 @@
 //! Identities: of tracks, types, results, items and content.
 
 use shrink_wrap::prelude::*;
-use ww_version::FullVersion;
 #[cfg(feature = "std")]
-use ww_version::FullVersionOwned;
-
-/// A name and value that are part of a track's identity (`input=cam1`, `producer=vad`).
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
-pub struct Dimension<'i> {
-    pub name: &'i str,
-    pub value: &'i str,
-}
+use ww_tape::DimensionOwned;
+use ww_tape::{Dimension, track_id};
 
 /// Which track this is, whatever result holds it: a stable key and declared dimensions.
 ///
@@ -24,37 +17,14 @@ pub struct TrackIdentity<'i> {
     pub dimensions: RefVec<'i, Dimension<'i>>,
 }
 
-/// The 64-bit id of a [TrackIdentity], the same as ww_tape's `track_id`: the key without dimensions, else FNV-1a of
-/// the key (u64 LE) and of every dimension's name and value, each followed by a 0 byte.
+/// The 64-bit id of a [TrackIdentity]: ww_tape's [track_id] of its key and dimensions.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct TrackId(pub u64);
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
-/// [TrackId] of a key and its dimensions, in the order given.
-pub fn track_id<'a>(key: u64, dimensions: impl IntoIterator<Item = (&'a str, &'a str)>) -> TrackId {
-    let mut h = None;
-    for (name, value) in dimensions {
-        let mut x = h.unwrap_or_else(|| fnv1a(FNV_OFFSET, &key.to_le_bytes()));
-        x = fnv1a(fnv1a(x, name.as_bytes()), &[0]);
-        x = fnv1a(fnv1a(x, value.as_bytes()), &[0]);
-        h = Some(x);
-    }
-    TrackId(h.unwrap_or(key))
-}
 
 impl TrackIdentity<'_> {
     /// The id of this identity; a dimension that doesn't decode is left out.
     pub fn id(&self) -> TrackId {
-        track_id(self.key, self.dimensions.iter().filter_map(Result::ok).map(|d| (d.name, d.value)))
+        TrackId(track_id(self.key, self.dimensions.iter().filter_map(Result::ok)))
     }
 
     /// Whether the dimensions are in ascending order of name, names unique, and all decode.
@@ -85,7 +55,7 @@ impl TrackIdentityOwned {
 
     /// The id of this identity.
     pub fn id(&self) -> TrackId {
-        track_id(self.key, self.dimensions.iter().map(|d| (d.name.as_str(), d.value.as_str())))
+        TrackId(track_id(self.key, self.dimensions.iter().map(|d| Dimension { name: &d.name, value: &d.value })))
     }
 
     /// The readable form: `label{name=value,...}`, the label alone without dimensions.
@@ -96,26 +66,6 @@ impl TrackIdentityOwned {
         let dims: Vec<String> = self.dimensions.iter().map(|d| format!("{}={}", d.name, d.value)).collect();
         format!("{label}{{{}}}", dims.join(","))
     }
-}
-
-/// A type in an API bundle, as ww_tape's `TypeRef`: the bundle's hash, the crate the type is defined in and its path
-/// in that crate (`RunRecord`, `units::Volt`). eventfull's own types name [API_HASH](crate::API_HASH) and
-/// [crate_version](crate::crate_version), see [type_ref](crate::type_ref).
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct TypeRef<'i> {
-    /// Hash of the bundle holding the definition; empty when not known.
-    pub bundle: RefVec<'i, u8>,
-    pub krate: FullVersion<'i>,
-    /// Modules from the crate root and the type's name, `::` between them.
-    pub path: &'i str,
-}
-
-/// A wire_weaver value of a type in a bundle, as ww_tape's `TypedItem`: settings, an application value, a payload.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct TypedValue<'i> {
-    pub ty: TypeRef<'i>,
-    /// The value in its shrink_wrap encoding.
-    pub value: RefVec<'i, u8>,
 }
 
 /// A hash of content: a finished result's bytes, a media file, a blob. BLAKE3, 32 bytes, computed by the writer

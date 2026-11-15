@@ -6,10 +6,11 @@ use ww_version::FullVersion;
 use ww_version::FullVersionOwned;
 
 #[cfg(feature = "std")]
-use crate::ids::TypedValueOwned;
+use ww_tape::TypedItemOwned;
 
-use crate::ids::{ContentHash, ResultId, TrackId, TypedValue};
+use crate::ids::{ContentHash, ResultId, TrackId};
 use eventfull_time::{ClockSpan, Tick};
+use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///
@@ -20,14 +21,14 @@ use eventfull_time::{ClockSpan, Tick};
 pub struct RunRecord<'i> {
     pub producer: Producer<'i>,
     /// The settings the producer declared, typed by its bundle.
-    pub settings: Option<TypedValue<'i>>,
+    pub settings: Option<TypedItem<'i>>,
     /// The results read, with what was read of each.
     pub inputs: RefVec<'i, InputRead<'i>>,
     /// The range the result covers, on a named clock; none for "all of what the inputs hold".
     pub covers: Option<ClockSpan>,
     /// What the application wants kept with the run and eventfull doesn't interpret (R7): model hashes, runtime
     /// builds, a "not deterministic" flag.
-    pub application: Option<TypedValue<'i>>,
+    pub application: Option<TypedItem<'i>>,
 }
 
 /// Who wrote a result.

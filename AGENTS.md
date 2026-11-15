@@ -43,10 +43,10 @@ stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 Cargo workspace (`crates/*`), edition 2024, one shared version.
 
-- `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, type
-  refs, result and item ids), `track.rs` (track definitions), `result.rs` (run and finish records), `journal.rs`
-  (the store journal), `user.rs` (the user log: ops, items, anchors, markers), `media.rs`; time types are
-  `eventfull_time`'s own, re-exported. No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
+- `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, result
+  and item ids), `track.rs` (track definitions), `result.rs` (run and finish records), `journal.rs` (the store
+  journal), `user.rs` (the user log: ops, items, anchors, markers), `media.rs`; time types are `eventfull_time`'s
+  own, type refs, typed items and dimensions ww_tape's, both re-exported. No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
   `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
   `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle, with every definition in-line, and its
   ApiHash (`BUNDLE`, `API_HASH`).

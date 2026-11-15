@@ -5,10 +5,11 @@
 
 use shrink_wrap::prelude::*;
 
-#[cfg(feature = "std")]
-use crate::ids::TypedValueOwned;
-use crate::ids::{ItemRef, ResultId, TrackId, TypedValue};
+use crate::ids::{ItemRef, ResultId, TrackId};
 use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
+use ww_tape::TypedItem;
+#[cfg(feature = "std")]
+use ww_tape::TypedItemOwned;
 
 /// Who acts: a person, an agent or a tool, by a stable hash of its name ([ActorDef]).
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -105,7 +106,7 @@ pub struct UserItem<'i> {
     pub id: OpId,
     pub anchor: Anchor<'i>,
     /// A [Marker], a [Label] or an application's own type.
-    pub payload: TypedValue<'i>,
+    pub payload: TypedItem<'i>,
     /// The derived item this one was copied from for editing (Q5); the derived track stays as written.
     pub based_on: Option<ItemRef>,
 }

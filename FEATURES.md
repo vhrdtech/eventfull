@@ -87,7 +87,8 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a nonce, `Finish`
   (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
-  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, re-exported. Wire
+  `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
+  `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/evolution.rs`, `just
   api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried

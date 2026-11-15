@@ -35,8 +35,8 @@ fn type_ref(path: &str) -> TypeRefOwned {
     }
 }
 
-fn typed(path: &str, value: Vec<u8>) -> TypedValueOwned {
-    TypedValueOwned { ty: type_ref(path), value }
+fn typed(path: &str, value: Vec<u8>) -> TypedItemOwned {
+    TypedItemOwned { ty: type_ref(path), value }
 }
 
 fn span(a: i64, b: i64) -> TickSpan {
@@ -160,9 +160,8 @@ fn track_definitions() {
     }
 }
 
-#[test]
-fn results() {
-    let record = RunRecordOwned {
+fn run_record() -> RunRecordOwned {
+    RunRecordOwned {
         producer: ProducerOwned { id: "vad".into(), version: version(), git_sha: "c0b194d".into() },
         settings: Some(typed("VadSettings", vec![0x10, 0x20])),
         inputs: vec![InputReadOwned {
@@ -172,7 +171,12 @@ fn results() {
         }],
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
-    };
+    }
+}
+
+#[test]
+fn results() {
+    let record = run_record();
     rt(&record);
     rt(&FinishOwned {
         outcome: OutcomeOwned::Complete,
@@ -306,9 +310,9 @@ fn borrowed_reads_the_owned_bytes() {
 }
 
 #[test]
-fn track_id_matches_ww_tape() {
-    // ww_tape's track_id: the key without dimensions; FNV-1a of key, then each name and value with a 0 byte after
-    assert_eq!(track_id(42, []), TrackId(42));
+fn track_id_is_ww_tapes() {
+    // the key without dimensions; FNV-1a of key, then each name and value with a 0 byte after
+    assert_eq!(track_id(42, []), 42);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for b in bytes {
@@ -322,6 +326,10 @@ fn track_id_matches_ww_tape() {
         feed(&[0]);
     }
     assert_eq!(identity().id(), TrackId(h));
+    let wire = TrackIdentity::from_ww_bytes(&identity().to_ww_bytes_owned().expect("encodes"))
+        .expect("decodes")
+        .id();
+    assert_eq!(wire, TrackId(h));
     assert_eq!(identity().display("vad.speech"), "vad.speech{input=cam1,producer=vad}");
     assert!(TrackIdentityOwned::new(1, [("a".into(), "x".into()), ("a".into(), "y".into())]).is_none());
 }
@@ -334,4 +342,17 @@ fn type_ref_names_this_schema() {
     assert_eq!(lib.krate.crate_id, "eventfull_core");
     assert_eq!(lib.krate, crate_version());
     assert_eq!(lib.bundle.as_slice(), API_HASH.as_slice());
+}
+
+#[test]
+fn records_ride_in_a_tape_describe() {
+    // a writer puts eventfull records into a ww_tape describe set as typed items, named by this crate's TypeRef
+    let record = run_record();
+    let item = ww_tape::DescribeOwned::Item(typed("RunRecord", record.to_ww_bytes_owned().expect("encodes")));
+    let bytes = item.to_ww_bytes_owned().expect("encodes");
+    let ww_tape::Describe::Item(read) = ww_tape::Describe::from_ww_bytes(&bytes).expect("decodes") else {
+        panic!("not an item");
+    };
+    assert_eq!(read.ty, eventfull_core::type_ref("RunRecord"));
+    assert_eq!(RunRecordOwned::from_ww_bytes_owned(read.value.as_slice()).expect("record decodes"), record);
 }

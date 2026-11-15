@@ -29,7 +29,7 @@ pub use eventfull_time;
 pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
-pub use ids::{BlobRef, ContentHash, Dimension, ItemRef, ResultId, TrackId, TrackIdentity, TypeRef, TypedValue, track_id};
+pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use result::{Finish, InputRead, Outcome, Producer, RunRecord, TrackTotals};
@@ -39,7 +39,7 @@ pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Mark
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
-pub use ids::{DimensionOwned, TrackIdentityOwned, TypeRefOwned, TypedValueOwned};
+pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use journal::{JournalEntryOwned, JournalKindOwned};
 #[cfg(feature = "std")]
@@ -51,6 +51,10 @@ pub use track::{EventsDefOwned, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 
+/// Track and type identity as ww_tape defines it: one definition for a tape and a store.
+pub use ww_tape::{Dimension, TypeRef, TypedItem, track_id, track_key};
+#[cfg(feature = "std")]
+pub use ww_tape::{DimensionOwned, TypeRefOwned, TypedItemOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.
