@@ -81,7 +81,7 @@ pub(crate) fn run(window: usize) {
     let mut r = Rng::new(21);
     let mut displaced = 0;
     for i in 16..arr.len() {
-        if r.next_u64() % 100 == 0 {
+        if r.next_u64().is_multiple_of(100) {
             let k = r.range(1, 16) as usize;
             arr[i - k..=i].rotate_right(1);
             displaced += 1;

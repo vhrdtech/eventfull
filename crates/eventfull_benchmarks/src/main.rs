@@ -229,14 +229,22 @@ fn flags_frame(w: &Workload, chunk: usize) {
     let v = &w.starts;
     let n = v.len();
     let mut r = Rng::new(11);
-    let flags: Vec<u32> = (0..n).map(|_| if r.next_u64() % 100 == 0 { 1 << (r.next_u64() % 8) } else { 0 }).collect();
+    let flags: Vec<u32> = (0..n)
+        .map(|_| {
+            if r.next_u64().is_multiple_of(100) {
+                1 << (r.next_u64() % 8)
+            } else {
+                0
+            }
+        })
+        .collect();
     let block_or: Vec<u32> = flags.chunks(128).map(|c| c.iter().fold(0, |a, &f| a | f)).collect();
     let tr: Track<Lin128> = Track::build(v, chunk);
     let or_range = |a: usize, b: usize| -> u32 {
         let mut acc = 0;
         let mut i = a;
         while i < b {
-            if i % 128 == 0 && i + 128 <= b {
+            if i.is_multiple_of(128) && i + 128 <= b {
                 acc |= block_or[i / 128];
                 i += 128;
             } else {

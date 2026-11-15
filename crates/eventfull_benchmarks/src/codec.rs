@@ -732,7 +732,7 @@ impl Codec for EliasFano {
         let mut zeros = 0usize;
         for p in 0..nbits {
             if high[p / 64] >> (p % 64) & 1 == 0 {
-                if zeros % EF_S == 0 {
+                if zeros.is_multiple_of(EF_S) {
                     sel0.push(p as u32);
                 }
                 zeros += 1;

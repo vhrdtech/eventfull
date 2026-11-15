@@ -53,7 +53,7 @@ pub(crate) fn small_track(k: u64) -> Vec<i64> {
 
 pub(crate) fn load_i64(path: &str) -> std::io::Result<Vec<i64>> {
     let b = std::fs::read(path)?;
-    Ok(b.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().expect("8 bytes"))).collect())
+    Ok(b.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect())
 }
 
 pub(crate) fn save_i64(path: &str, v: &[i64]) -> std::io::Result<()> {

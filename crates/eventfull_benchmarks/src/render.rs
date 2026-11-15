@@ -25,7 +25,15 @@ struct Row {
 fn row(w: &Workload) -> Row {
     let v = &w.starts;
     let mut r = Rng::new(11);
-    let flags: Vec<u32> = (0..v.len()).map(|_| if r.next_u64() % 100 == 0 { 1 << (r.next_u64() % 8) } else { 0 }).collect();
+    let flags: Vec<u32> = (0..v.len())
+        .map(|_| {
+            if r.next_u64().is_multiple_of(100) {
+                1 << (r.next_u64() % 8)
+            } else {
+                0
+            }
+        })
+        .collect();
     let or = |c: &[u32]| c.iter().fold(0, |a, &f| a | f);
     Row {
         tr: Track::build(v, 4096),
@@ -71,7 +79,7 @@ fn by_edges(r: &Row, t0: i64, t1: i64) -> Out {
         let mut i = prev;
         let mut acc = 0;
         while i < e {
-            if i % G == 0 && i + G <= e {
+            if i.is_multiple_of(G) && i + G <= e {
                 acc |= r.g_or[i / G];
                 i += G;
             } else {
@@ -92,7 +100,7 @@ fn walk(r: &Row, t0: i64, t1: i64, nodes: bool) -> Out {
     let b = r.tr.lower_bound(t1);
     let mut i = a;
     while i < b {
-        if nodes && i % NODE == 0 && i + NODE <= b {
+        if nodes && i.is_multiple_of(NODE) && i + NODE <= b {
             let n = i / NODE;
             let p = px(r.n_first[n], t0, span);
             if p == px(r.n_last[n], t0, span) {
@@ -103,7 +111,7 @@ fn walk(r: &Row, t0: i64, t1: i64, nodes: bool) -> Out {
                 continue;
             }
         }
-        if i % G == 0 && i + G <= b {
+        if i.is_multiple_of(G) && i + G <= b {
             let g = i / G;
             let p = px(r.g_first[g], t0, span);
             if p == px(r.g_last[g], t0, span) {
@@ -138,7 +146,7 @@ fn hybrid(r: &Row, t0: i64, t1: i64) -> Out {
     let b = r.tr.lower_bound(t1);
     let mut i = a;
     while i < b {
-        if i % NODE == 0 && i + NODE <= b {
+        if i.is_multiple_of(NODE) && i + NODE <= b {
             let n = i / NODE;
             let p = px(r.n_first[n], t0, span);
             if p == px(r.n_last[n], t0, span) {
@@ -152,7 +160,7 @@ fn hybrid(r: &Row, t0: i64, t1: i64) -> Out {
         let end = ((i / G + 1) * G).min(b);
         let p0 = px(r.tr.get(i), t0, span);
         let p1 = px(r.tr.get(end - 1), t0, span);
-        if p0 == p1 && i % G == 0 && end == i + G {
+        if p0 == p1 && i.is_multiple_of(G) && end == i + G {
             o.count[p0] += G as u32;
             o.flags[p0] |= r.g_or[i / G];
             o.skipped += 1;
