@@ -2,7 +2,10 @@
 //! gathers plus vpsrlvd/vpsllvd variable shifts, 8 residuals per 256-bit register. Each unpacks to u32 residuals
 //! and decodes to i64 ticks with the running-sum line, for widths 0..=32, with a run-time width or a const width.
 //! The CPU is checked at run time; without AVX2 the scalar code runs.
-#![expect(unsafe_code, reason = "core::arch loads, stores and calls into target_feature functions")]
+#![cfg_attr(
+    target_arch = "x86_64",
+    expect(unsafe_code, reason = "core::arch loads, stores and calls into target_feature functions")
+)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use crate::data::Rng;
@@ -11,11 +14,13 @@ use crate::simd_avx512::Packed;
 use std::hint::black_box;
 
 /// Blocks of 8 consecutive residuals in a group: what one 256-bit register holds.
+#[cfg(target_arch = "x86_64")]
 const BLOCKS: usize = N / 8;
 /// Widest residual the kernels handle; wider groups take the horizontal u64 fallback of the format.
 const WIDTH_MAX: u32 = 32;
 /// Widest residual whose 4 gathered bytes always hold it: bit offset in its first byte (at most 7) plus w is at
 /// most 32. Wider ones gather a fifth byte with a second shuffle.
+#[cfg(any(target_arch = "x86_64", test))]
 const WIDTH_ONE_SHUFFLE_MAX: u32 = 25;
 
 /// Per-width shuffle and shift tables, one row per width 0..=32.
@@ -24,6 +29,7 @@ const WIDTH_ONE_SHUFFLE_MAX: u32 = 25;
 /// byte b w, its high half residuals 4..8 from byte b w + 4 w / 8, each within 16 bytes (4 w bits plus a nibble
 /// offset at odd widths is at most 128 bits). Byte t of lane i takes byte `first + t` (`lo`) and `first + 1 + t`
 /// (`hi`) of its half; an index past the half is 0x80, which pshufb turns into 0.
+#[cfg(target_arch = "x86_64")]
 struct Tables {
     lo: [[u8; 32]; 33],
     hi: [[u8; 32]; 33],
@@ -33,6 +39,7 @@ struct Tables {
     sh_hi: [[u32; 8]; 33],
 }
 
+#[cfg(target_arch = "x86_64")]
 const fn tables() -> Tables {
     let mut t = Tables {
         lo: [[0; 32]; 33],
@@ -62,6 +69,7 @@ const fn tables() -> Tables {
     t
 }
 
+#[cfg(target_arch = "x86_64")]
 static TABLES: Tables = tables();
 
 /// Whether the AVX2 kernels can run on this CPU.
