@@ -117,16 +117,13 @@ pub fn push_events(w: &mut ResultWriter, n: usize, seed: u64) -> Vec<Written> {
 }
 
 /// Every item of every written track read back equals what was written.
-pub fn assert_items<S: ww_tape::ByteSource>(r: &ChainReader<S>, written: &[Written])
-where
-    S::Error: Send + Sync + 'static,
-{
+pub fn assert_items<P: eventfull_store::PieceSources>(r: &ChainReader<P>, written: &[Written]) {
     for w in written {
         let id = eventfull_store::describe::track_def_id(&w.def);
-        assert_eq!(r.items(id, None).expect("items"), w.items, "track {}", w.def.label);
+        assert_eq!(r.items(id, None).expect("items").items, w.items, "track {}", w.def.label);
     }
 }
 
-pub fn read_dir(dir: &Path) -> ChainReader<std::fs::File> {
+pub fn read_dir(dir: &Path) -> ChainReader<eventfull_store::PieceFiles> {
     ChainReader::open_dir(dir, ReadMode::Prefix).expect("open")
 }

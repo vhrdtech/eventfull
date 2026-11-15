@@ -121,20 +121,21 @@ the note says so.
   (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
   drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
 - ✅ **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
-  `<result id>/events/<seq>.wwt` (all event and span tracks) and `<result id>/<track id>/<seq>.wwt` per series
-  track, each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `ResultWriter` writes each chain's
-  describe set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record
-  as a typed item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with
-  ww_tape's time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for
-  fixed point by default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky
-  records, series summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
+  `<result id>/events/<seq>.wwt` (all event and span tracks) and `<result id>/<track id>/<seq>.wwt` per series track,
+  each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `ResultWriter` writes each chain's describe
+  set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record as a typed
+  item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with ww_tape's
+  time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
+  default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky records, series
+  summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
-  segments, with a salvaging mode that reads on after damage and marks suspect items; `ResultReader` opens every
-  chain of a result and names a chain the result's manifest lists but the folder lacks; every chain's describe set
-  carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte reads its longest good prefix, for events and
-  series; deterministic mode writes the same bytes twice; a result of events and two series round-trips
-  (`tests/it/`).
+  segments up to the first damage and says where it stopped, opens piece files only while it reads them, at most
+  `OPEN_FILES_MAX` per result (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
+  items; `ResultReader` opens every chain of a result and names a chain the result's manifest lists but the folder
+  lacks; every chain's describe set carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte
+  reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a result of
+  events and two series round-trips (`tests/it/`).
 - 📋 **CORE-65 tape-provisions-swap**: take ww_tape's format provisions revision in `eventfull_store`: sticky
   records of events tracks as ww_tape's `EventRecord` (end and flags with the payload; until then a sticky record
   holds the newest sealed item's start and payload) and `PieceId::first_of(result, chain)` per chain (until then every

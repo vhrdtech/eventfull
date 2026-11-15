@@ -1,6 +1,7 @@
-//! Damaged bytes: the prefix read stops at them, the salvaging read goes on and marks what may be wrong.
+//! Damaged bytes: the prefix read stops at them and says where, the salvaging read goes on and marks what may be
+//! wrong.
 
-use eventfull_store::{ChainReader, ReadMode};
+use eventfull_store::{ChainReader, Damage, ReadMode};
 
 use crate::common;
 
@@ -16,19 +17,26 @@ fn written() -> (tempfile::TempDir, Vec<u8>, Vec<common::Written>) {
 #[test]
 fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     let (_root, mut bytes, written) = written();
-    let full = ChainReader::open(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
     let hit = full.chunks(id)[3];
     let at = (hit.offset + u64::from(hit.len) - 40) as usize;
     bytes[at] ^= 0x10;
 
-    let prefix = ChainReader::open(vec![bytes.clone()], ReadMode::Prefix).expect("open");
-    assert!(prefix.items(id, None).is_err(), "a bad chunk is an error in a prefix read");
+    // a prefix read gives the items before the bad chunk and says where it stopped
+    let prefix = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let read = prefix.items(id, None).expect("items");
+    assert_eq!(read.items, w.items[..hit.first_item as usize]);
+    assert_eq!(read.stopped, Some(Damage { source: 0, offset: hit.offset, len: u64::from(hit.len) }));
+    for w in &written[..2] {
+        let read = prefix.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items");
+        assert_eq!((read.items, read.stopped), (w.items.clone(), None), "another track reads whole");
+    }
 
-    let r = ChainReader::open(vec![bytes], ReadMode::Salvage).expect("open");
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
     assert!(!r.damage().is_empty());
-    let items = r.items(id, None).expect("items");
+    let items = r.items(id, None).expect("items").items;
     assert_eq!(items.len(), w.items.len(), "every item still there");
     let suspect: Vec<_> = items.iter().filter(|it| it.suspect).collect();
     assert!(!suspect.is_empty());
@@ -39,20 +47,20 @@ fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     // the other tracks are untouched
     for w in &written[..2] {
         let id = eventfull_store::describe::track_def_id(&w.def);
-        assert_eq!(r.items(id, None).expect("items"), w.items);
+        assert_eq!(r.items(id, None).expect("items").items, w.items);
     }
 }
 
 #[test]
 fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
     let (_root, mut bytes, written) = written();
-    let full = ChainReader::open(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let w = &written[0];
     let id = eventfull_store::describe::track_def_id(&w.def);
     let hit = full.chunks(id)[2];
     bytes[hit.offset as usize + 60] ^= 0x01;
-    let r = ChainReader::open(vec![bytes], ReadMode::Salvage).expect("open");
-    let items = r.items(id, None).expect("items");
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let items = r.items(id, None).expect("items").items;
     let want: Vec<_> = w
         .items
         .iter()
@@ -61,6 +69,45 @@ fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
         .collect();
     assert_eq!(items, want);
     for w in &written[1..] {
-        assert_eq!(r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items"), w.items);
+        assert_eq!(r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items").items, w.items);
     }
+}
+
+#[test]
+fn a_bad_describe_block_stops_only_its_piece() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::ResultOptions::deterministic();
+    o.chunk_items = 200;
+    o.cut.chunks = 5;
+    let (done, written) = common::write(root.path(), 2000, 43, o);
+    assert!(done.events.len() >= 3, "{} pieces", done.events.len());
+    let mut pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let clean = ChainReader::from_bytes(pieces.clone(), ReadMode::Prefix).expect("open");
+    let piece = pieces.get(1).expect("a second piece").clone();
+    let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
+    let describe = *t
+        .entries(0)
+        .expect("entries")
+        .iter()
+        .find(|e| e.kind == ww_tape::BlockKind::Describe)
+        .expect("a describe block");
+    let at = (t.pieces()[0].start + describe.offset) as usize + describe.len as usize / 2;
+    pieces[1][at] ^= 0x04;
+
+    let r = ChainReader::from_bytes(pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
+    let offset = t.pieces()[0].start + describe.offset;
+    assert_eq!(r.damage(), &[Damage { source: 1, offset, len: u64::from(describe.len) }]);
+    assert_eq!(r.pieces().len(), done.events.len(), "every piece is in the chain");
+    let mut lost_chunks = 0;
+    for w in &written {
+        let id = eventfull_store::describe::track_def_id(&w.def);
+        // the second piece's chunks are lost, the others read
+        let lost: Vec<_> = clean.chunks(id).iter().filter(|c| clean.pieces()[c.piece].source == 1).collect();
+        lost_chunks += lost.len();
+        let lost_item = |o: u64| lost.iter().any(|c| o >= c.first_item && o < c.first_item + c.count);
+        let want: Vec<_> = w.items.iter().filter(|it| !lost_item(it.ordinal)).cloned().collect();
+        let read = r.items(id, None).expect("items");
+        assert_eq!((read.items, read.stopped), (want, None), "track {}", w.def.label);
+    }
+    assert!(lost_chunks > 0, "the damaged piece held chunks");
 }

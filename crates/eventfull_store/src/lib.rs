@@ -8,7 +8,8 @@
 //! ```
 //!
 //! ww_tape owns every byte: this crate maps eventfull's model onto ww_tape's describe records, chunk blocks,
-//! summary blocks and pieces ([describe], [write]) and reads it back through ww_tape's positional reader ([read]).
+//! summary blocks and pieces ([describe], [write](mod@write)) and reads it back through ww_tape's positional reader
+//! ([read](mod@read)), opening piece files only while it reads them ([sources]).
 //! A piece being written is `<seq>.wwt.partial` until it is finished.
 
 pub mod describe;
@@ -16,11 +17,13 @@ mod error;
 pub mod layout;
 pub mod read;
 mod series;
+pub mod sources;
 pub mod write;
 
 pub use describe::Described;
 pub use error::{CodecError, ItemRule, Refused, StoreError};
 pub use layout::ResultDir;
-pub use read::{ChainReader, ChunkRef, Damage, EventItem, PieceAt, ReadMode, ResultReader, SampleRun};
+pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, ResultReader, SampleRun, SamplesRead};
 pub use series::default_codec;
+pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
 pub use write::{ResultFinished, ResultOptions, ResultWriter};

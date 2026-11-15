@@ -62,9 +62,10 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   Wire `w0.0`, checked by `tests/evolution.rs`.
 - `crates/eventfull_store/` — results on disk (CORE-19): `layout.rs` (result folder, chain folders, piece files),
   `describe.rs` (clocks, maps, tracks, run record and abort reason in each chain's describe set), `write.rs`
-  (`ResultWriter`: the chains, chunks, segments, summaries, cuts, finish), `series.rs` (a series track's open
-  chunk and summaries over its element's type), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check,
-  chunk directory, items, samples, salvage). Uses ww_tape's API, never its byte layouts.
+  (`ResultWriter`: the chains, chunks, segments, summaries, cuts, finish), `series.rs` (a series track's open chunk
+  and summaries over its element's type), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check, chunk
+  directory, items, samples, salvage), `sources.rs` (piece files opened while read, a bounded set of open files).
+  Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p

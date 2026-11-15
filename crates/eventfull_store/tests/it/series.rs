@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use eventfull_store::{ChainReader, ReadMode, ResultFinished, ResultOptions, ResultReader, SampleRun, default_codec};
+use eventfull_store::{ChainReader, Damage, ReadMode, ResultFinished, ResultOptions, ResultReader, SampleRun, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -119,11 +119,11 @@ fn a_result_with_events_and_two_series_round_trips() {
     assert!(v.chunks(id(&voltage())).len() > 5, "several chunks");
     let all = volts.all();
     assert_eq!(
-        v.samples::<i32>(id(&voltage()), None).expect("samples"),
+        v.samples::<i32>(id(&voltage()), None).expect("samples").runs,
         vec![SampleRun { first_index: 0, values: all.clone(), suspect: false }]
     );
     assert_eq!(
-        v.samples::<i32>(id(&voltage()), Some(3990..4010)).expect("across the gap"),
+        v.samples::<i32>(id(&voltage()), Some(3990..4010)).expect("across the gap").runs,
         vec![SampleRun {
             first_index: 3990,
             values: all[3990..4010].to_vec(),
@@ -190,7 +190,7 @@ fn a_result_with_events_and_two_series_round_trips() {
 
     let q = &r.series[&id(&iq())];
     assert_eq!(
-        q.samples::<i16>(id(&iq()), None).expect("samples"),
+        q.samples::<i16>(id(&iq()), None).expect("samples").runs,
         vec![SampleRun { first_index: 0, values: iq_values, suspect: false }]
     );
     let refused = q.samples::<i32>(id(&iq()), None);
@@ -226,8 +226,8 @@ fn a_series_chain_cut_at_its_head_keeps_its_segments() {
     assert!(pieces.len() > 3);
     // the pieces after the gap, alone
     let tail: Vec<Vec<u8>> = pieces[pieces.len() - 2..].iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
-    let r = ChainReader::open(tail, ReadMode::Prefix).expect("open");
-    let runs = r.samples::<i32>(id(&voltage()), None).expect("samples");
+    let r = ChainReader::from_bytes(tail, ReadMode::Prefix).expect("open");
+    let runs = r.samples::<i32>(id(&voltage()), None).expect("samples").runs;
     assert_eq!(runs.len(), 1);
     let from = runs[0].first_index as usize;
     assert!(from > 0);
@@ -257,7 +257,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let pieces = &done.series[&id(&def)];
     assert_eq!(pieces.len(), 1);
     let bytes = std::fs::read(&pieces[0].path).expect("read");
-    let full = ChainReader::open(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let chunks = full.chunks(id(&def)).to_vec();
     assert!(chunks.len() > 5, "{} chunks", chunks.len());
     for len in 0..bytes.len() {
@@ -266,9 +266,12 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
             .take_while(|c| c.offset + u64::from(c.len) <= len as u64)
             .map(|c| c.count)
             .sum::<u64>() as usize;
-        let r = ChainReader::open(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
+        let r = ChainReader::from_bytes(vec![bytes[..len].to_vec()], ReadMode::Prefix).expect("a cut file opens");
         let got = match r.samples::<i32>(id(&def), None) {
-            Ok(runs) => runs.into_iter().flat_map(|run| run.values).collect::<Vec<_>>(),
+            Ok(read) => {
+                assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
+                read.runs.into_iter().flat_map(|run| run.values).collect::<Vec<_>>()
+            }
             Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::UnknownTrackId { .. })) => Vec::new(),
             Err(e) => panic!("cut at {len}: {e}"),
         };
@@ -350,7 +353,7 @@ fn series_chunks_stay_within_a_block() {
     let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
     assert!(r.chunks(id(&def)).len() >= 2);
     assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
-    let runs = r.samples::<i64>(id(&def), None).expect("samples");
+    let runs = r.samples::<i64>(id(&def), None).expect("samples").runs;
     assert_eq!(runs.len(), 1);
     assert!(runs[0].values == values);
 }
@@ -378,12 +381,42 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
             common::assert_items(&r.events, &written);
         }
         if let Some(v) = r.series.get(&id(&voltage())) {
-            assert_eq!(v.samples::<i32>(id(&voltage()), None).expect("samples")[0].values, volts.all());
+            assert_eq!(v.samples::<i32>(id(&voltage()), None).expect("samples").runs[0].values, volts.all());
         }
         if let Some(q) = r.series.get(&id(&iq())) {
-            assert_eq!(q.samples::<i16>(id(&iq()), None).expect("samples")[0].values, iq_values);
+            assert_eq!(q.samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
         }
     }
+}
+
+#[test]
+fn damage_in_one_chain_hides_no_other() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
+    let clean = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let v = &clean.series[&id(&voltage())];
+    let hit = v.chunks(id(&voltage()))[3];
+    let at = v.pieces()[hit.piece];
+    let path = &done.series[&id(&voltage())][at.source].path;
+    let mut bytes = std::fs::read(path).expect("read");
+    bytes[(hit.offset + u64::from(hit.len) - 8) as usize] ^= 0x20;
+    std::fs::write(path, bytes).expect("write");
+
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("damage is no error");
+    assert!(r.missing.is_empty() && r.failed.is_empty());
+    let read = r.series[&id(&voltage())].samples::<i32>(id(&voltage()), None).expect("samples");
+    assert_eq!(
+        read.runs,
+        vec![SampleRun {
+            first_index: 0,
+            values: volts.all()[..hit.first_item as usize].to_vec(),
+            suspect: false
+        }]
+    );
+    assert_eq!(read.stopped, Some(Damage { source: at.source, offset: hit.offset, len: u64::from(hit.len) }));
+    let q = r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples");
+    assert_eq!((q.runs[0].values.clone(), q.stopped), (iq_values, None));
+    common::assert_items(&r.events, &written);
 }
 
 #[test]
@@ -397,7 +430,7 @@ fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     assert!(r.events.pieces().is_empty());
     assert_eq!(r.events.finish_state(), None);
     assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
-    assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples")[0].values, iq_values);
+    assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
 }
 
 #[test]
@@ -427,11 +460,14 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
         [ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))]
     );
     common::assert_items(&r.events, &written);
-    assert_eq!(r.series[&id(&late)].samples::<i16>(id(&late), None).expect("samples")[0].values, late_values);
-    assert_eq!(r.series[&id(&v)].samples::<i32>(id(&v), None).expect("samples")[0].values, [before, after].concat());
+    assert_eq!(r.series[&id(&late)].samples::<i16>(id(&late), None).expect("samples").runs[0].values, late_values);
+    assert_eq!(
+        r.series[&id(&v)].samples::<i32>(id(&v), None).expect("samples").runs[0].values,
+        [before, after].concat()
+    );
 
     let lists_late = |path: &Path| {
-        let r = ChainReader::open(vec![std::fs::read(path).expect("read")], ReadMode::Prefix).expect("a piece");
+        let r = ChainReader::from_bytes(vec![std::fs::read(path).expect("read")], ReadMode::Prefix).expect("a piece");
         r.described().manifest.contains_key(&ChainRef::Series(id(&late)))
     };
     let pieces = &done.series[&id(&v)];

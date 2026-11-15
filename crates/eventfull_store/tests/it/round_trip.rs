@@ -47,7 +47,7 @@ fn ranges_select_overlapping_items() {
             .filter(|it| it.start < b && (it.end > a || (it.start >= a && it.end == it.start)))
             .cloned()
             .collect();
-        assert_eq!(r.items(id, Some(span)).expect("items"), want, "track {}", w.def.label);
+        assert_eq!(r.items(id, Some(span)).expect("items").items, want, "track {}", w.def.label);
     }
 }
 
@@ -89,7 +89,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
     let r = common::read_dir(&done.dir.events());
     assert_eq!(r.finish_state(), Some(FinishState::Aborted));
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("out of memory"));
-    assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items"), items);
+    assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
     let done = w.finish().expect("the result finishes");
     let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
-    let items = r.events.items(id, None).expect("items");
+    let items = r.events.items(id, None).expect("items").items;
     let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
     assert_eq!(payloads, [b"before".as_slice(), &large, b"after"]);
     assert_eq!(r.events.chunks(id).len(), 3, "the large item alone in its chunk");
@@ -180,7 +180,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
     let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");
-    let back = r.events.items(id, None).expect("items");
+    let back = r.events.items(id, None).expect("items").items;
     assert_eq!(back.len(), items.len());
     assert!(back.iter().zip(&items).all(|(b, w)| &b.payload == w));
 }
