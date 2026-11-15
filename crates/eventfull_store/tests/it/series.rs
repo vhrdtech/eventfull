@@ -166,6 +166,28 @@ fn a_result_with_events_and_two_series_round_trips() {
         }
     }
 
+    // summaries go on across the change of scale: a level-0 node holds samples on both sides, at microvolts
+    let mut across = 0;
+    for f in &done.series[&id(&voltage())] {
+        let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+        for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
+            let mut buf = Vec::new();
+            let block = t.read_block(0, e, &mut buf).expect("block");
+            let head = block.summary().expect("a summary").head();
+            if head.level != 0 {
+                continue;
+            }
+            for i in 0..head.node_count() {
+                let (from, n) = head.node_items(i);
+                if from < 5500 && from + n > 5500 {
+                    across += 1;
+                    assert_eq!(block.summary().and_then(|s| s.scale()), Some(Magnitude::pow10(-6)), "the common scale");
+                }
+            }
+        }
+    }
+    assert_eq!(across, 1, "one level-0 node spans the rescale");
+
     let q = &r.series[&id(&iq())];
     assert_eq!(
         q.samples::<i16>(id(&iq()), None).expect("samples"),

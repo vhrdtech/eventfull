@@ -16,7 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_core` `ResultManifest`: the chains of a result and their tracks by id, carried by every chain (CORE-19).
 - `eventfull_store`: results as folders of ww_tape piece chains; `ResultWriter` writes event and span tracks (CORE-19).
 - `eventfull_store` `ChainReader`: chain check, chunk directory, items by range, crash recovery and salvage of damage (CORE-19).
-- `eventfull_store` series tracks: a chain per track, segments, sample codecs, summaries; `ResultReader` and `ChainReader::samples` (CORE-19).
+- `eventfull_store` series tracks: a chain per track, segments, sample codecs, summaries across scale changes; `ResultReader`, `ChainReader::samples` (CORE-19).
 
 ### Removed
 

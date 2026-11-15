@@ -127,7 +127,7 @@ the note says so.
   as a typed item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with
   ww_tape's time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for
   fixed point by default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky
-  records, series summaries per piece and segment, cuts by size or chunk count, a finish complete or aborted with an
+  records, series summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
   segments, with a salvaging mode that reads on after damage and marks suspect items; `ResultReader` opens every
@@ -137,9 +137,8 @@ the note says so.
   (`tests/it/`).
 - 📋 **CORE-65 tape-provisions-swap**: take ww_tape's format provisions revision in `eventfull_store`: sticky
   records of events tracks as ww_tape's `EventRecord` (end and flags with the payload; until then a sticky record
-  holds the newest sealed item's start and payload), `PieceId::first_of(result, chain)` per chain (until then every
-  chain uses `PieceId::first`), and series summaries started on the segment's grid (until then from the first
-  sample's tick, which can be 1 tick off after a mid-grid restart) (`write.rs`).
+  holds the newest sealed item's start and payload) and `PieceId::first_of(result, chain)` per chain (until then every
+  chain uses `PieceId::first`) (`write.rs`).
 - 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
   and one pass copying each track's blocks into a chain of its own (time-storage Q43).

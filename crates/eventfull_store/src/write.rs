@@ -9,7 +9,7 @@
 //! [ResultOptions::chunk_bytes] bytes of payload. A series track's samples are sealed at [ResultOptions::chunk_bytes]
 //! bytes of values, and at every [SeriesSegment]: a gap, a restart or a change of scale. A segment is a record of the
 //! track, repeated in every later describe set, so each piece holds the segment its samples are in. A piece is cut
-//! before a chunk by [ResultOptions::cut]. Each piece carries the summaries of its own items, a series' per segment,
+//! before a chunk by [ResultOptions::cut]. Each piece carries the summaries of its own items, a series' on across a change of scale,
 //! so a piece reads alone and a chain whose first pieces were deleted keeps its summaries.
 //!
 //! In deterministic mode ([ResultOptions::deterministic]) the same calls give the same bytes: the nonce is 0, chunks
@@ -229,21 +229,16 @@ impl SeriesTrack {
         *self.timeline.segments().last().expect("a series track starts with its first segment")
     }
 
-    /// Where the series' summaries start again at sample `index`.
-    // TODO(CORE-65): on the segment's grid, not from the sample's rounded tick
-    fn start_at(&self, index: u64) -> Result<SeriesStart, StoreError> {
-        let first_tick = self
-            .timeline
-            .tick(index)
-            .ok_or(StoreError::Codec(CodecError::Series(ww_tape::SeriesError::TickOverflow { index })))?;
-        Ok(SeriesStart {
+    /// Where the series' summaries start again at sample `index`, in the current segment.
+    fn start_at(&self, index: u64) -> SeriesStart {
+        SeriesStart {
             track_id: self.id,
             track_number: self.number,
             shape: self.shape,
             first_item: index,
-            first_tick,
+            segment: self.segment(),
             period: self.period,
-        })
+        }
     }
 
     /// Write segment `s` as a record of the track at its first sample's tick.
@@ -537,7 +532,7 @@ impl ResultWriter {
         let first = t.segment();
         Self::flush_series_describe(&self.describe, &mut t)?;
         t.write_segment(&first)?;
-        let start = t.start_at(0)?;
+        let start = t.start_at(0);
         let writer = t.chain.writer()?;
         t.buf.restart_summaries(writer, Some(start))?;
         self.series.insert(number, t);
@@ -647,9 +642,9 @@ impl ResultWriter {
         t.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
         // the record is the segment; describe sets written from here on repeat it as the track's sticky record
         t.write_segment(&s)?;
-        let start = t.start_at(t.next_index)?;
+        let start = t.start_at(t.next_index);
         let writer = t.chain.writer()?;
-        t.buf.restart_summaries(writer, Some(start))?;
+        t.buf.segment(writer, s, start)?;
         Ok(())
     }
 
@@ -743,7 +738,7 @@ impl ResultWriter {
             t.buf.restart_summaries(writer, None)?;
             t.chain.cut()?;
             t.chain.describe_dirty = true;
-            let start = t.start_at(t.next_index)?;
+            let start = t.start_at(t.next_index);
             let writer = t.chain.writer()?;
             t.buf.restart_summaries(writer, Some(start))?;
         }
