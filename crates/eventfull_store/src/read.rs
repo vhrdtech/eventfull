@@ -190,7 +190,7 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
 }
 
 /// What pass one found of a piece in [ReadMode::Prefix]: its index entries and its first whole describe set.
-struct PieceFound {
+pub(crate) struct PieceFound {
     entries: Vec<IndexEntry>,
     /// The head's describe set, or the writer's copy of it when a block of the head's is damaged: offsets in the
     /// piece and the blocks; empty when no set reads whole.
@@ -199,7 +199,7 @@ struct PieceFound {
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
 /// where its index doesn't read).
-type SourceFound = (Vec<PieceInfo>, u64, Vec<Option<PieceFound>>);
+pub(crate) type SourceFound = (Vec<PieceInfo>, u64, Vec<Option<PieceFound>>);
 
 impl<P: PieceSources> ChainReader<P> {
     /// Read the pieces of `sources`, the files of one chain in any order. Damage never fails it: a source that
@@ -268,70 +268,26 @@ impl<P: PieceSources> ChainReader<P> {
     /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries.
     fn find(&mut self, i: usize) -> Result<SourceFound, StoreError> {
         let src = self.sources.open(i)?;
-        let t = TapeReader::open(&*src).map_err(read_err)?;
-        let mut entries = Vec::new();
-        if self.mode == ReadMode::Prefix {
-            for (piece, info) in t.pieces().iter().enumerate() {
-                match t.entries(piece) {
-                    Ok(e) => {
-                        // damage in every copy of the set leaves it empty: the piece's own describe blocks then
-                        // stop the read where they are bad
-                        let describe = t.describe_set(piece).unwrap_or_default();
-                        entries.push(Some(PieceFound { entries: e, describe }));
-                    }
-                    Err(_) => {
-                        // an index that doesn't read: the piece gives nothing after its head
-                        self.damage.push(Damage { source: i, offset: info.start, len: info.end - info.start });
-                        entries.push(None);
-                    }
-                }
-            }
-        }
-        Ok((t.pieces().to_vec(), t.len(), entries))
+        find_pieces(&*src, i, self.mode == ReadMode::Prefix, &mut self.damage)
     }
 
-    /// The chunk, describe and record blocks each piece's index lists, up to a describe or record block that doesn't
-    /// read; the piece's first whole describe set first, so a damaged block of the head's set is read from its copy.
+    /// The chunk, describe and record blocks each piece's index lists, see [index_piece].
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
         for (i, at) in self.pieces.iter().enumerate() {
             let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
                 continue;
             };
             let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
-            for (_, bytes) in &found.describe {
-                let block = Block::read(bytes).map_err(StoreError::Block)?;
-                take_describe(&mut self.described, &mut self.records, &block)?;
-            }
-            let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
-            // a bad block before the set taken is of a set its copy replaces: the read goes on past it
-            let set_from = found.describe.first().map_or(0, |(o, _)| *o);
             let src = self.sources.open(at.source)?;
-            let mut buf = Vec::new();
-            for e in &found.entries {
-                if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
-                    self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e));
-                    continue;
-                }
-                if !matches!(e.kind, BlockKind::Describe | BlockKind::Records) || in_set(e.offset) {
-                    continue;
-                }
-                let offset = info.start + e.offset;
-                buf.resize(e.len as usize, 0);
-                src.read_at(offset, &mut buf).map_err(source_err)?;
-                let Ok(block) = Block::read(&buf) else {
-                    self.damage.push(Damage { source: at.source, offset, len: u64::from(e.len) });
-                    if e.kind == BlockKind::Describe && e.offset < set_from {
-                        continue;
-                    }
-                    // a prefix read takes nothing of the piece past a bad block
-                    break;
-                };
-                if e.kind == BlockKind::Describe {
-                    take_describe(&mut self.described, &mut self.records, &block)?;
-                } else {
-                    take_records(&mut self.records, &block)?;
-                }
-            }
+            let into = Taken {
+                described: &mut self.described,
+                records: &mut self.records,
+                damage: &mut self.damage,
+            };
+            let chunks = &mut self.chunks;
+            index_piece(&*src, at.source, info, &found, into, |e| {
+                chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e))
+            })?;
         }
         Ok(())
     }
@@ -696,12 +652,102 @@ fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
     }
 }
 
+/// The pieces ww_tape finds in `src`, source number `source`, its length, and with `prefix` each piece's index entries
+/// and describe set; a piece whose index doesn't read is damage.
+pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
+    src: &S,
+    source: usize,
+    prefix: bool,
+    damage: &mut Vec<Damage>,
+) -> Result<SourceFound, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let t = TapeReader::open(src).map_err(read_err)?;
+    let mut entries = Vec::new();
+    if prefix {
+        for (piece, info) in t.pieces().iter().enumerate() {
+            match t.entries(piece) {
+                Ok(e) => {
+                    // damage in every copy of the set leaves it empty: the piece's own describe blocks then
+                    // stop the read where they are bad
+                    let describe = t.describe_set(piece).unwrap_or_default();
+                    entries.push(Some(PieceFound { entries: e, describe }));
+                }
+                Err(_) => {
+                    // an index that doesn't read: the piece gives nothing after its head
+                    damage.push(Damage { source, offset: info.start, len: info.end - info.start });
+                    entries.push(None);
+                }
+            }
+        }
+    }
+    Ok((t.pieces().to_vec(), t.len(), entries))
+}
+
+/// Where [index_piece] puts what it takes.
+pub(crate) struct Taken<'a> {
+    pub described: &'a mut Described,
+    pub records: &'a mut TrackRecords,
+    pub damage: &'a mut Vec<Damage>,
+}
+
+/// The chunk, describe and record blocks a piece's index lists, up to a describe or record block that doesn't read;
+/// the piece's first whole describe set first, so a damaged block of the head's set is read from its copy. Each chunk
+/// block's entry goes to `chunk`.
+pub(crate) fn index_piece<S: ByteSource + ?Sized>(
+    src: &S,
+    source: usize,
+    info: &PieceInfo,
+    found: &PieceFound,
+    into: Taken<'_>,
+    mut chunk: impl FnMut(&IndexEntry),
+) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    for (_, bytes) in &found.describe {
+        let block = Block::read(bytes).map_err(StoreError::Block)?;
+        take_describe(into.described, into.records, &block)?;
+    }
+    let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
+    // a bad block before the set taken is of a set its copy replaces: the read goes on past it
+    let set_from = found.describe.first().map_or(0, |(o, _)| *o);
+    let mut buf = Vec::new();
+    for e in &found.entries {
+        if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+            chunk(e);
+            continue;
+        }
+        if !matches!(e.kind, BlockKind::Describe | BlockKind::Records) || in_set(e.offset) {
+            continue;
+        }
+        let offset = info.start + e.offset;
+        buf.resize(e.len as usize, 0);
+        src.read_at(offset, &mut buf).map_err(source_err)?;
+        let Ok(block) = Block::read(&buf) else {
+            into.damage.push(Damage { source, offset, len: u64::from(e.len) });
+            if e.kind == BlockKind::Describe && e.offset < set_from {
+                continue;
+            }
+            // a prefix read takes nothing of the piece past a bad block
+            break;
+        };
+        if e.kind == BlockKind::Describe {
+            take_describe(into.described, into.records, &block)?;
+        } else {
+            take_records(into.records, &block)?;
+        }
+    }
+    Ok(())
+}
+
 /// Records of every track by number, as (tick, item).
-type TrackRecords = BTreeMap<u32, Vec<(i64, Vec<u8>)>>;
+pub(crate) type TrackRecords = BTreeMap<u32, Vec<(i64, Vec<u8>)>>;
 
 /// Take a describe block's records: describe records into `d`, the sticky records after them as each track's newest
 /// and among its records.
-fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+pub(crate) fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
     let mut buf = Vec::new();
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
@@ -717,7 +763,7 @@ fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_
 }
 
 /// Take a record block's records of every track.
-fn take_records(records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+pub(crate) fn take_records(records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
     let mut buf = Vec::new();
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {

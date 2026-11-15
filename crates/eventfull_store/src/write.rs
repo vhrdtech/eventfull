@@ -51,7 +51,7 @@ pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
 /// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
 const SEGMENT_BLOCK_BYTES: usize = 256;
 /// Chain number of the events chain in its piece ids; a series chain's is its track id.
-const EVENTS_CHAIN: u64 = 0;
+pub(crate) const EVENTS_CHAIN: u64 = 0;
 /// Default of [ResultOptions::window]: items an events track keeps open past a full chunk, for items that come out
 /// of order (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;

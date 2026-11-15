@@ -1,0 +1,323 @@
+//! Following a result another process writes, from its files alone.
+//!
+//! A [ResultFollower] reads the events chain of one result as it grows. Each [refresh](ResultFollower::refresh) takes
+//! the pieces in order by number: a piece found finished is read by its index; the piece being written is walked
+//! block by block from where the last refresh stopped. The writer writes each block with one write and no buffer, so
+//! a walk sees every block the writer wrote. A walk that meets the end of the file inside a block, or damage, waits
+//! there: the next refresh reads from that block again. Once the piece is finished (renamed to its final name, or a
+//! later piece is there), what still doesn't read is damage ([ResultFollower::damage]) and the walk moves on.
+//!
+//! [ResultFollower::snapshot] gives the same [ResultSnapshot] a reader in the writer's process gets, without the open
+//! chunk: a follower sees an item once its chunk is sealed. Series chains are read with [ChainReader](crate::ChainReader).
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eventfull_core::{ResultId, TrackId};
+use ww_tape::index::IndexEntry;
+use ww_tape::piece::piece_name;
+use ww_tape::writer::partial_name;
+use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState};
+
+use crate::describe::Described;
+use crate::error::StoreError;
+use crate::layout::{ResultDir, piece_files};
+use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
+use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, take_describe, take_records};
+use crate::sources::OpenFiles;
+use crate::write::EVENTS_CHAIN;
+
+/// One events track as a follower holds it.
+#[derive(Debug, Default)]
+struct Followed {
+    number: u32,
+    sealed: ChunkList,
+    /// Chunks taken
+    version: u64,
+}
+
+/// How a walk of a piece ended.
+enum Walked {
+    /// Every byte there is read.
+    End,
+    /// A block that doesn't read whole at `offset`, `len` bytes from there to the end of the file.
+    Stopped { offset: u64, len: u64 },
+}
+
+/// The events chain of a result another process writes, see the [module docs](self).
+pub struct ResultFollower {
+    result: ResultId,
+    /// The events chain's folder
+    dir: PathBuf,
+    files: Arc<OpenFiles>,
+    described: Described,
+    records: TrackRecords,
+    tracks: BTreeMap<TrackId, Followed>,
+    /// The piece read next; None until the folder holds one
+    seq: Option<u64>,
+    /// Where the next block of piece `seq` starts, while it is walked
+    walk: Option<u64>,
+    /// How the chain ended, once a piece says it did
+    finish: Option<FinishState>,
+    damage: Vec<Damage>,
+    empty: Arc<OpenChunk>,
+}
+
+impl ResultFollower {
+    /// A follower of the result in `dir`, its finished pieces opened through `files`; nothing is read before
+    /// [Self::refresh].
+    pub fn new(dir: &ResultDir, files: Arc<OpenFiles>) -> Self {
+        ResultFollower {
+            result: dir.id(),
+            dir: dir.events(),
+            files,
+            described: Described::default(),
+            records: TrackRecords::new(),
+            tracks: BTreeMap::new(),
+            seq: None,
+            walk: None,
+            finish: None,
+            damage: Vec::new(),
+            empty: Arc::default(),
+        }
+    }
+
+    pub fn result(&self) -> ResultId {
+        self.result
+    }
+
+    /// How the chain ended (complete or aborted); None while it may go on.
+    pub fn finish(&self) -> Option<FinishState> {
+        self.finish
+    }
+
+    /// What the describe records read so far say.
+    pub fn described(&self) -> &Described {
+        &self.described
+    }
+
+    /// The records of the track numbered `number` read so far, as (tick, item), in the order found.
+    pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {
+        self.records.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// Blocks of finished pieces that didn't read; `source` is the piece's number.
+    pub fn damage(&self) -> &[Damage] {
+        &self.damage
+    }
+
+    /// Read what the writer added since the last refresh; true when a track got a chunk.
+    pub fn refresh(&mut self) -> Result<bool, StoreError> {
+        let before: u64 = self.tracks.values().map(|t| t.version).sum();
+        let seq = match self.seq {
+            Some(s) => s,
+            None => match first_piece(&self.dir)? {
+                Some(s) => s,
+                None => return Ok(false),
+            },
+        };
+        self.seq = Some(seq);
+        while self.finish.is_none() {
+            let Some(seq) = self.seq else { break };
+            let done = self.dir.join(piece_name(seq));
+            // the final name first: a piece found finished then is read whole
+            let finished =
+                done.exists() || self.dir.join(piece_name(seq + 1)).exists() || partial_name(&self.dir.join(piece_name(seq + 1))).exists();
+            let state = match self.walk {
+                None if finished => self.index_finished(seq, &done)?,
+                _ => {
+                    let from = self.walk.unwrap_or(0);
+                    match self.walk_piece(seq, from)? {
+                        None => return Ok(self.changed(before)),
+                        Some(Walked::End) if finished => finish_of(&done),
+                        Some(Walked::Stopped { offset, len }) if finished => {
+                            self.damage.push(Damage { source: seq as usize, offset, len });
+                            finish_of(&done)
+                        }
+                        Some(_) => return Ok(self.changed(before)),
+                    }
+                }
+            };
+            match state {
+                Some(FinishState::Continued) | None => {
+                    self.seq = Some(seq + 1);
+                    self.walk = None;
+                }
+                Some(s) => self.finish = Some(s),
+            }
+        }
+        Ok(self.changed(before))
+    }
+
+    fn changed(&self, before: u64) -> bool {
+        self.tracks.values().map(|t| t.version).sum::<u64>() != before
+    }
+
+    /// Piece `seq`, found finished at `path` before any of it was walked, by its index; how it ended.
+    fn index_finished(&mut self, seq: u64, path: &Path) -> Result<Option<FinishState>, StoreError> {
+        let loc = Arc::new(self.piece_loc(seq));
+        let src = self.files.get(path)?;
+        let source = seq as usize;
+        let (infos, _, found) = find_pieces(&*src, source, true, &mut self.damage)?;
+        for (info, found) in infos.iter().zip(&found) {
+            let Some(found) = found else { continue };
+            let into = Taken {
+                described: &mut self.described,
+                records: &mut self.records,
+                damage: &mut self.damage,
+            };
+            let tracks = &mut self.tracks;
+            index_piece(&*src, source, info, found, into, |e| take_chunk(tracks, &loc, info.start + e.offset, e))?;
+        }
+        Ok(infos.last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state))))
+    }
+
+    /// Walk piece `seq` from byte `from` to the end of its file now; None when it has no file yet.
+    fn walk_piece(&mut self, seq: u64, from: u64) -> Result<Option<Walked>, StoreError> {
+        let done = self.dir.join(piece_name(seq));
+        let Some(mut file) = open_either(&done)? else { return Ok(None) };
+        let len = file.metadata().map_err(crate::error::io("reading the length of", &done))?.len();
+        self.walk = Some(from);
+        if len <= from {
+            return Ok(Some(Walked::End));
+        }
+        file.seek(SeekFrom::Start(from)).map_err(crate::error::io("seeking in", &done))?;
+        let loc = Arc::new(self.piece_loc(seq));
+        let mut blocks = FileBlocks::new(file.take(len - from)).starting_at(from);
+        loop {
+            let step = match blocks.next_block() {
+                None => return Ok(Some(Walked::End)),
+                Some(Ok(b)) => {
+                    let n = b.len() as u64;
+                    let entry = match b.kind {
+                        BlockKind::Events => IndexEntry::of_block(0, &b),
+                        BlockKind::Describe => {
+                            take_describe(&mut self.described, &mut self.records, &b)?;
+                            None
+                        }
+                        BlockKind::Records => {
+                            take_records(&mut self.records, &b)?;
+                            None
+                        }
+                        _ => None,
+                    };
+                    Ok((n, entry))
+                }
+                Some(Err(e)) => Err(e),
+            };
+            let at = blocks.offset();
+            match step {
+                Ok((n, entry)) => {
+                    if let Some(e) = entry {
+                        take_chunk(&mut self.tracks, &loc, at, &e);
+                    }
+                    self.walk = Some(at + n);
+                }
+                Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                Err(FileError::Gap { offset, len }) => self.damage.push(Damage { source: seq as usize, offset, len }),
+                Err(FileError::Cut { offset, why: Cut::Truncated { len } } | FileError::Truncated { offset, len }) => {
+                    self.walk = Some(offset);
+                    return Ok(Some(Walked::Stopped { offset, len }));
+                }
+                Err(_) => {
+                    // a block that doesn't read, or one that goes back on one read before: the walk waits before it
+                    let offset = self.walk.unwrap_or(from);
+                    return Ok(Some(Walked::Stopped { offset, len: len.saturating_sub(offset) }));
+                }
+            }
+        }
+    }
+
+    fn piece_loc(&self, seq: u64) -> PieceLoc {
+        PieceLoc {
+            result: self.result,
+            chain: EVENTS_CHAIN,
+            dir: self.dir.clone(),
+            seq,
+        }
+    }
+
+    /// The result as read so far: the sealed chunks of every events track, no open items.
+    pub fn snapshot(&self) -> ResultSnapshot {
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|(id, t)| {
+                let number = self.described.track_by_id(*id).map_or(t.number, |d| d.number.0);
+                let snap = TrackSnapshot {
+                    id: *id,
+                    number,
+                    sealed: t.sealed.clone(),
+                    open: Arc::clone(&self.empty),
+                    version: t.version,
+                };
+                (*id, snap)
+            })
+            .collect();
+        ResultSnapshot { result: self.result, tracks, backfill: None }
+    }
+}
+
+/// Take the chunk block of index entry `e` at byte `offset` of piece `loc`, unless its track has its items already.
+fn take_chunk(tracks: &mut BTreeMap<TrackId, Followed>, loc: &Arc<PieceLoc>, offset: u64, e: &IndexEntry) {
+    if e.kind != BlockKind::Events {
+        return;
+    }
+    let t = tracks
+        .entry(TrackId(e.track_id))
+        .or_insert_with(|| Followed { number: e.track_number, ..Followed::default() });
+    if e.first_item < t.sealed.items() && !t.sealed.is_empty() {
+        return;
+    }
+    t.sealed.push(ChunkLoc {
+        piece: Arc::clone(loc),
+        offset,
+        len: e.len,
+        first_item: e.first_item,
+        count: e.count,
+        first_tick: e.first_tick,
+        last_tick: e.last_tick,
+        latest_end: e.latest_end,
+    });
+    t.version += 1;
+}
+
+/// The number of the first piece in chain folder `dir`; None while there is none.
+fn first_piece(dir: &Path) -> Result<Option<u64>, StoreError> {
+    let files = match piece_files(dir) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(crate::error::io("listing", dir)(e)),
+    };
+    Ok(files.iter().filter_map(|p| piece_seq(p)).min())
+}
+
+/// The number in a piece file's name.
+fn piece_seq(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    name.get(..8)?.parse().ok()
+}
+
+/// The piece at `done` (its final name) or its partial file, whichever opens; None when neither is there.
+fn open_either(done: &Path) -> Result<Option<File>, StoreError> {
+    let partial = partial_name(done);
+    // renamed between the two opens: the final name is tried again
+    for path in [done, partial.as_path(), done] {
+        match File::open(path) {
+            Ok(f) => return Ok(Some(f)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(crate::error::io("opening", path)(e)),
+        }
+    }
+    Ok(None)
+}
+
+/// How the finished piece at `done` ended, by its tail; None when that doesn't read.
+fn finish_of(done: &Path) -> Option<FinishState> {
+    let file = File::open(done).ok()?;
+    let t = ww_tape::TapeReader::open(&file).ok()?;
+    t.pieces().last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state)))
+}

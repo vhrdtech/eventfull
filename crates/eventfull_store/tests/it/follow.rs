@@ -1,0 +1,153 @@
+//! A result followed from its files while it grows: what a reader in another process sees.
+
+use std::path::Path;
+
+use eventfull_store::{EventItem, OpenFiles, ReadMode, ResultDir, ResultFollower, ResultReader};
+use eventfull_time::Tick;
+use ww_tape::FinishState;
+
+use crate::live::{cache, options, track_id, writer};
+
+fn files() -> std::sync::Arc<OpenFiles> {
+    OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4"))
+}
+
+fn followed(f: &ResultFollower) -> Vec<EventItem> {
+    let snap = f.snapshot();
+    let Some(t) = snap.tracks.get(&track_id()) else { return Vec::new() };
+    let read = t.items(None, &cache()).expect("items");
+    assert_eq!(read.stopped, None);
+    read.items
+}
+
+#[test]
+fn a_follower_sees_every_sealed_chunk_of_a_writer() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options(16, 0);
+    o.cut.chunks = 3;
+    let mut w = writer(root.path(), 11, o);
+    let live = w.live();
+    let mut f = ResultFollower::new(w.dir(), files());
+    assert!(!f.refresh().expect("refresh"), "nothing sealed yet");
+    for i in 0..1000i64 {
+        w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
+        if i % 50 == 49 {
+            f.refresh().expect("refresh");
+            let snap = live.snapshot();
+            let t = &snap.tracks[&track_id()];
+            let sealed = t.sealed.items() as usize;
+            let mine = t.items(None, &cache()).expect("items").items;
+            assert_eq!(followed(&f), mine[..sealed], "after item {i}");
+            assert_eq!(f.finish(), None);
+        }
+    }
+    let done = w.finish().expect("finish");
+    f.refresh().expect("refresh");
+    assert_eq!(f.finish(), Some(FinishState::Complete));
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    assert_eq!(followed(&f), r.events.items(track_id(), None).expect("items").items);
+    assert!(f.damage().is_empty(), "{:?}", f.damage());
+}
+
+/// Copy the events chain of `from` into `to` the way a writer grows it: each piece as a partial file, `step` bytes at
+/// a time, renamed once whole; `each` runs after every step.
+fn grow(from: &ResultDir, to: &ResultDir, step: usize, mut each: impl FnMut(usize)) {
+    let src = from.events();
+    let dst = to.events();
+    std::fs::create_dir_all(&dst).expect("events folder");
+    let mut pieces: Vec<_> = std::fs::read_dir(&src).expect("list").map(|e| e.expect("entry").path()).collect();
+    pieces.sort();
+    let mut n = 0;
+    for p in pieces {
+        let bytes = std::fs::read(&p).expect("piece");
+        let done = dst.join(p.file_name().expect("a name"));
+        let partial = ww_tape::writer::partial_name(&done);
+        let mut at = 0;
+        while at < bytes.len() {
+            at = at.saturating_add(step).min(bytes.len());
+            std::fs::write(&partial, &bytes[..at]).expect("write");
+            each(n);
+            n += 1;
+        }
+        std::fs::rename(&partial, &done).expect("rename");
+        each(n);
+        n += 1;
+    }
+}
+
+fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> ResultDir {
+    let mut o = options(8, 0);
+    o.cut.chunks = chunks_per_piece;
+    let mut w = writer(root, seed, o);
+    for i in 0..200i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
+    }
+    w.finish().expect("finish").dir
+}
+
+#[test]
+fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let from = written(root.path(), 12, 4);
+    let want = ResultReader::open(&from, ReadMode::Prefix)
+        .expect("open")
+        .events
+        .items(track_id(), None)
+        .expect("items")
+        .items;
+    let other = tempfile::tempdir().expect("scratch");
+    let to = ResultDir::new(other.path(), from.id());
+    let mut f = ResultFollower::new(&to, files());
+    let mut seen = 0;
+    // 37 bytes: most steps end inside a block
+    grow(&from, &to, 37, |_| {
+        f.refresh().expect("refresh");
+        let got = followed(&f);
+        assert!(got.len() >= seen, "items are never taken back");
+        assert_eq!(got, want[..got.len()]);
+        seen = got.len();
+    });
+    assert_eq!(seen, want.len());
+    assert_eq!(f.finish(), Some(FinishState::Complete));
+    assert!(f.damage().is_empty(), "{:?}", f.damage());
+}
+
+#[test]
+fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let from = written(root.path(), 13, 4);
+    let want = ResultReader::open(&from, ReadMode::Prefix)
+        .expect("open")
+        .events
+        .items(track_id(), None)
+        .expect("items")
+        .items;
+    let other = tempfile::tempdir().expect("scratch");
+    let to = ResultDir::new(other.path(), from.id());
+    let mut f = ResultFollower::new(&to, files());
+    let first = to.events().join(ww_tape::piece::piece_name(0));
+    let partial = ww_tape::writer::partial_name(&first);
+    let mut broke = false;
+    grow(&from, &to, usize::MAX, |_| {
+        // the first piece, whole but not yet renamed, gets a bad byte in its middle
+        if !broke && partial.exists() && !first.exists() {
+            let mut bytes = std::fs::read(&partial).expect("read");
+            let len = std::fs::metadata(from.events().join(ww_tape::piece::piece_name(0))).expect("len").len() as usize;
+            if bytes.len() == len {
+                let at = len / 2;
+                bytes[at] ^= 0x55;
+                std::fs::write(&partial, &bytes).expect("write");
+                broke = true;
+            }
+        }
+        f.refresh().expect("refresh");
+    });
+    assert!(broke);
+    assert_eq!(f.finish(), Some(FinishState::Complete));
+    assert_eq!(f.damage().len(), 1, "{:?}", f.damage());
+    assert_eq!(f.damage()[0].source, 0);
+    let got = followed(&f);
+    assert!(got.len() < want.len(), "the damaged chunks are left out");
+    let last = want.last().expect("items");
+    assert_eq!(got.last(), Some(last), "the pieces after the damage are read");
+}

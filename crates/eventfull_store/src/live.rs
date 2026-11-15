@@ -74,7 +74,7 @@ pub struct ChunkList {
 }
 
 impl ChunkList {
-    fn push(&mut self, c: ChunkLoc) {
+    pub(crate) fn push(&mut self, c: ChunkLoc) {
         match self.segments.last_mut() {
             Some(last) if last.len() < SEGMENT_CHUNKS => Arc::make_mut(last).push(c),
             _ => self.segments.push(Arc::new(vec![c])),

@@ -218,8 +218,10 @@ the note says so.
   open, then moved to the sealed list in one short critical section. `LiveResult::snapshot` copies each track's
   sealed list (shared segments) and open chunk (shared until it changes); a `ResultSnapshot` is read without the
   writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
-  against a naive model at every step (`tests/it/live.rs`). Still to come here: the store with two roots and its
-  journal, change notification, readers in another process, the live log of slow tracks.
+  against a naive model at every step (`tests/it/live.rs`). A `ResultFollower` (`follow.rs`) follows a result
+  another process writes from its files: finished pieces by their index, the piece being written block by block,
+  waiting at a block the end of the file cuts (`tests/it/follow.rs`). Still to come here: the store with two roots
+  and its journal, change notification, the live log of slow tracks.
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).

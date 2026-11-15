@@ -10,12 +10,12 @@ use proptest::prelude::*;
 
 use crate::common::{self, HOST};
 
-fn cache() -> Arc<ChunkCache> {
+pub(crate) fn cache() -> Arc<ChunkCache> {
     ChunkCache::new(1 << 20, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")))
 }
 
 /// A writer of one events track (number 1, instants with flags) on the host clock.
-fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> ResultWriter {
+pub(crate) fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> ResultWriter {
     let mut w = ResultWriter::create(root, &common::run_record(seed), options).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
@@ -23,7 +23,7 @@ fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> ResultWr
     w
 }
 
-fn track_id() -> eventfull_core::TrackId {
+pub(crate) fn track_id() -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS))
 }
 
@@ -97,7 +97,7 @@ fn assert_snapshot(snap: &ResultSnapshot, model: &Model, cache: &ChunkCache) {
     }
 }
 
-fn options(chunk: u32, window: u32) -> ResultOptions {
+pub(crate) fn options(chunk: u32, window: u32) -> ResultOptions {
     let mut o = ResultOptions::deterministic();
     o.chunk_items = chunk;
     o.window = window;

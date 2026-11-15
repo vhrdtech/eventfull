@@ -5,6 +5,7 @@ mod chains;
 mod common;
 mod cut;
 mod determinism;
+mod follow;
 mod live;
 mod round_trip;
 mod salvage;

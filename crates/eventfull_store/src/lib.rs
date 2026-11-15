@@ -16,6 +16,7 @@ mod chain;
 pub mod describe;
 mod error;
 mod events;
+pub mod follow;
 pub mod layout;
 pub mod live;
 pub mod read;
@@ -25,6 +26,7 @@ pub mod write;
 
 pub use describe::Described;
 pub use error::{CodecError, ItemRule, Refused, StoreError};
+pub use follow::ResultFollower;
 pub use layout::ResultDir;
 pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveResult, LiveTrack, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, ResultReader, SampleRun, SamplesRead};
