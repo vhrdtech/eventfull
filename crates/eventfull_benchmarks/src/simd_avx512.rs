@@ -379,7 +379,7 @@ mod x86 {
 }
 
 /// Groups of one width stored back to back, as in a chunk, plus the padding a kernel's last read needs.
-struct Packed {
+pub(crate) struct Packed {
     v8: Vec<u32>,
     v16: Vec<u32>,
     h: Vec<u8>,
@@ -392,7 +392,7 @@ struct Packed {
 }
 
 impl Packed {
-    fn new(vals: &[[u32; N]], w: u32) -> Self {
+    pub(crate) fn new(vals: &[[u32; N]], w: u32) -> Self {
         let w = w as usize;
         let (v8_words, v16_words, h_bytes) = (LANES * w.div_ceil(2), LANES16 * w.div_ceil(4), 16 * w);
         let mut p = Self {
@@ -415,15 +415,19 @@ impl Packed {
     }
 
     // A kernel reads past the group's end into the next group or the padding; those bits are discarded.
-    fn v8(&self, g: usize) -> &VGroup {
+    pub(crate) fn v8(&self, g: usize) -> &VGroup {
         self.v8[g * self.v8_words..][..VWORDS].try_into().expect("padded")
+    }
+
+    pub(crate) fn h(&self, g: usize) -> &HGroup {
+        self.h[g * self.h_bytes..][..HBYTES].try_into().expect("padded")
     }
 
     fn src(&self, k: usize, g: usize) -> Src<'_> {
         match k {
             0 => Src::V8(self.v8(g)),
             1 => Src::V16(self.v16[g * self.v16_words..][..V16WORDS].try_into().expect("padded")),
-            _ => Src::H(self.h[g * self.h_bytes..][..HBYTES].try_into().expect("padded")),
+            _ => Src::H(self.h(g)),
         }
     }
 }

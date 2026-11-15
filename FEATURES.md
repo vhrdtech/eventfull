@@ -790,7 +790,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   per-pixel row rendering; unit tests check every codec, layout and renderer (`crates/eventfull_benchmarks/`).
   Hand-written AVX-512 kernels (8-lane and 16-lane interleaved, horizontal with VBMI/VBMI2) unpack and decode
   to i64 ticks for widths 0 to 32, behind run-time feature detection with a scalar fallback
-  (`crates/eventfull_benchmarks/src/simd_avx512.rs`).
+  (`crates/eventfull_benchmarks/src/simd_avx512.rs`). Hand-written AVX2 kernels do the same for the horizontal
+  layout with pshufb byte gathers and vpsrlvd shifts (`crates/eventfull_benchmarks/src/simd_avx2.rs`).
 
 ## Event table (`TBL`)
 

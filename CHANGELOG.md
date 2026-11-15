@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_benchmarks simd`: hand-written AVX2 unpack and decode kernels for the horizontal group layout (BUILD-6).
+
 ## [0.3.5] - 2026-11-15
 
 ### Added

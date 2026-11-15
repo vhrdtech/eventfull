@@ -304,6 +304,7 @@ pub(crate) fn run() {
     let gv = time_groups(idx.len() / N, |g| idx[g * N..(g + 1) * N].iter().map(|&j| get_v(j) as u64).sum());
     println!("  get one value (w 13, hot): horizontal {gh:.2} ns, interleaved {gv:.2} ns");
     crate::simd_avx512::run(ng);
+    crate::simd_avx2::run(ng);
 }
 
 #[cfg(test)]
