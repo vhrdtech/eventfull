@@ -23,6 +23,7 @@ mod simd_avx2;
 mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
+mod store_live;
 mod track;
 
 use codec::*;
@@ -363,6 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("render") => render::run(),
+        Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {
             let dir = &args[2];

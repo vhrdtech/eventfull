@@ -226,7 +226,9 @@ the note says so.
   coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). The
   live log (`livelog.rs`, `ResultOptions::live_log`) writes slow tracks' items to record blocks within the latency
   (50 ms by default, `ResultWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
-  result whose writer stopped (`tests/it/livelog.rs`). Still to come here: recovery replay and `Store::memory` (both
+  result whose writer stopped (`tests/it/livelog.rs`). Two processes (`tests/it/procs.rs`): a reader follows each
+  item (31 ms worst measured), a writer killed with SIGKILL loses only what its log had not written. A reader at 60
+  frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Still to come here: recovery replay and `Store::memory` (both
   wait on ww_tape).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most

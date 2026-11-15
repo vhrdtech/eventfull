@@ -8,6 +8,7 @@ mod determinism;
 mod follow;
 mod live;
 mod livelog;
+mod procs;
 mod round_trip;
 mod salvage;
 mod series;

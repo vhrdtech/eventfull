@@ -10,7 +10,15 @@ include.workspace = true
 publish = false
 
 [dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

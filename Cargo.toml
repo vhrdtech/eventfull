@@ -16,6 +16,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_store = { path = "crates/eventfull_store" }
 eventfull_time = { path = "crates/eventfull_time" }
 # no_std: the time and counting unit groups only (Second, Tick, Sample), no wire format yet
 # wire_weaver by git, as exact_units takes it: one shrink_wrap in the build. Cargo.lock pins the commit.

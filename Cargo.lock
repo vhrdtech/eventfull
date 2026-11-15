@@ -829,7 +829,15 @@ dependencies = [
 name = "eventfull_benchmarks"
 version = "0.5.0"
 dependencies = [
+ "eventfull_core",
  "eventfull_datagen",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
