@@ -20,12 +20,13 @@ use eventfull_core::{ResultId, TrackId};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::piece_name;
 use ww_tape::writer::partial_name;
-use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState};
+use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState, TrackKindOwned};
 
-use crate::describe::Described;
+use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
 use crate::layout::{ResultDir, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
+use crate::livelog::LogReader;
 use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, take_describe, take_records};
 use crate::sources::OpenFiles;
 use crate::write::EVENTS_CHAIN;
@@ -55,6 +56,8 @@ pub struct ResultFollower {
     files: Arc<OpenFiles>,
     described: Described,
     records: TrackRecords,
+    /// Items of the live log not in a chunk
+    log: LogReader,
     tracks: BTreeMap<TrackId, Followed>,
     /// The piece read next; None until the folder holds one
     seq: Option<u64>,
@@ -76,6 +79,7 @@ impl ResultFollower {
             files,
             described: Described::default(),
             records: TrackRecords::new(),
+            log: LogReader::default(),
             tracks: BTreeMap::new(),
             seq: None,
             walk: None,
@@ -111,7 +115,7 @@ impl ResultFollower {
 
     /// Read what the writer added since the last refresh; true when a track got a chunk.
     pub fn refresh(&mut self) -> Result<bool, StoreError> {
-        let before: u64 = self.tracks.values().map(|t| t.version).sum();
+        let before = self.versions();
         let seq = match self.seq {
             Some(s) => s,
             None => match first_piece(&self.dir)? {
@@ -153,7 +157,7 @@ impl ResultFollower {
     }
 
     fn changed(&self, before: u64) -> bool {
-        self.tracks.values().map(|t| t.version).sum::<u64>() != before
+        self.versions() != before
     }
 
     /// Piece `seq`, found finished at `path` before any of it was walked, by its index; how it ended.
@@ -167,6 +171,7 @@ impl ResultFollower {
             let into = Taken {
                 described: &mut self.described,
                 records: &mut self.records,
+                log: &mut self.log,
                 damage: &mut self.damage,
             };
             let tracks = &mut self.tracks;
@@ -199,7 +204,7 @@ impl ResultFollower {
                             None
                         }
                         BlockKind::Records => {
-                            take_records(&mut self.records, &b)?;
+                            take_records(&self.described, &mut self.records, &mut self.log, &b)?;
                             None
                         }
                         _ => None,
@@ -212,6 +217,7 @@ impl ResultFollower {
             match step {
                 Ok((n, entry)) => {
                     if let Some(e) = entry {
+                        self.log.chunk(e.track_number, e.first_item, e.count);
                         take_chunk(&mut self.tracks, &loc, at, &e);
                     }
                     self.walk = Some(at + n);
@@ -240,23 +246,44 @@ impl ResultFollower {
         }
     }
 
-    /// The result as read so far: the sealed chunks of every events track, no open items.
+    /// Chunks taken and log changes so far.
+    fn versions(&self) -> u64 {
+        self.tracks.values().map(|t| t.version).sum::<u64>() + self.log.all_changes()
+    }
+
+    /// The live log as read: tracks whose log was damaged.
+    pub fn log(&self) -> &LogReader {
+        &self.log
+    }
+
+    /// The result as read so far: every events track's sealed chunks, and its items the live log holds past them.
     pub fn snapshot(&self) -> ResultSnapshot {
-        let tracks = self
-            .tracks
-            .iter()
-            .map(|(id, t)| {
-                let number = self.described.track_by_id(*id).map_or(t.number, |d| d.number.0);
-                let snap = TrackSnapshot {
-                    id: *id,
-                    number,
-                    sealed: t.sealed.clone(),
-                    open: Arc::clone(&self.empty),
-                    version: t.version,
-                };
-                (*id, snap)
-            })
-            .collect();
+        let mut tracks = BTreeMap::new();
+        for def in self.described.tracks.values() {
+            let TrackKindOwned::Events(kind) = def.kind else { continue };
+            let id = track_def_id(def);
+            let number = def.number.0;
+            let followed = self.tracks.get(&id);
+            let open = self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o));
+            let snap = TrackSnapshot {
+                id,
+                number,
+                sealed: followed.map(|t| t.sealed.clone()).unwrap_or_default(),
+                open,
+                version: followed.map_or(0, |t| t.version) + self.log.changes(number),
+            };
+            tracks.insert(id, snap);
+        }
+        // chunks of tracks no describe record read names
+        for (id, t) in &self.tracks {
+            tracks.entry(*id).or_insert_with(|| TrackSnapshot {
+                id: *id,
+                number: t.number,
+                sealed: t.sealed.clone(),
+                open: Arc::clone(&self.empty),
+                version: t.version,
+            });
+        }
         ResultSnapshot { result: self.result, tracks, backfill: None }
     }
 }

@@ -35,6 +35,8 @@ use ww_tape::{
 use crate::describe::Described;
 use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::ResultDir;
+use crate::live::OpenChunk;
+use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 
 /// How a reader takes damage.
@@ -143,6 +145,8 @@ pub struct ChainReader<P: PieceSources> {
     chunks: BTreeMap<u64, Vec<ChunkRef>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks and sticky repeats
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
+    /// Items of the live log not in a chunk
+    log: LogReader,
     damage: Vec<Damage>,
     /// Sources that didn't open or hold no tape ww_tape reads, with why
     unread: Vec<(usize, StoreError)>,
@@ -215,6 +219,7 @@ impl<P: PieceSources> ChainReader<P> {
             described: Described::default(),
             chunks: BTreeMap::new(),
             records: BTreeMap::new(),
+            log: LogReader::default(),
             damage: Vec::new(),
             unread: Vec::new(),
         };
@@ -282,6 +287,7 @@ impl<P: PieceSources> ChainReader<P> {
             let into = Taken {
                 described: &mut self.described,
                 records: &mut self.records,
+                log: &mut self.log,
                 damage: &mut self.damage,
             };
             let chunks = &mut self.chunks;
@@ -343,9 +349,12 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 match block.kind {
                     BlockKind::Describe => take_describe(&mut self.described, &mut self.records, &block)?,
-                    BlockKind::Records => take_records(&mut self.records, &block)?,
+                    BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
+                            if e.kind == BlockKind::Events {
+                                self.log.chunk(e.track_number, e.first_item, e.count);
+                            }
                             self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, &e));
                             last_chunk = Some(e.track_id);
                         }
@@ -439,9 +448,24 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(ItemsRead { items, stopped: None })
     }
 
-    /// The records of the track numbered `number`, as (tick, item), in the order found.
+    /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
+    /// [Self::unsealed].
     pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {
         self.records.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// Items of events track `track` the live log holds past its last chunk, sorted as the writer's open chunk, and
+    /// the ordinal of the first: what a writer that stopped without finishing had not sealed yet. None when there are
+    /// none.
+    pub fn unsealed(&self, track: TrackId) -> Option<(u64, OpenChunk)> {
+        let def = self.described.track_by_id(track)?;
+        let TrackKindOwned::Events(kind) = def.kind else { return None };
+        self.log.open(def.number.0, kind)
+    }
+
+    /// The live log as read: what [Self::unsealed] gives, and the tracks whose log was damaged.
+    pub fn log(&self) -> &LogReader {
+        &self.log
     }
 
     /// The newest sticky record of events track `track` the describe sets carry, as an item ([EventRecord]); its
@@ -689,6 +713,7 @@ where
 pub(crate) struct Taken<'a> {
     pub described: &'a mut Described,
     pub records: &'a mut TrackRecords,
+    pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
 }
 
@@ -716,6 +741,9 @@ where
     let mut buf = Vec::new();
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+            if e.kind == BlockKind::Events {
+                into.log.chunk(e.track_number, e.first_item, e.count);
+            }
             chunk(e);
             continue;
         }
@@ -736,7 +764,7 @@ where
         if e.kind == BlockKind::Describe {
             take_describe(into.described, into.records, &block)?;
         } else {
-            take_records(into.records, &block)?;
+            take_records(into.described, into.records, into.log, &block)?;
         }
     }
     Ok(())
@@ -762,13 +790,18 @@ pub(crate) fn take_describe(d: &mut Described, records: &mut TrackRecords, block
     Ok(())
 }
 
-/// Take a record block's records of every track.
-pub(crate) fn take_records(records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+/// Take a record block's records of every track: the live log's (marks, and items of events tracks `d` describes)
+/// into `log`, the others into `records`.
+pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut LogReader, block: &Block<'_>) -> Result<(), StoreError> {
     let mut buf = Vec::new();
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
-        if let Some(at) = r.at {
+        let Some(at) = r.at else { continue };
+        let logged = r.track == LIVE_LOG_TRACK || d.tracks.get(&r.track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_)));
+        if logged {
+            log.record(r.track, at.ticks, r.item);
+        } else {
             records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
         }
     }

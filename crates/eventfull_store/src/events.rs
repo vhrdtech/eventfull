@@ -32,6 +32,10 @@ pub(crate) struct EventTrack {
     pub tree: EventTree,
     /// The start and record item ([EventRecord]) of the newest item in a sealed chunk, kept for a sticky track
     pub newest: Option<(i64, Vec<u8>)>,
+    /// Its items go to the live log as they come
+    pub logged: bool,
+    /// When the open chunk last went from empty to holding items or was last sealed with items left (live log only)
+    pub open_since: Option<std::time::Duration>,
 }
 
 impl EventTrack {

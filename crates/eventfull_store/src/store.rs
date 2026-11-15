@@ -572,10 +572,12 @@ fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
         let file = std::fs::File::open(&path).map_err(io("opening a journal", &path))?;
         let mut blocks = FileBlocks::new(std::io::BufReader::new(file));
         let mut records = TrackRecords::new();
+        // no events track: every record is the journal's
+        let (described, mut log) = (crate::Described::default(), crate::LogReader::default());
         loop {
             match blocks.next_block() {
                 None => break,
-                Some(Ok(b)) if b.kind == BlockKind::Records => take_records(&mut records, &b)?,
+                Some(Ok(b)) if b.kind == BlockKind::Records => take_records(&described, &mut records, &mut log, &b)?,
                 Some(Ok(_)) => {}
                 Some(Err(_)) => {
                     out.damage.push((session, blocks.offset()));

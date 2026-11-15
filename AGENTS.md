@@ -67,7 +67,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   directory, items, samples, salvage), `sources.rs` (piece files opened while read, a bounded set of open files),
   `chain.rs` (one chain of pieces), `events.rs` (an events track's chunks), `live.rs` (open chunks, snapshots, chunk
   cache), `follow.rs` (a result another process writes), `store.rs` (roots, journal, watcher, subscriptions),
-  `notify.rs` (the change hub). Uses ww_tape's API, never its byte layouts.
+  `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p

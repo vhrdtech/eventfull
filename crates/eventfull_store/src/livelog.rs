@@ -1,0 +1,362 @@
+//! The live log: items of slow events tracks in record blocks before their chunks are sealed (time-storage Q44).
+//!
+//! A chunk is sealed by count or bytes, so a track that gets few items keeps them open for long, out of reach of a
+//! reader in another process and of recovery after a crash. While a track is slow, the writer also writes each of its
+//! items as a record ([EventRecord] at its start) to record blocks of the events chain, batched,
+//! always before the chunk that seals them. A [LiveLogMark] on [LIVE_LOG_TRACK] switches a track's log on (followed
+//! by every item of its open chunk) or off.
+//!
+//! A reader ([LogReader]) keeps per track the logged items not yet in a chunk: at each chunk of the track it drops as
+//! many of the oldest as the chunk holds past the ones dropped before. The writer sorts its open chunk by start, an item
+//! after those with an equal start, and the log is in arrival order, so a stable sort by start gives the writer's
+//! order.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use eventfull_core::LiveLogMark;
+use shrink_wrap::prelude::*;
+use ww_tape::{BlockKind, BlockWriter, ClockTime, EventRecord, EventsDef, TapeWriter};
+
+use crate::error::{CodecError, Refused, StoreError};
+use crate::live::OpenChunk;
+
+/// The record track of [LiveLogMark]s; refused as a track's number.
+pub const LIVE_LOG_TRACK: u32 = u32::MAX;
+/// Default of [LiveLog::latency]: a slow track's items are in the files within about 50 ms.
+pub const LIVE_LATENCY_DEFAULT: Duration = Duration::from_millis(50);
+/// Bytes of a live log record block.
+const LOG_BLOCK_BYTES: usize = 64 << 10;
+/// Most clocks a log record block names; more start a new block.
+const LOG_BLOCK_CLOCKS_MAX: usize = 16;
+/// Most items a reader keeps logged for one track; past it the track's log is dropped as damage.
+pub const LOG_ITEMS_MAX: usize = 1 << 17;
+/// Most payload bytes a reader keeps logged for one track; past it the track's log is dropped as damage.
+pub const LOG_BYTES_MAX: usize = 64 << 20;
+
+/// Where a live writer reads the time.
+#[derive(Debug, Clone)]
+pub enum LiveClock {
+    /// The system's monotonic clock.
+    System,
+    /// Nanoseconds a test sets.
+    Manual(Arc<AtomicU64>),
+}
+
+impl LiveClock {
+    pub(crate) fn now(&self) -> Duration {
+        match self {
+            LiveClock::System => {
+                static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+                START.get_or_init(std::time::Instant::now).elapsed()
+            }
+            LiveClock::Manual(ns) => Duration::from_nanos(ns.load(Ordering::Acquire)),
+        }
+    }
+}
+
+impl PartialEq for LiveClock {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (LiveClock::System, LiveClock::System) => true,
+            (LiveClock::Manual(a), LiveClock::Manual(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LiveClock {}
+
+/// How a writer keeps slow tracks' items in reach while they are open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveLog {
+    /// A track whose open chunk is older than this is slow and logged; the log is written at least this often, at a
+    /// push or a [tick](crate::ResultWriter::tick).
+    pub latency: Duration,
+    pub clock: LiveClock,
+}
+
+impl Default for LiveLog {
+    fn default() -> Self {
+        LiveLog { latency: LIVE_LATENCY_DEFAULT, clock: LiveClock::System }
+    }
+}
+
+/// One record waiting to be written.
+struct Pending {
+    track: u32,
+    clock: u32,
+    at: i64,
+    item: Vec<u8>,
+}
+
+/// Log records not written yet.
+#[derive(Default)]
+pub(crate) struct LogWriter {
+    pending: Vec<Pending>,
+    bytes: usize,
+    /// When the log was last written
+    pub flushed: Duration,
+}
+
+impl LogWriter {
+    /// Bytes of records waiting.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// An item of track `track` on clock `clock`.
+    pub fn item(&mut self, kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<(), StoreError> {
+        let (start, end, flags, payload) = item;
+        let r = EventRecord {
+            end: (kind.ends == ww_tape::Ends::Spans).then_some(end),
+            flags,
+            payload,
+        };
+        let codec = |e| StoreError::Codec(CodecError::EventRecord(e));
+        let mut bytes = vec![0u8; r.encoded_len(kind, start).map_err(codec)?];
+        r.encode(kind, start, &mut bytes).map_err(codec)?;
+        self.push(Pending { track, clock, at: start, item: bytes });
+        Ok(())
+    }
+
+    /// A switch of track `track`'s log, at `at` on its clock `clock`.
+    pub fn mark(&mut self, mark: LiveLogMark, clock: u32, at: i64) -> Result<(), StoreError> {
+        let item = mark.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push(Pending { track: LIVE_LOG_TRACK, clock, at, item });
+        Ok(())
+    }
+
+    /// Every item of `open`, track `track`'s open chunk, in its order.
+    pub fn open_chunk(&mut self, kind: EventsDef, track: u32, clock: u32, open: &OpenChunk) -> Result<(), StoreError> {
+        for (i, payload) in open.payloads().enumerate() {
+            let (Some(&s), Some(&e), Some(&f)) = (open.starts.get(i), open.ends.get(i), open.flags.get(i)) else {
+                break;
+            };
+            self.item(kind, track, clock, (s, e, f, payload))?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, p: Pending) {
+        self.bytes += p.item.len();
+        self.pending.push(p);
+    }
+
+    /// Write the waiting records to `writer` as record blocks, in order; `now` becomes the last write.
+    pub fn flush(&mut self, writer: &mut TapeWriter, now: Duration) -> Result<(), StoreError> {
+        self.flushed = now;
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut buf = vec![0u8; LOG_BLOCK_BYTES];
+        let mut rest: &[Pending] = &self.pending;
+        while !rest.is_empty() {
+            // the clocks of the records that go in this block, in first use
+            let mut clocks: Vec<u32> = Vec::new();
+            let mut n = 0;
+            for p in rest {
+                if !clocks.contains(&p.clock) {
+                    if clocks.len() == LOG_BLOCK_CLOCKS_MAX {
+                        break;
+                    }
+                    clocks.push(p.clock);
+                }
+                n += 1;
+            }
+            let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &clocks);
+            let mut taken = 0;
+            for p in rest.get(..n).expect("n counts records of rest") {
+                if b.push(p.track, ClockTime::new(p.clock, p.at), &[&p.item]).is_err() {
+                    break;
+                }
+                taken += 1;
+            }
+            if taken == 0 {
+                // one record larger than a block: an item is checked to fit a chunk block, which is larger
+                return Err(StoreError::Refused(Refused::TooMany));
+            }
+            let len = b.finish();
+            writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
+            rest = rest.get(taken..).expect("taken counts records of rest");
+        }
+        self.pending.clear();
+        self.bytes = 0;
+        Ok(())
+    }
+}
+
+/// One track's log as a reader keeps it.
+#[derive(Debug, Default, Clone)]
+struct TrackLog {
+    on: bool,
+    /// Ordinal of the oldest item in `items`
+    base: u64,
+    /// Switched off: the items go at the track's next chunk
+    clear_next: bool,
+    /// (start, record item), in log order
+    items: Vec<(i64, Vec<u8>)>,
+    bytes: usize,
+    /// Counts every change of `items`
+    changes: u64,
+}
+
+/// The logged items of every events track of a chain not yet in a chunk, see the [module docs](self).
+#[derive(Debug, Default, Clone)]
+pub struct LogReader {
+    tracks: BTreeMap<u32, TrackLog>,
+    /// Tracks whose log went past [LOG_ITEMS_MAX] or [LOG_BYTES_MAX], or held a mark that doesn't decode
+    damaged: Vec<u32>,
+}
+
+impl LogReader {
+    /// A record of an events chain's record block: a mark on [LIVE_LOG_TRACK], else an item of track `track`.
+    pub fn record(&mut self, track: u32, at: i64, item: &[u8]) {
+        if track == LIVE_LOG_TRACK {
+            let Ok(mark) = LiveLogMark::from_ww_bytes(item) else {
+                self.damaged.push(track);
+                return;
+            };
+            let t = self.tracks.entry(mark.track).or_default();
+            if mark.on {
+                *t = TrackLog {
+                    on: true,
+                    base: mark.first_ordinal,
+                    changes: t.changes + 1,
+                    ..TrackLog::default()
+                };
+            } else {
+                t.on = false;
+                t.clear_next = true;
+            }
+            return;
+        }
+        let Some(t) = self.tracks.get_mut(&track).filter(|t| t.on) else {
+            return;
+        };
+        if t.items.len() >= LOG_ITEMS_MAX || t.bytes + item.len() > LOG_BYTES_MAX {
+            *t = TrackLog { changes: t.changes + 1, ..TrackLog::default() };
+            self.damaged.push(track);
+            return;
+        }
+        t.changes += 1;
+        t.bytes += item.len();
+        t.items.push((at, item.to_vec()));
+    }
+
+    /// A chunk of track `track` holding items `first_item` on, `count` of them.
+    pub fn chunk(&mut self, track: u32, first_item: u64, count: u64) {
+        let Some(t) = self.tracks.get_mut(&track) else { return };
+        let end = first_item.saturating_add(count);
+        if t.clear_next {
+            *t = TrackLog { base: end, changes: t.changes + 1, ..TrackLog::default() };
+            return;
+        }
+        let drop = usize::try_from(end.saturating_sub(t.base)).unwrap_or(usize::MAX).min(t.items.len());
+        if drop > 0 {
+            t.items.sort_by_key(|(start, _)| *start);
+            let gone: usize = t.items.drain(..drop).map(|(_, i)| i.len()).sum();
+            t.bytes -= gone;
+            t.changes += 1;
+        }
+        t.base = t.base.max(end);
+    }
+
+    /// Changes of track `track`'s logged items so far.
+    pub fn changes(&self, track: u32) -> u64 {
+        self.tracks.get(&track).map_or(0, |t| t.changes)
+    }
+
+    /// Changes of every track's logged items so far.
+    pub fn all_changes(&self) -> u64 {
+        self.tracks.values().map(|t| t.changes).sum()
+    }
+
+    /// Tracks whose log was dropped as damaged, by number.
+    pub fn damaged(&self) -> &[u32] {
+        &self.damaged
+    }
+
+    /// The logged items of track `track` (kind `kind`) not in a chunk, sorted as the writer's open chunk, and the
+    /// ordinal of the first; None when its log is off and empty. Records that don't decode are left out.
+    pub fn open(&self, track: u32, kind: EventsDef) -> Option<(u64, OpenChunk)> {
+        let t = self.tracks.get(&track).filter(|t| !t.items.is_empty())?;
+        let mut items: Vec<&(i64, Vec<u8>)> = t.items.iter().collect();
+        items.sort_by_key(|(start, _)| *start);
+        let mut open = OpenChunk::default();
+        for (start, item) in items {
+            let Ok(r) = EventRecord::decode(kind, *start, item) else { continue };
+            open.starts.push(*start);
+            open.ends.push(r.end.unwrap_or(*start));
+            open.flags.push(r.flags);
+            open.lengths.push(u32::try_from(r.payload.len()).expect("a record is shorter than a block"));
+            open.payload.extend_from_slice(r.payload);
+        }
+        Some((t.base, open))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KIND: EventsDef = EventsDef { ends: ww_tape::Ends::Instants, flags: false };
+
+    fn item(start: i64, payload: u8) -> Vec<u8> {
+        let mut w = LogWriter::default();
+        w.item(KIND, 1, 1, (start, start, 0, &[payload])).expect("encodes");
+        w.pending.pop().expect("one").item
+    }
+
+    fn on(log: &mut LogReader, first_ordinal: u64) {
+        let mark = LiveLogMark { track: 1, on: true, first_ordinal }.to_ww_bytes_owned().expect("encodes");
+        log.record(LIVE_LOG_TRACK, 0, &mark);
+    }
+
+    fn starts(log: &LogReader) -> Vec<i64> {
+        log.open(1, KIND).map(|(_, o)| o.starts).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_chunk_takes_the_oldest_items_in_the_writers_order() {
+        let mut log = LogReader::default();
+        on(&mut log, 10);
+        // arrival order; equal starts keep it
+        for (s, p) in [(5, 0), (3, 1), (5, 2), (4, 3), (3, 4)] {
+            log.record(1, s, &item(s, p));
+        }
+        log.chunk(1, 10, 2);
+        let (first, open) = log.open(1, KIND).expect("three left");
+        assert_eq!(first, 12);
+        assert_eq!(open.starts, [4, 5, 5]);
+        assert_eq!(open.payload, [3, 0, 2], "5 then 5 in the order they came");
+        // a chunk read again (a copy) drops nothing more
+        log.chunk(1, 10, 2);
+        assert_eq!(starts(&log), [4, 5, 5]);
+    }
+
+    #[test]
+    fn switched_off_the_items_go_at_the_next_chunk() {
+        let mut log = LogReader::default();
+        on(&mut log, 0);
+        log.record(1, 1, &item(1, 0));
+        log.record(1, 2, &item(2, 0));
+        let off = LiveLogMark { track: 1, on: false, first_ordinal: 2 }.to_ww_bytes_owned().expect("encodes");
+        log.record(LIVE_LOG_TRACK, 0, &off);
+        log.record(1, 3, &item(3, 0));
+        assert_eq!(starts(&log), [1, 2], "an item after the switch is not taken");
+        log.chunk(1, 0, 1);
+        assert_eq!(starts(&log), []);
+        assert_eq!(log.open(1, KIND), None);
+    }
+
+    #[test]
+    fn items_of_a_track_whose_log_is_off_are_not_kept() {
+        let mut log = LogReader::default();
+        log.record(1, 1, &item(1, 0));
+        assert_eq!(log.open(1, KIND), None);
+        assert_eq!(log.all_changes(), 0);
+    }
+}

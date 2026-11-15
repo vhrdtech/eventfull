@@ -94,6 +94,18 @@ pub enum StoreNote {
     FloatSeries { track: TrackId },
 }
 
+/// A switch of an events track's live log: the record blocks of an events chain that carry the items of slow tracks
+/// before their chunks are sealed. Switched on, the log holds every item of the track not yet in a chunk, from item
+/// `first_ordinal` on; switched off, it holds none once the track's next chunk is sealed.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct LiveLogMark {
+    /// The track's number in the result.
+    pub track: u32,
+    pub on: bool,
+    /// Ordinal of the first item of the track not yet in a chunk.
+    pub first_ordinal: u64,
+}
+
 #[cfg(feature = "std")]
 impl RunRecordOwned {
     /// The id of a result of this record with `nonce` (0 in deterministic mode): the first 16 bytes of SHA-256 over

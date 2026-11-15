@@ -21,8 +21,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use eventfull_core::{InputReadOwned, ResultId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{InputReadOwned, LiveLogMark, ResultId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::chunk_len;
@@ -40,6 +41,7 @@ use crate::error::{CodecError, ItemRule, Refused, StoreError, io};
 use crate::events::{EventTrack, event_record, item_fits};
 use crate::layout::ResultDir;
 use crate::live::{LiveResult, OpenChunk, PieceLoc};
+use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
 
 /// Most items in an events chunk (time-storage Q26).
@@ -57,6 +59,8 @@ pub(crate) const EVENTS_CHAIN: u64 = 0;
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 /// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate]).
 pub const BACKFILL_DEPTH_MAX: u8 = 4;
+/// Bytes of live log records after which they are written without waiting for the latency.
+const LOG_FLUSH_BYTES: usize = 32 << 10;
 
 /// How a [ResultWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +81,8 @@ pub struct ResultOptions {
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
     /// Write the bundles into every piece's describe set; without them a reader looks the types up by hash.
     pub embed_bundles: bool,
+    /// Log slow tracks' open items (time-storage Q44); None writes items only as chunks are sealed.
+    pub live_log: Option<LiveLog>,
 }
 
 impl ResultOptions {
@@ -92,13 +98,18 @@ impl ResultOptions {
             window: REORDER_WINDOW_DEFAULT,
             bundles: Vec::new(),
             embed_bundles: true,
+            live_log: None,
         }
     }
 
     /// As [Self::deterministic] with a nonce unique to this writer, so two machines running the same record make two
-    /// ids (R4).
+    /// ids (R4), and slow tracks logged within [LIVE_LATENCY_DEFAULT](crate::livelog::LIVE_LATENCY_DEFAULT).
     pub fn live() -> Self {
-        ResultOptions { nonce: unique_nonce(), ..Self::deterministic() }
+        ResultOptions {
+            nonce: unique_nonce(),
+            live_log: Some(LiveLog::default()),
+            ..Self::deterministic()
+        }
     }
 }
 
@@ -212,6 +223,8 @@ pub struct ResultWriter {
     piece: Arc<PieceLoc>,
     /// What readers in this process see
     live: Arc<LiveResult>,
+    /// Records of the live log not written yet
+    log: LogWriter,
     /// Clocks and maps in the order added, for a backfill result
     clocks: Vec<Clock>,
     maps: Vec<ClockMap>,
@@ -252,6 +265,7 @@ impl ResultWriter {
             chain,
             piece,
             live: LiveResult::new(id),
+            log: LogWriter::default(),
             clocks: Vec::new(),
             maps: Vec::new(),
             depth,
@@ -338,6 +352,9 @@ impl ResultWriter {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
+        if def.number.0 == LIVE_LOG_TRACK {
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
+        }
         let id = self.check_new_identity(def)?;
         self.describe.add_track(def)?;
         let number = def.number.0;
@@ -355,7 +372,13 @@ impl ResultWriter {
             live,
             tree: EventTree::new(id, number, fields, 0),
             newest: None,
+            logged: self.options.live_log.is_some(),
+            open_since: None,
         };
+        if t.logged {
+            // a new track is slow until a chunk of it fills within the latency
+            self.log.mark(LiveLogMark { track: number, on: true, first_ordinal: 0 }, t.clock, 0)?;
+        }
         self.tracks.insert(number, t);
         self.chain.describe_dirty = true;
         self.manifest_grew(None);
@@ -466,18 +489,105 @@ impl ResultWriter {
         }
         let t = self.tracks.get(&track).expect("looked up above");
         let (_, open) = t.live.insert(start.0, end.0, flags, payload);
+        self.logged_item(track, open, (start.0, end.0, flags, payload))?;
         if big {
             return self.seal(track);
         }
+        let t = self.tracks.get(&track).expect("looked up above");
         let chunk = self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
         let window = self.options.window as usize;
         if open >= chunk + window {
-            return self.seal_front(track, chunk);
+            self.check_fast(track)?;
+            self.seal_front(track, chunk)?;
+        } else if t.live.with_open(|o| o.payload.len()) >= self.options.chunk_bytes {
+            self.check_fast(track)?;
+            self.seal_front(track, open.saturating_sub(window).clamp(1, chunk))?;
         }
-        if t.live.with_open(|o| o.payload.len()) >= self.options.chunk_bytes {
-            return self.seal_front(track, open.saturating_sub(window).clamp(1, chunk));
+        self.flush_log_if_due()
+    }
+
+    /// The live log's part of a push: the item logged when its track is, the open chunk's age started when it was
+    /// empty, a slow track's log switched on.
+    fn logged_item(&mut self, track: u32, open: usize, item: (i64, i64, u32, &[u8])) -> Result<(), StoreError> {
+        let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) else {
+            return Ok(());
+        };
+        let t = self.tracks.get_mut(&track).expect("a pushed item's track exists");
+        if open == 1 {
+            t.open_since = Some(now);
+        }
+        if t.logged {
+            self.log.item(t.kind, t.number, t.clock, item)?;
+            return Ok(());
+        }
+        self.check_slow(track, now)
+    }
+
+    /// Switch track `track`'s log on when its open chunk is older than the latency: a mark, then every open item.
+    fn check_slow(&mut self, track: u32, now: Duration) -> Result<(), StoreError> {
+        let Some(latency) = self.options.live_log.as_ref().map(|l| l.latency) else {
+            return Ok(());
+        };
+        let t = self.tracks.get_mut(&track).expect("checked tracks exist");
+        if t.logged || t.open_since.is_none_or(|s| now.saturating_sub(s) < latency) {
+            return Ok(());
+        }
+        t.logged = true;
+        let open = t.live.with_open(OpenChunk::clone);
+        let at = open.starts.first().copied().unwrap_or(0);
+        self.log.mark(LiveLogMark { track, on: true, first_ordinal: t.next_item }, t.clock, at)?;
+        self.log.open_chunk(t.kind, track, t.clock, &open)
+    }
+
+    /// Switch track `track`'s log off when its open chunk filled within the latency; called before a full chunk is
+    /// sealed.
+    fn check_fast(&mut self, track: u32) -> Result<(), StoreError> {
+        let Some(live) = self.options.live_log.as_ref() else {
+            return Ok(());
+        };
+        let now = live.clock.now();
+        let t = self.tracks.get_mut(&track).expect("checked tracks exist");
+        if t.logged && t.open_since.is_some_and(|s| now.saturating_sub(s) < live.latency) {
+            t.logged = false;
+            self.log.mark(LiveLogMark { track, on: false, first_ordinal: t.next_item }, t.clock, 0)?;
         }
         Ok(())
+    }
+
+    /// Write the live log when the latency allows no more waiting or a block's worth waits.
+    fn flush_log_if_due(&mut self) -> Result<(), StoreError> {
+        let Some(live) = self.options.live_log.as_ref() else {
+            return Ok(());
+        };
+        let now = live.clock.now();
+        if self.log.bytes() >= LOG_FLUSH_BYTES || now.saturating_sub(self.log.flushed) >= live.latency / 2 {
+            self.write_log(now)?;
+        }
+        Ok(())
+    }
+
+    /// Write the live log now, after the describe set when it changed: a reader knows a track before its items.
+    fn write_log(&mut self, now: Duration) -> Result<(), StoreError> {
+        if self.log.bytes() > 0 {
+            self.flush_events_describe()?;
+        }
+        self.log.flush(self.chain.writer()?, now)
+    }
+
+    /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
+    /// A live writer calls it at least every half latency while items may be open, also when none come.
+    pub fn tick(&mut self) -> Result<(), StoreError> {
+        if let Some(b) = self.backfill.as_mut() {
+            b.tick()?;
+        }
+        let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) else {
+            return Ok(());
+        };
+        let numbers: Vec<u32> = self.tracks.keys().copied().collect();
+        for n in numbers {
+            self.check_slow(n, now)?;
+        }
+        self.flush_log_if_due()
     }
 
     /// Append a late item of events track `track` to the backfill result, made with the first one.
@@ -592,6 +702,11 @@ impl ResultWriter {
         if n == 0 || !self.tracks.contains_key(&number) {
             return Ok(());
         }
+        // a chunk follows the log records of its items
+        let now = self.options.live_log.as_ref().map(|l| l.clock.now());
+        if let Some(now) = now {
+            self.write_log(now)?;
+        }
         if self.chain.cut_due(&self.options.cut)? {
             self.cut_events()?;
         }
@@ -600,6 +715,9 @@ impl ResultWriter {
         let batch = t.live.with_open(|o| o.front(n));
         let chunks = t.write_batch(&mut self.chain, &self.piece, &batch)?;
         t.live.sealed(n, chunks);
+        if now.is_some() {
+            t.open_since = now.filter(|_| t.live.with_open(|o| !o.is_empty()));
+        }
         t.sealed_last = batch.starts.last().copied();
         if t.sticky
             && let (Some(&start), Some(&end), Some(&flags), Some(payload)) =
@@ -691,6 +809,9 @@ impl ResultWriter {
             None => None,
         };
         self.seal_all()?;
+        if let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) {
+            self.write_log(now)?;
+        }
         self.finish_trees()?;
         if let Some(reason) = reason {
             self.describe.add_abort(reason)?;

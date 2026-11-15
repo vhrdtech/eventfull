@@ -33,7 +33,7 @@ pub use eventfull_time::{
 pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
-pub use result::{Abort, ChainEntry, ChainRef, InputRead, Producer, ResultManifest, RunRecord, StoreNote};
+pub use result::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, ResultManifest, RunRecord, StoreNote};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]

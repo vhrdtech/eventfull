@@ -223,8 +223,11 @@ the note says so.
   waiting at a block the end of the file cuts (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
   (results, user), journals the start and finish of each result per session (`<results>/journal/<session>.wwt`),
   and follows results of other processes with a watcher thread (50 ms) or `Store::poll`; `Store::subscribe` gives
-  coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). Still
-  to come here: the live log of slow tracks, recovery replay and `Store::memory` (both wait on ww_tape).
+  coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). The
+  live log (`livelog.rs`, `ResultOptions::live_log`) writes slow tracks' items to record blocks within the latency
+  (50 ms by default, `ResultWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
+  result whose writer stopped (`tests/it/livelog.rs`). Still to come here: recovery replay and `Store::memory` (both
+  wait on ww_tape).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).
