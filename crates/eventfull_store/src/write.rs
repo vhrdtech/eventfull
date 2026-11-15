@@ -5,8 +5,11 @@
 //! and its chain's describe set (producer, bundles, clocks, maps, the chain's tracks, run record), holds sealed
 //! chunks with their summaries, and ends with ww_tape's final index, finish block and tail.
 //!
-//! An events track's items are sealed into a chunk when it holds [ResultOptions::chunk_items] items or
-//! [ResultOptions::chunk_bytes] bytes of payload. A series track's samples are sealed at [ResultOptions::chunk_bytes]
+//! An events track's items may come out of order by start: each goes into the track's open chunk where its start
+//! puts it ([LiveTrack]). The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk
+//! holds [ResultOptions::window] more, or its payload [ResultOptions::chunk_bytes] bytes (time-storage Q27). An item
+//! that starts before the newest sealed item is late: it goes to a backfill result of this one (A9), made when the
+//! first late item comes, whose run record names this result as its input. A series track's samples are sealed at [ResultOptions::chunk_bytes]
 //! bytes of values, and at every [SeriesSegment]: a gap, a restart or a change of scale. A segment is a record of the
 //! track, repeated in every later describe set, so each piece holds the segment its samples are in. A piece is cut
 //! before a chunk by [ResultOptions::cut]. Each piece carries the summaries of its own items, a series' on across a change of scale,
@@ -17,25 +20,26 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use eventfull_core::{ResultId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{InputReadOwned, ResultId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
-use ww_tape::payloads::EncodedPayloads;
 use ww_tape::summary::{EventTree, SeriesStart};
-use ww_tape::times::EncodedTimes;
 use ww_tape::{
-    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, EventRecord, EventsDef,
-    FinishState, Finished, IndexPolicy, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky,
-    SyncPolicy, TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, FinishState, Finished,
+    IndexPolicy, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, SyncPolicy, TrackDefOwned,
+    TrackKindOwned,
 };
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope, track_def_id};
 use crate::error::{CodecError, ItemRule, Refused, StoreError, io};
+use crate::events::{EventTrack, event_record, item_fits};
 use crate::layout::ResultDir;
+use crate::live::{LiveResult, LiveTrack, OpenChunk, PieceLoc};
 use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
 
 /// Most items in an events chunk (time-storage Q26).
@@ -48,6 +52,11 @@ pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
 const SEGMENT_BLOCK_BYTES: usize = 256;
 /// Chain number of the events chain in its piece ids; a series chain's is its track id.
 const EVENTS_CHAIN: u64 = 0;
+/// Default of [ResultOptions::window]: items an events track keeps open past a full chunk, for items that come out
+/// of order (time-storage Q27).
+pub const REORDER_WINDOW_DEFAULT: u32 = 64;
+/// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate]).
+pub const BACKFILL_DEPTH_MAX: u8 = 4;
 
 /// How a [ResultWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +71,8 @@ pub struct ResultOptions {
     pub chunk_items: u32,
     /// Bytes of payload (events) or of sample values as stored in memory (series) after which a chunk is sealed.
     pub chunk_bytes: usize,
+    /// Items an events track keeps open past a full chunk, for items that come out of order.
+    pub window: u32,
     /// API bundles of the item types, as (hash, bytes), written with `eventfull_core`'s own.
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
     /// Write the bundles into every piece's describe set; without them a reader looks the types up by hash.
@@ -78,6 +89,7 @@ impl ResultOptions {
             cut: CutPolicy { bytes: PIECE_BYTES_DEFAULT, chunks: 0, interval: None },
             chunk_items: CHUNK_ITEMS_MAX,
             chunk_bytes: CHUNK_BYTES_DEFAULT,
+            window: REORDER_WINDOW_DEFAULT,
             bundles: Vec::new(),
             embed_bundles: true,
         }
@@ -108,58 +120,8 @@ pub struct ResultFinished {
     pub events: Vec<Finished>,
     /// The pieces of each series track's chain, in order, by track id.
     pub series: BTreeMap<TrackId, Vec<Finished>>,
-}
-
-/// A track's items not sealed yet.
-#[derive(Default)]
-struct OpenChunk {
-    starts: Vec<i64>,
-    ends: Vec<i64>,
-    flags: Vec<u32>,
-    lengths: Vec<u32>,
-    payload: Vec<u8>,
-}
-
-impl OpenChunk {
-    fn clear(&mut self) {
-        self.starts.clear();
-        self.ends.clear();
-        self.flags.clear();
-        self.lengths.clear();
-        self.payload.clear();
-    }
-
-    /// Each item's payload, in order.
-    fn payloads(&self) -> impl Iterator<Item = &[u8]> {
-        let mut at = 0usize;
-        self.lengths.iter().map(move |&len| {
-            let from = at;
-            at += len as usize;
-            self.payload.get(from..at).expect("lengths add up to the payload bytes, pushed together")
-        })
-    }
-}
-
-/// Whether a chunk of this one item fits a block.
-fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<bool, StoreError> {
-    let times = EncodedTimes::encode(&[start], (kind.ends == Ends::Spans).then_some(&[end][..]), kind.flags.then_some(&[flags][..]))
-        .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
-    let payloads = match EncodedPayloads::encode([payload]) {
-        Ok(p) => p,
-        Err(ww_tape::payloads::EncodeError::TooLong { .. }) => return Ok(false),
-        Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
-    };
-    let specs: Vec<ColumnSpec> = times.columns().chain(payloads.columns()).map(|(spec, _)| spec).collect();
-    Ok(chunk_len(&specs, 0) <= MAX_BLOCK_LEN)
-}
-
-/// The record item of an event: its end and flags as the track's kind says, then the payload ([EventRecord]).
-fn event_record(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<Vec<u8>, StoreError> {
-    let r = EventRecord { end: (kind.ends == Ends::Spans).then_some(end), flags, payload };
-    let len = r.encoded_len(kind, start).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
-    let mut out = vec![0u8; len];
-    r.encode(kind, start, &mut out).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
-    Ok(out)
+    /// The result late items went to, when there were any.
+    pub backfill: Option<Box<ResultFinished>>,
 }
 
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
@@ -187,33 +149,6 @@ fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<
         if fits(mid) { lo = mid } else { hi = mid }
     }
     Some(lo)
-}
-
-/// One events track being written.
-struct EventTrack {
-    id: u64,
-    number: u32,
-    clock: u32,
-    kind: EventsDef,
-    sticky: bool,
-    /// Item number of the open chunk's first item
-    next_item: u64,
-    /// The newest item's start; the next may not start before it
-    last_start: Option<i64>,
-    open: OpenChunk,
-    /// The item tree of the current piece
-    tree: EventTree,
-    /// The start and record item ([EventRecord]) of the newest item in a sealed chunk, kept for a sticky track
-    newest: Option<(i64, Vec<u8>)>,
-}
-
-impl EventTrack {
-    fn fields(&self) -> EventFields {
-        EventFields {
-            flags: self.kind.flags,
-            latest_end: self.kind.ends == Ends::Spans,
-        }
-    }
 }
 
 /// One series track being written, with its own chain.
@@ -270,8 +205,20 @@ impl SeriesTrack {
 pub struct ResultWriter {
     dir: ResultDir,
     options: ResultOptions,
+    run: RunRecordOwned,
     describe: DescribeState,
     chain: Chain,
+    /// The events chain's current piece, as sealed chunks name it
+    piece: Arc<PieceLoc>,
+    /// What readers in this process see
+    live: Arc<LiveResult>,
+    /// Clocks and maps in the order added, for a backfill result
+    clocks: Vec<Clock>,
+    maps: Vec<ClockMap>,
+    /// How many backfill results this one is below
+    depth: u8,
+    /// Where late items go, made with the first one
+    backfill: Option<Box<ResultWriter>>,
     /// Events tracks by number
     tracks: BTreeMap<u32, EventTrack>,
     /// Series tracks by number
@@ -282,6 +229,10 @@ impl ResultWriter {
     /// Start the result of `run` under `root` (which must exist): its folder, the first piece of its events chain and
     /// the describe set. Refused when the result's folder is there already.
     pub fn create(root: &Path, run: &RunRecordOwned, options: ResultOptions) -> Result<Self, StoreError> {
+        Self::create_at(root, run, options, 0)
+    }
+
+    fn create_at(root: &Path, run: &RunRecordOwned, options: ResultOptions, depth: u8) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: ResultId = run.result_id(options.nonce).expect("the record encodes, checked above");
         let dir = ResultDir::new(root, id);
@@ -292,11 +243,19 @@ impl ResultWriter {
         }
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
         let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
+        let piece = Arc::new(PieceLoc { result: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut w = ResultWriter {
             dir,
             options,
+            run: run.clone(),
             describe,
             chain,
+            piece,
+            live: LiveResult::new(id),
+            clocks: Vec::new(),
+            maps: Vec::new(),
+            depth,
+            backfill: None,
             tracks: BTreeMap::new(),
             series: BTreeMap::new(),
         };
@@ -307,6 +266,11 @@ impl ResultWriter {
     /// The result's folder.
     pub fn dir(&self) -> &ResultDir {
         &self.dir
+    }
+
+    /// The result as readers in this process see it while it is written ([LiveResult::snapshot]).
+    pub fn live(&self) -> Arc<LiveResult> {
+        Arc::clone(&self.live)
     }
 
     /// The manifest grew: every chain writes it with its next piece and its finish, except series track `written`'s,
@@ -347,6 +311,7 @@ impl ResultWriter {
     /// clock with its key was added before.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
         let n = self.describe.add_clock(clock)?;
+        self.clocks.push(clock.clone());
         self.describe_changed();
         Ok(n)
     }
@@ -354,6 +319,7 @@ impl ResultWriter {
     /// Add a map between two clocks added before.
     pub fn add_map(&mut self, map: &ClockMap) -> Result<(), StoreError> {
         self.describe.add_map(map)?;
+        self.maps.push(map.clone());
         self.describe_changed();
         Ok(())
     }
@@ -376,15 +342,18 @@ impl ResultWriter {
         self.describe.add_track(def)?;
         let number = def.number.0;
         let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
+        let live = Arc::new(LiveTrack::new(def.clone(), TrackId(id)));
+        self.live.add_track(Arc::clone(&live));
         let t = EventTrack {
             id,
             number,
             clock: def.clock.0,
             kind,
             sticky: def.sticky,
+            def: def.clone(),
             next_item: 0,
-            last_start: None,
-            open: OpenChunk::default(),
+            sealed_last: None,
+            live,
             tree: EventTree::new(id, number, fields, 0),
             newest: None,
         };
@@ -469,13 +438,10 @@ impl ResultWriter {
     }
 
     /// Append an item to events track `track`: its start, end (the start for an instant), flags and payload. Items
-    /// of a track come in order of start.
+    /// may come out of order by start; one starting before the newest sealed item goes to the backfill result.
     pub fn push(&mut self, track: u32, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
-        let t = self.tracks.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
+        let t = self.tracks.get(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
-        if t.last_start.is_some_and(|last| start.0 < last) {
-            return Err(bad(ItemRule::StartsBefore));
-        }
         if end < start {
             return Err(bad(ItemRule::EndsBeforeStart));
         }
@@ -485,26 +451,61 @@ impl ResultWriter {
         if !t.kind.flags && flags != 0 {
             return Err(bad(ItemRule::FlagsWithout));
         }
-        let len = u32::try_from(payload.len()).map_err(|_e| bad(ItemRule::TooLarge { len: payload.len() }))?;
+        if u32::try_from(payload.len()).is_err() {
+            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
+        }
+        if t.sealed_last.is_some_and(|last| start.0 < last) {
+            return self.push_late(track, start, end, flags, payload);
+        }
         // an item that may not fit a block with others is checked alone and gets a chunk of its own
         let big = lz4_max_len(payload.len()) >= self.options.chunk_bytes.min(MAX_BLOCK_LEN / 2);
         if big {
             if !item_fits(t.kind, start.0, end.0, flags, payload)? {
-                return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::TooLarge { len: payload.len() } }));
+                return Err(bad(ItemRule::TooLarge { len: payload.len() }));
             }
             self.seal(track)?;
         }
-        let t = self.tracks.get_mut(&track).expect("looked up above");
-        t.open.starts.push(start.0);
-        t.open.ends.push(end.0);
-        t.open.flags.push(flags);
-        t.open.lengths.push(len);
-        t.open.payload.extend_from_slice(payload);
-        t.last_start = Some(start.0);
-        let full = big
-            || t.open.starts.len() >= self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize
-            || t.open.payload.len() >= self.options.chunk_bytes;
-        if full { self.seal(track) } else { Ok(()) }
+        let t = self.tracks.get(&track).expect("looked up above");
+        let (_, open) = t.live.insert(start.0, end.0, flags, payload);
+        if big {
+            return self.seal(track);
+        }
+        let chunk = self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
+        let window = self.options.window as usize;
+        if open >= chunk + window {
+            return self.seal_front(track, chunk);
+        }
+        if t.live.with_open(|o| o.payload.len()) >= self.options.chunk_bytes {
+            return self.seal_front(track, open.saturating_sub(window).clamp(1, chunk));
+        }
+        Ok(())
+    }
+
+    /// Append a late item of events track `track` to the backfill result, made with the first one.
+    fn push_late(&mut self, track: u32, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        if self.depth >= BACKFILL_DEPTH_MAX {
+            return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::TooLate }));
+        }
+        if self.backfill.is_none() {
+            let mut run = self.run.clone();
+            run.inputs.push(InputReadOwned { result: self.dir.id(), tracks: Vec::new(), range: None });
+            let root = self.dir.path().parent().expect("a result folder is under its root").to_path_buf();
+            let mut b = ResultWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
+            for c in &self.clocks {
+                b.add_clock(c)?;
+            }
+            for m in &self.maps {
+                b.add_map(m)?;
+            }
+            self.live.set_backfill(b.live());
+            self.backfill = Some(Box::new(b));
+        }
+        let def = &self.tracks.get(&track).expect("a late item's track exists").def;
+        let b = self.backfill.as_mut().expect("made above");
+        if !b.tracks.contains_key(&track) {
+            b.add_events_track(def)?;
+        }
+        b.push(track, start, end, flags, payload)
     }
 
     /// Append samples to series track `track`: whole frames (every channel of a sample, a complex value as its two
@@ -567,79 +568,47 @@ impl ResultWriter {
         Ok(())
     }
 
-    /// Seal every track's open chunk now, so its items and samples are in the files (a live writer's flush).
+    /// Seal every track's open chunk now, so its items and samples are in the files (a live writer's flush); the
+    /// backfill result's too.
     pub fn seal_all(&mut self) -> Result<(), StoreError> {
+        if let Some(b) = self.backfill.as_mut() {
+            b.seal_all()?;
+        }
         let numbers: Vec<u32> = self.tracks.keys().copied().collect();
         numbers.into_iter().try_for_each(|n| self.seal(n))?;
         let numbers: Vec<u32> = self.series.keys().copied().collect();
         numbers.into_iter().try_for_each(|n| self.seal_series(n))
     }
 
-    /// Seal events track `number`'s open chunk, cutting to a new piece first when the policy says so.
+    /// Seal events track `number`'s whole open chunk.
     fn seal(&mut self, number: u32) -> Result<(), StoreError> {
-        let Some(t) = self.tracks.get(&number) else {
-            return Ok(());
-        };
-        if t.open.starts.is_empty() {
+        let n = self.tracks.get(&number).map_or(0, |t| t.live.with_open(OpenChunk::len));
+        self.seal_front(number, n)
+    }
+
+    /// Seal the oldest `n` items of events track `number`'s open chunk, cutting to a new piece first when the policy
+    /// says so. They are encoded and written while readers still see them open; then, in one short critical section,
+    /// they leave the open chunk and their chunks join the sealed ones.
+    fn seal_front(&mut self, number: u32, n: usize) -> Result<(), StoreError> {
+        if n == 0 || !self.tracks.contains_key(&number) {
             return Ok(());
         }
         if self.chain.cut_due(&self.options.cut)? {
             self.cut_events()?;
         }
         self.flush_events_describe()?;
-        let n = self.tracks.get(&number).map_or(0, |t| t.open.starts.len());
-        self.write_events(number, 0, n)?;
-        let t = self.tracks.get_mut(&number).expect("looked up above");
+        let t = self.tracks.get_mut(&number).expect("checked above");
+        let batch = t.live.with_open(|o| o.front(n));
+        let chunks = t.write_batch(&mut self.chain, &self.piece, &batch)?;
+        t.live.sealed(n, chunks);
+        t.sealed_last = batch.starts.last().copied();
         if t.sticky
             && let (Some(&start), Some(&end), Some(&flags), Some(payload)) =
-                (t.open.starts.last(), t.open.ends.last(), t.open.flags.last(), t.open.payloads().last())
+                (batch.starts.last(), batch.ends.last(), batch.flags.last(), batch.payloads().last())
         {
             t.newest = Some((start, event_record(t.kind, start, end, flags, payload)?));
         }
         t.next_item += n as u64;
-        t.open.clear();
-        Ok(())
-    }
-
-    /// Write items `from..to` of events track `number`'s open chunk as chunks: one, or halves of them when one chunk
-    /// would be longer than a block.
-    fn write_events(&mut self, number: u32, from: usize, to: usize) -> Result<(), StoreError> {
-        let t = self.tracks.get_mut(&number).expect("sealed tracks exist");
-        let starts = t.open.starts.get(from..to).expect("a range of the open chunk");
-        let ends = t.open.ends.get(from..to).expect("a range of the open chunk");
-        let flags = t.open.flags.get(from..to).expect("a range of the open chunk");
-        let times = EncodedTimes::encode(starts, (t.kind.ends == Ends::Spans).then_some(ends), t.kind.flags.then_some(flags))
-            .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
-        let payloads = match EncodedPayloads::encode(t.open.payloads().skip(from).take(to - from)) {
-            Ok(p) => Some(p),
-            Err(ww_tape::payloads::EncodeError::TooLong { .. }) => None,
-            Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
-        };
-        let columns: Option<Vec<_>> = payloads.as_ref().map(|p| times.columns().chain(p.columns()).collect());
-        let fits = columns.as_ref().is_some_and(|c| {
-            let specs: Vec<ColumnSpec> = c.iter().map(|(spec, _)| *spec).collect();
-            chunk_len(&specs, 0) <= MAX_BLOCK_LEN
-        });
-        if !fits {
-            if to - from < 2 {
-                // push checks every item that may not fit alone
-                return Err(StoreError::Refused(Refused::BadItem { track: number, why: ItemRule::TooLarge { len: 0 } }));
-            }
-            let mid = from + (to - from) / 2;
-            self.write_events(number, from, mid)?;
-            return self.write_events(number, mid, to);
-        }
-        let columns = columns.expect("checked by fits");
-        let head = times.head.chunk_head(t.id, t.number, t.next_item + from as u64);
-        self.chain.chunks += 1;
-        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        writer.write_chunk(&head, &columns)?;
-        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-            t.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-        }
-        for b in t.tree.take_blocks() {
-            writer.defer_block(b)?;
-        }
         Ok(())
     }
 
@@ -696,6 +665,7 @@ impl ResultWriter {
     fn cut_events(&mut self) -> Result<(), StoreError> {
         self.finish_trees()?;
         self.chain.cut()?;
+        self.piece = Arc::new(PieceLoc { seq: self.chain.seq, ..PieceLoc::clone(&self.piece) });
         for t in self.tracks.values_mut() {
             t.tree = EventTree::new(t.id, t.number, t.fields(), t.next_item);
         }
@@ -717,6 +687,10 @@ impl ResultWriter {
     }
 
     fn end(mut self, state: FinishState, reason: Option<&str>) -> Result<ResultFinished, StoreError> {
+        let backfill = match self.backfill.take() {
+            Some(b) => Some(Box::new(b.end(state, reason)?)),
+            None => None,
+        };
         self.seal_all()?;
         self.finish_trees()?;
         if let Some(reason) = reason {
@@ -735,6 +709,6 @@ impl ResultWriter {
             series.insert(TrackId(t.id), t.chain.finish(state)?);
         }
         let events = self.chain.finish(state)?;
-        Ok(ResultFinished { dir: self.dir, state, events, series })
+        Ok(ResultFinished { dir: self.dir, state, events, series, backfill })
     }
 }

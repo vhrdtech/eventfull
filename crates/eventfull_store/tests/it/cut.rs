@@ -11,6 +11,8 @@ use crate::series::{V_START, id, voltage, wave_i32};
 fn options() -> eventfull_store::ResultOptions {
     let mut o = eventfull_store::ResultOptions::deterministic();
     o.chunk_items = 16;
+    // chunks sealed as soon as they are full, so a short write still makes several
+    o.window = 0;
     o.index = ww_tape::IndexPolicy { bytes: 1024, interval: None };
     // the bundles are most of a small file's bytes and change nothing about where it can be cut
     o.embed_bundles = false;

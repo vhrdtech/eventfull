@@ -90,8 +90,9 @@ pub enum Refused {
 /// The rule of its track an item or a batch of samples breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemRule {
-    /// It starts before the item before it.
-    StartsBefore,
+    /// It starts before the newest sealed item of its track, and the result is a backfill result
+    /// [BACKFILL_DEPTH_MAX](crate::write::BACKFILL_DEPTH_MAX) deep.
+    TooLate,
     /// It ends before it starts.
     EndsBeforeStart,
     /// A span on a track of instants.

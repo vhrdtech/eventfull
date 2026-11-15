@@ -870,6 +870,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_time",
  "exact_units",
+ "proptest",
  "shrink_wrap",
  "tempfile",
  "ww_tape",

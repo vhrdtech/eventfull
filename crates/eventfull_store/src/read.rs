@@ -630,7 +630,7 @@ fn read_samples<T: Sample>(
 }
 
 /// The items of chunk block `block` from item `skip` on that overlap `range`, into `out`.
-fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) -> Result<(), StoreError> {
+pub(crate) fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) -> Result<(), StoreError> {
     let Some(chunk) = block.chunk() else { return Ok(()) };
     let times = if block.is_intact() {
         EventTimes::read(&chunk)
@@ -656,9 +656,7 @@ fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut V
     let from = usize::try_from(skip).unwrap_or(usize::MAX).min(n);
     for i in from..n {
         let (start, end) = (times.start(i), times.end(i));
-        if let Some(r) = range
-            && (start >= r.end().0 || (end < r.start().0 || (end == r.start().0 && start < end)))
-        {
+        if !overlaps(start, end, range) {
             continue;
         }
         let (payload, payload_suspect) = match payloads.as_ref().map(|p| p.get(i)) {
@@ -677,6 +675,12 @@ fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut V
         });
     }
     Ok(())
+}
+
+/// Whether an item from `start` to `end` overlaps `range` (every item overlaps None): a span that ends where the range
+/// starts doesn't, an instant there does.
+pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
+    range.is_none_or(|r| start < r.end().0 && (end > r.start().0 || (end == r.start().0 && start == end)))
 }
 
 fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {

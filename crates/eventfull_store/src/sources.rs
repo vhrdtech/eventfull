@@ -118,7 +118,7 @@ impl OpenFiles {
     }
 
     /// The file at `path`, opened unless it is open already.
-    fn get(&self, path: &Path) -> Result<Arc<PieceFile>, StoreError> {
+    pub(crate) fn get(&self, path: &Path) -> Result<Arc<PieceFile>, StoreError> {
         let evicted = {
             let mut open = self.lock();
             if let Some(at) = open.iter().position(|(p, _)| p == path) {

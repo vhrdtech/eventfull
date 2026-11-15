@@ -199,7 +199,7 @@ the note says so.
   N#30). The extractors that know a protocol come from the app; the engine is here.
 - 📋 **CORE-47 virtual-events**: events generated from configurable conditions or a structural search and written
   to a track, to look at them on the timeline (IOWeaver ANA-3, N#45). Needs CORE-46.
-- 📋 **CORE-48 late-events-backfill**: after a lost connection, load everything the device recorded meanwhile and
+- 📋 **CORE-48 late-events-backfill** (the app side): after a lost connection, load everything the device recorded meanwhile and
   put it into the past of a live track (N#103 "Real time reload of missed events"); the same for a recording
   pulled from an SD card later, with the ranges that exist on the device but are not pulled yet shown on the
   timeline (IOWeaver DEV-17, N#71; TL-26 draws them).
@@ -211,8 +211,18 @@ the note says so.
   1 h). Today segmentation only counts the events of a window (`Segment::Group` count), there is no numeric
   aggregation. Wanted by tpm_mesh_dash for its load history (APP-23 there; tpm P2555 `#7oct-1749`). Related:
   CORE-23, TL-20.
-- 📋 **CORE-51 sync-track**: a `Track` usable from a plain thread, without the tokio `RwLock` and postage that
-  `SharedTrack` brings (tpm P2555 `#7oct-1749`, same consumer as CORE-50).
+- 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
+  `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `ResultWriter` keeps each events track's open chunk in a
+  `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;
+  the oldest `chunk_items` are sealed once `window` (default 64) more are open, written while readers still see them
+  open, then moved to the sealed list in one short critical section. `LiveResult::snapshot` copies each track's
+  sealed list (shared segments) and open chunk (shared until it changes); a `ResultSnapshot` is read without the
+  writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
+  against a naive model at every step (`tests/it/live.rs`). Still to come here: the store with two roots and its
+  journal, change notification, readers in another process, the live log of slow tracks.
+- 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
+  to a backfill result made with the first one, whose run record names the live result as its input; at most
+  `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

@@ -98,6 +98,7 @@ fn a_sticky_record_is_the_newest_sealed_item_of_an_earlier_piece() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::ResultOptions::deterministic();
     o.chunk_items = 4;
+    o.window = 0;
     o.cut.chunks = 1;
     o.embed_bundles = false;
     let mut w = common::start(root.path(), 12, o);
@@ -131,6 +132,7 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::ResultOptions::deterministic();
     o.chunk_items = 1;
+    o.window = 0;
     o.cut.chunks = 1;
     o.embed_bundles = false;
     let (done, written) = common::write(root.path(), 1000, 24, o);

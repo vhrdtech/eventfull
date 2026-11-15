@@ -12,6 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `eventfull_store` `ItemRule::StartsBefore` is gone: an earlier start is reordered or goes to the backfill result (CORE-51).
 - **Breaking:** `eventfull_store` writes ww_tape's format provisions revision: per-chain piece ids, run tags, describe set marks (CORE-65).
 - `eventfull_store` sticky records of events tracks carry end and flags (ww_tape `EventRecord`); `ChainReader::sticky_event` reads them (CORE-65).
 - `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
@@ -19,6 +20,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_store` events items may come out of order: a reorder window of 64 items before a chunk is sealed (CORE-51).
+- `eventfull_store` items later than the newest sealed one go to a backfill result naming the live one (CORE-48).
+- `eventfull_store` `ResultWriter::live` and `LiveResult::snapshot`: readers in the writer's process, without its locks (CORE-51).
 - `eventfull_core` `StoreNote`; `eventfull_store` notes a float series in every chain's describe set, `Described::notes` (CORE-19).
 
 ## [0.5.0] - 2026-11-15

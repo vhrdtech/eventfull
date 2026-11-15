@@ -121,7 +121,6 @@ fn the_writer_refuses_items_out_of_rule() {
         "a clock not added"
     );
     w.push(1, Tick(10), Tick(10), 0, b"a").expect("push");
-    assert!(refused(w.push(1, Tick(9), Tick(9), 0, b"b")), "before the item before");
     assert!(refused(w.push(1, Tick(11), Tick(12), 0, b"b")), "a span on a track of instants");
     assert!(refused(w.push(5, Tick(11), Tick(11), 0, b"b")), "no such track");
     assert!(matches!(

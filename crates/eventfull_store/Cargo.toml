@@ -17,6 +17,7 @@ ww_tape = { workspace = true, features = ["std"] }
 [dev-dependencies]
 eventfull_datagen = { workspace = true }
 exact_units = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
