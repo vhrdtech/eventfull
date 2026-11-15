@@ -2,7 +2,10 @@
 //! 16 u32 lanes (one row per 512-bit register), and horizontal (VBMI byte permute plus VBMI2 funnel shift).
 //! Each unpacks to u32 residuals and decodes to i64 ticks with the running-sum line, for widths 0..=32, with a
 //! run-time width or a const width. The CPU is checked at run time; without the features the scalar code runs.
-#![expect(unsafe_code, reason = "core::arch loads, stores and calls into target_feature functions")]
+#![cfg_attr(
+    target_arch = "x86_64",
+    expect(unsafe_code, reason = "core::arch loads, stores and calls into target_feature functions")
+)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use crate::data::Rng;
@@ -17,6 +20,7 @@ const ROWS16: usize = N / LANES16;
 /// Words of a 16-lane interleaved group at width 32, plus one row so a straddling read stays in bounds.
 const V16WORDS: usize = (ROWS16 + 1) * LANES16;
 /// Blocks of 16 consecutive residuals in a group: what one 512-bit register holds.
+#[cfg(target_arch = "x86_64")]
 const BLOCKS: usize = N / 16;
 /// Widest residual the kernels handle; wider groups take the horizontal u64 fallback of the format.
 const WIDTH_MAX: u32 = 32;
