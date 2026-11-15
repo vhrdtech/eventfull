@@ -23,7 +23,6 @@ mod ids;
 mod journal;
 mod media;
 mod result;
-mod track;
 mod user;
 
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
@@ -35,7 +34,6 @@ pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use result::{Abort, InputRead, Producer, RunRecord};
-pub use track::{Element, Ends, EventsDef, MediaStreamRef, SampleFormat, SeriesDef, SeriesSegment, Summary, TrackKind};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]
@@ -49,14 +47,17 @@ pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
 pub use result::{AbortOwned, InputReadOwned, ProducerOwned, RunRecordOwned};
 #[cfg(feature = "std")]
-pub use track::{SeriesDefOwned, TrackKindOwned};
-#[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 
+/// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.
+pub use ww_tape::summary::SeriesSummarySpec;
 /// Track and type identity as ww_tape defines it: one definition for a tape and a store.
 pub use ww_tape::{Dimension, TypeRef, TypedItem, track_id, track_key};
 #[cfg(feature = "std")]
 pub use ww_tape::{DimensionOwned, TypeRefOwned, TypedItemOwned};
+pub use ww_tape::{Element, Ends, EventsDef, SampleShape, SeriesDef, SeriesSegment, TrackKind};
+#[cfg(feature = "std")]
+pub use ww_tape::{SeriesDefOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};
 
 /// Wire version of this crate's types, as `[package.metadata.wire_weaver]` declares it.

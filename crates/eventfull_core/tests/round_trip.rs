@@ -132,18 +132,20 @@ fn time_types() {
 #[test]
 fn track_kinds() {
     rt(&TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }));
+    let summaries = SeriesSummarySpec {
+        base_shift: 10,
+        stats: ww_tape::summary::SeriesStats::all(Element::I16),
+        clip: None,
+    };
     rt(&TrackKindOwned::Series(SeriesDefOwned {
-        element: Element::I16,
-        channels: UNib32(2),
-        period: Period::new(Ratio64::new(62_500, 3).expect("positive")),
-        format: SampleFormat::Packed { bits: 12, signed: true },
-        summaries: vec![Summary::Min, Summary::Max, Summary::Sum, Summary::SumOfSquares, Summary::Clipped],
-        media: Some(MediaStreamRef { media: hash(8), stream: UNib32(1) }),
+        sample: Some(type_ref("units::MilliVolt")),
+        shape: SampleShape::new(Element::I16, 2),
+        period: Ratio64::new(62_500, 3).expect("positive"),
+        scale: Magnitude::pow10(-3),
+        summaries: Some(summaries),
+        media: None,
     }));
-    rt(&SeriesSegment { start: Tick(-9), first_index: 48_000 });
-    for e in [Element::F64, Element::ComplexF32, Element::Bool, Element::U64] {
-        rt(&e);
-    }
+    rt(&SeriesSegment::start(48_000, -9, Magnitude::pow10(-3)));
 }
 
 fn run_record() -> RunRecordOwned {

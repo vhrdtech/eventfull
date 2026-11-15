@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Removed
 
 - **Breaking:** `eventfull_core` `Finish`, `Outcome`, `TrackTotals` and `TrackDef`: ww_tape's finish block and `TrackDef` replace them (CORE-19).
+- **Breaking:** `eventfull_core` track kinds and `SampleFormat`: it re-exports ww_tape's `TrackKind`, `SeriesDef`, `SeriesSegment` and `Element` (CORE-19).
 
 ## [0.4.0] - 2026-11-15
 

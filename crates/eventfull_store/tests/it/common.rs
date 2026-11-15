@@ -45,6 +45,7 @@ pub fn track(number: u32, clock: u32, label: &str, input: &str) -> TrackDefOwned
         item: None,
         label: label.into(),
         sticky: false,
+        kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
     }
 }
 
