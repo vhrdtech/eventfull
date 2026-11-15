@@ -51,9 +51,10 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle, with every definition in-line, and its
   ApiHash (`BUNDLE`, `API_HASH`).
 - `crates/eventfull_legacy/` — the in-memory engine the widget runs on until widget-on-store (P2555#14nov-2105d)
-  deletes it; nothing new depends on it: `track.rs` (event storage and queries), `timeline.rs` (a set of tracks
-  kept in sync), `segmentation.rs` (splitting a track into drawable pieces), `repeating_sequences.rs`,
-  `dispatcher.rs` (the channel-based `TrackSink`), `ty.rs` (value types), `time.rs` (`Instant`/`Duration`).
+  deletes it; nothing new depends on it: `track.rs` (event storage and queries; plain data, no locks: sharing
+  between threads is the store's job), `segmentation.rs` (splitting a track into drawable pieces),
+  `repeating_sequences.rs`, `event_generator.rs` (synthetic streams), `ty.rs` (value types), `time.rs`
+  (`Instant`/`Duration`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
   composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines). no_std with
   alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.

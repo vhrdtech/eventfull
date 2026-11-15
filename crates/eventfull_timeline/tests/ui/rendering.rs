@@ -41,7 +41,7 @@ fn float_track_draws_a_plot_line() {
         track.insert(t..=t, &sample.to_be_bytes(), 0);
     }
     let mut app = App::bare(&[]);
-    app.timeline.insert_blocking(track.into_shared());
+    app.tracks.push(track);
     let mut h = harness_app(builder(), app);
     let img = render(&mut h);
     let line = Color32::LIGHT_GREEN;

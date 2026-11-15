@@ -10,6 +10,28 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_legacy` `event_generator::Generator`: a synchronous stream that appends a batch per `step` call (CORE-8).
+- `eventfull_legacy` `Track::id` and `Track::header`.
+
+### Changed
+
+- **Breaking:** `TimelineView::ui` takes the host's tracks as `&Track`s and draws rows in that order (TL-13).
+- **Breaking:** `repeating_sequences_worker` becomes `repeating_sequences_track`, returning the new track (CORE-7).
+- **Breaking:** event generator `Settings` loses `paused` and `generator_step`; the caller decides when to step (CORE-8).
+
+### Fixed
+
+- Row order of the timeline is the host's, no longer random between runs (TL-13).
+
+### Removed
+
+- **Breaking:** `eventfull_legacy` `SharedTrack`, `Track::into_shared` and `Timeline`; the store shares tracks (CORE-5).
+- **Breaking:** `eventfull_legacy` `TrackSink` and its dispatcher; `sink_blocking` callers write to the track or the store (CORE-6).
+- **Breaking:** the async `event_generator` loop; use `Generator` (CORE-8).
+- **Breaking:** `eventfull_legacy` no longer depends on tokio or re-exports `postage`; depend on postage directly.
+
 ## [0.6.0] - 2026-11-16
 
 ### Added

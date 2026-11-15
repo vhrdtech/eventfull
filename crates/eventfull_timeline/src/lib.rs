@@ -15,13 +15,12 @@ use egui::{
 use eventfull_legacy::segmentation::Segment;
 use eventfull_legacy::track::TrackIter;
 use eventfull_legacy::ty::BinaryFormat;
-use eventfull_legacy::{Duration, Instant, Timeline, Track, TrackId, Ty};
+use eventfull_legacy::{Duration, Instant, Track, TrackId, Ty};
 use human_repr::HumanDuration;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, trace};
 
 pub struct TimelineView {
-    tracks: Vec<TrackId>,
     // pub options: Options,
     frame_number: u32,
     _panel_expanded: bool,
@@ -54,7 +53,6 @@ pub type Colorizer = fn(bytes: Option<&[u8]>, flags: u32, user_data: &Option<Box
 impl Default for TimelineView {
     fn default() -> Self {
         TimelineView {
-            tracks: vec![],
             frame_number: 0,
             _panel_expanded: true,
 
@@ -200,17 +198,15 @@ impl TimelineView {
         self.window_size
     }
 
-    pub fn ui<M>(&mut self, timeline: &mut Timeline, options: &mut TimelineOptions, _menu: M, _id: Id, ui: &mut Ui)
+    /// Draws `tracks`, one row each, top to bottom in the order given.
+    ///
+    /// The host owns the tracks and passes them every frame; adding, removing or reordering them takes effect on
+    /// the next call.
+    pub fn ui<'a, M>(&mut self, tracks: impl IntoIterator<Item = &'a Track>, options: &mut TimelineOptions, _menu: M, _id: Id, ui: &mut Ui)
     where
         M: FnMut(&TrackId, &mut Ui),
     {
-        timeline.sync_blocking();
-        for track_id in timeline.iter_random() {
-            if !self.tracks.contains(&track_id) {
-                println!("TimelineView: got track: {}", track_id.0);
-                self.tracks.push(track_id);
-            }
-        }
+        let tracks: Vec<&Track> = tracks.into_iter().collect();
 
         Frame::dark_canvas(ui.style()).show(ui, |ui| {
             let available_height = ui.max_rect().bottom() - ui.min_rect().bottom();
@@ -232,27 +228,21 @@ impl TimelineView {
             //         //     ui.label("P");
             //         // }
             //
-            //         for track_id in timeline.track_ids_iter_stable() {
+            //         for track in &tracks {
+            //             let track_id = track.id();
             //             let r = ui.add(Label::new(track_id.0.as_str()).wrap_mode(TextWrapMode::Extend));
             //             r.context_menu(|ui| {
             //                 if ui.button("Repeating sequences").clicked() {
             //                     // TODO: run from user code?
-            //                     let timeline_clone = timeline.clone();
-            //                     let src = track_id.clone();
             //                     let dst = TrackId(format!("{}_RSEQ2", track_id.0));
-            //                     tokio::spawn(async move {
-            //                         eventfull_legacy::repeating_sequences::repeating_sequences_worker(timeline_clone, src, dst, 2).await;
-            //                     });
+            //                     let rseq = eventfull_legacy::repeating_sequences::repeating_sequences_track(track, dst, 2);
             //                     ui.close_kind(UiKind::Menu);
             //                 }
             //                 menu(track_id, ui);
             //             });
             //             r.on_hover_ui(|ui| {
-            //                 if let Some(track) = timeline.get(track_id) {
-            //                     let track = track.blocking_read();
-            //                     ui.label(format!("{:?}", track.stats()));
-            //                     ui.label(format!("{:?}", track.range()));
-            //                 }
+            //                 ui.label(format!("{:?}", track.stats()));
+            //                 ui.label(format!("{:?}", track.range()));
             //             });
             //         }
             //     });
@@ -297,8 +287,7 @@ impl TimelineView {
                 let max_y = paint_tracks(
                     options,
                     &paint_cx,
-                    &self.tracks,
-                    timeline,
+                    &tracks,
                     &self.tooltip_decoders,
                     &self.event_decoders,
                     &self.colorizers,
@@ -393,8 +382,7 @@ fn interact_with_canvas(options: &mut TimelineOptions, response: &Response, info
 fn paint_tracks(
     options: &mut TimelineOptions,
     paint_cx: &PaintContext,
-    tracks: &[TrackId],
-    timeline: &Timeline,
+    tracks: &[&Track],
     tooltip_ui: &HashMap<BinaryFormat, TooltipDecoder>,
     event_ui: &HashMap<BinaryFormat, EventDecoder>,
     colorizers: &HashMap<BinaryFormat, Colorizer>,
@@ -413,20 +401,17 @@ fn paint_tracks(
     let mut cursor_y = paint_cx.canvas.top();
     cursor_y += paint_cx.text_height; // Leave room for time labels
 
-    for track_id in tracks {
+    for track in tracks {
         cursor_y += 2.0;
         cursor_y += paint_cx.text_height; // ?
 
         // TODO: Do not paint tracks that are not visible
-        if let Some(track) = timeline.get_by_id(track_id) {
-            let track = track.blocking_read();
-            if matches!(track.ty(), Ty::FloatingPoint { .. }) {
-                let iter = track.iter(visible_range.clone());
-                paint_plot(paint_cx, options, iter);
-            } else {
-                for segment in track.segmented_iter(*window_size, visible_range.clone()) {
-                    let _ = paint_event(paint_cx, options, &track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
-                }
+        if matches!(track.ty(), Ty::FloatingPoint { .. }) {
+            let iter = track.iter(visible_range.clone());
+            paint_plot(paint_cx, options, iter);
+        } else {
+            for segment in track.segmented_iter(*window_size, visible_range.clone()) {
+                let _ = paint_event(paint_cx, options, track, segment, 0, cursor_y, tooltip_ui, event_ui, colorizers, colorizers_new);
             }
         }
     }

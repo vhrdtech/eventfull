@@ -61,16 +61,11 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   events so a zoomed-out view iterates a bounded number of segments instead of every raw event
   (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
   bypass it when rendering (see AGENTS.md).
-- ✅ **CORE-5 SharedTrack / Timeline**: `Arc<RwLock<Track>>` wrapper (blocking and async read/write) and
-  `Timeline`, a synced map of tracks shared between a producer task and the UI (`track.rs` `SharedTrack`,
-  `timeline.rs`).
-- ✅ **CORE-6 TrackSink / dispatcher**: channel-based handle (`sink_blocking()`) for submitting events to a track
-  from another thread or from inside `catch_unwind`, without blocking on the lock; a dispatcher task drains the
-  channel. Starts lazily, only when `sink_blocking()` is first called (`dispatcher.rs`).
 - ✅ **CORE-7 Repeating sequence detection**: `repeating_sequences(src, dst, depth, propagate_flags)` finds
   repeated runs of events (by depth) in a track and writes grouped entries to another track
   (`repeating_sequences.rs`).
-- ✅ **CORE-8 Event generator**: synthetic event generation for tests/demos (`event_generator.rs`).
+- ✅ **CORE-8 Event generator**: synthetic event streams for tests/demos: `Generator` appends a batch to a
+  `&mut Track` each time its owner calls `step`, continuing from where it stopped (`event_generator.rs`).
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
   layout tag used to pick a decoder (`ty.rs`). Not in the contract: item types there come from wire_weaver bundles
   (CORE-63).
@@ -100,17 +95,13 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   `sort_unstable_by_key`, `Track::len` without `is_empty`, `same_item_push`, a `let...else` that could be `?`)
   (`timeline.rs`, `track.rs`).
 - ✅ **CORE-18 fill-track generator**: `event_generator::fill_track` inserts N synthetic events synchronously
-  (deterministic with `Delay::Constant`), sharing `next_events` with the async `event_generator` loop; used by the
+  (deterministic with `Delay::Constant`), a one-shot `Generator`; used by the
   timeline tests (`event_generator.rs`, unit tests there).
-- 🐛 **CORE-17 start-from-ignored**: the async `event_generator` always starts at `Instant(0)`, `Settings::start_from`
-  is read by nothing there (`fill_track` does honor it). Left as is: IOWeaver may rely on the zero start
-  (`event_generator.rs`, `// CORE-17`).
 - 📋 **CORE-12 Count with `saturating_add`, warn on overflow** (`track.rs:123` TODO).
 - 📋 **CORE-13 Lazy stats** if insert performance needs it (`track.rs:124` TODO).
 - 📋 **CORE-14 `timeshift` `starting_from` doesn't update `active_ranges`** (`track.rs:416` TODO).
 - 📋 **CORE-15 `repeating_sequences` ignores flags** when matching, could be a setting (`repeating_sequences.rs:29`
   TODO).
-- 📋 **CORE-16 `recv_many` for the dispatcher channel**, to batch drains (`dispatcher.rs:50` TODO).
 
 Collected on 13 Oct 2026 from the consumers' trackers (see
 [Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless
@@ -329,15 +320,15 @@ the storage.
   fallback), segmented rendering on a 100k-event track, float plot, hover dimming, three image snapshots. They
   observe state, hook calls (the painter's shapes are not in the AccessKit tree), tooltip labels and pixels read
   back from a wgpu render; snapshots tolerate 40 pixels so they pass on a GPU and on lavapipe, and show a single
-  track because of TL-13. `crates/eventfull_timeline/tests/ui/`. Known bugs are `#[ignore]`d tests in `bugs.rs` and
+  track (written while row order was random, TL-13). `crates/eventfull_timeline/tests/ui/`. Known bugs are `#[ignore]`d tests in `bugs.rs` and
   `segmented.rs` (run: `cargo nextest run -p eventfull_timeline --run-ignored only`). Not covered: the grid and its
   time labels beyond the snapshots, click/double-click (nothing happens, TL-12), `TimelineView` in a real window.
 - 🐛 **TL-12 double-click-reset-dead**: double-clicking the canvas sets `zoom_to_relative_ns_range` ("Reset view"),
   but nothing reads that field any more (the code that consumed it is commented out), so the view isn't reset
   (`lib.rs` `interact_with_canvas`).
-- 🐛 **TL-13 random-row-order**: `TimelineView::ui` appends tracks in the order `Timeline::iter_random` yields them,
-  so with several tracks present at the first frame the row order differs from run to run (after that it is stable).
-  Test: `bugs.rs` `row_order_is_the_same_on_every_run` (ignored).
+- ✅ **TL-13 random-row-order**: fixed. `TimelineView::ui` takes the tracks as `&Track`s the host owns and draws
+  one row each in the host's order, the same on every run; reordering them reorders the rows on the next frame.
+  Tests: `rows.rs` `row_order_is_the_same_on_every_run`, `rows_follow_the_hosts_order`.
 - 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
   groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
   anchor): they stack. Test: `segmented.rs` `one_tooltip_while_hovering_narrow_groups` (ignored).
@@ -846,7 +837,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   `just lint` and `just test`, which cover everything the workflow does. Never run on GitHub, so untested there;
   to enable it add `push`/`pull_request` triggers.
 - 📋 **BUILD-3 core-test-depth**: property tests for segmentation and range queries against a naive model,
-  `TrackSink` / dispatcher under concurrency, criterion benches on millions of events with a regression check (tpm
+  criterion benches on millions of events with a regression check (tpm
   P2555 `#13oct-1537e`).
 - 📋 **BUILD-4 cd-and-downstream-check**: rustdoc built and checked, and a check that IOWeaver and RockFace still
   build against this repo's `main` (tpm P2555 `#13oct-1537f`). Tagged releases already come from `tpm land`.
@@ -1008,10 +999,19 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 - RockFace still takes both crates by path from `../io_weaver/crates/eventfull_*`, which no longer exist there
   since the split; it has to move to the git dependency on this repo (rockface `Cargo.toml`, seen 13 Oct 2026).
-- IOWeaver `windows/mdf_importer.rs` calls `Timeline::try_push_track`, which this repo doesn't have (`insert`
-  returns `Option<TrackId>`), so that file may be stale; IOWeaver FILE-2 tracks the panic there.
+- IOWeaver `windows/mdf_importer.rs` calls `Timeline::try_push_track`, which this repo doesn't have (`Timeline` is
+  removed, CORE-5), so that file may be stale; IOWeaver FILE-2 tracks the panic there.
 
 ## Dropped and superseded
+
+- ❌ **CORE-5 SharedTrack / Timeline**: superseded by the store (`eventfull_store`, CORE-19). The `Arc<RwLock<Track>>`
+  wrapper and `Timeline`, a synced map of tracks shared between a producer task and the UI, are removed with tokio
+  from `eventfull_legacy`; a `Track` is plain data its owner shares, and `TimelineView::ui` takes `&Track`s.
+- ❌ **CORE-6 TrackSink / dispatcher**: superseded by the store (`eventfull_store`, CORE-19). The channel-based
+  handle that submitted events to a `SharedTrack` from another thread through a tokio dispatcher task is removed.
+- ❌ **CORE-16 `recv_many` for the dispatcher channel**: the dispatcher is gone (CORE-6).
+- ❌ **CORE-17 start-from-ignored**: the async `event_generator` loop that ignored `Settings::start_from` is removed;
+  `Generator` (CORE-8) starts at `start_from`.
 
 - ❌ **CORE-21 runtime-user-types**: superseded by CORE-63. Item types are wire_weaver types from API bundles,
   named by a `TypeRef` (bundle hash, crate version, type path), so a file carries its own types.

@@ -13,7 +13,7 @@ app that wants a live or recorded event timeline in egui.
   wire_weaver types with a versioned schema snapshot. No I/O.
 - `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
 - `eventfull_legacy` — the in-memory event engine the widget runs on until the store replaces it: tracks,
-  timeline, segmentation, repeating-sequence detection, a channel-based sink. Nothing new depends on it.
+  segmentation, repeating-sequence detection, a synthetic event generator. Nothing new depends on it.
 - `eventfull_timeline` — an egui widget (`TimelineView`) that renders `eventfull_legacy` tracks on a zoomable
   timeline, with pluggable per-protocol decoders, colorizers and tooltips.
 

@@ -1,4 +1,4 @@
-//! One row per track (TL-1): every track of the timeline gets its own row, rows don't overlap and keep their order.
+//! One row per track (TL-1): every track the host passes gets its own row, rows don't overlap and keep the host's order.
 
 use std::collections::BTreeMap;
 
@@ -61,10 +61,41 @@ fn row_order_does_not_change_between_frames_or_when_zooming() {
 fn a_track_added_later_shows_up_on_the_next_frame() {
     let mut h = harness(&[Spec::bus()]);
     assert_eq!(row_ys().len(), 1);
-    // a second handle onto the same shared timeline, like a producer task would hold
-    let mut producer = h.state().timeline.clone();
-    producer.insert_blocking(Spec::errors().build());
+    h.state_mut().tracks.push(Spec::errors().build());
     clear_log();
     h.run();
     assert_eq!(row_ys().keys().map(String::as_str).collect::<Vec<_>>(), ["bus", "errors"]);
+}
+
+/// TL-13: rows follow the order the host passes the tracks in, the same on every run.
+#[test]
+fn row_order_is_the_same_on_every_run() {
+    let orders: Vec<Vec<String>> = (0..12)
+        .map(|_| {
+            let _h = harness(&[Spec::bus(), Spec::errors(), third()]);
+            let mut calls = event_calls();
+            calls.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+            let mut names: Vec<String> = calls.into_iter().map(|c| c.track).collect();
+            names.dedup();
+            names
+        })
+        .collect();
+    assert!(orders.windows(2).all(|w| w[0] == w[1]), "orders differ between runs: {orders:?}");
+    assert_eq!(orders[0], ["bus", "errors", "third"]);
+}
+
+/// TL-13: reordering the host's tracks reorders the rows on the next frame.
+#[test]
+fn rows_follow_the_hosts_order() {
+    let mut h = harness(&[third(), Spec::bus(), Spec::errors()]);
+    let order = || {
+        let mut v: Vec<_> = row_ys().into_iter().collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v.into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    assert_eq!(order(), ["third", "bus", "errors"]);
+    h.state_mut().tracks.reverse();
+    clear_log();
+    h.run();
+    assert_eq!(order(), ["errors", "bus", "third"]);
 }

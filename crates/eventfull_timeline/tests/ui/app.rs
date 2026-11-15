@@ -1,4 +1,4 @@
-//! The small example app the tests drive: a `Timeline` of synthetic tracks (made with
+//! The small example app the tests drive: a list of synthetic tracks (made with
 //! `eventfull_legacy::event_generator::fill_track`, CORE-8) shown by a `TimelineView`.
 //!
 //! Hooks are plain `fn` pointers, so they log into a thread-local [`LOG`] (each test runs on its own thread).
@@ -8,9 +8,8 @@ use std::cell::RefCell;
 use egui::{Color32, Id, Painter, Pos2, Vec2, pos2};
 use egui_kittest::{Harness, HarnessBuilder};
 use eventfull_legacy::event_generator::{Delay, Settings, fill_track};
-use eventfull_legacy::track::SharedTrack;
 use eventfull_legacy::ty::BinaryFormat;
-use eventfull_legacy::{Duration, Instant, Timeline, Track, TrackId, Ty};
+use eventfull_legacy::{Duration, Instant, Track, TrackId, Ty};
 use eventfull_timeline::{TimelineOptions, TimelineView};
 
 /// Tracks of this format go through the `BinaryFormat`-keyed hooks (tooltip, event paint, colorizer).
@@ -155,7 +154,7 @@ impl Spec {
         }
     }
 
-    pub fn build(&self) -> SharedTrack {
+    pub fn build(&self) -> Track {
         let mut track = Track::new(TrackId(self.name.into()), self.ty.clone(), 0, 1024);
         if let Some(id) = self.user_type_id {
             track.set_user_type_id(id);
@@ -165,20 +164,19 @@ impl Spec {
             track.enable_segmentation([Duration::us(10), Duration::us(100), Duration::ms(1), Duration::ms(10)]);
         }
         let settings = Settings {
-            paused: false,
-            generator_step: std::time::Duration::ZERO,
             start_from: Instant(self.start_ns),
             event_step: Delay::Constant(Duration(self.step_ns)),
             event_duration: self.duration_ns.map(Duration),
             batch: None,
         };
         fill_track(&mut track, &settings, self.count, self.flags);
-        track.into_shared()
+        track
     }
 }
 
 pub struct App {
-    pub timeline: Timeline,
+    /// Drawn top to bottom in this order.
+    pub tracks: Vec<Track>,
     pub view: TimelineView,
     pub options: TimelineOptions,
 }
@@ -186,11 +184,10 @@ pub struct App {
 impl App {
     /// No hooks registered: everything is drawn with the built-in fallbacks.
     pub fn bare(specs: &[Spec]) -> Self {
-        let mut timeline = Timeline::new();
-        timeline.insert_many_blocking(specs.iter().map(Spec::build).collect());
+        let tracks = specs.iter().map(Spec::build).collect();
         let mut options = TimelineOptions::default();
         options.canvas_width_ns = CANVAS_NS;
-        App { timeline, view: TimelineView::new(), options }
+        App { tracks, view: TimelineView::new(), options }
     }
 
     /// All hooks registered (tooltip, event paint, colorizers).
@@ -224,7 +221,7 @@ pub fn harness_app(builder: HarnessBuilder<App>, app: App) -> Harness<'static, A
     clear_log();
     let mut h = builder.build_ui_state(
         |ui, app: &mut App| {
-            app.view.ui(&mut app.timeline, &mut app.options, |_, _| {}, Id::new("timeline"), ui);
+            app.view.ui(&app.tracks, &mut app.options, |_, _| {}, Id::new("timeline"), ui);
         },
         app,
     );

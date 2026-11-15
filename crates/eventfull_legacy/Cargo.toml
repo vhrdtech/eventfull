@@ -8,9 +8,7 @@ rust-version.workspace = true
 include.workspace = true
 
 [dependencies]
-tokio = { workspace = true }
 rand = "0.9"
 #binary-layout = "4"
-postage = "0.5"
 tracing = "0.1"
 human-repr = "1.1"

@@ -1,27 +1,28 @@
+//! Synthetic event streams for tests and demos: [`Generator`] appends batches to a track as its owner calls
+//! [`Generator::step`], [`fill_track`] inserts a fixed number of events at once.
+
 use std::ops::RangeInclusive;
-use std::sync::Arc;
-use std::time::Duration;
 
 use rand::Rng;
-use tokio::sync::RwLock;
 
 use crate::Track;
 use crate::time::Duration as DurationNs;
 use crate::time::Instant;
 
+/// The shape of a generated stream.
 #[derive(Clone)]
 pub struct Settings {
-    pub paused: bool,
-    pub generator_step: Duration,
-
+    /// Start of the first event.
     pub start_from: Instant,
+    /// Time from one event start to the next.
     pub event_step: Delay,
     /// If None - events, if Some - spans
     pub event_duration: Option<DurationNs>,
-    /// Batch N events together, sleeping N*delay in between
+    /// Events [`Generator::step`] inserts per call; `None` and 0 mean 1.
     pub batch: Option<u32>,
 }
 
+/// Time between event starts.
 #[derive(Clone)]
 pub enum Delay {
     Constant(DurationNs),
@@ -29,27 +30,41 @@ pub enum Delay {
     // RandomFromSet(Vec<NanoSeconds>),
 }
 
-pub async fn event_generator(track: Arc<RwLock<Track>>, settings: Arc<RwLock<Settings>>) {
-    // let mut event_id = 0;
-    // CORE-17: `Settings::start_from` is ignored here, the stream always starts at 0
-    let mut event_time = Instant(0);
-    loop {
-        let settings = settings.read().await.clone();
+/// A stream of synthetic events that continues where the last call left off.
+///
+/// The owner decides when to call [`step`](Self::step) (a timer, each frame, a worker thread) and may change
+/// [`settings`](Self::settings) between calls.
+pub struct Generator {
+    /// Read on every call.
+    pub settings: Settings,
+    next: Instant,
+}
 
-        if settings.paused {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
+impl Generator {
+    /// A stream whose first event starts at `settings.start_from`.
+    pub fn new(settings: Settings) -> Self {
+        let next = settings.start_from;
+        Generator { settings, next }
+    }
+
+    /// Start of the next event to be generated.
+    pub fn next_start(&self) -> Instant {
+        self.next
+    }
+
+    /// Inserts one batch (`settings.batch` events) into `track`, each with empty data and `flags`.
+    /// Returns the start of the next event.
+    pub fn step(&mut self, track: &mut Track, flags: u32) -> Instant {
+        let count = self.settings.batch.map(|b| b.max(1)).unwrap_or(1);
+        self.fill(track, count, flags)
+    }
+
+    /// Inserts `count` events into `track`, each with empty data and `flags`. Returns the start of the next event.
+    pub fn fill(&mut self, track: &mut Track, count: u32, flags: u32) -> Instant {
+        for range in next_events(&self.settings, &mut self.next, count) {
+            track.insert(range, &[], flags);
         }
-
-        let events = next_events(&settings, &mut event_time, settings.batch.map(|b| if b == 0 { 1 } else { b }).unwrap_or(1));
-        {
-            let mut track = track.write().await;
-            for r in events {
-                track.insert(r, &[], 0);
-            }
-        }
-
-        tokio::time::sleep(settings.generator_step).await;
+        self.next
     }
 }
 
@@ -75,16 +90,10 @@ fn next_events(settings: &Settings, event_time: &mut Instant, count: u32) -> Vec
     events
 }
 
-/// Synchronous counterpart of [`event_generator`] for tests and demos: inserts `count` events into `track`
-/// following `settings` (`start_from`, `event_step`, `event_duration`; `paused`, `generator_step` and `batch`
-/// only matter to the async loop), each with empty data and `flags`. Returns the time after the last one.
-/// With `Delay::Constant` the result is deterministic.
+/// Inserts `count` events into `track` from `settings.start_from`, each with empty data and `flags`; a one-shot
+/// [`Generator`]. Returns the time after the last one. With `Delay::Constant` the result is deterministic.
 pub fn fill_track(track: &mut Track, settings: &Settings, count: u32, flags: u32) -> Instant {
-    let mut event_time = settings.start_from;
-    for range in next_events(settings, &mut event_time, count) {
-        track.insert(range, &[], flags);
-    }
-    event_time
+    Generator::new(settings.clone()).fill(track, count, flags)
 }
 
 #[cfg(test)]
@@ -98,8 +107,6 @@ mod tests {
 
     fn settings(step: Delay, duration: Option<DurationNs>) -> Settings {
         Settings {
-            paused: false,
-            generator_step: Duration::from_millis(1),
             start_from: Instant(1_000),
             event_step: step,
             event_duration: duration,
@@ -139,5 +146,21 @@ mod tests {
         let mut t = track();
         let end = fill_track(&mut t, &settings(Delay::RandomInRange(DurationNs(10), DurationNs(20)), None), 100, 0);
         assert!((1_000 + 100 * 10..1_000 + 100 * 20).contains(&end.0));
+    }
+
+    #[test]
+    fn generator_continues_from_the_last_step_in_batches() {
+        let mut t = track();
+        let mut g = Generator::new(Settings {
+            batch: Some(3),
+            ..settings(Delay::Constant(DurationNs(10)), None)
+        });
+        assert_eq!(g.step(&mut t, 0), Instant(1_030));
+        assert_eq!(g.step(&mut t, 0), Instant(1_060));
+        g.settings.batch = Some(0);
+        assert_eq!(g.step(&mut t, 0), Instant(1_070));
+        let starts: Vec<_> = t.iter(..).map(|(r, ..)| r.start().0).collect();
+        assert_eq!(starts, vec![1_000, 1_010, 1_020, 1_030, 1_040, 1_050, 1_060]);
+        assert_eq!(g.next_start(), Instant(1_070));
     }
 }

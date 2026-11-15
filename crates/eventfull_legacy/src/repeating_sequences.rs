@@ -1,4 +1,4 @@
-use crate::{Instant, Timeline, Track, TrackId, Ty};
+use crate::{Instant, Track, TrackId, Ty};
 use std::ops::RangeInclusive;
 use tracing::info;
 
@@ -160,17 +160,14 @@ impl HistoryItem {
     }
 }
 
-pub fn repeating_sequences_worker(mut timeline: Timeline, src: TrackId, dst: TrackId, depth: usize) {
-    let Some(src) = timeline.get_by_id(&src) else {
-        return;
-    };
-    let src = src.blocking_read();
+/// Runs [`repeating_sequences`] on `src` into a new `Unit` track named `dst` and returns it, logging how long it took.
+pub fn repeating_sequences_track(src: &Track, dst: TrackId, depth: usize) -> Track {
     let mut dst = Track::new(dst, Ty::Unit, 1024, 0);
     let instant = std::time::Instant::now();
-    repeating_sequences(&src, &mut dst, depth, false);
-    let r = timeline.insert_blocking(dst.into_shared());
+    repeating_sequences(src, &mut dst, depth, false);
     let dt = std::time::Instant::now() - instant;
-    info!("repeating_sequences_worker: {r:?}, took {}ms", dt.as_millis());
+    info!("repeating_sequences_track: {} events, took {}ms", dst.len(), dt.as_millis());
+    dst
 }
 
 #[cfg(test)]

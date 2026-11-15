@@ -1,16 +1,13 @@
-use crate::dispatcher::TrackCommand;
+use crate::Duration;
 use crate::segmentation::{SegmentedTrackIter, force_new_segmented_piece, segment_track};
 use crate::time::Instant;
 use crate::ty::Ty;
 use crate::util::{clamp_to_range, range_bounds_to_range};
-use crate::{Duration, TrackSink};
 use human_repr::HumanCount;
 use std::any::Any;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::ops::{RangeBounds, RangeInclusive};
-use std::sync::Arc;
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 /// Track is a collection of time ranges and associated data.
 /// Track can be iterated with a time range query, yielding respective time ranges and data.
@@ -39,62 +36,6 @@ pub struct Track {
     stats: TrackStats,
 
     user_data: Option<Box<dyn Any + Send + Sync>>,
-
-    /// Command sender to the dispatcher task, created once when [SharedTrack::sink_blocking] is called
-    dispatcher_cmd_tx: Option<mpsc::UnboundedSender<TrackCommand>>,
-}
-
-// pub type SharedTrack = Arc<RwLock<Track>>;
-
-#[derive(Clone)]
-pub struct SharedTrack {
-    pub(crate) inner: Arc<RwLock<Track>>,
-    pub(crate) header: TrackHeader,
-}
-
-impl SharedTrack {
-    pub fn blocking_write(&mut self) -> RwLockWriteGuard<'_, Track> {
-        self.inner.blocking_write()
-    }
-
-    pub async fn write(&mut self) -> RwLockWriteGuard<'_, Track> {
-        self.inner.write().await
-    }
-
-    pub async fn write_owned(self) -> OwnedRwLockWriteGuard<Track> {
-        self.inner.write_owned().await
-    }
-
-    pub fn blocking_read(&self) -> RwLockReadGuard<'_, Track> {
-        self.inner.blocking_read()
-    }
-
-    pub async fn read(&self) -> RwLockReadGuard<'_, Track> {
-        self.inner.read().await
-    }
-
-    pub fn header(&self) -> &TrackHeader {
-        &self.header
-    }
-
-    /// Returns a command channel for this track that can be used to asynchronously submit data to it.
-    /// Data sources that only commit data to a track, can use [TrackSink] to avoid holding locks.
-    ///
-    /// NOTE: Starts a dispatcher tokio task that processes asynchronous commands when called for the first time.
-    /// Must be called from the context of a Tokio runtime.
-    pub fn sink_blocking(&self) -> TrackSink {
-        let cmd_tx = self.inner.blocking_read().dispatcher_cmd_tx.clone();
-        let cmd_tx = if let Some(cmd_tx) = cmd_tx {
-            cmd_tx
-        } else {
-            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-            let self_clone = self.clone();
-            self.inner.blocking_write().dispatcher_cmd_tx = Some(cmd_tx.clone());
-            tokio::spawn(async move { crate::dispatcher::dispatcher(cmd_rx, self_clone).await });
-            cmd_tx
-        };
-        TrackSink::new(cmd_tx)
-    }
 }
 
 #[derive(Clone)]
@@ -225,14 +166,17 @@ impl Track {
             }),
             stats: Default::default(),
             user_data: None,
-            dispatcher_cmd_tx: None,
         }
     }
 
-    /// Convert self into SharedTrack (Arc<tokio::sync::RwLock<Track>>).
-    pub fn into_shared(self) -> SharedTrack {
-        let header = self.header.clone();
-        SharedTrack { inner: Arc::new(RwLock::new(self)), header }
+    /// The track's id.
+    pub fn id(&self) -> &TrackId {
+        &self.header.id
+    }
+
+    /// The track's id, type and user type id.
+    pub fn header(&self) -> &TrackHeader {
+        &self.header
     }
 
     /// Insert time range with associated data onto this Track. Only two cases are supported:
