@@ -578,8 +578,7 @@ impl ResultWriter {
             }));
         }
         t.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        t.chain.describe_dirty = true;
-        Self::flush_series_describe(&self.describe, t)?;
+        // the record is the segment; describe sets written from here on repeat it as the track's sticky record
         t.write_segment(&s)?;
         let start = t.start_at(t.next_index)?;
         let writer = t.chain.writer()?;

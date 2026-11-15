@@ -272,3 +272,35 @@ fn the_writer_refuses_series_out_of_rule() {
     let bad_shape = series_track(12, 1, "x", SampleShape { element: Element::I32, channels: UNib32(0) }, period_48k(), Magnitude::ONE);
     assert!(w.add_series_track(&bad_shape, Tick(0), default_codec(Element::I32)).is_err(), "no channels");
 }
+
+/// The kinds of the blocks of a file, in order.
+fn block_kinds(path: &Path) -> Vec<ww_tape::BlockKind> {
+    let mut blocks = ww_tape::FileBlocks::with_recovery(std::fs::File::open(path).expect("open"), ww_tape::Recovery::Prefix);
+    let mut kinds = Vec::new();
+    while let Some(Ok(b)) = blocks.next_block() {
+        kinds.push(b.kind);
+    }
+    kinds
+}
+
+#[test]
+fn a_gap_writes_its_segment_record_not_the_describe_set() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 6, ResultOptions::deterministic());
+    let def = voltage();
+    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    let gaps = 200;
+    for i in 0..gaps {
+        w.push_samples(10, &[i]).expect("a sample");
+        w.series_gap(10, Tick(i64::from(i + 1) * 1_000_000)).expect("gap");
+    }
+    w.push_samples(10, &[0]).expect("a sample");
+    let done = w.finish().expect("finish");
+    let kinds = block_kinds(&done.series[&id(&def)][0].path);
+    let describe = kinds.iter().filter(|k| **k == ww_tape::BlockKind::Describe).count();
+    let records = kinds.iter().filter(|k| **k == ww_tape::BlockKind::Records).count();
+    assert_eq!(records, gaps as usize + 1, "one record block per segment");
+    assert!(describe < 10, "{describe} describe blocks for {gaps} gaps");
+    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.segments().len(), gaps as usize + 1);
+}
