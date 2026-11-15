@@ -136,3 +136,40 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
         assert_eq!(got, values[..whole], "cut at byte {len} of {}", bytes.len());
     }
 }
+
+#[test]
+fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_bytes = 256;
+    o.embed_bundles = false;
+    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
+    o.cut.chunks = 4;
+    let mut w = common::start(root.path(), 5, o);
+    let def = voltage();
+    w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
+    let values = wave_i32(600, 6);
+    w.push_samples(10, &values).expect("samples");
+    let done = w.finish().expect("finish");
+    let files = &done.series[&id(&def)];
+    assert!(files.len() >= 2, "{} pieces", files.len());
+    let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let last = pieces.pop().expect("a last piece");
+    let source = pieces.len();
+    let full = ChainReader::from_bytes([pieces.clone(), vec![last.clone()]].concat(), ReadMode::Prefix).expect("open");
+    let chunks = full.chunks(id(&def)).to_vec();
+    for len in 0..last.len() {
+        // every chunk of the earlier pieces, and those of the last piece wholly before the cut
+        let whole = chunks
+            .iter()
+            .take_while(|c| full.pieces()[c.piece].source < source || c.offset + u64::from(c.len) <= len as u64)
+            .map(|c| c.count)
+            .sum::<u64>() as usize;
+        let r =
+            ChainReader::from_bytes([pieces.clone(), vec![last[..len].to_vec()]].concat(), ReadMode::Prefix).expect("a cut chain opens");
+        let read = r.samples::<i32>(id(&def), None).expect("samples");
+        assert_eq!(read.stopped, None, "a cut is no damage, at {len}");
+        let got: Vec<i32> = read.runs.into_iter().flat_map(|run| run.values).collect();
+        assert_eq!(got, values[..whole], "cut at byte {len} of the last piece, {} bytes", last.len());
+    }
+}
