@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eventfull_core::{ResultId, RunRecordOwned, TrackId};
+use eventfull_core::{ResultId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::chunk_len;
@@ -495,7 +495,8 @@ impl ResultWriter {
 
     /// Add a series track: ww_tape's definition of kind series (sticky, its sample type in the definition), its first
     /// sample's tick and the codec of its sample columns ([default_codec](crate::default_codec) gives the usual one).
-    /// The track gets a chain of its own.
+    /// The track gets a chain of its own. A track of floats gets a [StoreNote::FloatSeries] in every chain's describe
+    /// set: fixed point is the default for data a producer controls.
     pub fn add_series_track(&mut self, def: &TrackDefOwned, first_tick: Tick, codec: Codec) -> Result<(), StoreError> {
         let TrackKindOwned::Series(series) = &def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
@@ -528,6 +529,10 @@ impl ResultWriter {
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         self.describe.add_track(def)?;
+        if shape.element.scalar().is_float() {
+            self.describe.add_note(StoreNote::FloatSeries { track: TrackId(id) })?;
+            self.describe_changed();
+        }
         let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), id, &self.options)?;
         let mut t = SeriesTrack {
             id,

@@ -17,6 +17,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
 - `eventfull_store` float series default to ww_tape's ALP codec instead of Gorilla (CORE-65).
 
+### Added
+
+- `eventfull_core` `StoreNote`; `eventfull_store` notes a float series in every chain's describe set, `Described::notes` (CORE-19).
+
 ## [0.5.0] - 2026-11-15
 
 ### Added

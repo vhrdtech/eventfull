@@ -85,6 +85,15 @@ pub enum ChainRef {
     Series(TrackId),
 }
 
+/// What the store says about a result that its run record doesn't: a typed describe item every chain carries, written
+/// by the store, never by a producer. Not part of the [RunRecord], so the [ResultId] doesn't depend on it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum StoreNote {
+    /// A series track holds floats. Fixed point is the default for data a producer controls, so float use stays a
+    /// visible choice.
+    FloatSeries { track: TrackId },
+}
+
 #[cfg(feature = "std")]
 impl RunRecordOwned {
     /// The id of a result of this record with `nonce` (0 in deterministic mode): the first 16 bytes of SHA-256 over

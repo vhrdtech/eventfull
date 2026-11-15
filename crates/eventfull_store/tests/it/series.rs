@@ -438,3 +438,26 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     assert!(lists_late(&pieces[pieces.len() - 1].path), "the newest piece names it");
     assert!(lists_late(&done.events[done.events.len() - 1].path), "the events chain's finish names it");
 }
+
+#[test]
+fn a_float_series_is_noted_in_every_chain() {
+    use eventfull_core::StoreNote;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 14, small_chunks());
+    let fixed = voltage();
+    w.add_series_track(&fixed, Tick(V_START), default_codec(Element::I32)).expect("fixed point");
+    let float = series_track(12, 1, "adc.f", SampleShape::scalar(Element::F32), period_48k(), Magnitude::ONE);
+    assert_eq!(default_codec(Element::F32), ww_tape::Codec::ALP, "floats default to ALP");
+    w.add_series_track(&float, Tick(V_START), default_codec(Element::F32)).expect("float");
+    let values: Vec<f32> = (0..3000).map(|i| i as f32 * 0.25).collect();
+    w.push_samples(12, &values).expect("samples");
+    let done = w.finish().expect("finish");
+
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let want = [StoreNote::FloatSeries { track: id(&float) }];
+    assert_eq!(r.events.described().notes, want, "the events chain");
+    assert_eq!(r.series[&id(&fixed)].described().notes, want, "the fixed-point track's chain");
+    let floats = &r.series[&id(&float)];
+    assert_eq!(floats.described().notes, want);
+    assert_eq!(floats.samples::<f32>(id(&float), None).expect("samples").runs[0].values, values);
+}

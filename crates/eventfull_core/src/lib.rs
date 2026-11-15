@@ -4,7 +4,7 @@
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
 //!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
 //! - Results: a [RunRecord] says what a producer run was, its [ResultId] is the record's hash plus a nonce (R4).
-//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted. The store journal
+//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted, a [StoreNote] what the store saw. The store journal
 //!   ([JournalEntry]) holds pointer layers, deletions and run times (R2).
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
@@ -33,7 +33,7 @@ pub use eventfull_time::{
 pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
-pub use result::{Abort, ChainEntry, ChainRef, InputRead, Producer, ResultManifest, RunRecord};
+pub use result::{Abort, ChainEntry, ChainRef, InputRead, Producer, ResultManifest, RunRecord, StoreNote};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]

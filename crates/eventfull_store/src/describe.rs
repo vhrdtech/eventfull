@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, ResultId, ResultManifestOwned, RunRecordOwned, TrackId};
+use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, ResultId, ResultManifestOwned, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -22,6 +22,8 @@ pub const RUN_RECORD_PATH: &str = "RunRecord";
 pub const ABORT_PATH: &str = "Abort";
 /// Path of the result manifest in `eventfull_core`'s bundle.
 pub const MANIFEST_PATH: &str = "ResultManifest";
+/// Path of a store note in `eventfull_core`'s bundle.
+pub const NOTE_PATH: &str = "StoreNote";
 
 /// ww_tape's clock origin of an `eventfull_time` one.
 pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
@@ -188,6 +190,12 @@ impl DescribeState {
         Ok(())
     }
 
+    /// Add a note of the store about the result.
+    pub fn add_note(&mut self, note: StoreNote) -> Result<(), StoreError> {
+        let value = note.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push_common(&DescribeOwned::Item(eventfull_item(NOTE_PATH, value)))
+    }
+
     /// Add the reason of an aborted run.
     pub fn add_abort(&mut self, reason: &str) -> Result<(), StoreError> {
         let value = AbortOwned { reason: reason.to_owned() }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
@@ -284,6 +292,8 @@ pub struct Described {
     pub bundles: Vec<Vec<u8>>,
     /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
     pub items: Vec<TypedItemOwned>,
+    /// What the store noted about the result, each once.
+    pub notes: Vec<StoreNote>,
     /// The newest sticky record of each track by number: its start tick and item.
     pub sticky: BTreeMap<u32, (i64, Vec<u8>)>,
 }
@@ -340,6 +350,12 @@ impl Described {
         {
             for c in m.chains {
                 self.manifest.entry(c.chain).or_default().extend(c.tracks);
+            }
+        } else if is_eventfull(&item, NOTE_PATH)
+            && let Ok(note) = StoreNote::from_ww_bytes(&item.value)
+        {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
             }
         } else if !self.items.contains(&item) {
             self.items.push(item);
