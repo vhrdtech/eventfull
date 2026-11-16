@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-16
+
 ### Added
 
 - `Store::timeline`, `Timeline`, `TimelineTrack`, `Cursor`: current layers merged on read in batches, backfill runs in place (CORE-70).
