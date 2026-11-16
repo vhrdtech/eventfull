@@ -299,7 +299,7 @@ the note says so.
   overlap join of two runs as a cursor, refused for a missing run or two clocks) (`lineage.rs`). `set_pointer`
   refuses tracks and ranges on another or an unknown clock. A backfill run is known by the note the store writes
   into its files (`StoreNote::Backfill`), never by its record's shape; it is kept and deleted with its run
-  (`Kept::Backfill`), and alone once its run is collected or gone. Opened runs kept LRU (`RUN_READERS_MAX`). Property tests against naive models with spans
+  (`Kept::Backfill`), and alone once its run is collected or gone. Opened runs kept LRU (`RUN_READERS_MAX`); one not finished while its files are unchanged, checked once per timeline. Property tests against naive models with spans
   and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get
   coverage, not merged samples yet.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming

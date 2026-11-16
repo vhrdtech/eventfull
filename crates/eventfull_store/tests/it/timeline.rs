@@ -776,6 +776,35 @@ fn a_join_matches_items_of_two_runs_by_overlap() {
 }
 
 #[test]
+fn a_run_read_then_written_on_then_finished_reads_anew() {
+    let root = tempfile::tempdir().expect("scratch");
+    let writer = open(root.path(), 1);
+    let far = write(&writer, &record(9, None), &[1000]);
+    let mut w = begin(&writer, &record(1, None), options(4, 0), &(0..8).collect::<Vec<_>>());
+    let run = w.dir().id();
+    // another opener of the root, reading the run from its files only
+    let reader = open(root.path(), 2);
+    let sealed = |r: &Store| -> Vec<u64> {
+        let join = r.timeline().expect("timeline").join(track_id(), run, far, None, Ticks(0)).expect("join");
+        let mut got: Vec<u64> = join.collect().expect("results").dropped.iter().map(|d| d.item.ordinal).collect();
+        got.sort_unstable();
+        got
+    };
+    assert_eq!(sealed(&reader), (0..8).collect::<Vec<_>>(), "two sealed chunks");
+    for s in 8..16 {
+        w.push(1, Tick(s), Tick(s), 0, b"x").expect("push");
+    }
+    assert_eq!(sealed(&reader), (0..16).collect::<Vec<_>>(), "the chunks sealed since are read");
+    w.push(1, Tick(16), Tick(16), 0, b"x").expect("push");
+    w.finish().expect("finish");
+    assert_eq!(sealed(&reader), (0..17).collect::<Vec<_>>(), "and the last one, sealed at finish");
+    let t = reader.timeline().expect("timeline");
+    reader.set_current(run).expect("whole now");
+    assert_eq!(starts(&read(&reader.timeline().expect("timeline"), None).items), (0..17).collect::<Vec<_>>());
+    drop(t);
+}
+
+#[test]
 fn a_join_with_a_missing_run_is_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);

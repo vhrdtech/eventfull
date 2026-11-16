@@ -39,7 +39,7 @@ use crate::holds::Hold;
 use crate::journal::Pointers;
 use crate::layout::RunDir;
 use crate::merge::{Engine, Out, Owned, PartStream, owners};
-use crate::parts::{RunIndex, Source};
+use crate::parts::{RunIndex, Source, Stamp};
 use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
@@ -401,6 +401,8 @@ pub struct Timeline {
     inner: Arc<Inner>,
     pointers: Pointers,
     built: Mutex<BTreeMap<TrackId, Arc<TimelineTrack>>>,
+    /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
+    opened: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
 }
 
 impl core::fmt::Debug for Timeline {
@@ -411,7 +413,12 @@ impl core::fmt::Debug for Timeline {
 
 impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, pointers: Pointers) -> Self {
-        Timeline { inner, pointers, built: Mutex::default() }
+        Timeline {
+            inner,
+            pointers,
+            built: Mutex::default(),
+            opened: Mutex::default(),
+        }
     }
 
     /// The tracks with a current pointer, in order of id.
@@ -530,13 +537,13 @@ impl Timeline {
                 l = r.backfill();
             }
             if at.sources.is_empty()
-                && let Ok(index) = self.inner.run_index(run)
+                && let Ok(index) = self.run_index(run)
             {
                 // a series track: a writer's snapshot holds events tracks only
                 self.add_source(&mut at, run, track, &index);
             }
         } else {
-            let index = match self.inner.run_index(run) {
+            let index = match self.run_index(run) {
                 Ok(i) => i,
                 Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable, self.inner.known_record(run))),
             };
@@ -580,7 +587,7 @@ impl Timeline {
                 at.state = TrackState::Partial { backfill: id, why: Missing::Gone };
                 return Ok(());
             }
-            let index = match self.inner.run_index(id) {
+            let index = match self.run_index(id) {
                 Ok(index) => index,
                 Err(_) => {
                     at.state = TrackState::Partial { backfill: id, why: Missing::Unreadable };
@@ -636,6 +643,16 @@ impl Timeline {
     pub(crate) fn inner(&self) -> &Inner {
         &self.inner
     }
+
+    /// Run `id`'s files opened, as this timeline first opened them ([Inner::run_index]).
+    fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
+        if let Some(i) = self.opened.lock().expect("no panic holds the opened runs").get(&id) {
+            return Ok(Arc::clone(i));
+        }
+        let index = self.inner.run_index(id)?;
+        let mut opened = self.opened.lock().expect("no panic holds the opened runs");
+        Ok(Arc::clone(opened.entry(id).or_insert(index)))
+    }
 }
 
 /// The clock of the track: of the newest run giving items whose track names a known clock. A run giving items
@@ -686,17 +703,26 @@ impl Inner {
         self.lock_records().get(&id).cloned()
     }
 
-    /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)). The files are read
-    /// outside the lock of the kept set.
+    /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)); one not finished is
+    /// opened again once its files changed. Files are read outside the lock of the kept set.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        let version = self.journal_version();
-        if let Some(i) = self.lock_readers().get(id, version) {
-            return Ok(i);
-        }
-        let reader = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, Arc::clone(self.files()))?;
-        let index = Arc::new(RunIndex::new(reader));
-        let kept_at = (!index.finished()).then_some(version);
-        self.lock_readers().put(id, Arc::clone(&index), kept_at);
+        let dir = RunDir::new(&self.roots.runs, id);
+        let kept = self.lock_readers().get(id);
+        let stamp = match kept {
+            Some((index, None)) => return Ok(index),
+            Some((index, Some(was))) => {
+                let now = Stamp::of(&dir)?;
+                if now == was {
+                    return Ok(index);
+                }
+                now
+            }
+            None => Stamp::of(&dir)?,
+        };
+        // the stamp is taken first: files changing while they are opened make the next lookup open them again
+        let index = Arc::new(RunIndex::new(RunReader::open_with(&dir, ReadMode::Prefix, Arc::clone(self.files()))?));
+        let stamp = (!index.finished()).then_some(stamp);
+        self.lock_readers().put(id, Arc::clone(&index), stamp);
         Ok(index)
     }
 }

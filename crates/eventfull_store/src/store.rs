@@ -545,11 +545,6 @@ impl Inner {
         matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Live(_)))
     }
 
-    /// The journal state's version as last changed.
-    pub(crate) fn journal_version(&self) -> u64 {
-        self.journal_version.load(std::sync::atomic::Ordering::Acquire)
-    }
-
     /// The writer's view of run `id` when this process writes it.
     pub(crate) fn live_of(&self, id: RunId) -> Option<Arc<LiveRun>> {
         match self.lock_runs().get(&id) {

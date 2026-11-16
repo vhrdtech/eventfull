@@ -7,7 +7,8 @@
 //! filters a part it reads to the items its run owns, and gives a part that doesn't read as damage ([Loaded]).
 //!
 //! Opened runs are kept per store ([Readers]): a finished one until it is the least recently used past
-//! [RUN_READERS_MAX], one not finished only while the journal is unchanged.
+//! [RUN_READERS_MAX], one not finished only while its files are unchanged ([Stamp]): the same chain folders, each
+//! with as many files and its newest piece as long. A timeline checks that once per run it reads.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,8 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::Block;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, io};
+use crate::layout::RunDir;
 use crate::live::{ChunkCache, OpenChunk, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, RunReader, read_items};
@@ -78,31 +80,72 @@ impl ChunkOrder {
     }
 }
 
+/// What a run's files are at one moment: each chain folder's name, how many files it holds, and the length of the
+/// newest piece (the greatest name). A writer adding a piece, appending or finishing changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stamp(Vec<(std::ffi::OsString, usize, u64)>);
+
+impl Stamp {
+    /// The stamp of the files of run folder `dir` now.
+    pub(crate) fn of(dir: &RunDir) -> Result<Self, StoreError> {
+        let mut chains = vec![dir.events()];
+        chains.extend(
+            dir.series_chains()
+                .map_err(io("listing the series chains", dir.path()))?
+                .into_iter()
+                .map(|(_, p)| p),
+        );
+        let mut out = Vec::with_capacity(chains.len());
+        for chain in chains {
+            let name = chain.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+            let entries = match std::fs::read_dir(&chain) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    out.push((name, 0, 0));
+                    continue;
+                }
+                Err(e) => return Err(io("listing a chain", &chain)(e)),
+            };
+            let (mut count, mut newest) = (0usize, None);
+            for e in entries {
+                let e = e.map_err(io("listing a chain", &chain))?;
+                count += 1;
+                if newest.as_ref().is_none_or(|n: &std::fs::DirEntry| e.file_name() > n.file_name()) {
+                    newest = Some(e);
+                }
+            }
+            let len = match newest {
+                Some(n) => n.metadata().map_err(io("reading a piece's length", &chain))?.len(),
+                None => 0,
+            };
+            out.push((name, count, len));
+        }
+        Ok(Stamp(out))
+    }
+}
+
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
 pub(crate) struct Readers {
-    /// Each run's index, its last use, and for a run not finished the journal version it was opened at
-    runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Option<u64>)>,
+    /// Each run's index, its last use, and for a run not finished the stamp of its files taken before it was opened
+    runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Option<Stamp>)>,
     order: BTreeMap<u64, RunId>,
     uses: u64,
 }
 
 impl Readers {
-    /// Run `id` as kept, when it may still be used at journal version `version`.
-    pub(crate) fn get(&mut self, id: RunId, version: u64) -> Option<Arc<RunIndex>> {
-        let (index, used, at) = self.runs.get_mut(&id)?;
-        if at.is_some_and(|v| v != version) {
-            return None;
-        }
+    /// Run `id` as kept, and for a run not finished the stamp its files had: it may be used while they still do.
+    pub(crate) fn get(&mut self, id: RunId) -> Option<(Arc<RunIndex>, Option<Stamp>)> {
+        let (index, used, stamp) = self.runs.get_mut(&id)?;
         self.order.remove(used);
         self.uses += 1;
         *used = self.uses;
         self.order.insert(self.uses, id);
-        Some(Arc::clone(index))
+        Some((Arc::clone(index), stamp.clone()))
     }
 
-    /// Keep `index` of run `id`, opened at journal version `version` (None for a finished run).
-    pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, version: Option<u64>) {
+    /// Keep `index` of run `id`, with the stamp of its files taken before it was opened (None for a finished run).
+    pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, stamp: Option<Stamp>) {
         self.remove(id);
         while self.runs.len() >= RUN_READERS_MAX
             && let Some((_, old)) = self.order.pop_first()
@@ -111,7 +154,7 @@ impl Readers {
         }
         self.uses += 1;
         self.order.insert(self.uses, id);
-        self.runs.insert(id, (index, self.uses, version));
+        self.runs.insert(id, (index, self.uses, stamp));
     }
 
     pub(crate) fn remove(&mut self, id: RunId) {
@@ -411,13 +454,30 @@ mod tests {
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), None);
         }
-        assert!(r.get(id(0), 0).is_some(), "used again");
+        assert!(r.get(id(0)).is_some(), "used again");
         r.put(id(RUN_READERS_MAX), Arc::clone(&i), None);
         assert_eq!(r.len(), RUN_READERS_MAX);
-        assert!(r.get(id(0), 0).is_some(), "kept: used last but one");
-        assert!(r.get(id(1), 0).is_none(), "the least recently used went");
-        r.put(id(1), Arc::clone(&i), Some(3));
-        assert!(r.get(id(1), 3).is_some());
-        assert!(r.get(id(1), 4).is_none(), "a run not finished is reopened once the journal changed");
+        assert!(r.get(id(0)).is_some(), "kept: used last but one");
+        assert!(r.get(id(1)).is_none(), "the least recently used went");
+    }
+
+    #[test]
+    fn a_stamp_changes_with_a_piece_added_or_grown() {
+        let root = tempfile::tempdir().expect("scratch");
+        let dir = crate::layout::RunDir::new(root.path(), RunId { record: [0; 16], nonce: 0 });
+        std::fs::create_dir_all(dir.events()).expect("folder");
+        let empty = Stamp::of(&dir).expect("stamp");
+        std::fs::write(dir.events().join("00000000.wwt"), b"ab").expect("piece");
+        let one = Stamp::of(&dir).expect("stamp");
+        assert_ne!(one, empty);
+        std::fs::write(dir.events().join("00000000.wwt"), b"abc").expect("grown");
+        let grown = Stamp::of(&dir).expect("stamp");
+        assert_ne!(grown, one);
+        std::fs::write(dir.events().join("00000001.wwt"), b"").expect("another");
+        assert_ne!(Stamp::of(&dir).expect("stamp"), grown);
+        std::fs::create_dir(dir.series(TrackId(7))).expect("a series chain");
+        let more = Stamp::of(&dir).expect("stamp");
+        assert_eq!(more.0.len(), 2);
+        assert_eq!(Stamp::of(&dir).expect("stamp"), more, "unchanged files, one stamp");
     }
 }
