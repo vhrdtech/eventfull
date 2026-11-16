@@ -50,7 +50,7 @@ pub use layout::RunDir;
 pub use lineage::{JoinBatch, JoinCursor, JoinRef, Stale, StaleInput};
 pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveRun, LiveTrack, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 pub use livelog::{LiveClock, LiveLog, LogReader};
-pub use merge::{READ_BYTES_MAX_DEFAULT, ReadStats};
+pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{

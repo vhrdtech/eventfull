@@ -89,10 +89,14 @@ pub struct StoreOptions {
     /// [EXTENT_CLOCKS_MAX](crate::journal::EXTENT_CLOCKS_MAX): a run with more journals none, and its hole, once its
     /// files are gone, is every tick. Readers take extents up to that fixed maximum, whatever this says.
     pub extent_clocks_max: usize,
-    /// Most bytes a timeline read ([Cursor](crate::Cursor)) holds decoded at once, about: past it, the chunk whose
-    /// next item comes last is let go and decoded again, from that item on, when it is due. A read whose chunks
-    /// overlap deeper than this holds decodes chunks again and again; [straighten](crate::Store::straighten) ends it.
-    pub read_bytes_max: usize,
+    /// Most bytes a timeline read ([Cursor](crate::Cursor)) allocates at once, about: the chunks it holds decoded,
+    /// those it let go, and the buffers of one chunk decode (the block read and an lz4 payloads column), counted as
+    /// allocated. Past it, the chunk whose next item comes last is let go and decoded again, from that item on, when
+    /// it is due; a chunk let go keeps about 100 bytes until then. A read whose chunks overlap deeper than this
+    /// holds decodes chunks again and again;
+    /// [straighten](crate::Store::straighten) ends it. Chunks of a live run's snapshot come from the chunk cache,
+    /// which has its own limit.
+    pub read_alloc_bytes_max: usize,
 }
 
 impl Default for StoreOptions {
@@ -105,7 +109,7 @@ impl Default for StoreOptions {
             open_files_max: OPEN_FILES_MAX,
             journal_sync: SyncPolicy::EveryBlocks(1),
             extent_clocks_max: crate::journal::EXTENT_CLOCKS_DEFAULT,
-            read_bytes_max: crate::merge::READ_BYTES_MAX_DEFAULT,
+            read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
         }
     }
 }

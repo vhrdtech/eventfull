@@ -1173,7 +1173,7 @@ proptest! {
         seal_every in 0usize..60,
         cut_chunks in 0u64..4,
         ranges in prop::collection::vec((-1100i64..1100, 0i64..300), 0..4),
-        budget in prop_oneof![Just(0usize), Just(600), Just(eventfull_store::READ_BYTES_MAX_DEFAULT)],
+        budget in prop_oneof![Just(0usize), Just(600), Just(eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)],
     ) {
         let root = tempfile::tempdir().expect("scratch");
         let store = open_with_read_bytes(root.path(), 1, budget);
@@ -1231,7 +1231,7 @@ fn shows(start: i64, end: i64, range: Option<TickSpan>) -> bool {
 
 /// A store whose reads hold at most about `bytes` decoded.
 fn open_with_read_bytes(root: &std::path::Path, n: u64, bytes: usize) -> Store {
-    Store::open(StoreRoots::one(root), StoreOptions { read_bytes_max: bytes, ..session(n) }).expect("open")
+    Store::open(StoreRoots::one(root), StoreOptions { read_alloc_bytes_max: bytes, ..session(n) }).expect("open")
 }
 
 /// A run of 1000 items to 100 000 on track `def` and `late` items late by any amount, spread over all of it, in
@@ -1268,7 +1268,7 @@ fn read_starts(store: &Store, range: Option<TickSpan>) -> (Vec<i64>, eventfull_s
     (got, cursor.stats())
 }
 
-/// A backfill run whose chunks all overlap each other: a read holds at most about `read_bytes_max` at once, live
+/// A backfill run whose chunks all overlap each other: a read holds at most about `read_alloc_bytes_max` at once, live
 /// (plus the open chunks) and from the files, and gives every item in order.
 #[test]
 fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
@@ -1278,19 +1278,44 @@ fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
     let (w, want) = deeply_overlapping(&store, SPANS, 4000);
     let main = w.dir().id();
     store.set_current(main).expect("current");
-    // a chunk of 8 items and the two open chunks fit in a quarter of the budget
+    // a chunk of 8 items and the two open chunks fit in a quarter of the budget; a chunk let go takes its place and
+    // what decodes it again, under 256 bytes
+    let bound = |s: &eventfull_store::ReadStats| BUDGET + BUDGET / 4 + s.parts_parked_max * 256;
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want, "live, in order");
-    assert!(stats.bytes_held_max <= BUDGET + BUDGET / 4, "live: {stats:?}");
+    assert!(stats.bytes_held_max <= bound(&stats), "live: {stats:?}");
     w.finish().expect("finish");
     store.close().expect("close");
     let store = open_with_read_bytes(root.path(), 2, BUDGET);
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want, "from the files, in order");
-    assert!(stats.bytes_held_max <= BUDGET + BUDGET / 4, "files: {stats:?}");
+    assert!(stats.bytes_held_max <= bound(&stats), "files: {stats:?}");
     assert!(stats.bytes_held_max >= BUDGET / 2, "the overlap is deep enough to reach the bound: {stats:?}");
+    assert!(stats.decode_bytes_max > 0, "a decode's block counts: {stats:?}");
     let depth = store.timeline().expect("timeline").track(track_id()).expect("track").overlap_depth();
     assert!(depth > 100, "the track says how deep: {depth}");
+}
+
+/// A read counts what it allocates: the lz4 payloads column a chunk decode fills and the payloads it keeps.
+#[test]
+fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
+    const PAYLOAD: usize = 1024;
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open_with_read_bytes(root.path(), 1, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT);
+    let mut w = common::W::new(store.begin_run(&record(1, None), options(8, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+    // zeros: lz4 shrinks them, so the chunks hold lz4 payloads columns
+    for s in 0..64i64 {
+        w.push(1, Tick(s * 10), Tick(s * 10 + 1), 0, &[0u8; PAYLOAD]).expect("push");
+    }
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    store.set_current(main).expect("current");
+    let (got, stats) = read_starts(&store, None);
+    assert_eq!(got.len(), 64);
+    assert!(stats.decode_bytes_max >= 8 * PAYLOAD, "a chunk's decoded lz4 column: {stats:?}");
+    assert!(stats.bytes_held_max >= 8 * PAYLOAD, "a chunk's payloads held: {stats:?}");
 }
 
 /// 1000 backfill chunks over one range: with the default budget a read decodes each chunk it reaches once, and only

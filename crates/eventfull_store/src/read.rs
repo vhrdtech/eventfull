@@ -500,11 +500,13 @@ impl<P: PieceSources> ChainReader<P> {
         shows: &dyn Fn(i64) -> bool,
     ) -> Result<Result<ItemColumns, Damage>, StoreError> {
         let mut buf = Vec::new();
-        match self.read_block(c, &mut buf)? {
-            ChunkBlock::Stop(d) => Ok(Err(d)),
-            ChunkBlock::Skip => Ok(Ok(ItemColumns::default())),
-            ChunkBlock::Read(block) => decode_items(&block, from, range, shows).map(Ok),
-        }
+        let mut items = match self.read_block(c, &mut buf)? {
+            ChunkBlock::Stop(d) => return Ok(Err(d)),
+            ChunkBlock::Skip => ItemColumns::default(),
+            ChunkBlock::Read(block) => decode_items(&block, from, range, shows)?,
+        };
+        items.decode_bytes += buf.capacity();
+        Ok(Ok(items))
     }
 
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
@@ -687,7 +689,7 @@ pub(crate) fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, 
 }
 
 /// Some items of one chunk as columns, in order: a part of a read decoded once, each item made when handed out
-/// ([Self::item]). Its size is about the bytes of the items it holds ([Self::bytes]).
+/// ([Self::item]). It holds [Self::bytes] bytes, as allocated; its decode took [Self::decode_bytes] more for a while.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ItemColumns {
     /// Each item's place in its chunk: a decode from there gives it first
@@ -700,10 +702,9 @@ pub(crate) struct ItemColumns {
     /// Where each item's payload ends in `payload`
     payload_ends: Vec<usize>,
     payload: Vec<u8>,
+    /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column
+    pub(crate) decode_bytes: usize,
 }
-
-/// Bytes [ItemColumns] holds per item, payload aside.
-const ITEM_COLUMN_BYTES: usize = 4 + 8 + 8 + 8 + 4 + 1 + 8;
 
 impl ItemColumns {
     /// Items read some other way, as columns, the first at place `first_place`, the others after it.
@@ -759,16 +760,37 @@ impl ItemColumns {
         }
     }
 
-    /// About the bytes it holds.
+    /// The bytes it holds, as allocated: each column's capacity.
     pub(crate) fn bytes(&self) -> usize {
-        self.len() * ITEM_COLUMN_BYTES + self.payload.len()
+        use core::mem::size_of;
+        self.places.capacity() * size_of::<u32>()
+            + self.ordinals.capacity() * size_of::<u64>()
+            + self.starts.capacity() * size_of::<i64>()
+            + self.ends.capacity() * size_of::<i64>()
+            + self.flags.capacity() * size_of::<u32>()
+            + self.suspect.capacity() * size_of::<bool>()
+            + self.payload_ends.capacity() * size_of::<usize>()
+            + self.payload.capacity()
+    }
+
+    /// Give back what the columns allocated past their items.
+    fn shrink(&mut self) {
+        self.places.shrink_to_fit();
+        self.ordinals.shrink_to_fit();
+        self.starts.shrink_to_fit();
+        self.ends.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.suspect.shrink_to_fit();
+        self.payload_ends.shrink_to_fit();
+        self.payload.shrink_to_fit();
     }
 }
 
 /// The items of chunk block `block` from its item `from` on that overlap `range` and whose start `shows`, as
 /// columns. Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`,
 /// found by binary search where its ends allow, and left at the first starting past it; a payload is read only for
-/// an item kept. An lz4 payloads column is still decoded whole.
+/// an item kept. An lz4 payloads column is still decoded whole: its bytes count in [ItemColumns::decode_bytes]. The
+/// columns are shrunk to their items.
 pub(crate) fn decode_items(
     block: &Block<'_>,
     from: usize,
@@ -834,7 +856,19 @@ pub(crate) fn decode_items(
         };
         out.push(i, first_item + i as u64, start, end, times.flag(i), times.is_suspect(i) || payload_suspect, payload);
     }
+    out.shrink();
+    out.decode_bytes = lz4_bytes(&chunk);
     Ok(out)
+}
+
+/// The bytes an lz4 payloads column of `chunk` decodes to; 0 for a raw one, read in place, or none.
+fn lz4_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
+    chunk
+        .columns()
+        .find(|c| c.kind == ww_tape::ColumnKind::Payloads && c.codec == ww_tape::Codec::LZ4)
+        // a length that doesn't read decodes nothing: the read refuses the column, a salvage marks it suspect
+        .and_then(|c| ww_tape::lz4::lz4_decoded_len(c.bytes).ok())
+        .unwrap_or(0)
 }
 
 /// Whether an item from `start` to `end` overlaps `range` (every item overlaps None): a span that ends where the range

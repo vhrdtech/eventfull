@@ -4,7 +4,7 @@
 //! One events track of `ON_TIME` items rising over the whole range, then `late` items late by any amount, spread
 //! over all of it: each backfill chunk (4096 items) spans nearly the whole range, so a tick is under about
 //! `late / 4096` chunks. Each case reads everything and a small range in the middle through a [Cursor] of a store
-//! opened with that `read_bytes_max`.
+//! opened with that `read_alloc_bytes_max`.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -55,12 +55,12 @@ fn track() -> TrackDefOwned {
     }
 }
 
-fn open(root: &std::path::Path, session: u64, read_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
+fn open(root: &std::path::Path, session: u64, read_alloc_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(Store::open(
         StoreRoots::one(root),
         StoreOptions {
             session: Some(session),
-            read_bytes_max,
+            read_alloc_bytes_max,
             ..StoreOptions::deterministic()
         },
     )?)
@@ -68,7 +68,7 @@ fn open(root: &std::path::Path, session: u64, read_bytes_max: usize) -> Result<S
 
 /// Write the run with `late` late items into `root`, finished and current; returns its id.
 fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, Box<dyn std::error::Error>> {
-    let store = open(root, 1, eventfull_store::READ_BYTES_MAX_DEFAULT)?;
+    let store = open(root, 1, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     let mut w = store.begin_run(&record(), o)?;
@@ -134,15 +134,15 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for late in [0usize, 100_000, 1_000_000] {
         let dir = tempfile::tempdir_in(scratch)?;
         let main = write(dir.path(), late)?;
-        for budget in [eventfull_store::READ_BYTES_MAX_DEFAULT, 4 << 20] {
+        for budget in [eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT, 4 << 20] {
             row(&format!("late {late}"), budget, dir.path())?;
         }
         if late > 0 {
-            let store = open(dir.path(), 3, eventfull_store::READ_BYTES_MAX_DEFAULT)?;
+            let store = open(dir.path(), 3, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
             let s = store.straighten(main)?.ok_or("a backfill run")?;
             store.set_current(s.run)?;
             store.close()?;
-            row(&format!("straight {late}"), eventfull_store::READ_BYTES_MAX_DEFAULT, dir.path())?;
+            row(&format!("straight {late}"), eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT, dir.path())?;
         }
     }
     Ok(())

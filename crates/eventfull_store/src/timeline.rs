@@ -9,8 +9,8 @@
 //! A layer's run is read with its backfill run as one: its chunks may overlap the run's and each other in time, and
 //! the merge takes overlapping chunks of one track the way it takes layers of several runs. A read is a [Cursor]: it
 //! decodes a chunk once its first start is due, from its first item that may show, and makes each item when it hands
-//! it out, in batches. It holds about one chunk per source where chunks don't overlap, and at most about
-//! [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max) bytes however deep they do: past it, a chunk
+//! it out, in batches. It holds about one chunk per source where chunks don't overlap, and allocates at most about
+//! [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max) bytes however deep they do: past it, a chunk
 //! is let go and decoded again from its next item when due ([Cursor::stats] counts it).
 //! [TimelineTrack::overlap_depth] says how deep a track's chunks overlap. Runs written by v0.10.x may have nested
 //! backfill runs; they read as well.
@@ -205,8 +205,8 @@ pub struct TimelineTrack {
     pub layers: Vec<LayerView>,
     runs: Vec<RunAt>,
     owned: Arc<[Owned]>,
-    /// [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max)
-    read_bytes_max: usize,
+    /// [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max)
+    read_alloc_bytes_max: usize,
     _holds: Vec<Hold>,
 }
 
@@ -312,7 +312,7 @@ impl TimelineTrack {
         holes.sort_by_key(|h| h.span.start());
         Ok(Cursor {
             _track: Arc::clone(self),
-            engine: Engine::new(streams, self.read_bytes_max),
+            engine: Engine::new(streams, self.read_alloc_bytes_max),
             sources,
             holes: holes.into(),
             peeked: None,
@@ -329,7 +329,7 @@ impl TimelineTrack {
     /// The most sealed chunks of one run whose starts share one tick, over the runs a read of this track takes: 1 or
     /// 2 for chunks that follow each other, more where a backfill run's chunks overlap. A read holds that many chunks
     /// there, and decodes some again when they take more than
-    /// [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max); an application may offer
+    /// [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max); an application may offer
     /// [straighten](crate::Store::straighten) for a deep one.
     pub fn overlap_depth(&self) -> usize {
         self.runs
@@ -426,7 +426,7 @@ impl Cursor {
     }
 
     /// What this read decoded and held so far: about one chunk per source when chunks don't overlap, at most about
-    /// [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max) bytes when they do.
+    /// [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max) bytes when they do.
     pub fn stats(&self) -> ReadStats {
         self.engine.stats()
     }
@@ -512,7 +512,7 @@ impl Timeline {
             layers: views,
             owned: owners(&reaches).into(),
             runs,
-            read_bytes_max: self.inner.options.read_bytes_max,
+            read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
             _holds: holds,
         })
     }
@@ -536,7 +536,7 @@ impl Timeline {
             layers,
             owned,
             runs,
-            read_bytes_max: self.inner.options.read_bytes_max,
+            read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
             _holds: holds,
         }))
     }

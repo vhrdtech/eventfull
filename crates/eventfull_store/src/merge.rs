@@ -140,8 +140,8 @@ pub(crate) fn owned_parts(owned: &[Owned], run: usize, span: TickSpan, range: Op
     out
 }
 
-/// Default of [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max): 256 MiB.
-pub const READ_BYTES_MAX_DEFAULT: usize = 256 << 20;
+/// Default of [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max): 256 MiB.
+pub const READ_ALLOC_BYTES_MAX_DEFAULT: usize = 256 << 20;
 
 /// Decodes a sealed part again from its item at place `place` on, filtered the same way.
 pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError>>;
@@ -218,8 +218,15 @@ pub struct ReadStats {
     pub items: u64,
     /// The most parts held decoded at once.
     pub parts_held_max: usize,
-    /// The most bytes the held parts took at once: a part's items as columns, payloads included.
+    /// The most parts let go at once while items of them were still to come: each takes about 100 bytes, its place
+    /// and what decodes it again, counted in [Self::bytes_held_max].
+    pub parts_parked_max: usize,
+    /// The most bytes the read held at once, as allocated: the held parts' items as columns, payloads included,
+    /// and the parked parts.
     pub bytes_held_max: usize,
+    /// The most bytes one chunk decode took besides the items it gave, let go when it ended: the block read and an
+    /// lz4 payloads column. A read takes at most about [Self::bytes_held_max] and this at once.
+    pub decode_bytes_max: usize,
 }
 
 /// A loaded part being handed out: its items from `at` on are still to come.
@@ -245,6 +252,13 @@ struct Parked {
     again: Again,
 }
 
+impl Parked {
+    /// The bytes it holds: itself and what `again` captured.
+    fn bytes(&self) -> usize {
+        core::mem::size_of::<Parked>() + core::mem::size_of_val(&*self.again)
+    }
+}
+
 type Key = (i64, usize, u64);
 
 /// The merge of several part streams as a cursor, see the [module docs](self).
@@ -260,7 +274,7 @@ pub(crate) struct Engine<S> {
     parked: BinaryHeap<Reverse<(Key, usize)>>,
     parked_slots: Vec<Option<Parked>>,
     parked_free: Vec<usize>,
-    /// Bytes of the parts held now
+    /// Bytes of the parts held and parked now, as allocated
     bytes_held: usize,
     bytes_max: usize,
     last: Option<Key>,
@@ -270,9 +284,11 @@ pub(crate) struct Engine<S> {
 }
 
 impl<S: PartStream> Engine<S> {
-    /// A merge holding at most about `bytes_max` bytes of decoded parts at once: past it, the sealed part whose next
-    /// item comes last is let go and decoded again, from that item on, when it is due. It holds more only for one
-    /// sealed part and the open parts, each source's at most one, when they alone take more.
+    /// A merge allocating at most about `bytes_max` bytes at once: its held and parked parts, and room for the
+    /// largest chunk decode seen so far. Past it, the sealed part whose next item comes last is let go and decoded
+    /// again, from that item on, when it is due. It takes more only for one sealed part and the open parts, each
+    /// source's at most one, when they alone take more, for a decode larger than any before, and when the parts let
+    /// go alone take more: one per chunk that overlaps the place read, about 100 bytes each.
     pub(crate) fn new(mut streams: Vec<S>, bytes_max: usize) -> Self {
         let mut waiting = BinaryHeap::new();
         for (i, s) in streams.iter_mut().enumerate() {
@@ -340,6 +356,7 @@ impl<S: PartStream> Engine<S> {
                 self.parked.pop();
                 let parked = self.parked_slots.get_mut(p).and_then(Option::take).expect("peeked above");
                 self.parked_free.push(p);
+                self.bytes_held -= parked.bytes();
                 match loaded {
                     Loaded::Items { items, .. } => {
                         if items.key(0).map(|(start, ordinal)| (start, parked.source, ordinal)) != Some(key) {
@@ -405,6 +422,7 @@ impl<S: PartStream> Engine<S> {
             self.stats.chunk_decodes += 1;
             self.stats.items_decoded += items.len() as u64;
         }
+        self.stats.decode_bytes_max = self.stats.decode_bytes_max.max(items.decode_bytes);
         let bytes = items.bytes();
         let held = Held { source, items, at: 0, bytes, provisional, again };
         let Some(first) = held.key() else { return };
@@ -420,7 +438,8 @@ impl<S: PartStream> Engine<S> {
         };
         self.loaded.push(Reverse((first, slot)));
         self.bytes_held += bytes;
-        while self.bytes_held > self.bytes_max && self.park_last(slot) {}
+        // room for the next decode, as large as the largest so far
+        while self.bytes_held.saturating_add(self.stats.decode_bytes_max) > self.bytes_max && self.park_last(slot) {}
         self.stats.parts_held_max = self.stats.parts_held_max.max(self.loaded.len());
         self.stats.bytes_held_max = self.stats.bytes_held_max.max(self.bytes_held);
     }
@@ -442,6 +461,7 @@ impl<S: PartStream> Engine<S> {
             place: held.items.place(held.at),
             again: held.again.expect("only sealed parts are let go"),
         };
+        self.bytes_held += parked.bytes();
         let p = match self.parked_free.pop() {
             Some(i) => {
                 *self.parked_slots.get_mut(i).expect("free names parked slots") = Some(parked);
@@ -453,6 +473,7 @@ impl<S: PartStream> Engine<S> {
             }
         };
         self.parked.push(Reverse((key, p)));
+        self.stats.parts_parked_max = self.stats.parts_parked_max.max(self.parked.len());
         true
     }
 }
@@ -540,7 +561,7 @@ mod tests {
                 let s = sorted_parts.iter().map(|(run, items)| Mem { run: *run, parts: vec![items.clone()].into() }).collect();
                 Engine::new(s, max)
             };
-            prop_assert_eq!(drain(streams(READ_BYTES_MAX_DEFAULT)), naive.clone());
+            prop_assert_eq!(drain(streams(READ_ALLOC_BYTES_MAX_DEFAULT)), naive.clone());
             prop_assert_eq!(drain(streams(0)), naive.clone(), "one part held at a time");
             prop_assert_eq!(drain(streams(200)), naive);
         }
@@ -563,6 +584,8 @@ mod tests {
             let mut want: Vec<(i64, u64)> = parts.iter().flatten().map(|i| (i.start, i.ordinal)).collect();
             want.sort_unstable();
             let largest = parts.iter().map(|p| ItemColumns::from_items(p.clone(), 0).bytes()).max().unwrap_or(0);
+            // a part let go still takes its place and what decodes it again, well under 256 bytes
+            let parked = parts.len() * 256;
             let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }], max);
             let mut got = Vec::new();
             while let Some(o) = e.next().expect("in memory") {
@@ -572,7 +595,10 @@ mod tests {
             }
             prop_assert_eq!(got, want);
             let held = e.stats().bytes_held_max;
-            prop_assert!(held <= max.max(largest), "held {} bytes of at most {} or one part, {}", held, max, largest);
+            prop_assert!(
+                held <= max.max(largest) + parked,
+                "held {} bytes of at most {} or one part, {}, and {} parked", held, max, largest, parked
+            );
         }
     }
 
@@ -625,7 +651,7 @@ mod tests {
             (0..100).map(|c| (0..10).map(|i| item(c * 10 + i, (c * 10 + i) as u64)).collect()).collect();
         let mut e = Engine::new(
             vec![Mem { run: 0, parts }, Mem { run: 1, parts: vec![vec![item(55, 0)]].into() }],
-            READ_BYTES_MAX_DEFAULT,
+            READ_ALLOC_BYTES_MAX_DEFAULT,
         );
         let mut n = 0;
         while let Some(Out::Item { .. }) = e.next().expect("in memory") {
@@ -642,7 +668,7 @@ mod tests {
         let a = vec![item(0, 0), item(1, 1), item(2, 2), item(9, 3)];
         let b = vec![item(1, 4), item(7, 5)];
         let c = vec![item(5, 6)];
-        let starts: Vec<i64> = drain(Engine::new(vec![Mem { run: 0, parts: vec![a, b, c].into() }], READ_BYTES_MAX_DEFAULT))
+        let starts: Vec<i64> = drain(Engine::new(vec![Mem { run: 0, parts: vec![a, b, c].into() }], READ_ALLOC_BYTES_MAX_DEFAULT))
             .into_iter()
             .map(|(_, i)| i.start)
             .collect();
@@ -678,7 +704,7 @@ mod tests {
             mem: Mem { run: 1, parts: vec![vec![item(2, 0)]].into() },
             fails: 2,
         };
-        let mut e = Engine::new(vec![a, b], READ_BYTES_MAX_DEFAULT);
+        let mut e = Engine::new(vec![a, b], READ_ALLOC_BYTES_MAX_DEFAULT);
         let start = |o: Option<Out>| match o {
             Some(Out::Item { item, .. }) => item.start,
             other => panic!("an item: {other:?}"),
@@ -693,7 +719,7 @@ mod tests {
     #[test]
     fn parts_out_of_order_break_the_merge_for_good() {
         let parts = vec![vec![item(5, 0)], vec![item(3, 1)]];
-        let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }], READ_BYTES_MAX_DEFAULT);
+        let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }], READ_ALLOC_BYTES_MAX_DEFAULT);
         let want = StoreError::Refused(Refused::PartsOutOfOrder { first: 3, after: 5 });
         for _ in 0..3 {
             assert_eq!(e.next().map(|_| ()).expect_err("out of order").to_string(), want.to_string());
