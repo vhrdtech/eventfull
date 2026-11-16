@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackSnapshot::items` and `ChainReader::items` give overlapping chunks' items in order of start; at damage, those before it (CORE-71).
 - Readers take extents of up to 65 536 clocks (`EXTENT_CLOCKS_MAX`); gc splits times entries by bytes (CORE-70).
 - **Breaking:** a v0.11 build takes an extent of over 64 clocks as damage: its journal is unsure, gc refuses (CORE-70).
+- **Breaking:** a v0.11 build takes `JournalKind::Straightened` as unknown: its gc refuses while a straightened run lives (CORE-71).
 
 ### Fixed
 
