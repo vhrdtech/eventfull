@@ -252,3 +252,50 @@ fn seal_model(m: &mut Model) {
         seal_model(b);
     }
 }
+
+#[test]
+fn a_big_item_out_of_order_is_held_by_the_window() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.embed_bundles = false;
+    let mut w = writer(root.path(), 6, o);
+    for s in 100..110i64 {
+        w.push(1, Tick(s), Tick(s), 0, b"small").expect("push");
+    }
+    // past the chunk byte cap on its own, and before every open item
+    let big = vec![7u8; 1 << 20];
+    w.push(1, Tick(50), Tick(50), 0, &big).expect("a big item in the window");
+    for s in 110..120i64 {
+        w.push(1, Tick(s), Tick(s), 0, b"small").expect("the track goes on");
+    }
+    let done = w.finish().expect("finish");
+    assert!(done.backfill.is_none(), "inside the window: nothing late");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let items = r.events.items(track_id(), None).expect("items").items;
+    let starts: Vec<i64> = items.iter().map(|i| i.start).collect();
+    assert_eq!(starts, std::iter::once(50).chain(100..120).collect::<Vec<_>>());
+    assert_eq!(items[0].payload, big);
+}
+
+#[test]
+fn the_byte_cap_keeps_the_window_and_fills_chunks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.embed_bundles = false;
+    let window = o.window as i64;
+    let mut w = writer(root.path(), 7, o);
+    let payload = vec![1u8; 32 << 10];
+    // each item 63 places out of order: inside the window of 64
+    let starts: Vec<i64> = (0..400i64).map(|i| if i % 64 == 63 { i - (window - 1) } else { i }).collect();
+    for s in &starts {
+        w.push(1, Tick(*s * 10), Tick(*s * 10), 0, &payload).expect("push");
+    }
+    let done = w.finish().expect("finish");
+    assert!(done.backfill.is_none(), "the window held every item");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let chunks = r.events.chunks(track_id());
+    // a 1 MiB cap and 32 KiB items: 32 to a chunk, the last one less
+    let counts: Vec<u64> = chunks.iter().map(|c| c.count).collect();
+    assert!(counts[..counts.len() - 1].iter().all(|c| *c == 32), "{counts:?}");
+    assert_eq!(counts.iter().sum::<u64>(), 400);
+}

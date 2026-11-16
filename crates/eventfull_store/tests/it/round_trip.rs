@@ -159,7 +159,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
         Err(StoreError::Refused(Refused::BadItem { why: ItemRule::TooLarge { .. }, .. }))
     ));
     drop(huge);
-    // large but within a block: a chunk of its own, after the open one
+    // large but within a block: held in the open chunk like any other item, sealed with its neighbours
     let large = noise(40 << 20, 2);
     w.push(1, Tick(3), Tick(3), 0, &large).expect("a large item");
     w.push(1, Tick(4), Tick(4), 0, b"after").expect("push");
@@ -169,7 +169,10 @@ fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
     let items = r.events.items(id, None).expect("items").items;
     let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
     assert_eq!(payloads, [b"before".as_slice(), &large, b"after"]);
-    assert_eq!(r.events.chunks(id).len(), 3, "the large item alone in its chunk");
+    assert!(
+        r.events.chunks(id).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN),
+        "every chunk fits a block"
+    );
 }
 
 #[test]

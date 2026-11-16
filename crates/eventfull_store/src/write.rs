@@ -135,6 +135,23 @@ pub struct ResultFinished {
     pub backfill: Option<Box<ResultFinished>>,
 }
 
+/// How many of the first `front` items of `open` to seal for the byte cap: the fewest whose payloads reach
+/// `chunk_bytes`, 0 when all `front` together don't.
+fn front_reaching(open: &OpenChunk, front: usize, chunk_bytes: usize) -> usize {
+    let window_bytes: usize = open.lengths.get(front..).map_or(0, |l| l.iter().map(|n| *n as usize).sum());
+    if open.payload.len().saturating_sub(window_bytes) < chunk_bytes {
+        return 0;
+    }
+    let mut bytes = 0usize;
+    for (i, n) in open.lengths.iter().take(front).enumerate() {
+        bytes += *n as usize;
+        if bytes >= chunk_bytes {
+            return i + 1;
+        }
+    }
+    front
+}
+
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
 /// not even one does.
 fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<u64> {
@@ -479,29 +496,26 @@ impl ResultWriter {
         if t.sealed_last.is_some_and(|last| start.0 < last) {
             return self.push_late(track, start, end, flags, payload);
         }
-        // an item that may not fit a block with others is checked alone and gets a chunk of its own
-        let big = lz4_max_len(payload.len()) >= self.options.chunk_bytes.min(MAX_BLOCK_LEN / 2);
-        if big {
-            if !item_fits(t.kind, start.0, end.0, flags, payload)? {
-                return Err(bad(ItemRule::TooLarge { len: payload.len() }));
-            }
-            self.seal(track)?;
+        // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
+        if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2 && !item_fits(t.kind, start.0, end.0, flags, payload)? {
+            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
-        let t = self.tracks.get(&track).expect("looked up above");
         let (_, open) = t.live.insert(start.0, end.0, flags, payload);
         self.logged_item(track, open, (start.0, end.0, flags, payload))?;
-        if big {
-            return self.seal(track);
-        }
         let t = self.tracks.get(&track).expect("looked up above");
         let chunk = self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
         let window = self.options.window as usize;
-        if open >= chunk + window {
+        // only items past the window may be sealed: the newest `window` stay open for items out of order
+        let front = open.saturating_sub(window);
+        let seal = if front >= chunk {
+            chunk
+        } else {
+            let chunk_bytes = self.options.chunk_bytes;
+            t.live.with_open(|o| front_reaching(o, front, chunk_bytes))
+        };
+        if seal > 0 {
             self.check_fast(track)?;
-            self.seal_front(track, chunk)?;
-        } else if t.live.with_open(|o| o.payload.len()) >= self.options.chunk_bytes {
-            self.check_fast(track)?;
-            self.seal_front(track, open.saturating_sub(window).clamp(1, chunk))?;
+            self.seal_front(track, seal)?;
         }
         self.flush_log_if_due()
     }

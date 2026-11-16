@@ -90,14 +90,15 @@ impl EventTrack {
         };
         let first_item = self.next_item + from as u64;
         let head = times.head.chunk_head(self.id, self.number, first_item);
+        // everything that can refuse the items passes before their chunk is written
+        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+            self.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        }
         chain.chunks += 1;
         let writer = chain.writer()?;
         // the events chain is not aligned: the chunk block goes where the piece ends now
         let offset = writer.bytes();
         writer.write_chunk(&head, &columns)?;
-        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-            self.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-        }
         for b in self.tree.take_blocks() {
             writer.defer_block(b)?;
         }
