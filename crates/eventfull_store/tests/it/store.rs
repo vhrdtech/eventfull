@@ -109,7 +109,7 @@ fn a_subscriber_sees_each_change_once() {
     );
     w.finish().expect("finish");
     assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Result { result: id, finished: true }]);
-    assert!(store.snapshot().finished.contains(&id));
+    assert!(store.snapshot().expect("snapshot").finished.contains(&id));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_store_follows_a_result_another_store_writes() {
     let changes = sub.take();
     assert!(changes.contains(&Change::Result { result: id, finished: false }), "{changes:?}");
     assert!(changes.iter().any(|c| matches!(c, Change::Track { result, .. } if *result == id)), "{changes:?}");
-    let snap = reading.snapshot();
+    let snap = reading.snapshot().expect("snapshot");
     let items = snap.results[&id].tracks[&track_id()].items(None, &cache()).expect("items").items;
     // two chunks of 4 sealed; two items open, seen only by the writer's process
     assert_eq!(items.iter().map(|i| i.start).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
@@ -166,7 +166,7 @@ fn the_watcher_thread_finds_a_new_result_by_itself() {
             break;
         }
     }
-    assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 4);
+    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 4);
     w.finish().expect("finish");
     reading.close().expect("close");
 }
@@ -191,7 +191,7 @@ fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
         std::fs::copy(&p, to.events().join(p.file_name().expect("a name"))).expect("copy");
     }
     assert!(reading.poll().expect("poll"));
-    assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 4);
+    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 4);
     w.finish().expect("finish");
 }
 
@@ -207,7 +207,7 @@ fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
     // before the sealed items: late, to the backfill result
     w.push(1, Tick(5), Tick(5), 0, b"late").expect("push");
     assert!(!store.poll().expect("poll"), "the store's own results are not followed");
-    let snap = store.snapshot();
+    let snap = store.snapshot().expect("snapshot");
     assert_eq!(snap.results.keys().copied().collect::<Vec<_>>(), [id], "the backfill result only inside its result");
     let backfill = snap.results[&id].backfill.as_ref().expect("a backfill result");
     assert_eq!(backfill.tracks[&track_id()].len(), 1);
@@ -224,7 +224,7 @@ fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
         ]
     );
     assert_eq!(
-        store.snapshot().finished,
+        store.snapshot().expect("snapshot").finished,
         [id, b].into_iter().collect(),
         "the backfill results that never came are let go"
     );
@@ -241,7 +241,9 @@ fn a_backfill_result_that_fails_to_start_leaves_nothing_behind() {
     let results = || {
         std::fs::read_dir(root.path())
             .expect("list")
-            .filter(|e| e.as_ref().expect("entry").path() != root.path().join("journal"))
+            .filter(|e| {
+                eventfull_store::layout::parse_result_dir_name(e.as_ref().expect("entry").file_name().to_str().expect("utf-8")).is_some()
+            })
             .count()
     };
     assert_eq!(results(), 1);
@@ -285,7 +287,7 @@ fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
         copy(p);
     });
     assert!(reading.poll().expect("poll"), "the next piece is there");
-    assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 12);
+    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 12);
     w.finish().expect("finish");
 }
 

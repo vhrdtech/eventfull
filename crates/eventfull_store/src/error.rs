@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use eventfull_core::{ResultId, TrackId};
 use eventfull_time::{ClockError, ClockKey};
 
 /// Why writing or reading a result failed.
@@ -31,6 +32,8 @@ pub enum StoreError {
     BlockWrite(BlockWriteError),
     /// The call breaks a rule of the writer or reader.
     Refused(Refused),
+    /// A call on the results of a store refused: pointers, deletion, gc, holds.
+    Results(ResultRefused),
 }
 
 /// Why ww_tape's block writer refused a record block.
@@ -119,6 +122,31 @@ pub enum Refused {
     UnknownOrigin,
 }
 
+/// Why a store refuses a call on its results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultRefused {
+    /// The result root holds no such result, or gc removed it.
+    NotFound { result: ResultId },
+    /// The result is deleted: no new pointer may name it.
+    Deleted { result: ResultId },
+    /// The result doesn't read: a chain failed to open, or no chain holds its run record.
+    Unreadable { result: ResultId },
+    /// The result holds no track with this id, so a pointer of the track can't name it.
+    NoTrack { result: ResultId, track: TrackId },
+    /// A current pointer of `track` names the result.
+    Pointed { result: ResultId, track: TrackId },
+    /// The run record of `by`, a result not deleted, names the result as an input.
+    Input { result: ResultId, by: ResultId },
+    /// This process writes the result.
+    Writing { result: ResultId },
+    /// More layers, tracks or holds than the limits allow.
+    TooMany,
+    /// Another gc runs on this result root.
+    GcRunning,
+    /// A hold file that doesn't read as one: gc keeps everything until it does.
+    BadHoldFile { path: std::path::PathBuf },
+}
+
 /// The rule of its track an item or a batch of samples breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemRule {
@@ -154,6 +182,7 @@ impl core::fmt::Display for StoreError {
             StoreError::Clock(e) => write!(f, "clock: {e}"),
             StoreError::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
             StoreError::Refused(r) => write!(f, "refused: {r:?}"),
+            StoreError::Results(r) => write!(f, "refused: {r:?}"),
         }
     }
 }

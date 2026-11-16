@@ -115,7 +115,7 @@ fn result_dir(root: &std::path::Path) -> eventfull_store::ResultDir {
 
 /// The items of the one result being written, as the reading store sees it now.
 fn seen(store: &Store) -> Vec<i64> {
-    let snap = store.snapshot();
+    let snap = store.snapshot().expect("snapshot");
     let Some(r) = snap.results.values().next() else { return Vec::new() };
     let Some(t) = r.tracks.get(&track_id()) else { return Vec::new() };
     t.items(None, &cache()).expect("items").items.iter().map(|i| i.start).collect()

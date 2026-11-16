@@ -10,6 +10,7 @@ mod handles;
 mod live;
 mod livelog;
 mod procs;
+mod results;
 mod round_trip;
 mod salvage;
 mod series;

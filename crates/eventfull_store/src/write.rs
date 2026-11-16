@@ -161,7 +161,7 @@ pub(crate) fn unique_nonce() -> u64 {
 /// The run record of the backfill result of result `parent`, whose run record is `run`.
 fn backfill_run(run: &RunRecordOwned, parent: ResultId) -> RunRecordOwned {
     let mut run = run.clone();
-    run.inputs.push(InputReadOwned { result: parent, tracks: Vec::new(), range: None });
+    run.inputs.push(InputReadOwned { result: parent, tracks: Vec::new() });
     run
 }
 

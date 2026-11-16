@@ -152,11 +152,22 @@ fn run_record() -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned { id: "vad".into(), version: version(), git_sha: "c0b194d".into() },
         settings: Some(typed("VadSettings", vec![0x10, 0x20])),
-        inputs: vec![InputReadOwned {
-            result: result(1),
-            tracks: vec![TrackId(5)],
-            range: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
-        }],
+        inputs: vec![
+            InputReadOwned {
+                result: result(1),
+                tracks: vec![
+                    TrackReadOwned {
+                        identity: TrackIdentityOwned::new(5, [("input".into(), "cam1".into())]).expect("unique names"),
+                        range: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
+                    },
+                    TrackReadOwned {
+                        identity: TrackIdentityOwned::new(6, []).expect("no names"),
+                        range: None,
+                    },
+                ],
+            },
+            InputReadOwned { result: result(2), tracks: vec![] },
+        ],
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
     }
@@ -209,7 +220,7 @@ fn journal() {
         JournalKindOwned::Started { result: result(1) },
         JournalKindOwned::Finished { result: result(1), complete: true },
         JournalKindOwned::SetPointer {
-            track: TrackId(5),
+            tracks: vec![TrackId(5), TrackId(6)],
             layers: vec![
                 Layer { result: result(1), range: None },
                 Layer {
@@ -222,7 +233,7 @@ fn journal() {
         JournalKindOwned::Collected { results: vec![result(0), result(3)] },
     ];
     for kind in entries {
-        rt(&JournalEntryOwned { wall: Tick(1_763_200_000_000_000_000), kind });
+        rt(&JournalEntryOwned { wall: Tick(1_763_200_000_000_000_000), lamport: 7, kind });
     }
 }
 

@@ -141,10 +141,10 @@ fn a_store_writer_refused_at_the_finish_stays_registered_and_aborts() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let h = w.add_events_track(&events_track(1)).expect("track");
     assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::TrackHeld { number: 1 }))));
-    assert_eq!(store.snapshot().results.len(), 1, "still being written");
+    assert_eq!(store.snapshot().expect("snapshot").results.len(), 1, "still being written");
     w.abort("given up").expect("abort");
     drop(h);
-    assert!(store.snapshot().results.is_empty(), "no longer being written");
+    assert!(store.snapshot().expect("snapshot").results.is_empty(), "no longer being written");
 }
 
 #[test]

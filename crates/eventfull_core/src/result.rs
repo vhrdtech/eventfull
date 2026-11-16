@@ -8,7 +8,10 @@ use ww_version::FullVersionOwned;
 #[cfg(feature = "std")]
 use ww_tape::TypedItemOwned;
 
-use crate::ids::{ResultId, TrackId};
+#[cfg(feature = "std")]
+use crate::ids::TrackIdentityOwned;
+
+use crate::ids::{ResultId, TrackId, TrackIdentity};
 use eventfull_time::ClockSpan;
 use ww_tape::TypedItem;
 
@@ -22,7 +25,7 @@ pub struct RunRecord<'i> {
     pub producer: Producer<'i>,
     /// The settings the producer declared, typed by its bundle.
     pub settings: Option<TypedItem<'i>>,
-    /// The results read, with what was read of each.
+    /// The results read, with the tracks read of each and their ranges (lineage).
     pub inputs: RefVec<'i, InputRead<'i>>,
     /// The range the result covers, on a named clock; none for "all of what the inputs hold".
     pub covers: Option<ClockSpan>,
@@ -41,13 +44,22 @@ pub struct Producer<'i> {
     pub git_sha: &'i str,
 }
 
-/// One input of a run: a result and, optionally, which of its tracks over which range.
+/// One input of a run: a result and each of its tracks the run read, with the range read.
+///
+/// A result named here is kept by gc while the result naming it is not deleted.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct InputRead<'i> {
     pub result: ResultId,
-    /// The tracks read; empty for all of them.
-    pub tracks: RefVec<'i, TrackId>,
-    /// The range read; none for all of it.
+    /// The tracks read; empty when the run read none of its items (a backfill result names the result it is the
+    /// backfill of).
+    pub tracks: RefVec<'i, TrackRead<'i>>,
+}
+
+/// One track a run read: its identity and the range read.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct TrackRead<'i> {
+    pub identity: TrackIdentity<'i>,
+    /// The range read, on a named clock; none for all of the track.
     pub range: Option<ClockSpan>,
 }
 
@@ -74,11 +86,12 @@ pub struct ResultManifest<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct ChainEntry<'i> {
     pub chain: ChainRef,
-    /// The events chain's tracks; empty for a series chain, whose one track the chain names.
+    /// The shared chain's tracks: events, spans and the series slow enough to share it; empty for a series track's
+    /// own chain, whose one track the chain names.
     pub tracks: RefVec<'i, TrackId>,
 }
 
-/// Which chain of a result: the one of its event and span tracks, or a series track's own.
+/// Which chain of a result: the shared one (event and span tracks, slow series), or a high-rate series track's own.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u4)]
 pub enum ChainRef {
     Events,

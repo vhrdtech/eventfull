@@ -9,9 +9,14 @@ use crate::ids::{ResultId, TrackId};
 use eventfull_time::{ClockSpan, Tick};
 
 /// One entry of a store journal. `wall` is nanoseconds since the Unix epoch on the writing machine.
+///
+/// Every session writes its own journal file; readers merge them. `lamport` is larger than that of every entry the
+/// writing session had read when it wrote this one, so of two pointer changes of one track the one with the larger
+/// `(lamport, session, place in its file)` wins on every machine.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct JournalEntry<'i> {
     pub wall: Tick,
+    pub lamport: u64,
     pub kind: JournalKind<'i>,
 }
 
@@ -22,9 +27,14 @@ pub enum JournalKind<'i> {
     Started { result: ResultId },
     /// The result's finish record is written.
     Finished { result: ResultId, complete: bool },
-    /// The layers of a track identity's current pointer, oldest first; the newest layer wins over its range (Q8).
-    SetPointer { track: TrackId, layers: RefVec<'i, Layer> },
-    /// The result is deleted: no pointer layer names it any more, gc may remove its files.
+    /// The layers of the current pointer of each of `tracks` (track identities), oldest first; the newest layer wins
+    /// over its range (Q8). No layers: the tracks have no current result.
+    SetPointer {
+        tracks: RefVec<'i, TrackId>,
+        layers: RefVec<'i, Layer>,
+    },
+    /// The result is deleted: gc may remove its files once no pointer layer and no input of a result not deleted
+    /// names it.
     Deleted { result: ResultId },
     /// gc removed the files of these deleted results.
     Collected { results: RefVec<'i, ResultId> },

@@ -33,7 +33,7 @@ pub use eventfull_time::{
 pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
 pub use journal::{JournalEntry, JournalKind, Layer};
 pub use media::{Frame, MediaRef, MediaStream};
-pub use result::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, ResultManifest, RunRecord, StoreNote};
+pub use result::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, ResultManifest, RunRecord, StoreNote, TrackRead};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]
@@ -45,7 +45,7 @@ pub use journal::{JournalEntryOwned, JournalKindOwned};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
-pub use result::{AbortOwned, ChainEntryOwned, InputReadOwned, ProducerOwned, ResultManifestOwned, RunRecordOwned};
+pub use result::{AbortOwned, ChainEntryOwned, InputReadOwned, ProducerOwned, ResultManifestOwned, RunRecordOwned, TrackReadOwned};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 

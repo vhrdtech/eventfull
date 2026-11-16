@@ -260,7 +260,23 @@ the note says so.
   `Store::memory` (a `TapeWriter` over memory).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill result made with the first one, whose run record names the live result as its input; at most
-  `BACKFILL_DEPTH_MAX` levels (`write.rs`). Layering it over the live result is piece 8 (current pointers).
+  `BACKFILL_DEPTH_MAX` levels (`write.rs`). A pointer can name both as layers (CORE-66); the merge of layers on
+  read is P2555#13nov-1920g.
+- ✅ **CORE-66 result-pointers**: current pointers of whole results in the store journal (R2). Each session's
+  journal entry carries a lamport; the store merges all sessions' journals so the largest `(lamport, session,
+  place)` wins per track, in any read order (`journal.rs`). `Store::set_pointer` sets the layers of many tracks,
+  `Store::set_current` makes a result the one layer of every track it holds (a rerun); both hold each result,
+  check it reads and holds the tracks, and refuse a deleted one (`pointers.rs`). Run records list each track read
+  with its identity and range (`TrackRead`); `Store::run_record` reads one back. Result ids are the record hash
+  plus a nonce, 0 in deterministic mode (`ResultOptions::live`). Snapshots carry the pointers; subscribers get
+  `Change::Journal` (`tests/it/results.rs`). Layers with ranges are stored as given; merging them is
+  P2555#13nov-1920g.
+- ✅ **CORE-67 result-gc**: `Store::delete` marks a result deleted; `Store::gc` removes deleted results' folders,
+  keeping one a pointer names, one an input of a result not deleted names, one a session holds or this process
+  writes (`GcReport`, `Kept`). Reads hold their results across processes: a lock file and a hold list per session
+  (`holds.rs`); `Store::read_result`, `Store::snapshot`, `Store::hold` and writers (their inputs too) hold. gc runs
+  under `gc.lock`, moves a folder aside, reads holds and the journal again, then removes or restores it; a folder
+  left aside and a gone session's holds are taken up by the next gc (`gc.rs`). Anchors keep no result (R3).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
