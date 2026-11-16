@@ -7,6 +7,8 @@ timeline row. Workloads come from `eventfull_datagen`; real captures are read fr
 
 ```sh
 cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
+cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
+cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -19,3 +21,7 @@ over 8 lanes) instead.
 
 Every codec is checked against the raw sequence before it is timed; `cargo test -p eventfull_benchmarks` runs the
 same checks on small workloads.
+
+`series-ingest SCRATCH` times one high-rate series through its `SeriesWriter` (complex i16 and i32, raw and delta
+codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the
+level-0 summary nodes of complex i16 against ww_tape's `SeriesSummaries::push` on the same data.

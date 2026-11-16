@@ -9,6 +9,8 @@
 //!   where the CPU has the features.
 //!   On aarch64, hand-written NEON kernels (horizontal, interleaved) instead.
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
+//! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
+//! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
@@ -18,12 +20,14 @@ mod codec;
 mod data;
 mod live;
 mod render;
+mod series_ingest;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
 mod store_live;
+mod summary_kernel;
 mod track;
 
 use codec::*;
@@ -364,6 +368,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("render") => render::run(),
+        Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
+        Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {
