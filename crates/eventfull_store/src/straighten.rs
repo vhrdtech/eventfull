@@ -11,12 +11,16 @@
 
 use std::num::NonZeroUsize;
 
-use eventfull_core::{RunId, StoreNote, TrackId};
+use std::path::PathBuf;
+
+use eventfull_core::{ChainRef, RunId, StoreNote, TrackId};
 use eventfull_time::Tick;
 use ww_tape::TrackKindOwned;
 
 use crate::error::{RunRefused, StoreError};
+use crate::layout::RunDir;
 use crate::pointers::{backfill_of, run_of};
+use crate::read::RunReader;
 use crate::store::Store;
 use crate::timeline::TrackState;
 use crate::write::{RunFinished, RunOptions};
@@ -64,6 +68,9 @@ impl Store {
         let mut events = Vec::new();
         let mut series_left: Vec<TrackId> = index.reader.series.keys().copied().collect();
         let mut backfilled = false;
+        let runs = &self.inner.roots.runs;
+        check_whole(&index.reader, &RunDir::new(runs, run))?;
+        let mut checked = vec![run];
         for def in described.tracks.values() {
             let id = crate::describe::track_def_id(def);
             if matches!(def.kind, TrackKindOwned::Series(_)) {
@@ -76,6 +83,13 @@ impl Store {
                     TrackState::Present => backfilled |= sources.len() > 1,
                     TrackState::Partial { backfill, .. } => return refused(RunRefused::Unreadable { run: backfill }),
                     TrackState::Missing(_) => return refused(RunRefused::Unreadable { run }),
+                }
+                // a backfill run's lost piece gives no hole to a read: its files are checked whole, as the run's
+                for s in sources {
+                    if !checked.contains(&s) {
+                        check_whole(&self.inner.run_index(s)?.reader, &RunDir::new(runs, s))?;
+                        checked.push(s);
+                    }
                 }
             }
             events.push((def, track));
@@ -130,4 +144,33 @@ impl Store {
             }
         }
     }
+}
+
+/// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
+/// first to a finished end, nothing damaged. A prefix read passes over a piece whose index doesn't read, so a read
+/// of the run's items alone would not see it gone.
+fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
+    let run = dir.id();
+    let folder = |c: &ChainRef| match c {
+        ChainRef::Series(id) => dir.series(*id),
+        ChainRef::Events | ChainRef::Unknown(_) => dir.events(),
+    };
+    let not_whole = |path: PathBuf| Err(StoreError::Runs(RunRefused::NotWhole { run, path }));
+    if let Some(c) = r.missing.first().or(r.failed.first().map(|(c, _)| c)) {
+        return not_whole(folder(c));
+    }
+    let chains = std::iter::once((ChainRef::Events, &r.events)).chain(r.series.iter().map(|(id, c)| (ChainRef::Series(*id), c)));
+    for (chain, c) in chains {
+        let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_else(|| folder(&chain));
+        if let Some(d) = c.damage().first() {
+            return not_whole(piece(d.source));
+        }
+        if let Some((source, _)) = c.unread().first() {
+            return not_whole(piece(*source));
+        }
+        if !c.report().is_whole() || c.finish_state().is_none() {
+            return not_whole(folder(&chain));
+        }
+    }
+    Ok(())
 }

@@ -336,7 +336,8 @@ the note says so.
   unchanged: append time per item equal to main's within run-to-run noise. `Store::straighten`, a call the application makes on the
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record with the next nonce, its clocks, maps and track definitions, and `StoreNote::Straightened`.
-  Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
+  It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
+  file). Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
   (`straighten.rs`, `tests/it/straighten.rs`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)

@@ -1,7 +1,7 @@
 //! Straighten: a run and its backfill run written again as one ordered run, on the user's command.
 
 use eventfull_core::{Ends, EventsDef, RunRecordOwned};
-use eventfull_store::{ReadMode, RunReader, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
+use eventfull_store::{ReadMode, RunDir, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -15,7 +15,11 @@ fn open(root: &std::path::Path, n: u64) -> Store {
 
 /// A run of one spans track holding `items` pushed in the order given; the writer, not finished.
 fn begin(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> common::W<eventfull_store::StoreWriter> {
-    let mut w = common::W::new(store.begin_run(record, options(4, 1)).expect("begin"));
+    begin_with(store, record, options(4, 1), items)
+}
+
+fn begin_with(store: &Store, record: &RunRecordOwned, o: RunOptions, items: &[(i64, i64)]) -> common::W<eventfull_store::StoreWriter> {
+    let mut w = common::W::new(store.begin_run(record, o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
     for (i, (s, e)) in items.iter().enumerate() {
@@ -103,4 +107,57 @@ fn a_run_being_written_or_a_backfill_run_is_refused() {
         refused(store.straighten(backfill).expect_err("a backfill run")),
         RunRefused::IsBackfill { run: backfill, of: main }
     );
+}
+
+/// Rising items with every fifth one far back, in a run cut into a piece every two chunks: the run and its backfill
+/// run both have several pieces.
+fn many_pieces(store: &Store) -> (eventfull_core::RunId, eventfull_core::RunId) {
+    let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let mut o = options(4, 1);
+    o.cut.chunks = 2;
+    let mut w = begin_with(store, &common::run_record(1), o, &items);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    (main, done.backfill.as_ref().expect("a backfill run").dir.id())
+}
+
+/// The middle piece of `run`'s events chain overwritten with zeros: its index doesn't read, so a prefix read passes
+/// over it without a hole.
+fn trash_middle_piece(root: &std::path::Path, run: eventfull_core::RunId) -> std::path::PathBuf {
+    let dir = RunDir::new(root, run).events();
+    let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
+    pieces.sort();
+    assert!(pieces.len() >= 3, "{} pieces", pieces.len());
+    let middle = pieces[pieces.len() / 2].clone();
+    let len = std::fs::metadata(&middle).expect("piece").len();
+    std::fs::write(&middle, vec![0u8; len as usize]).expect("trashed");
+    middle
+}
+
+#[test]
+fn a_run_or_backfill_run_with_a_lost_piece_is_not_straightened() {
+    for which in ["run", "backfill run"] {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = open(root.path(), 1);
+        let (main, backfill) = many_pieces(&store);
+        store.close().expect("close");
+        let lost = if which == "run" { main } else { backfill };
+        let piece = trash_middle_piece(root.path(), lost);
+        let store = open(root.path(), 2);
+        match refused(store.straighten(main).expect_err(which)) {
+            RunRefused::NotWhole { run, path } => {
+                assert_eq!(run, lost, "{which}");
+                assert!(path == piece || path == piece.parent().expect("chain folder"), "{which}: {}", path.display());
+            }
+            other => panic!("{which}: {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_dir(root.path())
+                .expect("list")
+                .filter(|e| RunDir::at(&e.as_ref().expect("entry").path()).is_some())
+                .count(),
+            2,
+            "{which}: nothing written"
+        );
+    }
 }

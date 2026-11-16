@@ -152,6 +152,9 @@ pub enum RunRefused {
     /// The run is still written, here or by another process, or its files are not finished: a straighten reads a
     /// finished run.
     NotFinished { run: RunId },
+    /// A chain of the run doesn't read whole: `path`, a piece file or a chain folder, is damaged, missing, unlinked
+    /// or not finished. A straighten copies every item or none.
+    NotWhole { run: RunId, path: std::path::PathBuf },
     /// The run is the backfill run of run `of`: straighten `of`, which reads it.
     IsBackfill { run: RunId, of: RunId },
     /// The run is not deleted: only a deleted run is collected.
