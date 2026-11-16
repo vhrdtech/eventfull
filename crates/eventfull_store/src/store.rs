@@ -474,6 +474,27 @@ impl Store {
         Ok(HeldRun { reader, _hold: hold })
     }
 
+    /// Recover run `id` of the run root, whose writer stopped before the finish, as [RunWriter::recover] does with
+    /// `options` (the ones it was written with), and journal it finished, not complete. A user's command: it appends
+    /// to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
+    pub fn recover(&self, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+        if self.inner.writes(id) {
+            return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
+        }
+        // gc leaves the files in place while they are written
+        let hold = self.inner.holds.take(id)?;
+        let done = RunWriter::recover(&self.inner.roots.runs, id, options)?;
+        let extent = self.inner.extent_of(id);
+        self.inner.lock_runs().insert(id, Entry::Finished);
+        drop(hold);
+        self.inner.hub.raise();
+        self.inner.journal(JournalKindOwned::Finished { run: id, complete: false })?;
+        if let Some(e) = extent {
+            self.inner.journal(e)?;
+        }
+        Ok(done)
+    }
+
     /// Hold run `id`: this store's gc leaves its files in place while the hold lives.
     pub fn hold(&self, id: RunId) -> Result<Hold, StoreError> {
         self.inner.holds.take(id)

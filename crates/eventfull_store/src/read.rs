@@ -191,7 +191,7 @@ where
     }
 }
 
-fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
+pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
     StoreError::Read(Box::new(e))
 }
 

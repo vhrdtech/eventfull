@@ -150,6 +150,11 @@ pub enum RunRefused {
     Live { run: RunId },
     /// More layers or tracks than the limits allow.
     TooMany,
+    /// A writer, in this process or another, still writes the run: only a run whose writer stopped is recovered.
+    Writing { run: RunId },
+    /// Recovering the run would drop bytes of the piece at `path` that a reader may take: past where the piece stops
+    /// reading there is more than one block cut off by the end (damage with data after it). A salvage read takes them.
+    WouldDrop { run: RunId, path: std::path::PathBuf },
     /// Another opener, in this process or another, has the run root open, or runs gc on it: files are collected
     /// only by the one opener of a root.
     InUse,

@@ -11,6 +11,7 @@ mod handles;
 mod live;
 mod livelog;
 mod procs;
+mod recover;
 mod round_trip;
 mod runs;
 mod salvage;

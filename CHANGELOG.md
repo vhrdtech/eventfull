@@ -10,7 +10,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `RunWriter::recover`, `Store::recover`: end a stopped writer's run, its logged items sealed, aborted (CORE-72).
+
 ### Changed
+
+- A run being written holds `writer.lock` in its folder until the finish (CORE-72).
 
 - Each chain of a run is written by ww_tape's `PieceChain`; eventfull_store keeps no chain logic (CORE-72).
 

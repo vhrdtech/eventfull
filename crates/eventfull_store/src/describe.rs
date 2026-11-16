@@ -164,6 +164,57 @@ impl DescribeState {
         Ok(s)
     }
 
+    /// The state of run `run` as its files hold it, to go on writing after its writer stopped: `shared` the describe
+    /// records of the shared chain (each once, any order), `own` each series chain's own track definition by number.
+    /// Every chain has written all of it.
+    pub fn from_records<'a>(
+        run: RunId,
+        shared: impl IntoIterator<Item = &'a [u8]>,
+        own: impl IntoIterator<Item = (u32, &'a [u8])>,
+    ) -> Result<Self, StoreError> {
+        let mut s = DescribeState {
+            common: Vec::new(),
+            tracks: BTreeMap::new(),
+            clocks: Numbers::default(),
+            run,
+            manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
+            added: Vec::new(),
+        };
+        for bytes in shared {
+            match DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+                DescribeOwned::Track(t) => {
+                    s.tracks.insert(t.number.0, (Scope::Events, bytes.to_vec()));
+                }
+                DescribeOwned::Item(item) if is_eventfull(&item, MANIFEST_PATH) => {
+                    let m = RunManifestOwned::from_ww_bytes_owned(&item.value).map_err(StoreError::Encode)?;
+                    for c in m.chains {
+                        let ids = s.manifest.entry(c.chain).or_default();
+                        for t in c.tracks {
+                            if !ids.contains(&t) {
+                                ids.push(t);
+                            }
+                        }
+                    }
+                }
+                DescribeOwned::Clock(c) => {
+                    s.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.0);
+                    s.common.push(bytes.to_vec());
+                }
+                // a series chain's own: its whole sets add it
+                DescribeOwned::Layout(_) => {}
+                _ => s.common.push(bytes.to_vec()),
+            }
+        }
+        for (number, bytes) in own {
+            let DescribeOwned::Track(t) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? else {
+                return Err(StoreError::Refused(Refused::WrongKind { number }));
+            };
+            s.manifest.entry(ChainRef::Series(track_def_id(&t))).or_default();
+            s.tracks.insert(number, (Scope::Series(number), bytes.to_vec()));
+        }
+        Ok(s)
+    }
+
     /// Additions so far: a chain that wrote up to this many has written everything.
     pub fn len(&self) -> usize {
         self.added.len()

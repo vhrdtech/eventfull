@@ -1,0 +1,281 @@
+//! Recovery of a run whose writer stopped: every item a reader takes of it is sealed, and the run ends aborted.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use eventfull_store::recover::RECOVERED_REASON;
+use eventfull_store::{EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, StoreError};
+use eventfull_time::Tick;
+use ww_tape::FinishState;
+
+use crate::live::{options, track_id, writer};
+
+const LATENCY: Duration = Duration::from_millis(50);
+
+/// Options of a writer whose live log runs on a clock the test moves, a piece cut every `cut` chunks.
+fn logged_options(clock: &Arc<AtomicU64>, cut: u64) -> RunOptions {
+    let mut o = options(8, 0);
+    o.cut.chunks = cut;
+    o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) });
+    o
+}
+
+/// Write `n` items to track 1, each logged before the next, and stop without a finish; the items written.
+fn stopped(root: &Path, seed: u64, n: i64, o: RunOptions, clock: &AtomicU64) -> (RunDir, Vec<EventItem>) {
+    let mut w = writer(root, seed, o);
+    for i in 0..n {
+        w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8; 5]).expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
+    let dir = w.dir().clone();
+    drop(w);
+    (dir, want)
+}
+
+/// The sealed items of track 1; none where a piece cut in its head never described it.
+fn sealed(r: &RunReader) -> Vec<EventItem> {
+    match r.events.items(track_id(), None) {
+        Ok(read) => read.items,
+        Err(StoreError::Refused(eventfull_store::Refused::UnknownTrackId { .. })) => Vec::new(),
+        Err(e) => panic!("items: {e:?}"),
+    }
+}
+
+/// Every item a prefix read takes of the run: its chunks, then what the live log holds past them.
+fn read_all(dir: &RunDir) -> Vec<EventItem> {
+    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+    let mut items = sealed(&r);
+    if let Some((first, open)) = r.events.unsealed(track_id()) {
+        open.items(first, None, &mut items);
+    }
+    items
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("folder");
+    for e in std::fs::read_dir(from).expect("list") {
+        let e = e.expect("entry");
+        let dest = to.join(e.file_name());
+        if e.file_type().expect("type").is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), &dest).expect("copy");
+        }
+    }
+}
+
+/// The unfinished piece of the events chain.
+fn partial(dir: &RunDir) -> std::path::PathBuf {
+    let files = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
+    files
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "partial"))
+        .expect("an unfinished piece")
+}
+
+/// Offsets of the block boundaries of the unaligned piece `bytes`.
+fn boundaries(bytes: &[u8]) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = vec![0];
+    while let Some(rest) = bytes.get(at..) {
+        let Ok(len) = ww_tape::block_len(rest) else { break };
+        if at + len > bytes.len() {
+            break;
+        }
+        at += len;
+        out.push(at);
+    }
+    out
+}
+
+fn assert_recovered(dir: &RunDir, want: &[EventItem]) {
+    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.finish_state(), Some(FinishState::Aborted));
+    assert_eq!(r.events.described().abort.as_ref().map(|a| a.reason.as_str()), Some(RECOVERED_REASON));
+    assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
+    assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
+    let report = r.events.report();
+    assert!(report.links.iter().all(|l| *l == ww_tape::piece::ChainLink::Linked), "{report:?}");
+    assert_eq!(sealed(&r), want);
+}
+
+#[test]
+fn a_stopped_run_recovers_with_every_item_it_logged() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 3);
+    let (dir, want) = stopped(root.path(), 41, 60, o.clone(), &clock);
+    assert_eq!(read_all(&dir), want, "the log holds every item");
+    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    assert_eq!(done.state, FinishState::Aborted);
+    assert_recovered(&dir, &want);
+    assert!(
+        matches!(
+            RunWriter::recover(root.path(), dir.id(), &o),
+            Err(StoreError::Refused(eventfull_store::Refused::Ended))
+        ),
+        "a recovered run has nothing left to recover"
+    );
+}
+
+#[test]
+fn a_run_killed_at_every_block_boundary_recovers_what_a_reader_took() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 0);
+    let (dir, want) = stopped(root.path(), 42, 40, o.clone(), &clock);
+    let bytes = std::fs::read(partial(&dir)).expect("piece");
+    let ends = boundaries(&bytes);
+    assert!(ends.len() > 10, "a piece of many blocks");
+    let mut whole = 0;
+    for &end in &ends {
+        // cut at the boundary, and inside the next block as a torn write leaves it
+        for cut in [end, end + 7] {
+            if cut > bytes.len() {
+                continue;
+            }
+            let scratch = tempfile::tempdir().expect("scratch");
+            let copy = RunDir::new(scratch.path(), dir.id());
+            copy_dir(dir.path(), copy.path());
+            std::fs::write(partial(&copy), &bytes[..cut]).expect("cut");
+            let before = read_all(&copy);
+            let described = RunReader::open(&copy, ReadMode::Prefix).expect("open").events.described().run.is_some();
+            let recovered = RunWriter::recover(scratch.path(), dir.id(), &o);
+            if !described {
+                // cut inside the first describe set: no run record to finish the run with, and nothing to lose
+                assert!(before.is_empty());
+                assert!(matches!(recovered, Err(StoreError::Runs(RunRefused::Unreadable { .. }))), "{recovered:?}");
+                continue;
+            }
+            recovered.unwrap_or_else(|e| panic!("recover at {cut}: {e:?}"));
+            assert_recovered(&copy, &before);
+            if before == want {
+                whole += 1;
+            }
+        }
+    }
+    assert!(whole >= 1, "the uncut piece recovers every item written");
+}
+
+#[test]
+fn a_run_being_written_is_not_recovered() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 43, options(8, 0));
+    w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
+    let id = w.dir().id();
+    assert!(matches!(
+        RunWriter::recover(root.path(), id, &options(8, 0)),
+        Err(StoreError::Runs(RunRefused::Writing { run })) if run == id
+    ));
+    w.finish().expect("finish");
+}
+
+#[test]
+fn damage_with_data_after_it_is_not_dropped() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 0);
+    let (dir, _) = stopped(root.path(), 44, 40, o.clone(), &clock);
+    let path = partial(&dir);
+    let mut bytes = std::fs::read(&path).expect("piece");
+    let ends = boundaries(&bytes);
+    let mid = ends[ends.len() / 2] + 20;
+    bytes[mid] ^= 0xff;
+    std::fs::write(&path, &bytes).expect("damaged");
+    assert!(matches!(
+        RunWriter::recover(root.path(), dir.id(), &o),
+        Err(StoreError::Runs(RunRefused::WouldDrop { .. }))
+    ));
+    assert_eq!(std::fs::read(&path).expect("piece"), bytes, "nothing is cut off");
+}
+
+#[test]
+fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = logged_options(&clock, 2);
+    o.chunk_bytes = 4096;
+    let mut w = writer(root.path(), 45, o.clone());
+    let volts = crate::series::voltage();
+    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
+        .expect("series");
+    let values = crate::series::wave_i32(20_000, 3);
+    for (i, part) in values.chunks(1000).enumerate() {
+        w.push_samples(10, part).expect("samples");
+        w.push(1, Tick(i as i64 * 7), Tick(i as i64 * 7), 0, b"ev").expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
+    let dir = w.dir().clone();
+    drop(w);
+    let volts_id = eventfull_store::describe::track_def_id(&volts);
+    let before = RunReader::open(&dir, ReadMode::Prefix).expect("open").series[&volts_id]
+        .samples::<i32>(volts_id, None)
+        .expect("samples")
+        .runs;
+    assert!(!before.is_empty(), "sealed samples before the stop");
+    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    assert_eq!(done.series.len(), 1, "the series chain ended too");
+    assert_recovered(&dir, &want);
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let v = &r.series[&volts_id];
+    assert_eq!(v.finish_state(), Some(FinishState::Aborted));
+    assert_eq!(v.described().abort.as_ref().map(|a| a.reason.as_str()), Some(RECOVERED_REASON));
+    let after = v.samples::<i32>(volts_id, None).expect("samples");
+    assert_eq!((after.runs, after.stopped), (before, None), "the sealed samples stay");
+}
+
+#[test]
+fn a_store_recovers_a_run_another_session_left_and_journals_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let roots = eventfull_store::StoreRoots { runs: root.path().join("runs"), user: root.path().join("user") };
+    let session = |n| eventfull_store::StoreOptions {
+        session: Some(n),
+        ..eventfull_store::StoreOptions::deterministic()
+    };
+    let first = eventfull_store::Store::open(roots.clone(), session(1)).expect("open");
+    let mut w = crate::common::W::new(first.begin_run(&crate::common::run_record(46), options(8, 0)).expect("begin"));
+    w.add_clock(&crate::common::clock(crate::common::HOST, "host")).expect("clock");
+    let def = crate::common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    for i in 0..20 {
+        w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
+    }
+    let id = w.dir().id();
+    assert!(
+        matches!(first.recover(id, &options(8, 0)), Err(StoreError::Runs(RunRefused::Writing { .. }))),
+        "the store writing it refuses"
+    );
+    // the writer stops without a finish, its store with it
+    drop(w);
+    drop(first);
+    let second = eventfull_store::Store::open(roots.clone(), session(2)).expect("open");
+    let done = second.recover(id, &options(8, 0)).expect("recover");
+    assert_eq!(done.state, FinishState::Aborted);
+    assert!(second.snapshot().expect("snapshot").finished.contains(&id));
+    let journal = second.journal().expect("journal");
+    let finished = journal.sessions[&2]
+        .iter()
+        .any(|e| e.kind == eventfull_core::JournalKindOwned::Finished { run: id, complete: false });
+    assert!(finished, "{journal:?}");
+    assert_eq!(sealed(&second.read_run(id).expect("read")), first_sixteen(), "the sealed chunks stay");
+}
+
+/// The items of the two chunks of 8 a writer of 20 items with chunks of 8 sealed.
+fn first_sixteen() -> Vec<EventItem> {
+    (0..16)
+        .map(|i| EventItem {
+            ordinal: i as u64,
+            start: i,
+            end: i,
+            flags: 0,
+            payload: b"x".to_vec(),
+            suspect: false,
+        })
+        .collect()
+}

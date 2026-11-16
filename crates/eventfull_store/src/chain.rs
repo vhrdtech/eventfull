@@ -52,6 +52,30 @@ impl Chain {
         Ok(Chain { scope, pieces: Some(pieces), full_due: true, seen: 0, full_at: 0 })
     }
 
+    /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]), every addition
+    /// of the describe state up to `seen` written. None when its last piece ended already.
+    pub(crate) fn resume(
+        sinks: &Sinks,
+        dir: &Path,
+        scope: Scope,
+        id: RunId,
+        number: u64,
+        options: &RunOptions,
+        seen: usize,
+    ) -> Result<Option<Self>, StoreError> {
+        match PieceChain::resume_on(*sinks, dir, id.to_tape(), number, chain_options(scope, options)) {
+            Ok((pieces, _)) => Ok(Some(Chain {
+                scope,
+                pieces: Some(pieces),
+                full_due: false,
+                seen,
+                full_at: seen,
+            })),
+            Err(ww_tape::WriteError::Ended(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// A chain that ended: every write is refused.
     pub(crate) fn ended(scope: Scope) -> Self {
         Chain { scope, pieces: None, full_due: false, seen: 0, full_at: 0 }

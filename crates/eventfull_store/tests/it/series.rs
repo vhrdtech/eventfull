@@ -477,7 +477,11 @@ fn own_chains_past_the_limit_are_refused() {
     w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
     let e = w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect_err("past the limit");
     assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
-    assert_eq!(std::fs::read_dir(w.dir().path()).expect("list").count(), 2, "no chain folder for the refused track");
+    let chains = std::fs::read_dir(w.dir().path())
+        .expect("list")
+        .filter(|e| e.as_ref().is_ok_and(|e| e.path().is_dir()))
+        .count();
+    assert_eq!(chains, 2, "no chain folder for the refused track");
     w.push_samples(10, &wave_i32(100, 1)).expect("the first goes on");
     w.chain = eventfull_store::SeriesChain::Shared;
     w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16))

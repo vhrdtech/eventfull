@@ -29,6 +29,7 @@ pub mod notify;
 pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
+pub mod recover;
 mod series;
 mod series_writer;
 mod sink;

@@ -58,6 +58,7 @@ use crate::events::{EventTrack, EventsWriter};
 use crate::layout::RunDir;
 use crate::live::{LiveRun, LogAt, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
+use crate::recover::writer_lock;
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sink::Sinks;
@@ -269,7 +270,7 @@ impl Core {
     }
 
     /// End the shared chain's current piece and start the next, its summaries started again.
-    fn cut(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
         self.end_summaries()?;
         self.chain.cut(!self.sticky.is_empty())?;
         self.piece = Arc::new(PieceLoc { seq: self.chain.seq(), ..PieceLoc::clone(&self.piece) });
@@ -318,9 +319,38 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run was finished or aborted: a handle still out refuses every call
     pub ended: AtomicBool,
+    /// The run's writer lock ([writer_lock]), held while this writer lives; None in memory
+    lock: Option<std::fs::File>,
 }
 
 impl Shared {
+    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`.
+    pub(crate) fn new(
+        dir: RunDir,
+        sinks: Sinks,
+        options: RunOptions,
+        run: RunRecordOwned,
+        depth: u8,
+        core: Core,
+        lock: Option<std::fs::File>,
+    ) -> Self {
+        Shared {
+            live: LiveRun::new(dir.id()),
+            dir,
+            sinks,
+            options,
+            run,
+            depth,
+            describe_len: AtomicUsize::new(core.describe.len()),
+            core: Mutex::new(core),
+            log: Mutex::default(),
+            backfill: Mutex::default(),
+            parked: Mutex::default(),
+            ended: AtomicBool::new(false),
+            lock,
+        }
+    }
+
     pub fn core(&self) -> MutexGuard<'_, Core> {
         self.core
             .lock()
@@ -529,10 +559,15 @@ impl Shared {
         Ok(())
     }
 
+    /// Park recovered events track `t`: [Self::end] seals it.
+    pub(crate) fn park_events(&self, t: EventTrack) {
+        self.park(t.number, Parked::Events(Box::new(t)));
+    }
+
     /// Seal everything and end the run in `state`, `reason` in every chain's describe records when aborted.
     /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
     /// with what it sealed and refuses every later call.
-    fn end(&self, state: FinishState, reason: Option<&str>) -> Result<RunFinished, StoreError> {
+    pub(crate) fn end(&self, state: FinishState, reason: Option<&str>) -> Result<RunFinished, StoreError> {
         self.check_open()?;
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
         let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
@@ -578,6 +613,9 @@ impl Shared {
         }
         let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
         let events = chain.finish(state)?;
+        if self.lock.is_some() {
+            crate::recover::remove_writer_lock(&self.dir)?;
+        }
         Ok(RunFinished { dir: self.dir.clone(), state, events, series, backfill })
     }
 }
@@ -624,7 +662,7 @@ impl RunWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
-        let made = Self::start_in(sinks, dir.clone(), run, options, backfill);
+        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, backfill, lock));
         if made.is_err() {
             // the folder is this call's own: a later try makes it again
             std::fs::remove_dir_all(dir.path()).ok();
@@ -639,6 +677,7 @@ impl RunWriter {
         run: &RunRecordOwned,
         options: RunOptions,
         backfill: Option<(RunId, u8)>,
+        lock: std::fs::File,
     ) -> Result<Self, StoreError> {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
@@ -659,20 +698,7 @@ impl RunWriter {
             own_chains: 0,
         };
         core.flush_describe()?;
-        let shared = Shared {
-            dir,
-            sinks: *sinks,
-            options,
-            run: run.clone(),
-            depth,
-            live: LiveRun::new(id),
-            describe_len: AtomicUsize::new(core.describe.len()),
-            core: Mutex::new(core),
-            log: Mutex::default(),
-            backfill: Mutex::default(),
-            parked: Mutex::default(),
-            ended: AtomicBool::new(false),
-        };
+        let shared = Shared::new(dir, *sinks, options, run.clone(), depth, core, Some(lock));
         Ok(RunWriter { shared: Arc::new(shared) })
     }
 
@@ -748,6 +774,20 @@ impl RunWriter {
     /// in the files: a live writer's flush. A handle seals its own track ([EventsWriter::seal], [SeriesWriter::seal]).
     pub fn seal_all(&self) -> Result<(), StoreError> {
         self.shared.seal_parked()
+    }
+
+    /// Recover the run `id` under `root` whose writer stopped before the finish (a crash, a kill): each chain's
+    /// unfinished piece reopened, the items the live log holds past each events track's last chunk sealed into chunks,
+    /// the run ended aborted with [RECOVERED_REASON](crate::recover::RECOVERED_REASON). `options` are the ones the run
+    /// was written with. A user's command: it appends to the run's files, see [recover](crate::recover).
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
+    /// [RunRefused::WouldDrop](crate::RunRefused::WouldDrop) where recovering would drop data a reader may take, and
+    /// [Refused::Ended] for a run whose chains all ended.
+    pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+        crate::recover::recover(&ww_tape::Files, root, id, options)
     }
 
     /// Seal everything and end the run as complete: every piece of every chain finished, the last ones renamed to

@@ -259,14 +259,21 @@ the note says so.
   (50 ms by default, `RunWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
   run whose writer stopped (`tests/it/livelog.rs`). Two processes (`tests/it/procs.rs`): a reader follows each
   item (31 ms worst measured), a writer killed with SIGKILL loses only what its log had not written. A reader at 60
-  frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Still to come here, both
-  waiting on ww_tape (P2401#15nov-2301): recovery replay (`TapeWriter::resume` keeps each chain's good prefix, the
-  writer's state is rebuilt from its entries, and `ChainReader::unsealed` items go back into the open chunks), and
-  `Store::memory` (a `TapeWriter` over memory).
+  frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Recovery of a stopped writer's
+  run and `Store::memory` are CORE-72.
 - 🚧 **CORE-72 store-on-ww-tape-writer**: eventfull_store writes through ww_tape's own writer (P2555#16nov-1143). Each
   chain is a ww_tape `PieceChain` (`chain.rs`), cut by its `cut_due` and `cut_now`, finished by `finish_as`; the chain
-  keeps only what it wrote of the describe state. Still to come: describe changes as ww_tape describe additions, crash
-  recovery by `PieceChain::resume` with the live log replayed into chunks, and `Store::memory` on memory sinks.
+  keeps only what it wrote of the describe state. Recovery (`recover.rs`): `RunWriter::recover` and `Store::recover`
+  (journalled finished, not complete) end a run whose writer stopped, a user's command, never automatic. A writer holds
+  `<run>/writer.lock` while it lives (removed at the finish), so a run another process still writes is refused
+  (`RunRefused::Writing`). Each unfinished piece is resumed by ww_tape, refused (`RunRefused::WouldDrop`, nothing
+  written) where that would drop more than one block cut off by the end or zeros; the describe state is read back from
+  the shared chain's records; the live log's items past each events track's last chunk are sealed into a new piece with
+  summaries of its own; every chain ends aborted with `RECOVERED_REASON`. A run cut inside its first describe set has no
+  run record and is refused. Tested: a run cut at every block boundary and inside the next block recovers exactly what a
+  prefix read took; an own series chain across cuts; damage with data after it; a live writer; a store recovering
+  another session's run (`tests/it/recover.rs`). Still to come: describe changes as ww_tape describe additions (waits on
+  ww_tape merging an addition without re-encoding the whole set), and `Store::memory` on memory sinks.
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill run made with the first one, whose run record names the live run as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). The timeline reads a run with its backfill runs as one layer, late
