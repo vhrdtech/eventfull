@@ -12,6 +12,11 @@
 //! it out, in batches. It holds about one chunk per source where chunks don't overlap, and allocates at most about
 //! [StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max) bytes however deep they do: past it, a chunk
 //! is let go and decoded again from its next item when due ([Cursor::stats] counts it).
+//!
+//! A read of a small range costs a decode of every chunk reaching into it: about [TimelineTrack::overlap_depth]
+//! chunks where a backfill run's chunks overlap. Each is read whole from its file, and its lz4 payloads column, when
+//! it has one, is decompressed whole; its times are read in place and only the items in the range are made.
+//! [Cursor::stats] counts the decodes, the bytes read and those decompressed.
 //! [TimelineTrack::overlap_depth] says how deep a track's chunks overlap. Runs written by v0.10.x may have nested
 //! backfill runs; they read as well.
 //!

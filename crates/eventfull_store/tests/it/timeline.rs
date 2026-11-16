@@ -1315,6 +1315,8 @@ fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got.len(), 64);
     assert!(stats.decode_bytes_max >= 8 * PAYLOAD, "a chunk's decoded lz4 column: {stats:?}");
+    assert!(stats.bytes_decompressed >= 64 * PAYLOAD as u64, "every column decompressed: {stats:?}");
+    assert!(stats.bytes_read < 8 * PAYLOAD as u64, "the blocks hold them compressed: {stats:?}");
     assert!(stats.bytes_held_max >= 8 * PAYLOAD, "a chunk's payloads held: {stats:?}");
 }
 
@@ -1329,21 +1331,41 @@ fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
     let done = w.finish().expect("finish");
     store.set_current(main).expect("current");
     let backfill = done.backfill.as_ref().expect("a backfill run").dir.clone();
-    let chunks = RunReader::open(&backfill, ReadMode::Prefix).expect("open").events.chunks(track_id()).len();
-    assert!(chunks >= 1000, "{chunks} backfill chunks");
+    let mut all = Vec::new();
+    for dir in [backfill, eventfull_store::RunDir::new(root.path(), main)] {
+        let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+        all.extend(r.events.chunks(track_id()).iter().map(|c| (c.first_tick, c.last_tick, u64::from(c.len))));
+    }
+    assert!(all.len() >= 1000 + 125, "{} chunks", all.len());
+    // instants: a chunk reaches from its first start to its last
+    let reached = |a: i64, b: i64| -> (u64, u64) {
+        let hit: Vec<_> = all.iter().filter(|c| c.0 < b && c.1 >= a).collect();
+        (hit.len() as u64, hit.iter().map(|c| c.2).sum())
+    };
 
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want);
     assert_eq!(stats.items, want.len() as u64);
     assert_eq!(stats.items_decoded, stats.items, "each item decoded once: {stats:?}");
-    assert!(stats.chunk_decodes <= chunks as u64 + 130, "each chunk decoded once: {stats:?}");
+    assert_eq!(
+        (stats.chunk_decodes, stats.bytes_read),
+        reached(i64::MIN, i64::MAX),
+        "each chunk read once: {stats:?}"
+    );
 
+    // a small range costs a decode of every chunk reaching into it: its block read, its lz4 column decompressed
     let range = span(50_000, 50_200);
     let (got, stats) = read_starts(&store, Some(range));
     let inside: Vec<i64> = want.iter().copied().filter(|s| (50_000..50_200).contains(s)).collect();
     assert_eq!(got, inside);
     assert_eq!(stats.items_decoded, stats.items, "only the items in range decoded: {stats:?}");
-    assert!(stats.chunk_decodes <= chunks as u64 + 2, "{stats:?}");
+    let (decodes, bytes) = reached(50_000, 50_200);
+    assert!(decodes > 900, "nearly every backfill chunk reaches into it: {decodes}");
+    assert_eq!((stats.chunk_decodes, stats.bytes_read), (decodes, bytes), "each of those once: {stats:?}");
+    assert!(
+        stats.bytes_decompressed <= stats.chunk_decodes * 8 * 8,
+        "at most 8 payloads of 8 bytes each: {stats:?}"
+    );
 }
 
 /// Starts rising by `step` from `from` to `to`, with every fourth one late, anywhere in the range: a run with a

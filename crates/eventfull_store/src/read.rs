@@ -505,7 +505,7 @@ impl<P: PieceSources> ChainReader<P> {
             ChunkBlock::Skip => ItemColumns::default(),
             ChunkBlock::Read(block) => decode_items(&block, from, range, shows)?,
         };
-        items.decode_bytes += buf.capacity();
+        items.block_bytes = buf.capacity();
         Ok(Ok(items))
     }
 
@@ -702,8 +702,10 @@ pub(crate) struct ItemColumns {
     /// Where each item's payload ends in `payload`
     payload_ends: Vec<usize>,
     payload: Vec<u8>,
-    /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column
-    pub(crate) decode_bytes: usize,
+    /// Bytes of the block its decode read, let go after it; 0 for one shared through a cache
+    pub(crate) block_bytes: usize,
+    /// Bytes its decode decompressed, an lz4 payloads column, let go after it
+    pub(crate) lz4_bytes: usize,
 }
 
 impl ItemColumns {
@@ -771,6 +773,11 @@ impl ItemColumns {
             + self.suspect.capacity() * size_of::<bool>()
             + self.payload_ends.capacity() * size_of::<usize>()
             + self.payload.capacity()
+    }
+
+    /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column.
+    pub(crate) fn decode_bytes(&self) -> usize {
+        self.block_bytes + self.lz4_bytes
     }
 
     /// Give back what the columns allocated past their items.
@@ -857,7 +864,7 @@ pub(crate) fn decode_items(
         out.push(i, first_item + i as u64, start, end, times.flag(i), times.is_suspect(i) || payload_suspect, payload);
     }
     out.shrink();
-    out.decode_bytes = lz4_bytes(&chunk);
+    out.lz4_bytes = lz4_bytes(&chunk);
     Ok(out)
 }
 

@@ -118,13 +118,15 @@ fn row(name: &str, budget: usize, root: &std::path::Path) -> Result<(), Box<dyn 
     let small = TickSpan::new(Tick(mid), Tick(mid + SMALL_RANGE)).ok_or("range")?;
     let (sn, sns, ss) = drain(track.cursor(Some(small))?)?;
     println!(
-        "{name:<12} budget {:>4} MiB depth {depth:>4}: all {n:>8} items {ns:6.1} ns/item, {:>6} decodes ({:.4}/item), held max {:>6} KiB; small {sn:>4} items {sns:8.1} ns/item, {:>5} decodes, {:>6} items decoded",
+        "{name:<12} budget {:>4} MiB depth {depth:>4}: all {n:>8} items {ns:6.1} ns/item, {:>6} decodes ({:.4}/item), held max {:>6} KiB; small {sn:>4} items {sns:8.1} ns/item, {:>5} decodes, {:>6} items decoded, {:>6} KiB read, {:>6} KiB decompressed",
         budget >> 20,
         s.chunk_decodes,
         s.chunk_decodes as f64 / n.max(1) as f64,
         s.bytes_held_max >> 10,
         ss.chunk_decodes,
         ss.items_decoded,
+        ss.bytes_read >> 10,
+        ss.bytes_decompressed >> 10,
     );
     Ok(())
 }

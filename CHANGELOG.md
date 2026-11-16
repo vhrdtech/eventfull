@@ -13,7 +13,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `StoreOptions::read_alloc_bytes_max`: a timeline read allocates at most about this many bytes, buffers included, default 256 MiB (CORE-71).
-- `Cursor::stats` and `TimelineTrack::overlap_depth`: what a read decoded and how deep a track's chunks overlap (CORE-71).
+- `Cursor::stats` and `TimelineTrack::overlap_depth`: what a read decoded, read and decompressed, and how deep chunks overlap (CORE-71).
 - `ChunkList::is_ordered`, `first_tick`, `last_tick` (CORE-71).
 - `Store::straighten`: a run's events tracks and backfill runs written again as one ordered run; series stay (CORE-71).
 - `Straightened::events`: the tracks a straightened run replaces; item ordinals change there (CORE-71).

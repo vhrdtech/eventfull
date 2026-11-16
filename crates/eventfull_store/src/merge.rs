@@ -214,6 +214,12 @@ pub struct ReadStats {
     pub chunk_decodes: u64,
     /// Items decoded from them: those that show, from where each decode began.
     pub items_decoded: u64,
+    /// Bytes of the chunk blocks those decodes read from the files, compressed columns as stored; 0 for chunks of a
+    /// live run's snapshot, read through its chunk cache.
+    pub bytes_read: u64,
+    /// Bytes those decodes decompressed: an lz4 payloads column is decompressed whole, whatever part of the chunk
+    /// shows.
+    pub bytes_decompressed: u64,
     /// Items handed out.
     pub items: u64,
     /// The most parts held decoded at once.
@@ -421,8 +427,10 @@ impl<S: PartStream> Engine<S> {
         if again.is_some() {
             self.stats.chunk_decodes += 1;
             self.stats.items_decoded += items.len() as u64;
+            self.stats.bytes_read += items.block_bytes as u64;
+            self.stats.bytes_decompressed += items.lz4_bytes as u64;
         }
-        self.stats.decode_bytes_max = self.stats.decode_bytes_max.max(items.decode_bytes);
+        self.stats.decode_bytes_max = self.stats.decode_bytes_max.max(items.decode_bytes());
         let bytes = items.bytes();
         let held = Held { source, items, at: 0, bytes, provisional, again };
         let Some(first) = held.key() else { return };

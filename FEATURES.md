@@ -334,7 +334,8 @@ the note says so.
   columns, and makes each item when it hands it out. It allocates at most about `StoreOptions::read_alloc_bytes_max` (256 MiB
   by default), counted as allocated: held and parked chunks, and one decode's block and lz4 column. Past it the chunk whose next item comes last is let go, its place kept, and decoded again
   from there when due (`merge.rs`, `read.rs` `decode_items`). `Cursor::stats` counts chunk decodes, items decoded,
-  bytes held and the largest decode's buffers; `TimelineTrack::overlap_depth` says how deep a track's chunks overlap. Nested backfill runs written by v0.10.x still read (`timeline.rs`).
+  bytes read and decompressed, bytes held and the largest decode's buffers. A small range read decodes every chunk
+  reaching into it, about the overlap depth, each read and its lz4 payloads column decompressed whole; `TimelineTrack::overlap_depth` says how deep a track's chunks overlap. Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
   stays within the byte budget, and 1000 overlapping chunks decode each item once, for all and for a small range
   (`tests/it/timeline.rs`). `eventfull_benchmarks store-overlap`, 1 M items and 1 M late ones (overlap depth 244):
