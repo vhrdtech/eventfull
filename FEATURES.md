@@ -344,7 +344,8 @@ the note says so.
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
-  file). Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
+  file). Aborted or recovered sources may be straightened: the new run ends aborted, with `STRAIGHTENED_FROM` and
+  their reasons, so the pointer rule for aborted runs applies to it. Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
   change: each events track gets an origin track, a map typed by `eventfull_core`'s embedded bundle
   (`OriginStretch`, `StoreNote::OriginMap`), one item per stretch of items from consecutive items of one run, so a
   reference taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`). `set_current`

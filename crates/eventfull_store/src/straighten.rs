@@ -31,7 +31,7 @@ use std::sync::Arc;
 use eventfull_core::{ChainRef, Ends, EventsDef, ItemRef, OriginStretch, RunId, StoreNote, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
-use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{DimensionOwned, FinishState, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::error::{RunRefused, StoreError};
 use crate::events::EventsWriter;
@@ -66,6 +66,10 @@ impl Store {
     /// Write run `run`'s events tracks, merged with its backfill runs, as one strictly ordered run, see the
     /// [module docs](crate::straighten). None when the run has no backfill run: it is ordered already. A call the
     /// application makes on the user's command, never on its own: it reads every item of the run.
+    ///
+    /// An aborted or recovered run, or one with an aborted backfill run, may be straightened: the new run ends
+    /// aborted too, its reason [STRAIGHTENED_FROM] and the sources' reasons, and a pointer names it only as
+    /// [Aborted::Allow](crate::Aborted::Allow) lets it.
     ///
     /// # Errors
     ///
@@ -122,6 +126,7 @@ impl Store {
         if !backfilled {
             return Ok(None);
         }
+        let end = end_of(&self.inner, &checked)?;
         // origin tracks take numbers past every number of the run, series tracks' too
         let numbers = std::iter::once(&index.reader.events).chain(index.reader.series.values());
         let past = numbers.filter_map(|c| c.described().tracks.keys().max().copied()).max().unwrap_or(0);
@@ -136,7 +141,7 @@ impl Store {
         series_left.dedup();
         let note = StoreNote::Straightened { of: run };
         let id = run_id_of(&record, run.nonce, Some(&note))?;
-        if self.straightened_before(id, run)? {
+        if self.straightened_before(id, run, Ended::As(end.as_deref()))? {
             return Ok(Some(Straightened {
                 run: id,
                 written: false,
@@ -171,7 +176,10 @@ impl Store {
         })();
         match copied {
             Ok(()) => {
-                w.finish()?;
+                match &end {
+                    None => w.finish()?,
+                    Some(reason) => w.abort(reason)?,
+                };
                 Ok(Some(Straightened {
                     run: id,
                     written: true,
@@ -191,17 +199,62 @@ impl Store {
 }
 
 impl Store {
-    /// Whether run `id` is a whole, finished straighten of run `of`, not deleted: a straighten done before.
-    fn straightened_before(&self, id: RunId, of: RunId) -> Result<bool, StoreError> {
+    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it (`end`), not
+    /// deleted: a straighten done before. A part left by a failed one ends otherwise: aborted with another reason, or
+    /// not finished.
+    fn straightened_before(&self, id: RunId, of: RunId, end: Ended<'_>) -> Result<bool, StoreError> {
         if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != eventfull_core::RunStatus::Live
         {
             return Ok(false);
         }
         let index = self.inner.run_index(id)?;
         let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
-        Ok(noted && index.finished() && check_whole(&index.reader, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
+        let r = &index.reader;
+        let ended = std::iter::once(&r.events).chain(r.series.values()).all(|c| {
+            let reason = c.described().abort.as_ref().map(|a| a.reason.as_str());
+            match (c.finish_state(), end) {
+                (Some(FinishState::Complete), Ended::As(None) | Ended::Any) => reason.is_none(),
+                (Some(FinishState::Aborted), Ended::As(Some(want))) => reason == Some(want),
+                (Some(FinishState::Aborted), Ended::Any) => reason.is_some_and(|r| r.starts_with(STRAIGHTENED_FROM)),
+                _ => false,
+            }
+        });
+        Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
     }
 }
+
+/// How a straightened run ended, as [Store::straightened_before] expects it.
+#[derive(Clone, Copy)]
+enum Ended<'a> {
+    /// As [end_of] gives it: finished when None, else aborted with this reason.
+    As(Option<&'a str>),
+    /// As any completed straighten ends one: finished, or aborted with a reason starting [STRAIGHTENED_FROM].
+    Any,
+}
+
+/// How a straighten of the runs `sources` (a run and its backfill runs) ends its run: None, finished, when every
+/// source finished complete; else the abort reason, which names each aborted source's reason. An aborted source may
+/// have lost items, and its straightened run says so as it did.
+fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<String>, StoreError> {
+    let mut reasons: Vec<String> = Vec::new();
+    for s in sources {
+        let index = inner.run_index(*s)?;
+        let r = &index.reader;
+        for c in std::iter::once(&r.events).chain(r.series.values()) {
+            if c.finish_state() == Some(FinishState::Aborted) {
+                let reason = c.described().abort.as_ref().map_or("no reason given", |a| a.reason.as_str());
+                if !reasons.iter().any(|r| r == reason) {
+                    reasons.push(reason.to_owned());
+                }
+            }
+        }
+    }
+    Ok((!reasons.is_empty()).then(|| format!("{STRAIGHTENED_FROM}{}", reasons.join("; "))))
+}
+
+/// How the abort reason of a straightened run starts when a run it was straightened from was aborted; the sources'
+/// reasons follow.
+pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 
 /// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
 /// first to a finished end, nothing damaged. A prefix read passes over a piece whose index doesn't read, so a read
@@ -225,11 +278,20 @@ fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
         if let Some((source, _)) = c.unread().first() {
             return not_whole(piece(*source));
         }
-        if !c.report().is_whole() || c.finish_state().is_none() {
+        if !ends_whole(c.report()) || c.finish_state().is_none() {
             return not_whole(folder(&chain));
         }
     }
     Ok(())
+}
+
+/// Every piece there, linked, from the first to an end: complete, or aborted. A recovered run ends aborted and holds
+/// every item a reader takes of it.
+fn ends_whole(report: &ww_tape::piece::ChainReport) -> bool {
+    !report.head_cut
+        && report.strays.is_empty()
+        && matches!(report.end, ww_tape::piece::ChainEnd::Complete | ww_tape::piece::ChainEnd::Aborted)
+        && report.links.iter().all(|l| *l == ww_tape::piece::ChainLink::Linked)
 }
 
 /// The dimension that sets an origin track apart from the events track it maps: name and value.
@@ -384,7 +446,7 @@ impl Store {
         }
         let record = self.run_record(main)?;
         let id = run_id_of(&record, main.nonce, Some(&StoreNote::Straightened { of: main }))?;
-        if !self.straightened_before(id, main)? {
+        if !self.straightened_before(id, main, Ended::Any)? {
             return Ok(None);
         }
         let Some(map) = self.origin_map(id, item.track)? else {

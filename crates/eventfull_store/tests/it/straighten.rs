@@ -329,3 +329,31 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     assert_eq!(store.item_straightened(past).expect("resolve"), None, "no such item");
     assert_eq!(store.item_origin(some).expect("origin"), None, "the run is no straightened run");
 }
+
+#[test]
+fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
+    let root = tempfile::tempdir().expect("scratch");
+    let first = open(root.path(), 1);
+    let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let w = begin(&first, &common::run_record(1), &items);
+    let main = w.dir().id();
+    let backfill = w.live().snapshot().backfill.as_ref().expect("a backfill run").run;
+    // the writer stops without a finish, its store with it
+    drop(w);
+    drop(first);
+    let store = open(root.path(), 2);
+    for id in [main, backfill] {
+        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").state, ww_tape::FinishState::Aborted);
+    }
+
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Aborted), "aborted stays aborted");
+    let reason = format!("{}{}", eventfull_store::straighten::STRAIGHTENED_FROM, eventfull_store::recover::RECOVERED_REASON);
+    assert_eq!(r.events.described().abort.as_ref().map(|a| a.reason.as_str()), Some(reason.as_str()));
+    assert_eq!(refused(store.set_current(s.run).expect_err("aborted")), RunRefused::Aborted { run: s.run });
+    let layer = eventfull_core::Layer { run: s.run, range: None };
+    store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
+    let again = store.straighten(main).expect("straighten").expect("a backfill run");
+    assert_eq!((again.run, again.written), (s.run, false), "the aborted result is a completed straighten");
+}
