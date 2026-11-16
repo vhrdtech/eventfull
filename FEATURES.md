@@ -128,7 +128,8 @@ the note says so.
   time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
   default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky records, series
   summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
-  `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
+  `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). Each series track keeps its own chain open while written:
+  at most `ResultOptions::series_tracks_max` (256 by default) per result, refused above it. `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
   segments up to the first damage and says where it stopped, opens piece files only while it reads them, at most
   `OPEN_FILES_MAX` per result (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect

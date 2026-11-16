@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store` `ResultFollower`: follows a result another process writes, from its files (CORE-51).
 - `eventfull_store` `Store`: result and user roots, a journal per session; following other processes' results is opt-in (CORE-51).
 - `eventfull_store` `Store::subscribe`: coalesced changes of results and tracks, waits and wakers without tokio (CORE-51).
+- `eventfull_store` `ResultOptions::series_tracks_max` (256): more series tracks per result are refused, each holds a file open (CORE-19).
 - `eventfull_store` `TrackSnapshot::sealed_items`: ordinals below it are final, open items' are provisional (CORE-51).
 - `eventfull_store` live log of slow tracks: open items reach other processes and survive a crash; `ChainReader::unsealed` (CORE-51).
 - `eventfull_core` `LiveLogMark`, the live log's switch record (CORE-51).

@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use eventfull_store::{ChainReader, Damage, ReadMode, ResultFinished, ResultOptions, ResultReader, SampleRun, default_codec};
+use eventfull_store::{
+    ChainReader, Damage, ReadMode, Refused, ResultFinished, ResultOptions, ResultReader, SampleRun, StoreError, default_codec,
+};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -460,4 +462,18 @@ fn a_float_series_is_noted_in_every_chain() {
     let floats = &r.series[&id(&float)];
     assert_eq!(floats.described().notes, want);
     assert_eq!(floats.samples::<f32>(id(&float), None).expect("samples").runs[0].values, values);
+}
+
+#[test]
+fn series_tracks_past_the_limit_are_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.series_tracks_max = 1;
+    let mut w = common::start(root.path(), 12, o);
+    w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
+    let e = w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect_err("past the limit");
+    assert!(matches!(e, StoreError::Refused(Refused::SeriesTracksMax { max: 1 })), "{e}");
+    assert_eq!(std::fs::read_dir(w.dir().path()).expect("list").count(), 2, "no chain folder for the refused track");
+    w.push_samples(10, &wave_i32(100, 1)).expect("the first goes on");
+    w.finish().expect("finish");
 }

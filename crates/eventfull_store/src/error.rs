@@ -108,6 +108,9 @@ pub enum Refused {
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.
     TooMany,
+    /// The result has [ResultOptions::series_tracks_max](crate::ResultOptions::series_tracks_max) series tracks
+    /// already: each holds a chain open.
+    SeriesTracksMax { max: u32 },
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
 }

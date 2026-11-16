@@ -59,6 +59,8 @@ pub(crate) const EVENTS_CHAIN: u64 = 0;
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 /// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate]).
 pub const BACKFILL_DEPTH_MAX: u8 = 4;
+/// Default of [ResultOptions::series_tracks_max].
+pub const SERIES_TRACKS_MAX_DEFAULT: u32 = 256;
 /// Bytes of live log records after which they are written without waiting for the latency.
 const LOG_FLUSH_BYTES: usize = 32 << 10;
 
@@ -83,6 +85,8 @@ pub struct ResultOptions {
     pub embed_bundles: bool,
     /// Log slow tracks' open items (time-storage Q44); None writes items only as chunks are sealed.
     pub live_log: Option<LiveLog>,
+    /// Most series tracks in the result: each keeps its own chain open while written, one file and its buffers.
+    pub series_tracks_max: u32,
 }
 
 impl ResultOptions {
@@ -99,6 +103,7 @@ impl ResultOptions {
             bundles: Vec::new(),
             embed_bundles: true,
             live_log: None,
+            series_tracks_max: SERIES_TRACKS_MAX_DEFAULT,
         }
     }
 
@@ -460,6 +465,9 @@ impl ResultWriter {
         }
         if series.media.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a result")));
+        }
+        if self.series.len() >= self.options.series_tracks_max as usize {
+            return Err(StoreError::Refused(Refused::SeriesTracksMax { max: self.options.series_tracks_max }));
         }
         let shape = series.shape;
         // checks the element, channels and summaries as a decoded definition is checked
