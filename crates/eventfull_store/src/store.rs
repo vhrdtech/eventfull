@@ -946,16 +946,20 @@ impl Inner {
     }
 
     /// The [JournalKindOwned::Extent] of run `id` from its files: what its record covers and, per clock, the hull of
-    /// every track's chunks. None when the files don't read.
+    /// every track's chunks. None, so readers take every tick, when the extent may be too small: the files don't
+    /// read whole (damage, a chain failed or missing or not finished) or the run has more clocks than an extent holds.
     fn extent_of(&self, id: RunId) -> Option<JournalKindOwned> {
         let r = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, Arc::clone(self.files())).ok()?;
+        let chains = || std::iter::once(&r.events).chain(r.series.values());
+        let whole = r.failed.is_empty() && r.missing.is_empty() && chains().all(|c| c.damage().is_empty() && c.finish_state().is_some());
+        if !whole {
+            return None;
+        }
         let mut hulls: BTreeMap<eventfull_time::ClockKey, (i64, i64)> = BTreeMap::new();
-        for c in std::iter::once(&r.events).chain(r.series.values()) {
+        for c in chains() {
             let d = c.described();
             for def in d.tracks.values() {
-                let Some(clock) = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key) else {
-                    continue;
-                };
+                let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key)?;
                 for ch in c.chunks(crate::describe::track_def_id(def)) {
                     let (lo, hi) = (ch.first_tick, ch.latest_end.max(ch.last_tick.saturating_add(1)));
                     let h = hulls.entry(clock).or_insert((lo, hi));
@@ -963,11 +967,13 @@ impl Inner {
                 }
             }
         }
+        if hulls.len() > crate::journal::EXTENT_CLOCKS_MAX {
+            return None;
+        }
         let spans = hulls
             .into_iter()
-            .take(crate::journal::EXTENT_CLOCKS_MAX)
-            .filter_map(|(clock, (a, b))| Some(eventfull_core::ClockSpan { clock, span: eventfull_time::TickSpan::new(Tick(a), Tick(b))? }))
-            .collect();
+            .map(|(clock, (a, b))| Some(eventfull_core::ClockSpan { clock, span: eventfull_time::TickSpan::new(Tick(a), Tick(b))? }))
+            .collect::<Option<Vec<_>>>()?;
         let covers = crate::pointers::run_of(&r).and_then(|rec| rec.covers);
         Some(JournalKindOwned::Extent { run: id, covers, spans })
     }

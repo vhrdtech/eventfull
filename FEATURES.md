@@ -284,25 +284,27 @@ the note says so.
   (`holds.rs`): reads, snapshots (live runs included), followed runs and writers with their inputs. gc decides
   under the state lock, works on files outside it, and compacts the journal into its own file after a folder sync
   (`gc.rs`). Anchors keep no run (R3).
-- ✅ **CORE-70 timeline-layers-merge**: `Store::timeline` gives the timeline, every track's current layers merged
-  on read (`timeline.rs`). A layer reaches its range, else what its run's record covers, else the run's extent of
-  the track (growing while live); the newest layer reaching a tick owns it, found by one sweep over layer edges,
-  and an item shows when its run owns its start (`merge.rs`). A read is a `Cursor` handing out `Batch`es: a chunk
-  is decoded once its first start is due, about one per source at a time; a run's backfill runs are sources of its
+- ✅ **CORE-70 timeline-layers-merge**: `Store::timeline` gives the timeline, every track's current layers merged on
+  read (`timeline.rs`). A layer reaches its range, else what its run's record covers, else the run's extent of the
+  track (growing while live); the newest layer reaching a tick owns it, found by one sweep over layer edges, and an
+  item shows when its run owns its start (`merge.rs`). A read is a `Cursor` handing out `Batch`es: a chunk is
+  decoded once its first start is due, about one per source at a time; a run's backfill runs are sources of its
   layer, overlapping chunks merging like layers (`parts.rs`). Every layer has a `TrackState`: present, partial (a
   backfill run gone) or missing (gone, no track, unreadable, another clock, unknown clock); a missing run owns its
-  range, else the covers or per-clock extent the store journals at its finish (`JournalKind::Extent`), else every
-  tick, so older data never shows through it. A read reports `Hole`s (missing, backfill,
-  damaged chunk cut to the ticks its layer owns) in start order with the items and goes on with what is whole; a
-  part that fails to load ends the batch and is tried again by the next, parts out of order fail the read. An instant range holds the items containing its tick. Tracks
-  hold their runs; a timeline reads a run when a track of it is first built. `Timeline::coverage`, `stale` (direct
-  inputs, exact to track and range read; no pointer and unknown range are their own answers) and `join` (an
-  overlap join of two runs as a cursor, refused for a missing run or two clocks) (`lineage.rs`). `set_pointer`
-  refuses tracks and ranges on another or an unknown clock. A backfill run is known by the note the store writes
-  into its files (`StoreNote::Backfill`), never by its record's shape; it is kept and deleted with its run
-  (`Kept::Backfill`), and alone once its run is collected or gone. Opened runs kept LRU (`RUN_READERS_MAX`); one not finished while its files are unchanged, checked once per timeline. Property tests against naive models with spans
-  and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get
-  coverage, not merged samples yet.
+  range, else the covers or per-clock extent the store journals at its finish (`JournalKind::Extent`, journaled only
+  from files read whole and with at most `EXTENT_CLOCKS_MAX` clocks), else every tick, so older data never shows
+  through it. A read reports `Hole`s (missing, backfill, damaged chunk cut to the ticks its layer owns) in start
+  order with the items and goes on with what is whole; a part that fails to load ends the batch and is tried again
+  by the next, parts out of order fail the read. An instant range holds the items containing its tick. Tracks hold
+  their runs; a timeline reads a run when a track of it is first built. `Timeline::coverage`, `stale` (direct
+  inputs, exact to track and range read; no pointer and unknown range are their own answers) and `join` (an overlap
+  join of two runs as a cursor, refused for a missing run or two clocks) (`lineage.rs`). `set_pointer` refuses
+  tracks and ranges on another or an unknown clock. A backfill run is known by the note the store writes into its
+  files (`StoreNote::Backfill`), never by its record's shape; it is kept and deleted with its run
+  (`Kept::Backfill`), and alone once its run is collected or gone. Opened runs kept LRU (`RUN_READERS_MAX`); one not
+  finished while its files are unchanged, checked once per timeline. Property tests against naive models with spans
+  and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get coverage,
+  not merged samples yet.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

@@ -428,6 +428,80 @@ fn an_unranged_missing_layer_hides_what_is_under_it() {
     );
 }
 
+/// Whether session `session`'s journal holds an extent of `run`.
+fn journaled_extent(store: &Store, session: u64, run: RunId) -> bool {
+    store.journal().expect("journal").sessions[&session]
+        .iter()
+        .any(|e| matches!(&e.kind, JournalKindOwned::Extent { run: r, .. } if *r == run))
+}
+
+/// `old` (items 0 to 9) under `run`, then `run`'s folder lost: what a fresh process reads.
+fn under_a_lost_run(root: &std::path::Path, store: &Store, old: RunId, run: RunId) -> eventfull_store::TimelineItems {
+    layers(store, &[whole(old), whole(run)]);
+    std::fs::remove_dir_all(root.join(eventfull_store::layout::run_dir_name(&run))).expect("lost by hand");
+    read(&open(root, 9).timeline().expect("timeline"), Some(span(0, 30)))
+}
+
+#[test]
+fn a_run_with_more_clocks_than_an_extent_holds_journals_none() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
+    let mut w = common::W::new(store.begin_run(&record(2, None), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+    w.push(1, Tick(20), Tick(20), 0, b"h").expect("push");
+    // 64 more clocks with smaller keys than the host's, each with an item: the host's clock would be left out
+    for n in 0..eventfull_store::journal::EXTENT_CLOCKS_MAX as u32 {
+        w.add_clock(&common::clock(eventfull_time::ClockKey(u64::from(n) + 1), &format!("c{n}")))
+            .expect("clock");
+        w.add_events_track(&common::track(n + 2, n + 2, &format!("t{n}"), "a", SPANS)).expect("track");
+        w.push(n + 2, Tick(1), Tick(1), 0, b"c").expect("push");
+    }
+    let run = w.dir().id();
+    w.finish().expect("finish");
+    assert!(!journaled_extent(&store, 1, run), "an extent without every clock would under-claim");
+    assert!(journaled_extent(&store, 1, old));
+    let r = under_a_lost_run(root.path(), &store, old, run);
+    assert_eq!(r.items, [], "the hole is every tick: nothing of the old run shows");
+    assert_eq!(r.holes.iter().map(|h| h.span).collect::<Vec<_>>(), [span(0, 30)]);
+}
+
+#[test]
+fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
+    let mut w = begin(&store, &record(2, None), options(4, 0), &(0..8).collect::<Vec<_>>());
+    let run = w.dir().id();
+    // a byte of the block between the first two chunks flipped while the run is written: a prefix read stops
+    // there, its chunk directory one chunk long
+    let r = eventfull_store::RunReader::open(w.dir(), eventfull_store::ReadMode::Prefix).expect("read");
+    let (c0, c1) = (r.events.chunks(track_id())[0], r.events.chunks(track_id())[1]);
+    let at = c0.offset + u64::from(c0.len) + 10;
+    assert!(at < c1.offset, "a block between the chunks");
+    // the piece being written, flipped in place: the writer goes on appending to it
+    let piece = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(w.dir().events().join("00000000.wwt.partial"))
+        .expect("piece");
+    let mut byte = [0u8];
+    std::os::unix::fs::FileExt::read_exact_at(&piece, &mut byte, at).expect("read");
+    std::os::unix::fs::FileExt::write_all_at(&piece, &[byte[0] ^ 0xff], at).expect("damaged");
+    for s in 8..12 {
+        w.push(1, Tick(s), Tick(s), 0, b"x").expect("push");
+    }
+    w.finish().expect("finish");
+    let r =
+        eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), run), eventfull_store::ReadMode::Prefix).expect("read");
+    assert_eq!((r.events.damage().len(), r.events.chunks(track_id()).len()), (1, 1), "the read stops at the damage");
+    assert!(!journaled_extent(&store, 1, run), "a hull of what read before the damage would under-claim");
+    let r = under_a_lost_run(root.path(), &store, old, run);
+    assert_eq!(r.items, [], "the hole is every tick");
+    assert_eq!(r.holes.iter().map(|h| h.span).collect::<Vec<_>>(), [span(0, 30)]);
+}
+
 #[test]
 fn a_missing_backfill_run_makes_its_layer_partial() {
     let root = tempfile::tempdir().expect("scratch");

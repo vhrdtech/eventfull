@@ -37,7 +37,7 @@ pub const LAYERS_MAX: usize = 64;
 pub const POINTER_TRACKS_MAX: usize = 4096;
 /// Most runs one collection entry, and most runs or pointers one snapshot entry, names.
 pub const ENTRY_ITEMS_MAX: usize = 4096;
-/// Most clocks one extent names; an entry with more is damage, a run with more journals its first ones.
+/// Most clocks one extent names; an entry with more is damage, a run with more journals no extent.
 pub const EXTENT_CLOCKS_MAX: usize = 64;
 /// Most runs one times entry names.
 pub const TIMES_RUNS_MAX: usize = 256;

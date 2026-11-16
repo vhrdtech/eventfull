@@ -27,7 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - gc's journal compaction keeps each run's start and finish: unranged stale checks stay decided (CORE-70).
 - A failed part load ends a `Cursor` batch with what was found; the next call retries it (CORE-70).
 - Parts out of order of first start fail a read for good: `Refused::PartsOutOfOrder` (CORE-70).
-- A missing run's hole is bounded by the extent journaled at its finish, the same in every process (CORE-70).
+- A missing run's hole is bounded by its whole extent journaled at finish, else every tick (CORE-70).
 - An opened run not finished is read again once its files change, not when the journal does (CORE-70).
 - Holes come in start order with the items; a damaged chunk's hole is cut to the ticks its layer owns (CORE-70).
 
