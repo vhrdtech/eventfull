@@ -262,21 +262,24 @@ the note says so.
   to a backfill result made with the first one, whose run record names the live result as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). A pointer can name both as layers (CORE-66); the merge of layers on
   read is P2555#13nov-1920g.
-- ✅ **CORE-66 result-pointers**: current pointers of whole results in the store journal (R2). Each session's
-  journal entry carries a lamport; the store merges all sessions' journals so the largest `(lamport, session,
-  place)` wins per track, in any read order (`journal.rs`). `Store::set_pointer` sets the layers of many tracks,
-  `Store::set_current` makes a result the one layer of every track it holds (a rerun); both hold each result,
-  check it reads and holds the tracks, and refuse a deleted one (`pointers.rs`). Run records list each track read
-  with its identity and range (`TrackRead`); `Store::run_record` reads one back. Result ids are the record hash
-  plus a nonce, 0 in deterministic mode (`ResultOptions::live`). Snapshots carry the pointers; subscribers get
-  `Change::Journal` (`tests/it/results.rs`). Layers with ranges are stored as given; merging them is
-  P2555#13nov-1920g.
-- ✅ **CORE-67 result-gc**: `Store::delete` marks a result deleted; `Store::gc` removes deleted results' folders,
-  keeping one a pointer names, one an input of a result not deleted names, one a session holds or this process
-  writes (`GcReport`, `Kept`). Reads hold their results across processes: a lock file and a hold list per session
-  (`holds.rs`); `Store::read_result`, `Store::snapshot`, `Store::hold` and writers (their inputs too) hold. gc runs
-  under `gc.lock`, moves a folder aside, reads holds and the journal again, then removes or restores it; a folder
-  left aside and a gone session's holds are taken up by the next gc (`gc.rs`). Anchors keep no result (R3).
+- ✅ **CORE-66 result-pointers**: current pointers of whole results in the store journal (R2). Each session
+  appends to its own journal file, made at its first entry, each run headed by a format entry; the store reads
+  every file from where it stopped and merges them so the largest `(lamport, session, place)` wins per track and
+  per result status, in any read order (`journal.rs`). A later start makes a collected result live again (a
+  deterministic rerun). `Store::set_pointer` sets the layers of many tracks, `Store::set_current` makes a result the
+  one layer of every track it holds (a rerun); both refuse a result that is deleted, not whole, missing a track, or
+  aborted unless `Aborted::Allow` (`pointers.rs`). Run records list each track read with its identity and range
+  (`TrackRead`); `Store::run_record` reads one back. Result ids are the record hash plus a nonce, 0 in
+  deterministic mode (`ResultOptions::live`). Snapshots read the journal, carry the pointers and drop layers of
+  results gone (`StoreSnapshot::missing`); subscribers get `Change::Journal` (`tests/it/results.rs`). Layers with
+  ranges are stored as given; merging them is P2555#13nov-1920g.
+- ✅ **CORE-67 result-gc**: `Store::delete` marks a result deleted, from any opener at any time; `Store::gc`
+  removes deleted results' folders, keeping one a pointer names, one this process holds or writes, and every input,
+  at any depth, of a result kept or not deleted (`GcReport`, `Kept`). A run may not read a deleted result. Every
+  open holds `store.lock` shared; gc needs it exclusively and refuses while another opener has the root
+  (`ResultRefused::InUse`), and while a journal is damaged or says what this build doesn't know. Holds are counts
+  in the process (`holds.rs`): `Store::read_result`, `Store::snapshot`, `Store::hold` and writers (their inputs
+  too). gc compacts the journal into its own file and removes the others (`gc.rs`). Anchors keep no result (R3).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

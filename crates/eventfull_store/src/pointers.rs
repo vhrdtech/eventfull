@@ -1,7 +1,8 @@
 //! Current pointers: per track identity, the layers of results a reader of the track sees.
 //!
-//! Setting a pointer holds each result it names, checks that the result reads and holds the track, and journals the
-//! pointer, all before the holds are let go: gc either finds the hold or the journal entry.
+//! Setting a pointer holds each result it names, checks that the result is whole and holds the tracks, and journals
+//! the pointer, all before the holds are let go: this process's gc either finds the hold or the journal entry, and
+//! no other process collects while this store is open.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,18 +15,28 @@ use crate::layout::ResultDir;
 use crate::read::{ReadMode, ResultReader};
 use crate::store::{Inner, Store};
 
+/// Whether a pointer may name an aborted result: one whose writer stopped on purpose, everything written good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Aborted {
+    /// Refused with [ResultRefused::Aborted].
+    #[default]
+    Refuse,
+    Allow,
+}
+
 impl Store {
     /// Set the current pointer of each of `tracks` to `layers`, oldest first: a reader of the track sees the newest
     /// layer over its range, the older ones where it has nothing. Empty `layers` clear the pointers.
     ///
-    /// Refused when a layer names a result that is deleted, doesn't read, or doesn't hold one of the tracks; then no
-    /// pointer changes. The merge of layers with ranges on read is a later piece; the layers are kept as given.
-    pub fn set_pointer(&self, tracks: &[TrackId], layers: &[Layer]) -> Result<(), StoreError> {
+    /// Refused when a layer names a result that is deleted, not whole (a chain missing or failed, no run record), or
+    /// doesn't hold one of the tracks, and one that was aborted unless `aborted` allows it; then no pointer changes.
+    /// The merge of layers with ranges on read is a later piece; the layers are kept as given.
+    pub fn set_pointer(&self, tracks: &[TrackId], layers: &[Layer], aborted: Aborted) -> Result<(), StoreError> {
         if layers.len() > LAYERS_MAX {
             return Err(StoreError::Results(ResultRefused::TooMany));
         }
         let results: BTreeSet<ResultId> = layers.iter().map(|l| l.result).collect();
-        let held = self.inner.check_readable(&results, tracks)?;
+        let held = self.inner.check_readable(&results, tracks, aborted)?;
         let mut state = self.inner.lock_state();
         self.inner.refresh_journal(&mut state)?;
         if let Some(result) = results.iter().find(|r| state.is_deleted(**r)) {
@@ -42,10 +53,10 @@ impl Store {
     }
 
     /// Make `result` the one layer of the current pointer of every track it holds now: what a rerun does. Returns
-    /// those tracks.
+    /// those tracks. Refused for an aborted result.
     pub fn set_current(&self, result: ResultId) -> Result<Vec<TrackId>, StoreError> {
         let tracks: Vec<TrackId> = self.inner.tracks_of(result)?.into_iter().collect();
-        self.set_pointer(&tracks, &[Layer { result, range: None }])?;
+        self.set_pointer(&tracks, &[Layer { result, range: None }], Aborted::Refuse)?;
         Ok(tracks)
     }
 
@@ -79,17 +90,22 @@ impl Inner {
     /// The tracks of result `id`: of its files, and of its writer when this process writes it.
     pub(crate) fn tracks_of(&self, id: ResultId) -> Result<BTreeSet<TrackId>, StoreError> {
         let _hold = self.holds.take(id)?;
-        let mut tracks = self.read_checked(id)?;
+        let mut tracks = self.read_checked(id, Aborted::Allow)?;
         tracks.extend(self.live_tracks(id).unwrap_or_default());
         Ok(tracks)
     }
 
     /// Hold each of `results` and check that it reads and holds every one of `tracks`.
-    pub(crate) fn check_readable(&self, results: &BTreeSet<ResultId>, tracks: &[TrackId]) -> Result<Vec<Hold>, StoreError> {
+    pub(crate) fn check_readable(
+        &self,
+        results: &BTreeSet<ResultId>,
+        tracks: &[TrackId],
+        aborted: Aborted,
+    ) -> Result<Vec<Hold>, StoreError> {
         let mut held = Vec::with_capacity(results.len());
         for id in results {
             held.push(self.holds.take(*id)?);
-            let mut has = self.read_checked(*id)?;
+            let mut has = self.read_checked(*id, aborted)?;
             has.extend(self.live_tracks(*id).unwrap_or_default());
             if let Some(track) = tracks.iter().find(|t| !has.contains(t)) {
                 return Err(StoreError::Results(ResultRefused::NoTrack { result: *id, track: *track }));
@@ -98,13 +114,18 @@ impl Inner {
         Ok(held)
     }
 
-    /// The tracks of result `id`'s files, refused when a chain fails or no chain holds its run record. The caller
-    /// holds it.
-    fn read_checked(&self, id: ResultId) -> Result<BTreeSet<TrackId>, StoreError> {
-        let unreadable = StoreError::Results(ResultRefused::Unreadable { result: id });
+    /// The tracks of result `id`'s files, refused when it is not whole (a chain failed or missing, no chain holding
+    /// its run record) and, unless `aborted` allows it, when a chain was aborted. The caller holds it.
+    fn read_checked(&self, id: ResultId, aborted: Aborted) -> Result<BTreeSet<TrackId>, StoreError> {
         let r = ResultReader::open_with(&ResultDir::new(&self.roots.results, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()))?;
-        if !r.failed.is_empty() || run_of(&r).is_none() {
-            return Err(unreadable);
+        if !r.failed.is_empty() || !r.missing.is_empty() || run_of(&r).is_none() {
+            return Err(StoreError::Results(ResultRefused::Unreadable { result: id }));
+        }
+        let was_aborted = std::iter::once(&r.events)
+            .chain(r.series.values())
+            .any(|c| c.finish_state() == Some(ww_tape::FinishState::Aborted));
+        if was_aborted && aborted == Aborted::Refuse {
+            return Err(StoreError::Results(ResultRefused::Aborted { result: id }));
         }
         self.lock_inputs()
             .entry(id)

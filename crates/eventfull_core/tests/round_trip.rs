@@ -231,6 +231,19 @@ fn journal() {
         },
         JournalKindOwned::Deleted { result: result(0) },
         JournalKindOwned::Collected { results: vec![result(0), result(3)] },
+        JournalKindOwned::Format { version: JOURNAL_FORMAT },
+        JournalKindOwned::Snapshot {
+            pointers: vec![PointerStateOwned {
+                track: TrackId(5),
+                stamp: JournalStamp { lamport: 3, session: 9, seq: 4 },
+                layers: vec![Layer { result: result(1), range: None }],
+            }],
+            results: vec![ResultState {
+                result: result(2),
+                stamp: JournalStamp { lamport: 2, session: 9, seq: 1 },
+                status: ResultStatus::Deleted,
+            }],
+        },
     ];
     for kind in entries {
         rt(&JournalEntryOwned { wall: Tick(1_763_200_000_000_000_000), lamport: 7, kind });

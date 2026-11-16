@@ -1,7 +1,9 @@
 //! Results as a store holds them: run records, result ids, current pointers, deletion and gc.
 
-use eventfull_core::{ClockSpan, EventsDef, InputReadOwned, Layer, ResultId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned};
-use eventfull_store::{GcReport, Kept, ResultOptions, ResultRefused, Store, StoreError, StoreOptions, StoreRoots};
+use eventfull_core::{
+    ClockSpan, EventsDef, InputReadOwned, JournalKindOwned, Layer, ResultId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned,
+};
+use eventfull_store::{Aborted, GcReport, Kept, ResultOptions, ResultRefused, Store, StoreError, StoreOptions, StoreRoots};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::common::{self, HOST};
@@ -83,7 +85,7 @@ fn a_live_result_is_layered_over_an_older_one() {
         .expect("track");
     let live = w.dir().id();
     let layers = [Layer { result: old, range: None }, Layer { result: live, range: None }];
-    store.set_pointer(&[track_id()], &layers).expect("a live result reads");
+    store.set_pointer(&[track_id()], &layers, Aborted::Refuse).expect("a live result reads");
     assert_eq!(store.pointer(track_id()).expect("pointer"), layers);
     assert_eq!(refused(store.delete(live).expect_err("written")), ResultRefused::Writing { result: live });
     w.finish().expect("finish");
@@ -96,25 +98,25 @@ fn a_pointer_names_only_results_that_read() {
     let nowhere = ResultId { record: [9; 16], nonce: 9 };
     let layer = |result| [Layer { result, range: None }];
     assert_eq!(
-        refused(store.set_pointer(&[track_id()], &layer(nowhere)).expect_err("none")),
+        refused(store.set_pointer(&[track_id()], &layer(nowhere), Aborted::Refuse).expect_err("none")),
         ResultRefused::NotFound { result: nowhere }
     );
     let a = write(&store, &common::run_record(1), options(4, 0));
     let other = eventfull_core::TrackId(77);
     assert_eq!(
-        refused(store.set_pointer(&[other], &layer(a)).expect_err("no such track")),
+        refused(store.set_pointer(&[other], &layer(a), Aborted::Refuse).expect_err("no such track")),
         ResultRefused::NoTrack { result: a, track: other }
     );
     store.delete(a).expect("delete");
     assert_eq!(
-        refused(store.set_pointer(&[track_id()], &layer(a)).expect_err("deleted")),
+        refused(store.set_pointer(&[track_id()], &layer(a), Aborted::Refuse).expect_err("deleted")),
         ResultRefused::Deleted { result: a }
     );
     // a result whose run record is in no chain doesn't read
     let empty = ResultId { record: [8; 16], nonce: 0 };
     std::fs::create_dir(root.path().join(eventfull_store::layout::result_dir_name(&empty))).expect("folder");
     assert_eq!(
-        refused(store.set_pointer(&[track_id()], &layer(empty)).expect_err("empty")),
+        refused(store.set_pointer(&[track_id()], &layer(empty), Aborted::Refuse).expect_err("empty")),
         ResultRefused::Unreadable { result: empty }
     );
     assert!(store.pointers().expect("pointers").is_empty(), "no refused call set anything");
@@ -153,6 +155,11 @@ fn the_run_record_lists_each_track_read_with_its_range() {
     assert_eq!(read.range.map(|r| r.span), TickSpan::new(Tick(0), Tick(10)));
 }
 
+/// The collected and kept results of a gc report.
+fn outcome(r: &GcReport) -> (Vec<ResultId>, Vec<(ResultId, Kept)>) {
+    (r.collected.clone(), r.kept.clone())
+}
+
 #[test]
 fn gc_refuses_a_referenced_result() {
     let root = tempfile::tempdir().expect("scratch");
@@ -169,80 +176,208 @@ fn gc_refuses_a_referenced_result() {
         refused(store.delete(input).expect_err("an input")),
         ResultRefused::Input { result: input, by: derived }
     );
-    // a result naming it, written after it was deleted, keeps it too
-    let lone = write(&store, &common::run_record(3), options(4, 0));
-    store.delete(lone).expect("delete");
-    let late = write(&store, &reading(4, lone), options(4, 0));
-    assert_eq!(
-        store.gc().expect("gc"),
-        GcReport { collected: vec![], kept: vec![(lone, Kept::Input { by: late })] }
-    );
-    store.delete(late).expect("delete");
+    store.set_pointer(&[track_id()], &[], Aborted::Refuse).expect("cleared");
+    store.delete(derived).expect("not pointed any more");
+    let Err(e) = store.begin_result(&reading(3, derived), options(4, 0)) else {
+        panic!("a deleted input")
+    };
+    assert_eq!(refused(e), ResultRefused::Deleted { result: derived });
+    store.delete(input).expect("read only by a deleted result");
     let report = store.gc().expect("gc");
-    let mut both = vec![lone, late];
+    let mut both = vec![input, derived];
     both.sort();
-    assert_eq!(report, GcReport { collected: both, kept: vec![] });
-    assert!(!root.path().join(eventfull_store::layout::result_dir_name(&lone)).exists(), "its files are gone");
-    assert_eq!(refused(store.read_result(lone).expect_err("gone")), ResultRefused::NotFound { result: lone });
-    assert_eq!(store.gc().expect("again"), GcReport::default(), "nothing left to do");
-    let journal = store.journal().expect("journal");
-    assert!(
-        journal.sessions[&1]
-            .iter()
-            .any(|e| e.kind == eventfull_core::JournalKindOwned::Collected { results: report.collected.clone() })
-    );
+    assert_eq!(outcome(&report), (both, vec![]));
+    assert!(!root.path().join(eventfull_store::layout::result_dir_name(&input)).exists(), "its files are gone");
+    assert_eq!(refused(store.read_result(input).expect_err("gone")), ResultRefused::NotFound { result: input });
+    assert_eq!(outcome(&store.gc().expect("again")), (vec![], vec![]), "nothing left to do");
 }
 
 #[test]
-fn gc_leaves_a_result_held_by_a_reader_in_any_session() {
+fn gc_keeps_every_input_of_a_kept_result_at_any_depth() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
-    let other = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
     let a = write(&store, &common::run_record(1), options(4, 0));
-    let reader = store.read_result(a).expect("read");
-    store.delete(a).expect("delete");
-    assert_eq!(other.gc().expect("gc").kept, [(a, Kept::Held)], "a reader in another session");
+    let b = write(&store, &reading(2, a), options(4, 0));
+    let c = write(&store, &reading(3, b), options(4, 0));
+    assert_eq!(refused(store.delete(a).expect_err("read by b")), ResultRefused::Input { result: a, by: b });
+    for id in [c, b, a] {
+        store.delete(id).expect("delete");
+    }
+    let reader = store.read_result(c).expect("read");
+    let mut kept = vec![(a, Kept::Input { by: b }), (b, Kept::Input { by: c }), (c, Kept::Held)];
+    kept.sort_by_key(|(id, _)| *id);
+    assert_eq!(outcome(&store.gc().expect("gc")), (vec![], kept));
     drop(reader);
-    let snap = other.snapshot().expect("snapshot");
-    let held = other.hold(a).expect("hold");
-    assert_eq!(store.gc().expect("gc").kept, [(a, Kept::Held)], "a hold of another session");
+    assert_eq!(store.gc().expect("gc").collected.len(), 3);
+}
+
+#[test]
+fn gc_refuses_while_another_opener_has_the_root() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let a = write(&store, &common::run_record(1), options(4, 0));
+    store.delete(a).expect("delete");
+    let other = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    assert_eq!(refused(store.gc().expect_err("in use")), ResultRefused::InUse);
+    assert_eq!(refused(other.gc().expect_err("in use")), ResultRefused::InUse);
+    // the other opener reads, deletes and sets pointers all the same
+    assert!(other.read_result(a).is_ok());
+    drop(other);
+    let snap = store.snapshot().expect("snapshot");
+    let held = store.hold(a).expect("hold");
+    assert_eq!(outcome(&store.gc().expect("gc")), (vec![], vec![(a, Kept::Held)]));
     drop((held, snap));
     assert_eq!(store.gc().expect("gc").collected, [a]);
-    assert_eq!(refused(other.hold(a).expect_err("gone")), ResultRefused::NotFound { result: a });
+    assert_eq!(refused(store.hold(a).expect_err("gone")), ResultRefused::NotFound { result: a });
+    assert!(Store::open(StoreRoots::one(root.path()), session(3)).is_ok(), "an open after gc");
 }
 
 #[test]
-fn gc_takes_up_what_a_stopped_gc_and_a_gone_session_left() {
+fn a_deterministic_rerun_after_collection_is_live_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let run = common::run_record(1);
+    let a = write(&store, &run, options(4, 0));
+    store.delete(a).expect("delete");
+    assert_eq!(store.gc().expect("gc").collected, [a]);
+    let again = write(&store, &run, options(4, 0));
+    assert_eq!(again, a, "the same record, the same id");
+    store.set_current(a).expect("live again");
+    let b = write(&store, &reading(2, a), options(4, 0));
+    store.set_current(b).expect("current");
+    assert_eq!(refused(store.delete(a).expect_err("an input")), ResultRefused::Input { result: a, by: b });
+}
+
+#[test]
+fn a_pointer_names_no_aborted_or_partial_result_unless_allowed() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let mut w = common::W::new(store.begin_result(&common::run_record(1), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
+    w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+    let aborted = w.dir().id();
+    w.abort("cable pulled").expect("abort");
+    assert_eq!(
+        refused(store.set_current(aborted).expect_err("aborted")),
+        ResultRefused::Aborted { result: aborted }
+    );
+    let layer = [Layer { result: aborted, range: None }];
+    store.set_pointer(&[track_id()], &layer, Aborted::Allow).expect("allowed");
+    // a result whose series chain is gone is not whole
+    let mut w = common::W::new(store.begin_result(&common::run_record(2), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let volts = crate::series::voltage();
+    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
+        .expect("series");
+    w.push_samples(10, &crate::series::wave_i32(100, 1)).expect("samples");
+    let partial = w.dir().id();
+    let series_dir = w.dir().series(crate::series::id(&volts));
+    w.finish().expect("finish");
+    std::fs::remove_dir_all(series_dir).expect("lose the chain");
+    assert_eq!(
+        refused(store.set_current(partial).expect_err("not whole")),
+        ResultRefused::Unreadable { result: partial }
+    );
+}
+
+#[test]
+fn a_snapshot_reads_the_journal_and_leaves_out_what_is_gone() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
     let a = write(&store, &common::run_record(1), options(4, 0));
-    let b = write(&store, &common::run_record(2), options(4, 0));
-    store.delete(a).expect("delete");
-    // a gc stopped with a's folder aside; b is aside too but not deleted
-    for id in [a, b] {
-        let name = eventfull_store::layout::result_dir_name(&id);
-        std::fs::rename(root.path().join(&name), root.path().join(format!("{name}.gc"))).expect("aside");
-    }
-    // a session that is gone left a hold of b
-    let holds = root.path().join("holds");
-    std::fs::write(holds.join("00000000000000ff.lock"), b"").expect("lock file");
-    let mut file = b"efholds1".to_vec();
-    file.extend_from_slice(&b.record);
-    file.extend_from_slice(&b.nonce.to_le_bytes());
-    std::fs::write(holds.join("00000000000000ff.holds"), file).expect("hold file");
-    assert_eq!(store.gc().expect("gc"), GcReport { collected: vec![a], kept: vec![] });
-    assert!(store.read_result(b).is_ok(), "a result not deleted is moved back");
-    assert!(!holds.join("00000000000000ff.holds").exists(), "a gone session's holds are removed");
+    let other = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    other.set_current(a).expect("current");
+    let snap = store.snapshot().expect("snapshot");
+    assert_eq!(snap.layers(track_id()), [Layer { result: a, range: None }], "another session's pointer");
+    drop(snap);
+    // the folder removed behind the store's back
+    std::fs::remove_dir_all(root.path().join(eventfull_store::layout::result_dir_name(&a))).expect("remove");
+    let snap = store.snapshot().expect("snapshot");
+    assert!(snap.layers(track_id()).is_empty());
+    assert!(snap.missing.contains(&a));
 }
 
 #[test]
-fn a_bad_hold_file_of_a_live_session_stops_gc() {
+fn the_journal_is_written_only_when_there_is_something_to_say() {
     let root = tempfile::tempdir().expect("scratch");
+    let journal = root.path().join("journal");
+    Store::open(StoreRoots::one(root.path()), session(1)).expect("open").close().expect("close");
+    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 0, "a store that only read writes no journal");
+    // a fixed session number opens again, appending a run to its file
+    let mut ids = Vec::new();
+    for seed in 1..=2 {
+        let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open again");
+        let id = write(&store, &common::run_record(seed), options(4, 0));
+        store.set_current(id).expect("current");
+        ids.push(id);
+        store.close().expect("close");
+    }
     let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
-    let other = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
-    std::fs::write(root.path().join("holds").join("0000000000000002.holds"), b"efholds1 cut").expect("cut");
-    assert!(matches!(refused(store.gc().expect_err("bad")), ResultRefused::BadHoldFile { .. }));
+    assert_eq!(store.pointer(track_id()).expect("pointer"), [Layer { result: ids[1], range: None }]);
+    let read = store.journal().expect("journal");
+    let formats = read.sessions[&1].iter().filter(|e| matches!(e.kind, JournalKindOwned::Format { .. })).count();
+    assert_eq!(formats, 2, "one format entry per run");
+    assert!(read.damage.is_empty());
+}
+
+#[test]
+fn gc_compacts_the_journal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let journal = root.path().join("journal");
+    for n in 1..=3u64 {
+        let store = Store::open(StoreRoots::one(root.path()), session(n)).expect("open");
+        let id = write(&store, &common::run_record(n), options(4, 0));
+        store.set_current(id).expect("current");
+        if n == 1 {
+            store.delete(id).expect_err("pointed");
+        }
+        store.close().expect("close");
+    }
+    let before = Store::open(StoreRoots::one(root.path()), session(9)).expect("open").pointers().expect("pointers");
+    let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
+    assert_eq!(store.gc().expect("gc").journals_merged, 3);
+    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left");
+    assert_eq!(store.pointers().expect("pointers"), before);
+    store.close().expect("close");
+    let fresh = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");
+    assert_eq!(fresh.pointers().expect("pointers"), before, "a new opener reads the compacted state");
+}
+
+/// A root whose session 2 wrote a result and two pointer entries and stopped without closing; returns its journal.
+fn root_with_a_stopped_session(root: &std::path::Path) -> std::path::PathBuf {
+    let other = Store::open(StoreRoots::one(root), session(2)).expect("open");
+    let id = write(&other, &common::run_record(2), options(4, 0));
+    other.set_current(id).expect("current");
+    other.set_current(id).expect("again");
     drop(other);
+    root.join("journal").join("0000000000000002.wwt")
+}
+
+#[test]
+fn gc_goes_on_past_a_journal_cut_at_its_end() {
+    let root = tempfile::tempdir().expect("scratch");
+    let journal = root_with_a_stopped_session(root.path());
+    let len = std::fs::metadata(&journal).expect("journal").len();
+    let file = std::fs::OpenOptions::new().write(true).open(&journal).expect("open");
+    file.set_len(len - 3).expect("cut");
+    drop(file);
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    store.gc().expect("a block cut by a crash at the end is the end of what was written");
+}
+
+#[test]
+fn gc_refuses_while_a_journal_is_damaged() {
+    let root = tempfile::tempdir().expect("scratch");
+    let journal = root_with_a_stopped_session(root.path());
+    let mut bytes = std::fs::read(&journal).expect("read");
+    // a byte inside the first block
+    if let Some(b) = bytes.get_mut(40) {
+        *b ^= 0xff;
+    }
+    std::fs::write(&journal, bytes).expect("write");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    assert!(matches!(refused(store.gc().expect_err("damage")), ResultRefused::JournalUnsure { session: 2, .. }));
 }
 
 #[test]

@@ -50,10 +50,12 @@ fn each_session_journals_the_results_it_starts_and_finishes() {
     let w = begin(&store, 2, 4);
     let b = w.dir().id();
     w.abort("cable pulled").expect("abort");
+    let twin = Store::open(roots.clone(), session(7)).expect("a session number opens again");
     assert!(
-        matches!(Store::open(roots.clone(), session(7)), Err(StoreError::Refused(Refused::Exists))),
-        "a session's journal has one writer"
+        matches!(twin.delete(a), Err(StoreError::Refused(Refused::Exists))),
+        "a session's journal has one writer at a time"
     );
+    drop(twin);
     store.close().expect("close");
     // a store dropped without close leaves its journal partial, read all the same
     let other = Store::open(roots.clone(), session(8)).expect("open");
@@ -67,6 +69,7 @@ fn each_session_journals_the_results_it_starts_and_finishes() {
     assert_eq!(
         kinds,
         [
+            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
             JournalKindOwned::Started { result: a },
             JournalKindOwned::Finished { result: a, complete: true },
             JournalKindOwned::Started { result: b },
@@ -77,9 +80,12 @@ fn each_session_journals_the_results_it_starts_and_finishes() {
     assert!(walls.windows(2).all(|w| w[0] < w[1]), "{walls:?}");
     assert_eq!(
         read.sessions[&8].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
-        [JournalKindOwned::Started { result: c }]
+        [
+            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
+            JournalKindOwned::Started { result: c }
+        ]
     );
-    assert_eq!(read.sessions[&9], []);
+    assert!(!read.sessions.contains_key(&9), "a store that only read writes no journal");
 }
 
 #[test]
@@ -217,6 +223,7 @@ fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
     assert_eq!(
         kinds,
         [
+            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
             JournalKindOwned::Started { result: id },
             JournalKindOwned::Started { result: b },
             JournalKindOwned::Finished { result: id, complete: true },
@@ -306,6 +313,7 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
     assert_eq!(
         read.sessions[&5].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
         [
+            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
             JournalKindOwned::Started { result: id },
             JournalKindOwned::Finished { result: id, complete: true }
         ]

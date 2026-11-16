@@ -127,24 +127,28 @@ pub enum Refused {
 pub enum ResultRefused {
     /// The result root holds no such result, or gc removed it.
     NotFound { result: ResultId },
-    /// The result is deleted: no new pointer may name it.
+    /// The result is deleted: no new pointer and no new run may name it.
     Deleted { result: ResultId },
-    /// The result doesn't read: a chain failed to open, or no chain holds its run record.
+    /// The result is not whole: a chain failed to open or is missing, or no chain holds its run record.
     Unreadable { result: ResultId },
+    /// The result was aborted; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
+    Aborted { result: ResultId },
     /// The result holds no track with this id, so a pointer of the track can't name it.
     NoTrack { result: ResultId, track: TrackId },
     /// A current pointer of `track` names the result.
     Pointed { result: ResultId, track: TrackId },
-    /// The run record of `by`, a result not deleted, names the result as an input.
+    /// The run record of `by`, a result kept, names the result as an input.
     Input { result: ResultId, by: ResultId },
     /// This process writes the result.
     Writing { result: ResultId },
-    /// More layers, tracks or holds than the limits allow.
+    /// More layers or tracks than the limits allow.
     TooMany,
-    /// Another gc runs on this result root.
-    GcRunning,
-    /// A hold file that doesn't read as one: gc keeps everything until it does.
-    BadHoldFile { path: std::path::PathBuf },
+    /// Another opener, in this process or another, has the result root open, or runs gc on it: files are collected
+    /// only by the one opener of a root.
+    InUse,
+    /// The journal of `session` may say more than this build read (damage, an unknown entry, a newer format, a file
+    /// that didn't open): nothing is collected.
+    JournalUnsure { session: u64, why: crate::journal::Unsure },
 }
 
 /// The rule of its track an item or a batch of samples breaks.
@@ -182,6 +186,9 @@ impl core::fmt::Display for StoreError {
             StoreError::Clock(e) => write!(f, "clock: {e}"),
             StoreError::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
             StoreError::Refused(r) => write!(f, "refused: {r:?}"),
+            StoreError::Results(ResultRefused::InUse) => {
+                write!(f, "refused: the result root is in use by another opener; gc needs it to itself")
+            }
             StoreError::Results(r) => write!(f, "refused: {r:?}"),
         }
     }
