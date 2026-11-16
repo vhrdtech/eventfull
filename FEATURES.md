@@ -332,7 +332,8 @@ the note says so.
   chunks decoded, plus one open chunk per source: past it the chunk whose next item comes last is let go, its place
   kept, and decoded again when due (`merge.rs`). Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
-  stays within the bound (`tests/it/timeline.rs`). `Store::straighten`, a call the application makes on the
+  stays within the bound (`tests/it/timeline.rs`). `eventfull_benchmarks store-live` shows the ordered path
+  unchanged: append time per item equal to main's within run-to-run noise. `Store::straighten`, a call the application makes on the
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record with the next nonce, its clocks, maps and track definitions, and `StoreNote::Straightened`.
   Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
