@@ -27,11 +27,11 @@ codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` ti
 level-0 summary nodes of complex i16 against ww_tape's `SeriesSummaries::push` on the same data.
 
 Measured on build-1 (AMD Genoa VM, load 1.4 to 4.4, 16 Nov 2026), complex i16 raw with every summary, on ww_tape's
-single-pass summary kernels (wire_weaver STD-133):
+single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 
 | Into | Ingest | Plain writes of random bytes | `dd` of zeros |
 |---|---|---|---|
-| tmpfs | 878 to 902 MB/s | 3462 to 3715 MB/s | |
+| tmpfs | 878 to 902 MB/s | 3462 to 3792 MB/s | |
 | btrfs `compress=zstd:1` on a shared virtio disk | 156 to 436 MB/s | 102 to 426 MB/s | 807 MB/s |
 
 On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant

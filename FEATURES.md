@@ -321,14 +321,14 @@ the note says so.
   the speed; vectorization should give a large gain (N#66).
 - 💡 **CORE-34 parallel-segment-inject**: segment and inject data on several tracks at once (EF sub-tracker).
 - 💡 **CORE-35 bit-tracks**: tracks of 1-bit and 2-bit values (EF sub-tracker).
-- 🚧 **CORE-36 periodic-data-tracks**: fixed-rate series ingest (tpm P2555#13nov-1920b). A `SeriesWriter` takes
+- ✅ **CORE-36 periodic-data-tracks**: fixed-rate series ingest (tpm P2555#13nov-1920b). A `SeriesWriter` takes
   whole frames in a driver's batches (`push_samples`, `push_flagged` with a flags word for the summaries), seals
   1 MiB chunks, and feeds ww_tape's summaries once per chunk while it is in cache. A series in its own chain stores
   raw samples by default, so sealed chunks are its device format, read in place (`series_writer.rs`, `series.rs`).
   Tested: a 48 kHz and a 100 kHz series in one run read back exactly with exact sample times
   (`tests/it/fixed_rate.rs`). Measured on build-1 (`eventfull_benchmarks series-ingest`, load 1.4, 16 Nov 2026)
-  into tmpfs: complex i16 raw 1.38 GB/s without summaries, 0.89 to 0.90 GB/s with every summary, on ww_tape's
-  single-pass summary kernels (wire_weaver STD-133, 3eb5ae57e; before them 0.33 GB/s). Into build-1's virtio disk
+  into tmpfs: complex i16 raw 1.35 GB/s without summaries, 0.90 GB/s with every summary, on ww_tape's
+  single-pass summary kernels (wire_weaver STD-133, cd108b96b, rerun at load 1.4; before them 0.33 GB/s). Into build-1's virtio disk
   ingest runs at 156 to 436 MB/s, as fast as plain writes of incompressible bytes there (102 to 426 MB/s; the disk
   is shared and noisy): btrfs `compress=zstd` makes `dd` of zeros (807 MB/s) no measure of the disk. With one piece
   and no sync until the finish, pushes take 2.1 s for 2 GiB and the final sync 10 s. Open: no direct I/O and no sync off the writing
