@@ -447,6 +447,8 @@ pub struct Described {
     pub notes: Vec<StoreNote>,
     /// The newest sticky record of each track by number: its start tick and item.
     pub sticky: BTreeMap<u32, (i64, Vec<u8>)>,
+    /// The number of each track by identity id
+    by_id: BTreeMap<eventfull_core::TrackId, u32>,
 }
 
 impl Described {
@@ -479,7 +481,14 @@ impl Described {
                 self.maps.insert((m.from.0, m.to.0), map);
             }
             DescribeOwned::Track(t) => {
-                self.tracks.insert(t.number.0, t);
+                let number = t.number.0;
+                if let Some(old) = self.tracks.get(&number)
+                    && self.by_id.get(&track_def_id(old)) == Some(&number)
+                {
+                    self.by_id.remove(&track_def_id(old));
+                }
+                self.by_id.insert(track_def_id(&t), number);
+                self.tracks.insert(number, t);
             }
             DescribeOwned::Item(item) => self.take_item(item),
             _ => {}
@@ -515,7 +524,7 @@ impl Described {
 
     /// The track with identity id `id`.
     pub fn track_by_id(&self, id: eventfull_core::TrackId) -> Option<&TrackDefOwned> {
-        self.tracks.values().find(|t| track_def_id(t) == id)
+        self.by_id.get(&id).and_then(|n| self.tracks.get(n))
     }
 }
 
