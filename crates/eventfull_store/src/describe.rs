@@ -202,8 +202,9 @@ impl DescribeState {
         self.tracks.keys().copied()
     }
 
-    /// Add a track definition held by the chain `scope` names; its number must be new and its clock added before.
-    pub fn add_track(&mut self, def: &TrackDefOwned, scope: Scope) -> Result<(), StoreError> {
+    /// Refused when track `def` can't be added: its number taken, its clock not added, its definition refused.
+    /// Returns the definition's record.
+    pub fn check_track(&self, def: &TrackDefOwned) -> Result<Vec<u8>, StoreError> {
         let number = def.number.0;
         if number == ww_tape::DESCRIBE_TRACK || self.tracks.contains_key(&number) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number }));
@@ -213,6 +214,25 @@ impl DescribeState {
         }
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
         check_alone(&bytes)?;
+        Ok(bytes)
+    }
+
+    /// Add a track definition held by the chain `scope` names, with `note`; nothing is added when it is refused
+    /// ([Self::check_track]).
+    pub fn add_track(&mut self, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<(), StoreError> {
+        let number = def.number.0;
+        let bytes = self.check_track(def)?;
+        let note = match note {
+            Some(n) => {
+                let value = n.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+                let record = DescribeOwned::Item(eventfull_item(NOTE_PATH, value))
+                    .to_ww_bytes_owned()
+                    .map_err(StoreError::Encode)?;
+                check_alone(&record)?;
+                Some(record)
+            }
+            None => None,
+        };
         self.tracks.insert(number, (scope, bytes));
         self.added.push(Added::Track(number));
         let id = track_def_id(def);
@@ -226,13 +246,11 @@ impl DescribeState {
                 self.added.push(Added::InShared(id));
             }
         }
+        if let Some(record) = note {
+            self.common.push(record);
+            self.added.push(Added::Common(self.common.len() - 1));
+        }
         Ok(())
-    }
-
-    /// Add a note of the store about the result.
-    pub fn add_note(&mut self, note: StoreNote) -> Result<(), StoreError> {
-        let value = note.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        self.push_common(&DescribeOwned::Item(eventfull_item(NOTE_PATH, value)))
     }
 
     /// Add the reason of an aborted run.

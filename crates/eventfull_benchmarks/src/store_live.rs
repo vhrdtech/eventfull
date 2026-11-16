@@ -88,7 +88,7 @@ fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWrite
 
 /// Append `arrivals` on each of `writers` tracks from its own thread with `reader` beside them.
 fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Reader) -> Result<Measured, Box<dyn std::error::Error>> {
-    let (w, handles) = result(dir, u64::from(writers), writers)?;
+    let (mut w, handles) = result(dir, u64::from(writers), writers)?;
     let live = w.live();
     let newest = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));

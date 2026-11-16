@@ -56,7 +56,7 @@ fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<
 }
 
 /// Bytes per second of sample values a series of `shape` and `period` (ticks per sample) declares on `clock`; None
-/// when the clock's rate is not a ratio of 64-bit integers.
+/// when it is not known: a clock rate that is not a ratio of 64-bit integers, or a zero period.
 fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> Option<u128> {
     let (rate_num, rate_den) = clock.rate().to_ratio64()?.parts();
     let (period_num, period_den) = period.parts();
@@ -325,27 +325,7 @@ impl SeriesWriter {
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
-        let own = match chain {
-            SeriesChain::Own => true,
-            SeriesChain::Shared => false,
-            SeriesChain::Auto => {
-                let core = shared.core();
-                let clock = (def.clock.0 as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
-                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }))?;
-                // a rate too large for the integers is high
-                declared_bytes_per_s(clock, shape, series.period).is_none_or(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
-            }
-        };
-        if own && shared.core().own_chains >= shared.options.own_chains_max {
-            return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max }));
-        }
-        let scope = if own { Scope::Series(number) } else { Scope::Events };
-        let float = shape.element.scalar().is_float();
-        let id = shared.add_track(
-            def,
-            scope,
-            float.then_some(StoreNote::FloatSeries { track: TrackId(crate::describe::track_def_id(def).0) }),
-        )?;
+        let id = shared.check_track(def)?;
         let mut t = SeriesTrack {
             id,
             number,
@@ -359,33 +339,94 @@ impl SeriesWriter {
             open,
             own: None,
         };
+        // everything that can refuse the track passes before it is added
         let first = t.segment();
         let start = t.start_at(0);
-        if own {
-            let mut chain = Chain::create(shared.dir.series(TrackId(id)), Scope::Series(number), shared.dir.id(), id, &shared.options)?;
-            let sticky = t.sticky()?;
-            {
+        let sticky = t.sticky()?;
+        let mut summaries = summaries;
+        summaries.begin(start)?;
+        let mut summaries = Some(summaries);
+        let own = Self::reserve_own(shared, def, shape, series.period, chain)?;
+        let scope = if own { Scope::Series(number) } else { Scope::Events };
+        let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
+        let own_chain = if own {
+            let dir = shared.dir.series(TrackId(id));
+            let made = Chain::create(dir.clone(), scope, shared.dir.id(), id, &shared.options);
+            let added = made.and_then(|chain| {
                 let mut core = shared.core();
-                SeriesTrack::flush_own_describe(&mut chain, &core.describe, &sticky, number)?;
-                core.own_chains += 1;
+                shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))
+            });
+            match added {
+                Ok((mut chain, core)) => {
+                    let flushed = SeriesTrack::flush_own_describe(&mut chain, &core.describe, &sticky, number);
+                    drop(core);
+                    let written = flushed.and_then(|()| write_segment(chain.writer()?, t.clock, number, t.period, &first).map(drop));
+                    if let Err(e) = written {
+                        // added: the result keeps the track as dead, its chain as written so far
+                        shared.park(number, Parked::Dead);
+                        return Err(e);
+                    }
+                    Some(chain)
+                }
+                Err(e) => {
+                    shared.core().own_chains -= 1;
+                    // nothing names the folder: a later try makes it again
+                    std::fs::remove_dir_all(&dir).ok();
+                    return Err(e);
+                }
             }
-            let writer = chain.writer()?;
-            write_segment(writer, t.clock, number, t.period, &first)?;
-            let mut summaries = summaries;
-            summaries.restart(writer, Some(start))?;
-            t.own = Some(Own { chain, summaries });
         } else {
             let mut core = shared.core();
-            core.flush_describe()?;
+            shared.add_track(&mut core, def, scope, note)?;
             let core = &mut *core;
-            let writer = core.chain.writer()?;
-            let sticky = write_segment(writer, t.clock, number, t.period, &first)?;
-            let mut summaries = summaries;
-            summaries.restart(writer, Some(start))?;
-            core.sticky.insert(number, sticky);
-            core.series.insert(number, SharedSeries { summaries, next: start });
+            let written = core
+                .flush_describe()
+                .and_then(|()| write_segment(core.chain.writer()?, t.clock, number, t.period, &first));
+            match written {
+                Ok(segment) => {
+                    core.sticky.insert(number, segment);
+                    core.series
+                        .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
+                    None
+                }
+                Err(e) => {
+                    shared.park(number, Parked::Dead);
+                    return Err(e);
+                }
+            }
+        };
+        if let (Some(chain), Some(summaries)) = (own_chain, summaries) {
+            t.own = Some(Own { chain, summaries });
         }
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
+    }
+
+    /// Whether the series gets a chain of its own, the chain counted when it does: [SeriesChain::Own] is refused
+    /// past [ResultOptions::own_chains_max](crate::ResultOptions::own_chains_max), [SeriesChain::Auto] goes to the
+    /// shared chain then, and when its rate is below the threshold or not known.
+    fn reserve_own(
+        shared: &Shared,
+        def: &TrackDefOwned,
+        shape: SampleShape,
+        period: Ratio64,
+        chain: SeriesChain,
+    ) -> Result<bool, StoreError> {
+        let mut core = shared.core();
+        let room = core.own_chains < shared.options.own_chains_max;
+        let own = match chain {
+            SeriesChain::Own if !room => return Err(StoreError::Refused(Refused::OwnChainsMax { max: shared.options.own_chains_max })),
+            SeriesChain::Own => true,
+            SeriesChain::Shared => false,
+            SeriesChain::Auto => {
+                let clock = (def.clock.0 as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
+                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.0 }))?;
+                room && declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
+            }
+        };
+        if own {
+            core.own_chains += 1;
+        }
+        Ok(own)
     }
 
     fn t(&mut self) -> &mut SeriesTrack {
@@ -414,6 +455,7 @@ impl SeriesWriter {
     /// Append samples: whole frames (every channel of a sample, a complex value as its two parts), interleaved, as
     /// numbers of the track's element at the current segment's scale.
     pub fn push_samples<T: Sample + Send + 'static>(&mut self, values: &[T]) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().push_samples(&shared, values)
     }
@@ -421,6 +463,7 @@ impl SeriesWriter {
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current
     /// scale. Refused when `tick` is not after the last sample.
     pub fn gap(&mut self, tick: Tick) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().new_segment(&shared, |s, next| SeriesSegment::start(next, tick.0, s.scale))
     }
@@ -428,14 +471,24 @@ impl SeriesWriter {
     /// Change the scale from the next sample on, keeping the time grid: what a stored number is worth in the sample
     /// type's unit (a prefix change of an autoranging device).
     pub fn rescale(&mut self, scale: Magnitude) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().new_segment(&shared, |s, next| s.rescaled(next, scale))
     }
 
     /// Seal the open frames now, so they are in the files (a live writer's flush).
     pub fn seal(&mut self) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().seal(&shared)
+    }
+}
+
+impl core::fmt::Debug for SeriesWriter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SeriesWriter")
+            .field("number", &self.t.as_ref().map(|t| t.number))
+            .finish_non_exhaustive()
     }
 }
 

@@ -87,6 +87,8 @@ pub(crate) trait AnyOpen: Send {
 pub(crate) trait AnySummaries: Send {
     /// Take the frames of `open` (an [AnyOpen] of the same type), deferring finished nodes to `writer`.
     fn push(&mut self, writer: &mut TapeWriter, open: &dyn AnyOpen) -> Result<(), StoreError>;
+    /// Start the first stretch's summaries at `next`; nothing is written.
+    fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError>;
     /// End the current stretch's summaries, deferring their blocks, and start the next one at `next` (None: no next).
     fn restart(&mut self, writer: &mut TapeWriter, next: Option<SeriesStart>) -> Result<(), StoreError>;
     /// Go on with segment `s` from the next sample; summaries restart at `start` only when the new scale has no
@@ -161,6 +163,13 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
         s.push(&open.open).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
         for b in s.take_blocks() {
             writer.defer_block(b)?;
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError> {
+        if let Some(spec) = self.spec {
+            self.summaries = Some((self.make)(next, spec).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?);
         }
         Ok(())
     }

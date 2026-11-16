@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -230,6 +229,9 @@ struct TrackState {
     logged: bool,
     /// When the open chunk last went from empty to holding items, or was last sealed with items left (live log only)
     open_since: Option<Duration>,
+    /// The first open items taken out to be sealed: written as a chunk, or about to be, so the live log counts them
+    /// as sealed
+    sealing: usize,
 }
 
 /// The live log of a result as a track's writer and its ticker reach it: the waiting records and the time now.
@@ -253,35 +255,16 @@ pub struct LiveTrack {
     pub id: TrackId,
     kind: EventsDef,
     state: Mutex<TrackState>,
-    /// Readers waiting for the lock: a writer lets them go first, so a reader waits for one writer's hold at most,
-    /// not for a writer that takes the lock again and again
-    readers: AtomicU32,
     /// Its result's hub, raised after each change
     notify: Arc<Notify>,
 }
 
 impl LiveTrack {
     fn version_now(&self) -> u64 {
-        self.read_lock().version
+        self.lock().version
     }
 
-    /// The lock for a writer: after every reader waiting for it.
     fn lock(&self) -> MutexGuard<'_, TrackState> {
-        while self.readers.load(Ordering::Acquire) > 0 {
-            std::thread::yield_now();
-        }
-        self.state_lock()
-    }
-
-    /// The lock for a reader: writers wait while it waits.
-    fn read_lock(&self) -> MutexGuard<'_, TrackState> {
-        self.readers.fetch_add(1, Ordering::AcqRel);
-        let s = self.state_lock();
-        self.readers.fetch_sub(1, Ordering::AcqRel);
-        s
-    }
-
-    fn state_lock(&self) -> MutexGuard<'_, TrackState> {
         self.state.lock().expect("a writer that panicked holding a track leaves it in no state to trust")
     }
 
@@ -322,11 +305,12 @@ impl LiveTrack {
         }
         s.logged = true;
         let (number, clock) = (self.def.number.0, self.def.clock.0);
-        let at = s.open.starts.first().copied().unwrap_or(0);
-        let mark = LiveLogMark { track: number, on: true, first_ordinal: s.sealed.items() };
+        let at = s.open.starts.get(s.sealing).copied().unwrap_or(0);
+        let first_ordinal = s.sealed.items() + s.sealing as u64;
+        let mark = LiveLogMark { track: number, on: true, first_ordinal };
         let mut l = log.lock();
         l.mark(mark, clock, at)?;
-        l.open_chunk(self.kind, number, clock, &s.open)
+        l.open_chunk(self.kind, number, clock, &s.open, s.sealing)
     }
 
     /// Switch the track's log off when its open chunk filled within the latency; called before a full chunk is
@@ -338,7 +322,7 @@ impl LiveTrack {
             let mark = LiveLogMark {
                 track: self.def.number.0,
                 on: false,
-                first_ordinal: s.sealed.items(),
+                first_ordinal: s.sealed.items() + s.sealing as u64,
             };
             log.lock().mark(mark, self.def.clock.0, 0)?;
         }
@@ -358,10 +342,24 @@ impl LiveTrack {
         f(&self.lock().open)
     }
 
+    /// A copy of the first `n` open items, taken out to be sealed: from now on the live log counts them as sealed, so
+    /// a track switched to the log before [Self::sealed] doesn't log them again after their chunk.
+    pub(crate) fn take_front(&self, n: usize) -> OpenChunk {
+        let mut s = self.lock();
+        s.sealing = n;
+        s.open.front(n)
+    }
+
+    /// A seal of the items [Self::take_front] took failed: they are open again.
+    pub(crate) fn seal_failed(&self) {
+        self.lock().sealing = 0;
+    }
+
     /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
     /// (`now`), the open chunk's age starts again when items are left.
     pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>, now: Option<Duration>) {
         let mut s = self.lock();
+        s.sealing = 0;
         s.open.drain_front(n);
         for c in chunks {
             s.sealed.push(c);
@@ -381,14 +379,14 @@ impl LiveTrack {
             Ok(s) => s,
             Err(std::sync::TryLockError::WouldBlock) => return None,
             // poisoned: lock() says why
-            Err(std::sync::TryLockError::Poisoned(_)) => self.state_lock(),
+            Err(std::sync::TryLockError::Poisoned(_)) => self.lock(),
         };
         Some(self.snapshot_of(s))
     }
 
     /// The track as it is now: its sealed chunks and a copy of its open chunk.
     pub fn snapshot(&self) -> TrackSnapshot {
-        self.snapshot_of(self.read_lock())
+        self.snapshot_of(self.lock())
     }
 
     fn snapshot_of(&self, mut s: MutexGuard<'_, TrackState>) -> TrackSnapshot {
@@ -504,7 +502,6 @@ impl LiveResult {
             def,
             id,
             kind,
-            readers: AtomicU32::new(0),
             state: Mutex::new(TrackState::default()),
             notify: Arc::clone(&self.notify),
         });
@@ -700,6 +697,46 @@ mod tests {
             last_tick: first_tick,
             latest_end,
         }
+    }
+
+    #[test]
+    fn a_track_logged_while_it_seals_logs_only_the_items_left_open() {
+        use shrink_wrap::prelude::*;
+        let def = TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(1, &[1]),
+            clock: UNib32(1),
+            dimensions: Vec::new(),
+            api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
+            bundle: Vec::new(),
+            path: Vec::new(),
+            item: None,
+            label: "t".into(),
+            sticky: false,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+        };
+        let result = LiveResult::new(ResultId { record: [1; 16], nonce: 0 });
+        let t = result.add_track(def, EventsDef::INSTANTS, TrackId(1));
+        let log = Mutex::new(LogWriter::default());
+        let at = |ms| LogAt {
+            log: &log,
+            now: Duration::from_millis(ms),
+            latency: Duration::from_millis(50),
+        };
+        for s in [10, 20, 30] {
+            t.insert((s, s, 0, &[]), Some(&at(0))).expect("insert");
+        }
+        // two items taken out to be sealed; the track turns slow before they leave the open chunk
+        let batch = t.take_front(2);
+        assert_eq!(batch.starts, [10, 20]);
+        t.check_slow(&at(100)).expect("slow");
+        t.sealed(2, Vec::new(), Some(Duration::from_millis(100)));
+        let records = log.lock().expect("log").records();
+        assert_eq!(records.len(), 2, "the mark and the one item left open: {records:?}");
+        let (track, mark) = records.first().expect("a mark");
+        assert_eq!(*track, crate::livelog::LIVE_LOG_TRACK);
+        let mark = LiveLogMark::from_ww_bytes(mark).expect("a mark");
+        assert_eq!((mark.on, mark.first_ordinal), (true, 2), "the items being sealed count as sealed");
     }
 
     #[test]

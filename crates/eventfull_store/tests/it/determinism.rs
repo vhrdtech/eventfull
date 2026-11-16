@@ -47,3 +47,58 @@ fn a_live_writer_makes_its_own_id() {
     assert_eq!(done_a.dir.id().record, done_b.dir.id().record);
     assert_ne!(done_a.dir.id().nonce, done_b.dir.id().nonce);
 }
+
+/// Three tracks written from three threads that take turns, a batch each: the order of the calls fixes the bytes,
+/// whatever thread makes them.
+fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut options = eventfull_store::ResultOptions::deterministic();
+    options.chunk_items = 50;
+    options.cut.chunks = 9;
+    let mut w = eventfull_store::ResultWriter::create(root, &common::run_record(70), options).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let handles: Vec<_> = (1..=3)
+        .map(|n| {
+            w.add_events_track(&common::track(n, 1, "turn", &format!("t{n}"), eventfull_core::EventsDef::INSTANTS))
+                .expect("track")
+        })
+        .collect();
+    let (txs, rxs): (Vec<_>, Vec<_>) = (0..3).map(|_| std::sync::mpsc::sync_channel::<u32>(1)).unzip();
+    let mut rxs: Vec<_> = rxs.into_iter().map(Some).collect();
+    let threads: Vec<_> = handles
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut h)| {
+            let rx = rxs[i].take().expect("one receiver each");
+            let next = txs[(i + 1) % 3].clone();
+            std::thread::spawn(move || {
+                while let Ok(round) = rx.recv() {
+                    if round == 40 {
+                        // the last round: pass the end on
+                        next.send(round).ok();
+                        break;
+                    }
+                    for k in 0..37 {
+                        let t = i64::from(round) * 1000 + k * 10;
+                        h.push(eventfull_time::Tick(t), eventfull_time::Tick(t), 0, &[i as u8; 5]).expect("push");
+                    }
+                    next.send(if i == 2 { round + 1 } else { round }).ok();
+                }
+            })
+        })
+        .collect();
+    txs[0].send(0).expect("start");
+    drop(txs);
+    for t in threads {
+        t.join().expect("a writer");
+    }
+    w.finish().expect("finish");
+    files(root)
+}
+
+#[test]
+fn handles_taking_turns_on_threads_write_the_same_bytes() {
+    let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let (fa, fb) = (write_in_turns(a.path()), write_in_turns(b.path()));
+    assert!(!fa.is_empty());
+    assert!(fa == fb, "the same calls in the same order give the same bytes");
+}

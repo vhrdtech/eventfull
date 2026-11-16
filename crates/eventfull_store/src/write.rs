@@ -19,7 +19,9 @@
 //! own chain takes the shared lock only when the describe records changed. The live log's waiting records are behind a
 //! leaf lock, taken inside a track's lock (a logged item goes in with the item) and inside the shared one (written
 //! before a chunk); nothing else is taken while it is held. A backfill result is made under its slot's lock, which
-//! takes the shared lock to copy the clocks.
+//! takes the shared lock to copy the clocks. With the live log on, a push that finds the log due writes it under the
+//! shared lock, so it may wait behind another track's seal or cut; without it, a push takes the shared lock only to
+//! seal its own chunk.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
 //! puts it. The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk holds
@@ -34,11 +36,13 @@
 //!
 //! In deterministic mode ([ResultOptions::deterministic]) the same calls in the same order give the same bytes: the
 //! nonce is 0, chunks and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
-//! Handles written from several threads at once interleave their chunks as the threads run.
+//! The calls may come from several threads, in turns: the order of the calls fixes the bytes, not the thread making
+//! them. Handles written from several threads at once interleave their chunks as the threads run, so their bytes
+//! differ from run to run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_core::{InputReadOwned, ResultId, RunRecordOwned, StoreNote, TrackId};
@@ -236,6 +240,9 @@ impl Core {
 
     /// Everything before a chunk of the shared chain: the live log, a cut when due, the describe records.
     pub fn before_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        if self.chain.writer.is_none() {
+            return Err(StoreError::Refused(Refused::Ended));
+        }
         if let Some(log) = shared.log_at() {
             self.write_log(&log)?;
         }
@@ -277,6 +284,15 @@ impl Core {
 pub(crate) enum Parked {
     Events(Box<EventTrack>),
     Series(Box<SeriesTrack>),
+    /// A track whose start failed after it was added: it has no data and nothing to seal, and is not held
+    Dead,
+}
+
+/// Where a track's writer is kept while no handle holds it: taken out by a handle, locked while the result seals it.
+type Slot = Arc<Mutex<Option<Parked>>>;
+
+fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
+    slot.lock().expect("a writer that panicked sealing a parked track leaves it in no state to trust")
 }
 
 /// What a result's handles share, see the [module docs](self).
@@ -295,8 +311,10 @@ pub(crate) struct Shared {
     pub describe_len: AtomicUsize,
     /// Where late items go, made with the first one
     backfill: Mutex<Option<Arc<Shared>>>,
-    /// Tracks no handle holds, by number
-    parked: Mutex<BTreeMap<u32, Parked>>,
+    /// Each track's slot, by number: its writer while no handle holds it
+    parked: Mutex<BTreeMap<u32, Slot>>,
+    /// The result was finished or aborted: a handle still out refuses every call
+    pub ended: AtomicBool,
 }
 
 impl Shared {
@@ -306,8 +324,23 @@ impl Shared {
             .expect("a writer that panicked holding the shared chain leaves it in no state to trust")
     }
 
-    fn parked(&self) -> MutexGuard<'_, BTreeMap<u32, Parked>> {
-        self.parked.lock().expect("no panic holds the parked tracks")
+    /// Track `number`'s slot; the map's lock is released before the slot is locked.
+    fn slot(&self, number: u32) -> Slot {
+        let mut map = self.parked.lock().expect("no panic holds the slot map");
+        Arc::clone(map.entry(number).or_default())
+    }
+
+    fn slots(&self) -> Vec<(u32, Slot)> {
+        let map = self.parked.lock().expect("no panic holds the slot map");
+        map.iter().map(|(n, s)| (*n, Arc::clone(s))).collect()
+    }
+
+    /// Refused once the result ended.
+    pub fn check_open(&self) -> Result<(), StoreError> {
+        if self.ended.load(Ordering::Acquire) {
+            return Err(StoreError::Refused(Refused::Ended));
+        }
+        Ok(())
     }
 
     /// The live log as a writer reaches it now; None without one.
@@ -318,7 +351,8 @@ impl Shared {
             .map(|l| LogAt { log: &self.log, now: l.clock.now(), latency: l.latency })
     }
 
-    /// Write the live log when the latency allows no more waiting or a block's worth waits.
+    /// Write the live log when the latency allows no more waiting or a block's worth waits: under the shared lock,
+    /// so a push that finds it due may wait behind another track's seal.
     pub fn flush_log_if_due(&self) -> Result<(), StoreError> {
         let Some(log) = self.log_at() else {
             return Ok(());
@@ -331,7 +365,7 @@ impl Shared {
 
     /// Track `number`'s writer goes back to the result.
     pub fn park(&self, number: u32, t: Parked) {
-        self.parked().insert(number, t);
+        *lock_slot(&self.slot(number)) = Some(t);
     }
 
     /// The backfill result, made now when there is none. Refused below [BACKFILL_DEPTH_MAX].
@@ -401,47 +435,59 @@ impl Shared {
         self.backfill.lock().expect("no panic holds the backfill slot").clone()
     }
 
-    /// Add track `def` to the describe records, held by the chain `scope` names; refused when its number or identity
-    /// is taken. `note` goes with it.
-    pub fn add_track(&self, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
+    /// Refused when track `def` can't be added: its number or identity taken, its definition refused.
+    pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
-        let mut core = self.core();
+        let core = self.core();
         if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
-        core.describe.add_track(def, scope)?;
-        if let Some(note) = note {
-            core.describe.add_note(note)?;
+        core.describe.check_track(def)?;
+        Ok(id)
+    }
+
+    /// Add track `def` to the describe records, held by the chain `scope` names, with `note`; nothing is added when
+    /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
+    pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
+        let id = crate::describe::track_def_id(def).0;
+        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK {
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
+        core.describe.add_track(def, scope, note)?;
         core.ids.insert(id);
         self.describe_len.store(core.describe.len(), Ordering::Release);
         Ok(id)
     }
 
-    /// The handle of events track `number`, taken from the parked ones; None when it is held or not an events track.
-    pub fn take_events(self: &Arc<Self>, number: u32) -> Option<EventsWriter> {
-        let mut parked = self.parked();
-        match parked.remove(&number) {
-            Some(Parked::Events(t)) => Some(EventsWriter::new(Arc::clone(self), t)),
-            Some(other) => {
-                parked.insert(number, other);
+    /// The writer of track `number` taken from its slot, waiting while the result seals it; None when a handle holds
+    /// it, it is dead, or `want` refuses it (it is put back then).
+    fn take<H>(&self, number: u32, want: impl FnOnce(Parked) -> Result<H, Parked>) -> Option<H> {
+        self.check_open().ok()?;
+        let slot = self.slot(number);
+        let mut s = lock_slot(&slot);
+        match want(s.take()?) {
+            Ok(h) => Some(h),
+            Err(back) => {
+                *s = Some(back);
                 None
             }
-            None => None,
         }
     }
 
-    /// The handle of series track `number`, taken from the parked ones.
+    /// The handle of events track `number`, taken from its slot; None when it is held or not an events track.
+    pub fn take_events(self: &Arc<Self>, number: u32) -> Option<EventsWriter> {
+        self.take(number, |p| match p {
+            Parked::Events(t) => Ok(EventsWriter::new(Arc::clone(self), t)),
+            other => Err(other),
+        })
+    }
+
+    /// The handle of series track `number`, taken from its slot.
     fn take_series(self: &Arc<Self>, number: u32) -> Option<SeriesWriter> {
-        let mut parked = self.parked();
-        match parked.remove(&number) {
-            Some(Parked::Series(t)) => Some(SeriesWriter::new(Arc::clone(self), t)),
-            Some(other) => {
-                parked.insert(number, other);
-                None
-            }
-            None => None,
-        }
+        self.take(number, |p| match p {
+            Parked::Series(t) => Ok(SeriesWriter::new(Arc::clone(self), t)),
+            other => Err(other),
+        })
     }
 
     /// Whether the result has a track numbered `number`.
@@ -463,43 +509,52 @@ impl Shared {
         self.flush_log_if_due()
     }
 
-    /// Seal every parked track's open chunk; a held one seals through its handle.
+    /// Seal every parked track's open chunk, one slot at a time: a handle asked for meanwhile waits for its own
+    /// track only. A held track seals through its handle.
     fn seal_parked(&self) -> Result<(), StoreError> {
+        self.check_open()?;
         if let Some(b) = self.backfill_now() {
             b.seal_parked()?;
         }
-        let mut parked = std::mem::take(&mut *self.parked());
-        let sealed = parked.values_mut().try_for_each(|t| match t {
-            Parked::Events(t) => t.seal_all(self),
-            Parked::Series(t) => t.seal(self),
-        });
-        let mut back = self.parked();
-        back.extend(parked);
-        sealed
+        for (_, slot) in self.slots() {
+            match lock_slot(&slot).as_mut() {
+                Some(Parked::Events(t)) => t.seal_all(self)?,
+                Some(Parked::Series(t)) => t.seal(self)?,
+                Some(Parked::Dead) | None => {}
+            }
+        }
+        Ok(())
     }
 
     /// Seal everything and end the result in `state`, `reason` in every chain's describe records when aborted.
+    /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
+    /// with what it sealed and refuses every later call.
     fn end(&self, state: FinishState, reason: Option<&str>) -> Result<ResultFinished, StoreError> {
-        let mut parked = std::mem::take(&mut *self.parked());
+        self.check_open()?;
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
-        if let Some(held) = numbers.iter().find(|n| !parked.contains_key(n)) {
-            let held = *held;
-            self.parked().extend(std::mem::take(&mut parked));
-            return Err(StoreError::Refused(Refused::TrackHeld { number: held }));
+        let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
+        if reason.is_none() {
+            let held = numbers.iter().find(|n| slots.get(n).is_none_or(|s| lock_slot(s).is_none()));
+            if let Some(held) = held {
+                return Err(StoreError::Refused(Refused::TrackHeld { number: *held }));
+            }
         }
-        // every handle is back, those of the backfill result with them
+        // a handle out from here on refuses its next call
+        self.ended.store(true, Ordering::Release);
         let backfill = match self.backfill.lock().expect("no panic holds the backfill slot").take() {
             Some(b) => Some(Box::new(b.end(state, reason)?)),
             None => None,
         };
         let mut own = Vec::new();
-        for t in parked.into_values() {
-            match t {
-                Parked::Events(mut t) => t.seal_all(self)?,
-                Parked::Series(mut t) => {
+        for slot in slots.values() {
+            let taken = lock_slot(slot).take();
+            match taken {
+                Some(Parked::Events(mut t)) => t.seal_all(self)?,
+                Some(Parked::Series(mut t)) => {
                     t.seal(self)?;
                     own.push(t);
                 }
+                Some(Parked::Dead) | None => {}
             }
         }
         let mut core = self.core();
@@ -597,6 +652,7 @@ impl ResultWriter {
             log: Mutex::default(),
             backfill: Mutex::default(),
             parked: Mutex::default(),
+            ended: AtomicBool::new(false),
         };
         Ok(ResultWriter { shared: Arc::new(shared) })
     }
@@ -675,19 +731,20 @@ impl ResultWriter {
     }
 
     /// Seal everything and end the result as complete: every piece of every chain finished, the last ones renamed to
-    /// their final names.
+    /// their final names. The writer refuses every call after.
     ///
     /// # Errors
     ///
-    /// [Refused::TrackHeld] while a handle is out: a result finishes once its handles are dropped. The result is then
-    /// left as a crash leaves it.
-    pub fn finish(self) -> Result<ResultFinished, StoreError> {
+    /// [Refused::TrackHeld] while a handle is out, and nothing changes: drop the handles and call again, or
+    /// [Self::abort].
+    pub fn finish(&mut self) -> Result<ResultFinished, StoreError> {
         self.shared.end(FinishState::Complete, None)
     }
 
     /// Seal everything written so far and end the result as aborted, with `reason` in every chain's describe records.
-    /// Refused as [Self::finish] is while a handle is out.
-    pub fn abort(self, reason: &str) -> Result<ResultFinished, StoreError> {
+    /// Handles still out keep only what they sealed (a series with a chain of its own leaves it unfinished) and refuse
+    /// every later call with [Refused::Ended].
+    pub fn abort(&mut self, reason: &str) -> Result<ResultFinished, StoreError> {
         self.shared.end(FinishState::Aborted, Some(reason))
     }
 }

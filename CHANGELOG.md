@@ -21,7 +21,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `add_events_track` and `add_series_track` return handles; `push`, `push_samples` move onto them (CORE-68).
 - **Breaking:** `series_gap` and `series_rescale` become `SeriesWriter::gap` and `rescale` (CORE-68).
-- **Breaking:** `finish` and `abort` refuse with `Refused::TrackHeld` while a handle is out (CORE-68).
+- **Breaking:** `finish` takes `&mut self` and refuses with `Refused::TrackHeld` while a handle is out (CORE-68).
+- **Breaking:** `abort` takes `&mut self` and always ends the result; handles still out refuse with `Refused::Ended` (CORE-68).
+- **Breaking:** `StoreWriter::finish` and `abort` take `&mut self`; a refused finish keeps the result registered (CORE-68).
 - Chains write describe records added since they last wrote, the whole set only at piece heads (CORE-68).
 - **Breaking:** `series_tracks_max` and `Refused::SeriesTracksMax` become `own_chains_max` and `OwnChainsMax` (CORE-69).
 

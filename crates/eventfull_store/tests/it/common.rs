@@ -142,7 +142,7 @@ impl Finish for ResultWriter {
     fn get_mut(&mut self) -> &mut ResultWriter {
         self
     }
-    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+    fn end(mut self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
         match abort {
             None => self.finish(),
             Some(r) => self.abort(r),
@@ -157,7 +157,7 @@ impl Finish for eventfull_store::StoreWriter {
     fn get_mut(&mut self) -> &mut ResultWriter {
         self
     }
-    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+    fn end(mut self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
         match abort {
             None => self.finish(),
             Some(r) => self.abort(r),

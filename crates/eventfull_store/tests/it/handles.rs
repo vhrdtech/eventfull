@@ -88,10 +88,155 @@ fn a_result_finishes_once_its_handles_are_back() {
     h.push(Tick(6), Tick(6), 0, b"b").expect("the open chunk went with it");
     let held = std::thread::spawn(move || h);
     let h = held.join().expect("a handle moves between threads");
-    let _second = w.add_events_track(&events_track(2)).expect("track");
+    let second = w.add_events_track(&events_track(2)).expect("track");
     drop(h);
     let e = w.finish().expect_err("track 2's handle is out");
     assert!(matches!(e, StoreError::Refused(Refused::TrackHeld { number: 2 })), "{e}");
+    drop(second);
+    let done = w.finish().expect("finished once the handle is back");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(&events_track(1));
+    assert_eq!(r.events.items(id, None).expect("items").items.len(), 2);
+    assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::Ended))), "ended");
+}
+
+#[test]
+fn an_abort_ends_the_result_with_handles_out() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_items = 2;
+    o.window = 0;
+    let mut w = ResultWriter::create(root.path(), &common::run_record(56), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut hung = w.add_events_track(&events_track(1)).expect("track");
+    for t in [1, 2, 3] {
+        hung.push(Tick(t), Tick(t), 0, &[]).expect("push");
+    }
+    let mut parked = w.add_events_track(&events_track(2)).expect("track");
+    parked.push(Tick(7), Tick(7), 0, &[]).expect("push");
+    drop(parked);
+    let done = w.abort("a worker hung").expect("an abort always ends the result");
+    assert_eq!(done.state, ww_tape::FinishState::Aborted);
+    let e = hung.push(Tick(4), Tick(4), 0, &[]).expect_err("the handle out ended with its result");
+    assert!(matches!(e, StoreError::Refused(Refused::Ended)), "{e}");
+    assert!(matches!(hung.seal(), Err(StoreError::Refused(Refused::Ended))));
+    drop(hung);
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let items = |n| {
+        r.events
+            .items(eventfull_store::describe::track_def_id(&events_track(n)), None)
+            .expect("items")
+            .items
+            .len()
+    };
+    assert_eq!((items(1), items(2)), (2, 1), "the hung track keeps what it sealed, the parked one is sealed");
+}
+
+#[test]
+fn a_store_writer_refused_at_the_finish_stays_registered_and_aborts() {
+    let roots = tempfile::tempdir().expect("scratch");
+    let store = eventfull_store::Store::open(eventfull_store::StoreRoots::one(roots.path()), eventfull_store::StoreOptions::default())
+        .expect("store");
+    let mut w = store.begin_result(&common::run_record(57), ResultOptions::deterministic()).expect("begin");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let h = w.add_events_track(&events_track(1)).expect("track");
+    assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::TrackHeld { number: 1 }))));
+    assert_eq!(store.snapshot().results.len(), 1, "still being written");
+    w.abort("given up").expect("abort");
+    drop(h);
+    assert!(store.snapshot().results.is_empty(), "no longer being written");
+}
+
+#[test]
+fn a_track_whose_chain_cant_be_made_is_not_added() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = ResultWriter::create(root.path(), &common::run_record(58), ResultOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = fast(1);
+    let folder = w.dir().series(eventfull_store::describe::track_def_id(&def));
+    // a file where the chain's folder goes: as a full disk or no file handles left, the chain can't be made
+    std::fs::write(&folder, b"in the way").expect("a file");
+    w.add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Own)
+        .expect_err("no chain");
+    std::fs::remove_file(&folder).expect("cleared");
+    let mut h = w
+        .add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Own)
+        .expect("added on a second try");
+    h.push_samples(&[1i16, 2, 3]).expect("samples");
+    drop(h);
+    let done = w.finish().expect("finish");
+    assert_eq!(done.series.len(), 1);
+}
+
+#[test]
+fn an_auto_series_goes_to_the_shared_chain_past_the_cap() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.own_chains_max = 1;
+    let mut w = ResultWriter::create(root.path(), &common::run_record(59), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let auto = |w: &mut ResultWriter, def| w.add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("auto");
+    assert!(auto(&mut w, fast(1)).has_own_chain());
+    assert!(!auto(&mut w, fast(2)).has_own_chain(), "past the cap: shared");
+    let e = w
+        .add_series_track(&fast(3), Tick(0), default_codec(Element::I16), SeriesChain::Own)
+        .expect_err("own past the cap");
+    assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
+}
+
+#[test]
+fn overlapping_readers_never_stall_a_writer() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = ResultWriter::create(root.path(), &common::run_record(61), ResultOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut h = w.add_events_track(&events_track(1)).expect("track");
+    let live = w.live();
+    let stop = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..2)
+        .map(|_| {
+            let (live, stop) = (Arc::clone(&live), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    std::hint::black_box(live.snapshot());
+                }
+            })
+        })
+        .collect();
+    for i in 0..50_000 {
+        h.push(Tick(i), Tick(i), 0, &[]).expect("push");
+    }
+    stop.store(true, Ordering::Release);
+    for r in readers {
+        r.join().expect("a reader");
+    }
+    drop(h);
+    w.finish().expect("finish");
+}
+
+#[test]
+fn events_asked_for_while_the_result_seals_wait_for_their_track() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = ResultWriter::create(root.path(), &common::run_record(62), ResultOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    for n in 1..=64 {
+        let mut h = w.add_events_track(&events_track(n)).expect("track");
+        h.push(Tick(1), Tick(1), 0, &[0; 64]).expect("push");
+    }
+    let w = Arc::new(w);
+    let sealer = {
+        let w = Arc::clone(&w);
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                w.seal_all().expect("seal");
+            }
+        })
+    };
+    for round in 0..2000 {
+        let n = round % 64 + 1;
+        let h = w.events(n).expect("a parked track is never missing");
+        drop(h);
+    }
+    sealer.join().expect("the sealer");
 }
 
 #[test]

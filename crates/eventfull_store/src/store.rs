@@ -452,19 +452,18 @@ impl core::ops::DerefMut for StoreWriter {
 }
 
 impl StoreWriter {
-    /// [ResultWriter::finish], journalled.
-    pub fn finish(self) -> Result<ResultFinished, StoreError> {
-        let StoreWriter { writer, inner, claims } = self;
-        let done = writer.finish()?;
-        inner.finished(&claims, &done, true)?;
+    /// [ResultWriter::finish], journalled; refused as it is while a handle is out, the result still registered as
+    /// being written.
+    pub fn finish(&mut self) -> Result<ResultFinished, StoreError> {
+        let done = self.writer.finish()?;
+        self.inner.finished(&self.claims, &done, true)?;
         Ok(done)
     }
 
     /// [ResultWriter::abort], journalled.
-    pub fn abort(self, reason: &str) -> Result<ResultFinished, StoreError> {
-        let StoreWriter { writer, inner, claims } = self;
-        let done = writer.abort(reason)?;
-        inner.finished(&claims, &done, false)?;
+    pub fn abort(&mut self, reason: &str) -> Result<ResultFinished, StoreError> {
+        let done = self.writer.abort(reason)?;
+        self.inner.finished(&self.claims, &done, false)?;
         Ok(done)
     }
 }

@@ -23,6 +23,8 @@ also after a crash or damage.
 - `ChainReader` reads a chain: pieces found by their tails or checkpoints, ordered and checked as a chain (whole,
   head cut, open), a directory of every track's chunks, items by range, samples by index and their segments.
   `ReadMode::Salvage` reads on after damage and marks suspect items. `ResultReader` opens every chain of a result.
-- `ResultOptions::deterministic()` gives the same bytes for the same calls.
+- `ResultOptions::deterministic()` gives the same bytes for the same calls in the same order, from one thread or
+  from several taking turns. Handles written from several threads at once interleave their chunks as the threads
+  run, so their bytes differ from run to run.
 
 ww_tape owns every byte; this crate only maps eventfull's model onto it.

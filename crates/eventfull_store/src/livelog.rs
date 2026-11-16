@@ -140,9 +140,9 @@ impl LogWriter {
         Ok(())
     }
 
-    /// Every item of `open`, track `track`'s open chunk, in its order.
-    pub fn open_chunk(&mut self, kind: EventsDef, track: u32, clock: u32, open: &OpenChunk) -> Result<(), StoreError> {
-        for (i, payload) in open.payloads().enumerate() {
+    /// Every item of `open`, track `track`'s open chunk, in its order, from item `from` on.
+    pub fn open_chunk(&mut self, kind: EventsDef, track: u32, clock: u32, open: &OpenChunk, from: usize) -> Result<(), StoreError> {
+        for (i, payload) in open.payloads().enumerate().skip(from) {
             let (Some(&s), Some(&e), Some(&f)) = (open.starts.get(i), open.ends.get(i), open.flags.get(i)) else {
                 break;
             };
@@ -154,6 +154,12 @@ impl LogWriter {
     /// Whether the log is due to be written at `now`: a block's worth waits, or half the latency passed.
     pub fn due(&self, now: Duration, latency: Duration) -> bool {
         self.bytes >= LOG_FLUSH_BYTES || now.saturating_sub(self.flushed) >= latency / 2
+    }
+
+    /// The waiting records as (track, item).
+    #[cfg(test)]
+    pub fn records(&self) -> Vec<(u32, Vec<u8>)> {
+        self.pending.iter().map(|p| (p.track, p.item.clone())).collect()
     }
 
     /// Take the waiting records, leaving the log empty and written at `now`.

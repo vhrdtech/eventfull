@@ -147,9 +147,24 @@ impl EventTrack {
         if n == 0 {
             return Ok(());
         }
-        let batch = self.live.with_open(|o| o.front(n));
+        let batch = self.live.take_front(n);
+        let chunks = match self.write_front(shared, &batch) {
+            Ok(c) => c,
+            Err(e) => {
+                self.live.seal_failed();
+                return Err(e);
+            }
+        };
+        self.live.sealed(n, chunks, shared.log_at().map(|l| l.now));
+        self.sealed_last = batch.starts.last().copied();
+        self.next_item += n as u64;
+        Ok(())
+    }
+
+    /// Encode `batch` and write its chunks to the shared chain; where they are.
+    fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<ChunkLoc>, StoreError> {
         let mut prepared = Vec::new();
-        self.prepare(&batch, 0, batch.len(), &mut prepared)?;
+        self.prepare(batch, 0, batch.len(), &mut prepared)?;
         let newest = match (batch.starts.last(), batch.ends.last(), batch.flags.last(), batch.payloads().last()) {
             (Some(&start), Some(&end), Some(&flags), Some(payload)) if self.sticky => Some(StickyRecord {
                 clock: self.clock,
@@ -158,23 +173,17 @@ impl EventTrack {
             }),
             _ => None,
         };
-        let chunks = {
-            let mut guard = shared.core();
-            let core: &mut Core = &mut guard;
-            core.before_chunk(shared)?;
-            let mut chunks = Vec::with_capacity(prepared.len());
-            for p in &prepared {
-                chunks.push(self.commit(core, &batch, p)?);
-            }
-            if let Some(r) = newest {
-                core.sticky.insert(self.number, r);
-            }
-            chunks
-        };
-        self.live.sealed(n, chunks, shared.log_at().map(|l| l.now));
-        self.sealed_last = batch.starts.last().copied();
-        self.next_item += n as u64;
-        Ok(())
+        let mut guard = shared.core();
+        let core: &mut Core = &mut guard;
+        core.before_chunk(shared)?;
+        let mut chunks = Vec::with_capacity(prepared.len());
+        for p in &prepared {
+            chunks.push(self.commit(core, batch, p)?);
+        }
+        if let Some(r) = newest {
+            core.sticky.insert(self.number, r);
+        }
+        Ok(chunks)
     }
 
     /// Encode items `from..to` of `batch` as chunk blocks: one, or halves of it where one would be longer than a block.
@@ -272,12 +281,8 @@ impl EventsWriter {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
-        let id = shared.add_track(def, Scope::Events, None)?;
+        let id = shared.add_track(&mut shared.core(), def, Scope::Events, None)?;
         let live = shared.live.add_track(def.clone(), kind, TrackId(id));
-        if let Some(log) = shared.log_at() {
-            // a new track is slow until a chunk of it fills within the latency
-            live.log_from_start(&log)?;
-        }
         let t = EventTrack {
             id,
             number: def.number.0,
@@ -290,6 +295,14 @@ impl EventsWriter {
             live,
             backfill: None,
         };
+        if let Some(log) = shared.log_at()
+            // a new track is slow until a chunk of it fills within the latency
+            && let Err(e) = t.live.log_from_start(&log)
+        {
+            // added: the result keeps it, a handle takes it again
+            shared.park(t.number, Parked::Events(Box::new(t)));
+            return Err(e);
+        }
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
     }
 
@@ -319,6 +332,7 @@ impl EventsWriter {
     /// Append an item: its start, end (the start for an instant), flags and payload. Items may come out of order by
     /// start; one starting before the newest sealed item goes to the backfill result.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().push(&shared, start, end, flags, payload)
     }
@@ -326,8 +340,17 @@ impl EventsWriter {
     /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill result's
     /// open items of this track too.
     pub fn seal(&mut self) -> Result<(), StoreError> {
+        self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().seal_all(&shared)
+    }
+}
+
+impl core::fmt::Debug for EventsWriter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EventsWriter")
+            .field("number", &self.t.as_ref().map(|t| t.number))
+            .finish_non_exhaustive()
     }
 }
 

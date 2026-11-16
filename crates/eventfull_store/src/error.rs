@@ -113,6 +113,8 @@ pub enum Refused {
     OwnChainsMax { max: u32 },
     /// A handle of this track is still out: a result finishes once every handle is dropped.
     TrackHeld { number: u32 },
+    /// The result was finished or aborted.
+    Ended,
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
 }
