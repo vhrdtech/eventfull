@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-16
+
 ### Added
 
 - `Store::set_pointer`, `set_current`, `pointer`, `pointers`: current pointers in the store journal, merged across sessions (CORE-66).
