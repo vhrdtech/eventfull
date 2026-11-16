@@ -367,30 +367,64 @@ fn a_run_that_is_gone_keeps_its_range_as_a_hole() {
     );
 }
 
+/// A run of `record` with [track_id] holding `starts`, written in `root` by a writer outside any store: the journal
+/// knows nothing of it.
+fn write_outside(root: &std::path::Path, record: &RunRecordOwned, starts: &[i64]) -> RunId {
+    let mut w = common::W::new(eventfull_store::RunWriter::create(root, record, options(4, 0)).expect("create"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+    for s in starts {
+        w.push(1, Tick(*s), Tick(*s), 0, b"o").expect("push");
+    }
+    let id = w.dir().id();
+    w.finish().expect("finish");
+    id
+}
+
 #[test]
 fn an_unranged_missing_layer_hides_what_is_under_it() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let bounded = write(&store, &record(2, Some(on_host(2, 5))), &[3]);
-    let unbounded = write(&store, &record(3, None), &[20]);
+    let unbounded = write(&store, &record(3, None), &[6, 7]);
+    let unknown = write_outside(root.path(), &record(4, None), &[20]);
+    let lose = |r: RunId| std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&r))).expect("lost by hand");
+    let gone = |r: RunId| Some(Owner { run: r, state: TrackState::Missing(Missing::Gone) });
     layers(&store, &[whole(old), whole(bounded)]);
-    std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&bounded))).expect("lost by hand");
-    let t = store.timeline().expect("timeline");
-    assert_eq!(starts(&read(&t, None).items), [0, 1, 5, 6, 7, 8, 9], "the record this process read bounds the hole");
-    layers(&store, &[whole(old), whole(unbounded)]);
-    std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&unbounded))).expect("lost by hand");
-    let t = open(root.path(), 2).timeline().expect("timeline");
-    let r = read(&t, Some(span(0, 30)));
-    assert_eq!(r.items, [], "no record, no extent: the hole is every tick");
-    assert_eq!((r.holes.len(), r.holes[0].span), (1, span(0, 30)));
-    let c = t.coverage(track_id(), span(0, 30)).expect("coverage");
+    lose(bounded);
+    let want = [0, 1, 5, 6, 7, 8, 9];
     assert_eq!(
-        c,
-        [Covered {
-            span: span(0, 30),
-            owner: Some(Owner { run: unbounded, state: TrackState::Missing(Missing::Gone) })
-        }]
+        starts(&read(&store.timeline().expect("timeline"), None).items),
+        want,
+        "the journaled covers bound the hole"
+    );
+    assert_eq!(
+        starts(&read(&open(root.path(), 2).timeline().expect("timeline"), None).items),
+        want,
+        "in every process"
+    );
+    layers(&store, &[whole(old), whole(unbounded)]);
+    lose(unbounded);
+    let t = open(root.path(), 3).timeline().expect("timeline");
+    assert_eq!(
+        starts(&read(&t, None).items),
+        [0, 1, 2, 3, 4, 5, 8, 9],
+        "no covers: the extent journaled at its finish"
+    );
+    assert_eq!(
+        t.coverage(track_id(), span(6, 8)).expect("coverage"),
+        [Covered { span: span(6, 8), owner: gone(unbounded) }]
+    );
+    layers(&store, &[whole(old), whole(unknown)]);
+    lose(unknown);
+    let t = open(root.path(), 4).timeline().expect("timeline");
+    let r = read(&t, Some(span(0, 30)));
+    assert_eq!(r.items, [], "nothing journaled: the hole is every tick");
+    assert_eq!((r.holes.len(), r.holes[0].span), (1, span(0, 30)));
+    assert_eq!(
+        t.coverage(track_id(), span(0, 30)).expect("coverage"),
+        [Covered { span: span(0, 30), owner: gone(unknown) }]
     );
 }
 
@@ -734,6 +768,30 @@ fn an_input_is_stale_only_over_the_range_a_rerun_replaced() {
     assert_eq!(
         all_stale[0].why,
         eventfull_store::Stale::Replaced(vec![Covered { span: span(7, 12), owner: present(rerun) }])
+    );
+}
+
+#[test]
+fn an_unranged_input_is_still_known_after_gc_compacts_the_journal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let capture = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
+    store.set_current(capture).expect("current");
+    let all = derived(&store, 3, capture, &[None], "all", "rx");
+    store.set_current(all).expect("current");
+    let rerun = write(&store, &record(4, None), &[7]);
+    layers(&store, &[whole(capture), ranged(rerun, 7, 12)]);
+    store.close().expect("close");
+    let fresh = open(root.path(), 2);
+    assert!(fresh.gc().expect("gc").journals_merged > 0, "the journal is compacted");
+    fresh.close().expect("close");
+    let t = open(root.path(), 3).timeline().expect("timeline");
+    let stale = t.stale(id_of("all")).expect("stale");
+    assert_eq!(stale.len(), 1);
+    assert_eq!(
+        stale[0].why,
+        eventfull_store::Stale::Replaced(vec![Covered { span: span(7, 12), owner: present(rerun) }]),
+        "the start and finish survive compaction: not RangeUnknown"
     );
 }
 

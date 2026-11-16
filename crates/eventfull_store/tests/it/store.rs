@@ -69,8 +69,10 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: a },
             JournalKindOwned::Finished { run: a, complete: true },
+            JournalKindOwned::Extent { run: a, covers: None, spans: vec![] },
             JournalKindOwned::Started { run: b },
             JournalKindOwned::Finished { run: b, complete: false },
+            JournalKindOwned::Extent { run: b, covers: None, spans: vec![] },
         ]
     );
     let walls: Vec<i64> = read.sessions[&7].iter().map(|e| e.wall.0).collect();
@@ -198,6 +200,14 @@ fn a_run_folder_seen_before_its_first_piece_is_looked_at_again() {
     w.finish().expect("finish");
 }
 
+/// A span on the host clock, as an extent names it.
+fn host(a: i64, b: i64) -> eventfull_core::ClockSpan {
+    eventfull_core::ClockSpan {
+        clock: crate::common::HOST,
+        span: eventfull_time::TickSpan::new(Tick(a), Tick(b)).expect("ordered"),
+    }
+}
+
 #[test]
 fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
     let root = tempfile::tempdir().expect("scratch");
@@ -224,7 +234,9 @@ fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
             JournalKindOwned::Started { run: id },
             JournalKindOwned::Started { run: b },
             JournalKindOwned::Finished { run: id, complete: true },
+            JournalKindOwned::Extent { run: id, covers: None, spans: vec![host(0, 71)] },
             JournalKindOwned::Finished { run: b, complete: true },
+            JournalKindOwned::Extent { run: b, covers: None, spans: vec![host(5, 6)] },
         ]
     );
     assert_eq!(
@@ -312,7 +324,8 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
         [
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: id },
-            JournalKindOwned::Finished { run: id, complete: true }
+            JournalKindOwned::Finished { run: id, complete: true },
+            JournalKindOwned::Extent { run: id, covers: None, spans: vec![] },
         ]
     );
 }

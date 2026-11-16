@@ -11,7 +11,8 @@
 //! a chunk once its first start is due and hands out items in batches, so it holds about one chunk per source.
 //!
 //! Every layer of a track has a [TrackState]. A run that gives nothing ([Missing]) still owns its reach, so its
-//! hole shows instead of older data; without a range, covers or extent it reaches every tick. A layer whose
+//! hole shows instead of older data: its range, else what the journal says it covers or took on the track's clock
+//! (journaled at its finish, so every process sees the same), else every tick. A layer whose
 //! backfill run is gone is [TrackState::Partial]. A read reports every hole in its range ([Hole]): a missing layer's
 //! owned ticks, a partial layer's, and a damaged chunk's, and goes on with what is whole.
 //!
@@ -30,7 +31,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{Layer, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{Layer, RunExtentOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
@@ -161,19 +162,22 @@ pub(crate) struct RunAt {
     /// The track's number in a run where it is a series
     series: Option<u32>,
     pub clock: Option<ClockKey>,
-    /// The run record, when known
+    /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
+    /// What the journal says the finished run covers and takes per clock
+    journaled: Option<RunExtentOwned>,
 }
 
 impl RunAt {
-    fn missing(run: RunId, why: Missing, record: Option<RunRecordOwned>) -> Self {
+    fn missing(run: RunId, why: Missing, journaled: Option<RunExtentOwned>) -> Self {
         RunAt {
             run,
             state: TrackState::Missing(why),
             sources: Vec::new(),
             series: None,
             clock: None,
-            record,
+            record: None,
+            journaled,
         }
     }
 
@@ -510,8 +514,9 @@ impl Timeline {
 
     /// Run `run` as a layer of `track` reads it, with its backfill runs, each held into `holds`.
     pub(crate) fn run_at(&self, run: RunId, track: TrackId, holds: &mut Vec<Hold>) -> Result<RunAt, StoreError> {
+        let journaled = self.inner.lock_state().extent(run).cloned();
         if !self.hold(run, holds)? {
-            return Ok(RunAt::missing(run, Missing::Gone, self.inner.known_record(run)));
+            return Ok(RunAt::missing(run, Missing::Gone, journaled));
         }
         let mut at = RunAt {
             run,
@@ -520,6 +525,7 @@ impl Timeline {
             series: None,
             clock: None,
             record: None,
+            journaled,
         };
         if let Some(live) = self.inner.live_of(run) {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
@@ -545,7 +551,7 @@ impl Timeline {
         } else {
             let index = match self.run_index(run) {
                 Ok(i) => i,
-                Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable, self.inner.known_record(run))),
+                Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable, at.journaled)),
             };
             at.record = run_of(&index.reader).cloned();
             if let Some(r) = &at.record {
@@ -669,19 +675,22 @@ fn check_clocks(runs: &mut [RunAt], slots: &[usize]) -> Option<ClockKey> {
     clock
 }
 
-/// A layer's state and reach: its range, or what its run covers, or the run's extent. A run giving nothing, or a
-/// range on another clock than `clock`, reaches every tick when nothing bounds it: no older data shows through it.
+/// A layer's state and reach: its range, or what its run covers, or the run's extent. A run giving nothing reaches
+/// what the journal says it covers, else its journaled span on `clock`, else nothing when the journal knows its
+/// extent and it took no tick on `clock`, else every tick: no older data shows through it. A range on another clock
+/// than `clock` reaches every tick.
 fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>) -> (TrackState, Option<TickSpan>) {
     let other = |c: ClockKey| clock.is_some_and(|k| k != c);
-    let bound = l.range.or_else(|| r.record.as_ref().and_then(|rec| rec.covers));
-    if let Some(b) = bound {
+    let covers = r.record.as_ref().and_then(|rec| rec.covers).or_else(|| r.journaled.as_ref().and_then(|e| e.covers));
+    if let Some(b) = l.range.or(covers) {
         if other(b.clock) {
             return (TrackState::Missing(Missing::OtherClock { clock: b.clock }), Some(every_tick()));
         }
         return (r.state, Some(b.span));
     }
-    match r.state {
-        TrackState::Missing(_) => (r.state, Some(every_tick())),
+    match (r.state, r.journaled.as_ref(), clock) {
+        (TrackState::Missing(_), Some(e), Some(k)) => (r.state, e.spans.iter().find(|s| s.clock == k).map(|s| s.span)),
+        (TrackState::Missing(_), _, _) => (r.state, Some(every_tick())),
         _ => (r.state, r.extent()),
     }
 }
@@ -689,18 +698,13 @@ fn layer_reach(l: &Layer, r: &RunAt, clock: Option<ClockKey>) -> (TrackState, Op
 impl Inner {
     /// Run `id`'s run record: as begun or read before, else from its files; None when they carry none.
     pub(crate) fn record_of(&self, id: RunId) -> Option<RunRecordOwned> {
-        if let Some(r) = self.known_record(id) {
+        if let Some(r) = self.lock_records().get(&id).cloned() {
             return Some(r);
         }
         let index = self.run_index(id).ok()?;
         let r = run_of(&index.reader).cloned()?;
         self.lock_records().insert(id, r.clone());
         Some(r)
-    }
-
-    /// Run `id`'s run record as begun or read before in this process.
-    pub(crate) fn known_record(&self, id: RunId) -> Option<RunRecordOwned> {
-        self.lock_records().get(&id).cloned()
     }
 
     /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)); one not finished is

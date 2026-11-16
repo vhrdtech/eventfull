@@ -291,7 +291,8 @@ the note says so.
   is decoded once its first start is due, about one per source at a time; a run's backfill runs are sources of its
   layer, overlapping chunks merging like layers (`parts.rs`). Every layer has a `TrackState`: present, partial (a
   backfill run gone) or missing (gone, no track, unreadable, another clock, unknown clock); a missing run owns its
-  range, covers or every tick, so older data never shows through it. A read reports `Hole`s (missing, backfill,
+  range, else the covers or per-clock extent the store journals at its finish (`JournalKind::Extent`), else every
+  tick, so older data never shows through it. A read reports `Hole`s (missing, backfill,
   damaged chunk cut to the ticks its layer owns) in start order with the items and goes on with what is whole; a
   part that fails to load ends the batch and is tried again by the next, parts out of order fail the read. An instant range holds the items containing its tick. Tracks
   hold their runs; a timeline reads a run when a track of it is first built. `Timeline::coverage`, `stale` (direct
