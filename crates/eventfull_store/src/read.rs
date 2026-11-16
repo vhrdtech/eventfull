@@ -14,7 +14,8 @@
 //! [SampleRun::suspect]).
 //!
 //! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records of its chain,
-//! and read as runs of consecutive samples ([ChainReader::samples]). A [RunReader] opens every chain of a run.
+//! and read as runs of consecutive samples ([ChainReader::samples]), or zoomed out as their stored summary nodes
+//! ([ChainReader::series_summaries]). A [RunReader] opens every chain of a run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -37,7 +38,10 @@ use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
 use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
+
+mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
+pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,6 +147,8 @@ pub struct ChainReader<P: PieceSources> {
     described: Described,
     /// Chunks of every track by identity id, by first item
     chunks: BTreeMap<u64, Vec<ChunkRef>>,
+    /// Summary blocks by (track id, level), by first item: read by [series_summaries]
+    summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks and sticky repeats
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
     /// Items of the live log not in a chunk
@@ -218,6 +224,7 @@ impl<P: PieceSources> ChainReader<P> {
             report: ww_tape::piece::check_chain(&[]),
             described: Described::default(),
             chunks: BTreeMap::new(),
+            summaries: BTreeMap::new(),
             records: BTreeMap::new(),
             log: LogReader::default(),
             damage: Vec::new(),
@@ -267,6 +274,10 @@ impl<P: PieceSources> ChainReader<P> {
             // the same chunk found twice (a concatenated copy, a salvaged headless piece): the first one stays
             list.dedup_by_key(|c| c.first_item);
         }
+        for list in r.summaries.values_mut() {
+            list.sort_by_key(|c| c.first_item);
+            list.dedup_by_key(|c| c.first_item);
+        }
         Ok(r)
     }
 
@@ -294,6 +305,10 @@ impl<P: PieceSources> ChainReader<P> {
             index_piece(&*src, at.source, info, &found, into, |e| {
                 chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e))
             })?;
+            // series summary blocks, for series_summaries
+            for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
+                self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info, e));
+            }
         }
         Ok(())
     }
@@ -351,6 +366,11 @@ impl<P: PieceSources> ChainReader<P> {
                 match block.kind {
                     BlockKind::Describe => take_describe(&mut self.described, &mut self.records, &block)?,
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
+                    BlockKind::Summary => {
+                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
+                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info, &e));
+                        }
+                    }
                     BlockKind::Events | BlockKind::Series => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
                             if e.kind == BlockKind::Events {

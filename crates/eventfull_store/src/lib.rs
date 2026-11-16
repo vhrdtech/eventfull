@@ -49,7 +49,9 @@ pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveRun, LiveTrack, OpenChunk, P
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
-pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead};
+pub use read::{
+    ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, SummaryNode, SummaryRead,
+};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};

@@ -12,6 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ChainReader::series_summaries`, `series_level`, `series_levels`: zoomed-out reads of a series' stored summary nodes (CORE-50).
 - `SeriesWriter::push_flagged`: samples with a flags word; summaries keep the OR of a node's flags (CORE-36).
 
 ### Changed

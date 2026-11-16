@@ -231,10 +231,15 @@ the note says so.
   formats for analysis or to add to a capture (N#106), VCD / GTKWave among them (N#129). IOWeaver has importers
   for CSV (CAN, I2C) and MDF of its own; what is generic about them would move here. Not the native format, which
   is CORE-19.
-- 📋 **CORE-50 bucket-downsampling**: min / avg / max per time bucket for f32 tracks, in tiers (1 s, 1 min, 15 min,
-  1 h). Today segmentation only counts the events of a window (`Segment::Group` count), there is no numeric
-  aggregation. Wanted by tpm_mesh_dash for its load history (APP-23 there; tpm P2555 `#7oct-1749`). Related:
-  CORE-23, TL-20.
+- ✅ **CORE-50 bucket-downsampling**: min, mean and max per bucket of a series, in levels of 16 times more samples
+  each, not wall-clock tiers: `ChainReader::series_summaries` reads the stored summary nodes of one level over a
+  range of samples (min, max, sum, sum of squares, clipped count, flags, mean and max of |IQ|^2 per channel); a
+  stretch too short for the level gives its highest node. `series_level` picks the level for the samples of a
+  pixel. Blocks are found by binary search, so the cost follows the nodes returned, not the track's length
+  (`crates/eventfull_store/src/read/series_summaries.rs`). Tested: every node of every level equals a naive model
+  of its samples, in own and shared chains across cuts; a read of the last minute and of 10 h at 100 Hz return
+  nodes and blocks of the same order (`tests/it/fixed_rate.rs`). For any element, f32 included; tpm_mesh_dash's
+  load history (APP-23 there; tpm P2555 `#7oct-1749`) is a series track. Related: CORE-23, TL-20.
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
   `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;
@@ -316,7 +321,15 @@ the note says so.
   the speed; vectorization should give a large gain (N#66).
 - 💡 **CORE-34 parallel-segment-inject**: segment and inject data on several tracks at once (EF sub-tracker).
 - 💡 **CORE-35 bit-tracks**: tracks of 1-bit and 2-bit values (EF sub-tracker).
-- 💡 **CORE-36 periodic-data-tracks**: tracks for periodic data (EF sub-tracker).
+- 🚧 **CORE-36 periodic-data-tracks**: fixed-rate series ingest (tpm P2555#13nov-1920b). A `SeriesWriter` takes
+  whole frames in a driver's batches (`push_samples`, `push_flagged` with a flags word for the summaries), seals
+  1 MiB chunks, and feeds ww_tape's summaries once per chunk while it is in cache. A series in its own chain stores
+  raw samples by default, so sealed chunks are its device format, read in place (`series_writer.rs`, `series.rs`).
+  Tested: a 48 kHz and a 100 kHz series in one run read back exactly with exact sample times
+  (`tests/it/fixed_rate.rs`). Measured on build-1 (`eventfull_benchmarks series-ingest`): complex i16 raw 1.3 GB/s
+  without summaries, 340 MB/s with every summary; ww_tape's summary push (0.47 GB/s) is the cost, a single-pass
+  kernel reaches 3.1 GB/s (`summary-kernel`). Open: the 500 MB/s target waits on that kernel in ww_tape; no
+  direct I/O; sealed chunks are not yet handed to live readers in place.
 - 💡 **CORE-37 expression-tracks**: for tracks that support it, a math expression that produces another track;
   compiled to wasm, a JIT-able scripting language or Python (N#36 "Expressions").
 - 💡 **CORE-38 event-compacter**: group similar events, show the first few, then "… N similar", then the latest
