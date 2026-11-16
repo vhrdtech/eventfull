@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{JournalKindOwned, RunId, RunStatus, TrackId};
-use ww_tape::{RunTag, TapeWriter};
+use ww_tape::{SessionTag, TapeWriter};
 
 use crate::error::{RunRefused, StoreError, io};
 use crate::journal::{ENTRY_ITEMS_MAX, JOURNAL_DIR, JournalState, journal_name};
@@ -427,7 +427,7 @@ impl Inner {
             std::fs::remove_file(&aside).map_err(io("removing a stopped compaction", &aside))?;
         }
         let mut tape = TapeWriter::create(&aside, self.journal_sync())?;
-        tape.set_run(RunTag::from_seed(&self.session.to_le_bytes()))?;
+        tape.set_session(SessionTag::from_seed(&self.session.to_le_bytes()))?;
         crate::store::write_head(&mut tape)?;
         let mut writer = crate::store::JournalWriter::detached(tape);
         let all = std::iter::once(JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT }).chain(entries);

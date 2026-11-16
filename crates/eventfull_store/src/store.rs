@@ -33,7 +33,7 @@ use std::time::Duration;
 use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, RunTag, SyncPolicy, TapeWriter};
+use ww_tape::{BlockKind, BlockWriter, ClockTime, SessionTag, SyncPolicy, TapeWriter};
 
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -710,7 +710,7 @@ impl Inner {
         // named by the session and where the run starts, so a deterministic store journals the same bytes
         let mut seed = self.session.to_le_bytes().to_vec();
         seed.extend_from_slice(&start.to_le_bytes());
-        tape.set_run(RunTag::from_seed(&seed))?;
+        tape.set_session(SessionTag::from_seed(&seed))?;
         write_head(&mut tape)?;
         Ok(JournalWriter { tape, _lock: Some(lock), entries: state.entries_of(self.session) })
     }

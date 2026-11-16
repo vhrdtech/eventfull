@@ -203,7 +203,7 @@ fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         };
         let col = column.get(..len).ok_or("column")?;
         let mut block = vec![0u8; ww_tape::chunk::chunk_len(&[spec], 0)];
-        let id = ww_tape::BlockId { run: ww_tape::RunTag::NONE, seq: 1 };
+        let id = ww_tape::BlockId { session: ww_tape::SessionTag::NONE, seq: 1 };
         let blk = time(&mut || {
             ww_tape::chunk::write_chunk(&mut block, id, &head, &[(spec, col)], 0).expect("a chunk");
         });

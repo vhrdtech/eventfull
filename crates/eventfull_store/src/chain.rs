@@ -38,7 +38,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions) -> ChainOptions 
 
 impl Chain {
     /// Start chain `number` of run `id` in `dir` (which must not exist) with its first piece: the events chain is
-    /// 0, a series track's chain its track id, so each chain has its own piece ids and run tag.
+    /// 0, a series track's chain its track id, so each chain has its own piece ids and session tag.
     pub(crate) fn create(
         sinks: &Sinks,
         dir: &Path,

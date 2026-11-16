@@ -89,19 +89,19 @@ impl RunId {
     /// Bytes of a run id: the record hash, then the nonce (u64 LE).
     pub const LEN: usize = 24;
 
-    /// The id as ww_tape's opaque 32-byte run id of a tape piece: [Self::LEN] bytes, then zeros.
-    pub fn to_tape(&self) -> ww_tape::ResultId {
+    /// The id as ww_tape's opaque 32-byte owner id of a tape piece: [Self::LEN] bytes, then zeros.
+    pub fn to_tape(&self) -> ww_tape::OwnerId {
         let mut b = [0u8; 32];
         let (record, rest) = b.split_at_mut(16);
         record.copy_from_slice(&self.record);
         if let Some(nonce) = rest.get_mut(..8) {
             nonce.copy_from_slice(&self.nonce.to_le_bytes());
         }
-        ww_tape::ResultId(b)
+        ww_tape::OwnerId(b)
     }
 
     /// The id a tape piece names, None when its last 8 bytes are not zeros: not a run of this layout.
-    pub fn from_tape(id: &ww_tape::ResultId) -> Option<RunId> {
+    pub fn from_tape(id: &ww_tape::OwnerId) -> Option<RunId> {
         let (record, rest) = id.0.split_at(16);
         let (nonce, zeros) = rest.split_at(8);
         if zeros.iter().any(|b| *b != 0) {

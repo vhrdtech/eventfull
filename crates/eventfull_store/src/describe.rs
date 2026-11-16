@@ -32,7 +32,7 @@ pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
         ClockOrigin::Boot => ww_tape::ClockOrigin::Boot,
         ClockOrigin::UnixEpoch => ww_tape::ClockOrigin::UnixEpoch,
         ClockOrigin::MediaStart => ww_tape::ClockOrigin::MediaStart,
-        ClockOrigin::RunStart => ww_tape::ClockOrigin::RunStart,
+        ClockOrigin::RunStart => ww_tape::ClockOrigin::SessionStart,
         ClockOrigin::Epoch => ww_tape::ClockOrigin::Epoch,
     }
 }
@@ -44,7 +44,7 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::Boot => ClockOrigin::Boot,
         ww_tape::ClockOrigin::UnixEpoch => ClockOrigin::UnixEpoch,
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
-        ww_tape::ClockOrigin::RunStart => ClockOrigin::RunStart,
+        ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
         ww_tape::ClockOrigin::Unknown(_) => return None,
     })

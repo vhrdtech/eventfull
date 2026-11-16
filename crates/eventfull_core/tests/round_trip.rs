@@ -181,7 +181,7 @@ fn runs() {
 }
 
 #[test]
-fn run_id_maps_onto_a_tape_result_id() {
+fn run_id_maps_onto_a_tape_owner_id() {
     let id = run(7);
     let tape = id.to_tape();
     assert_eq!(&tape.0[..16], &id.record);
