@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-16
+
 ### Added
 
 - `EventsWriter` and `SeriesWriter`: a write handle per track, so worker threads write their tracks at once (CORE-68).
