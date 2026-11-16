@@ -120,6 +120,9 @@ pub enum Refused {
     Ended,
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
+    /// A run's parts of a track came out of order of first start: a part starting at `first` after one at `after`.
+    /// The read that met it gives the same error from then on.
+    PartsOutOfOrder { first: i64, after: i64 },
 }
 
 /// Why a store refuses a call on its runs.

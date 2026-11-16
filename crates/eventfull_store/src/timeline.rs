@@ -300,6 +300,8 @@ impl TimelineTrack {
             engine: Engine::new(streams),
             sources,
             holes: holes.into(),
+            peeked: None,
+            done: false,
         })
     }
 
@@ -320,8 +322,12 @@ pub struct Cursor {
     engine: Engine<Box<dyn PartStream>>,
     /// Each stream's run and its layer's run
     sources: Vec<(RunId, RunId)>,
-    /// Holes of missing and partial layers, by start, handed out first
+    /// Holes of missing and partial layers, by start, each handed out before the first item starting after it
     holes: std::collections::VecDeque<Hole>,
+    /// What the engine gave and is not handed out yet
+    peeked: Option<Out>,
+    /// The engine gave everything
+    done: bool,
 }
 
 impl core::fmt::Debug for Cursor {
@@ -331,22 +337,41 @@ impl core::fmt::Debug for Cursor {
 }
 
 impl Cursor {
-    /// The next items and holes, at most `max` of both together; None once the read is done.
+    /// The next items and holes in order of start, at most about `max` of both together; None once the read is done.
+    /// A part that fails to load ends the batch: what was found before it comes first, and the next call tries it
+    /// again and gives the error when it fails again. A read whose parts came out of order gives that error from
+    /// then on ([Refused::PartsOutOfOrder]).
     pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Batch>, StoreError> {
         let mut b = Batch::default();
         while b.items.len() + b.holes.len() < max.get() {
-            if let Some(h) = self.holes.pop_front() {
-                b.holes.push(h);
+            if self.peeked.is_none() && !self.done {
+                match self.engine.next() {
+                    Ok(Some(o)) => self.peeked = Some(o),
+                    Ok(None) => self.done = true,
+                    Err(e) if b.items.is_empty() && b.holes.is_empty() => return Err(e),
+                    Err(_) => break,
+                }
+            }
+            let next = match &self.peeked {
+                Some(Out::Item { item, .. }) => Some(item.start),
+                Some(Out::Damaged { spans, .. }) => Some(spans.first().map_or(i64::MIN, |s| s.start().0)),
+                None => None,
+            };
+            if let Some(h) = self.holes.front()
+                && next.is_none_or(|n| h.span.start().0 <= n)
+            {
+                b.holes.extend(self.holes.pop_front());
                 continue;
             }
-            match self.engine.next()? {
+            match self.peeked.take() {
                 Some(Out::Item { source, item, provisional }) => {
                     let (run, layer) = *self.sources.get(source).expect("streams name sources");
                     b.items.push(TimelineItem { run, layer, item, provisional });
                 }
-                Some(Out::Damaged { source, span, damage }) => {
+                Some(Out::Damaged { source, spans, damage }) => {
                     let (run, layer) = *self.sources.get(source).expect("streams name sources");
-                    b.holes.push(Hole { layer, run, span, why: HoleWhy::Damaged(damage) });
+                    b.holes
+                        .extend(spans.into_iter().map(|span| Hole { layer, run, span, why: HoleWhy::Damaged(damage) }));
                 }
                 None => break,
             }

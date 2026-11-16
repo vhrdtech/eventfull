@@ -239,7 +239,8 @@ fn ticks(i: &TimelineItem) -> (i64, i64) {
 
 impl JoinCursor {
     /// The next results, at most about `max` pairs and unmatched items together; None once the join is done.
-    /// Holds only the items still in reach of the other side.
+    /// Holds only the items still in reach of the other side. A side's read failing ends the batch as in
+    /// [Cursor::next_batch].
     pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<JoinBatch>, StoreError> {
         let mut b = JoinBatch::default();
         let track = self.track;
@@ -248,7 +249,15 @@ impl JoinCursor {
             provisional: i.provisional,
         };
         while !self.finished && b.matched.len() + b.dropped.len() + b.added.len() < max.get() {
-            let (hl, hr) = (self.left.head(&mut b.holes)?, self.right.head(&mut b.holes)?);
+            // a side failing ends the batch: what was found comes first, the next call tries the side again
+            let heads = self.left.head(&mut b.holes).and_then(|l| Ok((l, self.right.head(&mut b.holes)?)));
+            let (hl, hr) = match heads {
+                Ok(h) => h,
+                Err(e) if b.matched.is_empty() && b.dropped.is_empty() && b.added.is_empty() && b.holes.is_empty() => {
+                    return Err(e);
+                }
+                Err(_) => break,
+            };
             let take_left = match (hl, hr) {
                 (Some(x), Some(y)) => x <= y,
                 (Some(_), None) => true,

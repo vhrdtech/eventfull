@@ -292,7 +292,8 @@ the note says so.
   layer, overlapping chunks merging like layers (`parts.rs`). Every layer has a `TrackState`: present, partial (a
   backfill run gone) or missing (gone, no track, unreadable, another clock, unknown clock); a missing run owns its
   range, covers or every tick, so older data never shows through it. A read reports `Hole`s (missing, backfill,
-  damaged chunk) and goes on with what is whole. An instant range holds the items containing its tick. Tracks
+  damaged chunk cut to the ticks its layer owns) in start order with the items and goes on with what is whole; a
+  part that fails to load ends the batch and is tried again by the next, parts out of order fail the read. An instant range holds the items containing its tick. Tracks
   hold their runs; a timeline reads a run when a track of it is first built. `Timeline::coverage`, `stale` (direct
   inputs, exact to track and range read; no pointer and unknown range are their own answers) and `join` (an
   overlap join of two runs as a cursor, refused for a missing run or two clocks) (`lineage.rs`). `set_pointer`

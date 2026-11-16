@@ -18,7 +18,7 @@ use ww_tape::Block;
 
 use crate::error::StoreError;
 use crate::live::{ChunkCache, OpenChunk, TrackSnapshot};
-use crate::merge::{Loaded, Owned, PartStream, keep_owned, owns_all, touches};
+use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, RunReader, read_items};
 
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
@@ -253,6 +253,15 @@ impl Filter {
         }
     }
 
+    /// A part whose items start from `first` to `last` that doesn't read: a hole over the starts its run owns.
+    fn damaged(&self, first: i64, last: i64, damage: Damage) -> Loaded {
+        let starts = TickSpan::new(Tick(first), Tick(last.saturating_add(1).max(first))).expect("ordered");
+        Loaded::Damaged {
+            spans: owned_parts(&self.owned, self.slot, starts, self.range),
+            damage,
+        }
+    }
+
     fn keep(&self, items: &mut Vec<EventItem>, first: i64, last: i64) {
         if !owns_all(&self.owned, self.slot, first, last) {
             keep_owned(items, &self.owned, self.slot);
@@ -299,15 +308,21 @@ impl PartStream for SnapStream {
         let range = self.filter.range;
         let mut items = Vec::new();
         if let Some(c) = self.track.sealed.at(self.pos) {
-            self.pos = self.track.sealed.after(self.pos);
-            let Some(bytes) = self.cache.chunk(c)? else {
-                let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
-                return Ok(Some(Loaded::Damaged { span: part_span(c.first_tick, c.last_tick, c.latest_end), damage }));
+            let loaded = match self.cache.chunk(c)? {
+                Some(bytes) => {
+                    let block = Block::read(&bytes).map_err(StoreError::Block)?;
+                    read_items(&block, 0, range, &mut items)?;
+                    self.filter.keep(&mut items, c.first_tick, c.last_tick);
+                    Loaded::Items { items, provisional: false }
+                }
+                None => {
+                    let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
+                    self.filter.damaged(c.first_tick, c.last_tick, damage)
+                }
             };
-            let block = Block::read(&bytes).map_err(StoreError::Block)?;
-            read_items(&block, 0, range, &mut items)?;
-            self.filter.keep(&mut items, c.first_tick, c.last_tick);
-            return Ok(Some(Loaded::Items { items, provisional: false }));
+            // stepped past only once loaded: a failed load is tried again
+            self.pos = self.track.sealed.after(self.pos);
+            return Ok(Some(loaded));
         }
         self.open = false;
         let (f, l, _) = open_bounds(&self.track.open).expect("next_first found the open chunk");
@@ -356,12 +371,16 @@ impl PartStream for ChainStream {
         let range = self.filter.range;
         let mut items = Vec::new();
         if let Some(c) = self.order.chunks.get(self.at) {
+            let loaded = match self.index.reader.chain_of(self.track).chunk_items(c, range, &mut items)? {
+                Some(damage) => self.filter.damaged(c.first_tick, c.last_tick, damage),
+                None => {
+                    self.filter.keep(&mut items, c.first_tick, c.last_tick);
+                    Loaded::Items { items, provisional: false }
+                }
+            };
+            // stepped past only once loaded: a failed load is tried again
             self.at += 1;
-            if let Some(damage) = self.index.reader.chain_of(self.track).chunk_items(c, range, &mut items)? {
-                return Ok(Some(Loaded::Damaged { span: part_span(c.first_tick, c.last_tick, c.latest_end), damage }));
-            }
-            self.filter.keep(&mut items, c.first_tick, c.last_tick);
-            return Ok(Some(Loaded::Items { items, provisional: false }));
+            return Ok(Some(loaded));
         }
         let (first, open) = self.unsealed.take().expect("next_first found the unsealed items");
         let (f, l, _) = open_bounds(&open).expect("next_first found items");

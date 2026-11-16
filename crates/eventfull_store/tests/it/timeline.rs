@@ -345,6 +345,13 @@ fn a_run_that_is_gone_keeps_its_range_as_a_hole() {
         (r.holes[0].run, r.holes[0].span, r.holes[0].why),
         (gone, span(2, 5), HoleWhy::Missing(Missing::Gone))
     );
+    // one at a time: the hole comes where it starts, between the items
+    let mut cursor = t.track(track_id()).expect("track").cursor(None).expect("cursor");
+    let mut seen = Vec::new();
+    while let Some(b) = cursor.next_batch(NonZeroUsize::MIN).expect("batch") {
+        seen.extend(b.items.iter().map(|i| i.item.start).chain(b.holes.iter().map(|h| -h.span.start().0 - 100)));
+    }
+    assert_eq!(seen, [0, 1, -102, 5, 6, 7, 8, 9], "the hole at 2, after 1 and before 5");
     assert_eq!(t.track(track_id()).expect("track").layers[1].state, TrackState::Missing(Missing::Gone));
     assert_eq!(
         t.coverage(track_id(), span(2, 5)).expect("coverage"),
@@ -503,8 +510,8 @@ fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let old = write(&store, &record(1, None), &(0..16).collect::<Vec<_>>());
-    let new = write(&store, &record(2, None), &[12, 13]);
-    layers(&store, &[whole(old), ranged(new, 12, 14)]);
+    let new = write(&store, &record(2, None), &[5, 6]);
+    layers(&store, &[whole(old), ranged(new, 5, 7)]);
     store.close().expect("close");
     // flip a byte inside the old run's second chunk (items 4 to 7)
     let r =
@@ -514,11 +521,51 @@ fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
     let mut bytes = std::fs::read(&piece).expect("piece");
     bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0xff;
     std::fs::write(&piece, bytes).expect("damaged");
-    let r = read(&open(root.path(), 2).timeline().expect("timeline"), None);
-    assert_eq!(starts(&r.items), [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15], "only the damaged chunk is missing");
-    assert_eq!(r.holes.len(), 1);
-    assert_eq!((r.holes[0].run, r.holes[0].span), (old, span(4, 8)));
-    assert!(matches!(r.holes[0].why, HoleWhy::Damaged(_)));
+    let t = open(root.path(), 2).timeline().expect("timeline");
+    let r = read(&t, None);
+    assert_eq!(
+        starts(&r.items),
+        [0, 1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15],
+        "only the old run's part of the damaged chunk is missing"
+    );
+    let holes: Vec<(RunId, TickSpan)> = r.holes.iter().map(|h| (h.run, h.span)).collect();
+    assert_eq!(holes, [(old, span(4, 5)), (old, span(7, 8))], "cut around the newer layer's [5, 7)");
+    assert!(r.holes.iter().all(|h| matches!(h.why, HoleWhy::Damaged(_))));
+    let r = read(&t, Some(span(6, 12)));
+    assert_eq!(r.holes.iter().map(|h| h.span).collect::<Vec<_>>(), [span(7, 8)], "and to the range read");
+}
+
+#[test]
+fn a_read_that_fails_gives_what_it_found_then_the_error_then_goes_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let run = write(&store, &record(1, None), &(0..16).collect::<Vec<_>>());
+    store.set_current(run).expect("current");
+    store.close().expect("close");
+    let store = open(root.path(), 2);
+    let track = store.timeline().expect("timeline").track(track_id()).expect("track");
+    let piece = root.path().join(eventfull_store::layout::run_dir_name(&run)).join("events").join("00000000.wwt");
+    let bytes = std::fs::read(&piece).expect("piece");
+    let r =
+        eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), run), eventfull_store::ReadMode::Prefix).expect("read");
+    // cut the file inside the third chunk (items 8 to 11): reading it fails, it is not damage
+    let c = r.events.chunks(track_id())[2];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&piece)
+        .expect("open")
+        .set_len(c.offset + 1)
+        .expect("cut");
+    let mut cursor = track.cursor(None).expect("cursor");
+    let step = NonZeroUsize::new(100).expect("hundred");
+    let first = cursor.next_batch(step).expect("what was read before").expect("items");
+    assert_eq!((starts(&first.items), first.holes), ((0..8).collect::<Vec<_>>(), vec![]));
+    assert!(cursor.next_batch(step).is_err(), "the chunk fails");
+    assert!(cursor.next_batch(step).is_err(), "and again");
+    std::fs::write(&piece, bytes).expect("put back");
+    let rest = cursor.next_batch(step).expect("reads on").expect("items");
+    assert_eq!(starts(&rest.items), (8..16).collect::<Vec<_>>(), "from where it failed, nothing twice");
+    assert_eq!(cursor.next_batch(step).expect("done"), None);
 }
 
 #[test]

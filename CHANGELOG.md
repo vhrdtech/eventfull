@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A backfill run, known by its `StoreNote::Backfill`, is kept and deleted with its run; alone once its run is gone (CORE-70).
 - An instant range reads the items that contain its tick, items starting at it included (CORE-70).
 - gc's journal compaction keeps each run's start and finish: unranged stale checks stay decided (CORE-70).
+- A failed part load ends a `Cursor` batch with what was found; the next call retries it (CORE-70).
+- Parts out of order of first start fail a read for good: `Refused::PartsOutOfOrder` (CORE-70).
+- Holes come in start order with the items; a damaged chunk's hole is cut to the ticks its layer owns (CORE-70).
 
 ## [0.10.0] - 2026-11-16
 

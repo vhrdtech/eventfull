@@ -16,7 +16,7 @@ use std::collections::BinaryHeap;
 
 use eventfull_time::TickSpan;
 
-use crate::error::StoreError;
+use crate::error::{Refused, StoreError};
 use crate::read::{Damage, EventItem};
 
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
@@ -113,14 +113,42 @@ pub(crate) fn touches(owned: &[Owned], run: usize, first: i64, last: i64) -> boo
     false
 }
 
+/// The parts of `span` that run `run` owns, in order, cut to `range` (all for None); an instant `range` gives itself
+/// when `run` owns its tick inside `span`, else nothing.
+pub(crate) fn owned_parts(owned: &[Owned], run: usize, span: TickSpan, range: Option<TickSpan>) -> Vec<TickSpan> {
+    if let Some(q) = range.filter(|q| q.is_instant()) {
+        let mine = owner_at(owned, q.start().0).and_then(|i| owned.get(i)).is_some_and(|o| o.run == run);
+        return if mine && span.contains(q.start()) { vec![q] } else { Vec::new() };
+    }
+    let mut out = Vec::new();
+    let mut i = owned.partition_point(|o| o.span.end() <= span.start());
+    while let Some(o) = owned.get(i)
+        && o.span.start() < span.end()
+    {
+        i += 1;
+        if o.run != run {
+            continue;
+        }
+        let part = o.span.intersect(span).and_then(|p| match range {
+            Some(q) => p.intersect(q),
+            None => Some(p),
+        });
+        if let Some(p) = part.filter(|p| !p.is_instant()) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// A part as a stream loads it.
 #[derive(Debug)]
 pub(crate) enum Loaded {
     /// Its items, sorted by start then ordinal, those not shown left out; `provisional` for an open chunk's, whose
     /// ordinals may still move.
     Items { items: Vec<EventItem>, provisional: bool },
-    /// The part doesn't read: the ticks its items start in and where the damage is.
-    Damaged { span: TickSpan, damage: Damage },
+    /// The part doesn't read: the ticks its items would start in that its run owns, cut to the range read, in order,
+    /// and where the damage is.
+    Damaged { spans: Vec<TickSpan>, damage: Damage },
 }
 
 /// One source's parts in order of first start: the first start of each never comes before the one before it.
@@ -128,7 +156,7 @@ pub(crate) trait PartStream {
     /// The first start of the next part, None when there is none; may pass over parts with nothing to show, without
     /// reading them.
     fn next_first(&mut self) -> Option<i64>;
-    /// Load the next part and step past it.
+    /// Load the next part and step past it; on an error the stream stays where it was, so a retry loads it again.
     fn load(&mut self) -> Result<Option<Loaded>, StoreError>;
 }
 
@@ -144,8 +172,16 @@ impl<S: PartStream + ?Sized> PartStream for Box<S> {
 /// What the engine hands out next.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Out {
-    Item { source: usize, item: EventItem, provisional: bool },
-    Damaged { source: usize, span: TickSpan, damage: Damage },
+    Item {
+        source: usize,
+        item: EventItem,
+        provisional: bool,
+    },
+    Damaged {
+        source: usize,
+        spans: Vec<TickSpan>,
+        damage: Damage,
+    },
 }
 
 /// A loaded part being handed out.
@@ -168,6 +204,8 @@ pub(crate) struct Engine<S> {
     free: Vec<usize>,
     last: Option<Key>,
     held_max: usize,
+    /// Set once a stream gave its parts out of order: every later step fails with it
+    broken: Option<Refused>,
 }
 
 impl<S: PartStream> Engine<S> {
@@ -186,6 +224,7 @@ impl<S: PartStream> Engine<S> {
             free: Vec::new(),
             last: None,
             held_max: 0,
+            broken: None,
         }
     }
 
@@ -195,21 +234,31 @@ impl<S: PartStream> Engine<S> {
     }
 
     /// The next item or damaged part; None when every stream is done. An item equal to the one before (two chunks
-    /// claiming it after damage) is handed out once.
+    /// claiming it after damage) is handed out once. A part that fails to load leaves the engine as it was: the next
+    /// call tries it again. A stream giving a part out of order of first start ([Refused::PartsOutOfOrder]) fails
+    /// this call and every later one.
     pub(crate) fn next(&mut self) -> Result<Option<Out>, StoreError> {
+        if let Some(r) = self.broken {
+            return Err(StoreError::Refused(r));
+        }
         loop {
             while let Some(&Reverse((first, s))) = self.waiting.peek()
                 && self.loaded.peek().is_none_or(|Reverse((k, _))| first <= k.0)
             {
-                self.waiting.pop();
                 let stream = self.streams.get_mut(s).expect("waiting names streams");
+                // the stream is still waiting with the same first start when the load fails
                 let loaded = stream.load()?;
+                self.waiting.pop();
                 if let Some(f) = stream.next_first() {
-                    debug_assert!(f >= first, "a stream gives its parts in order of first start");
+                    if f < first {
+                        let r = Refused::PartsOutOfOrder { first: f, after: first };
+                        self.broken = Some(r);
+                        return Err(StoreError::Refused(r));
+                    }
                     self.waiting.push(Reverse((f, s)));
                 }
                 match loaded {
-                    Some(Loaded::Damaged { span, damage }) => return Ok(Some(Out::Damaged { source: s, span, damage })),
+                    Some(Loaded::Damaged { spans, damage }) => return Ok(Some(Out::Damaged { source: s, spans, damage })),
                     Some(Loaded::Items { items, provisional }) => self.hold(s, items, provisional),
                     None => {}
                 }
@@ -383,5 +432,56 @@ mod tests {
             .map(|(_, i)| i.start)
             .collect();
         assert_eq!(starts, [0, 1, 1, 2, 5, 7, 9]);
+    }
+
+    /// [Mem] whose loads fail while `fails` is above zero, each failure taking one off.
+    struct Flaky {
+        mem: Mem,
+        fails: usize,
+    }
+
+    impl PartStream for Flaky {
+        fn next_first(&mut self) -> Option<i64> {
+            self.mem.next_first()
+        }
+        fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+            if self.fails > 0 {
+                self.fails -= 1;
+                return Err(StoreError::Refused(Refused::Ended));
+            }
+            self.mem.load()
+        }
+    }
+
+    #[test]
+    fn a_failed_load_leaves_the_merge_where_it_was() {
+        let a = Flaky {
+            mem: Mem { run: 0, parts: vec![vec![item(0, 0), item(4, 1)]].into() },
+            fails: 0,
+        };
+        let b = Flaky {
+            mem: Mem { run: 1, parts: vec![vec![item(2, 0)]].into() },
+            fails: 2,
+        };
+        let mut e = Engine::new(vec![a, b]);
+        let start = |o: Option<Out>| match o {
+            Some(Out::Item { item, .. }) => item.start,
+            other => panic!("an item: {other:?}"),
+        };
+        assert_eq!(start(e.next().expect("first")), 0);
+        assert!(e.next().is_err(), "b fails");
+        assert!(e.next().is_err(), "and again");
+        let rest: Vec<i64> = std::iter::from_fn(|| e.next().expect("b loads now")).map(|o| start(Some(o))).collect();
+        assert_eq!(rest, [2, 4], "nothing lost, nothing twice");
+    }
+
+    #[test]
+    fn parts_out_of_order_break_the_merge_for_good() {
+        let parts = vec![vec![item(5, 0)], vec![item(3, 1)]];
+        let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }]);
+        let want = StoreError::Refused(Refused::PartsOutOfOrder { first: 3, after: 5 });
+        for _ in 0..3 {
+            assert_eq!(e.next().map(|_| ()).expect_err("out of order").to_string(), want.to_string());
+        }
     }
 }
