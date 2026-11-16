@@ -221,8 +221,10 @@ the note says so.
   against a naive model at every step (`tests/it/live.rs`). A `ResultFollower` (`follow.rs`) follows a result
   another process writes from its files: finished pieces by their index, the piece being written block by block,
   waiting at a block the end of the file cuts (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
-  (results, user), journals the start and finish of each result per session (`<results>/journal/<session>.wwt`),
-  and follows results of other processes with a watcher thread (50 ms) or `Store::poll`; `Store::subscribe` gives
+  (results, user), journals the start and finish of each result and backfill result per session
+  (`<results>/journal/<session>.wwt`), and registers its own results and their backfill results before their folders
+  are made. With `StoreOptions::follow` (off by default) it follows results of other processes with a `Watcher`
+  (`follow.rs`), never one it registered, from a thread (50 ms) or at `Store::poll`; `Store::subscribe` gives
   coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). The
   live log (`livelog.rs`, `ResultOptions::live_log`) writes slow tracks' items to record blocks within the latency
   (50 ms by default, `ResultWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a

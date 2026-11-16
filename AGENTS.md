@@ -66,7 +66,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   and summaries over its element's type), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check, chunk
   directory, items, samples, salvage), `sources.rs` (piece files opened while read, a bounded set of open files),
   `chain.rs` (one chain of pieces), `events.rs` (an events track's chunks), `live.rs` (open chunks, snapshots, chunk
-  cache), `follow.rs` (a result another process writes), `store.rs` (roots, journal, watcher, subscriptions),
+  cache), `follow.rs` (results another process writes, the watcher), `store.rs` (roots, journal, registration, subscriptions),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.

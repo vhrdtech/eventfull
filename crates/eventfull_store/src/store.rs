@@ -7,10 +7,11 @@
 //! record blocks, one [JournalEntry](eventfull_core::JournalEntry) each, written as it happens. It records when a
 //! result this session writes starts and finishes, and travels only with the result root.
 //!
-//! Results written in this process ([Store::begin_result]) are read live from their writers; results another process
-//! writes are followed from their files ([ResultFollower]) by a watcher thread that polls the result root
-//! ([StoreOptions::watch], 50 ms by default) or by [Store::poll]. Both raise the store's [Hub]; a [Subscription]
-//! says which results and tracks changed since it last looked.
+//! Results written in this process ([Store::begin_result]) are read live from their writers. The store registers such
+//! a result, and each backfill result it may get, before anything of it is on disk; a backfill result is shown inside
+//! the result it is the backfill of. With [StoreOptions::follow] a store also follows the results another process
+//! writes, from their files ([ResultFollower](crate::ResultFollower)), never one it registered. Changes raise the store's
+//! [Hub]; a [Subscription] says which results and tracks changed since it last looked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -24,15 +25,15 @@ use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, FileBlocks, SyncPolicy, TapeWriter};
 
 use crate::error::{Refused, StoreError, io};
-use crate::follow::ResultFollower;
+use crate::follow::{Seen, Watcher};
 use crate::layout::ResultDir;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveResult, ResultSnapshot};
-use crate::notify::{Hub, Signal};
+use crate::notify::{Attached, Hub, Registry, Signal};
 use crate::read::{ReadMode, ResultReader, TrackRecords, take_records};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::write::{ResultFinished, ResultOptions, ResultWriter, unique_nonce};
 
-/// Default of [StoreOptions::watch]: the result root is polled every 50 ms.
+/// A watcher thread's usual interval ([FollowOthers::Every]): the result root is polled every 50 ms.
 pub const POLL_INTERVAL_DEFAULT: Duration = Duration::from_millis(50);
 /// Folder of the journal files in the result root.
 pub const JOURNAL_DIR: &str = "journal";
@@ -67,9 +68,8 @@ pub struct StoreOptions {
     pub session: Option<u64>,
     /// Nanoseconds since the Unix epoch, for journal entries.
     pub wall_ns: fn() -> i64,
-    /// How often a watcher thread polls the result root for results other processes write; None for no thread
-    /// ([Store::poll] then does it).
-    pub watch: Option<Duration>,
+    /// Whether and how results other processes write in the result root are followed.
+    pub follow: FollowOthers,
     /// Budget of the chunk cache readers share.
     pub chunk_cache_bytes: usize,
     /// Most piece files open at once for reads.
@@ -83,7 +83,7 @@ impl Default for StoreOptions {
         StoreOptions {
             session: None,
             wall_ns: system_wall_ns,
-            watch: Some(POLL_INTERVAL_DEFAULT),
+            follow: FollowOthers::Off,
             chunk_cache_bytes: CHUNK_CACHE_BYTES_DEFAULT,
             open_files_max: OPEN_FILES_MAX,
             journal_sync: SyncPolicy::EveryBlocks(1),
@@ -92,10 +92,22 @@ impl Default for StoreOptions {
 }
 
 impl StoreOptions {
-    /// Same calls, same bytes: session 0, wall time 0, no watcher thread.
+    /// Same calls, same bytes: session 0, wall time 0.
     pub fn deterministic() -> Self {
-        StoreOptions { session: Some(0), wall_ns: || 0, watch: None, ..Self::default() }
+        StoreOptions { session: Some(0), wall_ns: || 0, ..Self::default() }
     }
+}
+
+/// Whether a store follows the results other processes write in its result root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FollowOthers {
+    /// Only results written in this process are shown.
+    #[default]
+    Off,
+    /// Followed at each [Store::poll].
+    OnPoll,
+    /// Followed by a watcher thread that polls the result root at this interval, and at each [Store::poll].
+    Every(Duration),
 }
 
 /// Nanoseconds since the Unix epoch by the system clock; 0 before it, the most an i64 holds after 2262.
@@ -108,22 +120,15 @@ pub fn system_wall_ns() -> i64 {
 /// A result as the store holds it.
 #[derive(Debug, Clone)]
 enum Entry {
+    /// Registered by this process and not shown on its own: being made, a backfill result (shown inside the result
+    /// it is the backfill of) or one that may still come.
+    Claimed,
     /// Written in this process.
     Live(Arc<LiveResult>),
     /// Written by another process, as last read.
     Followed(Arc<ResultSnapshot>),
     /// Seen finished: read it from its files.
     Finished,
-}
-
-/// What the watcher keeps between polls.
-#[derive(Default)]
-struct Watch {
-    followers: BTreeMap<ResultId, ResultFollower>,
-    /// Result folders seen without a piece being written, or finished: not looked at again
-    settled: BTreeSet<ResultId>,
-    /// The newest failure of each followed result's refresh
-    failed: BTreeMap<ResultId, StoreError>,
 }
 
 struct Inner {
@@ -136,7 +141,7 @@ struct Inner {
     /// None once closed
     journal: Mutex<Option<TapeWriter>>,
     results: Mutex<BTreeMap<ResultId, Entry>>,
-    watch: Mutex<Watch>,
+    watch: Mutex<Watcher>,
     stop: Mutex<bool>,
     stop_cv: Condvar,
 }
@@ -182,10 +187,13 @@ impl Store {
             stop_cv: Condvar::new(),
             options,
         });
-        let watcher = inner.options.watch.map(|every| {
-            let weak = Arc::downgrade(&inner);
-            std::thread::spawn(move || watch_loop(&weak, every))
-        });
+        let watcher = match inner.options.follow {
+            FollowOthers::Every(every) => {
+                let weak = Arc::downgrade(&inner);
+                Some(std::thread::spawn(move || watch_loop(&weak, every)))
+            }
+            FollowOthers::Off | FollowOthers::OnPoll => None,
+        };
         Ok(Store { inner, watcher })
     }
 
@@ -208,17 +216,39 @@ impl Store {
         &self.inner.files
     }
 
-    /// Start writing the result of `run` in the result root: journalled as started, raising the store's subscribers
-    /// at every change.
+    /// Start writing the result of `run` in the result root: registered before its folder is made, journalled as
+    /// started, raising the store's subscribers at every change. Refused when the result is registered or on disk
+    /// already.
     pub fn begin_result(&self, run: &RunRecordOwned, options: ResultOptions) -> Result<StoreWriter, StoreError> {
-        let writer = ResultWriter::create(&self.inner.roots.results, run, options)?;
+        let claims = ResultWriter::ids_of(run, &options)?;
+        {
+            let mut results = self.inner.lock_results();
+            if claims.iter().any(|id| results.contains_key(id)) {
+                return Err(StoreError::Refused(Refused::Exists));
+            }
+            results.extend(claims.iter().map(|id| (*id, Entry::Claimed)));
+        }
+        let unclaim = |e| {
+            let mut results = self.inner.lock_results();
+            for id in &claims {
+                results.remove(id);
+            }
+            e
+        };
+        let writer = ResultWriter::create(&self.inner.roots.results, run, options).map_err(unclaim)?;
         let id = writer.dir().id();
+        if let Err(e) = self.inner.journal(JournalKindOwned::Started { result: id }) {
+            writer.discard();
+            return Err(unclaim(e));
+        }
         let live = writer.live();
-        live.attach(Arc::clone(&self.inner.hub));
-        self.inner.journal(JournalKindOwned::Started { result: id })?;
+        live.attach(Attached {
+            hub: Arc::clone(&self.inner.hub),
+            registry: Arc::new(StoreRegistry(Arc::downgrade(&self.inner))),
+        });
         self.inner.lock_results().insert(id, Entry::Live(live));
         self.inner.hub.raise();
-        Ok(StoreWriter { writer, inner: Arc::clone(&self.inner) })
+        Ok(StoreWriter { writer, inner: Arc::clone(&self.inner), claims })
     }
 
     /// A new subscriber: its first look sees every result and track as changed.
@@ -246,6 +276,7 @@ impl Store {
                 Entry::Finished => {
                     snap.finished.insert(id);
                 }
+                Entry::Claimed => {}
             }
         }
         snap
@@ -257,7 +288,7 @@ impl Store {
     }
 
     /// Look for results other processes write and read what they added, now: what the watcher thread does at each
-    /// interval. True when anything changed.
+    /// interval. True when anything changed; always false when [StoreOptions::follow] is [FollowOthers::Off].
     pub fn poll(&self) -> Result<bool, StoreError> {
         self.inner.poll()
     }
@@ -304,7 +335,7 @@ impl Inner {
         self.results.lock().expect("no panic holds the result map")
     }
 
-    fn lock_watch(&self) -> MutexGuard<'_, Watch> {
+    fn lock_watch(&self) -> MutexGuard<'_, Watcher> {
         self.watch.lock().expect("a watcher that panicked leaves its followers in no state to trust")
     }
 
@@ -326,56 +357,57 @@ impl Inner {
         Ok(())
     }
 
-    /// See [Store::poll]. Pollers take turns on the watch; the result map is updated after, never with both held.
+    /// See [Store::poll]. Pollers take turns on the watcher; the result map is updated after, never with both held.
     fn poll(&self) -> Result<bool, StoreError> {
-        let known: BTreeSet<ResultId> = self.lock_results().keys().copied().collect();
-        let root = &self.roots.results;
-        let listed = std::fs::read_dir(root).map_err(io("listing the result root", root))?;
-        let mut updates = Vec::new();
-        let mut watch = self.lock_watch();
-        for e in listed {
-            let Some(dir) = e.ok().and_then(|e| ResultDir::at(&e.path())) else {
-                continue;
-            };
-            let id = dir.id();
-            if known.contains(&id) || watch.followers.contains_key(&id) || watch.settled.contains(&id) {
-                continue;
-            }
-            match written(&dir) {
-                Some(true) => {
-                    watch.followers.insert(id, ResultFollower::new(&dir, Arc::clone(&self.files)));
-                }
-                Some(false) => {
-                    watch.settled.insert(id);
-                }
-                // a folder made a moment ago: its first piece comes next
-                None => {}
-            }
+        if self.options.follow == FollowOthers::Off {
+            return Ok(false);
         }
-        let Watch { followers, failed, settled } = &mut *watch;
-        followers.retain(|id, f| {
-            let fresh = !known.contains(id);
-            match f.refresh() {
-                Ok(_) if f.finish().is_some() => {
-                    updates.push((*id, Entry::Finished));
-                    settled.insert(*id);
-                    return false;
-                }
-                Ok(c) if c || fresh => updates.push((*id, Entry::Followed(Arc::new(f.snapshot())))),
-                Ok(_) => {}
-                Err(e) => {
-                    failed.insert(*id, e);
-                }
-            }
-            true
-        });
-        drop(watch);
-        let changed = !updates.is_empty();
-        self.lock_results().extend(updates);
+        let (mut skip, mut shown) = (BTreeSet::new(), BTreeSet::new());
+        for (id, e) in self.lock_results().iter() {
+            if matches!(e, Entry::Followed(_)) {
+                shown.insert(*id)
+            } else {
+                skip.insert(*id)
+            };
+        }
+        let seen = self.lock_watch().poll(&self.roots.results, &self.files, &skip, &shown)?;
+        let changed = apply(&mut self.lock_results(), seen);
         if changed {
             self.hub.raise();
         }
         Ok(changed)
+    }
+}
+
+/// Put what a watcher saw into the result map, only where the result is not this process's: one registered after
+/// the watcher looked keeps its entry. True when anything changed.
+fn apply(results: &mut BTreeMap<ResultId, Entry>, seen: Vec<(ResultId, Seen)>) -> bool {
+    let mut changed = false;
+    for (id, s) in seen {
+        if matches!(results.get(&id), None | Some(Entry::Followed(_))) {
+            results.insert(
+                id,
+                match s {
+                    Seen::Followed(snap) => Entry::Followed(snap),
+                    Seen::Finished => Entry::Finished,
+                },
+            );
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// What a result written in a store tells it.
+struct StoreRegistry(Weak<Inner>);
+
+impl Registry for StoreRegistry {
+    fn backfill_started(&self, id: ResultId) -> Result<(), StoreError> {
+        match self.0.upgrade() {
+            Some(inner) => inner.journal(JournalKindOwned::Started { result: id }),
+            // the store is gone: no journal to write
+            None => Ok(()),
+        }
     }
 }
 
@@ -393,13 +425,6 @@ fn watch_loop(inner: &Weak<Inner>, every: Duration) {
     }
 }
 
-/// Whether a piece of the result's events chain is being written (a partial file is there); None while the chain
-/// has no piece.
-fn written(dir: &ResultDir) -> Option<bool> {
-    let files = crate::layout::piece_files(&dir.events()).ok().filter(|f| !f.is_empty())?;
-    Some(files.iter().any(|p| p.extension().is_some_and(|e| e == "partial")))
-}
-
 /// A journal file's name.
 fn journal_name(session: u64) -> String {
     format!("{session:016x}.wwt")
@@ -409,6 +434,8 @@ fn journal_name(session: u64) -> String {
 pub struct StoreWriter {
     writer: ResultWriter,
     inner: Arc<Inner>,
+    /// The result's id and its backfill results' that may come
+    claims: Vec<ResultId>,
 }
 
 impl core::ops::Deref for StoreWriter {
@@ -428,35 +455,38 @@ impl core::ops::DerefMut for StoreWriter {
 impl StoreWriter {
     /// [ResultWriter::finish], journalled.
     pub fn finish(self) -> Result<ResultFinished, StoreError> {
-        let StoreWriter { writer, inner } = self;
-        let id = writer.dir().id();
+        let StoreWriter { writer, inner, claims } = self;
         let done = writer.finish()?;
-        inner.finished(id, &done, true)?;
+        inner.finished(&claims, &done, true)?;
         Ok(done)
     }
 
     /// [ResultWriter::abort], journalled.
     pub fn abort(self, reason: &str) -> Result<ResultFinished, StoreError> {
-        let StoreWriter { writer, inner } = self;
-        let id = writer.dir().id();
+        let StoreWriter { writer, inner, claims } = self;
         let done = writer.abort(reason)?;
-        inner.finished(id, &done, false)?;
+        inner.finished(&claims, &done, false)?;
         Ok(done)
     }
 }
 
 impl Inner {
-    fn finished(&self, id: ResultId, done: &ResultFinished, complete: bool) -> Result<(), StoreError> {
+    /// The result of `claims` is `done`: it and the backfill results it got are finished, the others never come.
+    fn finished(&self, claims: &[ResultId], done: &ResultFinished, complete: bool) -> Result<(), StoreError> {
         let mut backfill = done.backfill.as_deref();
-        let mut ids = vec![id];
+        let mut ids = vec![done.dir.id()];
         while let Some(b) = backfill {
             ids.push(b.dir.id());
             backfill = b.backfill.as_deref();
         }
         {
             let mut results = self.lock_results();
-            for id in &ids {
-                results.insert(*id, Entry::Finished);
+            for id in claims {
+                if ids.contains(id) {
+                    results.insert(*id, Entry::Finished);
+                } else {
+                    results.remove(id);
+                }
             }
         }
         self.hub.raise();
@@ -516,6 +546,8 @@ impl Subscription {
         let mut out = Vec::new();
         let mut versions = Vec::new();
         let mut entries = inner.entries();
+        // a backfill result is reached through the result it is the backfill of
+        entries.retain(|(_, e)| !matches!(e, Entry::Claimed));
         let mut i = 0;
         while let Some((result, entry)) = entries.get(i).cloned() {
             i += 1;
@@ -534,7 +566,7 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                Entry::Finished => {}
+                Entry::Finished | Entry::Claimed => {}
             }
             for (track, version) in &versions {
                 if self.tracks.insert((result, *track), *version) != Some(*version) {
@@ -597,4 +629,26 @@ fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_watcher_saw_never_replaces_a_result_of_this_process() {
+        let id = |n| ResultId { record: [n; 16], nonce: 0 };
+        let mut results = BTreeMap::new();
+        results.insert(id(1), Entry::Live(LiveResult::new(id(1))));
+        results.insert(id(2), Entry::Claimed);
+        results.insert(id(3), Entry::Finished);
+        let empty = |n| Arc::new(ResultSnapshot { result: id(n), tracks: BTreeMap::new(), backfill: None });
+        let seen = (1..=4).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
+        assert!(apply(&mut results, seen));
+        assert!(matches!(results.get(&id(1)), Some(Entry::Live(_))));
+        assert!(matches!(results.get(&id(2)), Some(Entry::Claimed)));
+        assert!(matches!(results.get(&id(3)), Some(Entry::Finished)));
+        assert!(matches!(results.get(&id(4)), Some(Entry::Followed(_))), "a result of another process is shown");
+        assert!(!apply(&mut results, vec![(id(1), Seen::Finished)]));
+    }
 }

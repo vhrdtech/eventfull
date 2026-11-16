@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
+use eventfull_core::ResultId;
+
+use crate::error::StoreError;
+
 /// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block
 /// (an egui repaint request).
 pub type Waker = Box<dyn Fn() + Send + Sync>;
@@ -94,24 +98,43 @@ impl Signal {
     }
 }
 
-/// The hub a live result raises at each change: set once, by the store the result is written in.
-#[derive(Debug, Default)]
-pub(crate) struct Notify(OnceLock<Arc<Hub>>);
+/// What a store is told about the results it registered, beyond their changes.
+pub(crate) trait Registry: Send + Sync {
+    /// A backfill result of a registered result was made: journal its start.
+    fn backfill_started(&self, id: ResultId) -> Result<(), StoreError>;
+}
+
+/// The store a live result is written in: its hub and its registry.
+#[derive(Clone)]
+pub(crate) struct Attached {
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) registry: Arc<dyn Registry>,
+}
+
+/// The store a live result tells of its changes: set once, by the store the result is written in.
+#[derive(Default)]
+pub(crate) struct Notify(OnceLock<Attached>);
+
+impl core::fmt::Debug for Notify {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Notify").field("attached", &self.0.get().is_some()).finish()
+    }
+}
 
 impl Notify {
     pub(crate) fn raise(&self) {
-        if let Some(h) = self.0.get() {
-            h.raise();
+        if let Some(a) = self.0.get() {
+            a.hub.raise();
         }
     }
 
-    /// Raise `hub` from now on; false when another hub was set before.
-    pub(crate) fn set(&self, hub: Arc<Hub>) -> bool {
-        self.0.set(hub).is_ok()
+    /// Tell `to` from now on; false when another store was set before.
+    pub(crate) fn set(&self, to: Attached) -> bool {
+        self.0.set(to).is_ok()
     }
 
-    pub(crate) fn hub(&self) -> Option<Arc<Hub>> {
-        self.0.get().cloned()
+    pub(crate) fn attached(&self) -> Option<&Attached> {
+        self.0.get()
     }
 }
 

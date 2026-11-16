@@ -122,6 +122,13 @@ pub(crate) fn unique_nonce() -> u64 {
     h.finish()
 }
 
+/// The run record of the backfill result of result `parent`, whose run record is `run`.
+fn backfill_run(run: &RunRecordOwned, parent: ResultId) -> RunRecordOwned {
+    let mut run = run.clone();
+    run.inputs.push(InputReadOwned { result: parent, tracks: Vec::new(), range: None });
+    run
+}
+
 /// What a finished or aborted result is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultFinished {
@@ -262,6 +269,20 @@ impl ResultWriter {
         Self::create_at(root, run, options, 0)
     }
 
+    /// The ids of the result of `run` and of each backfill result it may get, deepest last: what a store claims
+    /// before anything of them is on disk.
+    pub(crate) fn ids_of(run: &RunRecordOwned, options: &ResultOptions) -> Result<Vec<ResultId>, StoreError> {
+        let mut run = run.clone();
+        let mut ids = Vec::with_capacity(usize::from(BACKFILL_DEPTH_MAX) + 1);
+        for _ in 0..=BACKFILL_DEPTH_MAX {
+            run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            let id = run.result_id(options.nonce).expect("the record encodes, checked above");
+            ids.push(id);
+            run = backfill_run(&run, id);
+        }
+        Ok(ids)
+    }
+
     fn create_at(root: &Path, run: &RunRecordOwned, options: ResultOptions, depth: u8) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: ResultId = run.result_id(options.nonce).expect("the record encodes, checked above");
@@ -271,6 +292,17 @@ impl ResultWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the result folder", dir.path())(e)),
         }
+        let made = Self::start_in(dir.clone(), run, options, depth);
+        if made.is_err() {
+            // the folder is this call's own: a later try makes it again
+            std::fs::remove_dir_all(dir.path()).ok();
+        }
+        made
+    }
+
+    /// Start the result in its folder `dir`, just made.
+    fn start_in(dir: ResultDir, run: &RunRecordOwned, options: ResultOptions, depth: u8) -> Result<Self, StoreError> {
+        let id = dir.id();
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
         let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { result: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
@@ -292,6 +324,13 @@ impl ResultWriter {
         };
         w.flush_events_describe()?;
         Ok(w)
+    }
+
+    /// Drop a result just made and remove its folder: a later try makes it again.
+    pub(crate) fn discard(self) {
+        let path = self.dir.path().to_path_buf();
+        drop(self);
+        std::fs::remove_dir_all(&path).ok();
     }
 
     /// The result's folder.
@@ -610,17 +649,22 @@ impl ResultWriter {
             return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::TooLate }));
         }
         if self.backfill.is_none() {
-            let mut run = self.run.clone();
-            run.inputs.push(InputReadOwned { result: self.dir.id(), tracks: Vec::new(), range: None });
+            let run = backfill_run(&self.run, self.dir.id());
             let root = self.dir.path().parent().expect("a result folder is under its root").to_path_buf();
             let mut b = ResultWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
-            for c in &self.clocks {
-                b.add_clock(c)?;
+            let ready = (|| {
+                for c in &self.clocks {
+                    b.add_clock(c)?;
+                }
+                for m in &self.maps {
+                    b.add_map(m)?;
+                }
+                self.live.set_backfill(b.live())
+            })();
+            if let Err(e) = ready {
+                b.discard();
+                return Err(e);
             }
-            for m in &self.maps {
-                b.add_map(m)?;
-            }
-            self.live.set_backfill(b.live());
             self.backfill = Some(Box::new(b));
         }
         let def = &self.tracks.get(&track).expect("a late item's track exists").def;

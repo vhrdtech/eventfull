@@ -16,7 +16,7 @@ use eventfull_time::TickSpan;
 use ww_tape::{Block, ByteSource, TrackDefOwned};
 
 use crate::error::StoreError;
-use crate::notify::{Hub, Notify};
+use crate::notify::{Attached, Notify};
 use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
 use crate::sources::OpenFiles;
 
@@ -364,21 +364,24 @@ impl LiveResult {
         t
     }
 
-    pub(crate) fn set_backfill(&self, b: Arc<LiveResult>) {
-        if let Some(hub) = self.notify.hub() {
-            b.attach(hub);
+    /// `b` takes this result's late items from now on; the store this result is written in journals its start.
+    pub(crate) fn set_backfill(&self, b: Arc<LiveResult>) -> Result<(), StoreError> {
+        if let Some(a) = self.notify.attached() {
+            a.registry.backfill_started(b.result)?;
+            b.attach(a.clone());
         }
         *self.backfill.lock().expect("no panic holds the backfill") = Some(b);
         self.notify.raise();
+        Ok(())
     }
 
-    /// Raise `hub` at every change of this result and its backfill results from now on.
-    pub(crate) fn attach(&self, hub: Arc<Hub>) {
+    /// Tell the store `to` of every change of this result and its backfill results from now on.
+    pub(crate) fn attach(&self, to: Attached) {
         let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
         if let Some(b) = backfill {
-            b.attach(Arc::clone(&hub));
+            b.attach(to.clone());
         }
-        self.notify.set(hub);
+        self.notify.set(to);
     }
 
     /// Each track's changes so far, without copying anything; one track's lock at a time.

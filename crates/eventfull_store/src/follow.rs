@@ -9,8 +9,12 @@
 //!
 //! [ResultFollower::snapshot] gives the same [ResultSnapshot] a reader in the writer's process gets, without the open
 //! chunk: a follower sees an item once its chunk is sealed. Series chains are read with [ChainReader](crate::ChainReader).
+//!
+//! A `Watcher` finds such results in a result root and keeps a follower of each until it is finished. A
+//! [Store](crate::Store) runs one only when [StoreOptions::follow](crate::StoreOptions::follow) asks for it, and never
+//! for a result the store itself registered.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -347,4 +351,91 @@ fn finish_of(done: &Path) -> Option<FinishState> {
     let file = File::open(done).ok()?;
     let t = ww_tape::TapeReader::open(&file).ok()?;
     t.pieces().last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state)))
+}
+
+/// What a [Watcher] saw of a followed result.
+#[derive(Debug, Clone)]
+pub(crate) enum Seen {
+    /// Being written, as read now.
+    Followed(Arc<ResultSnapshot>),
+    /// Finished: read it from its files.
+    Finished,
+}
+
+/// Followers of the results other processes write in one result root, see the [module docs](self).
+#[derive(Default)]
+pub(crate) struct Watcher {
+    followers: BTreeMap<ResultId, ResultFollower>,
+    /// Result folders seen finished, or not written by anyone: not looked at again
+    settled: BTreeSet<ResultId>,
+    /// The newest failure of each followed result's refresh
+    pub(crate) failed: BTreeMap<ResultId, StoreError>,
+}
+
+impl Watcher {
+    /// Look for new results in `root` and read what the followed ones added. `skip` are results not to follow (the
+    /// store's own), `shown` those the store shows as followed already. Returns what changed.
+    pub(crate) fn poll(
+        &mut self,
+        root: &Path,
+        files: &Arc<OpenFiles>,
+        skip: &BTreeSet<ResultId>,
+        shown: &BTreeSet<ResultId>,
+    ) -> Result<Vec<(ResultId, Seen)>, StoreError> {
+        let listed = std::fs::read_dir(root).map_err(crate::error::io("listing the result root", root))?;
+        for e in listed {
+            let Some(dir) = e.ok().and_then(|e| ResultDir::at(&e.path())) else {
+                continue;
+            };
+            let id = dir.id();
+            if skip.contains(&id) || self.followers.contains_key(&id) || self.settled.contains(&id) {
+                continue;
+            }
+            match written(&dir) {
+                Some(true) => {
+                    self.followers.insert(id, ResultFollower::new(&dir, Arc::clone(files)));
+                }
+                Some(false) => {
+                    self.settled.insert(id);
+                }
+                // a folder made a moment ago, or a piece being cut: the next piece comes next
+                None => {}
+            }
+        }
+        let mut seen = Vec::new();
+        let Watcher { followers, settled, failed } = self;
+        followers.retain(|id, f| {
+            if skip.contains(id) {
+                return false;
+            }
+            match f.refresh() {
+                Ok(_) if f.finish().is_some() => {
+                    seen.push((*id, Seen::Finished));
+                    settled.insert(*id);
+                    return false;
+                }
+                Ok(c) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
+                Ok(_) => {}
+                Err(e) => {
+                    failed.insert(*id, e);
+                }
+            }
+            true
+        });
+        Ok(seen)
+    }
+}
+
+/// Whether a piece of the result's events chain is being written; None while it can't be told yet: the chain has no
+/// piece, or its newest piece is finished and continued by one not there yet.
+fn written(dir: &ResultDir) -> Option<bool> {
+    let files = piece_files(&dir.events()).ok().filter(|f| !f.is_empty())?;
+    if files.iter().any(|p| p.extension().is_some_and(|e| e == "partial")) {
+        return Some(true);
+    }
+    let newest = files.last().expect("not empty, checked above");
+    match finish_of(newest) {
+        Some(FinishState::Continued) => None,
+        _ => Some(false),
+    }
 }

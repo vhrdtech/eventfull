@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use eventfull_core::{EventsDef, JournalKindOwned};
-use eventfull_store::{Change, Refused, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{Change, FollowOthers, Refused, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -21,6 +21,11 @@ fn begin(store: &Store, seed: u64, chunk: u32) -> StoreWriter {
 
 fn session(n: u64) -> StoreOptions {
     StoreOptions { session: Some(n), ..StoreOptions::deterministic() }
+}
+
+/// A store that follows other processes' results at each poll.
+fn following(n: u64) -> StoreOptions {
+    StoreOptions { follow: FollowOthers::OnPoll, ..session(n) }
 }
 
 static WALL: AtomicI64 = AtomicI64::new(0);
@@ -111,7 +116,7 @@ fn a_subscriber_sees_each_change_once() {
 fn a_store_follows_a_result_another_store_writes() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
-    let reading = Store::open(StoreRoots::one(root.path()), session(2)).expect("open");
+    let reading = Store::open(StoreRoots::one(root.path()), following(2)).expect("open");
     let mut sub = reading.subscribe();
     sub.take();
     let mut w = begin(&writing, 1, 4);
@@ -140,8 +145,14 @@ fn a_store_follows_a_result_another_store_writes() {
 fn the_watcher_thread_finds_a_new_result_by_itself() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
-    let reading =
-        Store::open(StoreRoots::one(root.path()), StoreOptions { watch: Some(Duration::from_millis(1)), ..session(2) }).expect("open");
+    let reading = Store::open(
+        StoreRoots::one(root.path()),
+        StoreOptions {
+            follow: FollowOthers::Every(Duration::from_millis(1)),
+            ..session(2)
+        },
+    )
+    .expect("open");
     let mut sub = reading.subscribe();
     let mut w = begin(&writing, 1, 4);
     let id = w.dir().id();
@@ -170,7 +181,7 @@ fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
     }
     let from = w.dir().clone();
     let id = from.id();
-    let reading = Store::open(StoreRoots::one(root.path().join("b")), session(2)).expect("open");
+    let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
     let to = eventfull_store::ResultDir::new(&reading.roots().results, id);
     std::fs::create_dir_all(to.events()).expect("an empty chain folder");
     assert!(!reading.poll().expect("poll"), "nothing to follow yet");
@@ -181,5 +192,99 @@ fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
     }
     assert!(reading.poll().expect("poll"));
     assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 4);
+    w.finish().expect("finish");
+}
+
+#[test]
+fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), following(3)).expect("open");
+    let mut w = begin(&store, 1, 4);
+    let id = w.dir().id();
+    for i in 0..8i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
+    }
+    // before the sealed items: late, to the backfill result
+    w.push(1, Tick(5), Tick(5), 0, b"late").expect("push");
+    assert!(!store.poll().expect("poll"), "the store's own results are not followed");
+    let snap = store.snapshot();
+    assert_eq!(snap.results.keys().copied().collect::<Vec<_>>(), [id], "the backfill result only inside its result");
+    let backfill = snap.results[&id].backfill.as_ref().expect("a backfill result");
+    assert_eq!(backfill.tracks[&track_id()].len(), 1);
+    let b = backfill.result;
+    w.finish().expect("finish");
+    let kinds: Vec<_> = store.journal().expect("journal").sessions[&3].iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            JournalKindOwned::Started { result: id },
+            JournalKindOwned::Started { result: b },
+            JournalKindOwned::Finished { result: id, complete: true },
+            JournalKindOwned::Finished { result: b, complete: true },
+        ]
+    );
+    assert_eq!(
+        store.snapshot().finished,
+        [id, b].into_iter().collect(),
+        "the backfill results that never came are let go"
+    );
+}
+
+#[test]
+fn a_backfill_result_that_fails_to_start_leaves_nothing_behind() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
+    let mut w = begin(&store, 1, 4);
+    for i in 0..8i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
+    }
+    let results = || {
+        std::fs::read_dir(root.path())
+            .expect("list")
+            .filter(|e| e.as_ref().expect("entry").path() != root.path().join("journal"))
+            .count()
+    };
+    assert_eq!(results(), 1);
+    // with the journal finished the backfill result's start can't be journalled
+    store.close().expect("close");
+    for _ in 0..2 {
+        let e = w.push(1, Tick(5), Tick(5), 0, b"late").expect_err("no journal");
+        assert!(matches!(e, StoreError::Write(_)), "the journal's failure each time, never Exists: {e}");
+        assert_eq!(results(), 1, "the backfill result's folder is removed");
+    }
+}
+
+#[test]
+fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let writing = Store::open(StoreRoots::one(root.path().join("a")), session(1)).expect("open");
+    let mut o = options(4, 0);
+    o.cut.chunks = 1;
+    let mut w = writing.begin_result(&common::run_record(1), o).expect("begin");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true }))
+        .expect("track");
+    for i in 0..12i64 {
+        w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
+    }
+    let from = w.dir().clone();
+    let id = from.id();
+    let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
+    let to = eventfull_store::ResultDir::new(&reading.roots().results, id);
+    std::fs::create_dir_all(to.events()).expect("the chain folder");
+    let pieces: Vec<_> = std::fs::read_dir(from.events()).expect("list").map(|e| e.expect("entry").path()).collect();
+    let (partial, finished): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|p| p.extension().is_some_and(|e| e == "partial"));
+    assert!(finished.len() >= 2, "{finished:?}");
+    let copy = |p: &std::path::Path| std::fs::copy(p, to.events().join(p.file_name().expect("a name"))).expect("copy");
+    // the moment between a piece's finish and the next piece's start: every piece there is finished and continued
+    finished.iter().for_each(|p| {
+        copy(p);
+    });
+    assert!(!reading.poll().expect("poll"), "nothing to follow yet");
+    partial.iter().for_each(|p| {
+        copy(p);
+    });
+    assert!(reading.poll().expect("poll"), "the next piece is there");
+    assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 12);
     w.finish().expect("finish");
 }

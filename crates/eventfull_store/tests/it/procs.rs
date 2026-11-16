@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ReadMode, ResultOptions, ResultReader, Store, StoreOptions, StoreRoots};
+use eventfull_store::{FollowOthers, ReadMode, ResultOptions, ResultReader, Store, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -27,7 +27,7 @@ const POLL: Duration = Duration::from_millis(10);
 #[ignore = "the child of the two-process tests; does nothing when run alone"]
 fn writer_child() {
     let Some(root) = std::env::var_os(ROLE) else { return };
-    let store = Store::open(StoreRoots::one(root), StoreOptions { watch: None, ..StoreOptions::default() }).expect("open");
+    let store = Store::open(StoreRoots::one(root), StoreOptions::default()).expect("open");
     let mut options = ResultOptions::live();
     options.chunk_items = 64;
     options.window = 4;
@@ -138,7 +138,11 @@ fn a_reader_in_another_process_follows_each_item() {
     let root = tempfile::tempdir().expect("scratch");
     let reading = Store::open(
         StoreRoots::one(root.path()),
-        StoreOptions { watch: Some(POLL), session: Some(2), ..StoreOptions::default() },
+        StoreOptions {
+            follow: FollowOthers::Every(POLL),
+            session: Some(2),
+            ..StoreOptions::default()
+        },
     )
     .expect("open");
     let mut sub = reading.subscribe();
@@ -166,7 +170,11 @@ fn a_writer_killed_loses_only_what_its_log_had_not_written() {
     let root = tempfile::tempdir().expect("scratch");
     let reading = Store::open(
         StoreRoots::one(root.path()),
-        StoreOptions { watch: Some(POLL), session: Some(2), ..StoreOptions::default() },
+        StoreOptions {
+            follow: FollowOthers::Every(POLL),
+            session: Some(2),
+            ..StoreOptions::default()
+        },
     )
     .expect("open");
     let mut sub = reading.subscribe();

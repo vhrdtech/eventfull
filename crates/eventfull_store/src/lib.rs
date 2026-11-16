@@ -36,5 +36,5 @@ pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, ResultReader, SampleRun, SamplesRead};
 pub use series::default_codec;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
-pub use store::{Change, JournalRead, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
+pub use store::{Change, FollowOthers, JournalRead, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
 pub use write::{ResultFinished, ResultOptions, ResultWriter};
