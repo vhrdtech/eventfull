@@ -274,10 +274,7 @@ impl<P: PieceSources> ChainReader<P> {
             // the same chunk found twice (a concatenated copy, a salvaged headless piece): the first one stays
             list.dedup_by_key(|c| c.first_item);
         }
-        for list in r.summaries.values_mut() {
-            list.sort_by_key(|c| c.first_item);
-            list.dedup_by_key(|c| c.first_item);
-        }
+        r.summaries.values_mut().for_each(series_summaries::keep_fullest);
         Ok(r)
     }
 

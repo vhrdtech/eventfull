@@ -25,3 +25,15 @@ same checks on small workloads.
 `series-ingest SCRATCH` times one high-rate series through its `SeriesWriter` (complex i16 and i32, raw and delta
 codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the
 level-0 summary nodes of complex i16 against ww_tape's `SeriesSummaries::push` on the same data.
+
+Measured on build-1 (AMD Genoa VM, load 1.4 to 4.4, 16 Nov 2026), complex i16 raw with every summary, on ww_tape's
+single-pass summary kernels (wire_weaver STD-133):
+
+| Into | Ingest | Plain writes of random bytes | `dd` of zeros |
+|---|---|---|---|
+| tmpfs | 878 to 902 MB/s | 3462 to 3715 MB/s | |
+| btrfs `compress=zstd:1` on a shared virtio disk | 156 to 436 MB/s | 102 to 426 MB/s | 807 MB/s |
+
+On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant
+bytes almost for free, so `dd` of zeros is no measure of it; the plain-write rows use random bytes for that reason.
+With one piece and no sync until the finish, the pushes take 2.1 s for 2 GiB and the final sync takes 10 s.

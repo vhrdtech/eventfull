@@ -187,7 +187,7 @@ fn naive(w: &Written, complex: bool, ch: usize, from: u64, items: u64) -> ww_tap
 /// Every node of every level of `track` equals the naive statistics of its samples.
 fn check_levels(r: &ChainReader<PieceFiles>, def: &TrackDefOwned, w: &Written, complex: bool) -> usize {
     let frames = (w.values.len() / w.lanes) as u64;
-    let levels = r.series_levels(id(def));
+    let levels = r.series_levels(id(def)).expect("levels");
     assert!(levels.len() >= 3, "{levels:?}");
     let mut checked = 0;
     for (level, _) in levels {
@@ -261,7 +261,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
     let mut cost = Vec::new();
     for (span, samples) in [("1 min", 6_000u64), ("10 h", 3_600_000)] {
-        let level = r.series_level(id(&def), samples / PIXELS).expect("a level");
+        let level = r.series_level(id(&def), samples / PIXELS).expect("levels").expect("a level");
         // the last minute: the newest end of the track, where a live view looks
         let read = r.series_summaries(id(&def), level, 3_600_000 - samples..3_600_000).expect("summaries");
         assert!(read.nodes.len() as u64 >= PIXELS / 16, "{span}: {} nodes", read.nodes.len());
@@ -332,4 +332,66 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let nodes = r.series_summaries(id(&def), 0, 0..10_000).expect("level 0").nodes;
     assert_eq!(nodes.len(), 625);
     assert!(nodes.iter().all(|n| n.node.channels[0].flags == 1), "every node of 16 has odd frames");
+}
+
+/// A run of one 100 Hz series of an hour, its samples, and the piece files of its chain.
+fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<ww_tape::Finished>) {
+    let mut w = RunWriter::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = series(1, "load", SampleShape::scalar(Element::I16), Ratio64::new(10_000_000, 1).expect("positive"), 4);
+    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
+    let values: Vec<i16> = walk(360_000, 4, 30_000).into_iter().map(|v| v as i16).collect();
+    s.push_samples(&values).expect("samples");
+    drop(s);
+    let done = w.finish().expect("finish");
+    let files = done.series[&id(&def)].clone();
+    (def, values, files)
+}
+
+#[test]
+fn a_read_names_what_no_summary_covers() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (def, _, files) = hour(root.path());
+    let dir = files[0].path.parent().expect("the chain folder").to_path_buf();
+    let r = ChainReader::open_dir(&dir, ReadMode::Prefix).expect("open");
+    let read = r.series_summaries(id(&def), 0, 0..400_000).expect("level 0");
+    // past the last sample nothing is summarised: a caller reads samples there, and finds none
+    assert_eq!(read.uncovered, vec![360_000..400_000]);
+    assert_eq!(read.stopped, None);
+    assert_eq!(r.series_summaries(id(&def), 0, 0..360_000).expect("level 0").uncovered, vec![]);
+}
+
+#[test]
+fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (def, values, files) = hour(root.path());
+    let path = &files[0].path;
+    let t = ww_tape::TapeReader::open(std::fs::File::open(path).expect("open")).expect("a piece");
+    let entries = t.entries(0).expect("entries");
+    let level0: Vec<_> = entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Summary && e.level == 0).collect();
+    let victim = level0[level0.len() / 2];
+    let (from, to) = (victim.first_item, victim.first_item + victim.count);
+    let mut bytes = std::fs::read(path).expect("read");
+    let at = (t.pieces()[0].start + victim.offset) as usize + victim.len as usize / 2;
+    bytes[at] ^= 0x40;
+    std::fs::write(path, bytes).expect("damaged");
+    let dir = path.parent().expect("the chain folder").to_path_buf();
+
+    let prefix = ChainReader::open_dir(&dir, ReadMode::Prefix).expect("open");
+    let read = prefix.series_summaries(id(&def), 0, 0..360_000).expect("level 0");
+    assert_eq!(read.stopped.map(|d| d.offset), Some(t.pieces()[0].start + victim.offset), "stops at the bad block");
+    assert!(read.nodes.iter().all(|n| n.first_item + n.items <= from), "nothing past it");
+
+    let salvage = ChainReader::open_dir(&dir, ReadMode::Salvage).expect("open");
+    let read = salvage.series_summaries(id(&def), 0, 0..360_000).expect("level 0");
+    assert_eq!(read.stopped, None);
+    // the bad block's samples are named, the rest is summarised
+    assert_eq!(read.uncovered, vec![from..to]);
+    assert!(read.nodes.iter().any(|n| n.first_item >= to));
+    let max = read.nodes.iter().filter_map(|n| match n.node.channels[0].max[0] {
+        Value::I64(v) => Some(v),
+        _ => None,
+    });
+    let want = values[..from as usize].iter().chain(&values[to as usize..]).map(|&v| i64::from(v)).max();
+    assert_eq!(max.max(), want);
 }
