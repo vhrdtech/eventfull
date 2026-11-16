@@ -704,12 +704,13 @@ mod tests {
         use shrink_wrap::prelude::*;
         let def = TrackDefOwned {
             number: UNib32(1),
-            key: ww_tape::track_key(1, &[1]),
+            key: ww_tape::track_key(1, &[ww_tape::Segment::Name("t")]),
             clock: UNib32(1),
             dimensions: Vec::new(),
             api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
             bundle: Vec::new(),
             path: Vec::new(),
+            keys: Vec::new(),
             item: None,
             label: "t".into(),
             sticky: false,

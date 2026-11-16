@@ -429,10 +429,10 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
 
     let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert!(r.missing.is_empty());
-    assert_eq!(
-        r.manifest.keys().copied().collect::<Vec<_>>(),
-        [ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))]
-    );
+    // the manifest is ordered by chain, series chains by track id
+    let mut chains = vec![ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))];
+    chains.sort();
+    assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
     common::assert_items(&r.events, &written);
     assert_eq!(r.series[&id(&late)].samples::<i16>(id(&late), None).expect("samples").runs[0].values, late_values);
     assert_eq!(

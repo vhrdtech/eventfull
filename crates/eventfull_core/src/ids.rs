@@ -7,7 +7,8 @@ use ww_tape::{Dimension, track_id};
 
 /// Which track this is, whatever result holds it: a stable key and declared dimensions.
 ///
-/// The key comes from the wire_weaver API path (ww_tape's `track_key(api_root, path)`). Two variants of one track
+/// The key comes from the name path of the track's resource in its API bundle (ww_tape's `track_key(api_root,
+/// name_path)`, STD-125): identity names and keyed-array keys, so renumbered ids keep the key. Two variants of one track
 /// coexist when their dimensions differ. A result is not part of the identity: "identity plus result" addresses one
 /// stored track, and the current pointers pick the result a reader sees.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]

@@ -71,12 +71,13 @@ fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWrite
     for n in 1..=writers {
         handles.push(w.add_events_track(&TrackDefOwned {
             number: UNib32(n),
-            key: ww_tape::track_key(0xbe7c, &[n]),
+            key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),
             clock: UNib32(1),
             dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
             api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
             bundle: vec![],
             path: vec![UNib32(1)],
+            keys: vec![],
             item: None,
             label: "rx".into(),
             sticky: false,

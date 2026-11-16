@@ -36,12 +36,13 @@ pub fn clock(key: ClockKey, label: &str) -> Clock {
 pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef) -> TrackDefOwned {
     TrackDefOwned {
         number: UNib32(number),
-        key: ww_tape::track_key(0xabc, &[number]),
+        key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(label)]),
         clock: UNib32(clock),
         dimensions: vec![DimensionOwned { name: "input".into(), value: input.into() }],
         api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
         bundle: vec![],
         path: vec![UNib32(number)],
+        keys: vec![],
         item: None,
         label: label.into(),
         sticky: false,

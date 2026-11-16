@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Store::snapshot` returns a `Result`; `Store::read_result` returns a `HeldResult` (CORE-67).
 - **Breaking:** `ResultRefused::Kept { why }` replaces `Pointed`, `Input` and `Writing` refusals (CORE-67).
 - **Breaking:** `rust-version` is 1.89 for std file locks.
+- Takes wire_weaver at bba7e122: track keys come from name paths (ww_tape STD-125), `TrackDef` gains `keys`.
 - A deterministic store journals the same bytes: the journal's run tag comes from its session.
 
 ## [0.8.0] - 2026-11-16
