@@ -6,9 +6,11 @@
 //! The newest layer reaching a tick owns it, and an item shows when its run owns its start:
 //! a rerun of one range is a layer over the old run, a live run over older data loaded behind it shows both.
 //!
-//! A layer's run is read with its backfill runs as one: their chunks may overlap the run's in time, and the merge
-//! takes overlapping chunks of one track the way it takes layers of several runs. A read is a [Cursor]: it decodes
-//! a chunk once its first start is due and hands out items in batches, so it holds about one chunk per source.
+//! A layer's run is read with its backfill run as one: its chunks may overlap the run's and each other in time, and
+//! the merge takes overlapping chunks of one track the way it takes layers of several runs. A read is a [Cursor]: it
+//! decodes a chunk once its first start is due and hands out items in batches, so it holds about one chunk per source
+//! where chunks don't overlap, and at most [CHUNKS_HELD_MAX](crate::CHUNKS_HELD_MAX) sealed chunks (plus one open
+//! chunk per source) however deep they do. Runs written by v0.10.x may have nested backfill runs; they read as well.
 //!
 //! Every layer of a track has a [TrackState]. A run that gives nothing ([Missing]) still owns its reach, so its
 //! hole shows instead of older data: its range, else what the journal says it covers or took on the track's clock
@@ -44,7 +46,11 @@ use crate::parts::{RunIndex, Source, Stamp};
 use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
-use crate::write::{BACKFILL_DEPTH_MAX, backfill_run};
+use crate::write::backfill_run;
+
+/// Most backfill runs below a run that a read follows. A run written now has at most one; v0.10.x gave a backfill
+/// run's late items a backfill run of its own, up to 4 deep, and those runs still read.
+pub(crate) const NESTED_BACKFILL_DEPTH_MAX: u8 = 4;
 
 /// Whether a layer's run gives the track's items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,7 +400,8 @@ impl Cursor {
         Ok(all)
     }
 
-    /// The most chunks this read has held decoded at once: about one per source when chunks don't overlap.
+    /// The most chunks this read has held decoded at once: about one per source when chunks don't overlap, at most
+    /// [CHUNKS_HELD_MAX](crate::CHUNKS_HELD_MAX) sealed chunks and one open chunk per source when they do.
     pub fn chunks_held_max(&self) -> usize {
         self.engine.held_max()
     }
@@ -571,9 +578,9 @@ impl Timeline {
     /// the one before ends the list.
     fn add_backfills(&self, at: &mut RunAt, track: TrackId, holds: &mut Vec<Hold>) -> Result<(), StoreError> {
         let Some(mut record) = at.record.clone() else { return Ok(()) };
-        let mut ids = Vec::with_capacity(usize::from(BACKFILL_DEPTH_MAX));
+        let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
         let mut parent = at.run;
-        for _ in 0..BACKFILL_DEPTH_MAX {
+        for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
             record = backfill_run(&record, parent);
             let Some(id) = record.run_id(at.run.nonce) else { break };
             ids.push(id);

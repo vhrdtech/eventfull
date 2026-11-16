@@ -140,15 +140,39 @@ pub(crate) fn owned_parts(owned: &[Owned], run: usize, span: TickSpan, range: Op
     out
 }
 
+/// Most sealed chunks a merge holds decoded at once. Past it, the chunk whose next item comes last is let go and
+/// only its place kept; it is decoded again when its next item is due. A read holds at most this many sealed chunks
+/// and one open chunk per source, however deep its chunks overlap.
+pub const CHUNKS_HELD_MAX: usize = 32;
+
+/// Decodes a part again: the same items, filtered the same way.
+pub(crate) type Again = Box<dyn Fn() -> Result<Loaded, StoreError>>;
+
 /// A part as a stream loads it.
-#[derive(Debug)]
 pub(crate) enum Loaded {
     /// Its items, sorted by start then ordinal, those not shown left out; `provisional` for an open chunk's, whose
-    /// ordinals may still move.
-    Items { items: Vec<EventItem>, provisional: bool },
+    /// ordinals may still move. `again` decodes a sealed chunk again; an open chunk has none and is never let go.
+    Items {
+        items: Vec<EventItem>,
+        provisional: bool,
+        again: Option<Again>,
+    },
     /// The part doesn't read: the ticks its items would start in that its run owns, cut to the range read, in order,
     /// and where the damage is.
     Damaged { spans: Vec<TickSpan>, damage: Damage },
+}
+
+impl core::fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Loaded::Items { items, provisional, .. } => f
+                .debug_struct("Items")
+                .field("items", items)
+                .field("provisional", provisional)
+                .finish_non_exhaustive(),
+            Loaded::Damaged { spans, damage } => f.debug_struct("Damaged").field("spans", spans).field("damage", damage).finish(),
+        }
+    }
 }
 
 /// One source's parts in order of first start: the first start of each never comes before the one before it.
@@ -184,14 +208,28 @@ pub(crate) enum Out {
     },
 }
 
-/// A loaded part being handed out.
+/// A loaded part being handed out: its items from `at` on are still to come.
 struct Held {
     source: usize,
     items: std::vec::IntoIter<EventItem>,
+    /// Items handed out before `items`
+    at: usize,
     provisional: bool,
+    again: Option<Again>,
+}
+
+/// A part let go while items of it are still to come: where it stopped.
+struct Parked {
+    source: usize,
+    at: usize,
+    again: Again,
 }
 
 type Key = (i64, usize, u64);
+
+fn key_of(source: usize, item: &EventItem) -> Key {
+    (item.start, source, item.ordinal)
+}
 
 /// The merge of several part streams as a cursor, see the [module docs](self).
 pub(crate) struct Engine<S> {
@@ -202,6 +240,13 @@ pub(crate) struct Engine<S> {
     loaded: BinaryHeap<Reverse<(Key, usize)>>,
     slots: Vec<Option<Held>>,
     free: Vec<usize>,
+    /// Parts let go, by the key of their next item
+    parked: BinaryHeap<Reverse<(Key, usize)>>,
+    parked_slots: Vec<Option<Parked>>,
+    parked_free: Vec<usize>,
+    /// Sealed chunks held now
+    sealed_held: usize,
+    sealed_max: usize,
     last: Option<Key>,
     held_max: usize,
     /// Set once a stream gave its parts out of order: every later step fails with it
@@ -209,7 +254,12 @@ pub(crate) struct Engine<S> {
 }
 
 impl<S: PartStream> Engine<S> {
-    pub(crate) fn new(mut streams: Vec<S>) -> Self {
+    pub(crate) fn new(streams: Vec<S>) -> Self {
+        Self::with_max(streams, CHUNKS_HELD_MAX)
+    }
+
+    /// A merge holding at most `sealed_max` sealed chunks decoded at once (at least one).
+    pub(crate) fn with_max(mut streams: Vec<S>, sealed_max: usize) -> Self {
         let mut waiting = BinaryHeap::new();
         for (i, s) in streams.iter_mut().enumerate() {
             if let Some(f) = s.next_first() {
@@ -222,13 +272,18 @@ impl<S: PartStream> Engine<S> {
             loaded: BinaryHeap::new(),
             slots: Vec::new(),
             free: Vec::new(),
+            parked: BinaryHeap::new(),
+            parked_slots: Vec::new(),
+            parked_free: Vec::new(),
+            sealed_held: 0,
+            sealed_max: sealed_max.max(1),
             last: None,
             held_max: 0,
             broken: None,
         }
     }
 
-    /// The most parts held loaded at once so far.
+    /// The most parts held decoded at once so far.
     pub(crate) fn held_max(&self) -> usize {
         self.held_max
     }
@@ -243,7 +298,7 @@ impl<S: PartStream> Engine<S> {
         }
         loop {
             while let Some(&Reverse((first, s))) = self.waiting.peek()
-                && self.loaded.peek().is_none_or(|Reverse((k, _))| first <= k.0)
+                && self.due().is_none_or(|k| first <= k.0)
             {
                 let stream = self.streams.get_mut(s).expect("waiting names streams");
                 // the stream is still waiting with the same first start when the load fails
@@ -259,22 +314,46 @@ impl<S: PartStream> Engine<S> {
                 }
                 match loaded {
                     Some(Loaded::Damaged { spans, damage }) => return Ok(Some(Out::Damaged { source: s, spans, damage })),
-                    Some(Loaded::Items { items, provisional }) => self.hold(s, items, provisional),
+                    Some(Loaded::Items { items, provisional, again }) => self.hold(s, items, 0, provisional, again),
                     None => {}
                 }
+            }
+            if let Some(&Reverse((key, p))) = self.parked.peek()
+                && self.loaded.peek().is_none_or(|Reverse((k, _))| key < *k)
+            {
+                let parked = self.parked_slots.get(p).and_then(Option::as_ref).expect("parked names parked parts");
+                // the part stays parked when decoding it fails: the next call tries again
+                let loaded = (parked.again)()?;
+                self.parked.pop();
+                let parked = self.parked_slots.get_mut(p).and_then(Option::take).expect("peeked above");
+                self.parked_free.push(p);
+                match loaded {
+                    Loaded::Items { items, .. } => {
+                        if items.get(parked.at).map(|i| key_of(parked.source, i)) != Some(key) {
+                            let r = Refused::PartChanged { at: key.0 };
+                            self.broken = Some(r);
+                            return Err(StoreError::Refused(r));
+                        }
+                        self.hold(parked.source, items, parked.at, false, Some(parked.again));
+                    }
+                    Loaded::Damaged { spans, damage } => {
+                        // what was handed out of it stays; the rest is a hole
+                        let spans = spans.into_iter().map(|s| rest_of(s, key.0)).filter(|s| !s.is_instant()).collect();
+                        return Ok(Some(Out::Damaged { source: parked.source, spans, damage }));
+                    }
+                }
+                continue;
             }
             let Some(Reverse((key, slot))) = self.loaded.pop() else {
                 return Ok(None);
             };
             let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
             let item = held.items.next().expect("a held part in the heap has an item");
+            held.at += 1;
             let (source, provisional) = (held.source, held.provisional);
             match held.items.as_slice().first() {
-                Some(n) => self.loaded.push(Reverse(((n.start, source, n.ordinal), slot))),
-                None => {
-                    *self.slots.get_mut(slot).expect("in range") = None;
-                    self.free.push(slot);
-                }
+                Some(n) => self.loaded.push(Reverse((key_of(source, n), slot))),
+                None => self.release(slot),
             }
             if self.last.replace(key) == Some(key) {
                 continue;
@@ -283,11 +362,36 @@ impl<S: PartStream> Engine<S> {
         }
     }
 
-    fn hold(&mut self, source: usize, items: Vec<EventItem>, provisional: bool) {
-        let Some(first) = items.first().map(|i| (i.start, source, i.ordinal)) else {
+    /// The key of the next item of a held or parked part.
+    fn due(&self) -> Option<Key> {
+        let held = self.loaded.peek().map(|Reverse((k, _))| *k);
+        let parked = self.parked.peek().map(|Reverse((k, _))| *k);
+        match (held, parked) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn release(&mut self, slot: usize) {
+        let held = self.slots.get_mut(slot).and_then(Option::take).expect("a held part");
+        if held.again.is_some() {
+            self.sealed_held -= 1;
+        }
+        self.free.push(slot);
+    }
+
+    /// Hold `items` of `source` from `at` on; past [Self::sealed_max] sealed chunks, let go of the one whose next item
+    /// comes last, never the one just held.
+    fn hold(&mut self, source: usize, items: Vec<EventItem>, at: usize, provisional: bool, again: Option<Again>) {
+        let Some(first) = items.get(at).map(|i| key_of(source, i)) else {
             return;
         };
-        let held = Held { source, items: items.into_iter(), provisional };
+        let sealed = again.is_some();
+        let mut items = items.into_iter();
+        if at > 0 {
+            items.nth(at - 1);
+        }
+        let held = Held { source, items, at, provisional, again };
         let slot = match self.free.pop() {
             Some(i) => {
                 *self.slots.get_mut(i).expect("free names slots") = Some(held);
@@ -299,8 +403,52 @@ impl<S: PartStream> Engine<S> {
             }
         };
         self.loaded.push(Reverse((first, slot)));
+        if sealed {
+            self.sealed_held += 1;
+            if self.sealed_held > self.sealed_max {
+                self.park_last(slot);
+            }
+        }
         self.held_max = self.held_max.max(self.loaded.len());
     }
+
+    /// Let go of the held sealed chunk, other than `keep`, whose next item comes last.
+    fn park_last(&mut self, keep: usize) {
+        let victim = self
+            .loaded
+            .iter()
+            .filter(|Reverse((_, s))| *s != keep)
+            .filter(|Reverse((_, s))| self.slots.get(*s).and_then(Option::as_ref).is_some_and(|h| h.again.is_some()))
+            .max_by_key(|Reverse((k, _))| *k)
+            .map(|Reverse((k, s))| (*k, *s));
+        let Some((key, slot)) = victim else { return };
+        self.loaded.retain(|Reverse((_, s))| *s != slot);
+        let held = self.slots.get_mut(slot).and_then(Option::take).expect("a held part");
+        self.free.push(slot);
+        self.sealed_held -= 1;
+        let parked = Parked {
+            source: held.source,
+            at: held.at,
+            again: held.again.expect("only sealed chunks are let go"),
+        };
+        let p = match self.parked_free.pop() {
+            Some(i) => {
+                *self.parked_slots.get_mut(i).expect("free names parked slots") = Some(parked);
+                i
+            }
+            None => {
+                self.parked_slots.push(Some(parked));
+                self.parked_slots.len() - 1
+            }
+        };
+        self.parked.push(Reverse((key, p)));
+    }
+}
+
+/// The ticks from `tick` on, as far as `s` reaches.
+fn rest_of(s: TickSpan, tick: i64) -> TickSpan {
+    let from = eventfull_time::Tick(tick.max(s.start().0).min(s.end().0));
+    TickSpan::new(from, s.end()).expect("from is within the span")
 }
 
 #[cfg(test)]
@@ -376,8 +524,41 @@ mod tests {
             }
             naive.sort_by_key(|(run, i)| (i.start, *run, i.ordinal));
             // one stream per part: parts of one run overlap freely across streams
-            let streams = sorted_parts.into_iter().map(|(run, items)| Mem { run, parts: vec![items].into() }).collect();
-            prop_assert_eq!(drain(Engine::new(streams)), naive);
+            let streams = |max| {
+                let s = sorted_parts.iter().map(|(run, items)| Mem { run: *run, parts: vec![items.clone()].into() }).collect();
+                Engine::with_max(s, max)
+            };
+            prop_assert_eq!(drain(streams(CHUNKS_HELD_MAX)), naive.clone());
+            prop_assert_eq!(drain(streams(1)), naive.clone(), "one chunk held at a time");
+            prop_assert_eq!(drain(streams(2)), naive);
+        }
+
+        #[test]
+        fn overlapping_parts_of_one_stream_merge_in_order_within_the_bound(
+            parts in prop::collection::vec(prop::collection::vec(-100i64..100, 1..30), 1..40),
+            max in 1usize..6,
+        ) {
+            let mut ordinal = 0;
+            let mut parts: Vec<Vec<EventItem>> = parts
+                .into_iter()
+                .map(|starts| {
+                    let mut items: Vec<EventItem> = starts.iter().map(|s| { ordinal += 1; item(*s, ordinal) }).collect();
+                    items.sort_by_key(|i| (i.start, i.ordinal));
+                    items
+                })
+                .collect();
+            parts.sort_by_key(|p| p[0].start);
+            let mut want: Vec<(i64, u64)> = parts.iter().flatten().map(|i| (i.start, i.ordinal)).collect();
+            want.sort_unstable();
+            let mut e = Engine::with_max(vec![Mem { run: 0, parts: parts.into() }], max);
+            let mut got = Vec::new();
+            while let Some(o) = e.next().expect("in memory") {
+                if let Out::Item { item, .. } = o {
+                    got.push((item.start, item.ordinal));
+                }
+            }
+            prop_assert_eq!(got, want);
+            prop_assert!(e.held_max() <= max, "held {} of at most {}", e.held_max(), max);
         }
     }
 
@@ -395,7 +576,11 @@ mod tests {
             self.parts.front().and_then(|p| p.first()).map(|i| i.start)
         }
         fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
-            Ok(self.parts.pop_front().map(|items| Loaded::Items { items, provisional: false }))
+            Ok(self.parts.pop_front().map(|items| {
+                let copy = items.clone();
+                let again: Again = Box::new(move || Ok(Loaded::Items { items: copy.clone(), provisional: false, again: None }));
+                Loaded::Items { items, provisional: false, again: Some(again) }
+            }))
         }
     }
 

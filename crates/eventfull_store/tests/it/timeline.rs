@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 
 use eventfull_core::{ClockSpan, Ends, EventsDef, JournalKindOwned, Layer, RunId, RunRecordOwned};
 use eventfull_store::{
-    Aborted, Covered, HoleWhy, Kept, Missing, Owner, Refused, RunOptions, RunRefused, Store, StoreError, StoreOptions, StoreRoots,
-    Timeline, TimelineItem, TrackState,
+    Aborted, Covered, HoleWhy, Kept, Missing, Owner, RunOptions, RunRefused, Store, StoreError, StoreOptions, StoreRoots, Timeline,
+    TimelineItem, TrackState,
 };
 use eventfull_time::{Tick, TickSpan, Ticks};
 use proptest::prelude::*;
@@ -46,7 +46,7 @@ fn refused(e: StoreError) -> RunRefused {
 }
 
 /// A run of `record` with one spans track `rx` holding each of `items` (start, end) in the order given, on clock
-/// `clock` (1 host, 2 device); a push refused as too late is left out. Not finished.
+/// `clock` (1 host, 2 device). Not finished.
 fn begin_on(
     store: &Store,
     record: &RunRecordOwned,
@@ -61,11 +61,8 @@ fn begin_on(
     let payload = record.producer.git_sha.clone();
     let mut taken = Vec::new();
     for (s, e) in items {
-        match w.push(1, Tick(*s), Tick(*e), 0, payload.as_bytes()) {
-            Ok(()) => taken.push((*s, *e)),
-            Err(StoreError::Refused(Refused::BadItem { why: eventfull_store::ItemRule::TooLate, .. })) => {}
-            Err(e) => panic!("push: {e}"),
-        }
+        w.push(1, Tick(*s), Tick(*e), 0, payload.as_bytes()).expect("no item is refused");
+        taken.push((*s, *e));
     }
     (w, taken)
 }
@@ -1030,7 +1027,7 @@ fn naive_owner(truth: &[Truth], layers: &[Layer], t: i64) -> Option<RunId> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
-    /// Runs of random spans pushed in random order (late ones to backfill runs, the latest refused), under random
+    /// Runs of random spans pushed in random order (late ones to the backfill run), under random
     /// layers: the timeline gives exactly the items the naive model takes from the files, in its order, and a join
     /// of two runs exactly the pairs a scan finds.
     #[test]
@@ -1109,4 +1106,111 @@ proptest! {
         want_added.sort_unstable();
         prop_assert_eq!(added, want_added);
     }
+}
+
+/// Every item of a read as (start, end, payload), and whether the starts never go back.
+fn sorted_view(items: &[TimelineItem]) -> (Vec<(i64, i64, Vec<u8>)>, bool) {
+    let in_order = items.windows(2).all(|w| w[0].item.start <= w[1].item.start);
+    let mut all: Vec<(i64, i64, Vec<u8>)> = items.iter().map(|i| (i.item.start, i.item.end, i.item.payload.clone())).collect();
+    all.sort();
+    (all, in_order)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// Items pushed in any order, with any lateness, under any chunk size, window and flushes: none is refused, and
+    /// the timeline gives every one back in order of start, live and from the files.
+    #[test]
+    fn items_in_any_order_read_back_in_order(
+        items in prop::collection::vec((-1000i64..1000, 0i64..50), 1..400),
+        chunk in 1u32..9,
+        window in 0u32..5,
+        seal_every in 0usize..60,
+        cut_chunks in 0u64..4,
+    ) {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = open(root.path(), 1);
+        let mut o = options(chunk, window);
+        o.cut.chunks = cut_chunks;
+        let mut w = common::W::new(store.begin_run(&record(1, None), o).expect("begin"));
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+        let mut want: Vec<(i64, i64, Vec<u8>)> = Vec::new();
+        for (i, (s, len)) in items.iter().enumerate() {
+            let payload = (i as u32).to_le_bytes().to_vec();
+            w.push(1, Tick(*s), Tick(s + len), 0, &payload).expect("never refused");
+            want.push((*s, s + len, payload));
+            if seal_every > 0 && i % seal_every == seal_every - 1 {
+                w.seal_all().expect("seal");
+            }
+        }
+        want.sort();
+        let main = w.dir().id();
+        store.set_current(main).expect("current");
+        let live = read(&store.timeline().expect("timeline"), None);
+        prop_assert_eq!(&live.holes, &vec![]);
+        let (got, in_order) = sorted_view(&live.items);
+        prop_assert!(in_order, "live: in order of start");
+        prop_assert_eq!(&got, &want, "live: every item once");
+        let done = w.finish().expect("finish");
+        prop_assert!(done.backfill.as_ref().is_none_or(|b| b.backfill.is_none()), "one backfill run at most");
+        store.close().expect("close");
+        let files = read(&open(root.path(), 2).timeline().expect("timeline"), None);
+        prop_assert_eq!(&files.holes, &vec![]);
+        let (got, in_order) = sorted_view(&files.items);
+        prop_assert!(in_order, "files: in order of start");
+        prop_assert_eq!(&got, &want, "files: every item once");
+    }
+}
+
+/// A backfill run whose chunks all overlap each other: a read holds at most CHUNKS_HELD_MAX sealed chunks at once,
+/// live (plus the open chunks) and from the files, and gives every item in order.
+#[test]
+fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = common::W::new(store.begin_run(&record(1, None), options(8, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+    // the run's own items to 100 000, then late ones spread over all of it: every backfill chunk of 8 spans
+    // most of the range, so each tick is under nearly every chunk
+    let mut want = Vec::new();
+    for s in 0..1000i64 {
+        w.push(1, Tick(s * 100), Tick(s * 100), 0, b"on time").expect("push");
+        want.push(s * 100);
+    }
+    let mut x = 7u64;
+    for _ in 0..4000 {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let s = ((x >> 33) % 99_000) as i64;
+        w.push(1, Tick(s), Tick(s), 0, b"late").expect("never too late");
+        want.push(s);
+    }
+    want.sort_unstable();
+    let main = w.dir().id();
+    store.set_current(main).expect("current");
+    let read_all = |store: &Store| {
+        let track = store.timeline().expect("timeline").track(track_id()).expect("track");
+        let mut cursor = track.cursor(None).expect("cursor");
+        let mut got = Vec::new();
+        while let Some(b) = cursor.next_batch(NonZeroUsize::new(64).expect("64")).expect("batch") {
+            assert_eq!(b.holes, []);
+            got.extend(b.items.iter().map(|i| i.item.start));
+        }
+        (got, cursor.chunks_held_max())
+    };
+    let (got, held) = read_all(&store);
+    assert_eq!(got, want, "live, in order");
+    // the run's and the backfill run's open chunks may be held besides
+    assert!(held <= eventfull_store::CHUNKS_HELD_MAX + 2, "live: held {held}");
+    w.finish().expect("finish");
+    store.close().expect("close");
+    let (got, held) = read_all(&open(root.path(), 2));
+    assert_eq!(got, want, "from the files, in order");
+    assert!(held <= eventfull_store::CHUNKS_HELD_MAX, "files: held {held}");
+    assert!(
+        held >= eventfull_store::CHUNKS_HELD_MAX / 2,
+        "the overlap is deep enough to reach the bound: {held}"
+    );
 }

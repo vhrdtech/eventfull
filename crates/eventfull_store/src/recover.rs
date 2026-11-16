@@ -16,7 +16,7 @@ use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{RunId, RunRecordOwned, TrackId};
+use eventfull_core::{RunId, RunRecordOwned, StoreNote, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::{ByteSource, DescribeOwned, FinishState, TapeReader, TrackKindOwned};
 
@@ -208,7 +208,9 @@ fn shared_chain(
         // the resumed piece's item trees are not read back: the sealed items get a piece with trees of its own
         core.cut()?;
     }
-    let shared = Arc::new(Shared::new(dir.clone(), *sinks, options, run, 0, core, Some(lock)));
+    // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
+    let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
+    let shared = Arc::new(Shared::new(dir.clone(), *sinks, options, run, unordered, core, Some(lock)));
     for (def, kind, (first, items)) in open {
         let track = track_def_id(&def);
         let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
@@ -230,6 +232,7 @@ fn shared_chain(
             sealed_last: None,
             live,
             backfill: None,
+            unordered,
         });
     }
     Ok(shared)

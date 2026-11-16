@@ -173,13 +173,8 @@ proptest! {
             for _ in 0..burst {
                 at += 10;
                 let start = at - jitter;
-                // late items go to the backfill run, not followed here; the deepest refuses
-                match w.push(1, Tick(start), Tick(start), 0, &start.to_le_bytes()) {
-                    Ok(()) | Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::BadItem {
-                        why: eventfull_store::ItemRule::TooLate, ..
-                    })) => {}
-                    Err(e) => panic!("push: {e}"),
-                }
+                // late items go to the backfill run, not followed here
+                w.push(1, Tick(start), Tick(start), 0, &start.to_le_bytes()).expect("push");
             }
             advance(&clock, Duration::from_millis(wait_ms));
             w.tick().expect("tick");

@@ -18,7 +18,7 @@
 //! is behind its own short lock ([LiveTrack](crate::LiveTrack)), the one lock a reader waits for. A series with its
 //! own chain takes the shared lock only when the describe records changed. The live log's waiting records are behind a
 //! leaf lock, taken inside a track's lock (a logged item goes in with the item) and inside the shared one (written
-//! before a chunk); nothing else is taken while it is held. A backfill run is made under its slot's lock, which
+//! before a chunk); nothing else is taken while it is held. The backfill run is made under its slot's lock, which
 //! takes the shared lock to copy the clocks. With the live log on, a push that finds the log due writes it under the
 //! shared lock, so it may wait behind another track's seal or cut; without it, a push takes the shared lock only to
 //! seal its own chunk.
@@ -26,8 +26,12 @@
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
 //! puts it. The oldest [RunOptions::chunk_items] items are sealed into a chunk once the open chunk holds
 //! [RunOptions::window] more, or its payload [RunOptions::chunk_bytes] bytes (time-storage Q27). An item that
-//! starts before the newest sealed item is late: it goes to a backfill run of this one (A9), made when the first
-//! late item comes, whose run record names this run as its input. A series track's samples are sealed at
+//! starts before the newest sealed item is late: it goes to the backfill run of this one (A9), made when the first
+//! late item comes, whose run record names this run as its input. A run has at most one backfill run, and it takes
+//! every item, however late: its tracks keep the reorder window, but their chunks may overlap in time and come in
+//! any order of start, each sorted inside. Readers merge them on read; nothing is refused as too
+//! late, and the run's own tracks stay strictly ordered. A backfill run's tracks write no item tree: ww_tape's
+//! tree takes items in order of start only. A series track's samples are sealed at
 //! [RunOptions::chunk_bytes] bytes of values, and at every [SeriesSegment](ww_tape::SeriesSegment): a gap, a
 //! restart or a change of scale. A segment is a record of the track, repeated in every later whole describe set, so
 //! each piece holds the segment its samples are in. A piece is cut before a chunk by [RunOptions::cut]. Each piece
@@ -74,8 +78,6 @@ pub(crate) const EVENTS_CHAIN: u64 = 0;
 /// Default of [RunOptions::window]: items an events track keeps open past a full chunk, for items that come out
 /// of order (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
-/// Most backfill runs below a run: a late item of the deepest is refused ([ItemRule::TooLate](crate::ItemRule)).
-pub const BACKFILL_DEPTH_MAX: u8 = 4;
 /// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
 /// Default of [RunOptions::own_chains_max].
@@ -304,8 +306,8 @@ pub(crate) struct Shared {
     pub sinks: Sinks,
     pub options: RunOptions,
     run: RunRecordOwned,
-    /// How many backfill runs this one is below
-    pub depth: u8,
+    /// A backfill run: its tracks take items in any order, their chunks may overlap
+    pub unordered: bool,
     /// What readers in this process see
     pub live: Arc<LiveRun>,
     core: Mutex<Core>,
@@ -330,7 +332,7 @@ impl Shared {
         sinks: Sinks,
         options: RunOptions,
         run: RunRecordOwned,
-        depth: u8,
+        unordered: bool,
         core: Core,
         lock: Option<std::fs::File>,
     ) -> Self {
@@ -340,7 +342,7 @@ impl Shared {
             sinks,
             options,
             run,
-            depth,
+            unordered,
             describe_len: AtomicUsize::new(core.describe.len()),
             core: Mutex::new(core),
             log: Mutex::default(),
@@ -401,8 +403,9 @@ impl Shared {
         *lock_slot(&self.slot(number)) = Some(t);
     }
 
-    /// The backfill run, made now when there is none. Refused below [BACKFILL_DEPTH_MAX].
+    /// The backfill run, made now when there is none. A backfill run has none: its tracks take every item.
     pub fn backfill(&self) -> Result<Arc<Shared>, StoreError> {
+        assert!(!self.unordered, "a backfill run takes late items itself, it gets no backfill run");
         let mut slot = self.backfill.lock().expect("no panic holds the backfill slot");
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
@@ -413,7 +416,7 @@ impl Shared {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some((self.dir.id(), self.depth + 1)))?;
+        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some(self.dir.id()))?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -632,27 +635,23 @@ impl RunWriter {
         Self::create_at(&ww_tape::Files, root, run, options, None)
     }
 
-    /// The ids of the run of `run` and of each backfill run it may get, deepest last: what a store claims
-    /// before anything of them is on disk.
+    /// The ids of the run of `run` and of the backfill run it may get: what a store claims before anything of them
+    /// is on disk.
     pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions) -> Result<Vec<RunId>, StoreError> {
-        let mut run = run.clone();
-        let mut ids = Vec::with_capacity(usize::from(BACKFILL_DEPTH_MAX) + 1);
-        for _ in 0..=BACKFILL_DEPTH_MAX {
-            run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            let id = run.run_id(options.nonce).expect("the record encodes, checked above");
-            ids.push(id);
-            run = backfill_run(&run, id);
-        }
-        Ok(ids)
+        run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let id = run.run_id(options.nonce).expect("the record encodes, checked above");
+        let backfill = backfill_run(run, id);
+        backfill.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        Ok(vec![id, backfill.run_id(options.nonce).expect("the record encodes, checked above")])
     }
 
-    /// Make the run of `run` under `root`; `backfill` names the run it is a backfill run of and its depth.
+    /// Make the run of `run` under `root`; `backfill` names the run it is the backfill run of.
     fn create_at(
         sinks: &Sinks,
         root: &Path,
         run: &RunRecordOwned,
         options: RunOptions,
-        backfill: Option<(RunId, u8)>,
+        backfill: Option<RunId>,
     ) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
@@ -676,13 +675,12 @@ impl RunWriter {
         dir: RunDir,
         run: &RunRecordOwned,
         options: RunOptions,
-        backfill: Option<(RunId, u8)>,
+        backfill: Option<RunId>,
         lock: std::fs::File,
     ) -> Result<Self, StoreError> {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
-        let describe = DescribeState::new(run, id, bundles, backfill.map(|(of, _)| of))?;
-        let depth = backfill.map_or(0, |(_, d)| d);
+        let describe = DescribeState::new(run, id, bundles, backfill)?;
         let chain = Chain::create(sinks, &dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {
@@ -698,7 +696,7 @@ impl RunWriter {
             own_chains: 0,
         };
         core.flush_describe()?;
-        let shared = Shared::new(dir, *sinks, options, run.clone(), depth, core, Some(lock));
+        let shared = Shared::new(dir, *sinks, options, run.clone(), backfill.is_some(), core, Some(lock));
         Ok(RunWriter { shared: Arc::new(shared) })
     }
 
@@ -806,5 +804,106 @@ impl RunWriter {
     /// every later call with [Refused::Ended].
     pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
         self.shared.end(FinishState::Aborted, Some(reason))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eventfull_core::{EventsDef, ProducerOwned};
+    use eventfull_time::{ClockKey, ClockOrigin, Rate};
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::DimensionOwned;
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    fn record() -> RunRecordOwned {
+        RunRecordOwned {
+            producer: ProducerOwned {
+                id: "test".into(),
+                version: FullVersionOwned::new("eventfull_store".into(), VersionOwned::new(0, 10, 1)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+        }
+    }
+
+    fn track() -> TrackDefOwned {
+        TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
+            clock: UNib32(1),
+            dimensions: vec![DimensionOwned { name: "input".into(), value: "a".into() }],
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+            label: "rx".into(),
+            sticky: false,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+        }
+    }
+
+    /// A finished run of `run` holding `starts`, the backfill run of `of` when given; its id.
+    fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
+        let mut o = RunOptions::deterministic();
+        o.embed_bundles = false;
+        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of).expect("create");
+        let clock =
+            Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
+        w.add_clock(&clock).expect("clock");
+        let mut h = w.add_events_track(&track()).expect("track");
+        for s in starts {
+            h.push(Tick(*s), Tick(*s), 0, b"x").expect("push");
+        }
+        drop(h);
+        let id = w.dir().id();
+        w.finish().expect("finish");
+        id
+    }
+
+    /// v0.10.x sent a backfill run's late items to a backfill run of its own, up to 4 deep: such runs still read, in
+    /// order, as their run's layer.
+    #[test]
+    fn nested_backfill_runs_of_v0_10_still_read() {
+        let root = tempfile::tempdir().expect("scratch");
+        let main_record = record();
+        let main = write(root.path(), &main_record, None, &[0, 100, 200]);
+        let (mut parent, mut rec) = (main, main_record);
+        let mut runs = vec![main];
+        for depth in 1..=4i64 {
+            rec = backfill_run(&rec, parent);
+            parent = write(root.path(), &rec, Some(parent), &[50 - depth, 150 - depth]);
+            runs.push(parent);
+        }
+        let store = crate::Store::open(crate::StoreRoots::one(root.path()), crate::StoreOptions::deterministic()).expect("open");
+        store.set_current(main).expect("current");
+        let t = store.timeline().expect("timeline");
+        let items = t.track(crate::describe::track_def_id(&track())).expect("track").items(None).expect("items");
+        assert_eq!(items.holes, []);
+        let got: Vec<(i64, usize)> = items
+            .items
+            .iter()
+            .map(|i| (i.item.start, runs.iter().position(|r| *r == i.run).expect("one of the runs")))
+            .collect();
+        let want = [
+            (0, 0),
+            (46, 4),
+            (47, 3),
+            (48, 2),
+            (49, 1),
+            (100, 0),
+            (146, 4),
+            (147, 3),
+            (148, 2),
+            (149, 1),
+            (200, 0),
+        ];
+        assert_eq!(got, want);
+        assert!(items.items.iter().all(|i| i.layer == main), "every one in the run's layer");
     }
 }

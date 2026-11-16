@@ -19,7 +19,7 @@ use ww_tape::Block;
 
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
-use crate::live::{ChunkCache, OpenChunk, TrackSnapshot};
+use crate::live::{ChunkCache, ChunkLoc, OpenChunk, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, RunReader, read_items};
 
@@ -29,7 +29,7 @@ pub const RUN_READERS_MAX: usize = 256;
 /// A run's files opened, with each track's chunks in order of first tick.
 pub(crate) struct RunIndex {
     pub reader: RunReader,
-    orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder>>>,
+    orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder<ChunkRef>>>>,
 }
 
 impl RunIndex {
@@ -37,12 +37,12 @@ impl RunIndex {
         RunIndex { reader, orders: Mutex::default() }
     }
 
-    pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder> {
+    pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
         let mut orders = self.orders.lock().expect("no panic holds the chunk orders");
         Arc::clone(
             orders
                 .entry(track)
-                .or_insert_with(|| Arc::new(ChunkOrder::new(self.reader.chain_of(track).chunks(track)))),
+                .or_insert_with(|| Arc::new(ChunkOrder::new(self.reader.chain_of(track).chunks(track).iter()))),
         )
     }
 
@@ -55,28 +55,65 @@ impl RunIndex {
     }
 }
 
-/// A track's chunks of one chain in order of first tick, and how far each and every one before it reach.
-pub(crate) struct ChunkOrder {
-    chunks: Vec<ChunkRef>,
+/// What a [ChunkOrder] needs of a chunk.
+pub(crate) trait ChunkTicks: Clone {
+    /// First start, last start, latest end and first item.
+    fn ticks(&self) -> (i64, i64, i64, u64);
+}
+
+impl ChunkTicks for ChunkRef {
+    fn ticks(&self) -> (i64, i64, i64, u64) {
+        (self.first_tick, self.last_tick, self.latest_end, self.first_item)
+    }
+}
+
+impl ChunkTicks for ChunkLoc {
+    fn ticks(&self) -> (i64, i64, i64, u64) {
+        (self.first_tick, self.last_tick, self.latest_end, self.first_item)
+    }
+}
+
+/// A track's chunks in order of first tick, and how far each and every one before it reach.
+#[derive(Debug)]
+pub(crate) struct ChunkOrder<C> {
+    chunks: Vec<C>,
     reach: Vec<i64>,
     /// Past the latest end and the last start of every chunk
     end: Option<i64>,
 }
 
-impl ChunkOrder {
-    fn new(chunks: &[ChunkRef]) -> Self {
-        let mut chunks = chunks.to_vec();
-        chunks.sort_by_key(|c| (c.first_tick, c.first_item));
+impl<C: ChunkTicks> ChunkOrder<C> {
+    pub(crate) fn new<'a>(chunks: impl Iterator<Item = &'a C>) -> Self
+    where
+        C: 'a,
+    {
+        let mut chunks: Vec<C> = chunks.cloned().collect();
+        chunks.sort_by_key(|c| {
+            let (first, _, _, item) = c.ticks();
+            (first, item)
+        });
         let mut at = i64::MIN;
         let reach = chunks
             .iter()
             .map(|c| {
-                at = at.max(c.latest_end).max(c.last_tick);
+                let (_, last, end, _) = c.ticks();
+                at = at.max(end).max(last);
                 at
             })
             .collect();
-        let end = chunks.iter().map(|c| c.latest_end.max(c.last_tick.saturating_add(1))).max();
+        let end = chunks
+            .iter()
+            .map(|c| {
+                let (_, last, end, _) = c.ticks();
+                end.max(last.saturating_add(1))
+            })
+            .max();
         ChunkOrder { chunks, reach, end }
+    }
+
+    /// The index of the first chunk that, or a chunk before it, reaches `tick` or later.
+    fn reaching(&self, tick: i64) -> usize {
+        self.reach.partition_point(|x| *x < tick)
     }
 }
 
@@ -183,7 +220,7 @@ pub(crate) enum Source {
         run: RunId,
         index: Arc<RunIndex>,
         track: TrackId,
-        order: Arc<ChunkOrder>,
+        order: Arc<ChunkOrder<ChunkRef>>,
         /// What a writer that stopped left unsealed, and the ordinal of its first item
         unsealed: Option<(u64, Arc<OpenChunk>)>,
     },
@@ -214,8 +251,8 @@ impl Source {
         let mut spans: Vec<TickSpan> = Vec::with_capacity(2);
         match self {
             Source::Snap { track, .. } => {
-                if let (Some(c), Some(end)) = (track.sealed.iter().next(), track.sealed.end()) {
-                    spans.push(part_span(c.first_tick, c.first_tick, end));
+                if let (Some(first), Some(end)) = (track.sealed.first_tick(), track.sealed.end()) {
+                    spans.push(part_span(first, first, end));
                 }
                 if let Some((f, l, e)) = open_bounds(&track.open) {
                     spans.push(part_span(f, l, e));
@@ -235,20 +272,26 @@ impl Source {
 
     /// This source's parts that overlap `range` and that run `slot` of `owned` owns some starts of, as a stream.
     pub(crate) fn stream(&self, slot: usize, range: Option<TickSpan>, owned: Arc<[Owned]>) -> Box<dyn PartStream> {
-        let filter = Filter { range, owned, slot };
+        let filter = Arc::new(Filter { range, owned, slot });
         match self {
             Source::Snap { track, cache, .. } => {
-                let pos = range.map_or((0, 0), |r| track.sealed.locate(r.start().0));
+                let at = if track.sealed.is_ordered() {
+                    SnapAt::Listed(range.map_or((0, 0), |r| track.sealed.locate(r.start().0)))
+                } else {
+                    let order = track.sealed.by_start();
+                    let at = range.map_or(0, |r| order.reaching(r.start().0));
+                    SnapAt::Sorted(order, at)
+                };
                 Box::new(SnapStream {
                     track: track.clone(),
                     cache: Arc::clone(cache),
-                    pos,
+                    at,
                     filter,
                     open: true,
                 })
             }
             Source::Chain { index, track, order, unsealed, .. } => {
-                let at = range.map_or(0, |r| order.reach.partition_point(|x| *x < r.start().0));
+                let at = range.map_or(0, |r| order.reaching(r.start().0));
                 Box::new(ChainStream {
                     index: Arc::clone(index),
                     track: *track,
@@ -310,30 +353,105 @@ impl Filter {
             keep_owned(items, &self.owned, self.slot);
         }
     }
+
+    /// The open items `open`, numbered from `first_ordinal`, as a part.
+    fn open(&self, open: &OpenChunk, first_ordinal: u64) -> Loaded {
+        let (f, l, _) = open_bounds(open).expect("an open part holds items");
+        let mut items = Vec::new();
+        open.items(first_ordinal, self.range, &mut items);
+        self.keep(&mut items, f, l);
+        Loaded::Items { items, provisional: true, again: None }
+    }
+}
+
+/// The first start of a part that shows, of the next sealed chunk and of the open items: None for neither.
+fn next_of(sealed: Option<i64>, open: Option<i64>) -> Option<i64> {
+    match (sealed, open) {
+        (Some(s), Some(o)) => Some(s.min(o)),
+        (s, o) => s.or(o),
+    }
+}
+
+/// Whether the open items come before the next sealed chunk: their first start is earlier.
+fn open_first(sealed: Option<i64>, open: Option<i64>) -> bool {
+    open.is_some_and(|o| sealed.is_none_or(|s| o < s))
+}
+
+/// A sealed chunk of a snapshot read through `cache` as a part, decoded again the same way when let go.
+fn snap_chunk(cache: &Arc<ChunkCache>, c: &ChunkLoc, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
+    let read = |cache: &ChunkCache, c: &ChunkLoc, filter: &Filter| -> Result<Loaded, StoreError> {
+        let Some(bytes) = cache.chunk(c)? else {
+            let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
+            return Ok(filter.damaged(c.first_tick, c.last_tick, damage));
+        };
+        let block = Block::read(&bytes).map_err(StoreError::Block)?;
+        let mut items = Vec::new();
+        read_items(&block, 0, filter.range, &mut items)?;
+        filter.keep(&mut items, c.first_tick, c.last_tick);
+        Ok(Loaded::Items { items, provisional: false, again: None })
+    };
+    let mut loaded = read(cache, c, filter)?;
+    if let Loaded::Items { again, .. } = &mut loaded {
+        let (cache, c, filter) = (Arc::clone(cache), c.clone(), Arc::clone(filter));
+        *again = Some(Box::new(move || read(&cache, &c, &filter)));
+    }
+    Ok(loaded)
+}
+
+/// Where a [SnapStream] is among its sealed chunks.
+enum SnapAt {
+    /// The list's own place: its order is order of start
+    Listed((usize, usize)),
+    /// An index into the chunks sorted by start, for a list whose chunks overlap
+    Sorted(Arc<ChunkOrder<ChunkLoc>>, usize),
 }
 
 /// A [Source::Snap] as a stream.
 struct SnapStream {
     track: TrackSnapshot,
     cache: Arc<ChunkCache>,
-    pos: (usize, usize),
-    filter: Filter,
+    at: SnapAt,
+    filter: Arc<Filter>,
     /// The open chunk is still to come
     open: bool,
 }
 
-impl PartStream for SnapStream {
-    fn next_first(&mut self) -> Option<i64> {
-        while let Some(c) = self.track.sealed.at(self.pos) {
+impl SnapStream {
+    fn chunk(&self) -> Option<&ChunkLoc> {
+        match &self.at {
+            SnapAt::Listed(pos) => self.track.sealed.at(*pos),
+            SnapAt::Sorted(order, i) => order.chunks.get(*i),
+        }
+    }
+
+    fn step(&mut self) {
+        match &mut self.at {
+            SnapAt::Listed(pos) => *pos = self.track.sealed.after(*pos),
+            SnapAt::Sorted(_, i) => *i += 1,
+        }
+    }
+
+    fn end(&mut self) {
+        match &mut self.at {
+            SnapAt::Listed(pos) => *pos = (usize::MAX, 0),
+            SnapAt::Sorted(order, i) => *i = order.chunks.len(),
+        }
+    }
+
+    /// The first start of the next sealed chunk that shows, passing over those that don't.
+    fn next_sealed(&mut self) -> Option<i64> {
+        while let Some(c) = self.chunk() {
             match self.filter.verdict(c.first_tick, c.last_tick, c.latest_end.max(c.last_tick)) {
                 Verdict::Read => return Some(c.first_tick),
-                Verdict::Skip => self.pos = self.track.sealed.after(self.pos),
-                Verdict::Past => {
-                    self.pos = (usize::MAX, 0);
-                    break;
-                }
+                Verdict::Skip => self.step(),
+                Verdict::Past => self.end(),
             }
         }
+        None
+    }
+
+    /// The first start of the open items when they show and are still to come.
+    fn next_open(&mut self) -> Option<i64> {
         if self.open
             && let Some((f, l, e)) = open_bounds(&self.track.open)
             && matches!(self.filter.verdict(f, l, e), Verdict::Read)
@@ -343,60 +461,71 @@ impl PartStream for SnapStream {
         self.open = false;
         None
     }
+}
+
+impl PartStream for SnapStream {
+    fn next_first(&mut self) -> Option<i64> {
+        let sealed = self.next_sealed();
+        next_of(sealed, self.next_open())
+    }
 
     fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
-        if self.next_first().is_none() {
-            return Ok(None);
+        let (sealed, open) = (self.next_sealed(), self.next_open());
+        if open_first(sealed, open) {
+            self.open = false;
+            return Ok(Some(self.filter.open(&self.track.open, self.track.sealed.items())));
         }
-        let range = self.filter.range;
-        let mut items = Vec::new();
-        if let Some(c) = self.track.sealed.at(self.pos) {
-            let loaded = match self.cache.chunk(c)? {
-                Some(bytes) => {
-                    let block = Block::read(&bytes).map_err(StoreError::Block)?;
-                    read_items(&block, 0, range, &mut items)?;
-                    self.filter.keep(&mut items, c.first_tick, c.last_tick);
-                    Loaded::Items { items, provisional: false }
-                }
-                None => {
-                    let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
-                    self.filter.damaged(c.first_tick, c.last_tick, damage)
-                }
-            };
-            // stepped past only once loaded: a failed load is tried again
-            self.pos = self.track.sealed.after(self.pos);
-            return Ok(Some(loaded));
-        }
-        self.open = false;
-        let (f, l, _) = open_bounds(&self.track.open).expect("next_first found the open chunk");
-        self.track.open.items(self.track.sealed.items(), range, &mut items);
-        self.filter.keep(&mut items, f, l);
-        Ok(Some(Loaded::Items { items, provisional: true }))
+        let Some(c) = self.chunk() else { return Ok(None) };
+        let loaded = snap_chunk(&self.cache, c, &self.filter)?;
+        // stepped past only once loaded: a failed load is tried again
+        self.step();
+        Ok(Some(loaded))
     }
+}
+
+/// A chunk of a run's files as a part, decoded again the same way when let go.
+fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
+    let read = move |index: &RunIndex, c: &ChunkRef, filter: &Filter| -> Result<Loaded, StoreError> {
+        let mut items = Vec::new();
+        Ok(match index.reader.chain_of(track).chunk_items(c, filter.range, &mut items)? {
+            Some(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
+            None => {
+                filter.keep(&mut items, c.first_tick, c.last_tick);
+                Loaded::Items { items, provisional: false, again: None }
+            }
+        })
+    };
+    let mut loaded = read(index, c, filter)?;
+    if let Loaded::Items { again, .. } = &mut loaded {
+        let (index, c, filter) = (Arc::clone(index), *c, Arc::clone(filter));
+        *again = Some(Box::new(move || read(&index, &c, &filter)));
+    }
+    Ok(loaded)
 }
 
 /// A [Source::Chain] as a stream.
 struct ChainStream {
     index: Arc<RunIndex>,
     track: TrackId,
-    order: Arc<ChunkOrder>,
+    order: Arc<ChunkOrder<ChunkRef>>,
     at: usize,
-    filter: Filter,
+    filter: Arc<Filter>,
     unsealed: Option<(u64, Arc<OpenChunk>)>,
 }
 
-impl PartStream for ChainStream {
-    fn next_first(&mut self) -> Option<i64> {
+impl ChainStream {
+    fn next_sealed(&mut self) -> Option<i64> {
         while let Some(c) = self.order.chunks.get(self.at) {
             match self.filter.verdict(c.first_tick, c.last_tick, c.latest_end.max(c.last_tick)) {
                 Verdict::Read => return Some(c.first_tick),
                 Verdict::Skip => self.at += 1,
-                Verdict::Past => {
-                    self.at = self.order.chunks.len();
-                    break;
-                }
+                Verdict::Past => self.at = self.order.chunks.len(),
             }
         }
+        None
+    }
+
+    fn next_open(&mut self) -> Option<i64> {
         if let Some((_, open)) = &self.unsealed
             && let Some((f, l, e)) = open_bounds(open)
             && matches!(self.filter.verdict(f, l, e), Verdict::Read)
@@ -406,30 +535,25 @@ impl PartStream for ChainStream {
         self.unsealed = None;
         None
     }
+}
+
+impl PartStream for ChainStream {
+    fn next_first(&mut self) -> Option<i64> {
+        let sealed = self.next_sealed();
+        next_of(sealed, self.next_open())
+    }
 
     fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
-        if self.next_first().is_none() {
-            return Ok(None);
+        let (sealed, open) = (self.next_sealed(), self.next_open());
+        if open_first(sealed, open) {
+            let (first, open) = self.unsealed.take().expect("next_open found the unsealed items");
+            return Ok(Some(self.filter.open(&open, first)));
         }
-        let range = self.filter.range;
-        let mut items = Vec::new();
-        if let Some(c) = self.order.chunks.get(self.at) {
-            let loaded = match self.index.reader.chain_of(self.track).chunk_items(c, range, &mut items)? {
-                Some(damage) => self.filter.damaged(c.first_tick, c.last_tick, damage),
-                None => {
-                    self.filter.keep(&mut items, c.first_tick, c.last_tick);
-                    Loaded::Items { items, provisional: false }
-                }
-            };
-            // stepped past only once loaded: a failed load is tried again
-            self.at += 1;
-            return Ok(Some(loaded));
-        }
-        let (first, open) = self.unsealed.take().expect("next_first found the unsealed items");
-        let (f, l, _) = open_bounds(&open).expect("next_first found items");
-        open.items(first, range, &mut items);
-        self.filter.keep(&mut items, f, l);
-        Ok(Some(Loaded::Items { items, provisional: true }))
+        let Some(c) = self.order.chunks.get(self.at) else { return Ok(None) };
+        let loaded = chain_chunk(&self.index, self.track, c, &self.filter)?;
+        // stepped past only once loaded: a failed load is tried again
+        self.at += 1;
+        Ok(Some(loaded))
     }
 }
 

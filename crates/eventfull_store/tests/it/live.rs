@@ -29,7 +29,7 @@ pub(crate) fn track_id() -> eventfull_core::TrackId {
 
 /// What the writer is meant to do, done the plain way: an open list sorted by start (an item after those with the
 /// same start), the oldest `chunk` sealed once `chunk + window` are open, an item before the newest sealed one sent
-/// to the backfill model.
+/// to the backfill model, which takes every item.
 #[derive(Debug, Default, Clone)]
 struct Model {
     sealed: Vec<(i64, u32, Vec<u8>)>,
@@ -38,24 +38,27 @@ struct Model {
 }
 
 impl Model {
-    /// False when the item is refused: late at the deepest backfill level.
-    fn push(&mut self, chunk: usize, window: usize, start: i64, flags: u32, payload: Vec<u8>) -> bool {
-        self.push_at(0, chunk, window, start, flags, payload)
+    fn push(&mut self, chunk: usize, window: usize, start: i64, flags: u32, payload: Vec<u8>) {
+        if self.sealed.last().is_some_and(|s| start < s.0) {
+            return self.backfill.get_or_insert_default().push_any(chunk, window, start, flags, payload);
+        }
+        self.push_any(chunk, window, start, flags, payload);
     }
 
-    fn push_at(&mut self, depth: u8, chunk: usize, window: usize, start: i64, flags: u32, payload: Vec<u8>) -> bool {
-        if self.sealed.last().is_some_and(|s| start < s.0) {
-            if depth >= eventfull_store::write::BACKFILL_DEPTH_MAX {
-                return false;
-            }
-            return self.backfill.get_or_insert_default().push_at(depth + 1, chunk, window, start, flags, payload);
-        }
+    /// The backfill model's push: no item is late.
+    fn push_any(&mut self, chunk: usize, window: usize, start: i64, flags: u32, payload: Vec<u8>) {
         let at = self.open.partition_point(|o| o.0 <= start);
         self.open.insert(at, (start, flags, payload));
         if self.open.len() >= chunk + window {
             self.sealed.extend(self.open.drain(..chunk));
         }
-        true
+    }
+
+    /// The items in order of start, then ordinal: what a snapshot gives.
+    fn items_by_start(&self) -> Vec<EventItem> {
+        let mut items = self.items();
+        items.sort_by_key(|i| (i.start, i.ordinal));
+        items
     }
 
     fn items(&self) -> Vec<EventItem> {
@@ -79,12 +82,12 @@ impl Model {
     }
 }
 
-/// The snapshot's items of the track, and of each backfill level below it, against the model's.
+/// The snapshot's items of the track, and of its backfill run, against the model's.
 fn assert_snapshot(snap: &RunSnapshot, model: &Model, cache: &ChunkCache) {
     let t = &snap.tracks[&track_id()];
     let read = t.items(None, cache).expect("items");
     assert_eq!(read.stopped, None);
-    assert_eq!(read.items, model.items());
+    assert_eq!(read.items, model.items_by_start());
     assert_eq!(t.sealed.items(), model.sealed_len(), "sealed items");
     match (&snap.backfill, &model.backfill) {
         (None, None) => {}
@@ -144,24 +147,23 @@ fn a_late_item_goes_to_the_backfill_run_which_names_this_one() {
 }
 
 #[test]
-fn late_items_are_refused_below_the_deepest_backfill() {
+fn items_late_by_any_amount_go_to_one_backfill_run() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 3, options(1, 0));
-    let mut refused = None;
-    // each item starts before every one before it: each level takes one, then sends the next one down
-    for i in 0..20i64 {
-        if let Err(e) = w.push(1, Tick(1000 - i), Tick(1000 - i), 0, b"x") {
-            refused = Some((i, e));
-            break;
-        }
+    // each item starts before every one before it: the first is the run's, the others late, each later than the last
+    for i in 0..200i64 {
+        w.push(1, Tick(1000 - i), Tick(1000 - i), 0, b"x").expect("never too late");
     }
-    let (i, e) = refused.expect("refused at some depth");
-    assert_eq!(i, i64::from(eventfull_store::write::BACKFILL_DEPTH_MAX) + 1);
-    assert!(matches!(
-        e,
-        eventfull_store::StoreError::Refused(eventfull_store::Refused::BadItem { why: eventfull_store::ItemRule::TooLate, .. })
-    ));
-    w.finish().expect("the run still finishes");
+    let done = w.finish().expect("finish");
+    let b = done.backfill.as_deref().expect("a backfill run");
+    assert!(b.backfill.is_none(), "one backfill run, no nesting");
+    let r = RunReader::open(&b.dir, ReadMode::Prefix).expect("open");
+    let starts: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
+    assert_eq!(
+        starts,
+        (801..1000).rev().collect::<Vec<_>>(),
+        "in item order: each chunk of one, written as it came"
+    );
 }
 
 #[test]
@@ -176,14 +178,14 @@ fn a_snapshot_is_read_while_the_writer_goes_on() {
     let mut model = Model::default();
     for i in 0..100i64 {
         w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
-        assert!(model.push(16, 8, i, 0, vec![i as u8]));
+        model.push(16, 8, i, 0, vec![i as u8]);
     }
     let snap = live.snapshot();
     let before = model.clone();
     // the writer seals and cuts on while the snapshot is held and read: no lock of the writer is held by it
     for i in 100..1000i64 {
         w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
-        assert!(model.push(16, 8, i, 0, vec![i as u8]));
+        model.push(16, 8, i, 0, vec![i as u8]);
         if i % 100 == 0 {
             assert_snapshot(&snap, &before, &cache);
         }
@@ -216,15 +218,8 @@ proptest! {
         for (i, (jitter, flags, len)) in steps.iter().enumerate() {
             let start = i as i64 * 10 - jitter;
             let payload: Vec<u8> = (0..*len).map(|b| (i + b) as u8).collect();
-            let taken = w.push(1, Tick(start), Tick(start), *flags, &payload);
-            let model_took = model.push(chunk as usize, window as usize, start, *flags, payload);
-            match taken {
-                Ok(()) => prop_assert!(model_took, "the model refuses item {}", i),
-                Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::BadItem {
-                    why: eventfull_store::ItemRule::TooLate, ..
-                })) => prop_assert!(!model_took, "the model takes item {}", i),
-                Err(e) => panic!("push: {e}"),
-            }
+            w.push(1, Tick(start), Tick(start), *flags, &payload).expect("no item is refused");
+            model.push(chunk as usize, window as usize, start, *flags, payload);
             if seal_every > 0 && i % seal_every == seal_every - 1 {
                 w.seal_all().expect("seal");
                 seal_model(&mut model);
@@ -235,11 +230,12 @@ proptest! {
         seal_model(&mut model);
         let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
         prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, model.items());
-        let (mut b, mut m) = (done.backfill.as_deref(), model.backfill.as_deref());
-        while let (Some(bd), Some(md)) = (b, m) {
+        prop_assert_eq!(done.backfill.is_some(), model.backfill.is_some());
+        if let (Some(bd), Some(md)) = (done.backfill.as_deref(), model.backfill.as_deref()) {
+            prop_assert!(bd.backfill.is_none(), "one backfill run");
             let r = RunReader::open(&bd.dir, ReadMode::Prefix).expect("open");
+            // a file read gives item order: the chunks as sealed, each sorted
             prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, md.items());
-            (b, m) = (bd.backfill.as_deref(), md.backfill.as_deref());
         }
     }
 }

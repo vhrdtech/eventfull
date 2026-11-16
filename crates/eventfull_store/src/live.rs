@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
@@ -22,6 +22,7 @@ use crate::error::{StoreError, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
+use crate::parts::ChunkOrder;
 use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
 
@@ -81,14 +82,30 @@ struct Listed {
     loc: ChunkLoc,
 }
 
-/// A track's sealed chunks in order of start, as shared segments: appending copies only the last segment.
+/// A track's sealed chunks in order of sealing, as shared segments: appending copies only the last segment. In a
+/// run's own track that is also order of start; a backfill run's chunks may overlap and come in any order of start,
+/// and a read sorts them by start.
 #[derive(Debug, Clone, Default)]
 pub struct ChunkList {
     segments: Vec<Arc<Vec<Listed>>>,
+    /// A chunk starts before the last start of a chunk sealed before it
+    disordered: bool,
+    /// The smallest first tick
+    first: Option<i64>,
+    /// The largest last tick
+    last: Option<i64>,
+    /// The chunks by first tick, made at the first read that needs it since the last push
+    by_start: Arc<OnceLock<Arc<ChunkOrder<ChunkLoc>>>>,
 }
 
 impl ChunkList {
     pub(crate) fn push(&mut self, c: ChunkLoc) {
+        if self.last.is_some_and(|l| c.first_tick < l) {
+            self.disordered = true;
+        }
+        self.first = Some(self.first.map_or(c.first_tick, |f| f.min(c.first_tick)));
+        self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
+        self.by_start = Arc::default();
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -98,9 +115,30 @@ impl ChunkList {
         }
     }
 
-    /// The chunks, in order.
+    /// The chunks, in order of sealing.
     pub fn iter(&self) -> impl Iterator<Item = &ChunkLoc> {
         self.segments.iter().flat_map(|s| s.iter()).map(|l| &l.loc)
+    }
+
+    /// Whether every chunk starts at or after the last start of every chunk sealed before it: their items one after
+    /// the other are in order of start.
+    pub fn is_ordered(&self) -> bool {
+        !self.disordered
+    }
+
+    /// The smallest first tick of any chunk.
+    pub fn first_tick(&self) -> Option<i64> {
+        self.first
+    }
+
+    /// The largest last tick of any chunk.
+    pub fn last_tick(&self) -> Option<i64> {
+        self.last
+    }
+
+    /// The chunks sorted by first tick: made once per list, shared by its copies; O(n log n) in the chunks.
+    pub(crate) fn by_start(&self) -> Arc<ChunkOrder<ChunkLoc>> {
+        Arc::clone(self.by_start.get_or_init(|| Arc::new(ChunkOrder::new(self.iter()))))
     }
 
     /// The chunks from the first that holds an item reaching `tick` or later, in order: found by binary search.
@@ -471,19 +509,24 @@ impl TrackSnapshot {
         self.sealed.items()
     }
 
-    /// Items overlapping `range` (all of them for None), in order: the sealed chunks', read through `cache`, then the
-    /// open ones, whose ordinals are provisional ([Self::open]). Stops at the first chunk that doesn't read and says
-    /// which.
+    /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read
+    /// through `cache`, and the open ones, whose ordinals are provisional ([Self::open]). Stops at the first chunk
+    /// that doesn't read and says which. A track whose chunks overlap (a backfill run's) is read whole and sorted.
     pub fn items(&self, range: Option<TickSpan>, cache: &ChunkCache) -> Result<ItemsRead, StoreError> {
-        let mut items = Vec::new();
+        let mut items: Vec<EventItem> = Vec::new();
+        let ordered = self.sealed.is_ordered();
+        let sorted = ordered && self.open.starts.first().is_none_or(|f| self.sealed.last_tick().is_none_or(|l| l <= *f));
         let chunks: Box<dyn Iterator<Item = &ChunkLoc>> = match range {
-            Some(r) => Box::new(self.sealed.reaching(r.start().0)),
-            None => Box::new(self.sealed.iter()),
+            Some(r) if ordered => Box::new(self.sealed.reaching(r.start().0)),
+            _ => Box::new(self.sealed.iter()),
         };
         for c in chunks {
             if let Some(r) = range {
                 if c.first_tick >= r.end().0 {
-                    break;
+                    if ordered {
+                        break;
+                    }
+                    continue;
                 }
                 if c.latest_end.max(c.last_tick) < r.start().0 {
                     continue;
@@ -491,12 +534,18 @@ impl TrackSnapshot {
             }
             let Some(bytes) = cache.chunk(c)? else {
                 let stopped = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
+                if !sorted {
+                    items.sort_by_key(|i| (i.start, i.ordinal));
+                }
                 return Ok(ItemsRead { items, stopped: Some(stopped) });
             };
             let block = Block::read(&bytes).map_err(StoreError::Block)?;
             read_items(&block, 0, range, &mut items)?;
         }
         self.open.items(self.sealed.items(), range, &mut items);
+        if !sorted {
+            items.sort_by_key(|i| (i.start, i.ordinal));
+        }
         Ok(ItemsRead { items, stopped: None })
     }
 }

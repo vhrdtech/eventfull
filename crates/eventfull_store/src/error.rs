@@ -123,6 +123,9 @@ pub enum Refused {
     /// A run's parts of a track came out of order of first start: a part starting at `first` after one at `after`.
     /// The read that met it gives the same error from then on.
     PartsOutOfOrder { first: i64, after: i64 },
+    /// A chunk decoded again for a read ([CHUNKS_HELD_MAX](crate::CHUNKS_HELD_MAX)) no longer gives the item it
+    /// stopped at, starting at `at`: its files changed under the read.
+    PartChanged { at: i64 },
 }
 
 /// Why a store refuses a call on its runs.
@@ -166,9 +169,6 @@ pub enum RunRefused {
 /// The rule of its track an item or a batch of samples breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemRule {
-    /// It starts before the newest sealed item of its track, and the run is a backfill run
-    /// [BACKFILL_DEPTH_MAX](crate::write::BACKFILL_DEPTH_MAX) deep.
-    TooLate,
     /// It ends before it starts.
     EndsBeforeStart,
     /// A span on a track of instants.

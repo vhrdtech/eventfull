@@ -15,7 +15,7 @@ use ww_tape::{ColumnSpec, Ends, EventFields, EventRecord, EventsDef, MAX_BLOCK_L
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
-use crate::write::{BACKFILL_DEPTH_MAX, CHUNK_ITEMS_MAX, Core, Parked, Shared, StickyRecord};
+use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared, StickyRecord};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
 pub(crate) struct EventTrack {
@@ -24,6 +24,8 @@ pub(crate) struct EventTrack {
     pub clock: u32,
     pub kind: EventsDef,
     pub sticky: bool,
+    /// A backfill run's track: items in any order, chunks that may overlap, no item tree
+    pub unordered: bool,
     /// The definition, for a backfill run's own copy of the track
     pub def: TrackDefOwned,
     /// Item number of the open chunk's first item
@@ -86,7 +88,7 @@ impl EventTrack {
         if u32::try_from(payload.len()).is_err() {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
-        if self.sealed_last.is_some_and(|last| start.0 < last) {
+        if !self.unordered && self.sealed_last.is_some_and(|last| start.0 < last) {
             return self.push_late(shared, start, end, flags, payload);
         }
         // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
@@ -116,9 +118,6 @@ impl EventTrack {
 
     /// Append a late item to the backfill run's handle of this track, taken with the first one.
     fn push_late(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
-        if shared.depth >= BACKFILL_DEPTH_MAX {
-            return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::TooLate }));
-        }
         if self.backfill.is_none() {
             let b = shared.backfill()?;
             let h = match b.take_events(self.number) {
@@ -180,7 +179,10 @@ impl EventTrack {
         for p in &prepared {
             chunks.push(self.commit(core, batch, p)?);
         }
-        if let Some(r) = newest {
+        if let Some(r) = newest
+            // a backfill run's chunk may end before the newest record repeated so far
+            && core.sticky.get(&self.number).is_none_or(|old| old.at <= r.at)
+        {
             core.sticky.insert(self.number, r);
         }
         Ok(chunks)
@@ -226,20 +228,25 @@ impl EventTrack {
         let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
         let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
         let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
-        let tree = core
-            .trees
-            .entry(self.number)
-            .or_insert_with(|| EventTree::new(self.id, self.number, self.fields(), first_item));
-        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-            tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        // ww_tape's item tree takes items in order of start: a backfill run's track, whose chunks overlap, has none
+        let mut tree = (!self.unordered).then(|| {
+            core.trees
+                .entry(self.number)
+                .or_insert_with(|| EventTree::new(self.id, self.number, self.fields(), first_item))
+        });
+        if let Some(tree) = tree.as_mut() {
+            for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+                tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+            }
         }
+        let blocks = tree.map(EventTree::take_blocks).unwrap_or_default();
         let writer = core.chain.writer()?;
         // the shared chain is not aligned: the chunk block goes where the piece ends now
         let offset = writer.bytes();
         let head = p.times.head.chunk_head(self.id, self.number, first_item);
         let columns: Vec<_> = p.times.columns().chain(p.payloads.columns()).collect();
         writer.write_chunk(&head, &columns)?;
-        for b in tree.take_blocks() {
+        for b in blocks {
             writer.defer_block(b)?;
         }
         let first_tick = *starts.first().expect("a chunk holds an item");
@@ -297,6 +304,7 @@ impl EventsWriter {
             clock: def.clock.0,
             kind,
             sticky: def.sticky,
+            unordered: shared.unordered,
             def: def.clone(),
             next_item: 0,
             sealed_last: None,
@@ -337,8 +345,9 @@ impl EventsWriter {
         Arc::clone(&self.track().live)
     }
 
-    /// Append an item: its start, end (the start for an instant), flags and payload. Items may come out of order by
-    /// start; one starting before the newest sealed item goes to the backfill run.
+    /// Append an item: its start, end (the start for an instant), flags and payload. Items may come in any order of
+    /// start, and none is too late: one starting before the newest sealed item goes to the backfill run, which takes
+    /// every item.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);

@@ -276,9 +276,9 @@ the note says so.
   ww_tape merging an addition without re-encoding the whole set, P2401#16nov-2024). The memory store moves to the
   project file (tpm P2555 `project-file.md`): one memory sink per file there.
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
-  to a backfill run made with the first one, whose run record names the live run as its input; at most
-  `BACKFILL_DEPTH_MAX` levels (`write.rs`). The timeline reads a run with its backfill runs as one layer, late
-  items in place (CORE-70).
+  to the run's one backfill run, made with the first one, whose run record names the live run as its input; it
+  takes every item, however late (CORE-71, `write.rs`). The timeline reads a run with its backfill run as one
+  layer, late items in place (CORE-70).
 - ✅ **CORE-66 run-pointers**: current pointers of whole runs in the store journal (R2). Each session
   appends to its own journal file, made at its first entry, each run headed by a format entry; the store reads
   every file from where it stopped and merges them so the largest `(lamport, session, place)` wins per track and
@@ -322,6 +322,16 @@ the note says so.
   finished while its files are unchanged, checked once per timeline. Property tests against naive models with spans
   and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get coverage,
   not merged samples yet.
+- 🚧 **CORE-71 backfill-any-order**: a run has at most one backfill run, and no item is too late (`ItemRule::TooLate`
+  and `BACKFILL_DEPTH_MAX` are gone). The backfill run's tracks keep the reorder window, but their sealed chunks may
+  overlap in time and come in any order of start, each sorted inside; its tracks write no ww_tape item tree, which
+  takes items in order of start only (`events.rs`). The run's own tracks stay strictly ordered. A live track's
+  `ChunkList` says whether its chunks overlap and sorts them by start once per snapshot for a read; streams give a
+  run's open items where their first start falls (`parts.rs`). The merge holds at most `CHUNKS_HELD_MAX` sealed
+  chunks decoded, plus one open chunk per source: past it the chunk whose next item comes last is let go, its place
+  kept, and decoded again when due (`merge.rs`). Nested backfill runs written by v0.10.x still read (`timeline.rs`).
+  Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
+  stays within the bound (`tests/it/timeline.rs`). Still to come: straighten, on the user's command.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

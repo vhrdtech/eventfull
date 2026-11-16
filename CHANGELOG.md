@@ -10,6 +10,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `CHUNKS_HELD_MAX`: a timeline read holds at most this many sealed chunks, however deep they overlap (CORE-71).
+- `ChunkList::is_ordered`, `first_tick`, `last_tick` (CORE-71).
+
+### Changed
+
+- A run gets at most one backfill run, which takes items in any order; its chunks may overlap (CORE-71).
+- `TrackSnapshot::items` gives a backfill run's items in order of start (CORE-71).
+
+### Removed
+
+- **Breaking:** `ItemRule::TooLate` and `BACKFILL_DEPTH_MAX`: no item is too late. Nested v0.10.x backfill runs still read (CORE-71).
+
 ## [0.11.2] - 2026-11-16
 
 ### Added
