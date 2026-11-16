@@ -16,12 +16,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackState`, `Missing`, `Hole`: missing and partial layers and damaged chunks are reported, never filled with older data (CORE-70).
 - `Timeline::coverage`, `stale`, `join` (`JoinCursor`): owners of sub-ranges, stale inputs per track and range, overlap join (CORE-70).
 - `TrackSnapshot::clock`, `LiveTrack::clock`, `ChunkList::end`, `RUN_READERS_MAX` (CORE-70).
+- `JournalKind::Extent`, `JournalKind::Times` (`RunTimes`, `RunExtent`): run extents, starts and finishes in the journal (CORE-70).
+- `StoreNote::Backfill`: the note a store writes into a backfill run's files (CORE-70).
 
 ### Changed
 
 - `Store::set_pointer` refuses tracks and ranges on another or an unknown clock: `RunRefused::OtherClock`, `UnknownClock` (CORE-70).
 - A backfill run is kept while its run is; `Store::delete` refuses it alone (`Kept::Backfill`) and deletes it with its run (CORE-70).
 - An instant range reads the items that contain its tick, items starting at it included (CORE-70).
+- gc's journal compaction keeps each run's start and finish: unranged stale checks stay decided (CORE-70).
 
 ## [0.10.0] - 2026-11-16
 

@@ -16,7 +16,8 @@ use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{
-    JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, PointerStateOwned, RunId, RunState, RunStatus, TrackId,
+    JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, PointerStateOwned, RunExtentOwned, RunId, RunState, RunStatus,
+    RunTimesOwned, TrackId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, FileBlocks, FileError};
@@ -35,6 +36,10 @@ pub const LAYERS_MAX: usize = 64;
 pub const POINTER_TRACKS_MAX: usize = 4096;
 /// Most runs one collection entry, and most runs or pointers one snapshot entry, names.
 pub const ENTRY_ITEMS_MAX: usize = 4096;
+/// Most clocks one extent names; an entry with more is damage, a run with more journals its first ones.
+pub const EXTENT_CLOCKS_MAX: usize = 64;
+/// Most runs one times entry names.
+pub const TIMES_RUNS_MAX: usize = 256;
 /// Largest lamport taken from a file: far more entries than any root holds, far from where a counter wraps.
 pub const LAMPORT_MAX: u64 = 1 << 62;
 
@@ -164,6 +169,15 @@ fn within_limits(e: &JournalEntryOwned) -> bool {
                     && pointers.iter().all(|p| p.layers.len() <= LAYERS_MAX && stamp_ok(&p.stamp))
                     && runs.iter().all(|r| stamp_ok(&r.stamp))
             }
+            JournalKindOwned::Extent { spans, .. } => spans.len() <= EXTENT_CLOCKS_MAX,
+            JournalKindOwned::Times { runs } => {
+                runs.len() <= TIMES_RUNS_MAX
+                    && runs.iter().all(|r| {
+                        r.started.is_none_or(|s| stamp_ok(&s))
+                            && r.finished.is_none_or(|s| stamp_ok(&s))
+                            && r.extent.as_ref().is_none_or(|e| stamp_ok(&e.stamp) && e.spans.len() <= EXTENT_CLOCKS_MAX)
+                    })
+            }
             JournalKindOwned::Format { .. }
             | JournalKindOwned::Started { .. }
             | JournalKindOwned::Finished { .. }
@@ -205,9 +219,9 @@ pub(crate) struct JournalState {
     /// The largest lamport of any entry taken in
     lamport: u64,
     pointers: Pointers,
-    /// The entry that started each run and the one that finished it, as read; a compacted journal keeps neither
-    started: BTreeMap<RunId, JournalStamp>,
-    finished: BTreeMap<RunId, JournalStamp>,
+    /// When each run started and finished and what it took, by the stamps of the entries saying so; kept through
+    /// compaction ([JournalKind::Times]), dropped once the run is collected
+    times: BTreeMap<RunId, RunTimesOwned>,
     /// The tracks whose pointer names each run
     named: BTreeMap<RunId, BTreeSet<TrackId>>,
     runs: BTreeMap<RunId, (JournalStamp, RunStatus)>,
@@ -290,8 +304,8 @@ impl JournalState {
                 }
             }
             JournalKindOwned::Started { run } => {
-                let s = self.started.entry(run).or_insert(stamp);
-                *s = (*s).max(stamp);
+                let t = self.times_of(run);
+                t.started = t.started.max(Some(stamp));
                 self.set_status(run, stamp, RunStatus::Live);
             }
             JournalKindOwned::Deleted { run } => self.set_status(run, stamp, RunStatus::Deleted),
@@ -315,8 +329,27 @@ impl JournalState {
                 }
             }
             JournalKindOwned::Finished { run, .. } => {
-                let s = self.finished.entry(run).or_insert(stamp);
-                *s = (*s).max(stamp);
+                let t = self.times_of(run);
+                t.finished = t.finished.max(Some(stamp));
+            }
+            JournalKindOwned::Extent { run, covers, spans } => {
+                if self.status(run) != RunStatus::Collected {
+                    self.set_extent(run, RunExtentOwned { stamp, covers, spans });
+                }
+            }
+            JournalKindOwned::Times { runs } => {
+                for r in runs {
+                    if self.status(r.run) == RunStatus::Collected {
+                        continue;
+                    }
+                    let t = self.times_of(r.run);
+                    t.started = t.started.max(r.started);
+                    t.finished = t.finished.max(r.finished);
+                    if let Some(e) = r.extent {
+                        self.lamport = self.lamport.max(e.stamp.lamport);
+                        self.set_extent(r.run, e);
+                    }
+                }
             }
             // a record for people: the Collected entry after it changes the status
             JournalKindOwned::Forced { .. } => {}
@@ -350,6 +383,9 @@ impl JournalState {
             return;
         }
         self.runs.insert(run, (stamp, status));
+        if status == RunStatus::Collected {
+            self.times.remove(&run);
+        }
         self.version += 1;
     }
 
@@ -377,10 +413,40 @@ impl JournalState {
         self.runs.contains_key(&run)
     }
 
-    /// Whether run `input` was finished, by the journal, before run `reader` started: then what `reader` read of
-    /// it is what it holds now. False when the journal doesn't say (an entry not read, or compacted away).
+    /// Whether run `input` was finished before run `reader` started, as the journal shows it: then what `reader`
+    /// read of it is what it holds now. False when the journal doesn't say: an entry not read, a journal of a build
+    /// that kept no times.
+    ///
+    /// The order is of lamports, and what it proves is this: a store refreshes the journal before it journals a run's
+    /// start, so a finish written to disk before that refresh has a smaller lamport than the start. A finish written
+    /// after it, by another session, comes from a session that had not read the start, and its lamport may still be
+    /// the smaller: then the input was finishing while the reader began, and this says "before" though the reader
+    /// may have read it unfinished. Within one session the order is exact.
     pub fn finished_before(&self, input: RunId, reader: RunId) -> bool {
-        matches!((self.finished.get(&input), self.started.get(&reader)), (Some(f), Some(s)) if f.lamport < s.lamport)
+        let finished = self.times.get(&input).and_then(|t| t.finished);
+        let started = self.times.get(&reader).and_then(|t| t.started);
+        match (finished, started) {
+            (Some(f), Some(s)) if f.session == s.session => f.seq < s.seq,
+            (Some(f), Some(s)) => f.lamport < s.lamport,
+            _ => false,
+        }
+    }
+
+    /// What finished run `run` covers and the span its items take on each clock, as journaled; None when the
+    /// journal holds no extent of it.
+    pub fn extent(&self, run: RunId) -> Option<&RunExtentOwned> {
+        self.times.get(&run).and_then(|t| t.extent.as_ref())
+    }
+
+    fn times_of(&mut self, run: RunId) -> &mut RunTimesOwned {
+        self.times.entry(run).or_insert_with(|| RunTimesOwned { run, started: None, finished: None, extent: None })
+    }
+
+    fn set_extent(&mut self, run: RunId, e: RunExtentOwned) {
+        let t = self.times_of(run);
+        if t.extent.as_ref().is_none_or(|old| old.stamp < e.stamp) {
+            t.extent = Some(e);
+        }
     }
 
     /// A track whose current pointer names `run`, the first by id.
@@ -431,6 +497,10 @@ impl JournalState {
         }
         for part in runs.chunks(ENTRY_ITEMS_MAX) {
             out.push(JournalKindOwned::Snapshot { pointers: Vec::new(), runs: part.to_vec() });
+        }
+        let times: Vec<RunTimesOwned> = self.times.values().cloned().collect();
+        for part in times.chunks(TIMES_RUNS_MAX) {
+            out.push(JournalKindOwned::Times { runs: part.to_vec() });
         }
         out
     }

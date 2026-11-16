@@ -105,6 +105,9 @@ pub enum StoreNote {
     /// A series track holds floats. Fixed point is the default for data a producer controls, so float use stays a
     /// visible choice.
     FloatSeries { track: TrackId },
+    /// The run is a backfill run of run `of`: it holds late items of it, is read in its layers and is kept and
+    /// deleted with it.
+    Backfill { of: RunId },
 }
 
 /// A switch of an events track's live log: the record blocks of an events chain that carry the items of slow tracks

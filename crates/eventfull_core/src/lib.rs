@@ -31,7 +31,7 @@ pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
-pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, RunState, RunStatus};
+pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, RunExtent, RunState, RunStatus, RunTimes};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, RunManifest, RunRecord, StoreNote, TrackRead};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
@@ -41,7 +41,7 @@ pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
-pub use journal::{JournalEntryOwned, JournalKindOwned, PointerStateOwned};
+pub use journal::{JournalEntryOwned, JournalKindOwned, PointerStateOwned, RunExtentOwned, RunTimesOwned};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]

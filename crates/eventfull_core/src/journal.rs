@@ -53,6 +53,34 @@ pub enum JournalKind<'i> {
         pointers: RefVec<'i, PointerState<'i>>,
         runs: RefVec<'i, RunState>,
     },
+    /// The ticks a finished run's items take, written by the store with [JournalKind::Finished]: what its run record
+    /// covers, and per clock the span from the first item's start to past the latest end. A reader bounds a missing
+    /// run's hole by it once the run's files are gone.
+    Extent {
+        run: RunId,
+        covers: Option<ClockSpan>,
+        spans: RefVec<'i, ClockSpan>,
+    },
+    /// Part of the merged state written by gc beside [JournalKind::Snapshot]: each run's start, finish and extent
+    /// as the entries that recorded them, with their stamps.
+    Times { runs: RefVec<'i, RunTimes<'i>> },
+}
+
+/// A run's times in a [JournalKind::Times]: the stamps of the entries that started and finished it, and its extent.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RunTimes<'i> {
+    pub run: RunId,
+    pub started: Option<JournalStamp>,
+    pub finished: Option<JournalStamp>,
+    pub extent: Option<RunExtent<'i>>,
+}
+
+/// A run's [JournalKind::Extent] and the stamp of the entry that recorded it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RunExtent<'i> {
+    pub stamp: JournalStamp,
+    pub covers: Option<ClockSpan>,
+    pub spans: RefVec<'i, ClockSpan>,
 }
 
 /// Which entry set a pointer or a run's status: of two, the larger wins.
