@@ -3,20 +3,26 @@
 //!
 //! A run record lists each track it read, with the run and the range read ([InputRead](eventfull_core::InputRead)).
 //! The input is stale where the timeline of that track no longer gives that run over that range: a newer layer owns
-//! some of it, or nothing does. The check is exact to the track and the range read, never to the whole run.
+//! some of it, or nothing does. The check is exact to the track and the range read, never to the whole run, and it
+//! covers direct inputs only: a run whose input is current but itself read a stale input is not flagged; ask
+//! [Timeline::stale] of that input's track.
 //!
 //! [Timeline::join] is an overlap join of one track over two runs: each pair of items that share a tick, or are at
 //! most `slack` ticks apart, is a match; an item of the first run with no match is dropped, one of the second with
-//! none is added. What a match means is the application's.
+//! none is added. It is a sweep over two cursors and hands out its results in batches. What a match means is the
+//! application's.
+
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan, Ticks};
 
-use crate::error::{Refused, StoreError};
-use crate::timeline::{Covered, Stopped, Timeline, TimelineItem, TrackState};
+use crate::error::{RunRefused, StoreError};
+use crate::timeline::{Covered, Cursor, Hole, Missing, Timeline, TimelineItem, TrackState};
 
-/// Most pairs one [Timeline::join] returns: a join of two dense runs with a wide slack is refused past it.
-pub const JOIN_PAIRS_MAX: usize = 1 << 24;
+/// Items a join takes from either cursor at a time.
+const JOIN_PULL_ITEMS: usize = 1024;
 
 /// A current run's input that is not current any more.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,33 +36,81 @@ pub struct StaleInput {
     pub why: Stale,
 }
 
-/// Why an input is stale.
+/// Why an input is stale, or can't be said to be current.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stale {
-    /// Over these sub-ranges of the range read, another run owns the track, or none does.
+    /// Over these sub-ranges of the range read, another run owns the track, the input run gives nothing, or no
+    /// layer reaches.
     Replaced(Vec<Covered>),
+    /// The track read has no current pointer now.
+    NoPointer,
     /// The range read counts another clock than the track's timeline: not comparable here.
     OtherClock { clock: ClockKey },
-    /// The input run doesn't give the track now, and the range read was all of it.
-    Missing(TrackState),
+    /// The record names no range, and the journal doesn't say that the input was finished before the run started:
+    /// what was read is not known.
+    RangeUnknown,
 }
 
-/// The items of one track in two runs, matched by overlap.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Join {
-    /// Each pair of an item of the first run and one of the second that overlap, in order of the later start.
-    pub matched: Vec<(ItemRef, ItemRef)>,
+/// One item of a join's result: a stable reference, or a provisional one from an open chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JoinRef {
+    pub item: ItemRef,
+    /// The ordinal may still move: not a stable reference until its chunk is sealed.
+    pub provisional: bool,
+}
+
+/// One step of a [JoinCursor].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JoinBatch {
+    /// Pairs of an item of the first run and one of the second that match, found in order of the later start.
+    pub matched: Vec<(JoinRef, JoinRef)>,
     /// Items of the first run that match none of the second.
-    pub dropped: Vec<ItemRef>,
+    pub dropped: Vec<JoinRef>,
     /// Items of the second run that match none of the first.
-    pub added: Vec<ItemRef>,
-    /// Where a read of either run stopped at damage: the join holds only items starting before it.
-    pub stopped: Option<Stopped>,
+    pub added: Vec<JoinRef>,
+    /// Holes of either run's read: the join is exact only outside them.
+    pub holes: Vec<Hole>,
+}
+
+/// An item in a join's reach: its ticks, both ends included, and whether it matched.
+struct Active {
+    hi: i64,
+    r: JoinRef,
+    hit: bool,
+}
+
+/// One side of a join: its cursor, the items pulled and not yet swept, and those still in reach.
+struct Side {
+    cursor: Cursor,
+    pulled: VecDeque<TimelineItem>,
+    done: bool,
+    active: Vec<Active>,
+}
+
+/// The overlap join of one track over two runs, see [Timeline::join].
+pub struct JoinCursor {
+    track: TrackId,
+    slack: i64,
+    left: Side,
+    right: Side,
+    /// Each run's state
+    pub states: (TrackState, TrackState),
+    finished: bool,
+}
+
+impl core::fmt::Debug for JoinCursor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JoinCursor")
+            .field("track", &self.track)
+            .field("states", &self.states)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Timeline {
     /// The inputs of the current runs of `track` that are not current any more, exact to each track and range read
-    /// (R7). Inputs naming no track (a backfill run's mark of its run) are not inputs here.
+    /// (R7); direct inputs only, see the [module docs](crate::lineage). Inputs naming no track (a backfill run's
+    /// mark of its run) are not inputs here.
     pub fn stale(&self, track: TrackId) -> Result<Vec<StaleInput>, StoreError> {
         let t = self.track(track)?;
         let mut out = Vec::new();
@@ -67,45 +121,43 @@ impl Timeline {
             for input in &record.inputs {
                 for read in &input.tracks {
                     let j = read.identity.id();
+                    let stale = |why| StaleInput { run, input: input.run, track: j, why };
+                    if self.layers(j).is_empty() {
+                        out.push(stale(Stale::NoPointer));
+                        continue;
+                    }
                     let tj = self.track(j)?;
                     let range = match read.range {
-                        Some(r) => {
-                            if let Some(clock) = tj.clock.filter(|c| *c != r.clock) {
-                                out.push(StaleInput {
-                                    run,
-                                    input: input.run,
-                                    track: j,
-                                    why: Stale::OtherClock { clock },
-                                });
+                        Some(r) => match tj.clock.filter(|c| *c != r.clock) {
+                            Some(clock) => {
+                                out.push(stale(Stale::OtherClock { clock }));
                                 continue;
                             }
-                            r.span
-                        }
+                            None => r.span,
+                        },
                         None => {
-                            let at = match tj.run_at(input.run) {
-                                Some(a) => a.extent().ok_or(a.state),
-                                None => {
-                                    let a = self.run_at(input.run, j)?;
-                                    a.extent().ok_or(a.state)
-                                }
+                            // what was read is what the input holds now only when it was finished first
+                            if !self.inner().lock_state().finished_before(input.run, run) {
+                                out.push(stale(Stale::RangeUnknown));
+                                continue;
+                            }
+                            let extent = match tj.run_at(input.run) {
+                                Some(a) => a.extent(),
+                                None => self.run_track(input.run, j)?.run_at(input.run).and_then(|a| a.extent()),
                             };
-                            match at {
-                                Ok(span) => span,
-                                Err(TrackState::Present) => continue,
-                                Err(state) => {
-                                    out.push(StaleInput { run, input: input.run, track: j, why: Stale::Missing(state) });
-                                    continue;
-                                }
+                            match extent {
+                                Some(span) => span,
+                                None => continue,
                             }
                         }
                     };
                     let replaced: Vec<Covered> = tj
                         .coverage(range)
                         .into_iter()
-                        .filter(|c| c.owner.is_none_or(|o| o.run != input.run || o.state != TrackState::Present))
+                        .filter(|c| c.owner.is_none_or(|o| o.run != input.run || !o.state.gives()))
                         .collect();
                     if !replaced.is_empty() {
-                        out.push(StaleInput { run, input: input.run, track: j, why: Stale::Replaced(replaced) });
+                        out.push(stale(Stale::Replaced(replaced)));
                     }
                 }
             }
@@ -113,23 +165,69 @@ impl Timeline {
         Ok(out)
     }
 
-    /// The items of `track` overlapping `range` (all for None) in run `a` and in run `b`, each with its backfill
-    /// runs, matched by overlap: two items match when they share a tick or lie at most `slack` ticks apart. Refused
-    /// past [JOIN_PAIRS_MAX] pairs and for a series track. The runs need no pointer; the timeline holds them.
-    pub fn join(&self, track: TrackId, a: RunId, b: RunId, range: Option<TickSpan>, slack: Ticks) -> Result<Join, StoreError> {
-        let cache = self.cache();
-        let ra = self.run_at(a, track)?.items(range, cache)?;
-        let rb = self.run_at(b, track)?.items(range, cache)?;
-        let stopped = match (ra.stopped, rb.stopped) {
-            (Some(x), Some(y)) => Some(if y.at < x.at { y } else { x }),
-            (x, y) => x.or(y),
+    /// The overlap join of `track` over run `a` and run `b`, each with its backfill runs, items overlapping `range`
+    /// (all for None): two items match when they share a tick or lie at most `slack` ticks apart. Refused when
+    /// either run gives no items of the track, when the two count different clocks, and for a series track. The
+    /// runs need no pointer; the join holds them.
+    pub fn join(&self, track: TrackId, a: RunId, b: RunId, range: Option<TickSpan>, slack: Ticks) -> Result<JoinCursor, StoreError> {
+        let ta = self.run_track(a, track)?;
+        let tb = self.run_track(b, track)?;
+        for (run, t) in [(a, &ta), (b, &tb)] {
+            let state = t.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
+            if let TrackState::Missing(m) = state {
+                return Err(StoreError::Runs(refusal(run, track, m)));
+            }
+        }
+        if let (Some(ca), Some(cb)) = (ta.clock, tb.clock)
+            && ca != cb
+        {
+            return Err(StoreError::Runs(RunRefused::OtherClock { run: b, track, clock: cb }));
+        }
+        let states = (
+            ta.layers.first().map_or(TrackState::Present, |l| l.state),
+            tb.layers.first().map_or(TrackState::Present, |l| l.state),
+        );
+        let side = |c: Cursor| Side {
+            cursor: c,
+            pulled: VecDeque::new(),
+            done: false,
+            active: Vec::new(),
         };
-        let before = |i: &TimelineItem| stopped.is_none_or(|s| i.item.start < s.at);
-        let left: Vec<TimelineItem> = ra.items.into_iter().filter(before).collect();
-        let right: Vec<TimelineItem> = rb.items.into_iter().filter(before).collect();
-        let mut join = overlap_join(&left, &right, slack.0.max(0), track)?;
-        join.stopped = stopped;
-        Ok(join)
+        Ok(JoinCursor {
+            track,
+            slack: slack.0.max(0),
+            left: side(ta.cursor(range)?),
+            right: side(tb.cursor(range)?),
+            states,
+            finished: false,
+        })
+    }
+}
+
+/// The refusal of a join of a run that gives nothing.
+fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
+    match m {
+        Missing::Gone => RunRefused::NotFound { run },
+        Missing::NoTrack => RunRefused::NoTrack { run, track },
+        Missing::Unreadable => RunRefused::Unreadable { run },
+        Missing::OtherClock { clock } => RunRefused::OtherClock { run, track, clock },
+        Missing::UnknownClock => RunRefused::UnknownClock { run, track },
+    }
+}
+
+impl Side {
+    /// The next item's start, pulling from the cursor when needed; holes found on the way go to `holes`.
+    fn head(&mut self, holes: &mut Vec<Hole>) -> Result<Option<i64>, StoreError> {
+        while self.pulled.is_empty() && !self.done {
+            match self.cursor.next_batch(NonZeroUsize::new(JOIN_PULL_ITEMS).expect("not zero"))? {
+                Some(b) => {
+                    holes.extend(b.holes);
+                    self.pulled.extend(b.items);
+                }
+                None => self.done = true,
+            }
+        }
+        Ok(self.pulled.front().map(|i| i.item.start))
     }
 }
 
@@ -139,124 +237,79 @@ fn ticks(i: &TimelineItem) -> (i64, i64) {
     (i.item.start, last)
 }
 
-/// The overlap join of `left` and `right`, both sorted by start: one sweep, each side's items still in reach kept
-/// aside; work is the items plus the pairs.
-fn overlap_join(left: &[TimelineItem], right: &[TimelineItem], slack: i64, track: TrackId) -> Result<Join, StoreError> {
-    let r = |i: &TimelineItem| ItemRef { run: i.run, track, ordinal: i.item.ordinal };
-    let mut matched = Vec::new();
-    let mut hit_l = vec![false; left.len()];
-    let mut hit_r = vec![false; right.len()];
-    let (mut active_l, mut active_r): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
-    let (mut li, mut ri) = (0, 0);
-    loop {
-        let take_left = match (left.get(li), right.get(ri)) {
-            (Some(x), Some(y)) => x.item.start <= y.item.start,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => break,
+impl JoinCursor {
+    /// The next results, at most about `max` pairs and unmatched items together; None once the join is done.
+    /// Holds only the items still in reach of the other side.
+    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<JoinBatch>, StoreError> {
+        let mut b = JoinBatch::default();
+        let track = self.track;
+        let r = |i: &TimelineItem| JoinRef {
+            item: ItemRef { run: i.run, track, ordinal: i.item.ordinal },
+            provisional: i.provisional,
         };
-        let (side, other, ix) = if take_left { (left, right, li) } else { (right, left, ri) };
-        let item = side.get(ix).expect("the side has an item at its index");
-        let (lo, _) = ticks(item);
-        let (mine, theirs) = if take_left {
-            (&mut active_l, &mut active_r)
-        } else {
-            (&mut active_r, &mut active_l)
-        };
-        theirs.retain(|j| other.get(*j).is_some_and(|o| ticks(o).1.saturating_add(slack) >= lo));
-        for j in theirs.iter() {
-            let o = other.get(*j).expect("active items are of the other side");
-            matched.push(if take_left { (r(item), r(o)) } else { (r(o), r(item)) });
-            if take_left {
-                *hit_l.get_mut(ix).expect("in range") = true;
-                *hit_r.get_mut(*j).expect("in range") = true;
+        while !self.finished && b.matched.len() + b.dropped.len() + b.added.len() < max.get() {
+            let (hl, hr) = (self.left.head(&mut b.holes)?, self.right.head(&mut b.holes)?);
+            let take_left = match (hl, hr) {
+                (Some(x), Some(y)) => x <= y,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => {
+                    prune(&mut self.left.active, i64::MAX, &mut b.dropped, None);
+                    prune(&mut self.right.active, i64::MAX, &mut b.added, None);
+                    self.finished = true;
+                    break;
+                }
+            };
+            let (mine, theirs) = if take_left {
+                (&mut self.left, &mut self.right)
             } else {
-                *hit_r.get_mut(ix).expect("in range") = true;
-                *hit_l.get_mut(*j).expect("in range") = true;
+                (&mut self.right, &mut self.left)
+            };
+            let item = mine.pulled.pop_front().expect("head found an item");
+            let (lo, hi) = ticks(&item);
+            // an item ends its reach once no later start can come within slack of it
+            let (out_mine, out_theirs) = if take_left {
+                (&mut b.dropped, &mut b.added)
+            } else {
+                (&mut b.added, &mut b.dropped)
+            };
+            prune(&mut mine.active, lo, out_mine, Some(self.slack));
+            prune(&mut theirs.active, lo, out_theirs, Some(self.slack));
+            let me = r(&item);
+            let mut hit = false;
+            for o in theirs.active.iter_mut() {
+                o.hit = true;
+                hit = true;
+                b.matched.push(if take_left { (me, o.r) } else { (o.r, me) });
             }
+            mine.active.push(Active { hi, r: me, hit });
         }
-        if matched.len() > JOIN_PAIRS_MAX {
-            return Err(StoreError::Refused(Refused::TooMany));
-        }
-        mine.push(ix);
-        if take_left {
-            li += 1;
-        } else {
-            ri += 1;
-        }
+        let empty = b.matched.is_empty() && b.dropped.is_empty() && b.added.is_empty() && b.holes.is_empty();
+        Ok((!empty).then_some(b))
     }
-    let unmatched = |items: &[TimelineItem], hit: &[bool]| items.iter().zip(hit).filter(|(_, h)| !**h).map(|(i, _)| r(i)).collect();
-    Ok(Join {
-        dropped: unmatched(left, &hit_l),
-        added: unmatched(right, &hit_r),
-        matched,
-        stopped: None,
-    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::read::EventItem;
-    use proptest::prelude::*;
-
-    fn items(run: u8, v: &[(i64, i64)]) -> Vec<TimelineItem> {
-        let mut out: Vec<TimelineItem> = v
-            .iter()
-            .enumerate()
-            .map(|(n, (s, len))| TimelineItem {
-                run: RunId { record: [run; 16], nonce: 0 },
-                item: EventItem {
-                    ordinal: n as u64,
-                    start: *s,
-                    end: s + len,
-                    flags: 0,
-                    payload: vec![],
-                    suspect: false,
-                },
-            })
-            .collect();
-        out.sort_by_key(|i| (i.item.start, i.item.ordinal));
-        out
-    }
-
-    proptest! {
-        #[test]
-        fn the_join_matches_every_pair_a_naive_scan_finds(
-            a in prop::collection::vec((0i64..50, 0i64..6), 0..25),
-            b in prop::collection::vec((0i64..50, 0i64..6), 0..25),
-            slack in 0i64..4,
-        ) {
-            let (a, b) = (items(1, &a), items(2, &b));
-            let track = TrackId(5);
-            let join = overlap_join(&a, &b, slack, track).expect("join");
-            let r = |i: &TimelineItem| ItemRef { run: i.run, track, ordinal: i.item.ordinal };
-            let mut naive = Vec::new();
-            for x in &a {
-                for y in &b {
-                    let ((xl, xh), (yl, yh)) = (ticks(x), ticks(y));
-                    if xl - slack <= yh && yl <= xh + slack {
-                        naive.push((r(x), r(y)));
-                    }
-                }
-            }
-            let mut got = join.matched.clone();
-            got.sort();
-            naive.sort();
-            prop_assert_eq!(&got, &naive);
-            let dropped: Vec<ItemRef> = a.iter().map(r).filter(|x| !naive.iter().any(|(p, _)| p == x)).collect();
-            let added: Vec<ItemRef> = b.iter().map(r).filter(|y| !naive.iter().any(|(_, q)| q == y)).collect();
-            prop_assert_eq!(join.dropped, dropped);
-            prop_assert_eq!(join.added, added);
+impl JoinCursor {
+    /// Every result left, collected: for a bounded join.
+    pub fn collect(mut self) -> Result<JoinBatch, StoreError> {
+        let mut all = JoinBatch::default();
+        while let Some(b) = self.next_batch(NonZeroUsize::new(4096).expect("not zero"))? {
+            all.matched.extend(b.matched);
+            all.dropped.extend(b.dropped);
+            all.added.extend(b.added);
+            all.holes.extend(b.holes);
         }
+        Ok(all)
     }
+}
 
-    #[test]
-    fn an_instant_matches_a_span_holding_its_tick_and_not_its_end() {
-        let a = items(1, &[(5, 0), (10, 0)]);
-        let b = items(2, &[(3, 7)]);
-        let join = overlap_join(&a, &b, 0, TrackId(1)).expect("join");
-        assert_eq!(join.matched.len(), 1, "[3, 10) holds 5, not 10");
-        assert_eq!(join.dropped.len(), 1);
-    }
+/// Let go of the items whose reach ends before `at` (all for `slack` None), the unmatched ones into `out`.
+fn prune(active: &mut Vec<Active>, at: i64, out: &mut Vec<JoinRef>, slack: Option<i64>) {
+    active.retain(|a| {
+        let keep = slack.is_some_and(|s| a.hi.saturating_add(s) >= at);
+        if !keep && !a.hit {
+            out.push(a.r);
+        }
+        keep
+    });
 }

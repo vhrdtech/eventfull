@@ -31,9 +31,9 @@ impl Store {
     ///
     /// Refused when a layer names a run that is deleted, not whole (a chain missing or failed, no run record), or
     /// doesn't hold one of the tracks, and one that was aborted unless `aborted` allows it; then no pointer changes.
-    /// Refused too when one of the tracks counts another clock in one layer's run than in another's, or a layer's
-    /// range or what its run covers counts another clock than the track: a timeline merges ticks of one clock
-    /// ([timeline](crate::timeline)).
+    /// Refused too when one of the tracks counts another clock in one layer's run than in another's, names a clock
+    /// its run doesn't define, or a layer's range or what its run covers counts another clock than the track: a
+    /// timeline merges ticks of one clock ([timeline](crate::timeline)).
     pub fn set_pointer(&self, tracks: &[TrackId], layers: &[Layer], aborted: Aborted) -> Result<(), StoreError> {
         if layers.len() > LAYERS_MAX {
             return Err(StoreError::Runs(RunRefused::TooMany));
@@ -134,9 +134,11 @@ impl Inner {
         for track in tracks {
             let mut clock: Option<ClockKey> = None;
             for l in layers {
-                let of_run = checked.clocks.get(&l.run).and_then(|c| c.get(track)).copied();
+                let Some(of_run) = checked.clocks.get(&l.run).and_then(|c| c.get(track)).copied() else {
+                    return Err(StoreError::Runs(RunRefused::UnknownClock { run: l.run, track: *track }));
+                };
                 let range = l.range.map(|r| r.clock).or_else(|| self.record_of(l.run).and_then(|r| r.covers).map(|c| c.clock));
-                for c in [of_run, range].into_iter().flatten() {
+                for c in std::iter::once(of_run).chain(range) {
                     match clock {
                         Some(k) if k != c => {
                             return Err(StoreError::Runs(RunRefused::OtherClock { run: l.run, track: *track, clock: c }));
@@ -167,6 +169,9 @@ impl Inner {
             .or_insert_with(|| run_of(&r).map(|run| run.inputs.iter().map(|i| i.run).collect()).unwrap_or_default());
         if let Some(run) = run_of(&r) {
             self.lock_records().entry(id).or_insert_with(|| run.clone());
+            if let Some(parent) = crate::gc::backfill_parent(run) {
+                self.lock_backfills().insert(id, parent);
+            }
         }
         let mut clocks = BTreeMap::new();
         for c in std::iter::once(&r.events).chain(r.series.values()) {

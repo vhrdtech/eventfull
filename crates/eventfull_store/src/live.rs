@@ -117,6 +117,27 @@ impl ChunkList {
         self.segments.last().and_then(|s| s.last()).map(|l| l.end)
     }
 
+    /// The place of the first chunk holding an item reaching `tick` or later: (segment, index), found by binary
+    /// search; [Self::at] reads it, [Self::after] steps on.
+    pub(crate) fn locate(&self, tick: i64) -> (usize, usize) {
+        let seg = self.segments.partition_point(|s| s.last().is_some_and(|l| l.reach < tick));
+        let at = self.segments.get(seg).map_or(0, |s| s.partition_point(|l| l.reach < tick));
+        (seg, at)
+    }
+
+    /// The chunk at place `pos`, None past the last.
+    pub(crate) fn at(&self, pos: (usize, usize)) -> Option<&ChunkLoc> {
+        self.segments.get(pos.0).and_then(|s| s.get(pos.1)).map(|l| &l.loc)
+    }
+
+    /// The place after `pos`.
+    pub(crate) fn after(&self, pos: (usize, usize)) -> (usize, usize) {
+        match self.segments.get(pos.0) {
+            Some(s) if pos.1 + 1 < s.len() => (pos.0, pos.1 + 1),
+            _ => (pos.0 + 1, 0),
+        }
+    }
+
     /// Items in the sealed chunks.
     pub fn items(&self) -> u64 {
         self.segments.last().and_then(|s| s.last()).map_or(0, |l| l.loc.end_item())
@@ -548,6 +569,12 @@ impl LiveRun {
     pub(crate) fn versions(&self, out: &mut Vec<(TrackId, u64)>) {
         let tracks: Vec<Arc<LiveTrack>> = self.tracks.lock().expect("no panic holds the track map").values().cloned().collect();
         out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
+    }
+
+    /// Track `id` as it is now, None when the run has no such events track: its lock alone is taken.
+    pub(crate) fn track_snapshot(&self, id: TrackId) -> Option<TrackSnapshot> {
+        let t = self.tracks.lock().expect("no panic holds the track map").get(&id).cloned();
+        t.map(|t| t.snapshot())
     }
 
     /// The run late items of this one go to, once there is one.

@@ -287,16 +287,19 @@ the note says so.
 - ✅ **CORE-70 timeline-layers-merge**: `Store::timeline` gives the timeline, every track's current layers merged
   on read (`timeline.rs`). A layer reaches its range, else what its run's record covers, else the run's extent of
   the track (growing while live); the newest layer reaching a tick owns it, found by one sweep over layer edges,
-  and an item shows when its run owns its start (`merge.rs`). Parts are sealed chunks, open chunks and a stopped
-  writer's unsealed items, of the run and its backfill runs; overlapping parts of one run merge like layers of
-  several, parts owned whole are copied whole. Every layer has a `TrackState`: present, or missing (gone, no
-  track, unreadable, another clock), a missing run keeping its range as a hole. Reads stop at damage and say
-  where (`Stopped`). `Timeline::coverage` gives the owner of each sub-range, `stale` the current runs' inputs no
-  longer current, exact to track and range read, `join` the overlap join of one track over two runs
-  (`lineage.rs`). `set_pointer` refuses ranges and tracks on another clock (`RunRefused::OtherClock`). Finished
-  runs' opened files are kept for later timelines (`RUN_READERS_MAX`). Property tests against naive models, and a
-  fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get coverage, not merged
-  samples yet.
+  and an item shows when its run owns its start (`merge.rs`). A read is a `Cursor` handing out `Batch`es: a chunk
+  is decoded once its first start is due, about one per source at a time; a run's backfill runs are sources of its
+  layer, overlapping chunks merging like layers (`parts.rs`). Every layer has a `TrackState`: present, partial (a
+  backfill run gone) or missing (gone, no track, unreadable, another clock, unknown clock); a missing run owns its
+  range, covers or every tick, so older data never shows through it. A read reports `Hole`s (missing, backfill,
+  damaged chunk) and goes on with what is whole. An instant range holds the items containing its tick. Tracks
+  hold their runs; a timeline reads a run when a track of it is first built. `Timeline::coverage`, `stale` (direct
+  inputs, exact to track and range read; no pointer and unknown range are their own answers) and `join` (an
+  overlap join of two runs as a cursor, refused for a missing run or two clocks) (`lineage.rs`). `set_pointer`
+  refuses tracks and ranges on another or an unknown clock. A backfill run is kept and deleted with its run
+  (`Kept::Backfill`). Opened runs kept LRU (`RUN_READERS_MAX`). Property tests against naive models with spans
+  and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get
+  coverage, not merged samples yet.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

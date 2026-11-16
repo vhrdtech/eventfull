@@ -676,8 +676,18 @@ pub(crate) fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, 
 
 /// Whether an item from `start` to `end` overlaps `range` (every item overlaps None): a span that ends where the range
 /// starts doesn't, an instant there does.
+/// Whether an item from `start` to `end` (an instant when equal) shows in `range`: they share a tick, or the item is
+/// an instant inside it; an instant `range` at `t` holds the items that contain `t`, instants at `t` included
+/// ([TickSpan::overlaps]).
 pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
-    range.is_none_or(|r| start < r.end().0 && (end > r.start().0 || (end == r.start().0 && start == end)))
+    range.is_none_or(|r| {
+        if r.is_instant() {
+            let t = r.start().0;
+            if start == end { start == t } else { start <= t && t < end }
+        } else {
+            start < r.end().0 && (end > r.start().0 || (end == r.start().0 && start == end))
+        }
+    })
 }
 
 fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {

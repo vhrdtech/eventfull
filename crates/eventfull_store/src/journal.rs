@@ -190,10 +190,13 @@ pub(crate) fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
 /// A track's current pointer and the entry that set it; a cleared pointer keeps its stamp, so an older entry read
 /// later still loses.
 #[derive(Debug, Clone)]
-struct Pointer {
+pub(crate) struct Pointer {
     stamp: JournalStamp,
-    layers: Vec<Layer>,
+    pub layers: Vec<Layer>,
 }
+
+/// Every track's current pointer, shared: a reader keeps the map of one moment, a later change copies it.
+pub(crate) type Pointers = std::sync::Arc<BTreeMap<TrackId, Pointer>>;
 
 /// The merged journal of a run root, see the [module docs](self).
 #[derive(Debug, Default)]
@@ -201,7 +204,10 @@ pub(crate) struct JournalState {
     files: BTreeMap<u64, FileSeen>,
     /// The largest lamport of any entry taken in
     lamport: u64,
-    pointers: BTreeMap<TrackId, Pointer>,
+    pointers: Pointers,
+    /// The entry that started each run and the one that finished it, as read; a compacted journal keeps neither
+    started: BTreeMap<RunId, JournalStamp>,
+    finished: BTreeMap<RunId, JournalStamp>,
     /// The tracks whose pointer names each run
     named: BTreeMap<RunId, BTreeSet<TrackId>>,
     runs: BTreeMap<RunId, (JournalStamp, RunStatus)>,
@@ -283,7 +289,11 @@ impl JournalState {
                     self.set_pointer(track, stamp, &layers);
                 }
             }
-            JournalKindOwned::Started { run } => self.set_status(run, stamp, RunStatus::Live),
+            JournalKindOwned::Started { run } => {
+                let s = self.started.entry(run).or_insert(stamp);
+                *s = (*s).max(stamp);
+                self.set_status(run, stamp, RunStatus::Live);
+            }
             JournalKindOwned::Deleted { run } => self.set_status(run, stamp, RunStatus::Deleted),
             JournalKindOwned::Collected { runs } => {
                 for r in runs {
@@ -304,8 +314,12 @@ impl JournalState {
                     }
                 }
             }
+            JournalKindOwned::Finished { run, .. } => {
+                let s = self.finished.entry(run).or_insert(stamp);
+                *s = (*s).max(stamp);
+            }
             // a record for people: the Collected entry after it changes the status
-            JournalKindOwned::Finished { .. } | JournalKindOwned::Forced { .. } => {}
+            JournalKindOwned::Forced { .. } => {}
             JournalKindOwned::Unknown(_) => {
                 self.unsure.entry(session).or_insert(Unsure::UnknownEntry);
             }
@@ -316,7 +330,7 @@ impl JournalState {
         if self.pointers.get(&track).is_some_and(|p| p.stamp >= stamp) {
             return;
         }
-        let old = self.pointers.insert(track, Pointer { stamp, layers: layers.to_vec() });
+        let old = std::sync::Arc::make_mut(&mut self.pointers).insert(track, Pointer { stamp, layers: layers.to_vec() });
         for l in old.iter().flat_map(|p| &p.layers) {
             if let Some(n) = self.named.get_mut(&l.run) {
                 n.remove(&track);
@@ -351,6 +365,22 @@ impl JournalState {
             .filter(|(_, p)| !p.layers.is_empty())
             .map(|(t, p)| (*t, p.layers.clone()))
             .collect()
+    }
+
+    /// Every track's pointer at this moment, shared: O(1).
+    pub fn pointers_shared(&self) -> Pointers {
+        std::sync::Arc::clone(&self.pointers)
+    }
+
+    /// Whether the journal names `run`: started, deleted or collected.
+    pub fn knows(&self, run: RunId) -> bool {
+        self.runs.contains_key(&run)
+    }
+
+    /// Whether run `input` was finished, by the journal, before run `reader` started: then what `reader` read of
+    /// it is what it holds now. False when the journal doesn't say (an entry not read, or compacted away).
+    pub fn finished_before(&self, input: RunId, reader: RunId) -> bool {
+        matches!((self.finished.get(&input), self.started.get(&reader)), (Some(f), Some(s)) if f.lamport < s.lamport)
     }
 
     /// A track whose current pointer names `run`, the first by id.

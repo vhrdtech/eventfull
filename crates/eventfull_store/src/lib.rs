@@ -26,6 +26,7 @@ pub mod live;
 pub mod livelog;
 pub(crate) mod merge;
 pub mod notify;
+pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
 mod series;
@@ -43,14 +44,17 @@ pub use gc::{GcReport, Kept};
 pub use holds::Hold;
 pub use journal::JournalRead;
 pub use layout::RunDir;
-pub use lineage::{Join, Stale, StaleInput};
+pub use lineage::{JoinBatch, JoinCursor, JoinRef, Stale, StaleInput};
 pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveRun, LiveTrack, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 pub use livelog::{LiveClock, LiveLog, LogReader};
+pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
 pub use store::{Change, FollowOthers, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
-pub use timeline::{Covered, LayerView, Missing, Owner, Stopped, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState};
+pub use timeline::{
+    Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
+};
 pub use write::{RunFinished, RunOptions, RunWriter, SeriesChain};

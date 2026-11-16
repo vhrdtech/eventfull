@@ -410,7 +410,7 @@ fn deterministic_stores_journal_the_same_bytes() {
 }
 
 /// Write the journal of a stopped `session` holding `kinds`, as a store of another build or a crashed one left it.
-fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u64, JournalKindOwned)>) {
+pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u64, JournalKindOwned)>) {
     use shrink_wrap::prelude::*;
     let path = root.join("journal").join(format!("{session:016x}.wwt"));
     let mut tape = ww_tape::TapeWriter::create(&path, ww_tape::SyncPolicy::EveryBlocks(1)).expect("create");
@@ -435,7 +435,7 @@ fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u64, JournalK
     tape.finish().expect("finish");
 }
 
-const FAR: u64 = 1 << 40;
+pub(crate) const FAR: u64 = 1 << 40;
 
 #[test]
 fn a_fresh_process_reads_inputs_from_disk() {

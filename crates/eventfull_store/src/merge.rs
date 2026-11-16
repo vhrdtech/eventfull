@@ -5,17 +5,19 @@
 //! over the layer edges. An item shows when the run holding it owns its start tick, so each tick's items come from
 //! one run, and an item of a run never splits.
 //!
-//! A part is one sorted run of items: a sealed chunk, an open chunk, the unsealed items of a stopped writer. Parts of
-//! one run may overlap in time (a backfill run's chunks; one run that takes items in any order); parts of two runs
-//! never share an owned tick. [merge] puts them in order of start, then run, then ordinal: parts that don't overlap
-//! are concatenated whole, overlapping ones merged item by item.
+//! A part is one sorted run of items: a sealed chunk, an open chunk, the unsealed items of a stopped writer. A
+//! source gives its parts in order of first start ([PartStream]); parts of one run may overlap in time (a backfill
+//! run's chunks, one run that takes items in any order), parts of two runs never share an owned tick. The [Engine]
+//! hands out items in order of start, then source, then ordinal, as a cursor: a part is decoded only once its first
+//! start is due, and let go once handed out, so it holds the parts that overlap the current tick and no more.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use eventfull_time::TickSpan;
 
-use crate::read::EventItem;
+use crate::error::StoreError;
+use crate::read::{Damage, EventItem};
 
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,46 +99,159 @@ pub(crate) fn keep_owned(items: &mut Vec<EventItem>, owned: &[Owned], run: usize
     });
 }
 
-/// The items of `parts`, each (run, items sorted by start then ordinal), as one list sorted by start, run, ordinal.
-/// A part is copied whole up to the first item of any other part due before its next one, so parts that don't
-/// overlap cost one heap step each.
-pub(crate) fn merge(mut parts: Vec<(usize, Vec<EventItem>)>) -> Vec<(usize, EventItem)> {
-    type Key = (i64, usize, u64);
-    parts.retain(|(_, items)| !items.is_empty());
-    parts.sort_by_key(|(run, items)| items.first().map(|i| (i.start, *run, i.ordinal)));
-    let total = parts.iter().map(|(_, items)| items.len()).sum();
-    let mut out = Vec::with_capacity(total);
-    let mut iters: Vec<(usize, std::vec::IntoIter<EventItem>)> = parts.into_iter().map(|(r, items)| (r, items.into_iter())).collect();
-    let first = |iters: &[(usize, std::vec::IntoIter<EventItem>)], p: usize| -> Option<Key> {
-        iters.get(p).and_then(|(run, it)| it.as_slice().first().map(|i| (i.start, *run, i.ordinal)))
-    };
-    let mut heap: BinaryHeap<Reverse<(Key, usize)>> = BinaryHeap::new();
-    let mut next_part = 0;
-    loop {
-        // parts join in order of their first item, once it is due
-        while let Some(k) = first(&iters, next_part)
-            && heap.peek().is_none_or(|Reverse((top, _))| k <= *top)
-        {
-            heap.push(Reverse((k, next_part)));
-            next_part += 1;
+/// Whether run `run` owns a tick from `first` to `last`, both included.
+pub(crate) fn touches(owned: &[Owned], run: usize, first: i64, last: i64) -> bool {
+    let mut i = owned.partition_point(|o| o.span.end().0 <= first);
+    while let Some(o) = owned.get(i)
+        && o.span.start().0 <= last
+    {
+        if o.run == run {
+            return true;
         }
-        let Some(Reverse((_, p))) = heap.pop() else { break };
-        let limit = match (heap.peek().map(|Reverse((k, _))| *k), first(&iters, next_part)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        let (run, it) = iters.get_mut(p).expect("part indexes are in range");
-        let run = *run;
-        while let Some(i) = it.as_slice().first()
-            && limit.is_none_or(|l| (i.start, run, i.ordinal) <= l)
-        {
-            out.push((run, it.next().expect("peeked")));
+        i += 1;
+    }
+    false
+}
+
+/// A part as a stream loads it.
+#[derive(Debug)]
+pub(crate) enum Loaded {
+    /// Its items, sorted by start then ordinal, those not shown left out; `provisional` for an open chunk's, whose
+    /// ordinals may still move.
+    Items { items: Vec<EventItem>, provisional: bool },
+    /// The part doesn't read: the ticks its items start in and where the damage is.
+    Damaged { span: TickSpan, damage: Damage },
+}
+
+/// One source's parts in order of first start: the first start of each never comes before the one before it.
+pub(crate) trait PartStream {
+    /// The first start of the next part, None when there is none; may pass over parts with nothing to show, without
+    /// reading them.
+    fn next_first(&mut self) -> Option<i64>;
+    /// Load the next part and step past it.
+    fn load(&mut self) -> Result<Option<Loaded>, StoreError>;
+}
+
+impl<S: PartStream + ?Sized> PartStream for Box<S> {
+    fn next_first(&mut self) -> Option<i64> {
+        (**self).next_first()
+    }
+    fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+        (**self).load()
+    }
+}
+
+/// What the engine hands out next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Out {
+    Item { source: usize, item: EventItem, provisional: bool },
+    Damaged { source: usize, span: TickSpan, damage: Damage },
+}
+
+/// A loaded part being handed out.
+struct Held {
+    source: usize,
+    items: std::vec::IntoIter<EventItem>,
+    provisional: bool,
+}
+
+type Key = (i64, usize, u64);
+
+/// The merge of several part streams as a cursor, see the [module docs](self).
+pub(crate) struct Engine<S> {
+    streams: Vec<S>,
+    /// Streams by the first start of their next part
+    waiting: BinaryHeap<Reverse<(i64, usize)>>,
+    /// Loaded parts by the key of their next item
+    loaded: BinaryHeap<Reverse<(Key, usize)>>,
+    slots: Vec<Option<Held>>,
+    free: Vec<usize>,
+    last: Option<Key>,
+    held_max: usize,
+}
+
+impl<S: PartStream> Engine<S> {
+    pub(crate) fn new(mut streams: Vec<S>) -> Self {
+        let mut waiting = BinaryHeap::new();
+        for (i, s) in streams.iter_mut().enumerate() {
+            if let Some(f) = s.next_first() {
+                waiting.push(Reverse((f, i)));
+            }
         }
-        if let Some(k) = first(&iters, p) {
-            heap.push(Reverse((k, p)));
+        Engine {
+            streams,
+            waiting,
+            loaded: BinaryHeap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            last: None,
+            held_max: 0,
         }
     }
-    out
+
+    /// The most parts held loaded at once so far.
+    pub(crate) fn held_max(&self) -> usize {
+        self.held_max
+    }
+
+    /// The next item or damaged part; None when every stream is done. An item equal to the one before (two chunks
+    /// claiming it after damage) is handed out once.
+    pub(crate) fn next(&mut self) -> Result<Option<Out>, StoreError> {
+        loop {
+            while let Some(&Reverse((first, s))) = self.waiting.peek()
+                && self.loaded.peek().is_none_or(|Reverse((k, _))| first <= k.0)
+            {
+                self.waiting.pop();
+                let stream = self.streams.get_mut(s).expect("waiting names streams");
+                let loaded = stream.load()?;
+                if let Some(f) = stream.next_first() {
+                    debug_assert!(f >= first, "a stream gives its parts in order of first start");
+                    self.waiting.push(Reverse((f, s)));
+                }
+                match loaded {
+                    Some(Loaded::Damaged { span, damage }) => return Ok(Some(Out::Damaged { source: s, span, damage })),
+                    Some(Loaded::Items { items, provisional }) => self.hold(s, items, provisional),
+                    None => {}
+                }
+            }
+            let Some(Reverse((key, slot))) = self.loaded.pop() else {
+                return Ok(None);
+            };
+            let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
+            let item = held.items.next().expect("a held part in the heap has an item");
+            let (source, provisional) = (held.source, held.provisional);
+            match held.items.as_slice().first() {
+                Some(n) => self.loaded.push(Reverse(((n.start, source, n.ordinal), slot))),
+                None => {
+                    *self.slots.get_mut(slot).expect("in range") = None;
+                    self.free.push(slot);
+                }
+            }
+            if self.last.replace(key) == Some(key) {
+                continue;
+            }
+            return Ok(Some(Out::Item { source, item, provisional }));
+        }
+    }
+
+    fn hold(&mut self, source: usize, items: Vec<EventItem>, provisional: bool) {
+        let Some(first) = items.first().map(|i| (i.start, source, i.ordinal)) else {
+            return;
+        };
+        let held = Held { source, items: items.into_iter(), provisional };
+        let slot = match self.free.pop() {
+            Some(i) => {
+                *self.slots.get_mut(i).expect("free names slots") = Some(held);
+                i
+            }
+            None => {
+                self.slots.push(Some(held));
+                self.slots.len() - 1
+            }
+        };
+        self.loaded.push(Reverse((first, slot)));
+        self.held_max = self.held_max.max(self.loaded.len());
+    }
 }
 
 #[cfg(test)]
@@ -211,16 +326,62 @@ mod tests {
                 sorted_parts.push((run, items));
             }
             naive.sort_by_key(|(run, i)| (i.start, *run, i.ordinal));
-            prop_assert_eq!(merge(sorted_parts), naive);
+            // one stream per part: parts of one run overlap freely across streams
+            let streams = sorted_parts.into_iter().map(|(run, items)| Mem { run, parts: vec![items].into() }).collect();
+            prop_assert_eq!(drain(Engine::new(streams)), naive);
         }
     }
 
+    /// Parts of one source in memory, in order.
+    struct Mem {
+        run: usize,
+        parts: std::collections::VecDeque<Vec<EventItem>>,
+    }
+
+    impl PartStream for Mem {
+        fn next_first(&mut self) -> Option<i64> {
+            while self.parts.front().is_some_and(Vec::is_empty) {
+                self.parts.pop_front();
+            }
+            self.parts.front().and_then(|p| p.first()).map(|i| i.start)
+        }
+        fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+            Ok(self.parts.pop_front().map(|items| Loaded::Items { items, provisional: false }))
+        }
+    }
+
+    fn drain(mut e: Engine<Mem>) -> Vec<(usize, EventItem)> {
+        let mut out = Vec::new();
+        while let Some(o) = e.next().expect("in memory") {
+            if let Out::Item { source, item, .. } = o {
+                out.push((e.streams[source].run, item));
+            }
+        }
+        out
+    }
+
     #[test]
-    fn parts_that_do_not_overlap_are_copied_whole() {
-        let a = (0, vec![item(0, 0), item(1, 1), item(2, 2)]);
-        let b = (0, vec![item(5, 3), item(6, 4)]);
-        let c = (0, vec![item(1, 5), item(7, 6)]);
-        let starts: Vec<i64> = merge(vec![b, a, c]).into_iter().map(|(_, i)| i.start).collect();
-        assert_eq!(starts, [0, 1, 1, 2, 5, 6, 7]);
+    fn a_stream_of_ordered_parts_holds_one_at_a_time() {
+        let parts: std::collections::VecDeque<Vec<EventItem>> =
+            (0..100).map(|c| (0..10).map(|i| item(c * 10 + i, (c * 10 + i) as u64)).collect()).collect();
+        let mut e = Engine::new(vec![Mem { run: 0, parts }, Mem { run: 1, parts: vec![vec![item(55, 0)]].into() }]);
+        let mut n = 0;
+        while let Some(Out::Item { .. }) = e.next().expect("in memory") {
+            n += 1;
+        }
+        assert_eq!(n, 1001);
+        assert!(e.held_max() <= 2, "held {}", e.held_max());
+    }
+
+    #[test]
+    fn overlapping_parts_of_one_stream_merge_in_order() {
+        let a = vec![item(0, 0), item(1, 1), item(2, 2), item(9, 3)];
+        let b = vec![item(1, 4), item(7, 5)];
+        let c = vec![item(5, 6)];
+        let starts: Vec<i64> = drain(Engine::new(vec![Mem { run: 0, parts: vec![a, b, c].into() }]))
+            .into_iter()
+            .map(|(_, i)| i.start)
+            .collect();
+        assert_eq!(starts, [0, 1, 1, 2, 5, 7, 9]);
     }
 }

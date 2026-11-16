@@ -8,6 +8,9 @@
 //! What gc can't read or prove stops it, nothing is assumed absent: a journal that may say more than this build read,
 //! a run it would have to follow whose run record doesn't read. Both refuse naming the cause.
 //!
+//! A backfill run belongs to its run: it is kept while its run is, deleting it alone is refused
+//! ([Kept::Backfill]), and deleting its run deletes it too.
+//!
 //! A deleted run kept as an input stays deleted: no pointer and no run may name it, and a rerun of it is refused
 //! while its folder is there. [Store::collect_forced] removes such a run on request; the runs that read it are
 //! then not rebuildable, and [Store::missing_inputs] names what they lack.
@@ -38,6 +41,8 @@ pub enum Kept {
     Held,
     /// This process writes it.
     Writing,
+    /// It is a backfill run of this run, not deleted: it goes with its run.
+    Backfill { of: RunId },
 }
 
 /// What a gc run did.
@@ -85,15 +90,31 @@ impl Store {
         if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() {
             return Err(StoreError::Runs(RunRefused::NotFound { run: id }));
         }
-        if let Some(track) = state.named_by(id) {
-            return kept(Kept::Pointed { track });
+        let backfills = self.inner.backfills();
+        if let Some(of) = backfills.parent(id).filter(|p| !state.is_deleted(*p)) {
+            return kept(Kept::Backfill { of });
         }
-        let roots: Vec<RunId> = graph.keys().copied().filter(|r| *r != id && !state.is_deleted(*r)).collect();
-        let reach = closure(&graph, &state, roots, Some(id))?;
-        if let Some(by) = reach.get(&id) {
+        // the run and its backfill runs, at any depth, go together
+        let group = backfills.group(id);
+        for r in &group {
+            if let Some(track) = state.named_by(*r) {
+                return kept(Kept::Pointed { track });
+            }
+            if self.inner.writes(*r) {
+                return kept(Kept::Writing);
+            }
+        }
+        let roots: Vec<RunId> = graph.keys().copied().filter(|r| !group.contains(r) && !state.is_deleted(*r)).collect();
+        let reach = closure(&graph, &state, &backfills, roots, &group)?;
+        if let Some(by) = group.iter().find_map(|r| reach.get(r)) {
             return kept(Kept::Input { by: *by });
         }
-        self.inner.journal_locked(&mut state, JournalKindOwned::Deleted { run: id })?;
+        // backfill runs that never came have no folder
+        let here = |r: &RunId| *r == id || RunDir::new(&self.inner.roots.runs, *r).path().is_dir();
+        let live: Vec<RunId> = group.iter().copied().filter(|r| here(r) && state.status(*r) == RunStatus::Live).collect();
+        for r in live {
+            self.inner.journal_locked(&mut state, JournalKindOwned::Deleted { run: r })?;
+        }
         drop(state);
         self.inner.raise();
         Ok(())
@@ -152,15 +173,25 @@ impl Store {
     }
 }
 
-/// Every run reached from `roots` through inputs, at any depth, with the run that names it first; refused at
-/// a run on the way whose run record doesn't read. A `stop` run is reached but not followed.
-fn closure(graph: &Graph, state: &JournalState, roots: Vec<RunId>, stop: Option<RunId>) -> Result<BTreeMap<RunId, RunId>, StoreError> {
+/// Every run reached from `roots` through inputs and backfill runs, at any depth, with the run that names it
+/// first; refused at a run on the way whose run record doesn't read. A `stop` run is reached but not followed.
+fn closure(
+    graph: &Graph,
+    state: &JournalState,
+    backfills: &Backfills,
+    roots: Vec<RunId>,
+    stop: &BTreeSet<RunId>,
+) -> Result<BTreeMap<RunId, RunId>, StoreError> {
     let mut by = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut stack = roots;
     while let Some(r) = stack.pop() {
-        if !seen.insert(r) || Some(r) == stop {
+        if !seen.insert(r) || stop.contains(&r) {
             continue;
+        }
+        for b in backfills.children(r) {
+            by.entry(b).or_insert(r);
+            stack.push(b);
         }
         match graph.get(&r) {
             Some(Inputs::Read(inputs)) => {
@@ -177,6 +208,55 @@ fn closure(graph: &Graph, state: &JournalState, roots: Vec<RunId>, stop: Option<
         }
     }
     Ok(by)
+}
+
+/// Which runs are backfill runs of which, as this process has read their run records.
+pub(crate) struct Backfills {
+    parents: BTreeMap<RunId, RunId>,
+    children: BTreeMap<RunId, Vec<RunId>>,
+}
+
+impl Backfills {
+    /// The run `id` is a backfill run of.
+    fn parent(&self, id: RunId) -> Option<RunId> {
+        self.parents.get(&id).copied()
+    }
+
+    /// The backfill runs of `id`, one level down.
+    fn children(&self, id: RunId) -> impl Iterator<Item = RunId> + '_ {
+        self.children.get(&id).into_iter().flatten().copied()
+    }
+
+    /// `id` and its backfill runs at any depth.
+    fn group(&self, id: RunId) -> BTreeSet<RunId> {
+        let mut out = BTreeSet::from([id]);
+        let mut stack = vec![id];
+        while let Some(r) = stack.pop() {
+            for b in self.children(r) {
+                if out.insert(b) {
+                    stack.push(b);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The run a run record is the backfill run of: its input naming no track, the last such ([InputRead](eventfull_core::InputRead)).
+pub(crate) fn backfill_parent(record: &eventfull_core::RunRecordOwned) -> Option<RunId> {
+    record.inputs.iter().rev().find(|i| i.tracks.is_empty()).map(|i| i.run)
+}
+
+impl Inner {
+    /// Which runs are backfill runs of which, as known now.
+    pub(crate) fn backfills(&self) -> Backfills {
+        let parents = self.lock_backfills().clone();
+        let mut children: BTreeMap<RunId, Vec<RunId>> = BTreeMap::new();
+        for (b, p) in &parents {
+            children.entry(*p).or_default().push(*b);
+        }
+        Backfills { parents, children }
+    }
 }
 
 /// What gc decided under the state lock.
@@ -259,7 +339,8 @@ impl Inner {
             .filter(|r| !state.is_deleted(*r) && Some(*r) != force)
             .chain(kept.keys().copied())
             .collect();
-        let reach = match closure(&graph, &state, roots, None) {
+        let backfills = self.backfills();
+        let reach = match closure(&graph, &state, &backfills, roots, &BTreeSet::new()) {
             Ok(r) => r,
             Err(e) => {
                 claimed.iter().for_each(|id| self.holds.unclaim(*id));
@@ -270,7 +351,12 @@ impl Inner {
         for id in claimed {
             match reach.get(&id) {
                 Some(by) if Some(id) != force => {
-                    kept.insert(id, Kept::Input { by: *by });
+                    let why = if backfills.parent(id) == Some(*by) {
+                        Kept::Backfill { of: *by }
+                    } else {
+                        Kept::Input { by: *by }
+                    };
+                    kept.insert(id, why);
                     self.holds.unclaim(id);
                 }
                 Some(by) => {
@@ -401,7 +487,11 @@ impl Inner {
                 Some(i) => Inputs::Read(i),
                 None => {
                     let read = RunReader::open_with(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()));
-                    match read.ok().and_then(|r| run_of(&r).map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>())) {
+                    let record = read.ok().and_then(|r| run_of(&r).cloned());
+                    if let Some(parent) = record.as_ref().and_then(backfill_parent) {
+                        self.lock_backfills().insert(id, parent);
+                    }
+                    match record.map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>()) {
                         Some(inputs) => {
                             self.lock_inputs().insert(id, inputs.clone());
                             Inputs::Read(inputs)

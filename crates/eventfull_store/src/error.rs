@@ -139,6 +139,8 @@ pub enum RunRefused {
     /// The run's track, the layer's range or what the run covers counts clock `clock`, not the clock of the
     /// track in the other layers' runs: ranges and items of one track count one clock.
     OtherClock { run: RunId, track: TrackId, clock: ClockKey },
+    /// The run's track names a clock its files don't define: its ticks can't be merged with any other's.
+    UnknownClock { run: RunId, track: TrackId },
     /// The run is kept, and why: a current pointer, an input of a kept run, a hold or a writer here.
     Kept { run: RunId, why: crate::Kept },
     /// The run is not deleted: only a deleted run is collected.

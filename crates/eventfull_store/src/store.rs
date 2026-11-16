@@ -42,9 +42,10 @@ use crate::journal::{JOURNAL_CLOCK, JOURNAL_DIR, JOURNAL_TRACK, JournalRead, Jou
 use crate::layout::RunDir;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveRun, RunSnapshot};
 use crate::notify::{Attached, Hub, Registry, Signal};
+use crate::parts::Readers;
 use crate::read::{ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
-use crate::timeline::{RunIndex, Timeline};
+use crate::timeline::Timeline;
 use crate::write::{RunFinished, RunOptions, RunWriter, unique_nonce};
 
 /// A watcher thread's usual interval ([FollowOthers::Every]): the run root is polled every 50 ms.
@@ -191,9 +192,11 @@ pub(crate) struct Inner {
     pending: Mutex<BTreeMap<RunId, Vec<RunId>>>,
     runs: Mutex<BTreeMap<RunId, Entry>>,
     /// Finished runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
-    readers: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
+    readers: Mutex<Readers>,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
+    /// Backfill runs and the run each is the backfill run of, as read or begun
+    backfills: Mutex<BTreeMap<RunId, RunId>>,
     watch: Mutex<Watcher>,
     stop: Mutex<bool>,
     stop_cv: Condvar,
@@ -244,6 +247,7 @@ impl Store {
             runs: Mutex::default(),
             readers: Mutex::default(),
             records: Mutex::default(),
+            backfills: Mutex::default(),
             watch: Mutex::default(),
             stop: Mutex::new(false),
             stop_cv: Condvar::new(),
@@ -327,6 +331,9 @@ impl Store {
                 } else {
                     pending.insert(*id, read.clone());
                 }
+                if let Some(parent) = n.checked_sub(1).and_then(|p| claims.get(p)) {
+                    self.inner.lock_backfills().insert(*id, *parent);
+                }
                 // the backfill run of this one reads it
                 read.push(*id);
             }
@@ -377,19 +384,22 @@ impl Store {
     /// names: gc leaves their files in place while it lives. A run gone since it was seen is left out, and a
     /// pointer layer naming one is dropped and its run listed in [StoreSnapshot::missing].
     pub fn snapshot(&self) -> Result<StoreSnapshot, StoreError> {
-        self.snapshot_with_layers().map(|(snap, _)| snap)
+        self.snapshot_now()
     }
 
     /// The timeline at this moment: a [snapshot](Self::snapshot) with every track's current layers merged on read
     /// ([timeline](crate::timeline)). A layer naming a run whose folder is gone stays, its run
     /// [missing](crate::timeline::Missing::Gone).
     pub fn timeline(&self) -> Result<Timeline, StoreError> {
-        let (snap, layers) = self.snapshot_with_layers()?;
-        Ok(Timeline::new(Arc::clone(&self.inner), snap, layers))
+        let pointers = {
+            let mut state = self.inner.lock_state();
+            self.inner.refresh_journal(&mut state)?;
+            state.pointers_shared()
+        };
+        Ok(Timeline::new(Arc::clone(&self.inner), pointers))
     }
 
-    /// A snapshot, and every track's layers as journaled, gone runs and all.
-    fn snapshot_with_layers(&self) -> Result<(StoreSnapshot, BTreeMap<TrackId, Vec<Layer>>), StoreError> {
+    fn snapshot_now(&self) -> Result<StoreSnapshot, StoreError> {
         let entries = self.inner.entries();
         let pointers = {
             let mut state = self.inner.lock_state();
@@ -443,7 +453,6 @@ impl Store {
                 Entry::Claimed => {}
             }
         }
-        let journaled = pointers.clone();
         for (track, mut layers) in pointers {
             let mut kept = Vec::with_capacity(layers.len());
             for l in layers.drain(..) {
@@ -457,9 +466,8 @@ impl Store {
                 snap.pointers.insert(track, kept);
             }
         }
-        snap.held = holds.keys().copied().collect();
         snap.holds = Arc::new(holds.into_values().collect());
-        Ok((snap, journaled))
+        Ok(snap)
     }
 
     /// Read the run `id` from its files, held while the reader lives.
@@ -540,6 +548,27 @@ impl Inner {
         matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Live(_)))
     }
 
+    /// The journal state's version as last changed.
+    pub(crate) fn journal_version(&self) -> u64 {
+        self.journal_version.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The writer's view of run `id` when this process writes it.
+    pub(crate) fn live_of(&self, id: RunId) -> Option<Arc<LiveRun>> {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Live(l)) => Some(Arc::clone(l)),
+            _ => None,
+        }
+    }
+
+    /// Run `id` as last read while it is followed from another process.
+    pub(crate) fn followed_of(&self, id: RunId) -> Option<Arc<RunSnapshot>> {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Followed(s, _)) => Some(Arc::clone(s)),
+            _ => None,
+        }
+    }
+
     /// Run `id` as its writer in this process has it now; None when no writer here has it.
     pub(crate) fn live_snapshot(&self, id: RunId) -> Option<RunSnapshot> {
         match self.lock_runs().get(&id) {
@@ -556,8 +585,12 @@ impl Inner {
         }
     }
 
-    pub(crate) fn lock_readers(&self) -> MutexGuard<'_, BTreeMap<RunId, Arc<RunIndex>>> {
+    pub(crate) fn lock_readers(&self) -> MutexGuard<'_, Readers> {
         self.readers.lock().expect("no panic holds the run readers")
+    }
+
+    pub(crate) fn lock_backfills(&self) -> MutexGuard<'_, BTreeMap<RunId, RunId>> {
+        self.backfills.lock().expect("no panic holds the backfill map")
     }
 
     pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
@@ -577,7 +610,19 @@ impl Inner {
         {
             let mut readers = self.lock_readers();
             for id in ids {
-                readers.remove(id);
+                readers.remove(*id);
+            }
+        }
+        {
+            let mut records = self.lock_records();
+            for id in ids {
+                records.remove(id);
+            }
+        }
+        {
+            let mut backfills = self.lock_backfills();
+            for id in ids {
+                backfills.remove(id);
             }
         }
         let mut runs = self.lock_runs();
@@ -911,7 +956,6 @@ pub struct StoreSnapshot {
     pub pointers: BTreeMap<TrackId, Vec<Layer>>,
     /// Runs a pointer names whose folder is gone: their layers are left out of [Self::pointers].
     pub missing: BTreeSet<RunId>,
-    held: BTreeSet<RunId>,
     holds: Arc<Vec<Hold>>,
 }
 
@@ -919,11 +963,6 @@ impl StoreSnapshot {
     /// The layers of `track`'s current pointer, oldest first; empty when it has none.
     pub fn layers(&self, track: TrackId) -> &[Layer] {
         self.pointers.get(&track).map_or(&[], Vec::as_slice)
-    }
-
-    /// Whether this snapshot holds run `run`.
-    pub fn holds_run(&self, run: RunId) -> bool {
-        self.held.contains(&run)
     }
 }
 
