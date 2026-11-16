@@ -348,7 +348,9 @@ the note says so.
   their reasons, so the pointer rule for aborted runs applies to it. Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
   change: each events track gets an origin track, a map typed by `eventfull_core`'s embedded bundle
   (`OriginStretch`, `StoreNote::OriginMap`), one item per stretch of items from consecutive items of one run, so a
-  reference taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`). `set_current`
+  reference taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`). A completed
+  straighten journals `JournalKind::Straightened`, kept by gc while the new run lives, so a reference resolves after
+  the sources are deleted and collected. `set_current`
   of it moves the events tracks' pointers (`Straightened::events`); origin tracks take no pointer
   (`RunRefused::OriginTrack`) and are read through the run; series tracks and their
   pointers stay on the run (`Straightened::series_left`), and delete refuses while a pointer names the run

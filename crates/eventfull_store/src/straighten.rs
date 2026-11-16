@@ -14,7 +14,9 @@
 //!   run. Each events track gets an origin track, a map: one [OriginStretch] per stretch of items that came from
 //!   consecutive items of one run, typed by `eventfull_core`'s bundle and noted with [StoreNote::OriginMap]. A
 //!   reference taken before resolves to the item after with [Store::item_straightened], and back with
-//!   [Store::item_origin].
+//!   [Store::item_origin]. A completed straighten is journalled
+//!   ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)), so a reference resolves after the run
+//!   is deleted and collected.
 //!
 //! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of its
 //! events tracks only ([Straightened::events]). Origin tracks take no pointer and are no timeline tracks: they are
@@ -28,7 +30,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eventfull_core::{ChainRef, Ends, EventsDef, ItemRef, OriginStretch, RunId, StoreNote, TrackId};
+use eventfull_core::{ChainRef, Ends, EventsDef, ItemRef, JournalKindOwned, OriginStretch, RunId, StoreNote, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{DimensionOwned, FinishState, TrackDefOwned, TrackKindOwned, TypeRefOwned};
@@ -141,7 +143,9 @@ impl Store {
         series_left.dedup();
         let note = StoreNote::Straightened { of: run };
         let id = run_id_of(&record, run.nonce, Some(&note))?;
-        if self.straightened_before(id, run, Ended::As(end.as_deref()))? {
+        if self.straightened_before(id, run, end.as_deref())? {
+            // the entry is missing when the store stopped between the finish and it
+            self.journal_straightened(id, &checked)?;
             return Ok(Some(Straightened {
                 run: id,
                 written: false,
@@ -180,6 +184,7 @@ impl Store {
                     None => w.finish()?,
                     Some(reason) => w.abort(reason)?,
                 };
+                self.journal_straightened(id, &checked)?;
                 Ok(Some(Straightened {
                     run: id,
                     written: true,
@@ -199,10 +204,10 @@ impl Store {
 }
 
 impl Store {
-    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it (`end`), not
-    /// deleted: a straighten done before. A part left by a failed one ends otherwise: aborted with another reason, or
-    /// not finished.
-    fn straightened_before(&self, id: RunId, of: RunId, end: Ended<'_>) -> Result<bool, StoreError> {
+    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it, finished when
+    /// `end` is None, else aborted with reason `end` ([end_of]), not deleted: a straighten done before. A part left
+    /// by a failed one ends otherwise: aborted with another reason, or not finished.
+    fn straightened_before(&self, id: RunId, of: RunId, end: Option<&str>) -> Result<bool, StoreError> {
         if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != eventfull_core::RunStatus::Live
         {
             return Ok(false);
@@ -212,24 +217,28 @@ impl Store {
         let r = &index.reader;
         let ended = std::iter::once(&r.events).chain(r.series.values()).all(|c| {
             let reason = c.described().abort.as_ref().map(|a| a.reason.as_str());
-            match (c.finish_state(), end) {
-                (Some(FinishState::Complete), Ended::As(None) | Ended::Any) => reason.is_none(),
-                (Some(FinishState::Aborted), Ended::As(Some(want))) => reason == Some(want),
-                (Some(FinishState::Aborted), Ended::Any) => reason.is_some_and(|r| r.starts_with(STRAIGHTENED_FROM)),
-                _ => false,
-            }
+            let state = if end.is_some() {
+                FinishState::Aborted
+            } else {
+                FinishState::Complete
+            };
+            c.finish_state() == Some(state) && reason == end
         });
         Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
     }
-}
 
-/// How a straightened run ended, as [Store::straightened_before] expects it.
-#[derive(Clone, Copy)]
-enum Ended<'a> {
-    /// As [end_of] gives it: finished when None, else aborted with this reason.
-    As(Option<&'a str>),
-    /// As any completed straighten ends one: finished, or aborted with a reason starting [STRAIGHTENED_FROM].
-    Any,
+    /// Journal that a straighten wrote run `into` from runs `of`, unless the journal says so already.
+    fn journal_straightened(&self, into: RunId, of: &[RunId]) -> Result<(), StoreError> {
+        let mut state = self.inner.lock_state();
+        self.inner.refresh_journal(&mut state)?;
+        if of.iter().all(|r| state.straightened_into(*r) == Some(into)) {
+            return Ok(());
+        }
+        for part in of.chunks(crate::journal::ENTRY_ITEMS_MAX) {
+            self.inner.journal_locked(&mut state, JournalKindOwned::Straightened { into, of: part.to_vec() })?;
+        }
+        Ok(())
+    }
 }
 
 /// How a straighten of the runs `sources` (a run and its backfill runs) ends its run: None, finished, when every
@@ -429,26 +438,23 @@ impl Store {
     }
 
     /// The item of the straightened run that item `item` of a run or of one of its backfill runs became: the
-    /// reference taken before a [straighten](Self::straighten), resolved after it. None when the run was not
-    /// straightened, the straightened run is gone, or it holds no such item.
+    /// reference taken before a [straighten](Self::straighten), resolved after it through the journal
+    /// ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)) and the straightened run's origin
+    /// tracks: it needs no file of the run, which may be deleted and collected. None when no straighten of the run
+    /// completed, the straightened run is deleted or gone, or it holds no such item.
     ///
     /// # Errors
     ///
-    /// When a run on the way doesn't read, or the origin track doesn't read whole ([RunRefused::Unreadable]).
+    /// When the straightened run doesn't read, or its origin track doesn't read whole ([RunRefused::Unreadable]).
     pub fn item_straightened(&self, item: ItemRef) -> Result<Option<ItemRef>, StoreError> {
-        // a backfill run's items go to the straighten of the run it is a backfill run of, nested ones too
-        let mut main = item.run;
-        for _ in 0..=crate::timeline::NESTED_BACKFILL_DEPTH_MAX {
-            match backfill_of(&self.inner.run_index(main)?.reader) {
-                Some(of) => main = of,
-                None => break,
+        let id = {
+            let mut state = self.inner.lock_state();
+            self.inner.refresh_journal(&mut state)?;
+            match state.straightened_into(item.run) {
+                Some(id) if state.status(id) == eventfull_core::RunStatus::Live => id,
+                _ => return Ok(None),
             }
-        }
-        let record = self.run_record(main)?;
-        let id = run_id_of(&record, main.nonce, Some(&StoreNote::Straightened { of: main }))?;
-        if !self.straightened_before(id, main, Ended::Any)? {
-            return Ok(None);
-        }
+        };
         let Some(map) = self.origin_map(id, item.track)? else {
             return Ok(None);
         };

@@ -191,6 +191,7 @@ fn within_limits(e: &JournalEntryOwned) -> bool {
             | JournalKindOwned::Deleted { .. }
             | JournalKindOwned::Unknown(_) => true,
             JournalKindOwned::Forced { by, .. } => by.len() <= ENTRY_ITEMS_MAX,
+            JournalKindOwned::Straightened { of, .. } => of.len() <= ENTRY_ITEMS_MAX,
         }
 }
 
@@ -229,6 +230,9 @@ pub(crate) struct JournalState {
     /// When each run started and finished and what it took, by the stamps of the entries saying so; kept through
     /// compaction ([JournalKind::Times]), dropped once the run is collected
     times: BTreeMap<RunId, RunTimesOwned>,
+    /// The run each run was straightened into ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)); kept through compaction while that run
+    /// is not collected
+    straightened: BTreeMap<RunId, RunId>,
     /// The tracks whose pointer names each run
     named: BTreeMap<RunId, BTreeSet<TrackId>>,
     runs: BTreeMap<RunId, (JournalStamp, RunStatus)>,
@@ -360,6 +364,11 @@ impl JournalState {
             }
             // a record for people: the Collected entry after it changes the status
             JournalKindOwned::Forced { .. } => {}
+            JournalKindOwned::Straightened { into, of } => {
+                for run in of {
+                    self.straightened.insert(run, into);
+                }
+            }
             JournalKindOwned::Unknown(_) => {
                 self.unsure.entry(session).or_insert(Unsure::UnknownEntry);
             }
@@ -468,6 +477,12 @@ impl JournalState {
         self.runs.get(&run).map_or(RunStatus::Live, |(_, s)| *s)
     }
 
+    /// The run a straighten wrote from run `run` ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)), whatever its status; None when no
+    /// straighten of it completed.
+    pub fn straightened_into(&self, run: RunId) -> Option<RunId> {
+        self.straightened.get(&run).copied()
+    }
+
     pub fn is_deleted(&self, run: RunId) -> bool {
         self.status(run) == RunStatus::Deleted
     }
@@ -522,6 +537,17 @@ impl JournalState {
         if !part.is_empty() {
             out.push(JournalKindOwned::Times { runs: part });
         }
+        let mut into: BTreeMap<RunId, Vec<RunId>> = BTreeMap::new();
+        for (of, to) in &self.straightened {
+            if self.status(*to) != RunStatus::Collected {
+                into.entry(*to).or_default().push(*of);
+            }
+        }
+        for (to, of) in into {
+            for part in of.chunks(ENTRY_ITEMS_MAX) {
+                out.push(JournalKindOwned::Straightened { into: to, of: part.to_vec() });
+            }
+        }
         out
     }
 }
@@ -573,6 +599,21 @@ mod tests {
             back.apply(2, stamp(1000, 2, i as u64), e.clone());
         }
         assert_eq!(back.times, s.times, "every run's extent, whole");
+    }
+
+    #[test]
+    fn a_straighten_stays_through_compaction_while_its_run_is_not_collected() {
+        let mut s = JournalState::default();
+        s.apply(1, stamp(1, 1, 0), JournalKindOwned::Straightened { into: id(9), of: vec![id(1), id(2)] });
+        s.apply(1, stamp(2, 1, 1), JournalKindOwned::Straightened { into: id(8), of: vec![id(3)] });
+        s.apply(1, stamp(3, 1, 2), JournalKindOwned::Collected { runs: vec![id(1), id(2), id(8)] });
+        let mut back = JournalState::default();
+        for (i, e) in s.snapshot_entries().into_iter().enumerate() {
+            back.apply(2, stamp(10, 2, i as u64), e);
+        }
+        assert_eq!(back.straightened_into(id(1)), Some(id(9)), "kept after its sources are collected");
+        assert_eq!(back.straightened_into(id(2)), Some(id(9)));
+        assert_eq!(back.straightened_into(id(3)), None, "dropped once the run it went into is collected");
     }
 
     #[test]

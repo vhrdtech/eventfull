@@ -328,6 +328,25 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     let past = eventfull_core::ItemRef { run: main, track: track_id(), ordinal: 1 << 40 };
     assert_eq!(store.item_straightened(past).expect("resolve"), None, "no such item");
     assert_eq!(store.item_origin(some).expect("origin"), None, "the run is no straightened run");
+
+    // the documented workflow: point at the new run, delete the old one, collect it; the journal is compacted
+    store.set_current(s.run).expect("current");
+    store.delete(main).expect("delete");
+    store.gc().expect("gc");
+    for id in [main, backfill] {
+        assert!(!root.path().join(eventfull_store::layout::run_dir_name(&id)).exists(), "collected");
+    }
+    drop(store);
+    let store = open(root.path(), 3);
+    for (r, item) in &before {
+        let to = store.item_straightened(*r).expect("resolve").expect("resolves with the sources gone");
+        assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
+        assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
+    }
+    store.delete(s.run).expect_err("the pointers name it");
+    store.set_pointer(&s.events, &[], eventfull_store::Aborted::Refuse).expect("clear");
+    store.delete(s.run).expect("delete");
+    assert_eq!(store.item_straightened(some).expect("resolve"), None, "the straightened run is deleted");
 }
 
 #[test]

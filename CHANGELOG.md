@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreNote::Straightened`, `RunRefused::NotFinished`, `IsBackfill`, `NotWhole` (CORE-71).
 - `RunRefused::OriginTrack`: origin tracks take no pointer and are no timeline tracks (CORE-71).
 - A straighten of an aborted or recovered run ends aborted, with `STRAIGHTENED_FROM` and the sources' reasons (CORE-71).
+- `JournalKind::Straightened`: `item_straightened` resolves through it after the sources are deleted and collected (CORE-71).
 - `RunRecord::run_id_noted`: a straightened run's id hashes its note; a second straighten returns it (CORE-71).
 - `StoreOptions::extent_clocks_max`: runs with up to 4096 clocks journal their extent by default (CORE-70).
 

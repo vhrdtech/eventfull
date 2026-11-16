@@ -64,6 +64,10 @@ pub enum JournalKind<'i> {
     /// Part of the merged state written by gc beside [JournalKind::Snapshot]: each run's start, finish and extent
     /// as the entries that recorded them, with their stamps.
     Times { runs: RefVec<'i, RunTimes<'i>> },
+    /// A straighten wrote run `into` from runs `of`: a run and its backfill runs. Written when the straighten
+    /// completes, and kept by gc while `into` is not collected: a reference to an item of `of` resolves through it
+    /// and `into`'s origin tracks, also once `of` is collected.
+    Straightened { into: RunId, of: RefVec<'i, RunId> },
 }
 
 /// A run's times in a [JournalKind::Times]: the stamps of the entries that started and finished it, and its extent.
