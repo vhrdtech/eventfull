@@ -2,7 +2,7 @@
 //! out while the store is open.
 //!
 //! Every [Store](crate::Store) open holds `<runs>/store.lock` shared for its lifetime. Collecting files needs it
-//! exclusively ([StoreLock::exclusive]), so gc runs only when no other opener, in this process or another, has the
+//! exclusively (`StoreLock::exclusive`), so gc runs only when no other opener, in this process or another, has the
 //! root open. Another opener may read, write its own runs, set pointers and delete through its journal; it never
 //! collects while this one is open.
 //!

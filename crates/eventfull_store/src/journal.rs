@@ -1,15 +1,16 @@
 //! The store journal of a run root: every session's entries merged into current pointers and run statuses.
 //!
 //! Each store session appends to its own file, `<runs>/journal/<session>.wwt`, made at its first entry; a session
-//! opened again with the same number appends a new run to it. Every run starts with a [JournalKind::Format] entry.
+//! opened again with the same number appends a new run to it. Every run starts with a
+//! [JournalKind::Format](eventfull_core::JournalKind::Format) entry.
 //!
 //! The merged state does not depend on the order the files are read in: a track's pointer and a run's status
 //! are those of the entry with the largest [JournalStamp] `(lamport, session, place in its file)`. Files are read
 //! from where the last read stopped. gc, with the store to itself, compacts: it writes the merged state as
-//! [JournalKind::Snapshot] entries to its own file and removes the others.
+//! [JournalKind::Snapshot](eventfull_core::JournalKind::Snapshot) entries to its own file and removes the others.
 //!
 //! An entry this build doesn't know, a newer format, damage before the end of a file or a file that doesn't open
-//! makes the state [unsure](JournalState::unsure): readers go on with what they know, gc refuses to collect.
+//! makes the state unsure (`JournalState::unsure`): readers go on with what they know, gc refuses to collect.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom};
