@@ -337,7 +337,9 @@ the note says so.
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
-  file). Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
+  file). Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
+  change: `set_current` of it moves the events tracks' pointers (`Straightened::events`), series tracks and their
+  pointers stay on the run (`Straightened::series_left`), and delete refuses while a pointer names the run
   (`straighten.rs`, `tests/it/straighten.rs`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)

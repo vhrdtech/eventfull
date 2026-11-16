@@ -218,3 +218,39 @@ fn a_producer_run_with_the_next_nonce_does_not_block_a_straighten() {
         .expect("a producer's run, nonce 1");
     assert!(store.straighten(main).expect("straighten").expect("a backfill run").written);
 }
+
+#[test]
+fn a_straightened_run_replaces_the_events_tracks_only() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let mut w = begin(&store, &common::run_record(1), &items);
+    let volts = crate::series::voltage();
+    let series = crate::series::id(&volts);
+    w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
+        .expect("series");
+    w.push_samples(10, &(0..3000i32).collect::<Vec<_>>()).expect("samples");
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    store.set_current(main).expect("current");
+
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    assert_eq!((s.events.clone(), s.series_left.clone()), (vec![track_id()], vec![series]));
+    assert_eq!(store.set_current(s.run).expect("current"), s.events, "only the events tracks move");
+    assert_eq!(store.pointer(series).expect("pointer")[0].run, main, "the series pointer stays on the run");
+    let layer = eventfull_core::Layer { run: s.run, range: None };
+    assert_eq!(
+        refused(
+            store
+                .set_pointer(&[series], &[layer], eventfull_store::Aborted::Refuse)
+                .expect_err("no series there")
+        ),
+        RunRefused::NoTrack { run: s.run, track: series }
+    );
+    assert_eq!(
+        refused(store.delete(main).expect_err("the series pointer names it")),
+        RunRefused::Kept { run: main, why: eventfull_store::Kept::Pointed { track: series } }
+    );
+    store.gc().expect("gc");
+    assert!(RunDir::new(root.path(), main).path().is_dir(), "the run and its series data stay");
+}

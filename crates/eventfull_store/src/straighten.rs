@@ -3,11 +3,20 @@
 //!
 //! A backfill run keeps every late item, but its chunks may overlap, and a read merges them with the run's on every
 //! read ([Cursor](crate::Cursor)). A straighten reads each events track of a finished run through that merge and writes
-//! the items, in order of start, to a new run: the run's record with the next nonce, the run's clocks and maps, each
-//! track's definition, and [StoreNote::Straightened] naming the run. Nothing is deleted or pointed at: the
-//! application moves its pointers to the new run ([Store::set_pointer]) and deletes the old one when it wants to.
-//! Series tracks take no late samples and are not copied ([Straightened::series_left]). Bundles embedded in the run
-//! are not copied; each track's definition names its own.
+//! the items, in order of start, to a new run: the run's record with the run's nonce, the run's clocks and maps, each
+//! events track's definition, and [StoreNote::Straightened] naming the run. Bundles embedded in the run are not
+//! copied; each track's definition names its own.
+//!
+//! A straightened run replaces the run's events tracks only, not the run:
+//!
+//! - Series tracks take no late samples and are not copied ([Straightened::series_left]); they stay in the run.
+//! - An item's ordinal in the new run is its place in order of start, not the one it had in the run or its backfill
+//!   run: a reference to an item by run and ordinal names another item there.
+//!
+//! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of the
+//! events tracks only, as it holds no other ([Straightened::events]); a series track's pointer stays on the run, and
+//! [Store::set_pointer] of a series track to the new run is refused. The run, with its series data, stays until the
+//! application deletes it; [Store::delete] refuses while a pointer names it.
 
 use std::num::NonZeroUsize;
 
@@ -36,7 +45,9 @@ pub struct Straightened {
     pub run: RunId,
     /// False when an earlier straighten wrote it: it is returned as it is.
     pub written: bool,
-    /// The run's series tracks, not copied: they stay in the run.
+    /// The events tracks the new run holds, sorted: the tracks whose pointers may move to it.
+    pub events: Vec<TrackId>,
+    /// The run's series tracks, sorted, not copied: they stay in the run, and deleting the run deletes them.
     pub series_left: Vec<TrackId>,
 }
 
@@ -97,6 +108,8 @@ impl Store {
             }
             events.push((def, track));
         }
+        let mut copied_tracks: Vec<TrackId> = events.iter().map(|(def, _)| crate::describe::track_def_id(def)).collect();
+        copied_tracks.sort_unstable();
         if !backfilled {
             return Ok(None);
         }
@@ -105,7 +118,7 @@ impl Store {
         let note = StoreNote::Straightened { of: run };
         let id = run_id_of(&record, run.nonce, Some(&note))?;
         if self.straightened_before(id, run)? {
-            return Ok(Some(Straightened { run: id, written: false, series_left }));
+            return Ok(Some(Straightened { run: id, written: false, events: copied_tracks, series_left }));
         }
         let options = RunOptions {
             nonce: run.nonce,
@@ -142,7 +155,7 @@ impl Store {
         match copied {
             Ok(()) => {
                 w.finish()?;
-                Ok(Some(Straightened { run: id, written: true, series_left }))
+                Ok(Some(Straightened { run: id, written: true, events: copied_tracks, series_left }))
             }
             Err(e) => {
                 // a part copy is no straightened run: it goes, and the error says why
