@@ -11,10 +11,11 @@
 //!
 //! - Series tracks take no late samples and are not copied ([Straightened::series_left]); they stay in the run.
 //! - An item's ordinal in the new run is its place in order of start, not the one it had in the run or its backfill
-//!   run. Each events track gets an origin track, a map: one [OriginStretch](eventfull_core::OriginStretch) per stretch of items that came from
-//!   consecutive items of one run, typed by `eventfull_core`'s bundle and noted with [StoreNote::OriginMap]. A
+//!   run. Each events track gets two origin tracks ([origin](crate::origin)): one
+//!   [OriginStretch](eventfull_core::OriginStretch) per stretch of items that came from consecutive items of one
+//!   run, in order of the new ordinal ([StoreNote::OriginMap]) and of the source ([StoreNote::OriginBySource]). A
 //!   reference taken before resolves to the item after with [Store::item_straightened], and back with
-//!   [Store::item_origin]. A completed straighten is journalled
+//!   [Store::item_origin], each a binary search over an origin track's chunks. A completed straighten is journalled
 //!   ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)), so a reference resolves after the run
 //!   is deleted and collected.
 //!
@@ -32,7 +33,7 @@ use ww_tape::{FinishState, TrackDefOwned, TrackKindOwned};
 
 use crate::error::{RunRefused, StoreError};
 use crate::layout::RunDir;
-use crate::origin::{copy_track, origin_def};
+use crate::origin::{OriginDefs, SCRATCH_DIR, copy_track, origin_defs};
 use crate::pointers::{backfill_of, run_of};
 use crate::read::RunReader;
 use crate::store::Store;
@@ -49,9 +50,12 @@ pub struct Straightened {
     pub written: bool,
     /// The events tracks the new run holds, sorted: the tracks whose pointers may move to it.
     pub events: Vec<TrackId>,
-    /// The origin track of each of [Self::events], in its order: where each item came from
-    /// ([StoreNote::OriginMap], [Store::item_origin]). They take no pointer.
+    /// The origin map of each of [Self::events], in its order: where each item came from
+    /// ([StoreNote::OriginMap], [Store::item_origin]). Origin tracks take no pointer.
     pub origins: Vec<TrackId>,
+    /// The stretches of each origin map by source, in the order of [Self::events]: what an item of the run or a
+    /// backfill run became ([StoreNote::OriginBySource], [Store::item_straightened]).
+    pub origins_by_source: Vec<TrackId>,
     /// The run's series tracks, sorted, not copied: they stay in the run, and deleting the run deletes them.
     pub series_left: Vec<TrackId>,
 }
@@ -124,13 +128,14 @@ impl Store {
         // origin tracks take numbers past every number of the run, series tracks' too
         let numbers = std::iter::once(&index.reader.events).chain(index.reader.series.values());
         let past = numbers.filter_map(|c| c.described().tracks.keys().max().copied()).max().unwrap_or(0);
-        let mut copies: Vec<(TrackId, &TrackDefOwned, TrackDefOwned, _)> = Vec::with_capacity(events.len());
-        for ((def, track), number) in events.into_iter().zip(past.saturating_add(1)..) {
-            copies.push((crate::describe::track_def_id(def), def, origin_def(def, number), track));
+        let mut copies: Vec<(TrackId, &TrackDefOwned, OriginDefs, _)> = Vec::with_capacity(events.len());
+        for ((def, track), number) in events.into_iter().zip((past.saturating_add(1)..).step_by(2)) {
+            copies.push((crate::describe::track_def_id(def), def, origin_defs(def, number), track));
         }
         copies.sort_unstable_by_key(|c| c.0);
         let copied_tracks: Vec<TrackId> = copies.iter().map(|c| c.0).collect();
-        let origins: Vec<TrackId> = copies.iter().map(|c| crate::describe::track_def_id(&c.2)).collect();
+        let origins: Vec<TrackId> = copies.iter().map(|c| crate::describe::track_def_id(&c.2.map)).collect();
+        let origins_by_source: Vec<TrackId> = copies.iter().map(|c| crate::describe::track_def_id(&c.2.by_source)).collect();
         series_left.sort_unstable();
         series_left.dedup();
         let note = StoreNote::Straightened { of: run };
@@ -143,6 +148,7 @@ impl Store {
                 written: false,
                 events: copied_tracks,
                 origins,
+                origins_by_source,
                 series_left,
             }));
         }
@@ -155,6 +161,9 @@ impl Store {
         };
         let mut w = self.begin_noted(&record, options, Some(note))?;
         debug_assert_eq!(w.dir().id(), id, "the writer derives the same id");
+        // this straighten's own: a folder a stopped one left goes first
+        let scratch = self.inner.roots.runs.join(SCRATCH_DIR).join(crate::layout::run_dir_name(&id));
+        remove_scratch(&scratch)?;
         let copied = (|| {
             for (number, clock) in &described.clocks {
                 if w.add_clock(clock)? != *number {
@@ -165,11 +174,12 @@ impl Store {
             for map in described.maps.values() {
                 w.add_map(map)?;
             }
-            for (id, def, origin, track) in &copies {
-                copy_track(&mut w, def, origin, track, *id)?;
+            for (id, def, origins, track) in &copies {
+                copy_track(&mut w, def, origins, track, *id, &scratch.join(id.0.to_string()))?;
             }
             Ok(())
         })();
+        let removed = remove_scratch(&scratch);
         match copied {
             Ok(()) => {
                 match &end {
@@ -177,11 +187,13 @@ impl Store {
                     Some(reason) => w.abort(reason)?,
                 };
                 self.journal_straightened(id, &checked)?;
+                removed?;
                 Ok(Some(Straightened {
                     run: id,
                     written: true,
                     events: copied_tracks,
                     origins,
+                    origins_by_source,
                     series_left,
                 }))
             }
@@ -230,6 +242,14 @@ impl Store {
             self.inner.journal_locked(&mut state, JournalKindOwned::Straightened { into, of: part.to_vec() })?;
         }
         Ok(())
+    }
+}
+
+/// Remove a straighten's scratch folder `dir` and what it holds, when there is one.
+fn remove_scratch(dir: &std::path::Path) -> Result<(), StoreError> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::error::io("removing a scratch folder", dir)(e)),
+        _ => Ok(()),
     }
 }
 

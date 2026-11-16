@@ -347,9 +347,11 @@ the note says so.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
   file). Aborted or recovered sources may be straightened: the new run ends aborted, with `STRAIGHTENED_FROM` and
   their reasons, so the pointer rule for aborted runs applies to it. Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
-  change: each events track gets an origin track, a map typed by `eventfull_core`'s embedded bundle
-  (`OriginStretch`, `StoreNote::OriginMap`), one item per stretch of items from consecutive items of one run, so a
-  reference taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`). A completed
+  change: each events track gets two origin tracks typed by `eventfull_core`'s embedded bundle, one `OriginStretch`
+  per stretch of items from consecutive items of one run, in order of the new ordinal (`StoreNote::OriginMap`) and of
+  the source (`StoreNote::OriginBySource`, sorted in batches spilled to the root's `scratch` folder), so a reference
+  taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`) by a binary search over
+  chunks, decoded chunks and probed first stretches cached under `StoreOptions::origin_cache_bytes_max` (`origin.rs`). A completed
   straighten journals `JournalKind::Straightened`, kept by gc while the new run lives, so a reference resolves after
   the sources are deleted and collected. `set_current`
   of it moves the events tracks' pointers (`Straightened::events`); origin tracks take no pointer

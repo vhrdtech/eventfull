@@ -112,8 +112,11 @@ pub enum StoreNote {
     /// on the user's command, with `of`'s run record.
     Straightened { of: RunId },
     /// Events track `map` of a straightened run maps the items of its events track `of` to the items they came
-    /// from: one [OriginStretch] per item.
+    /// from: one [OriginStretch] per item, in order of [OriginStretch::first].
     OriginMap { map: TrackId, of: TrackId },
+    /// Events track `map` of a straightened run holds the [OriginStretch]es of its events track `of` in order of
+    /// source run, then [OriginStretch::source_first]: what an item of a source became.
+    OriginBySource { map: TrackId, of: TrackId },
 }
 
 /// Consecutive items of a straightened run that came, in the same order, from consecutive items of one run: an item

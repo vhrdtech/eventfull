@@ -96,7 +96,11 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     std::iter::once(&r.events).chain(r.series.values()).find_map(|c| {
         c.described().notes.iter().find_map(|n| match n {
             StoreNote::Backfill { of } => Some(*of),
-            StoreNote::FloatSeries { .. } | StoreNote::Straightened { .. } | StoreNote::OriginMap { .. } | StoreNote::Unknown(_) => None,
+            StoreNote::FloatSeries { .. }
+            | StoreNote::Straightened { .. }
+            | StoreNote::OriginMap { .. }
+            | StoreNote::OriginBySource { .. }
+            | StoreNote::Unknown(_) => None,
         })
     })
 }
@@ -169,7 +173,7 @@ impl Inner {
     }
 
     /// The tracks of run `id`'s files that take a pointer, the key of each track's clock and the origin tracks
-    /// ([StoreNote::OriginMap]), which take none; refused when it is not whole (a chain failed or missing, no chain holding
+    /// ([StoreNote::OriginMap], [StoreNote::OriginBySource]), which take none; refused when it is not whole (a chain failed or missing, no chain holding
     /// its run record) and, unless `aborted` allows it, when a chain was aborted. The caller holds it.
     fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<Readable, StoreError> {
         let r = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()))?;
@@ -208,7 +212,7 @@ impl Inner {
             .chain(r.series.values())
             .flat_map(|c| c.described().notes.iter())
             .filter_map(|n| match n {
-                StoreNote::OriginMap { map, .. } => Some(*map),
+                StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
                 StoreNote::FloatSeries { .. } | StoreNote::Backfill { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
             })
             .collect();

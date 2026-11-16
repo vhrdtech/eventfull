@@ -18,7 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::straighten`: a run's events tracks and backfill runs written again as one ordered run; series stay (CORE-71).
 - `Straightened::events`: the tracks a straightened run replaces; item ordinals change there (CORE-71).
 - Origin tracks map a straightened run's items to their sources: `Store::item_straightened`, `Store::item_origin` (CORE-71).
-- `OriginStretch` and `StoreNote::OriginMap` in eventfull_core: one origin track item, and its note (CORE-71).
+- `OriginStretch`, `StoreNote::OriginMap` and `OriginBySource` in eventfull_core: origin track items and notes (CORE-71).
+- Origin lookups search the origin tracks' chunks under `StoreOptions::origin_cache_bytes_max`; `Store::origin_cache_bytes` (CORE-71).
 - `StoreNote::Straightened`, `RunRefused::NotFinished`, `IsBackfill`, `NotWhole` (CORE-71).
 - `RunRefused::OriginTrack`: origin tracks take no pointer and are no timeline tracks (CORE-71).
 - A straighten of an aborted or recovered run ends aborted, with `STRAIGHTENED_FROM` and the sources' reasons (CORE-71).

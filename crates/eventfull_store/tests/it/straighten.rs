@@ -239,7 +239,9 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((s.events.clone(), s.series_left.clone()), (vec![track_id()], vec![series]));
     assert_eq!(store.set_current(s.run).expect("current"), s.events, "only the events tracks move");
-    assert_eq!(store.pointer(s.origins[0]).expect("pointer"), vec![], "an origin track takes no pointer");
+    for t in [s.origins[0], s.origins_by_source[0]] {
+        assert_eq!(store.pointer(t).expect("pointer"), vec![], "an origin track takes no pointer");
+    }
     assert!(
         store.timeline().expect("timeline").tracks().all(|t| !s.origins.contains(&t)),
         "nor is it a timeline track"
@@ -375,4 +377,58 @@ fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
     store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
     let again = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((again.run, again.written), (s.run, false), "the aborted result is a completed straighten");
+}
+
+#[test]
+fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
+    // a few origin chunks, not both whole maps
+    const BUDGET: usize = 512 << 10;
+    let root = tempfile::tempdir().expect("scratch");
+    let store_options = StoreOptions {
+        session: Some(1),
+        origin_cache_bytes_max: BUDGET,
+        ..StoreOptions::deterministic()
+    };
+    let store = Store::open(StoreRoots::one(root.path()), store_options).expect("open");
+    // the run's items, then late ones between each two of them: the run and its backfill run alternate
+    let n = 10_000i64;
+    let items: Vec<(i64, i64)> = (0..n).map(|k| (k * 20, k * 20 + 1)).chain((0..n).map(|k| (k * 20 + 10, k * 20 + 11))).collect();
+    let w = begin_with(&store, &common::run_record(1), options(256, 1), &items);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let before: Vec<_> = [main, backfill].into_iter().flat_map(|run| refs_of(root.path(), run)).collect();
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+
+    let scratch = root.path().join(eventfull_store::origin::SCRATCH_DIR);
+    assert!(
+        !scratch.join(eventfull_store::layout::run_dir_name(&s.run)).exists(),
+        "the sort's scratch folder is gone"
+    );
+    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    for map in [s.origins[0], s.origins_by_source[0]] {
+        // the last few late ones still fit the run's open chunk
+        let stretches = r.events.items(map, None).expect("origin items").items.len();
+        assert!(stretches > 2 * n as usize - 512, "one stretch per item: {stretches}");
+    }
+    let largest = r
+        .events
+        .chunks(s.origins[0])
+        .iter()
+        .chain(r.events.chunks(s.origins_by_source[0]))
+        .map(|c| c.count)
+        .max();
+    let one_chunk = largest.expect("chunks") as usize * std::mem::size_of::<eventfull_core::OriginStretch>() + 256;
+    assert!(one_chunk < BUDGET, "{one_chunk} bytes in one chunk");
+    assert!(
+        2 * 2 * n as usize * std::mem::size_of::<eventfull_core::OriginStretch>() > 3 * BUDGET,
+        "maps larger than the budget"
+    );
+    let after: BTreeMap<u64, Item> = refs_of(root.path(), s.run).into_iter().map(|(r, v)| (r.ordinal, v)).collect();
+    for (i, (r, item)) in before.iter().enumerate().step_by(7) {
+        let to = store.item_straightened(*r).expect("resolve").expect("every item has its place");
+        assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
+        assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
+        assert!(store.origin_cache_bytes() <= BUDGET, "{i}: {} bytes held", store.origin_cache_bytes());
+    }
 }

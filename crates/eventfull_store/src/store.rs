@@ -97,6 +97,10 @@ pub struct StoreOptions {
     /// [straighten](crate::Store::straighten) ends it. Chunks of a live run's snapshot come from the chunk cache,
     /// which has its own limit.
     pub read_alloc_bytes_max: usize,
+    /// Most bytes of origin tracks' chunks the store keeps decoded for [Store::item_origin] and
+    /// [Store::item_straightened]: past it, the least recently used chunk is let go. One chunk larger than this is
+    /// kept alone.
+    pub origin_cache_bytes_max: usize,
 }
 
 impl Default for StoreOptions {
@@ -110,6 +114,7 @@ impl Default for StoreOptions {
             journal_sync: SyncPolicy::EveryBlocks(1),
             extent_clocks_max: crate::journal::EXTENT_CLOCKS_DEFAULT,
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
+            origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
         }
     }
 }
@@ -207,8 +212,8 @@ pub(crate) struct Inner {
     runs: Mutex<BTreeMap<RunId, Entry>>,
     /// Finished runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
-    /// Straightened tracks' origin maps read, at most [ORIGIN_MAPS_MAX](crate::origin::ORIGIN_MAPS_MAX)
-    origin_maps: Mutex<BTreeMap<(RunId, TrackId), Arc<crate::origin::OriginMap>>>,
+    /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
+    origin_cache: Mutex<crate::origin::OriginCache>,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
@@ -262,7 +267,7 @@ impl Store {
             pending: Mutex::default(),
             runs: Mutex::default(),
             readers: Mutex::default(),
-            origin_maps: Mutex::default(),
+            origin_cache: Mutex::default(),
             records: Mutex::default(),
             backfills: Mutex::default(),
             watch: Mutex::default(),
@@ -629,8 +634,8 @@ impl Inner {
         }
     }
 
-    pub(crate) fn lock_origin_maps(&self) -> MutexGuard<'_, BTreeMap<(RunId, TrackId), Arc<crate::origin::OriginMap>>> {
-        self.origin_maps.lock().expect("no panic holds the origin maps")
+    pub(crate) fn lock_origin_cache(&self) -> MutexGuard<'_, crate::origin::OriginCache> {
+        self.origin_cache.lock().expect("no panic holds the origin cache")
     }
 
     pub(crate) fn lock_readers(&self) -> MutexGuard<'_, Readers> {
