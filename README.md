@@ -9,7 +9,7 @@ app that wants a live or recorded event timeline in egui.
 
 ## Crates
 
-- `eventfull_core` — the contract: track identity and definitions, results, run records, user items and ops, as
+- `eventfull_core` — the contract: track identity and definitions, runs, run records, user items and ops, as
   wire_weaver types with a versioned schema snapshot. No I/O.
 - `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
 - `eventfull_legacy` — the in-memory event engine the widget runs on until the store replaces it: tracks,

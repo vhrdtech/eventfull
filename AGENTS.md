@@ -43,8 +43,8 @@ stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 Cargo workspace (`crates/*`), edition 2024, one shared version.
 
-- `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, result
-  and item ids), `result.rs` (run record, abort reason), `journal.rs` (the store journal), `user.rs` (the user
+- `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63): `ids.rs` (track identity, run
+  and item ids), `run.rs` (run record, abort reason), `journal.rs` (the store journal), `user.rs` (the user
   log: ops, items, anchors, markers), `media.rs`; time types are `eventfull_time`'s own, type refs, typed items,
   dimensions and track kinds ww_tape's, both re-exported. No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
   `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
@@ -61,13 +61,13 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors'
   rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
   Wire `w0.0`, checked by `tests/evolution.rs`.
-- `crates/eventfull_store/` — results on disk (CORE-19): `layout.rs` (result folder, chain folders, piece files),
+- `crates/eventfull_store/` — runs on disk (CORE-19): `layout.rs` (run folder, chain folders, piece files),
   `describe.rs` (clocks, maps, tracks, run record and abort reason in each chain's describe set, whole or what changed),
-  `write.rs` (`ResultWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
-  chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check, chunk
+  `write.rs` (`RunWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
+  chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk
   directory, items, samples, salvage), `sources.rs` (piece files opened while read, a bounded set of open files),
   `chain.rs` (one chain of pieces), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
-  cache), `follow.rs` (results another process writes, the watcher), `store.rs` (roots, registration, subscriptions),
+  cache), `follow.rs` (runs another process writes, the watcher), `store.rs` (roots, registration, subscriptions),
   `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos

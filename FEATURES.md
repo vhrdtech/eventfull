@@ -38,10 +38,10 @@ by IOWeaver" rather than "verified here".
 
 | Crate | Role |
 |---|---|
-| `eventfull_core` | The contract: track identity and definitions, results, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
+| `eventfull_core` | The contract: track identity and definitions, runs, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
 | `eventfull_legacy` | The in-memory engine the widget runs on until the store replaces it: tracks, timeline (a synced set of tracks), segmentation, repeating-sequence detection, a channel-based non-blocking sink, `Ty`. Nothing new depends on it. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
-| `eventfull_store` | Results on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
+| `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
@@ -79,9 +79,9 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   records for `Clock` and `ClockMap` (`wire.rs`), refusing on read what the constructors refuse (CORE-63).
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
   same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `SeriesDef`,
-  `SeriesSegment`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `ResultId` as SHA-256 of the record plus a
+  `SeriesSegment`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
   nonce and its place in ww_tape's result id, `Abort` with the reason of an aborted run; how a run ended is ww_tape's
-  finish block (`result.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
+  finish block (`run.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
@@ -111,9 +111,9 @@ the note says so.
   hover the DEFMT status-bar item, wait about 10 s; zoomed on the start, only the negative-time events disappear
   (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
   drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
-- ✅ **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
-  `<result id>/events/<seq>.wwt` (all event and span tracks and slow series, CORE-69) and `<result id>/<track id>/<seq>.wwt` per high-rate series track,
-  each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `ResultWriter` writes each chain's describe
+- ✅ **CORE-19 save-load-file-format**: runs as ww_tape v2 files. A run is a folder
+  `<run id>/events/<seq>.wwt` (all event and span tracks and slow series, CORE-69) and `<run id>/<track id>/<seq>.wwt` per high-rate series track,
+  each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `RunWriter` writes each chain's describe
   set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record as a typed
   item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with ww_tape's
   time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
@@ -122,21 +122,21 @@ the note says so.
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
   segments up to the first damage and says where it stopped, opens piece files only while it reads them, at most
-  `OPEN_FILES_MAX` per result (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
-  items; `ResultReader` opens every chain of a result and names a chain the result's manifest lists but the folder
-  lacks; every chain's describe set carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte
-  reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a result of
+  `OPEN_FILES_MAX` per run (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
+  items; `RunReader` opens every chain of a run and names a chain the run's manifest lists but the folder
+  lacks; every chain's describe set carries that `RunManifest` (`read.rs`). Tested: a piece cut at every byte
+  reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a run of
   events and two series round-trips (`tests/it/`).
-- ✅ **CORE-68 store-track-handles**: a write handle per track. `ResultWriter::add_events_track` returns an
+- ✅ **CORE-68 store-track-handles**: a write handle per track. `RunWriter::add_events_track` returns an
   `EventsWriter`, `add_series_track` a `SeriesWriter`; each owns its track's open chunk and is used from its own
   thread, so worker threads write their tracks at once. A seal copies the items out under the track's short lock,
   encodes them outside any lock, writes the chunk with its item tree or summaries under the shared chain's lock,
   then swaps them into the sealed list under the track's lock (`events.rs`, `series_writer.rs`, `write.rs`). A
-  dropped handle goes back to the result (`ResultWriter::events`, `series` take it again, waiting while the result
+  dropped handle goes back to the run (`RunWriter::events`, `series` take it again, waiting while the run
   seals that track); `finish(&mut self)` refuses with `Refused::TrackHeld` while one is out and changes nothing, so the
-  caller retries or aborts; `abort` always ends the result, handles still out keep what they sealed and refuse later
+  caller retries or aborts; `abort` always ends the run, handles still out keep what they sealed and refuse later
   calls with `Refused::Ended`. A track is added only after everything that can refuse it passed; one whose first
-  writes fail stays as a dead track that doesn't block the finish. Readers: `LiveResult::snapshot` takes the tracks no
+  writes fail stays as a dead track that doesn't block the finish. Readers: `LiveRun::snapshot` takes the tracks no
   writer holds first (`LiveTrack::try_snapshot`, `snapshot_ready`) and waits only on the busy ones, a plain lock
   (`live.rs`). Items taken out to be sealed count as sealed for the live log, so a track turning slow during a seal
   doesn't log them again. Describe records are written as what changed between piece heads, the whole set only at a
@@ -152,22 +152,22 @@ the note says so.
   snapshotting back to back sees rare waits up to 1 ms with 16 writers, alongside stalls up to 0.18 ms of its own on
   tracks no writer held.
 - ✅ **CORE-69 slow-series-shared-chain**: a series gets a chain of its own only when its declared rate (clock
-  rate over period, times its frame's bytes) reaches `ResultOptions::own_chain_bytes_per_s` (1 MiB/s by default),
+  rate over period, times its frame's bytes) reaches `RunOptions::own_chain_bytes_per_s` (1 MiB/s by default),
   or by `SeriesChain::Own`; the others (`SeriesChain::Shared`, or `Auto` below the rate, at an unknown rate or past
   `own_chains_max`) store their chunks,
   segments and summaries in the shared chain with the events tracks, their summaries ended in each piece at a cut
-  (`series_writer.rs`). `ResultOptions::own_chains_max` (128) limits only own chains, replacing
-  `series_tracks_max`. `ResultReader::chain_of` finds a track's chain. Tested: 10 000 slow series and 4 fast ones
+  (`series_writer.rs`). `RunOptions::own_chains_max` (128) limits only own chains, replacing
+  `series_tracks_max`. `RunReader::chain_of` finds a track's chain. Tested: 10 000 slow series and 4 fast ones
   write with the shared chain and 4 own chains open and read back; slow series round-trip across cuts, each piece
   reading alone (`tests/it/handles.rs`, `tests/it/series.rs`).
 - ✅ **CORE-65 tape-provisions-swap**: `eventfull_store` on ww_tape's format provisions revision (wire_weaver
   f331f97). Sticky records of events tracks are ww_tape's `EventRecord` (end and flags with the payload,
-  `ChainReader::sticky_event`); each chain's first piece id is `PieceId::first_of(result, chain)`, chain 0 for events
+  `ChainReader::sticky_event`); each chain's first piece id is `PieceId::first_of(the run's tape id, chain)`, chain 0 for events
   and the track id for a series; blocks carry a `BlockId`; a prefix read takes a piece's describe set from its copy
   when a block of the head's set is damaged (`TapeReader::describe_set`); records are read through `Block::decode`;
   a salvaging walk passes over gaps and stale blocks and lets a replacing copy of a chunk win (`write.rs`,
   `read.rs`). Floats default to `Codec::ALP` (`series.rs`).
-- 📋 **CORE-64 result-single-file**: a writer option that puts a result's events and series into one file (aligned
+- 📋 **CORE-64 run-single-file**: a writer option that puts a run's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
   and one pass copying each track's blocks into a chain of its own (time-storage Q43).
 - 📋 **CORE-20 track-compression**: compressed storage modes, float XOR, delta, delta-delta; live XOR-diff for
@@ -236,54 +236,54 @@ the note says so.
   aggregation. Wanted by tpm_mesh_dash for its load history (APP-23 there; tpm P2555 `#7oct-1749`). Related:
   CORE-23, TL-20.
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
-  `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `ResultWriter` keeps each events track's open chunk in a
+  `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;
   the oldest `chunk_items` are sealed once `window` (default 64) more are open, written while readers still see them
-  open, then moved to the sealed list in one short critical section. `LiveResult::snapshot` copies each track's
-  sealed list (shared segments) and open chunk (shared until it changes); a `ResultSnapshot` is read without the
+  open, then moved to the sealed list in one short critical section. `LiveRun::snapshot` copies each track's
+  sealed list (shared segments) and open chunk (shared until it changes); a `RunSnapshot` is read without the
   writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
-  against a naive model at every step (`tests/it/live.rs`). A `ResultFollower` (`follow.rs`) follows a result
+  against a naive model at every step (`tests/it/live.rs`). A `RunFollower` (`follow.rs`) follows a run
   another process writes from its files: finished pieces by their index, the piece being written block by block,
   waiting at a block the end of the file cuts (`tests/it/follow.rs`). A `Store` (`store.rs`) opens on two roots
-  (results, user), journals the start and finish of each result and backfill result per session
-  (`<results>/journal/<session>.wwt`), and registers its own results and their backfill results before their folders
-  are made. With `StoreOptions::follow` (off by default) it follows results of other processes with a `Watcher`
+  (runs, user), journals the start and finish of each run and backfill run per session
+  (`<runs>/journal/<session>.wwt`), and registers its own runs and their backfill runs before their folders
+  are made. With `StoreOptions::follow` (off by default) it follows runs of other processes with a `Watcher`
   (`follow.rs`), never one it registered, from a thread (50 ms) or at `Store::poll`; `Store::subscribe` gives
   coalesced changes from a flag per subscriber (`notify.rs`), with a waker for repaints (`tests/it/store.rs`). The
-  live log (`livelog.rs`, `ResultOptions::live_log`) writes slow tracks' items to record blocks within the latency
-  (50 ms by default, `ResultWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
-  result whose writer stopped (`tests/it/livelog.rs`). Two processes (`tests/it/procs.rs`): a reader follows each
+  live log (`livelog.rs`, `RunOptions::live_log`) writes slow tracks' items to record blocks within the latency
+  (50 ms by default, `RunWriter::tick`); followers show them open, and `ChainReader::unsealed` reads them from a
+  run whose writer stopped (`tests/it/livelog.rs`). Two processes (`tests/it/procs.rs`): a reader follows each
   item (31 ms worst measured), a writer killed with SIGKILL loses only what its log had not written. A reader at 60
   frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Still to come here, both
   waiting on ww_tape (P2401#15nov-2301): recovery replay (`TapeWriter::resume` keeps each chain's good prefix, the
   writer's state is rebuilt from its entries, and `ChainReader::unsealed` items go back into the open chunks), and
   `Store::memory` (a `TapeWriter` over memory).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
-  to a backfill result made with the first one, whose run record names the live result as its input; at most
+  to a backfill run made with the first one, whose run record names the live run as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). A pointer can name both as layers (CORE-66); the merge of layers on
   read is P2555#13nov-1920g.
-- ✅ **CORE-66 result-pointers**: current pointers of whole results in the store journal (R2). Each session
+- ✅ **CORE-66 run-pointers**: current pointers of whole runs in the store journal (R2). Each session
   appends to its own journal file, made at its first entry, each run headed by a format entry; the store reads
   every file from where it stopped and merges them so the largest `(lamport, session, place)` wins per track and
-  per result status, in any read order (`journal.rs`). A later start makes a collected result live again (a
-  deterministic rerun). `Store::set_pointer` sets the layers of many tracks, `Store::set_current` makes a result the
-  one layer of every track it holds (a rerun); both refuse a result that is deleted, not whole, missing a track, or
+  per run status, in any read order (`journal.rs`). A later start makes a collected run live again (a
+  deterministic rerun). `Store::set_pointer` sets the layers of many tracks, `Store::set_current` makes a run the
+  one layer of every track it holds (a rerun); both refuse a run that is deleted, not whole, missing a track, or
   aborted unless `Aborted::Allow` (`pointers.rs`). Run records list each track read with its identity and range
-  (`TrackRead`); `Store::run_record` reads one back. Result ids are the record hash plus a nonce, 0 in
-  deterministic mode (`ResultOptions::live`). Snapshots read the journal, carry the pointers and drop layers of
-  results gone (`StoreSnapshot::missing`); subscribers get `Change::Journal` (`tests/it/results.rs`). Layers with
+  (`TrackRead`); `Store::run_record` reads one back. Run ids are the record hash plus a nonce, 0 in
+  deterministic mode (`RunOptions::live`). Snapshots read the journal, carry the pointers and drop layers of
+  runs gone (`StoreSnapshot::missing`); subscribers get `Change::Journal` (`tests/it/runs.rs`). Layers with
   ranges are stored as given; merging them is P2555#13nov-1920g.
-- ✅ **CORE-67 result-gc**: `Store::delete` marks a result deleted, from any opener at any time; `Store::gc`
-  removes deleted results' folders, keeping one a pointer names, one this process holds or writes, and every input,
-  at any depth, of a result kept or not deleted (`GcReport`, `Kept`). What gc can't read stops it: a journal that
+- ✅ **CORE-67 run-gc**: `Store::delete` marks a run deleted, from any opener at any time; `Store::gc`
+  removes deleted runs' folders, keeping one a pointer names, one this process holds or writes, and every input,
+  at any depth, of a run kept or not deleted (`GcReport`, `Kept`). What gc can't read stops it: a journal that
   is damaged, unopened or says what this build doesn't know, a run record on its way that doesn't read. A run may
-  not read a deleted result; a deleted result kept as an input can't be rerun or pointed at.
+  not read a deleted run; a deleted run kept as an input can't be rerun or pointed at.
   `Store::collect_forced` removes one anyway on request, the journal records who read it, and
-  `Store::missing_inputs` names what a result lacks. Every open holds `store.lock` shared; gc needs it exclusively
-  and refuses while another opener has the root (`ResultRefused::InUse`). Holds are counts in the process
-  (`holds.rs`): reads, snapshots (live results included), followed results and writers with their inputs. gc decides
+  `Store::missing_inputs` names what a run lacks. Every open holds `store.lock` shared; gc needs it exclusively
+  and refuses while another opener has the root (`RunRefused::InUse`). Holds are counts in the process
+  (`holds.rs`): reads, snapshots (live runs included), followed runs and writers with their inputs. gc decides
   under the state lock, works on files outside it, and compacts the journal into its own file after a folder sync
-  (`gc.rs`). Anchors keep no result (R3).
+  (`gc.rs`). Anchors keep no run (R3).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
