@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
-use eventfull_time::TickSpan;
+use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::{Block, ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
 
 use crate::error::{StoreError, io};
@@ -76,6 +76,8 @@ impl ChunkLoc {
 struct Listed {
     /// The latest end or start of this chunk and every one before it
     reach: i64,
+    /// Past the latest end and the last start of this chunk and every one before it
+    end: i64,
     loc: ChunkLoc,
 }
 
@@ -87,8 +89,9 @@ pub struct ChunkList {
 
 impl ChunkList {
     pub(crate) fn push(&mut self, c: ChunkLoc) {
-        let before = self.segments.last().and_then(|s| s.last()).map_or(i64::MIN, |l| l.reach);
-        let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), loc: c };
+        let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
+        let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
+        let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
         match self.segments.last_mut() {
             Some(last) if last.len() < SEGMENT_CHUNKS => Arc::make_mut(last).push(l),
             _ => self.segments.push(Arc::new(vec![l])),
@@ -107,6 +110,11 @@ impl ChunkList {
         let first = self.segments.get(seg).into_iter().flat_map(move |s| s.get(at..).unwrap_or_default());
         let rest = self.segments.get(seg + 1..).unwrap_or_default().iter().flat_map(|s| s.iter());
         first.chain(rest).map(|l| &l.loc)
+    }
+
+    /// Past the latest end and the last start of every sealed item; None when there is none.
+    pub fn end(&self) -> Option<i64> {
+        self.segments.last().and_then(|s| s.last()).map(|l| l.end)
     }
 
     /// Items in the sealed chunks.
@@ -253,6 +261,8 @@ impl LogAt<'_> {
 pub struct LiveTrack {
     pub def: TrackDefOwned,
     pub id: TrackId,
+    /// The key of the clock the definition names; None when the run has no such clock.
+    pub clock: Option<ClockKey>,
     kind: EventsDef,
     state: Mutex<TrackState>,
     /// Its run's hub, raised after each change
@@ -401,6 +411,7 @@ impl LiveTrack {
         TrackSnapshot {
             id: self.id,
             number: self.def.number.0,
+            clock: self.clock,
             sealed: s.sealed.clone(),
             open,
             version: s.version,
@@ -413,6 +424,8 @@ impl LiveTrack {
 pub struct TrackSnapshot {
     pub id: TrackId,
     pub number: u32,
+    /// The key of the track's clock; None when its run names no such clock, or its definition was not read.
+    pub clock: Option<ClockKey>,
     pub sealed: ChunkList,
     /// Items after the sealed ones, sorted by start. Their ordinals follow the sealed items and are provisional: an
     /// item that comes later with an earlier start goes before them and moves them up by one. An ordinal below
@@ -497,10 +510,11 @@ impl LiveRun {
     }
 
     /// A new track of this run, raising its hub at each change.
-    pub(crate) fn add_track(&self, def: TrackDefOwned, kind: EventsDef, id: TrackId) -> Arc<LiveTrack> {
+    pub(crate) fn add_track(&self, def: TrackDefOwned, kind: EventsDef, id: TrackId, clock: Option<ClockKey>) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             def,
             id,
+            clock,
             kind,
             state: Mutex::new(TrackState::default()),
             notify: Arc::clone(&self.notify),
@@ -717,7 +731,7 @@ mod tests {
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1));
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
             log: &log,

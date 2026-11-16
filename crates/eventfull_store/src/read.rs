@@ -449,6 +449,22 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(ItemsRead { items, stopped: None })
     }
 
+    /// Items of chunk `c` that overlap `range`, appended to `out` in order; the damage when a [ReadMode::Prefix]
+    /// read stops at it.
+    pub(crate) fn chunk_items(
+        &self,
+        c: &ChunkRef,
+        range: Option<TickSpan>,
+        out: &mut Vec<EventItem>,
+    ) -> Result<Option<Damage>, StoreError> {
+        let mut buf = Vec::new();
+        match self.read_block(c, &mut buf)? {
+            ChunkBlock::Stop(d) => Ok(Some(d)),
+            ChunkBlock::Skip => Ok(None),
+            ChunkBlock::Read(block) => read_items(&block, 0, range, out).map(|()| None),
+        }
+    }
+
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
     /// [Self::unsealed].
     pub fn records(&self, number: u32) -> &[(i64, Vec<u8>)] {

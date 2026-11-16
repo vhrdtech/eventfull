@@ -260,8 +260,8 @@ the note says so.
   `Store::memory` (a `TapeWriter` over memory).
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill run made with the first one, whose run record names the live run as its input; at most
-  `BACKFILL_DEPTH_MAX` levels (`write.rs`). A pointer can name both as layers (CORE-66); the merge of layers on
-  read is P2555#13nov-1920g.
+  `BACKFILL_DEPTH_MAX` levels (`write.rs`). The timeline reads a run with its backfill runs as one layer, late
+  items in place (CORE-70).
 - ✅ **CORE-66 run-pointers**: current pointers of whole runs in the store journal (R2). Each session
   appends to its own journal file, made at its first entry, each run headed by a format entry; the store reads
   every file from where it stopped and merges them so the largest `(lamport, session, place)` wins per track and
@@ -272,7 +272,7 @@ the note says so.
   (`TrackRead`); `Store::run_record` reads one back. Run ids are the record hash plus a nonce, 0 in
   deterministic mode (`RunOptions::live`). Snapshots read the journal, carry the pointers and drop layers of
   runs gone (`StoreSnapshot::missing`); subscribers get `Change::Journal` (`tests/it/runs.rs`). Layers with
-  ranges are stored as given; merging them is P2555#13nov-1920g.
+  ranges are merged on read by the timeline (CORE-70).
 - ✅ **CORE-67 run-gc**: `Store::delete` marks a run deleted, from any opener at any time; `Store::gc`
   removes deleted runs' folders, keeping one a pointer names, one this process holds or writes, and every input,
   at any depth, of a run kept or not deleted (`GcReport`, `Kept`). What gc can't read stops it: a journal that
@@ -284,6 +284,19 @@ the note says so.
   (`holds.rs`): reads, snapshots (live runs included), followed runs and writers with their inputs. gc decides
   under the state lock, works on files outside it, and compacts the journal into its own file after a folder sync
   (`gc.rs`). Anchors keep no run (R3).
+- ✅ **CORE-70 timeline-layers-merge**: `Store::timeline` gives the timeline, every track's current layers merged
+  on read (`timeline.rs`). A layer reaches its range, else what its run's record covers, else the run's extent of
+  the track (growing while live); the newest layer reaching a tick owns it, found by one sweep over layer edges,
+  and an item shows when its run owns its start (`merge.rs`). Parts are sealed chunks, open chunks and a stopped
+  writer's unsealed items, of the run and its backfill runs; overlapping parts of one run merge like layers of
+  several, parts owned whole are copied whole. Every layer has a `TrackState`: present, or missing (gone, no
+  track, unreadable, another clock), a missing run keeping its range as a hole. Reads stop at damage and say
+  where (`Stopped`). `Timeline::coverage` gives the owner of each sub-range, `stale` the current runs' inputs no
+  longer current, exact to track and range read, `join` the overlap join of one track over two runs
+  (`lineage.rs`). `set_pointer` refuses ranges and tracks on another clock (`RunRefused::OtherClock`). Finished
+  runs' opened files are kept for later timelines (`RUN_READERS_MAX`). Property tests against naive models, and a
+  fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get coverage, not merged
+  samples yet.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

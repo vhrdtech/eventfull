@@ -9,7 +9,7 @@
 //! and travels only with the run root. The store merges every session's journal ([journal](crate::journal)).
 //!
 //! A current pointer names, per track identity, the runs a reader of the track sees ([Store::set_pointer],
-//! [Store::set_current]); the tracks so chosen across runs are the timeline a reader looks at; it never names a run that doesn't read. A run is removed in two steps: [Store::delete]
+//! [Store::set_current]); the tracks so chosen across runs are the timeline a reader looks at ([Store::timeline], merged on read); it never names a run that doesn't read. A run is removed in two steps: [Store::delete]
 //! marks it, [Store::gc] removes the files of deleted runs that no pointer, no hold and no input of a kept run
 //! names ([gc](crate::gc)). Reads through the store hold their runs ([Store::read_run], [Store::snapshot]).
 //!
@@ -44,6 +44,7 @@ use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveRun, RunSnapshot};
 use crate::notify::{Attached, Hub, Registry, Signal};
 use crate::read::{ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
+use crate::timeline::{RunIndex, Timeline};
 use crate::write::{RunFinished, RunOptions, RunWriter, unique_nonce};
 
 /// A watcher thread's usual interval ([FollowOthers::Every]): the run root is polled every 50 ms.
@@ -172,7 +173,7 @@ pub(crate) struct Inner {
     options: StoreOptions,
     pub(crate) session: u64,
     files: Arc<OpenFiles>,
-    cache: Arc<ChunkCache>,
+    pub(crate) cache: Arc<ChunkCache>,
     hub: Arc<Hub>,
     /// The merged journal; taken before `journal` when both are
     pub(crate) state: Mutex<JournalState>,
@@ -189,6 +190,10 @@ pub(crate) struct Inner {
     /// The inputs of backfill runs this process may start, put in `inputs` when one starts
     pending: Mutex<BTreeMap<RunId, Vec<RunId>>>,
     runs: Mutex<BTreeMap<RunId, Entry>>,
+    /// Finished runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
+    readers: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
+    /// Run records as read or begun: a run id is its record's hash, so one id never names two records
+    records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     watch: Mutex<Watcher>,
     stop: Mutex<bool>,
     stop_cv: Condvar,
@@ -237,6 +242,8 @@ impl Store {
             inputs: Mutex::default(),
             pending: Mutex::default(),
             runs: Mutex::default(),
+            readers: Mutex::default(),
+            records: Mutex::default(),
             watch: Mutex::default(),
             stop: Mutex::new(false),
             stop_cv: Condvar::new(),
@@ -277,6 +284,9 @@ impl Store {
     /// read later is kept by gc). The inputs the run root holds are held until the run is done.
     pub fn begin_run(&self, run: &RunRecordOwned, options: RunOptions) -> Result<StoreWriter, StoreError> {
         let claims = RunWriter::ids_of(run, &options)?;
+        if let Some(id) = claims.first() {
+            self.inner.lock_records().insert(*id, run.clone());
+        }
         // inputs are held before they are checked: gc claims only runs nobody holds
         let mut inputs = Vec::new();
         for i in &run.inputs {
@@ -367,6 +377,19 @@ impl Store {
     /// names: gc leaves their files in place while it lives. A run gone since it was seen is left out, and a
     /// pointer layer naming one is dropped and its run listed in [StoreSnapshot::missing].
     pub fn snapshot(&self) -> Result<StoreSnapshot, StoreError> {
+        self.snapshot_with_layers().map(|(snap, _)| snap)
+    }
+
+    /// The timeline at this moment: a [snapshot](Self::snapshot) with every track's current layers merged on read
+    /// ([timeline](crate::timeline)). A layer naming a run whose folder is gone stays, its run
+    /// [missing](crate::timeline::Missing::Gone).
+    pub fn timeline(&self) -> Result<Timeline, StoreError> {
+        let (snap, layers) = self.snapshot_with_layers()?;
+        Ok(Timeline::new(Arc::clone(&self.inner), snap, layers))
+    }
+
+    /// A snapshot, and every track's layers as journaled, gone runs and all.
+    fn snapshot_with_layers(&self) -> Result<(StoreSnapshot, BTreeMap<TrackId, Vec<Layer>>), StoreError> {
         let entries = self.inner.entries();
         let pointers = {
             let mut state = self.inner.lock_state();
@@ -420,6 +443,7 @@ impl Store {
                 Entry::Claimed => {}
             }
         }
+        let journaled = pointers.clone();
         for (track, mut layers) in pointers {
             let mut kept = Vec::with_capacity(layers.len());
             for l in layers.drain(..) {
@@ -433,8 +457,9 @@ impl Store {
                 snap.pointers.insert(track, kept);
             }
         }
+        snap.held = holds.keys().copied().collect();
         snap.holds = Arc::new(holds.into_values().collect());
-        Ok(snap)
+        Ok((snap, journaled))
     }
 
     /// Read the run `id` from its files, held while the reader lives.
@@ -515,12 +540,28 @@ impl Inner {
         matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Live(_)))
     }
 
+    /// Run `id` as its writer in this process has it now; None when no writer here has it.
+    pub(crate) fn live_snapshot(&self, id: RunId) -> Option<RunSnapshot> {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Live(l)) => Some(l.snapshot()),
+            _ => None,
+        }
+    }
+
     /// The tracks of run `id` written in this process, as its writer has them now.
     pub(crate) fn live_tracks(&self, id: RunId) -> Option<BTreeSet<TrackId>> {
         match self.lock_runs().get(&id) {
             Some(Entry::Live(l)) => Some(l.snapshot().tracks.keys().copied().collect()),
             _ => None,
         }
+    }
+
+    pub(crate) fn lock_readers(&self) -> MutexGuard<'_, BTreeMap<RunId, Arc<RunIndex>>> {
+        self.readers.lock().expect("no panic holds the run readers")
+    }
+
+    pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
+        self.records.lock().expect("no panic holds the run records")
     }
 
     fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
@@ -533,6 +574,12 @@ impl Inner {
 
     /// Drop runs gc collected from the runs this process knows, so a deterministic rerun may write them again.
     pub(crate) fn forget_runs(&self, ids: &[RunId]) {
+        {
+            let mut readers = self.lock_readers();
+            for id in ids {
+                readers.remove(id);
+            }
+        }
         let mut runs = self.lock_runs();
         for id in ids {
             if matches!(runs.get(id), Some(Entry::Finished | Entry::Followed(..))) {
@@ -864,6 +911,7 @@ pub struct StoreSnapshot {
     pub pointers: BTreeMap<TrackId, Vec<Layer>>,
     /// Runs a pointer names whose folder is gone: their layers are left out of [Self::pointers].
     pub missing: BTreeSet<RunId>,
+    held: BTreeSet<RunId>,
     holds: Arc<Vec<Hold>>,
 }
 
@@ -871,6 +919,11 @@ impl StoreSnapshot {
     /// The layers of `track`'s current pointer, oldest first; empty when it has none.
     pub fn layers(&self, track: TrackId) -> &[Layer] {
         self.pointers.get(&track).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether this snapshot holds run `run`.
+    pub fn holds_run(&self, run: RunId) -> bool {
+        self.held.contains(&run)
     }
 }
 

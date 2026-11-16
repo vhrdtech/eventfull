@@ -10,6 +10,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::timeline`, `Timeline`, `TimelineTrack`: current layers with ranges merged on read, backfill runs in place (CORE-70).
+- `Timeline::coverage`, `stale` and `join`: owners of sub-ranges, stale inputs per track and range, overlap join of two runs (CORE-70).
+- `TrackSnapshot::clock`, `LiveTrack::clock`, `StoreSnapshot::holds_run`, `ChunkList::end` (CORE-70).
+
+### Changed
+
+- `Store::set_pointer` refuses a range or track on another clock than the track's: `RunRefused::OtherClock` (CORE-70).
+
 ## [0.10.0] - 2026-11-16
 
 ### Changed

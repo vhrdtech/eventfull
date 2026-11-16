@@ -269,6 +269,7 @@ impl RunFollower {
             let snap = TrackSnapshot {
                 id,
                 number,
+                clock: self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
                 sealed: followed.map(|t| t.sealed.clone()).unwrap_or_default(),
                 open,
                 version: followed.map_or(0, |t| t.version) + self.log.changes(number),
@@ -280,6 +281,7 @@ impl RunFollower {
             tracks.entry(*id).or_insert_with(|| TrackSnapshot {
                 id: *id,
                 number: t.number,
+                clock: None,
                 sealed: t.sealed.clone(),
                 open: Arc::clone(&self.empty),
                 version: t.version,

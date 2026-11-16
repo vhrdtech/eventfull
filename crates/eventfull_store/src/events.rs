@@ -281,8 +281,17 @@ impl EventsWriter {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
-        let id = shared.add_track(&mut shared.core(), def, Scope::Events, None)?;
-        let live = shared.live.add_track(def.clone(), kind, TrackId(id));
+        let (id, clock) = {
+            let mut core = shared.core();
+            let id = shared.add_track(&mut core, def, Scope::Events, None)?;
+            // clock numbers count the clocks in the order added, from 1
+            let clock = (def.clock.0 as usize)
+                .checked_sub(1)
+                .and_then(|i| core.clocks.get(i))
+                .map(eventfull_time::Clock::key);
+            (id, clock)
+        };
+        let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock);
         let t = EventTrack {
             id,
             number: def.number.0,

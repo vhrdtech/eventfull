@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{JournalKindOwned, Layer, RunId, RunRecordOwned, TrackId};
+use eventfull_time::ClockKey;
 
 use crate::error::{RunRefused, StoreError};
 use crate::holds::Hold;
@@ -30,13 +31,16 @@ impl Store {
     ///
     /// Refused when a layer names a run that is deleted, not whole (a chain missing or failed, no run record), or
     /// doesn't hold one of the tracks, and one that was aborted unless `aborted` allows it; then no pointer changes.
-    /// The merge of layers with ranges on read is a later piece; the layers are kept as given.
+    /// Refused too when one of the tracks counts another clock in one layer's run than in another's, or a layer's
+    /// range or what its run covers counts another clock than the track: a timeline merges ticks of one clock
+    /// ([timeline](crate::timeline)).
     pub fn set_pointer(&self, tracks: &[TrackId], layers: &[Layer], aborted: Aborted) -> Result<(), StoreError> {
         if layers.len() > LAYERS_MAX {
             return Err(StoreError::Runs(RunRefused::TooMany));
         }
         let runs: BTreeSet<RunId> = layers.iter().map(|l| l.run).collect();
         let held = self.inner.check_readable(&runs, tracks, aborted)?;
+        self.inner.check_clocks(layers, tracks, &held)?;
         let mut state = self.inner.lock_state();
         self.inner.refresh_journal(&mut state)?;
         if let Some(run) = runs.iter().find(|r| state.is_deleted(**r)) {
@@ -86,32 +90,68 @@ pub(crate) fn run_of(r: &RunReader) -> Option<&RunRecordOwned> {
     std::iter::once(&r.events).chain(r.series.values()).find_map(|c| c.described().run.as_ref())
 }
 
+/// The runs a pointer names, held, and the clock of each of their tracks.
+#[derive(Default)]
+pub(crate) struct Checked {
+    holds: Vec<Hold>,
+    clocks: BTreeMap<RunId, BTreeMap<TrackId, ClockKey>>,
+}
+
 impl Inner {
     /// The tracks of run `id`: of its files, and of its writer when this process writes it.
     pub(crate) fn tracks_of(&self, id: RunId) -> Result<BTreeSet<TrackId>, StoreError> {
         let _hold = self.holds.take(id)?;
-        let mut tracks = self.read_checked(id, Aborted::Allow)?;
+        let (mut tracks, _) = self.read_checked(id, Aborted::Allow)?;
         tracks.extend(self.live_tracks(id).unwrap_or_default());
         Ok(tracks)
     }
 
     /// Hold each of `runs` and check that it reads and holds every one of `tracks`.
-    pub(crate) fn check_readable(&self, runs: &BTreeSet<RunId>, tracks: &[TrackId], aborted: Aborted) -> Result<Vec<Hold>, StoreError> {
-        let mut held = Vec::with_capacity(runs.len());
+    pub(crate) fn check_readable(&self, runs: &BTreeSet<RunId>, tracks: &[TrackId], aborted: Aborted) -> Result<Checked, StoreError> {
+        let mut held = Checked::default();
         for id in runs {
-            held.push(self.holds.take(*id)?);
-            let mut has = self.read_checked(*id, aborted)?;
-            has.extend(self.live_tracks(*id).unwrap_or_default());
+            held.holds.push(self.holds.take(*id)?);
+            let (mut has, mut clocks) = self.read_checked(*id, aborted)?;
+            if let Some(live) = self.live_snapshot(*id) {
+                for t in live.tracks.values() {
+                    has.insert(t.id);
+                    if let Some(c) = t.clock {
+                        clocks.insert(t.id, c);
+                    }
+                }
+            }
             if let Some(track) = tracks.iter().find(|t| !has.contains(t)) {
                 return Err(StoreError::Runs(RunRefused::NoTrack { run: *id, track: *track }));
             }
+            held.clocks.insert(*id, clocks);
         }
         Ok(held)
     }
 
-    /// The tracks of run `id`'s files, refused when it is not whole (a chain failed or missing, no chain holding
+    /// Refused unless each of `tracks` counts one clock in every layer's run, and every layer's range, or else what
+    /// its run covers, counts that clock.
+    fn check_clocks(&self, layers: &[Layer], tracks: &[TrackId], checked: &Checked) -> Result<(), StoreError> {
+        for track in tracks {
+            let mut clock: Option<ClockKey> = None;
+            for l in layers {
+                let of_run = checked.clocks.get(&l.run).and_then(|c| c.get(track)).copied();
+                let range = l.range.map(|r| r.clock).or_else(|| self.record_of(l.run).and_then(|r| r.covers).map(|c| c.clock));
+                for c in [of_run, range].into_iter().flatten() {
+                    match clock {
+                        Some(k) if k != c => {
+                            return Err(StoreError::Runs(RunRefused::OtherClock { run: l.run, track: *track, clock: c }));
+                        }
+                        _ => clock = Some(c),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The tracks of run `id`'s files with the key of each one's clock, refused when it is not whole (a chain failed or missing, no chain holding
     /// its run record) and, unless `aborted` allows it, when a chain was aborted. The caller holds it.
-    fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<BTreeSet<TrackId>, StoreError> {
+    fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<(BTreeSet<TrackId>, BTreeMap<TrackId, ClockKey>), StoreError> {
         let r = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()))?;
         if !r.failed.is_empty() || !r.missing.is_empty() || run_of(&r).is_none() {
             return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
@@ -125,6 +165,17 @@ impl Inner {
         self.lock_inputs()
             .entry(id)
             .or_insert_with(|| run_of(&r).map(|run| run.inputs.iter().map(|i| i.run).collect()).unwrap_or_default());
-        Ok(r.manifest.values().flatten().copied().collect())
+        if let Some(run) = run_of(&r) {
+            self.lock_records().entry(id).or_insert_with(|| run.clone());
+        }
+        let mut clocks = BTreeMap::new();
+        for c in std::iter::once(&r.events).chain(r.series.values()) {
+            for def in c.described().tracks.values() {
+                if let Some(clock) = c.described().clocks.get(&def.clock.0) {
+                    clocks.insert(crate::describe::track_def_id(def), clock.key());
+                }
+            }
+        }
+        Ok((r.manifest.values().flatten().copied().collect(), clocks))
     }
 }
