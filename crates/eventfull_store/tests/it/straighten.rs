@@ -1,5 +1,7 @@
 //! Straighten: a run and its backfill run written again as one ordered run, on the user's command.
 
+use std::collections::BTreeMap;
+
 use eventfull_core::{Ends, EventsDef, RunRecordOwned};
 use eventfull_store::{ReadMode, RunDir, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
@@ -236,7 +238,13 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((s.events.clone(), s.series_left.clone()), (vec![track_id()], vec![series]));
-    assert_eq!(store.set_current(s.run).expect("current"), s.events, "only the events tracks move");
+    let mut moved = [s.events.clone(), s.origins.clone()].concat();
+    moved.sort_unstable();
+    assert_eq!(
+        store.set_current(s.run).expect("current"),
+        moved,
+        "only the events tracks and their origin tracks move"
+    );
     assert_eq!(store.pointer(series).expect("pointer")[0].run, main, "the series pointer stays on the run");
     let layer = eventfull_core::Layer { run: s.run, range: None };
     assert_eq!(
@@ -253,4 +261,63 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
     );
     store.gc().expect("gc");
     assert!(RunDir::new(root.path(), main).path().is_dir(), "the run and its series data stay");
+}
+
+/// An item's start, end and payload.
+type Item = (i64, i64, Vec<u8>);
+
+/// Every item of run `run`'s track [track_id] in its files, by reference.
+fn refs_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(eventfull_core::ItemRef, Item)> {
+    let r = RunReader::open(&RunDir::new(root, run), ReadMode::Prefix).expect("open");
+    let read = r.events.items(track_id(), None).expect("items");
+    assert_eq!(read.stopped, None);
+    read.items
+        .into_iter()
+        .map(|i| (eventfull_core::ItemRef { run, track: track_id(), ordinal: i.ordinal }, (i.start, i.end, i.payload)))
+        .collect()
+}
+
+#[test]
+fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let items: Vec<(i64, i64)> = (0..600i64)
+        .map(|i| {
+            if i % 5 == 4 {
+                (2000 - i * 3, 2001 - i * 3)
+            } else {
+                (i * 10, i * 10 + 4)
+            }
+        })
+        .collect();
+    let w = begin(&store, &common::run_record(1), &items);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let before: Vec<_> = [main, backfill].into_iter().flat_map(|run| refs_of(root.path(), run)).collect();
+    assert_eq!(before.len(), items.len());
+    let some = before.first().expect("an item").0;
+    assert_eq!(store.item_straightened(some).expect("resolve"), None, "not straightened yet");
+
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    let after: BTreeMap<u64, Item> = refs_of(root.path(), s.run).into_iter().map(|(r, v)| (r.ordinal, v)).collect();
+    for store in [&store, &open(root.path(), 2)] {
+        for (r, item) in &before {
+            let to = store.item_straightened(*r).expect("resolve").expect("every item has its place");
+            assert_eq!((to.run, to.track), (s.run, r.track));
+            assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
+            assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
+        }
+    }
+    // the map holds stretches: the run's items between two late ones are one
+    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    let stretches = r.events.items(s.origins[0], None).expect("origin items").items.len();
+    assert!(
+        r.events.described().bundles.iter().any(|b| b.as_slice() == eventfull_core::API_HASH.as_slice()),
+        "the map's type"
+    );
+    assert!(stretches <= 2 * refs_of(root.path(), backfill).len() + 1, "{stretches} stretches");
+    let past = eventfull_core::ItemRef { run: main, track: track_id(), ordinal: 1 << 40 };
+    assert_eq!(store.item_straightened(past).expect("resolve"), None, "no such item");
+    assert_eq!(store.item_origin(some).expect("origin"), None, "the run is no straightened run");
 }

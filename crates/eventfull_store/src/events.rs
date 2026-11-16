@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use eventfull_core::TrackId;
+use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
@@ -123,7 +123,7 @@ impl EventTrack {
             let h = match b.take_events(self.number) {
                 Some(h) => h,
                 None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
-                None => EventsWriter::add(&b, &self.def)?,
+                None => EventsWriter::add(&b, &self.def, None)?,
             };
             self.backfill = Some(Box::new(h));
         }
@@ -283,13 +283,13 @@ impl EventsWriter {
     }
 
     /// Add events track `def` to the run of `shared` and make its handle.
-    pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned) -> Result<Self, StoreError> {
+    pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<Self, StoreError> {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
         let (id, clock) = {
             let mut core = shared.core();
-            let id = shared.add_track(&mut core, def, Scope::Events, None)?;
+            let id = shared.add_track(&mut core, def, Scope::Events, note)?;
             // clock numbers count the clocks in the order added, from 1
             let clock = (def.clock.0 as usize)
                 .checked_sub(1)

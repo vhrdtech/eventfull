@@ -111,8 +111,7 @@ fn drain(mut cursor: Cursor) -> Result<(u64, f64, ReadStats), Box<dyn std::error
 fn row(name: &str, budget: usize, root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let store = open(root, 2, budget)?;
     let timeline = store.timeline()?;
-    let id = timeline.tracks().next().ok_or("a track")?;
-    let track = timeline.track(id)?;
+    let track = timeline.track(eventfull_store::describe::track_def_id(&track()))?;
     let depth = track.overlap_depth();
     let (n, ns, s) = drain(track.cursor(None)?)?;
     let mid = ON_TIME * 50;

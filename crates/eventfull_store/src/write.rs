@@ -749,7 +749,12 @@ impl RunWriter {
     /// Add an events track, ww_tape's definition of kind events with a new number and a clock added before, and get
     /// its handle.
     pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<EventsWriter, StoreError> {
-        EventsWriter::add(&self.shared, def)
+        EventsWriter::add(&self.shared, def, None)
+    }
+
+    /// [Self::add_events_track] with the store's `note` about the track in the run's files.
+    pub(crate) fn add_events_track_noted(&mut self, def: &TrackDefOwned, note: StoreNote) -> Result<EventsWriter, StoreError> {
+        EventsWriter::add(&self.shared, def, Some(note))
     }
 
     /// Add a series track and get its handle: ww_tape's definition of kind series (sticky, its sample type in the

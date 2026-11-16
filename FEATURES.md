@@ -345,7 +345,10 @@ the note says so.
   the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
   file). Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
-  change: `set_current` of it moves the events tracks' pointers (`Straightened::events`), series tracks and their
+  change: each events track gets an origin track, a map typed by `eventfull_core`'s embedded bundle
+  (`OriginStretch`, `StoreNote::OriginMap`), one item per stretch of items from consecutive items of one run, so a
+  reference taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`). `set_current`
+  of it moves the events and origin tracks' pointers (`Straightened::events`, `origins`), series tracks and their
   pointers stay on the run (`Straightened::series_left`), and delete refuses while a pointer names the run
   (`straighten.rs`, `tests/it/straighten.rs`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming

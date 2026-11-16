@@ -111,6 +111,23 @@ pub enum StoreNote {
     /// The run holds run `of`'s events tracks merged with its backfill runs, strictly ordered: written by a straighten
     /// on the user's command, with `of`'s run record.
     Straightened { of: RunId },
+    /// Events track `map` of a straightened run maps the items of its events track `of` to the items they came
+    /// from: one [OriginStretch] per item.
+    OriginMap { map: TrackId, of: TrackId },
+}
+
+/// Consecutive items of a straightened run that came, in the same order, from consecutive items of one run: an item
+/// of a [StoreNote::OriginMap] track, from the start of the stretch's first item to that of its last.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct OriginStretch {
+    /// Ordinal in the straightened run of the stretch's first item.
+    pub first: u64,
+    /// Items in the stretch, at least one.
+    pub count: u64,
+    /// The run they came from: the run straightened or one of its backfill runs.
+    pub source: RunId,
+    /// Ordinal in `source` of the stretch's first item.
+    pub source_first: u64,
 }
 
 /// A switch of an events track's live log: the record blocks of an events chain that carry the items of slow tracks
