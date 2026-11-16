@@ -151,6 +151,20 @@ impl OpenFiles {
         Ok(file)
     }
 
+    /// Close every file under folder `dir` that no read holds: its files were removed, and a file written again at
+    /// the same path opens anew.
+    pub(crate) fn forget(&self, dir: &Path) {
+        let mut gone = Vec::new();
+        self.lock().retain(|(p, f)| {
+            let keep = !p.starts_with(dir);
+            if !keep {
+                gone.push(Arc::clone(f));
+            }
+            keep
+        });
+        drop(gone);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {
         self.open
             .lock()

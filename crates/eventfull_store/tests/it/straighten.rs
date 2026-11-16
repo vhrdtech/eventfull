@@ -461,3 +461,49 @@ fn a_lookup_in_a_straightened_run_with_lost_chunks_names_the_run() {
     assert!(not_whole(store.item_origin(last).expect_err("not whole")), "not 'no such item'");
     assert!(not_whole(store.item_straightened(late).expect_err("not whole")));
 }
+
+#[test]
+fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let items: Vec<(i64, i64)> = (0..2_000i64)
+        .map(|i| if i % 7 == 6 { (9_000 - i, 9_005 - i) } else { (i * 10, i * 10 + 3) })
+        .collect();
+    let w = begin(&store, &common::run_record(1), &items);
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    let whole = files_of(root.path(), s.run);
+    store.close().expect("close");
+
+    // a kill mid copy: the run's last piece cut, its sort's spill files left
+    let dir = RunDir::new(root.path(), s.run);
+    let piece = std::fs::read_dir(dir.events())
+        .expect("list")
+        .map(|e| e.expect("entry").path())
+        .max()
+        .expect("a piece");
+    let len = std::fs::metadata(&piece).expect("piece").len();
+    std::fs::OpenOptions::new().write(true).open(&piece).expect("open").set_len(len / 2).expect("cut");
+    let scratch = root.path().join("scratch");
+    let left = scratch.join(dir.path().file_name().expect("a name"));
+    std::fs::create_dir_all(left.join("1")).expect("scratch");
+    std::fs::write(left.join("1").join("0.wwt"), b"spilled").expect("spill");
+
+    let store = open(root.path(), 2);
+    let again = store.straighten(main).expect("straighten again").expect("a backfill run");
+    assert_eq!((again.run, again.written), (s.run, true), "written again under its id");
+    assert_eq!(files_of(root.path(), s.run), whole, "byte for byte");
+    assert!(!left.exists(), "its scratch folder went");
+    assert!(
+        !store.straighten(main).expect("a third").expect("a backfill run").written,
+        "the run written again is reused"
+    );
+
+    // a folder a straighten of another store's process left, which stopped
+    let stale = scratch.join("stale");
+    std::fs::create_dir_all(&stale).expect("stale");
+    std::fs::write(stale.join("0.wwt"), b"spilled").expect("spill");
+    assert_eq!(store.gc().expect("gc").scratch_removed, 1);
+    assert!(!stale.exists());
+}

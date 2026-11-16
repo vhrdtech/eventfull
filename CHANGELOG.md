@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A straighten of an aborted or recovered run ends aborted, with `STRAIGHTENED_FROM` and the sources' reasons (CORE-71).
 - `JournalKind::Straightened`: `item_straightened` resolves through it after the sources are deleted and collected (CORE-71).
 - `RunRecord::run_id_noted`: a straightened run's id hashes its note; a second straighten returns it (CORE-71).
+- `GcReport::scratch_removed`: gc removes stopped straightens' scratch folders; the next straighten removes their part runs (CORE-71).
 - `StoreOptions::extent_clocks_max`: runs with up to 4096 clocks journal their extent by default (CORE-70).
 
 ### Changed
@@ -36,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A deterministic rerun of a collected run reads its own files, not those this process kept open (CORE-71).
 - A recovered backfill run's sticky record is its newest start, not its last-sealed item (CORE-71).
 - `Store::set_current` and `set_pointer` take a run's series tracks that have chains of their own (CORE-66).
 

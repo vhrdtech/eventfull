@@ -16,8 +16,8 @@
 //! while its folder is there. [Store::collect_forced] removes such a run on request; the runs that read it are
 //! then not rebuildable, and [Store::missing_inputs] names what they lack.
 //!
-//! gc also compacts the journal: it writes the merged state to this session's file and removes every other
-//! session's file. Decisions are taken under the journal state's lock; file work runs outside it.
+//! gc also removes the scratch folders that straightens which stopped left ([SCRATCH_DIR]), and compacts the journal:
+//! it writes the merged state to this session's file and removes every other session's file. Decisions are taken under the journal state's lock; file work runs outside it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +27,7 @@ use ww_tape::{SessionTag, TapeWriter};
 use crate::error::{RunRefused, StoreError, io};
 use crate::journal::{ENTRY_ITEMS_MAX, JOURNAL_DIR, JournalState, journal_name};
 use crate::layout::{RunDir, parse_run_dir_name};
+use crate::origin::SCRATCH_DIR;
 use crate::pointers::{backfill_of, run_of};
 use crate::read::{ReadMode, RunReader};
 use crate::store::{Inner, Store};
@@ -55,6 +56,8 @@ pub struct GcReport {
     pub kept: Vec<(RunId, Kept)>,
     /// Journal files of other sessions merged into this session's and removed.
     pub journals_merged: usize,
+    /// Scratch folders of straightens that stopped ([SCRATCH_DIR]), removed.
+    pub scratch_removed: usize,
 }
 
 /// What a run folder's run record says it read.
@@ -276,8 +279,33 @@ impl Inner {
         if let Err((_, e)) = removed {
             return Err(e);
         }
+        report.scratch_removed = self.remove_scratch()?;
         report.journals_merged = self.compact()?;
         Ok(report)
+    }
+
+    /// Remove every folder in [SCRATCH_DIR] but those of straightens this process runs: no other opener runs one
+    /// while gc has the run root to itself. Returns how many went.
+    fn remove_scratch(&self) -> Result<usize, StoreError> {
+        let root = self.roots.runs.join(SCRATCH_DIR);
+        let list = match std::fs::read_dir(&root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            list => list.map_err(io("listing the scratch folder", &root))?,
+        };
+        let mut removed = 0;
+        for e in list {
+            let path = e.map_err(io("listing the scratch folder", &root))?.path();
+            let running = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_run_dir_name)
+                .is_some_and(|id| self.writes(id));
+            if !running {
+                std::fs::remove_dir_all(&path).map_err(io("removing a scratch folder", &path))?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     /// [Store::collect_forced] with the run root to this opener alone.
@@ -368,7 +396,7 @@ impl Inner {
     }
 
     /// Remove the folders of `ids`, claimed, and let the claims go; the ones removed, or those and the first error.
-    fn remove(&self, ids: &[RunId]) -> Result<Vec<RunId>, (Vec<RunId>, StoreError)> {
+    pub(crate) fn remove(&self, ids: &[RunId]) -> Result<Vec<RunId>, (Vec<RunId>, StoreError)> {
         let mut done = Vec::new();
         let mut failed = None;
         for id in ids {
@@ -390,7 +418,7 @@ impl Inner {
     }
 
     /// Journal the runs whose files are gone, after a forced removal's record when there was one.
-    fn record_collected(&self, collected: &[RunId], forced: Option<(RunId, Vec<RunId>)>) -> Result<(), StoreError> {
+    pub(crate) fn record_collected(&self, collected: &[RunId], forced: Option<(RunId, Vec<RunId>)>) -> Result<(), StoreError> {
         let mut state = self.lock_state();
         if let Some((run, by)) = forced
             && collected.contains(&run)

@@ -31,11 +31,12 @@ use std::path::PathBuf;
 use eventfull_core::{ChainRef, JournalKindOwned, RunId, StoreNote, TrackId};
 use ww_tape::{FinishState, TrackDefOwned, TrackKindOwned};
 
-use crate::error::{RunRefused, StoreError};
+use crate::error::{Refused, RunRefused, StoreError};
+use crate::gc::Kept;
 use crate::layout::RunDir;
 use crate::origin::{OriginDefs, SCRATCH_DIR, copy_track, origin_defs};
 use crate::pointers::{backfill_of, run_of};
-use crate::read::RunReader;
+use crate::read::{ReadMode, RunReader};
 use crate::store::Store;
 use crate::timeline::TrackState;
 use crate::write::{RunOptions, run_id_of};
@@ -74,7 +75,8 @@ impl Store {
     /// [RunRefused::NotFinished] for a run still written or with unfinished files, [RunRefused::IsBackfill] for a
     /// backfill run, [RunRefused::Unreadable] when a backfill run is gone or a chunk doesn't read: a straighten
     /// copies every item or none, [RunRefused::NotWhole] when a chain of the run or a backfill run doesn't read whole.
-    /// A failed write is aborted and deleted; its id is free again once gc collects it.
+    /// A failed write is aborted and deleted. The next straighten of the run removes what a failed or stopped one left
+    /// under its id, and its scratch folder, and writes it again.
     pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
         let refused = |r| Err(StoreError::Runs(r));
         if self.inner.live_of(run).is_some() {
@@ -152,6 +154,7 @@ impl Store {
                 series_left,
             }));
         }
+        self.remove_failed(id, run)?;
         // eventfull_core's bundle goes in, for the origin tracks' type; the run's other bundles don't
         let options = RunOptions {
             nonce: run.nonce,
@@ -229,6 +232,36 @@ impl Store {
             c.finish_state() == Some(state) && reason == end
         });
         Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
+    }
+
+    /// Remove run `id`, when it is there and is no straighten done before ([Self::straightened_before]): a straighten
+    /// of run `of` that stopped or failed left it. Its id is the straighten's own and its files carry
+    /// [StoreNote::Straightened] of `of`; a run under the id without that note is refused ([Refused::Exists]).
+    /// Refused while a writer in any process writes it, and as [Self::delete] refuses: a pointer, a run kept or a
+    /// hold of this process keeps it. The files go at once, as gc collects them, under the writer lock.
+    fn remove_failed(&self, id: RunId, of: RunId) -> Result<(), StoreError> {
+        let dir = RunDir::new(&self.inner.roots.runs, id);
+        if !dir.path().is_dir() {
+            return Ok(());
+        }
+        if self.inner.writes(id) {
+            return Err(StoreError::Runs(RunRefused::Writing { run: id }));
+        }
+        // a writer holds it while it lives; the operating system lets it go when the writer's process dies
+        let lock = crate::recover::writer_lock(&dir)?;
+        let reader = RunReader::open_with(&dir, ReadMode::Prefix, std::sync::Arc::clone(self.inner.files()))?;
+        if !reader.events.described().notes.contains(&StoreNote::Straightened { of }) {
+            return Err(StoreError::Refused(Refused::Exists));
+        }
+        drop(reader);
+        self.delete(id)?;
+        if !self.inner.holds.claim(id) {
+            return Err(StoreError::Runs(RunRefused::Kept { run: id, why: Kept::Held }));
+        }
+        let removed = self.inner.remove(&[id]).map_err(|(_, e)| e);
+        drop(lock);
+        removed?;
+        self.inner.record_collected(&[id], None)
     }
 
     /// Journal that a straighten wrote run `into` from runs `of`, unless the journal says so already.

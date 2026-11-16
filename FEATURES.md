@@ -357,7 +357,10 @@ the note says so.
   the sources are deleted and collected. `set_current`
   of it moves the events tracks' pointers (`Straightened::events`); origin tracks take no pointer
   (`RunRefused::OriginTrack`) and are read through the run; series tracks and their
-  pointers stay on the run (`Straightened::series_left`), and delete refuses while a pointer names the run
+  pointers stay on the run (`Straightened::series_left`), and delete refuses while a pointer names the run. A
+  straighten that stopped or failed leaves a part run under its id: the next straighten of the run removes it, under
+  its writer lock, with its scratch folder, and writes it again; gc removes scratch folders left by straightens that
+  stopped (`GcReport::scratch_removed`)
   (`straighten.rs`, `tests/it/straighten.rs`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)

@@ -658,8 +658,12 @@ impl Inner {
         self.inputs.lock().expect("no panic holds the input index")
     }
 
-    /// Drop runs gc collected from the runs this process knows, so a deterministic rerun may write them again.
+    /// Drop runs gc collected from the runs this process knows, and close their piece files, so a deterministic rerun
+    /// may write them again and is read from its own files.
     pub(crate) fn forget_runs(&self, ids: &[RunId]) {
+        for id in ids {
+            self.files.forget(RunDir::new(&self.roots.runs, *id).path());
+        }
         {
             let mut readers = self.lock_readers();
             for id in ids {
