@@ -207,8 +207,8 @@ pub(crate) struct Inner {
     runs: Mutex<BTreeMap<RunId, Entry>>,
     /// Finished runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
-    /// Straightened tracks' origin maps read, at most [ORIGIN_MAPS_MAX](crate::straighten::ORIGIN_MAPS_MAX)
-    origin_maps: Mutex<BTreeMap<(RunId, TrackId), Arc<crate::straighten::OriginMap>>>,
+    /// Straightened tracks' origin maps read, at most [ORIGIN_MAPS_MAX](crate::origin::ORIGIN_MAPS_MAX)
+    origin_maps: Mutex<BTreeMap<(RunId, TrackId), Arc<crate::origin::OriginMap>>>,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
@@ -629,7 +629,7 @@ impl Inner {
         }
     }
 
-    pub(crate) fn lock_origin_maps(&self) -> MutexGuard<'_, BTreeMap<(RunId, TrackId), Arc<crate::straighten::OriginMap>>> {
+    pub(crate) fn lock_origin_maps(&self) -> MutexGuard<'_, BTreeMap<(RunId, TrackId), Arc<crate::origin::OriginMap>>> {
         self.origin_maps.lock().expect("no panic holds the origin maps")
     }
 

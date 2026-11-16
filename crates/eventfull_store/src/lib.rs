@@ -26,6 +26,7 @@ pub mod live;
 pub mod livelog;
 pub(crate) mod merge;
 pub mod notify;
+pub mod origin;
 pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
