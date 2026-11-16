@@ -15,7 +15,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{Codec, DimensionOwned, Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, DimensionOwned, Element, SampleShape, SeriesDefOwned, SyncPolicy, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Bytes of samples each case writes.
@@ -81,9 +81,11 @@ fn noise_i16(n: usize) -> Vec<i16> {
         .collect()
 }
 
-/// MB/s of sample bytes for `total` values of `batch` pushed batch by batch into one series of `shape`.
+/// MB/s of sample bytes for `total` values of `batch` pushed batch by batch into one series of `shape`, the run's files
+/// synced by `sync`.
 fn one<T: ww_tape::Sample + Send + 'static>(
     scratch: &str,
+    sync: ww_tape::SyncPolicy,
     shape: SampleShape,
     codec: Codec,
     summaries: bool,
@@ -91,7 +93,7 @@ fn one<T: ww_tape::Sample + Send + 'static>(
     total: usize,
 ) -> Result<f64, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
-    let mut w = RunWriter::create(dir.path(), &record(1), RunOptions::deterministic())?;
+    let mut w = RunWriter::create(dir.path(), &record(1), RunOptions { sync, ..RunOptions::deterministic() })?;
     w.add_clock(&Clock::with_tick_resolution(
         ClockKey(1),
         ClockOrigin::Boot,
@@ -171,11 +173,14 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let i32_batch: Vec<i32> = noise_i16(BATCH_FRAMES).into_iter().map(i32::from).collect();
     for (name, codec) in [("raw", Codec::RAW), ("delta", Codec::DELTA)] {
         for summaries in [false, true] {
-            let mb = one(scratch, iq, codec, summaries, &iq_batch, BYTES / 2)?;
+            let mb = one(scratch, SyncPolicy::default(), iq, codec, summaries, &iq_batch, BYTES / 2)?;
             println!("complex i16 {name:<5} summaries {summaries:<5} {mb:8.0} MB/s");
-            let mb = one(scratch, scalar, codec, summaries, &i32_batch, BYTES / 4)?;
+            let mb = one(scratch, SyncPolicy::default(), scalar, codec, summaries, &i32_batch, BYTES / 4)?;
             println!("i32         {name:<5} summaries {summaries:<5} {mb:8.0} MB/s");
         }
     }
+    // the default syncs every second on the writing thread: on a disk, the writer waits for each sync
+    let mb = one(scratch, SyncPolicy::None, iq, Codec::RAW, true, &iq_batch, BYTES / 2)?;
+    println!("complex i16 raw   summaries true  {mb:8.0} MB/s, synced only at the finish");
     Ok(())
 }

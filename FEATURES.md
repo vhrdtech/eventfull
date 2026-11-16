@@ -326,10 +326,12 @@ the note says so.
   1 MiB chunks, and feeds ww_tape's summaries once per chunk while it is in cache. A series in its own chain stores
   raw samples by default, so sealed chunks are its device format, read in place (`series_writer.rs`, `series.rs`).
   Tested: a 48 kHz and a 100 kHz series in one run read back exactly with exact sample times
-  (`tests/it/fixed_rate.rs`). Measured on build-1 (`eventfull_benchmarks series-ingest`): complex i16 raw 1.3 GB/s
-  without summaries, 340 MB/s with every summary; ww_tape's summary push (0.47 GB/s) is the cost, a single-pass
-  kernel reaches 3.1 GB/s (`summary-kernel`). Open: the 500 MB/s target waits on that kernel in ww_tape; no
-  direct I/O; sealed chunks are not yet handed to live readers in place.
+  (`tests/it/fixed_rate.rs`). Measured on build-1 (`eventfull_benchmarks series-ingest`, load 1.4, 16 Nov 2026)
+  into tmpfs: complex i16 raw 1.38 GB/s without summaries, 0.89 to 0.90 GB/s with every summary, on ww_tape's
+  single-pass summary kernels (wire_weaver STD-133, 3eb5ae57e; before them 0.33 GB/s). Into build-1's virtio disk
+  the same run reaches 184 MB/s, 301 MB/s with no sync until the finish, against 763 MB/s for `dd`: the writer
+  syncs on its own thread and writes through the page cache. Open: no direct I/O and no sync off the writing
+  thread; sealed chunks are not yet handed to live readers in place.
 - 💡 **CORE-37 expression-tracks**: for tracks that support it, a math expression that produces another track;
   compiled to wasm, a JIT-able scripting language or Python (N#36 "Expressions").
 - 💡 **CORE-38 event-compacter**: group similar events, show the first few, then "… N similar", then the latest
