@@ -331,7 +331,8 @@ the note says so.
   run's open items where their first start falls (`parts.rs`). `TrackSnapshot::items` and `ChainReader::items` read
   overlapping chunks in order of first start and sort: at a bad chunk they give the items starting before it. A merge
   decodes a sealed chunk once, from its first item that may show (ww_tape's lower bound where the ends allow), as
-  columns, and makes each item when it hands it out. It allocates at most about `StoreOptions::read_alloc_bytes_max` (256 MiB
+  columns, each allocated once for the items up to the range's end and shrunk only when mostly unused, and makes each
+  item when it hands it out. It allocates at most about `StoreOptions::read_alloc_bytes_max` (256 MiB
   by default), counted as allocated: held and parked chunks, and one decode's block and lz4 column. Past it the chunk whose next item comes last is let go, its place kept, and decoded again
   from there when due (`merge.rs`, `read.rs` `decode_items`). `Cursor::stats` counts chunk decodes, items decoded,
   bytes read and decompressed, bytes held and the largest decode's buffers. A small range read decodes every chunk

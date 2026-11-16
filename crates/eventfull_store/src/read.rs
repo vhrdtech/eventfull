@@ -712,6 +712,7 @@ impl ItemColumns {
     /// Items read some other way, as columns, the first at place `first_place`, the others after it.
     pub(crate) fn from_items(items: Vec<EventItem>, first_place: usize) -> Self {
         let mut c = ItemColumns::default();
+        c.reserve_exact(items.len(), items.iter().map(|i| i.payload.len()).sum());
         for (place, i) in (first_place..).zip(items) {
             c.push(place, i.ordinal, i.start, i.end, i.flags, i.suspect, &i.payload);
         }
@@ -732,6 +733,18 @@ impl ItemColumns {
 
     pub(crate) fn len(&self) -> usize {
         self.starts.len()
+    }
+
+    /// Room for `items` more items holding `payload_bytes` more payload bytes, and no more.
+    fn reserve_exact(&mut self, items: usize, payload_bytes: usize) {
+        self.places.reserve_exact(items);
+        self.ordinals.reserve_exact(items);
+        self.starts.reserve_exact(items);
+        self.ends.reserve_exact(items);
+        self.flags.reserve_exact(items);
+        self.suspect.reserve_exact(items);
+        self.payload_ends.reserve_exact(items);
+        self.payload.reserve_exact(payload_bytes);
     }
 
     /// The start and ordinal of item `i`, None past the last.
@@ -775,9 +788,11 @@ impl ItemColumns {
             + self.payload.capacity()
     }
 
-    /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column.
-    pub(crate) fn decode_bytes(&self) -> usize {
-        self.block_bytes + self.lz4_bytes
+    /// The bytes its items use: [Self::bytes] with no spare room.
+    fn used_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.len() * (size_of::<u32>() * 2 + size_of::<u64>() + size_of::<i64>() * 2 + size_of::<bool>() + size_of::<usize>())
+            + self.payload.len()
     }
 
     /// Give back what the columns allocated past their items.
@@ -791,13 +806,18 @@ impl ItemColumns {
         self.payload_ends.shrink_to_fit();
         self.payload.shrink_to_fit();
     }
+
+    /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column.
+    pub(crate) fn decode_bytes(&self) -> usize {
+        self.block_bytes + self.lz4_bytes
+    }
 }
 
 /// The items of chunk block `block` from its item `from` on that overlap `range` and whose start `shows`, as
 /// columns. Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`,
 /// found by binary search where its ends allow, and left at the first starting past it; a payload is read only for
-/// an item kept. An lz4 payloads column is still decoded whole: its bytes count in [ItemColumns::decode_bytes]. The
-/// columns are shrunk to their items.
+/// an item kept. An lz4 payloads column is still decoded whole: its bytes count in [ItemColumns::decode_bytes]. Each
+/// column is allocated once, for every item up to the first past the range; most of it unused, it is shrunk.
 pub(crate) fn decode_items(
     block: &Block<'_>,
     from: usize,
@@ -844,28 +864,56 @@ pub(crate) fn decode_items(
         Err(_) if !intact => None,
         Err(e) => return Err(StoreError::Codec(CodecError::PayloadsRead(e))),
     };
-    for i in at..n {
-        let (start, end) = (times.start(i), times.end(i));
-        if intact && range.is_some_and(|r| if r.is_instant() { start > r.start().0 } else { start >= r.end().0 }) {
-            break;
+    // the items kept end at the first starting past the range, found by binary search in an intact chunk
+    let past = |r: TickSpan| {
+        if r.is_instant() {
+            r.start().0.checked_add(1)
+        } else {
+            Some(r.end().0)
         }
+    };
+    let to = match range.filter(|_| intact).map(past) {
+        Some(Some(tick)) => times.starts().lower_bound(tick).max(at),
+        Some(None) | None => n,
+    };
+    let payload_of = |i: usize| match &payloads {
+        Some(Some(p)) => match p.get(i) {
+            Some(bytes) => (bytes, p.is_suspect(i)),
+            // a chunk whose payload columns hold fewer items than its times
+            None => (&[][..], true),
+        },
+        Some(None) => (&[][..], false),
+        None => (&[][..], true),
+    };
+    // room for every item up to `to`, each with its share of the chunk's payload bytes: an ordered read keeps them
+    // all, and no column grows or is copied
+    let span = to - at;
+    let payload_share = payload_column_bytes(&chunk).checked_mul(span).map_or(0, |b| b.checked_div(n).unwrap_or(0));
+    out.reserve_exact(span, payload_share);
+    for i in at..to {
+        let (start, end) = (times.start(i), times.end(i));
         if !overlaps(start, end, range) || !shows(start) {
             continue;
         }
-        let (payload, payload_suspect) = match &payloads {
-            Some(Some(p)) => match p.get(i) {
-                Some(bytes) => (bytes, p.is_suspect(i)),
-                // a chunk whose payload columns hold fewer items than its times
-                None => (&[][..], true),
-            },
-            Some(None) => (&[][..], false),
-            None => (&[][..], true),
-        };
+        let (payload, payload_suspect) = payload_of(i);
         out.push(i, first_item + i as u64, start, end, times.flag(i), times.is_suspect(i) || payload_suspect, payload);
     }
-    out.shrink();
+    // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
+    // counts about what it holds
+    if out.bytes() > 2 * out.used_bytes() {
+        out.shrink();
+    }
     out.lz4_bytes = lz4_bytes(&chunk);
     Ok(out)
+}
+
+/// The bytes of `chunk`'s payloads, decoded: an lz4 column's decoded length, a raw one's length, 0 for none.
+fn payload_column_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
+    match chunk.columns().find(|c| c.kind == ww_tape::ColumnKind::Payloads) {
+        Some(c) if c.codec == ww_tape::Codec::LZ4 => lz4_bytes(chunk),
+        Some(c) => c.bytes.len(),
+        None => 0,
+    }
 }
 
 /// The bytes an lz4 payloads column of `chunk` decodes to; 0 for a raw one, read in place, or none.
