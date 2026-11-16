@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-16
+
 ### Changed
 
 - **Breaking:** what one producer wrote in one go is a run, not a result: `ResultId` -> `RunId`, `ResultWriter`, `ResultReader`, `ResultDir`, `ResultManifest`, `ResultOptions`, `ResultFinished`, `ResultFollower`, `ResultRefused`, `ResultSnapshot`, `ResultState`, `ResultStatus`, `HeldResult`, `begin_result` -> `begin_run`, `StoreError::Results` -> `Runs`, `Change::Result` -> `Run`, `StoreRoots::results` -> `runs`, journal and item fields `result` -> `run`, `results` -> `runs`. Callers rename; ids keep their bytes. The `eventfull_core` bundle and ApiHash change with the type names (wire `w0`). ww_tape's own names are unchanged (CORE-66).
