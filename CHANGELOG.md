@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Each chain of a run is written by ww_tape's `PieceChain`; eventfull_store keeps no chain logic (CORE-72).
+
 ## [0.11.1] - 2026-11-16
 
 ### Changed

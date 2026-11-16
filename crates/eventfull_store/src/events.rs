@@ -233,7 +233,6 @@ impl EventTrack {
         for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
             tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
         }
-        core.chain.chunks += 1;
         let writer = core.chain.writer()?;
         // the shared chain is not aligned: the chunk block goes where the piece ends now
         let offset = writer.bytes();

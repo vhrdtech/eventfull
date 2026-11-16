@@ -31,6 +31,7 @@ pub mod pointers;
 pub mod read;
 mod series;
 mod series_writer;
+mod sink;
 pub mod sources;
 pub mod store;
 pub mod timeline;

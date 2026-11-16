@@ -60,6 +60,7 @@ use crate::live::{LiveRun, LogAt, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
+use crate::sink::Sinks;
 
 /// Most items in an events chunk (time-storage Q26).
 pub const CHUNK_ITEMS_MAX: u32 = 4096;
@@ -240,13 +241,13 @@ impl Core {
 
     /// Everything before a chunk of the shared chain: the live log, a cut when due, the describe records.
     pub fn before_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
-        if self.chain.writer.is_none() {
+        if self.chain.is_ended() {
             return Err(StoreError::Refused(Refused::Ended));
         }
         if let Some(log) = shared.log_at() {
             self.write_log(&log)?;
         }
-        if self.chain.cut_due(&shared.options.cut)? {
+        if self.chain.cut_due() {
             self.cut()?;
         }
         self.flush_describe()
@@ -254,7 +255,7 @@ impl Core {
 
     /// End every item tree and the summaries of every shared series in the current piece.
     fn end_summaries(&mut self) -> Result<(), StoreError> {
-        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        let writer = self.chain.writer()?;
         for (_, mut tree) in std::mem::take(&mut self.trees) {
             tree.finish().map_err(|e| StoreError::Codec(crate::CodecError::Summary(e)))?;
             for b in tree.take_blocks() {
@@ -271,7 +272,7 @@ impl Core {
     fn cut(&mut self) -> Result<(), StoreError> {
         self.end_summaries()?;
         self.chain.cut(!self.sticky.is_empty())?;
-        self.piece = Arc::new(PieceLoc { seq: self.chain.seq, ..PieceLoc::clone(&self.piece) });
+        self.piece = Arc::new(PieceLoc { seq: self.chain.seq(), ..PieceLoc::clone(&self.piece) });
         let writer = self.chain.writer()?;
         for s in self.series.values_mut() {
             s.summaries.restart(writer, Some(s.next))?;
@@ -298,6 +299,8 @@ fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
 /// What a run's handles share, see the [module docs](self).
 pub(crate) struct Shared {
     pub dir: RunDir,
+    /// Where the run's pieces go
+    pub sinks: Sinks,
     pub options: RunOptions,
     run: RunRecordOwned,
     /// How many backfill runs this one is below
@@ -380,7 +383,7 @@ impl Shared {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = RunWriter::create_at(&root, &run, self.options.clone(), Some((self.dir.id(), self.depth + 1)))?;
+        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some((self.dir.id(), self.depth + 1)))?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -588,7 +591,7 @@ impl RunWriter {
     /// Start the run of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
     /// the describe set. Refused when the run's folder is there already.
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::create_at(root, run, options, None)
+        Self::create_at(&ww_tape::Files, root, run, options, None)
     }
 
     /// The ids of the run of `run` and of each backfill run it may get, deepest last: what a store claims
@@ -606,7 +609,13 @@ impl RunWriter {
     }
 
     /// Make the run of `run` under `root`; `backfill` names the run it is a backfill run of and its depth.
-    fn create_at(root: &Path, run: &RunRecordOwned, options: RunOptions, backfill: Option<(RunId, u8)>) -> Result<Self, StoreError> {
+    fn create_at(
+        sinks: &Sinks,
+        root: &Path,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        backfill: Option<(RunId, u8)>,
+    ) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
         let dir = RunDir::new(root, id);
@@ -615,7 +624,7 @@ impl RunWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
-        let made = Self::start_in(dir.clone(), run, options, backfill);
+        let made = Self::start_in(sinks, dir.clone(), run, options, backfill);
         if made.is_err() {
             // the folder is this call's own: a later try makes it again
             std::fs::remove_dir_all(dir.path()).ok();
@@ -624,12 +633,18 @@ impl RunWriter {
     }
 
     /// Start the run in its folder `dir`, just made.
-    fn start_in(dir: RunDir, run: &RunRecordOwned, options: RunOptions, backfill: Option<(RunId, u8)>) -> Result<Self, StoreError> {
+    fn start_in(
+        sinks: &Sinks,
+        dir: RunDir,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        backfill: Option<(RunId, u8)>,
+    ) -> Result<Self, StoreError> {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
         let describe = DescribeState::new(run, id, bundles, backfill.map(|(of, _)| of))?;
         let depth = backfill.map_or(0, |(_, d)| d);
-        let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
+        let chain = Chain::create(sinks, &dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {
             describe,
@@ -646,6 +661,7 @@ impl RunWriter {
         core.flush_describe()?;
         let shared = Shared {
             dir,
+            sinks: *sinks,
             options,
             run: run.clone(),
             depth,

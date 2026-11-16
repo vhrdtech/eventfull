@@ -16,13 +16,14 @@ use ww_tape::chunk::chunk_len;
 use ww_tape::summary::SeriesStart;
 use ww_tape::{
     ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64,
-    Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, TapeWriter, TrackDefOwned, TrackKindOwned,
+    Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, TrackDefOwned, TrackKindOwned,
 };
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError, push_error};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
+use crate::sink::Writer;
 use crate::write::{Parked, SeriesChain, Shared, SharedSeries, StickyRecord};
 
 /// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
@@ -68,7 +69,7 @@ fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> O
 }
 
 /// Write segment `s` of track `number` on clock `clock` as a record at its first sample's tick.
-fn write_segment(writer: &mut TapeWriter, clock: u32, number: u32, period: Ratio64, s: &SeriesSegment) -> Result<StickyRecord, StoreError> {
+fn write_segment(writer: &mut Writer, clock: u32, number: u32, period: Ratio64, s: &SeriesSegment) -> Result<StickyRecord, StoreError> {
     let tick = s.first_tick(period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
     let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
@@ -148,7 +149,7 @@ impl SeriesTrack {
         let next = self.start_at(self.next_index);
         let sticky = self.sticky()?;
         let own = self.own.as_mut().expect("called for a series with its own chain");
-        if own.chain.cut_due(&shared.options.cut)? {
+        if own.chain.cut_due() {
             own.summaries.restart(own.chain.writer()?, None)?;
             own.chain.cut(true)?;
             own.summaries.restart(own.chain.writer()?, Some(next))?;
@@ -213,7 +214,6 @@ impl SeriesTrack {
             let writer = own.chain.writer()?;
             chunk.write(writer, self.open.as_ref())?;
             own.summaries.push(writer, self.open.as_ref())?;
-            own.chain.chunks += 1;
         } else {
             let mut core = shared.core();
             core.before_chunk(shared)?;
@@ -223,7 +223,6 @@ impl SeriesTrack {
             let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
             s.summaries.push(writer, self.open.as_ref())?;
             s.next.first_item = self.next_index + frames;
-            core.chain.chunks += 1;
         }
         self.open.clear();
         self.next_index += frames;
@@ -385,7 +384,7 @@ impl SeriesWriter {
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
             let dir = shared.dir.series(TrackId(id));
-            let made = Chain::create(dir.clone(), scope, shared.dir.id(), id, &shared.options);
+            let made = Chain::create(&shared.sinks, &dir, scope, shared.dir.id(), id, &shared.options);
             let added = made.and_then(|chain| {
                 let mut core = shared.core();
                 shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use eventfull_core::LiveLogMark;
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, EventRecord, EventsDef, TapeWriter};
+use ww_tape::{BlockKind, BlockWriter, ClockTime, EventRecord, EventsDef};
 
 use crate::error::{CodecError, Refused, StoreError, push_error};
 use crate::live::OpenChunk;
@@ -180,7 +180,7 @@ impl LogWriter {
     }
 
     /// Write the waiting records to `writer` as record blocks, in order; `now` becomes the last write.
-    pub fn flush(&mut self, writer: &mut TapeWriter, now: Duration) -> Result<(), StoreError> {
+    pub fn flush(&mut self, writer: &mut crate::sink::Writer, now: Duration) -> Result<(), StoreError> {
         self.flushed = now;
         if self.pending.is_empty() {
             return Ok(());

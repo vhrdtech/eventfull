@@ -263,6 +263,10 @@ the note says so.
   waiting on ww_tape (P2401#15nov-2301): recovery replay (`TapeWriter::resume` keeps each chain's good prefix, the
   writer's state is rebuilt from its entries, and `ChainReader::unsealed` items go back into the open chunks), and
   `Store::memory` (a `TapeWriter` over memory).
+- 🚧 **CORE-72 store-on-ww-tape-writer**: eventfull_store writes through ww_tape's own writer (P2555#16nov-1143). Each
+  chain is a ww_tape `PieceChain` (`chain.rs`), cut by its `cut_due` and `cut_now`, finished by `finish_as`; the chain
+  keeps only what it wrote of the describe state. Still to come: describe changes as ww_tape describe additions, crash
+  recovery by `PieceChain::resume` with the live log replayed into chunks, and `Store::memory` on memory sinks.
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill run made with the first one, whose run record names the live run as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). The timeline reads a run with its backfill runs as one layer, late
