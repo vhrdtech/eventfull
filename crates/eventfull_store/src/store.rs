@@ -89,6 +89,10 @@ pub struct StoreOptions {
     /// [EXTENT_CLOCKS_MAX](crate::journal::EXTENT_CLOCKS_MAX): a run with more journals none, and its hole, once its
     /// files are gone, is every tick. Readers take extents up to that fixed maximum, whatever this says.
     pub extent_clocks_max: usize,
+    /// Most bytes a timeline read ([Cursor](crate::Cursor)) holds decoded at once, about: past it, the chunk whose
+    /// next item comes last is let go and decoded again, from that item on, when it is due. A read whose chunks
+    /// overlap deeper than this holds decodes chunks again and again; [straighten](crate::Store::straighten) ends it.
+    pub read_bytes_max: usize,
 }
 
 impl Default for StoreOptions {
@@ -101,6 +105,7 @@ impl Default for StoreOptions {
             open_files_max: OPEN_FILES_MAX,
             journal_sync: SyncPolicy::EveryBlocks(1),
             extent_clocks_max: crate::journal::EXTENT_CLOCKS_DEFAULT,
+            read_bytes_max: crate::merge::READ_BYTES_MAX_DEFAULT,
         }
     }
 }
@@ -176,7 +181,7 @@ enum JournalSlot {
 
 pub(crate) struct Inner {
     pub(crate) roots: StoreRoots,
-    options: StoreOptions,
+    pub(crate) options: StoreOptions,
     pub(crate) session: u64,
     files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,

@@ -12,7 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `CHUNKS_HELD_MAX`: a timeline read holds at most this many sealed chunks, however deep they overlap (CORE-71).
+- `StoreOptions::read_bytes_max`: a timeline read holds at most about this many decoded bytes, default 256 MiB (CORE-71).
+- `Cursor::stats` and `TimelineTrack::overlap_depth`: what a read decoded and how deep a track's chunks overlap (CORE-71).
 - `ChunkList::is_ordered`, `first_tick`, `last_tick` (CORE-71).
 - `Store::straighten`: a run's events tracks and backfill runs written again as one ordered run; series stay (CORE-71).
 - `Straightened::events`: the tracks a straightened run replaces; item ordinals change there (CORE-71).
@@ -33,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
+- **Breaking:** `Cursor::chunks_held_max`: `Cursor::stats` gives `parts_held_max` and `bytes_held_max` (CORE-71).
 - **Breaking:** `ItemRule::TooLate` and `BACKFILL_DEPTH_MAX`: no item is too late. Nested v0.10.x backfill runs still read (CORE-71).
 
 ## [0.11.2] - 2026-11-16

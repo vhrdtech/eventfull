@@ -17,7 +17,7 @@ use std::collections::BinaryHeap;
 use eventfull_time::TickSpan;
 
 use crate::error::{Refused, StoreError};
-use crate::read::{Damage, EventItem};
+use crate::read::{Damage, EventItem, ItemColumns};
 
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,20 +140,18 @@ pub(crate) fn owned_parts(owned: &[Owned], run: usize, span: TickSpan, range: Op
     out
 }
 
-/// Most sealed chunks a merge holds decoded at once. Past it, the chunk whose next item comes last is let go and
-/// only its place kept; it is decoded again when its next item is due. A read holds at most this many sealed chunks
-/// and one open chunk per source, however deep its chunks overlap.
-pub const CHUNKS_HELD_MAX: usize = 32;
+/// Default of [StoreOptions::read_bytes_max](crate::StoreOptions::read_bytes_max): 256 MiB.
+pub const READ_BYTES_MAX_DEFAULT: usize = 256 << 20;
 
-/// Decodes a part again: the same items, filtered the same way.
-pub(crate) type Again = Box<dyn Fn() -> Result<Loaded, StoreError>>;
+/// Decodes a sealed part again from its item at place `place` on, filtered the same way.
+pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError>>;
 
 /// A part as a stream loads it.
 pub(crate) enum Loaded {
     /// Its items, sorted by start then ordinal, those not shown left out; `provisional` for an open chunk's, whose
     /// ordinals may still move. `again` decodes a sealed chunk again; an open chunk has none and is never let go.
     Items {
-        items: Vec<EventItem>,
+        items: ItemColumns,
         provisional: bool,
         again: Option<Again>,
     },
@@ -167,7 +165,7 @@ impl core::fmt::Debug for Loaded {
         match self {
             Loaded::Items { items, provisional, .. } => f
                 .debug_struct("Items")
-                .field("items", items)
+                .field("items", &items.len())
                 .field("provisional", provisional)
                 .finish_non_exhaustive(),
             Loaded::Damaged { spans, damage } => f.debug_struct("Damaged").field("spans", spans).field("damage", damage).finish(),
@@ -208,28 +206,46 @@ pub(crate) enum Out {
     },
 }
 
+/// What a merge did so far: how much it decoded and held. A read of chunks that don't overlap decodes each chunk it
+/// reaches once and holds about one per source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadStats {
+    /// Sealed chunks decoded, a chunk let go and decoded again counted each time.
+    pub chunk_decodes: u64,
+    /// Items decoded from them: those that show, from where each decode began.
+    pub items_decoded: u64,
+    /// Items handed out.
+    pub items: u64,
+    /// The most parts held decoded at once.
+    pub parts_held_max: usize,
+    /// The most bytes the held parts took at once: a part's items as columns, payloads included.
+    pub bytes_held_max: usize,
+}
+
 /// A loaded part being handed out: its items from `at` on are still to come.
 struct Held {
     source: usize,
-    items: std::vec::IntoIter<EventItem>,
-    /// Items handed out before `items`
+    items: ItemColumns,
     at: usize,
+    bytes: usize,
     provisional: bool,
     again: Option<Again>,
 }
 
-/// A part let go while items of it are still to come: where it stopped.
+impl Held {
+    fn key(&self) -> Option<Key> {
+        self.items.key(self.at).map(|(start, ordinal)| (start, self.source, ordinal))
+    }
+}
+
+/// A part let go while items of it are still to come: the place in its chunk of the next.
 struct Parked {
     source: usize,
-    at: usize,
+    place: usize,
     again: Again,
 }
 
 type Key = (i64, usize, u64);
-
-fn key_of(source: usize, item: &EventItem) -> Key {
-    (item.start, source, item.ordinal)
-}
 
 /// The merge of several part streams as a cursor, see the [module docs](self).
 pub(crate) struct Engine<S> {
@@ -244,22 +260,20 @@ pub(crate) struct Engine<S> {
     parked: BinaryHeap<Reverse<(Key, usize)>>,
     parked_slots: Vec<Option<Parked>>,
     parked_free: Vec<usize>,
-    /// Sealed chunks held now
-    sealed_held: usize,
-    sealed_max: usize,
+    /// Bytes of the parts held now
+    bytes_held: usize,
+    bytes_max: usize,
     last: Option<Key>,
-    held_max: usize,
+    stats: ReadStats,
     /// Set once a stream gave its parts out of order: every later step fails with it
     broken: Option<Refused>,
 }
 
 impl<S: PartStream> Engine<S> {
-    pub(crate) fn new(streams: Vec<S>) -> Self {
-        Self::with_max(streams, CHUNKS_HELD_MAX)
-    }
-
-    /// A merge holding at most `sealed_max` sealed chunks decoded at once (at least one).
-    pub(crate) fn with_max(mut streams: Vec<S>, sealed_max: usize) -> Self {
+    /// A merge holding at most about `bytes_max` bytes of decoded parts at once: past it, the sealed part whose next
+    /// item comes last is let go and decoded again, from that item on, when it is due. It holds more only for one
+    /// sealed part and the open parts, each source's at most one, when they alone take more.
+    pub(crate) fn new(mut streams: Vec<S>, bytes_max: usize) -> Self {
         let mut waiting = BinaryHeap::new();
         for (i, s) in streams.iter_mut().enumerate() {
             if let Some(f) = s.next_first() {
@@ -275,23 +289,24 @@ impl<S: PartStream> Engine<S> {
             parked: BinaryHeap::new(),
             parked_slots: Vec::new(),
             parked_free: Vec::new(),
-            sealed_held: 0,
-            sealed_max: sealed_max.max(1),
+            bytes_held: 0,
+            bytes_max,
             last: None,
-            held_max: 0,
+            stats: ReadStats::default(),
             broken: None,
         }
     }
 
-    /// The most parts held decoded at once so far.
-    pub(crate) fn held_max(&self) -> usize {
-        self.held_max
+    /// What the merge did so far.
+    pub(crate) fn stats(&self) -> ReadStats {
+        self.stats
     }
 
     /// The next item or damaged part; None when every stream is done. An item equal to the one before (two chunks
     /// claiming it after damage) is handed out once. A part that fails to load leaves the engine as it was: the next
     /// call tries it again. A stream giving a part out of order of first start ([Refused::PartsOutOfOrder]) fails
-    /// this call and every later one.
+    /// this call and every later one, as does a part decoded again that no longer gives its next item
+    /// ([Refused::PartChanged]).
     pub(crate) fn next(&mut self) -> Result<Option<Out>, StoreError> {
         if let Some(r) = self.broken {
             return Err(StoreError::Refused(r));
@@ -306,15 +321,13 @@ impl<S: PartStream> Engine<S> {
                 self.waiting.pop();
                 if let Some(f) = stream.next_first() {
                     if f < first {
-                        let r = Refused::PartsOutOfOrder { first: f, after: first };
-                        self.broken = Some(r);
-                        return Err(StoreError::Refused(r));
+                        return Err(self.broken(Refused::PartsOutOfOrder { first: f, after: first }));
                     }
                     self.waiting.push(Reverse((f, s)));
                 }
                 match loaded {
                     Some(Loaded::Damaged { spans, damage }) => return Ok(Some(Out::Damaged { source: s, spans, damage })),
-                    Some(Loaded::Items { items, provisional, again }) => self.hold(s, items, 0, provisional, again),
+                    Some(Loaded::Items { items, provisional, again }) => self.hold(s, items, provisional, again),
                     None => {}
                 }
             }
@@ -323,18 +336,16 @@ impl<S: PartStream> Engine<S> {
             {
                 let parked = self.parked_slots.get(p).and_then(Option::as_ref).expect("parked names parked parts");
                 // the part stays parked when decoding it fails: the next call tries again
-                let loaded = (parked.again)()?;
+                let loaded = (parked.again)(parked.place)?;
                 self.parked.pop();
                 let parked = self.parked_slots.get_mut(p).and_then(Option::take).expect("peeked above");
                 self.parked_free.push(p);
                 match loaded {
                     Loaded::Items { items, .. } => {
-                        if items.get(parked.at).map(|i| key_of(parked.source, i)) != Some(key) {
-                            let r = Refused::PartChanged { at: key.0 };
-                            self.broken = Some(r);
-                            return Err(StoreError::Refused(r));
+                        if items.key(0).map(|(start, ordinal)| (start, parked.source, ordinal)) != Some(key) {
+                            return Err(self.broken(Refused::PartChanged { at: key.0 }));
                         }
-                        self.hold(parked.source, items, parked.at, false, Some(parked.again));
+                        self.hold(parked.source, items, false, Some(parked.again));
                     }
                     Loaded::Damaged { spans, damage } => {
                         // what was handed out of it stays; the rest is a hole
@@ -348,18 +359,26 @@ impl<S: PartStream> Engine<S> {
                 return Ok(None);
             };
             let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
-            let item = held.items.next().expect("a held part in the heap has an item");
+            let item = held.items.item(held.at);
             held.at += 1;
             let (source, provisional) = (held.source, held.provisional);
-            match held.items.as_slice().first() {
-                Some(n) => self.loaded.push(Reverse((key_of(source, n), slot))),
-                None => self.release(slot),
+            match held.key() {
+                Some(k) => self.loaded.push(Reverse((k, slot))),
+                None => {
+                    self.release(slot);
+                }
             }
             if self.last.replace(key) == Some(key) {
                 continue;
             }
+            self.stats.items += 1;
             return Ok(Some(Out::Item { source, item, provisional }));
         }
+    }
+
+    fn broken(&mut self, r: Refused) -> StoreError {
+        self.broken = Some(r);
+        StoreError::Refused(r)
     }
 
     /// The key of the next item of a held or parked part.
@@ -372,26 +391,23 @@ impl<S: PartStream> Engine<S> {
         }
     }
 
-    fn release(&mut self, slot: usize) {
+    fn release(&mut self, slot: usize) -> Held {
         let held = self.slots.get_mut(slot).and_then(Option::take).expect("a held part");
-        if held.again.is_some() {
-            self.sealed_held -= 1;
-        }
+        self.bytes_held -= held.bytes;
         self.free.push(slot);
+        held
     }
 
-    /// Hold `items` of `source` from `at` on; past [Self::sealed_max] sealed chunks, let go of the one whose next item
-    /// comes last, never the one just held.
-    fn hold(&mut self, source: usize, items: Vec<EventItem>, at: usize, provisional: bool, again: Option<Again>) {
-        let Some(first) = items.get(at).map(|i| key_of(source, i)) else {
-            return;
-        };
-        let sealed = again.is_some();
-        let mut items = items.into_iter();
-        if at > 0 {
-            items.nth(at - 1);
+    /// Hold `items` of `source`; past [Self::bytes_max], let go of the sealed parts whose next items come last, never
+    /// the one just held.
+    fn hold(&mut self, source: usize, items: ItemColumns, provisional: bool, again: Option<Again>) {
+        if again.is_some() {
+            self.stats.chunk_decodes += 1;
+            self.stats.items_decoded += items.len() as u64;
         }
-        let held = Held { source, items, at, provisional, again };
+        let bytes = items.bytes();
+        let held = Held { source, items, at: 0, bytes, provisional, again };
+        let Some(first) = held.key() else { return };
         let slot = match self.free.pop() {
             Some(i) => {
                 *self.slots.get_mut(i).expect("free names slots") = Some(held);
@@ -403,17 +419,14 @@ impl<S: PartStream> Engine<S> {
             }
         };
         self.loaded.push(Reverse((first, slot)));
-        if sealed {
-            self.sealed_held += 1;
-            if self.sealed_held > self.sealed_max {
-                self.park_last(slot);
-            }
-        }
-        self.held_max = self.held_max.max(self.loaded.len());
+        self.bytes_held += bytes;
+        while self.bytes_held > self.bytes_max && self.park_last(slot) {}
+        self.stats.parts_held_max = self.stats.parts_held_max.max(self.loaded.len());
+        self.stats.bytes_held_max = self.stats.bytes_held_max.max(self.bytes_held);
     }
 
-    /// Let go of the held sealed chunk, other than `keep`, whose next item comes last.
-    fn park_last(&mut self, keep: usize) {
+    /// Let go of the held sealed part, other than `keep`, whose next item comes last; false when there is none.
+    fn park_last(&mut self, keep: usize) -> bool {
         let victim = self
             .loaded
             .iter()
@@ -421,15 +434,13 @@ impl<S: PartStream> Engine<S> {
             .filter(|Reverse((_, s))| self.slots.get(*s).and_then(Option::as_ref).is_some_and(|h| h.again.is_some()))
             .max_by_key(|Reverse((k, _))| *k)
             .map(|Reverse((k, s))| (*k, *s));
-        let Some((key, slot)) = victim else { return };
+        let Some((key, slot)) = victim else { return false };
         self.loaded.retain(|Reverse((_, s))| *s != slot);
-        let held = self.slots.get_mut(slot).and_then(Option::take).expect("a held part");
-        self.free.push(slot);
-        self.sealed_held -= 1;
+        let held = self.release(slot);
         let parked = Parked {
             source: held.source,
-            at: held.at,
-            again: held.again.expect("only sealed chunks are let go"),
+            place: held.items.place(held.at),
+            again: held.again.expect("only sealed parts are let go"),
         };
         let p = match self.parked_free.pop() {
             Some(i) => {
@@ -442,6 +453,7 @@ impl<S: PartStream> Engine<S> {
             }
         };
         self.parked.push(Reverse((key, p)));
+        true
     }
 }
 
@@ -526,17 +538,17 @@ mod tests {
             // one stream per part: parts of one run overlap freely across streams
             let streams = |max| {
                 let s = sorted_parts.iter().map(|(run, items)| Mem { run: *run, parts: vec![items.clone()].into() }).collect();
-                Engine::with_max(s, max)
+                Engine::new(s, max)
             };
-            prop_assert_eq!(drain(streams(CHUNKS_HELD_MAX)), naive.clone());
-            prop_assert_eq!(drain(streams(1)), naive.clone(), "one chunk held at a time");
-            prop_assert_eq!(drain(streams(2)), naive);
+            prop_assert_eq!(drain(streams(READ_BYTES_MAX_DEFAULT)), naive.clone());
+            prop_assert_eq!(drain(streams(0)), naive.clone(), "one part held at a time");
+            prop_assert_eq!(drain(streams(200)), naive);
         }
 
         #[test]
         fn overlapping_parts_of_one_stream_merge_in_order_within_the_bound(
             parts in prop::collection::vec(prop::collection::vec(-100i64..100, 1..30), 1..40),
-            max in 1usize..6,
+            max in 0usize..2000,
         ) {
             let mut ordinal = 0;
             let mut parts: Vec<Vec<EventItem>> = parts
@@ -550,7 +562,8 @@ mod tests {
             parts.sort_by_key(|p| p[0].start);
             let mut want: Vec<(i64, u64)> = parts.iter().flatten().map(|i| (i.start, i.ordinal)).collect();
             want.sort_unstable();
-            let mut e = Engine::with_max(vec![Mem { run: 0, parts: parts.into() }], max);
+            let largest = parts.iter().map(|p| ItemColumns::from_items(p.clone(), 0).bytes()).max().unwrap_or(0);
+            let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }], max);
             let mut got = Vec::new();
             while let Some(o) = e.next().expect("in memory") {
                 if let Out::Item { item, .. } = o {
@@ -558,7 +571,8 @@ mod tests {
                 }
             }
             prop_assert_eq!(got, want);
-            prop_assert!(e.held_max() <= max, "held {} of at most {}", e.held_max(), max);
+            let held = e.stats().bytes_held_max;
+            prop_assert!(held <= max.max(largest), "held {} bytes of at most {} or one part, {}", held, max, largest);
         }
     }
 
@@ -578,8 +592,19 @@ mod tests {
         fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
             Ok(self.parts.pop_front().map(|items| {
                 let copy = items.clone();
-                let again: Again = Box::new(move || Ok(Loaded::Items { items: copy.clone(), provisional: false, again: None }));
-                Loaded::Items { items, provisional: false, again: Some(again) }
+                let again: Again = Box::new(move |from| {
+                    let rest = copy.get(from..).unwrap_or_default().to_vec();
+                    Ok(Loaded::Items {
+                        items: ItemColumns::from_items(rest, from),
+                        provisional: false,
+                        again: None,
+                    })
+                });
+                Loaded::Items {
+                    items: ItemColumns::from_items(items, 0),
+                    provisional: false,
+                    again: Some(again),
+                }
             }))
         }
     }
@@ -598,13 +623,18 @@ mod tests {
     fn a_stream_of_ordered_parts_holds_one_at_a_time() {
         let parts: std::collections::VecDeque<Vec<EventItem>> =
             (0..100).map(|c| (0..10).map(|i| item(c * 10 + i, (c * 10 + i) as u64)).collect()).collect();
-        let mut e = Engine::new(vec![Mem { run: 0, parts }, Mem { run: 1, parts: vec![vec![item(55, 0)]].into() }]);
+        let mut e = Engine::new(
+            vec![Mem { run: 0, parts }, Mem { run: 1, parts: vec![vec![item(55, 0)]].into() }],
+            READ_BYTES_MAX_DEFAULT,
+        );
         let mut n = 0;
         while let Some(Out::Item { .. }) = e.next().expect("in memory") {
             n += 1;
         }
         assert_eq!(n, 1001);
-        assert!(e.held_max() <= 2, "held {}", e.held_max());
+        let stats = e.stats();
+        assert!(stats.parts_held_max <= 2, "held {stats:?}");
+        assert_eq!((stats.chunk_decodes, stats.items_decoded, stats.items), (101, 1001, 1001), "each decoded once");
     }
 
     #[test]
@@ -612,7 +642,7 @@ mod tests {
         let a = vec![item(0, 0), item(1, 1), item(2, 2), item(9, 3)];
         let b = vec![item(1, 4), item(7, 5)];
         let c = vec![item(5, 6)];
-        let starts: Vec<i64> = drain(Engine::new(vec![Mem { run: 0, parts: vec![a, b, c].into() }]))
+        let starts: Vec<i64> = drain(Engine::new(vec![Mem { run: 0, parts: vec![a, b, c].into() }], READ_BYTES_MAX_DEFAULT))
             .into_iter()
             .map(|(_, i)| i.start)
             .collect();
@@ -648,7 +678,7 @@ mod tests {
             mem: Mem { run: 1, parts: vec![vec![item(2, 0)]].into() },
             fails: 2,
         };
-        let mut e = Engine::new(vec![a, b]);
+        let mut e = Engine::new(vec![a, b], READ_BYTES_MAX_DEFAULT);
         let start = |o: Option<Out>| match o {
             Some(Out::Item { item, .. }) => item.start,
             other => panic!("an item: {other:?}"),
@@ -663,10 +693,58 @@ mod tests {
     #[test]
     fn parts_out_of_order_break_the_merge_for_good() {
         let parts = vec![vec![item(5, 0)], vec![item(3, 1)]];
-        let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }]);
+        let mut e = Engine::new(vec![Mem { run: 0, parts: parts.into() }], READ_BYTES_MAX_DEFAULT);
         let want = StoreError::Refused(Refused::PartsOutOfOrder { first: 3, after: 5 });
         for _ in 0..3 {
             assert_eq!(e.next().map(|_| ()).expect_err("out of order").to_string(), want.to_string());
         }
+    }
+
+    /// One part whose decode again gives other items: what a chunk rewritten under a read would.
+    struct Changing {
+        part: Option<Vec<EventItem>>,
+    }
+
+    impl PartStream for Changing {
+        fn next_first(&mut self) -> Option<i64> {
+            self.part.as_ref().and_then(|p| p.first()).map(|i| i.start)
+        }
+        fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+            Ok(self.part.take().map(|items| {
+                let moved: Vec<EventItem> = items.iter().map(|i| item(i.start + 1, i.ordinal)).collect();
+                let again: Again = Box::new(move |from| {
+                    let rest = moved.get(from..).unwrap_or_default().to_vec();
+                    Ok(Loaded::Items {
+                        items: ItemColumns::from_items(rest, from),
+                        provisional: false,
+                        again: None,
+                    })
+                });
+                Loaded::Items {
+                    items: ItemColumns::from_items(items, 0),
+                    provisional: false,
+                    again: Some(again),
+                }
+            }))
+        }
+    }
+
+    #[test]
+    fn a_part_that_changed_when_decoded_again_breaks_the_merge() {
+        let a: Box<dyn PartStream> = Box::new(Changing { part: Some(vec![item(0, 0), item(10, 1), item(20, 2)]) });
+        let b: Box<dyn PartStream> = Box::new(Mem { run: 1, parts: vec![vec![item(5, 0), item(15, 1)]].into() });
+        // nothing fits: a is let go when b is held, and decoded again for its item at 10
+        let mut e = Engine::new(vec![a, b], 0);
+        let start = |o: Option<Out>| match o {
+            Some(Out::Item { item, .. }) => item.start,
+            other => panic!("an item: {other:?}"),
+        };
+        assert_eq!(start(e.next().expect("first")), 0);
+        assert_eq!(start(e.next().expect("b's first")), 5);
+        let want = StoreError::Refused(Refused::PartChanged { at: 10 }).to_string();
+        for _ in 0..2 {
+            assert_eq!(e.next().map(|_| ()).expect_err("changed").to_string(), want, "and for good");
+        }
+        assert_eq!(e.stats().chunk_decodes, 2, "a and b once each, the failed decode not counted");
     }
 }

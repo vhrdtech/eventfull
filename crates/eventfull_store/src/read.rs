@@ -490,19 +490,20 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(ItemsRead { items, stopped: None })
     }
 
-    /// Items of chunk `c` that overlap `range`, appended to `out` in order; the damage when a [ReadMode::Prefix]
-    /// read stops at it.
-    pub(crate) fn chunk_items(
+    /// Items of chunk `c` from its item at place `from` on that overlap `range` and whose start `shows`, as columns
+    /// ([decode_items]); the damage when a [ReadMode::Prefix] read stops at it.
+    pub(crate) fn chunk_columns(
         &self,
         c: &ChunkRef,
+        from: usize,
         range: Option<TickSpan>,
-        out: &mut Vec<EventItem>,
-    ) -> Result<Option<Damage>, StoreError> {
+        shows: &dyn Fn(i64) -> bool,
+    ) -> Result<Result<ItemColumns, Damage>, StoreError> {
         let mut buf = Vec::new();
         match self.read_block(c, &mut buf)? {
-            ChunkBlock::Stop(d) => Ok(Some(d)),
-            ChunkBlock::Skip => Ok(None),
-            ChunkBlock::Read(block) => read_items(&block, 0, range, out).map(|()| None),
+            ChunkBlock::Stop(d) => Ok(Err(d)),
+            ChunkBlock::Skip => Ok(Ok(ItemColumns::default())),
+            ChunkBlock::Read(block) => decode_items(&block, from, range, shows).map(Ok),
         }
     }
 
@@ -679,50 +680,161 @@ pub(crate) fn ordered_prefix(items: &mut Vec<EventItem>, stop: Option<i64>) {
 
 /// The items of chunk block `block` from item `skip` on that overlap `range`, into `out`.
 pub(crate) fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) -> Result<(), StoreError> {
-    let Some(chunk) = block.chunk() else { return Ok(()) };
-    let times = if block.is_intact() {
+    let from = usize::try_from(skip).unwrap_or(usize::MAX);
+    let items = decode_items(block, from, range, &|_| true)?;
+    out.extend((0..items.len()).map(|i| items.item(i)));
+    Ok(())
+}
+
+/// Some items of one chunk as columns, in order: a part of a read decoded once, each item made when handed out
+/// ([Self::item]). Its size is about the bytes of the items it holds ([Self::bytes]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ItemColumns {
+    /// Each item's place in its chunk: a decode from there gives it first
+    places: Vec<u32>,
+    ordinals: Vec<u64>,
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+    flags: Vec<u32>,
+    suspect: Vec<bool>,
+    /// Where each item's payload ends in `payload`
+    payload_ends: Vec<usize>,
+    payload: Vec<u8>,
+}
+
+/// Bytes [ItemColumns] holds per item, payload aside.
+const ITEM_COLUMN_BYTES: usize = 4 + 8 + 8 + 8 + 4 + 1 + 8;
+
+impl ItemColumns {
+    /// Items read some other way, as columns, the first at place `first_place`, the others after it.
+    pub(crate) fn from_items(items: Vec<EventItem>, first_place: usize) -> Self {
+        let mut c = ItemColumns::default();
+        for (place, i) in (first_place..).zip(items) {
+            c.push(place, i.ordinal, i.start, i.end, i.flags, i.suspect, &i.payload);
+        }
+        c
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one per column")]
+    fn push(&mut self, place: usize, ordinal: u64, start: i64, end: i64, flags: u32, suspect: bool, payload: &[u8]) {
+        self.places.push(u32::try_from(place).expect("a chunk counts its items in u32"));
+        self.ordinals.push(ordinal);
+        self.starts.push(start);
+        self.ends.push(end);
+        self.flags.push(flags);
+        self.suspect.push(suspect);
+        self.payload.extend_from_slice(payload);
+        self.payload_ends.push(self.payload.len());
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The start and ordinal of item `i`, None past the last.
+    pub(crate) fn key(&self, i: usize) -> Option<(i64, u64)> {
+        Some((*self.starts.get(i)?, *self.ordinals.get(i)?))
+    }
+
+    /// The place in its chunk of item `i`: what a decode from there gives first.
+    pub(crate) fn place(&self, i: usize) -> usize {
+        *self.places.get(i).expect("i is within the items") as usize
+    }
+
+    /// Item `i`, made now.
+    ///
+    /// # Panics
+    ///
+    /// When `i` is past the last item.
+    pub(crate) fn item(&self, i: usize) -> EventItem {
+        let from = i.checked_sub(1).map_or(0, |p| *self.payload_ends.get(p).expect("i is within the items"));
+        let to = *self.payload_ends.get(i).expect("i is within the items");
+        EventItem {
+            ordinal: *self.ordinals.get(i).expect("i is within the items"),
+            start: *self.starts.get(i).expect("i is within the items"),
+            end: *self.ends.get(i).expect("i is within the items"),
+            flags: *self.flags.get(i).expect("i is within the items"),
+            payload: self.payload.get(from..to).expect("payload ends rise").to_vec(),
+            suspect: *self.suspect.get(i).expect("i is within the items"),
+        }
+    }
+
+    /// About the bytes it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.len() * ITEM_COLUMN_BYTES + self.payload.len()
+    }
+}
+
+/// The items of chunk block `block` from its item `from` on that overlap `range` and whose start `shows`, as
+/// columns. Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`,
+/// found by binary search where its ends allow, and left at the first starting past it; a payload is read only for
+/// an item kept. An lz4 payloads column is still decoded whole.
+pub(crate) fn decode_items(
+    block: &Block<'_>,
+    from: usize,
+    range: Option<TickSpan>,
+    shows: &dyn Fn(i64) -> bool,
+) -> Result<ItemColumns, StoreError> {
+    let Some(chunk) = block.chunk() else {
+        return Ok(ItemColumns::default());
+    };
+    let intact = block.is_intact();
+    let first_item = chunk.head().first_item;
+    let mut out = ItemColumns::default();
+    let times = if intact {
         EventTimes::read(&chunk)
     } else {
         EventTimes::salvage(&chunk)
     };
     let times = match times {
         Ok(t) => t,
-        Err(_) if !block.is_intact() => return Ok(()),
+        Err(_) if !intact => return Ok(out),
         Err(e) => return Err(StoreError::Codec(CodecError::TimesRead(e))),
     };
     let n = times.len();
-    let payloads = match if block.is_intact() {
+    let mut at = from.min(n);
+    if let Some(r) = range
+        && intact
+    {
+        let first = times.starts().lower_bound(r.start().0);
+        let first = match times.ends() {
+            ww_tape::times::Ends::Absent => first,
+            // an item ends where the next starts: the one before the first starting there may reach into it
+            ww_tape::times::Ends::NextStart { .. } => first.saturating_sub(1),
+            ww_tape::times::Ends::Durations(_) => 0,
+        };
+        at = at.max(first);
+    }
+    // None when the payload columns don't read in a salvaged chunk: every item suspect, no payload
+    let payloads = match if intact {
         Payloads::read(&chunk)
     } else {
         Payloads::salvage(&chunk)
     } {
-        Ok(p) => p.map(|p| p.iter().map(|item| (item.bytes.to_vec(), item.suspect)).collect::<Vec<_>>()),
-        Err(_) if !block.is_intact() => Some(vec![(Vec::new(), true); n]),
+        Ok(p) => Some(p),
+        Err(_) if !intact => None,
         Err(e) => return Err(StoreError::Codec(CodecError::PayloadsRead(e))),
     };
-    let first_item = chunk.head().first_item;
-    let from = usize::try_from(skip).unwrap_or(usize::MAX).min(n);
-    for i in from..n {
+    for i in at..n {
         let (start, end) = (times.start(i), times.end(i));
-        if !overlaps(start, end, range) {
+        if intact && range.is_some_and(|r| if r.is_instant() { start > r.start().0 } else { start >= r.end().0 }) {
+            break;
+        }
+        if !overlaps(start, end, range) || !shows(start) {
             continue;
         }
-        let (payload, payload_suspect) = match payloads.as_ref().map(|p| p.get(i)) {
-            Some(Some((bytes, suspect))) => (bytes.clone(), *suspect),
-            // a chunk whose payload columns hold fewer items than its times
-            Some(None) => (Vec::new(), true),
-            None => (Vec::new(), false),
+        let (payload, payload_suspect) = match &payloads {
+            Some(Some(p)) => match p.get(i) {
+                Some(bytes) => (bytes, p.is_suspect(i)),
+                // a chunk whose payload columns hold fewer items than its times
+                None => (&[][..], true),
+            },
+            Some(None) => (&[][..], false),
+            None => (&[][..], true),
         };
-        out.push(EventItem {
-            ordinal: first_item + i as u64,
-            start,
-            end,
-            flags: times.flag(i),
-            payload,
-            suspect: times.is_suspect(i) || payload_suspect,
-        });
+        out.push(i, first_item + i as u64, start, end, times.flag(i), times.is_suspect(i) || payload_suspect, payload);
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Whether an item from `start` to `end` overlaps `range` (every item overlaps None): a span that ends where the range

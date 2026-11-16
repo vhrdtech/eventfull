@@ -27,6 +27,7 @@ mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
 mod store_live;
+mod store_overlap;
 mod summary_kernel;
 mod track;
 
@@ -371,6 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
+        Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {
             let dir = &args[2];

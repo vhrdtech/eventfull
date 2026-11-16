@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 
 use eventfull_core::{ClockSpan, Ends, EventsDef, JournalKindOwned, Layer, RunId, RunRecordOwned};
 use eventfull_store::{
-    Aborted, Covered, HoleWhy, Kept, Missing, Owner, RunOptions, RunRefused, Store, StoreError, StoreOptions, StoreRoots, Timeline,
-    TimelineItem, TrackState,
+    Aborted, Covered, HoleWhy, Kept, Missing, Owner, ReadMode, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions,
+    StoreRoots, Timeline, TimelineItem, TrackState,
 };
 use eventfull_time::{Tick, TickSpan, Ticks};
 use proptest::prelude::*;
@@ -844,7 +844,8 @@ fn a_read_holds_about_one_chunk_per_source() {
     assert_eq!(got, want, "in order of start");
     // those not past the newest sealed item went to the run's open chunk
     assert!(late > 128, "more than two backfill chunks, each over many of the run's: {late}");
-    assert!(cursor.chunks_held_max() <= 3, "held {} chunks at once", cursor.chunks_held_max());
+    let held = cursor.stats().parts_held_max;
+    assert!(held <= 3, "held {held} chunks at once");
 }
 
 /// A run of track `det` that read track `rx` of `input` over each of `ranges`, None for all of it.
@@ -1206,53 +1207,94 @@ proptest! {
     }
 }
 
-/// A backfill run whose chunks all overlap each other: a read holds at most CHUNKS_HELD_MAX sealed chunks at once,
-/// live (plus the open chunks) and from the files, and gives every item in order.
-#[test]
-fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
+/// A store whose reads hold at most about `bytes` decoded.
+fn open_with_read_bytes(root: &std::path::Path, n: u64, bytes: usize) -> Store {
+    Store::open(StoreRoots::one(root), StoreOptions { read_bytes_max: bytes, ..session(n) }).expect("open")
+}
+
+/// A run of 1000 items to 100 000 on track `def` and `late` items late by any amount, spread over all of it, in
+/// backfill chunks of 8: each tick is under nearly every backfill chunk. Returns the writer and every start.
+fn deeply_overlapping(store: &Store, def: EventsDef, late: usize) -> (common::W<eventfull_store::StoreWriter>, Vec<i64>) {
     let mut w = common::W::new(store.begin_run(&record(1, None), options(8, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
-    // the run's own items to 100 000, then late ones spread over all of it: every backfill chunk of 8 spans
-    // most of the range, so each tick is under nearly every chunk
+    w.add_events_track(&common::track(1, 1, "rx", "a", def)).expect("track");
     let mut want = Vec::new();
     for s in 0..1000i64 {
         w.push(1, Tick(s * 100), Tick(s * 100), 0, b"on time").expect("push");
         want.push(s * 100);
     }
     let mut x = 7u64;
-    for _ in 0..4000 {
+    for _ in 0..late {
         x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         let s = ((x >> 33) % 99_000) as i64;
         w.push(1, Tick(s), Tick(s), 0, b"late").expect("never too late");
         want.push(s);
     }
     want.sort_unstable();
+    (w, want)
+}
+
+/// Every start a read of `range` gives, in the order given, and what it decoded.
+fn read_starts(store: &Store, range: Option<TickSpan>) -> (Vec<i64>, eventfull_store::ReadStats) {
+    let track = store.timeline().expect("timeline").track(track_id()).expect("track");
+    let mut cursor = track.cursor(range).expect("cursor");
+    let mut got = Vec::new();
+    while let Some(b) = cursor.next_batch(NonZeroUsize::new(64).expect("64")).expect("batch") {
+        assert_eq!(b.holes, []);
+        got.extend(b.items.iter().map(|i| i.item.start));
+    }
+    (got, cursor.stats())
+}
+
+/// A backfill run whose chunks all overlap each other: a read holds at most about `read_bytes_max` at once, live
+/// (plus the open chunks) and from the files, and gives every item in order.
+#[test]
+fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
+    const BUDGET: usize = 4096;
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open_with_read_bytes(root.path(), 1, BUDGET);
+    let (w, want) = deeply_overlapping(&store, SPANS, 4000);
     let main = w.dir().id();
     store.set_current(main).expect("current");
-    let read_all = |store: &Store| {
-        let track = store.timeline().expect("timeline").track(track_id()).expect("track");
-        let mut cursor = track.cursor(None).expect("cursor");
-        let mut got = Vec::new();
-        while let Some(b) = cursor.next_batch(NonZeroUsize::new(64).expect("64")).expect("batch") {
-            assert_eq!(b.holes, []);
-            got.extend(b.items.iter().map(|i| i.item.start));
-        }
-        (got, cursor.chunks_held_max())
-    };
-    let (got, held) = read_all(&store);
+    // a chunk of 8 items and the two open chunks fit in a quarter of the budget
+    let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want, "live, in order");
-    // the run's and the backfill run's open chunks may be held besides
-    assert!(held <= eventfull_store::CHUNKS_HELD_MAX + 2, "live: held {held}");
+    assert!(stats.bytes_held_max <= BUDGET + BUDGET / 4, "live: {stats:?}");
     w.finish().expect("finish");
     store.close().expect("close");
-    let (got, held) = read_all(&open(root.path(), 2));
+    let store = open_with_read_bytes(root.path(), 2, BUDGET);
+    let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want, "from the files, in order");
-    assert!(held <= eventfull_store::CHUNKS_HELD_MAX, "files: held {held}");
-    assert!(
-        held >= eventfull_store::CHUNKS_HELD_MAX / 2,
-        "the overlap is deep enough to reach the bound: {held}"
-    );
+    assert!(stats.bytes_held_max <= BUDGET + BUDGET / 4, "files: {stats:?}");
+    assert!(stats.bytes_held_max >= BUDGET / 2, "the overlap is deep enough to reach the bound: {stats:?}");
+    let depth = store.timeline().expect("timeline").track(track_id()).expect("track").overlap_depth();
+    assert!(depth > 100, "the track says how deep: {depth}");
+}
+
+/// 1000 backfill chunks over one range: with the default budget a read decodes each chunk it reaches once, and only
+/// the items it gives; a small range decodes the items in it, not the chunks' others.
+#[test]
+fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let (w, want) = deeply_overlapping(&store, EventsDef::INSTANTS, 8000);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    store.set_current(main).expect("current");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.clone();
+    let chunks = RunReader::open(&backfill, ReadMode::Prefix).expect("open").events.chunks(track_id()).len();
+    assert!(chunks >= 1000, "{chunks} backfill chunks");
+
+    let (got, stats) = read_starts(&store, None);
+    assert_eq!(got, want);
+    assert_eq!(stats.items, want.len() as u64);
+    assert_eq!(stats.items_decoded, stats.items, "each item decoded once: {stats:?}");
+    assert!(stats.chunk_decodes <= chunks as u64 + 130, "each chunk decoded once: {stats:?}");
+
+    let range = span(50_000, 50_200);
+    let (got, stats) = read_starts(&store, Some(range));
+    let inside: Vec<i64> = want.iter().copied().filter(|s| (50_000..50_200).contains(s)).collect();
+    assert_eq!(got, inside);
+    assert_eq!(stats.items_decoded, stats.items, "only the items in range decoded: {stats:?}");
+    assert!(stats.chunk_decodes <= chunks as u64 + 2, "{stats:?}");
 }

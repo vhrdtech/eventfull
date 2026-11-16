@@ -243,9 +243,11 @@ fn newest_item(events: &ChainReader<PieceFiles>, track: TrackId) -> Result<Optio
     let Some(last) = events.chunks(track).last() else {
         return Ok(None);
     };
-    let mut items = Vec::new();
-    events.chunk_items(last, None, &mut items)?;
-    Ok(items.pop())
+    // a chunk that doesn't read gives none, as no chunk would
+    Ok(events
+        .chunk_columns(last, 0, None, &|_| true)?
+        .ok()
+        .and_then(|c| c.len().checked_sub(1).map(|i| c.item(i))))
 }
 
 /// The describe records of the chain in `dir`, each once: of its newest piece whose describe set reads whole and

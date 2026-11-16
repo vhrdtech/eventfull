@@ -20,8 +20,8 @@ use ww_tape::Block;
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, TrackSnapshot};
-use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owns_all, touches};
-use crate::read::{ChunkRef, Damage, EventItem, RunReader, read_items};
+use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owner_at, owns_all, touches};
+use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
 
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
 pub const RUN_READERS_MAX: usize = 256;
@@ -80,6 +80,8 @@ pub(crate) struct ChunkOrder<C> {
     reach: Vec<i64>,
     /// Past the latest end and the last start of every chunk
     end: Option<i64>,
+    /// The most chunks whose starts share one tick
+    depth: usize,
 }
 
 impl<C: ChunkTicks> ChunkOrder<C> {
@@ -108,7 +110,30 @@ impl<C: ChunkTicks> ChunkOrder<C> {
                 end.max(last.saturating_add(1))
             })
             .max();
-        ChunkOrder { chunks, reach, end }
+        // each chunk holds starts from its first to its last tick: +1 there, -1 past it, ends before starts
+        let mut edges: Vec<(i64, i8)> = Vec::with_capacity(chunks.len() * 2);
+        for c in &chunks {
+            let (first, last, _, _) = c.ticks();
+            edges.push((first, 1));
+            edges.push((last.max(first).saturating_add(1), -1));
+        }
+        edges.sort_unstable();
+        let (mut at, mut depth) = (0usize, 0usize);
+        for (_, d) in edges {
+            if d > 0 {
+                at += 1;
+                depth = depth.max(at);
+            } else {
+                at -= 1;
+            }
+        }
+        ChunkOrder { chunks, reach, end, depth }
+    }
+
+    /// The most chunks whose starts share one tick: 1 for chunks that follow each other (2 where a tick's items
+    /// were cut into two), more where they overlap; 0 for none. A merge holds that many chunks of the track there.
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
     }
 
     /// The chunks, in order of first tick, then first item.
@@ -275,6 +300,14 @@ impl Source {
         spans.into_iter().reduce(TickSpan::hull)
     }
 
+    /// The most sealed chunks of this source whose starts share one tick ([ChunkOrder::depth]).
+    pub(crate) fn overlap_depth(&self) -> usize {
+        match self {
+            Source::Snap { track, .. } => track.sealed.by_start().depth(),
+            Source::Chain { order, .. } => order.depth(),
+        }
+    }
+
     /// This source's parts that overlap `range` and that run `slot` of `owned` owns some starts of, as a stream.
     pub(crate) fn stream(&self, slot: usize, range: Option<TickSpan>, owned: Arc<[Owned]>) -> Box<dyn PartStream> {
         let filter = Arc::new(Filter { range, owned, slot });
@@ -353,10 +386,11 @@ impl Filter {
         }
     }
 
-    fn keep(&self, items: &mut Vec<EventItem>, first: i64, last: i64) {
-        if !owns_all(&self.owned, self.slot, first, last) {
-            keep_owned(items, &self.owned, self.slot);
-        }
+    /// Whether an item starting at a tick shows, of a part whose items start from `first` to `last`: its run owns
+    /// the tick.
+    fn shows(&self, first: i64, last: i64) -> impl Fn(i64) -> bool + '_ {
+        let all = owns_all(&self.owned, self.slot, first, last);
+        move |t| all || owner_at(&self.owned, t).and_then(|i| self.owned.get(i)).is_some_and(|o| o.run == self.slot)
     }
 
     /// The open items `open`, numbered from `first_ordinal`, as a part.
@@ -364,8 +398,14 @@ impl Filter {
         let (f, l, _) = open_bounds(open).expect("an open part holds items");
         let mut items = Vec::new();
         open.items(first_ordinal, self.range, &mut items);
-        self.keep(&mut items, f, l);
-        Loaded::Items { items, provisional: true, again: None }
+        if !owns_all(&self.owned, self.slot, f, l) {
+            keep_owned(&mut items, &self.owned, self.slot);
+        }
+        Loaded::Items {
+            items: ItemColumns::from_items(items, 0),
+            provisional: true,
+            again: None,
+        }
     }
 }
 
@@ -384,21 +424,19 @@ fn open_first(sealed: Option<i64>, open: Option<i64>) -> bool {
 
 /// A sealed chunk of a snapshot read through `cache` as a part, decoded again the same way when let go.
 fn snap_chunk(cache: &Arc<ChunkCache>, c: &ChunkLoc, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
-    let read = |cache: &ChunkCache, c: &ChunkLoc, filter: &Filter| -> Result<Loaded, StoreError> {
+    let read = |cache: &ChunkCache, c: &ChunkLoc, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
         let Some(bytes) = cache.chunk(c)? else {
             let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
             return Ok(filter.damaged(c.first_tick, c.last_tick, damage));
         };
         let block = Block::read(&bytes).map_err(StoreError::Block)?;
-        let mut items = Vec::new();
-        read_items(&block, 0, filter.range, &mut items)?;
-        filter.keep(&mut items, c.first_tick, c.last_tick);
+        let items = decode_items(&block, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
         Ok(Loaded::Items { items, provisional: false, again: None })
     };
-    let mut loaded = read(cache, c, filter)?;
+    let mut loaded = read(cache, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
         let (cache, c, filter) = (Arc::clone(cache), c.clone(), Arc::clone(filter));
-        *again = Some(Box::new(move || read(&cache, &c, &filter)));
+        *again = Some(Box::new(move |from| read(&cache, &c, &filter, from)));
     }
     Ok(loaded)
 }
@@ -490,20 +528,17 @@ impl PartStream for SnapStream {
 
 /// A chunk of a run's files as a part, decoded again the same way when let go.
 fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
-    let read = move |index: &RunIndex, c: &ChunkRef, filter: &Filter| -> Result<Loaded, StoreError> {
-        let mut items = Vec::new();
-        Ok(match index.reader.chain_of(track).chunk_items(c, filter.range, &mut items)? {
-            Some(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
-            None => {
-                filter.keep(&mut items, c.first_tick, c.last_tick);
-                Loaded::Items { items, provisional: false, again: None }
-            }
+    let read = move |index: &RunIndex, c: &ChunkRef, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
+        let shows = filter.shows(c.first_tick, c.last_tick);
+        Ok(match index.reader.chain_of(track).chunk_columns(c, from, filter.range, &shows)? {
+            Err(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
+            Ok(items) => Loaded::Items { items, provisional: false, again: None },
         })
     };
-    let mut loaded = read(index, c, filter)?;
+    let mut loaded = read(index, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
         let (index, c, filter) = (Arc::clone(index), *c, Arc::clone(filter));
-        *again = Some(Box::new(move || read(&index, &c, &filter)));
+        *again = Some(Box::new(move |from| read(&index, &c, &filter, from)));
     }
     Ok(loaded)
 }

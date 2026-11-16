@@ -329,11 +329,17 @@ the note says so.
   takes items in order of start only (`events.rs`). The run's own tracks stay strictly ordered. A live track's
   `ChunkList` says whether its chunks overlap and sorts them by start once per snapshot for a read; streams give a
   run's open items where their first start falls (`parts.rs`). `TrackSnapshot::items` and `ChainReader::items` read
-  overlapping chunks in order of first start and sort: at a bad chunk they give the items starting before it. The merge holds at most `CHUNKS_HELD_MAX` sealed
-  chunks decoded, plus one open chunk per source: past it the chunk whose next item comes last is let go, its place
-  kept, and decoded again when due (`merge.rs`). Nested backfill runs written by v0.10.x still read (`timeline.rs`).
+  overlapping chunks in order of first start and sort: at a bad chunk they give the items starting before it. A merge
+  decodes a sealed chunk once, from its first item that may show (ww_tape's lower bound where the ends allow), as
+  columns, and makes each item when it hands it out. It holds at most about `StoreOptions::read_bytes_max` (256 MiB
+  by default) decoded: past it the chunk whose next item comes last is let go, its place kept, and decoded again
+  from there when due (`merge.rs`, `read.rs` `decode_items`). `Cursor::stats` counts chunk decodes, items decoded
+  and bytes held; `TimelineTrack::overlap_depth` says how deep a track's chunks overlap. Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
-  stays within the bound (`tests/it/timeline.rs`). `eventfull_benchmarks store-live` shows the ordered path
+  stays within the byte budget, and 1000 overlapping chunks decode each item once, for all and for a small range
+  (`tests/it/timeline.rs`). `eventfull_benchmarks store-overlap`, 1 M items and 1 M late ones (overlap depth 244):
+  132 ns per item with the default budget, one decode per chunk, against 104 ns straightened; a 4 MiB budget decodes
+  chunks again (0.22 decodes per item, 46 us per item). `eventfull_benchmarks store-live` shows the ordered path
   unchanged: append time per item equal to main's within run-to-run noise. `Store::straighten`, a call the application makes on the
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
