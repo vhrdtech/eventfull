@@ -37,10 +37,16 @@ pub const LAYERS_MAX: usize = 64;
 pub const POINTER_TRACKS_MAX: usize = 4096;
 /// Most runs one collection entry, and most runs or pointers one snapshot entry, names.
 pub const ENTRY_ITEMS_MAX: usize = 4096;
-/// Most clocks one extent names; an entry with more is damage, a run with more journals no extent.
-pub const EXTENT_CLOCKS_MAX: usize = 64;
+/// Most clocks one extent names when read, whatever the settings of the store that wrote it: an entry with more is
+/// damage. A store journals extents of at most [StoreOptions::extent_clocks_max](crate::StoreOptions), up to this.
+pub const EXTENT_CLOCKS_MAX: usize = 65_536;
+/// Default of [StoreOptions::extent_clocks_max](crate::StoreOptions): a run with more clocks journals no extent.
+pub const EXTENT_CLOCKS_DEFAULT: usize = 4096;
 /// Most runs one times entry names.
 pub const TIMES_RUNS_MAX: usize = 256;
+/// Most bytes of the runs of one times entry gc writes: they are split by bytes, at most [TIMES_RUNS_MAX] each. One
+/// run's times with an extent of [EXTENT_CLOCKS_MAX] clocks take about 2 MiB, so every run fits one entry.
+pub const TIMES_ENTRY_BYTES_MAX: usize = 16 << 20;
 /// Largest lamport taken from a file: far more entries than any root holds, far from where a counter wraps.
 pub const LAMPORT_MAX: u64 = 1 << 62;
 
@@ -501,9 +507,20 @@ impl JournalState {
         for part in runs.chunks(ENTRY_ITEMS_MAX) {
             out.push(JournalKindOwned::Snapshot { pointers: Vec::new(), runs: part.to_vec() });
         }
-        let times: Vec<RunTimesOwned> = self.times.values().cloned().collect();
-        for part in times.chunks(TIMES_RUNS_MAX) {
-            out.push(JournalKindOwned::Times { runs: part.to_vec() });
+        let mut part: Vec<RunTimesOwned> = Vec::new();
+        let mut bytes = 0;
+        for t in self.times.values() {
+            // an entry that doesn't encode fails the journal write that follows, with its cause
+            let len = t.to_ww_bytes_owned().map_or(0, |b| b.len());
+            if !part.is_empty() && (part.len() == TIMES_RUNS_MAX || bytes + len > TIMES_ENTRY_BYTES_MAX) {
+                out.push(JournalKindOwned::Times { runs: std::mem::take(&mut part) });
+                bytes = 0;
+            }
+            bytes += len;
+            part.push(t.clone());
+        }
+        if !part.is_empty() {
+            out.push(JournalKindOwned::Times { runs: part });
         }
         out
     }
@@ -526,6 +543,36 @@ mod tests {
             tracks: vec![TrackId(track)],
             layers: runs.iter().map(|r| Layer { run: id(*r), range: None }).collect(),
         }
+    }
+
+    #[test]
+    fn times_are_split_by_bytes_and_read_back_whole() {
+        let span = |i: u64| eventfull_time::ClockSpan {
+            clock: eventfull_time::ClockKey(i),
+            span: eventfull_time::TickSpan::new(eventfull_time::Tick(-(i as i64) << 36), eventfull_time::Tick((i as i64 + 1) << 36))
+                .expect("ordered"),
+        };
+        let mut s = JournalState::default();
+        // fewer runs than an entry holds by count: a split comes from the bytes
+        for r in 0..250u64 {
+            let run = RunId { record: [(r % 256) as u8; 16], nonce: r };
+            let spans: Vec<_> = (0..EXTENT_CLOCKS_DEFAULT as u64).map(|i| span(i * 7919 + r)).collect();
+            s.apply(1, stamp(r + 1, 1, r), JournalKindOwned::Extent { run, covers: None, spans });
+        }
+        let entries = s.snapshot_entries();
+        let times: Vec<&JournalKindOwned> = entries.iter().filter(|e| matches!(e, JournalKindOwned::Times { .. })).collect();
+        assert!(times.len() > 1, "{} entries", times.len());
+        let mut back = JournalState::default();
+        for (i, e) in entries.iter().enumerate() {
+            let JournalKindOwned::Times { runs } = e else { continue };
+            assert!(runs.len() <= TIMES_RUNS_MAX);
+            let bytes: usize = runs.iter().map(|t| t.to_ww_bytes_owned().expect("encodes").len()).sum();
+            assert!(bytes <= TIMES_ENTRY_BYTES_MAX, "{bytes} bytes");
+            let entry = JournalEntryOwned { wall: eventfull_time::Tick(0), lamport: 1000, kind: e.clone() };
+            assert!(within_limits(&entry), "a reader takes it");
+            back.apply(2, stamp(1000, 2, i as u64), e.clone());
+        }
+        assert_eq!(back.times, s.times, "every run's extent, whole");
     }
 
     #[test]

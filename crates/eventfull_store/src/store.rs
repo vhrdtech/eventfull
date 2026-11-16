@@ -85,6 +85,10 @@ pub struct StoreOptions {
     pub open_files_max: NonZeroUsize,
     /// When the journal is synced to disk.
     pub journal_sync: SyncPolicy,
+    /// Most clocks of a run whose extent the store journals at its finish, up to
+    /// [EXTENT_CLOCKS_MAX](crate::journal::EXTENT_CLOCKS_MAX): a run with more journals none, and its hole, once its
+    /// files are gone, is every tick. Readers take extents up to that fixed maximum, whatever this says.
+    pub extent_clocks_max: usize,
 }
 
 impl Default for StoreOptions {
@@ -96,6 +100,7 @@ impl Default for StoreOptions {
             chunk_cache_bytes: CHUNK_CACHE_BYTES_DEFAULT,
             open_files_max: OPEN_FILES_MAX,
             journal_sync: SyncPolicy::EveryBlocks(1),
+            extent_clocks_max: crate::journal::EXTENT_CLOCKS_DEFAULT,
         }
     }
 }
@@ -1002,7 +1007,7 @@ impl Inner {
                 }
             }
         }
-        if hulls.len() > crate::journal::EXTENT_CLOCKS_MAX {
+        if hulls.len() > self.options.extent_clocks_max.min(crate::journal::EXTENT_CLOCKS_MAX) {
             return None;
         }
         let spans = hulls

@@ -439,17 +439,14 @@ fn under_a_lost_run(root: &std::path::Path, store: &Store, old: RunId, run: RunI
     read(&open(root, 9).timeline().expect("timeline"), Some(span(0, 30)))
 }
 
-#[test]
-fn a_run_with_more_clocks_than_an_extent_holds_journals_none() {
-    let root = tempfile::tempdir().expect("scratch");
-    let store = open(root.path(), 1);
-    let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
-    let mut w = common::W::new(store.begin_run(&record(2, None), options(4, 0)).expect("begin"));
+/// A finished run of record `seed` with track `rx` holding an item at 20 on the host clock, and `more` clocks with
+/// smaller keys than the host's, each with a track holding an item at 1.
+fn write_clocks(store: &Store, seed: u64, more: u32) -> RunId {
+    let mut w = common::W::new(store.begin_run(&record(seed, None), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
     w.push(1, Tick(20), Tick(20), 0, b"h").expect("push");
-    // 64 more clocks with smaller keys than the host's, each with an item: the host's clock would be left out
-    for n in 0..eventfull_store::journal::EXTENT_CLOCKS_MAX as u32 {
+    for n in 0..more {
         w.add_clock(&common::clock(eventfull_time::ClockKey(u64::from(n) + 1), &format!("c{n}")))
             .expect("clock");
         w.add_events_track(&common::track(n + 2, n + 2, &format!("t{n}"), "a", SPANS)).expect("track");
@@ -457,6 +454,51 @@ fn a_run_with_more_clocks_than_an_extent_holds_journals_none() {
     }
     let run = w.dir().id();
     w.finish().expect("finish");
+    run
+}
+
+/// How many clocks the extent of `run` names in any journal entry: its own or a compacted times entry.
+fn extent_clocks(store: &Store, run: RunId) -> Option<usize> {
+    store.journal().expect("journal").sessions.values().flatten().find_map(|e| match &e.kind {
+        JournalKindOwned::Extent { run: r, spans, .. } if *r == run => Some(spans.len()),
+        JournalKindOwned::Times { runs } => runs.iter().find(|t| t.run == run).and_then(|t| t.extent.as_ref()).map(|x| x.spans.len()),
+        _ => None,
+    })
+}
+
+#[test]
+fn runs_with_many_clocks_journal_their_extent_through_gc_compaction() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let some = write_clocks(&store, 2, 64);
+    let many = write_clocks(&store, 3, eventfull_store::journal::EXTENT_CLOCKS_DEFAULT as u32 - 1);
+    assert_eq!(extent_clocks(&store, some), Some(65));
+    assert_eq!(extent_clocks(&store, many), Some(eventfull_store::journal::EXTENT_CLOCKS_DEFAULT));
+    store.close().expect("close");
+    // a second session's entry, then gc compacts both journals into its own times entries
+    let store = open(root.path(), 2);
+    let other = write(&store, &record(4, None), &[1, 2]);
+    store.delete(other).expect("delete");
+    store.gc().expect("gc");
+    let entries = store.journal().expect("journal");
+    assert_eq!(entries.sessions.keys().copied().collect::<Vec<_>>(), [2], "compacted into one file");
+    assert!(
+        entries.sessions[&2].iter().all(|e| !matches!(e.kind, JournalKindOwned::Extent { .. })),
+        "no extent entry left"
+    );
+    store.close().expect("close");
+    let store = open(root.path(), 3);
+    assert_eq!(extent_clocks(&store, some), Some(65), "from the compacted times entry");
+    assert_eq!(extent_clocks(&store, many), Some(eventfull_store::journal::EXTENT_CLOCKS_DEFAULT));
+}
+
+#[test]
+fn a_run_with_more_clocks_than_an_extent_holds_journals_none() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), StoreOptions { extent_clocks_max: 8, ..session(1) }).expect("open");
+    let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
+    // 8 more clocks with smaller keys than the host's, each with an item: the host's clock would be left out
+    let run = write_clocks(&store, 2, 8);
     assert!(!journaled_extent(&store, 1, run), "an extent without every clock would under-claim");
     assert!(journaled_extent(&store, 1, old));
     let r = under_a_lost_run(root.path(), &store, old, run);
