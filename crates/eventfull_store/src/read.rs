@@ -199,11 +199,11 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
     StoreError::Read(Box::new(SourceFailure(e)))
 }
 
-/// What pass one found of a piece in [ReadMode::Prefix]: its index entries and its first whole describe set.
+/// What pass one found of a piece in [ReadMode::Prefix]: its index entries and its current describe set.
 pub(crate) struct PieceFound {
     entries: Vec<IndexEntry>,
-    /// The head's describe set, or the writer's copy of it when a block of the head's is damaged: offsets in the
-    /// piece and the blocks; empty when no set reads whole.
+    /// The newest whole describe set with the whole additions after it, as ww_tape reads it: offsets in the piece and
+    /// the blocks; empty when no set reads whole.
     describe: Vec<(u64, Vec<u8>)>,
 }
 
@@ -740,7 +740,7 @@ where
                     // damage in every copy of the set leaves it empty: the piece's own describe blocks then
                     // stop the read where they are bad
                     let describe = t.describe_set(piece).unwrap_or_default();
-                    entries.push(Some(PieceFound { entries: e, describe }));
+                    entries.push(Some(PieceFound { entries: e, describe: describe.blocks }));
                 }
                 Err(_) => {
                     // an index that doesn't read: the piece gives nothing after its head
@@ -762,8 +762,8 @@ pub(crate) struct Taken<'a> {
 }
 
 /// The chunk, describe and record blocks a piece's index lists, up to a describe or record block that doesn't read;
-/// the piece's first whole describe set first, so a damaged block of the head's set is read from its copy. Each chunk
-/// block's entry goes to `chunk`.
+/// the piece's current describe set first, so a damaged block of the head's set is read from a copy. Each chunk block's
+/// entry goes to `chunk`.
 pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -780,8 +780,14 @@ where
         take_describe(into.described, into.records, &block)?;
     }
     let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
-    // a bad block before the set taken is of a set its copy replaces: the read goes on past it
-    let set_from = found.describe.first().map_or(0, |(o, _)| *o);
+    // a bad describe block in the head, before the first data block, is of the set a copy replaces: the read goes on
+    // past it
+    let data_from = found
+        .entries
+        .iter()
+        .find(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series | BlockKind::Records))
+        .map_or(u64::MAX, |e| e.offset);
+    let head_replaced = !found.describe.is_empty();
     let mut buf = Vec::new();
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
@@ -799,7 +805,7 @@ where
         src.read_at(offset, &mut buf).map_err(source_err)?;
         let Ok(block) = Block::read(&buf) else {
             into.damage.push(Damage { source, offset, len: u64::from(e.len) });
-            if e.kind == BlockKind::Describe && e.offset < set_from {
+            if e.kind == BlockKind::Describe && head_replaced && e.offset < data_from {
                 continue;
             }
             // a prefix read takes nothing of the piece past a bad block

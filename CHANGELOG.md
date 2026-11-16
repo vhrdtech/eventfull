@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Builds on wire_weaver 3ae06ffdc (ww_tape STD-132); prefix reads stop at damage as before (CORE-19).
+
 ## [0.11.0] - 2026-11-16
 
 ### Added
