@@ -165,7 +165,7 @@ impl SeriesTrack {
         let track = self.number;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
         let lanes = self.open.as_any_mut().downcast_mut::<SeriesOpen<T>>().ok_or(bad(ItemRule::WrongSampleType))?.lanes;
-        if values.len() % lanes != 0 {
+        if !values.len().is_multiple_of(lanes) {
             return Err(bad(ItemRule::NotWholeFrames));
         }
         let mut rest = values;

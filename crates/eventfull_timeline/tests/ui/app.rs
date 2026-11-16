@@ -255,7 +255,9 @@ pub mod image_like {
         /// How many pixels satisfy `f`.
         pub fn count(&self, f: impl Fn(Color32) -> bool) -> usize {
             self.0
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| f(Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])))
                 .count()
         }

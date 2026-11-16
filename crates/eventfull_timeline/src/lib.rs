@@ -577,13 +577,13 @@ fn paint_event_inner(
     // };
 
     if paint_cx.response.double_clicked() {
-        if let Some(mouse_pos) = paint_cx.response.interact_pointer_pos() {
-            if rect.contains(mouse_pos) {
-                // options
-                //     .scope_name_filter
-                //     .set_filter(scope_details.name().to_string());
-                debug!("Set filter");
-            }
+        if let Some(mouse_pos) = paint_cx.response.interact_pointer_pos()
+            && rect.contains(mouse_pos)
+        {
+            // options
+            //     .scope_name_filter
+            //     .set_filter(scope_details.name().to_string());
+            debug!("Set filter");
         }
     } else if is_hovered && paint_cx.response.clicked() {
         // options.zoom_to_relative_ns_range = Some((

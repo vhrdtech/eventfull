@@ -106,15 +106,13 @@ pub fn repeating_sequences(src: &Track, dst: &mut Track, depth: usize, propagate
         }
         // println!("history: {history:?} current state: {state:?}\n");
     }
-    if let State::PotentialMatch { acc_range, idx, acc_flags, matched } = state {
-        if matched {
-            if let Some(h) = history.get(idx) {
-                let data = if is_dst_unit { &[] } else { h.data.as_slice() };
-                let flags = if propagate_flags { acc_flags } else { 0 };
-                dst.insert(acc_range, data, flags);
-            }
-            // println!("final emit");
-        }
+    if let State::PotentialMatch { acc_range, idx, acc_flags, matched } = state
+        && matched
+        && let Some(h) = history.get(idx)
+    {
+        let data = if is_dst_unit { &[] } else { h.data.as_slice() };
+        let flags = if propagate_flags { acc_flags } else { 0 };
+        dst.insert(acc_range, data, flags);
     }
 }
 

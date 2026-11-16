@@ -137,7 +137,7 @@ pub fn periodic_gaps(n: usize, seed: u64, period: i64, gap_every: u64) -> Worklo
     while starts.len() < n {
         starts.push(k * period);
         k += 1;
-        if gap_every > 0 && r.next_u64() % gap_every == 0 {
+        if gap_every > 0 && r.next_u64().is_multiple_of(gap_every) {
             k += r.range(1, 10);
         }
     }

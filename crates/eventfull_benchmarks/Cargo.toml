@@ -5,7 +5,7 @@ authors.workspace = true
 edition.workspace = true
 version.workspace = true
 # AVX-512 intrinsics (simd_avx512.rs) are stable since 1.89; no consumer builds this crate
-rust-version = "1.89"
+rust-version.workspace = true
 include.workspace = true
 publish = false
 

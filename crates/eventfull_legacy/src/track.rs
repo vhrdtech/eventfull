@@ -191,11 +191,11 @@ impl Track {
     /// In case of a primitive type being stored, value must be of the same and correct length for each event,
     /// otherwise insert will be ignored.
     pub fn insert(&mut self, range: RangeInclusive<Instant>, value: &[u8], set_flags: u32) {
-        if let Some(primitive_len) = self.header.ty.fixed_len() {
-            if primitive_len != value.len() {
-                self.stats.insert_errors += 1;
-                return;
-            }
+        if let Some(primitive_len) = self.header.ty.fixed_len()
+            && primitive_len != value.len()
+        {
+            self.stats.insert_errors += 1;
+            return;
         }
         self.stats.data_size_bytes += value.len();
         self.stats.event_count += 1;
