@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-16
+
 ### Added
 
 - `StoreOptions::read_alloc_bytes_max`: a timeline read allocates at most about this many bytes, buffers included, default 256 MiB (CORE-71).
@@ -36,16 +38,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** a v0.11 build takes an extent of over 64 clocks as damage: its journal is unsure, gc refuses (CORE-70).
 - **Breaking:** a v0.11 build takes `JournalKind::Straightened` as unknown: its gc refuses while a straightened run lives (CORE-71).
 
+### Removed
+
+- **Breaking:** `Cursor::chunks_held_max`: `Cursor::stats` gives `parts_held_max` and `bytes_held_max` (CORE-71).
+- **Breaking:** `ItemRule::TooLate` and `BACKFILL_DEPTH_MAX`: no item is too late. Nested v0.10.x backfill runs still read (CORE-71).
+
 ### Fixed
 
 - A deterministic rerun of a collected run reads its own files, not those this process kept open (CORE-71).
 - A recovered backfill run's sticky record is its newest start, not its last-sealed item (CORE-71).
 - `Store::set_current` and `set_pointer` take a run's series tracks that have chains of their own (CORE-66).
-
-### Removed
-
-- **Breaking:** `Cursor::chunks_held_max`: `Cursor::stats` gives `parts_held_max` and `bytes_held_max` (CORE-71).
-- **Breaking:** `ItemRule::TooLate` and `BACKFILL_DEPTH_MAX`: no item is too late. Nested v0.10.x backfill runs still read (CORE-71).
 
 ## [0.11.2] - 2026-11-16
 
