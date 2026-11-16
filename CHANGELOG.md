@@ -32,6 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A recovered backfill run's sticky record is its newest start, not its last-sealed item (CORE-71).
 - `Store::set_current` and `set_pointer` take a run's series tracks that have chains of their own (CORE-66).
 
 ### Removed

@@ -238,9 +238,10 @@ fn shared_chain(
     Ok(shared)
 }
 
-/// The newest sealed item of events track `track`: the last item of its last chunk.
+/// The newest sealed item of events track `track`, by the writer's rule: the latest start, the later item of equal
+/// ones. The last item of the chunk whose last start is latest; a backfill run's last chunk may start earlier.
 fn newest_item(events: &ChainReader<PieceFiles>, track: TrackId) -> Result<Option<crate::EventItem>, StoreError> {
-    let Some(last) = events.chunks(track).last() else {
+    let Some(last) = events.chunks(track).iter().max_by_key(|c| (c.last_tick, c.first_item)) else {
         return Ok(None);
     };
     // a chunk that doesn't read gives none, as no chunk would
