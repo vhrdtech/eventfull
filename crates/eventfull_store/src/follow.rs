@@ -28,7 +28,7 @@ use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState, TrackKindOwned
 
 use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
-use crate::layout::{ResultDir, piece_files};
+use crate::layout::{ResultDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
 use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, take_describe, take_records};
@@ -187,7 +187,9 @@ impl ResultFollower {
     /// Walk piece `seq` from byte `from` to the end of its file now; None when it has no file yet.
     fn walk_piece(&mut self, seq: u64, from: u64) -> Result<Option<Walked>, StoreError> {
         let done = self.dir.join(piece_name(seq));
-        let Some(mut file) = open_either(&done)? else { return Ok(None) };
+        let Some(mut file) = open_piece(&done, |p| File::open(p)).map_err(crate::error::io("opening", &done))? else {
+            return Ok(None);
+        };
         let len = file.metadata().map_err(crate::error::io("reading the length of", &done))?.len();
         self.walk = Some(from);
         if len <= from {
@@ -330,20 +332,6 @@ fn first_piece(dir: &Path) -> Result<Option<u64>, StoreError> {
 fn piece_seq(path: &Path) -> Option<u64> {
     let name = path.file_name()?.to_str()?;
     name.get(..8)?.parse().ok()
-}
-
-/// The piece at `done` (its final name) or its partial file, whichever opens; None when neither is there.
-fn open_either(done: &Path) -> Result<Option<File>, StoreError> {
-    let partial = partial_name(done);
-    // renamed between the two opens: the final name is tried again
-    for path in [done, partial.as_path(), done] {
-        match File::open(path) {
-            Ok(f) => return Ok(Some(f)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(crate::error::io("opening", path)(e)),
-        }
-    }
-    Ok(None)
 }
 
 /// How the finished piece at `done` ended, by its tail; None when that doesn't read.

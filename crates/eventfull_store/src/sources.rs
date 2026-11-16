@@ -119,6 +119,11 @@ impl OpenFiles {
 
     /// The file at `path`, opened unless it is open already.
     pub(crate) fn get(&self, path: &Path) -> Result<Arc<PieceFile>, StoreError> {
+        self.get_io(path).map_err(io("opening a piece", path))
+    }
+
+    /// [Self::get] with the error as the file system gave it.
+    pub(crate) fn get_io(&self, path: &Path) -> std::io::Result<Arc<PieceFile>> {
         let evicted = {
             let mut open = self.lock();
             if let Some(at) = open.iter().position(|(p, _)| p == path) {
@@ -131,7 +136,7 @@ impl OpenFiles {
             if open.len() >= self.max_open { open.pop_front() } else { None }
         };
         drop(evicted);
-        let file = std::fs::File::open(path).map_err(io("opening a piece", path))?;
+        let file = std::fs::File::open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(PieceFile { file, live: Arc::clone(&self.live) });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);

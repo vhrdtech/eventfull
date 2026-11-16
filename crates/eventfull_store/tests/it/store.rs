@@ -288,3 +288,24 @@ fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
     assert_eq!(reading.snapshot().results[&id].tracks[&track_id()].len(), 12);
     w.finish().expect("finish");
 }
+
+#[test]
+fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");
+    let w = begin(&store, 1, 4);
+    let id = w.dir().id();
+    w.finish().expect("finish");
+    // a journal file of session 6 that points nowhere
+    std::os::unix::fs::symlink(root.path().join("gone"), root.path().join("journal").join(format!("{:016x}.wwt", 6))).expect("link");
+    let read = store.journal().expect("the other journals read");
+    assert_eq!(read.damage, [(6, 0)]);
+    assert_eq!(read.sessions[&6], []);
+    assert_eq!(
+        read.sessions[&5].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
+        [
+            JournalKindOwned::Started { result: id },
+            JournalKindOwned::Finished { result: id, complete: true }
+        ]
+    );
+}

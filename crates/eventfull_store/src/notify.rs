@@ -14,8 +14,8 @@ use eventfull_core::ResultId;
 use crate::error::StoreError;
 
 /// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block
-/// (an egui repaint request).
-pub type Waker = Box<dyn Fn() + Send + Sync>;
+/// (an egui repaint request). It runs with no lock of the hub held, so it may subscribe or add wakers.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Subscribers of a store.
 #[derive(Default)]
@@ -34,12 +34,11 @@ impl Hub {
         self.subscribers.read().expect("no panic holds the subscriber list")
     }
 
-    /// Raise every subscriber's flag.
+    /// Raise every subscriber's flag, after letting go of the list.
     pub fn raise(&self) {
-        for s in self.read().iter() {
-            if let Some(s) = s.upgrade() {
-                s.raise();
-            }
+        let subs: Vec<Arc<Signal>> = self.read().iter().filter_map(Weak::upgrade).collect();
+        for s in subs {
+            s.raise();
         }
     }
 
@@ -71,7 +70,8 @@ impl Signal {
         // a waiter checks the flag holding the lock: taking it here means it is either before its check or waiting
         drop(self.lock.lock().expect("no panic holds a signal's lock"));
         self.cv.notify_all();
-        for w in self.wakers.lock().expect("no panic holds the wakers").iter() {
+        let wakers = self.wakers.lock().expect("no panic holds the wakers").clone();
+        for w in wakers {
             w();
         }
     }
@@ -149,7 +149,7 @@ mod tests {
         assert!(s.take(), "a new subscriber starts raised");
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let w = Arc::clone(&woken);
-        s.on_raise(Box::new(move || {
+        s.on_raise(Arc::new(move || {
             w.fetch_add(1, Ordering::Relaxed);
         }));
         for _ in 0..1000 {
@@ -171,6 +171,25 @@ mod tests {
         // an hour: only the raise ends it
         assert!(s.wait(Duration::from_secs(3600)));
         t.join().expect("the raiser");
+    }
+
+    #[test]
+    fn a_waker_may_subscribe_and_add_wakers() {
+        let hub = Arc::new(Hub::default());
+        let s = hub.subscribe();
+        s.take();
+        let (h, me) = (Arc::clone(&hub), Arc::downgrade(&s));
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let m = Arc::clone(&made);
+        s.on_raise(Arc::new(move || {
+            m.lock().expect("not poisoned").push(h.subscribe());
+            if let Some(me) = me.upgrade() {
+                me.on_raise(Arc::new(|| {}));
+            }
+        }));
+        hub.raise();
+        assert_eq!(made.lock().expect("not poisoned").len(), 1);
+        assert_eq!(s.wakers.lock().expect("not poisoned").len(), 2);
     }
 
     #[test]

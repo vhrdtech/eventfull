@@ -7,18 +7,19 @@
 //! segments, not the chunks) and the open chunk (shared until the track changes). Queries on a [ResultSnapshot] take
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache] of chunk bytes as read.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_core::{ResultId, TrackId};
 use eventfull_time::TickSpan;
-use ww_tape::{Block, ByteSource, TrackDefOwned};
+use ww_tape::{Block, ByteSource, MAX_BLOCK_LEN, TrackDefOwned};
 
-use crate::error::StoreError;
+use crate::error::{StoreError, io};
+use crate::layout::open_piece;
 use crate::notify::{Attached, Notify};
 use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
-use crate::sources::OpenFiles;
+use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
 const SEGMENT_CHUNKS: usize = 1024;
@@ -37,14 +38,12 @@ pub struct PieceLoc {
 }
 
 impl PieceLoc {
-    /// The piece's path, finished or not, whichever is there.
-    fn path(&self) -> PathBuf {
+    /// The piece's file, finished or not, opened through `files`.
+    fn open(&self, files: &OpenFiles) -> Result<Arc<PieceFile>, StoreError> {
         let done = self.dir.join(ww_tape::piece::piece_name(self.seq));
-        if done.exists() {
-            done
-        } else {
-            ww_tape::writer::partial_name(&done)
-        }
+        open_piece(&done, |p| files.get_io(p))
+            .map_err(io("opening a piece", &done))?
+            .ok_or_else(|| io("opening a piece", &done)(std::io::ErrorKind::NotFound.into()))
     }
 }
 
@@ -68,28 +67,47 @@ impl ChunkLoc {
     }
 }
 
-/// A track's sealed chunks in order, as shared segments: appending copies only the last segment.
+/// A chunk in a [ChunkList], with how far in time it and every chunk before it reach.
+#[derive(Debug, Clone)]
+struct Listed {
+    /// The latest end or start of this chunk and every one before it
+    reach: i64,
+    loc: ChunkLoc,
+}
+
+/// A track's sealed chunks in order of start, as shared segments: appending copies only the last segment.
 #[derive(Debug, Clone, Default)]
 pub struct ChunkList {
-    segments: Vec<Arc<Vec<ChunkLoc>>>,
+    segments: Vec<Arc<Vec<Listed>>>,
 }
 
 impl ChunkList {
     pub(crate) fn push(&mut self, c: ChunkLoc) {
+        let before = self.segments.last().and_then(|s| s.last()).map_or(i64::MIN, |l| l.reach);
+        let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), loc: c };
         match self.segments.last_mut() {
-            Some(last) if last.len() < SEGMENT_CHUNKS => Arc::make_mut(last).push(c),
-            _ => self.segments.push(Arc::new(vec![c])),
+            Some(last) if last.len() < SEGMENT_CHUNKS => Arc::make_mut(last).push(l),
+            _ => self.segments.push(Arc::new(vec![l])),
         }
     }
 
     /// The chunks, in order.
     pub fn iter(&self) -> impl Iterator<Item = &ChunkLoc> {
-        self.segments.iter().flat_map(|s| s.iter())
+        self.segments.iter().flat_map(|s| s.iter()).map(|l| &l.loc)
+    }
+
+    /// The chunks from the first that holds an item reaching `tick` or later, in order: found by binary search.
+    pub fn reaching(&self, tick: i64) -> impl Iterator<Item = &ChunkLoc> {
+        let seg = self.segments.partition_point(|s| s.last().is_some_and(|l| l.reach < tick));
+        let at = self.segments.get(seg).map_or(0, |s| s.partition_point(|l| l.reach < tick));
+        let first = self.segments.get(seg).into_iter().flat_map(move |s| s.get(at..).unwrap_or_default());
+        let rest = self.segments.get(seg + 1..).unwrap_or_default().iter().flat_map(|s| s.iter());
+        first.chain(rest).map(|l| &l.loc)
     }
 
     /// Items in the sealed chunks.
     pub fn items(&self) -> u64 {
-        self.segments.last().and_then(|s| s.last()).map_or(0, ChunkLoc::end_item)
+        self.segments.last().and_then(|s| s.last()).map_or(0, |l| l.loc.end_item())
     }
 
     pub fn len(&self) -> usize {
@@ -281,7 +299,9 @@ pub struct TrackSnapshot {
     pub id: TrackId,
     pub number: u32,
     pub sealed: ChunkList,
-    /// Items after the sealed ones, sorted by start; their ordinals follow the sealed items and are final once sealed.
+    /// Items after the sealed ones, sorted by start. Their ordinals follow the sealed items and are provisional: an
+    /// item that comes later with an earlier start goes before them and moves them up by one. An ordinal below
+    /// [Self::sealed_items] is final.
     pub open: Arc<OpenChunk>,
     /// Changes of the track up to this snapshot.
     pub version: u64,
@@ -297,11 +317,21 @@ impl TrackSnapshot {
         self.len() == 0
     }
 
+    /// Items in sealed chunks: an item's ordinal is final when below this, provisional when not.
+    pub fn sealed_items(&self) -> u64 {
+        self.sealed.items()
+    }
+
     /// Items overlapping `range` (all of them for None), in order: the sealed chunks', read through `cache`, then the
-    /// open ones. Stops at the first chunk that doesn't read and says which.
+    /// open ones, whose ordinals are provisional ([Self::open]). Stops at the first chunk that doesn't read and says
+    /// which.
     pub fn items(&self, range: Option<TickSpan>, cache: &ChunkCache) -> Result<ItemsRead, StoreError> {
         let mut items = Vec::new();
-        for c in self.sealed.iter() {
+        let chunks: Box<dyn Iterator<Item = &ChunkLoc>> = match range {
+            Some(r) => Box::new(self.sealed.reaching(r.start().0)),
+            None => Box::new(self.sealed.iter()),
+        };
+        for c in chunks {
             if let Some(r) = range {
                 if c.first_tick >= r.end().0 {
                     break;
@@ -420,10 +450,43 @@ type ChunkKey = (ResultId, u64, u64, u64);
 
 #[derive(Debug, Default)]
 struct CacheInner {
-    chunks: BTreeMap<ChunkKey, Arc<[u8]>>,
-    /// Least recently used first
-    order: VecDeque<ChunkKey>,
+    /// Each chunk's bytes and the use that last read them
+    chunks: BTreeMap<ChunkKey, (Arc<[u8]>, u64)>,
+    /// Chunks by their last use, least recent first
+    order: BTreeMap<u64, ChunkKey>,
+    /// Counts uses
+    uses: u64,
     bytes: usize,
+}
+
+impl CacheInner {
+    /// The bytes of `key` when cached, now used last.
+    fn hit(&mut self, key: &ChunkKey) -> Option<Arc<[u8]>> {
+        self.uses += 1;
+        let (bytes, used) = self.chunks.get_mut(key)?;
+        self.order.remove(used);
+        *used = self.uses;
+        self.order.insert(self.uses, *key);
+        Some(Arc::clone(bytes))
+    }
+
+    /// Keep `bytes` as chunk `key`, unless another reader did first (its bytes are returned then), and drop the least
+    /// recently used past `budget_bytes`.
+    fn insert(&mut self, key: ChunkKey, bytes: Arc<[u8]>, budget_bytes: usize) -> Arc<[u8]> {
+        if let Some(b) = self.hit(&key) {
+            return b;
+        }
+        self.bytes += bytes.len();
+        self.chunks.insert(key, (Arc::clone(&bytes), self.uses));
+        self.order.insert(self.uses, key);
+        while self.bytes > budget_bytes
+            && let Some((_, old)) = self.order.pop_first()
+        {
+            let (b, _) = self.chunks.remove(&old).expect("order and chunks hold the same keys");
+            self.bytes -= b.len();
+        }
+        bytes
+    }
 }
 
 impl ChunkCache {
@@ -445,38 +508,107 @@ impl ChunkCache {
         self.inner.lock().expect("a reader that panicked holding the cache leaves it in no state to trust")
     }
 
-    /// The bytes of chunk `c`'s block, read from its piece unless cached; None when they are not a good block.
+    /// The bytes of chunk `c`'s block, read from its piece unless cached; None when they are not a good block (one
+    /// longer than a block can be is not read).
     pub fn chunk(&self, c: &ChunkLoc) -> Result<Option<Arc<[u8]>>, StoreError> {
         let key = (c.piece.result, c.piece.chain, c.piece.seq, c.offset);
-        {
-            let mut inner = self.lock();
-            if let Some(bytes) = inner.chunks.get(&key).cloned() {
-                if let Some(at) = inner.order.iter().position(|k| *k == key) {
-                    inner.order.remove(at);
-                }
-                inner.order.push_back(key);
-                return Ok(Some(bytes));
-            }
+        if let Some(bytes) = self.lock().hit(&key) {
+            return Ok(Some(bytes));
         }
-        let file = self.files.get(&c.piece.path())?;
-        let mut buf = vec![0u8; c.len as usize];
+        let len = c.len as usize;
+        if len > MAX_BLOCK_LEN {
+            return Ok(None);
+        }
+        let file = c.piece.open(&self.files)?;
+        let mut buf = vec![0u8; len];
         file.read_at(c.offset, &mut buf).map_err(|e| StoreError::Read(Box::new(e)))?;
         drop(file);
         if Block::read(&buf).is_err() {
             return Ok(None);
         }
-        let bytes: Arc<[u8]> = Arc::from(buf);
-        let mut inner = self.lock();
-        inner.bytes += bytes.len();
-        inner.chunks.insert(key, Arc::clone(&bytes));
-        inner.order.push_back(key);
-        while inner.bytes > self.budget_bytes
-            && let Some(old) = inner.order.pop_front()
-        {
-            if let Some(b) = inner.chunks.remove(&old) {
-                inner.bytes -= b.len();
-            }
+        Ok(Some(self.lock().insert(key, Arc::from(buf), self.budget_bytes)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece() -> Arc<PieceLoc> {
+        Arc::new(PieceLoc {
+            result: ResultId { record: [1; 16], nonce: 0 },
+            chain: 0,
+            dir: PathBuf::from("/nonexistent"),
+            seq: 0,
+        })
+    }
+
+    fn chunk(at: u64, first_tick: i64, latest_end: i64) -> ChunkLoc {
+        ChunkLoc {
+            piece: piece(),
+            offset: at,
+            len: 64,
+            first_item: at,
+            count: 1,
+            first_tick,
+            last_tick: first_tick,
+            latest_end,
         }
-        Ok(Some(bytes))
+    }
+
+    #[test]
+    fn a_chunk_two_readers_read_is_held_and_counted_once() {
+        let mut c = CacheInner::default();
+        let key = (piece().result, 0, 0, 0);
+        let first = c.insert(key, Arc::from(vec![1u8; 10]), 100);
+        let second = c.insert(key, Arc::from(vec![2u8; 10]), 100);
+        assert_eq!(second, first, "the first reader's bytes are kept");
+        assert_eq!(c.bytes, 10);
+        assert_eq!((c.chunks.len(), c.order.len()), (1, 1));
+    }
+
+    #[test]
+    fn the_least_recently_used_chunk_goes_first() {
+        let mut c = CacheInner::default();
+        let key = |n| (piece().result, 0, 0, n);
+        c.insert(key(1), Arc::from(vec![0u8; 10]), 20);
+        c.insert(key(2), Arc::from(vec![0u8; 10]), 20);
+        assert!(c.hit(&key(1)).is_some());
+        c.insert(key(3), Arc::from(vec![0u8; 10]), 20);
+        assert!(c.hit(&key(2)).is_none(), "2 was used least recently");
+        assert!(c.hit(&key(1)).is_some());
+        assert!(c.hit(&key(3)).is_some());
+        assert_eq!(c.bytes, 20);
+    }
+
+    #[test]
+    fn a_chunk_longer_than_a_block_is_not_read() {
+        let cache = ChunkCache::new(1 << 20, OpenFiles::new(core::num::NonZeroUsize::MIN));
+        let mut c = chunk(0, 0, 0);
+        c.len = u32::MAX;
+        assert!(matches!(cache.chunk(&c), Ok(None)), "nothing is allocated or opened for it");
+    }
+
+    #[test]
+    fn the_chunks_reaching_a_tick_are_found_by_search() {
+        let mut list = ChunkList::default();
+        let mut chunks = Vec::new();
+        for i in 0..3000i64 {
+            // most chunks end soon after they start, some reach far
+            let end = if i % 97 == 0 { i * 10 + 5000 } else { i * 10 + 3 };
+            let c = chunk(i as u64, i * 10, end);
+            list.push(c.clone());
+            chunks.push(c);
+        }
+        for tick in (-10..31_000).step_by(7) {
+            let mut reach = i64::MIN;
+            let first = chunks.iter().position(|c| {
+                reach = reach.max(c.latest_end).max(c.last_tick);
+                reach >= tick
+            });
+            let want: Vec<u64> = first.map_or(Vec::new(), |f| chunks.get(f..).unwrap_or_default().iter().map(|c| c.offset).collect());
+            let got: Vec<u64> = list.reaching(tick).map(|c| c.offset).collect();
+            assert_eq!(got, want, "tick {tick}");
+        }
     }
 }

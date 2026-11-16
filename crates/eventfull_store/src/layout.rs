@@ -103,6 +103,20 @@ pub fn piece_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Open the piece whose final name is `done`, or its partial file: the final name, else the partial, else the final
+/// again (renamed between the two). None when neither is there.
+pub(crate) fn open_piece<T>(done: &Path, mut open: impl FnMut(&Path) -> std::io::Result<T>) -> std::io::Result<Option<T>> {
+    let partial = ww_tape::writer::partial_name(done);
+    for path in [done, partial.as_path(), done] {
+        match open(path) {
+            Ok(f) => return Ok(Some(f)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 /// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not.
 fn is_piece_name(name: &str) -> bool {
     let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"));
@@ -124,6 +138,27 @@ mod tests {
         assert_eq!(parse_result_dir_name("events"), None);
         assert_eq!(parse_series_dir_name("00000000000000ab"), Some(TrackId(0xab)));
         assert_eq!(parse_series_dir_name("events"), None);
+    }
+
+    #[test]
+    fn a_piece_renamed_between_two_opens_is_opened_by_its_final_name() {
+        let done = Path::new("00000003.wwt");
+        // the final name is not there yet, the partial is gone by the time it is opened
+        let mut tried = Vec::new();
+        let opened = open_piece(done, |p| {
+            tried.push(p.to_path_buf());
+            if tried.len() < 3 {
+                Err(std::io::ErrorKind::NotFound.into())
+            } else {
+                Ok(p.to_path_buf())
+            }
+        });
+        assert_eq!(opened.expect("opened"), Some(done.to_path_buf()));
+        assert_eq!(tried, [done.to_path_buf(), ww_tape::writer::partial_name(done), done.to_path_buf()]);
+        let none = open_piece(done, |_| Err::<(), _>(std::io::ErrorKind::NotFound.into()));
+        assert_eq!(none.expect("no error"), None);
+        let denied = open_piece(done, |_| Err::<(), _>(std::io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(denied.expect_err("not a missing file").kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]

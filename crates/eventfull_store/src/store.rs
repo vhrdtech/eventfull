@@ -538,7 +538,7 @@ impl Subscription {
 
     /// Run `f` on the writing thread at every change after a look (an egui repaint request); it must not block.
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
-        self.signal.on_raise(Box::new(f));
+        self.signal.on_raise(Arc::new(f));
     }
 
     fn changes(&mut self) -> Vec<Change> {
@@ -587,7 +587,8 @@ pub struct JournalRead {
     pub damage: Vec<(u64, u64)>,
 }
 
-/// Read every journal file in `dir`, finished or not.
+/// Read every journal file in `dir`, finished or not; a journal that doesn't read to its end is damage of its
+/// session, the others are read all the same.
 fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
     let mut out = JournalRead::default();
     for e in std::fs::read_dir(dir).map_err(io("listing the journal", dir))? {
@@ -601,7 +602,12 @@ fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
         else {
             continue;
         };
-        let file = std::fs::File::open(&path).map_err(io("opening a journal", &path))?;
+        let entries = out.sessions.entry(session).or_default();
+        // a journal that doesn't open is damage of its session, as one that stops reading is
+        let Ok(file) = std::fs::File::open(&path) else {
+            out.damage.push((session, 0));
+            continue;
+        };
         let mut blocks = FileBlocks::new(std::io::BufReader::new(file));
         let mut records = TrackRecords::new();
         // no events track: every record is the journal's
@@ -609,7 +615,12 @@ fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
         loop {
             match blocks.next_block() {
                 None => break,
-                Some(Ok(b)) if b.kind == BlockKind::Records => take_records(&described, &mut records, &mut log, &b)?,
+                Some(Ok(b)) if b.kind == BlockKind::Records => {
+                    if take_records(&described, &mut records, &mut log, &b).is_err() {
+                        out.damage.push((session, blocks.offset()));
+                        break;
+                    }
+                }
                 Some(Ok(_)) => {}
                 Some(Err(_)) => {
                     out.damage.push((session, blocks.offset()));
@@ -617,7 +628,6 @@ fn read_journals(dir: &Path) -> Result<JournalRead, StoreError> {
                 }
             }
         }
-        let entries = out.sessions.entry(session).or_default();
         for (_, item) in records.remove(&JOURNAL_TRACK).unwrap_or_default() {
             match JournalEntryOwned::from_ww_bytes_owned(&item) {
                 Ok(e) => entries.push(e),
