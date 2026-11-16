@@ -238,12 +238,20 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((s.events.clone(), s.series_left.clone()), (vec![track_id()], vec![series]));
-    let mut moved = [s.events.clone(), s.origins.clone()].concat();
-    moved.sort_unstable();
+    assert_eq!(store.set_current(s.run).expect("current"), s.events, "only the events tracks move");
+    assert_eq!(store.pointer(s.origins[0]).expect("pointer"), vec![], "an origin track takes no pointer");
+    assert!(
+        store.timeline().expect("timeline").tracks().all(|t| !s.origins.contains(&t)),
+        "nor is it a timeline track"
+    );
+    let layer = eventfull_core::Layer { run: s.run, range: None };
     assert_eq!(
-        store.set_current(s.run).expect("current"),
-        moved,
-        "only the events tracks and their origin tracks move"
+        refused(
+            store
+                .set_pointer(&[s.origins[0]], &[layer], eventfull_store::Aborted::Refuse)
+                .expect_err("an origin track")
+        ),
+        RunRefused::OriginTrack { run: s.run, track: s.origins[0] }
     );
     assert_eq!(store.pointer(series).expect("pointer")[0].run, main, "the series pointer stays on the run");
     let layer = eventfull_core::Layer { run: s.run, range: None };

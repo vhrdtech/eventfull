@@ -101,6 +101,9 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     })
 }
 
+/// What [Inner::read_checked] gives: the tracks that take a pointer, each track's clock, the origin tracks.
+type Readable = (BTreeSet<TrackId>, BTreeMap<TrackId, ClockKey>, BTreeSet<TrackId>);
+
 /// The runs a pointer names, held, and the clock of each of their tracks.
 #[derive(Default)]
 pub(crate) struct Checked {
@@ -112,7 +115,7 @@ impl Inner {
     /// The tracks of run `id`: of its files, and of its writer when this process writes it.
     pub(crate) fn tracks_of(&self, id: RunId) -> Result<BTreeSet<TrackId>, StoreError> {
         let _hold = self.holds.take(id)?;
-        let (mut tracks, _) = self.read_checked(id, Aborted::Allow)?;
+        let (mut tracks, _, _) = self.read_checked(id, Aborted::Allow)?;
         tracks.extend(self.live_tracks(id).unwrap_or_default());
         Ok(tracks)
     }
@@ -122,7 +125,10 @@ impl Inner {
         let mut held = Checked::default();
         for id in runs {
             held.holds.push(self.holds.take(*id)?);
-            let (mut has, mut clocks) = self.read_checked(*id, aborted)?;
+            let (mut has, mut clocks, origins) = self.read_checked(*id, aborted)?;
+            if let Some(track) = tracks.iter().find(|t| origins.contains(t)) {
+                return Err(StoreError::Runs(RunRefused::OriginTrack { run: *id, track: *track }));
+            }
             if let Some(live) = self.live_snapshot(*id) {
                 for t in live.tracks.values() {
                     has.insert(t.id);
@@ -162,9 +168,10 @@ impl Inner {
         Ok(())
     }
 
-    /// The tracks of run `id`'s files with the key of each one's clock, refused when it is not whole (a chain failed or missing, no chain holding
+    /// The tracks of run `id`'s files that take a pointer, the key of each track's clock and the origin tracks
+    /// ([StoreNote::OriginMap]), which take none; refused when it is not whole (a chain failed or missing, no chain holding
     /// its run record) and, unless `aborted` allows it, when a chain was aborted. The caller holds it.
-    fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<(BTreeSet<TrackId>, BTreeMap<TrackId, ClockKey>), StoreError> {
+    fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<Readable, StoreError> {
         let r = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()))?;
         if !r.failed.is_empty() || !r.missing.is_empty() || run_of(&r).is_none() {
             return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
@@ -197,6 +204,15 @@ impl Inner {
             ChainRef::Series(id) => Some(*id),
             ChainRef::Events | ChainRef::Unknown(_) => None,
         });
-        Ok((r.manifest.values().flatten().copied().chain(own).collect(), clocks))
+        let origins: BTreeSet<TrackId> = std::iter::once(&r.events)
+            .chain(r.series.values())
+            .flat_map(|c| c.described().notes.iter())
+            .filter_map(|n| match n {
+                StoreNote::OriginMap { map, .. } => Some(*map),
+                StoreNote::FloatSeries { .. } | StoreNote::Backfill { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
+            })
+            .collect();
+        let tracks = r.manifest.values().flatten().copied().chain(own).filter(|t| !origins.contains(t)).collect();
+        Ok((tracks, clocks, origins))
     }
 }

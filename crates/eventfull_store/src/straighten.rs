@@ -16,9 +16,10 @@
 //!   reference taken before resolves to the item after with [Store::item_straightened], and back with
 //!   [Store::item_origin].
 //!
-//! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of the
-//! events tracks and their origin tracks, as it holds no other ([Straightened::events], [Straightened::origins]); a
-//! series track's pointer stays on the run, and [Store::set_pointer] of a series track to the new run is refused.
+//! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of its
+//! events tracks only ([Straightened::events]). Origin tracks take no pointer and are no timeline tracks: they are
+//! read through the new run ([RunRefused::OriginTrack]). A series track's pointer
+//! stays on the run, and [Store::set_pointer] of a series track to the new run is refused.
 //! The run, with its series data, stays until the application deletes it; [Store::delete] refuses while a pointer
 //! names it.
 
@@ -55,7 +56,7 @@ pub struct Straightened {
     /// The events tracks the new run holds, sorted: the tracks whose pointers may move to it.
     pub events: Vec<TrackId>,
     /// The origin track of each of [Self::events], in its order: where each item came from
-    /// ([StoreNote::OriginMap], [Store::item_origin]).
+    /// ([StoreNote::OriginMap], [Store::item_origin]). They take no pointer.
     pub origins: Vec<TrackId>,
     /// The run's series tracks, sorted, not copied: they stay in the run, and deleting the run deletes them.
     pub series_left: Vec<TrackId>,

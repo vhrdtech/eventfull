@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Origin tracks map a straightened run's items to their sources: `Store::item_straightened`, `Store::item_origin` (CORE-71).
 - `OriginStretch` and `StoreNote::OriginMap` in eventfull_core: one origin track item, and its note (CORE-71).
 - `StoreNote::Straightened`, `RunRefused::NotFinished`, `IsBackfill`, `NotWhole` (CORE-71).
+- `RunRefused::OriginTrack`: origin tracks take no pointer and are no timeline tracks (CORE-71).
 - `RunRecord::run_id_noted`: a straightened run's id hashes its note; a second straighten returns it (CORE-71).
 - `StoreOptions::extent_clocks_max`: runs with up to 4096 clocks journal their extent by default (CORE-70).
 
