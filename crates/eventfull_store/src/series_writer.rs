@@ -22,7 +22,7 @@ use ww_tape::{
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError, push_error};
-use crate::series::{AnyOpen, AnySummaries, SealAt, SeriesOpen, series_buf};
+use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
 use crate::write::{Parked, SeriesChain, Shared, SharedSeries, StickyRecord};
 
 /// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
@@ -160,8 +160,8 @@ impl SeriesTrack {
         Ok(())
     }
 
-    /// Append whole frames; see [SeriesWriter::push_samples].
-    fn push_samples<T: Sample + Send + 'static>(&mut self, shared: &Shared, values: &[T]) -> Result<(), StoreError> {
+    /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
+    fn push_samples<T: Sample + Send + 'static>(&mut self, shared: &Shared, values: &[T], flags: u32) -> Result<(), StoreError> {
         let track = self.number;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
         let lanes = self.open.as_any_mut().downcast_mut::<SeriesOpen<T>>().ok_or(bad(ItemRule::WrongSampleType))?.lanes;
@@ -170,12 +170,15 @@ impl SeriesTrack {
         }
         let mut rest = values;
         while !rest.is_empty() {
+            if self.open.flag_runs() >= FLAG_RUNS_MAX {
+                self.seal(shared)?;
+            }
             let open = self.open.open_frames();
             let room = usize::try_from(self.chunk_frames.saturating_sub(open)).unwrap_or(usize::MAX).max(1);
             let take = room.min(rest.len() / lanes) * lanes;
             let (now, later) = rest.split_at(take);
             let buf = self.open.as_any_mut().downcast_mut::<SeriesOpen<T>>().expect("the type was checked above");
-            buf.open.extend_from_slice(now);
+            buf.extend(now, flags);
             rest = later;
             if self.open.open_frames() >= self.chunk_frames {
                 self.seal(shared)?;
@@ -208,7 +211,7 @@ impl SeriesTrack {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
             let writer = own.chain.writer()?;
-            chunk.write(writer)?;
+            chunk.write(writer, self.open.as_ref())?;
             own.summaries.push(writer, self.open.as_ref())?;
             own.chain.chunks += 1;
         } else {
@@ -216,7 +219,7 @@ impl SeriesTrack {
             core.before_chunk(shared)?;
             let core = &mut *core;
             let writer = core.chain.writer()?;
-            chunk.write(writer)?;
+            chunk.write(writer, self.open.as_ref())?;
             let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
             s.summaries.push(writer, self.open.as_ref())?;
             s.next.first_item = self.next_index + frames;
@@ -293,13 +296,12 @@ impl SeriesWriter {
         shared: &Arc<Shared>,
         def: &TrackDefOwned,
         first_tick: Tick,
-        codec: Codec,
+        codec: Option<Codec>,
         chain: SeriesChain,
     ) -> Result<Self, StoreError> {
         let TrackKindOwned::Series(series) = &def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
-        let number = def.number.0;
         let series_err = |e| StoreError::Codec(CodecError::Series(e));
         if !def.sticky {
             return Err(series_err(ww_tape::SeriesError::Def("a series track is sticky")));
@@ -316,8 +318,30 @@ impl SeriesWriter {
         // checks the element, channels and summaries as a decoded definition is checked
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         ww_tape::SeriesDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
+        let own = Self::reserve_own(shared, def, shape, series.period, chain)?;
+        let made = Self::make(shared, def, series, first_tick, codec, own);
+        if made.is_err() && own {
+            shared.core().own_chains -= 1;
+        }
+        let (t, summaries) = made?;
+        Self::start(shared, def, t, summaries, own)
+    }
+
+    /// The track of series `def` before it is added, and its summaries begun; `own`: in a chain of its own.
+    fn make(
+        shared: &Shared,
+        def: &TrackDefOwned,
+        series: &ww_tape::SeriesDefOwned,
+        first_tick: Tick,
+        codec: Option<Codec>,
+        own: bool,
+    ) -> Result<(SeriesTrack, Box<dyn AnySummaries>), StoreError> {
+        let series_err = |e| StoreError::Codec(CodecError::Series(e));
+        let shape = series.shape;
+        // samples in their device format in a chain of their own, read in place; compact in the shared chain
+        let codec = codec.unwrap_or(if own { Codec::RAW } else { default_codec(shape.element) });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
-        let (open, summaries) =
+        let (open, mut summaries) =
             series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let mut timeline = SeriesTimeline::new(series.period);
         timeline.push(SeriesSegment::start(0, first_tick.0, series.scale)).map_err(series_err)?;
@@ -326,9 +350,9 @@ impl SeriesWriter {
         let chunk_frames =
             series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
         let id = shared.check_track(def)?;
-        let mut t = SeriesTrack {
+        let t = SeriesTrack {
             id,
-            number,
+            number: def.number.0,
             clock: def.clock.0,
             codec,
             shape,
@@ -339,14 +363,24 @@ impl SeriesWriter {
             open,
             own: None,
         };
-        // everything that can refuse the track passes before it is added
+        summaries.begin(t.start_at(0))?;
+        t.sticky()?;
+        Ok((t, summaries))
+    }
+
+    /// Add track `t` of `def` to the run, in a chain of its own when `own`, and make its handle.
+    fn start(
+        shared: &Arc<Shared>,
+        def: &TrackDefOwned,
+        mut t: SeriesTrack,
+        summaries: Box<dyn AnySummaries>,
+        own: bool,
+    ) -> Result<Self, StoreError> {
+        let (id, number, shape) = (t.id, t.number, t.shape);
         let first = t.segment();
         let start = t.start_at(0);
         let sticky = t.sticky()?;
-        let mut summaries = summaries;
-        summaries.begin(start)?;
         let mut summaries = Some(summaries);
-        let own = Self::reserve_own(shared, def, shape, series.period, chain)?;
         let scope = if own { Scope::Series(number) } else { Scope::Events };
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
@@ -455,9 +489,15 @@ impl SeriesWriter {
     /// Append samples: whole frames (every channel of a sample, a complex value as its two parts), interleaved, as
     /// numbers of the track's element at the current segment's scale.
     pub fn push_samples<T: Sample + Send + 'static>(&mut self, values: &[T]) -> Result<(), StoreError> {
+        self.push_flagged(values, 0)
+    }
+
+    /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
+    /// the flags of a node's samples (a driver's overrun or a lost lock).
+    pub fn push_flagged<T: Sample + Send + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().push_samples(&shared, values)
+        self.t().push_samples(&shared, values, flags)
     }
 
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current

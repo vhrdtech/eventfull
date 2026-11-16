@@ -98,7 +98,7 @@ fn one<T: ww_tape::Sample + Send + 'static>(
         Rate::new(Magnitude::pow10(9)),
         "host".into(),
     )?)?;
-    let mut s = w.add_series_track(&def(shape, summaries), Tick(0), codec, SeriesChain::Own)?;
+    let mut s = w.add_series_track(&def(shape, summaries), Tick(0), Some(codec), SeriesChain::Own)?;
     let start = Instant::now();
     let mut done = 0;
     while done < total {
@@ -111,7 +111,56 @@ fn one<T: ww_tape::Sample + Send + 'static>(
     Ok((done * size_of::<T>()) as f64 / secs / 1e6)
 }
 
+/// Microseconds per 1 MiB chunk of complex i16 in each stage of a seal: the sample codec, ww_tape's chunk block
+/// (copy and CRCs), and a file write of the block.
+fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    const REPS: usize = 256;
+    let shape = SampleShape::scalar(Element::ComplexI16);
+    let xs = noise_i16(512 << 10);
+    let frames = xs.len() / 2;
+    let time = |f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        for _ in 0..REPS {
+            f();
+        }
+        t.elapsed().as_secs_f64() * 1e6 / REPS as f64
+    };
+    for (name, codec) in [("raw", Codec::RAW), ("delta", Codec::DELTA)] {
+        let mut column = vec![0u8; ww_tape::samples::max_encoded_len(codec, shape, frames).map_err(|e| format!("{e:?}"))?];
+        let mut len = 0;
+        let enc = time(&mut || len = ww_tape::samples::encode(codec, shape, &xs, &mut column).expect("encodes"));
+        println!("stage encode {name:<5} {enc:7.1} us per MiB");
+        let spec = ww_tape::ColumnSpec { kind: ww_tape::ColumnKind::Samples, codec, param: 0, len };
+        let head = ww_tape::ChunkHead {
+            kind: ww_tape::BlockKind::Series,
+            track_id: 1,
+            track_number: 1,
+            first_item: 0,
+            count: frames as u32,
+            first_tick: 0,
+            last_tick: frames as i64 - 1,
+            latest_end: frames as i64 - 1,
+            time_mode: 0,
+            end_mode: ww_tape::EndMode::Absent,
+        };
+        let col = column.get(..len).ok_or("column")?;
+        let mut block = vec![0u8; ww_tape::chunk::chunk_len(&[spec], 0)];
+        let id = ww_tape::BlockId { run: ww_tape::RunTag::NONE, seq: 1 };
+        let blk = time(&mut || {
+            ww_tape::chunk::write_chunk(&mut block, id, &head, &[(spec, col)], 0).expect("a chunk");
+        });
+        println!("stage block  {name:<5} {blk:7.1} us per MiB (copy, segment and block CRCs)");
+        let dir = tempfile::tempdir_in(scratch)?;
+        let mut f = std::fs::File::create(dir.path().join("w"))?;
+        let wr = time(&mut || f.write_all(&block).expect("written"));
+        println!("stage write  {name:<5} {wr:7.1} us per MiB ({scratch})");
+    }
+    Ok(())
+}
+
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
+    stages(scratch)?;
     println!(
         "== series ingest, one handle in its own chain, {BATCH_FRAMES} frames a push, {} MiB per case",
         BYTES >> 20

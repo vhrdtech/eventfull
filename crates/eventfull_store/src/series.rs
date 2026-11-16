@@ -16,15 +16,15 @@ use crate::error::{CodecError, StoreError};
 
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
-    fn push(&mut self, samples: &[T]) -> Result<(), SummaryError>;
+    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError>;
     fn segment(&mut self, s: SeriesSegment) -> Result<(), SummaryError>;
     fn finish(&mut self) -> Result<(), SummaryError>;
     fn take_blocks(&mut self) -> Vec<Vec<u8>>;
 }
 
 impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
-    fn push(&mut self, samples: &[T]) -> Result<(), SummaryError> {
-        SeriesSummaries::push(self, samples, 0)
+    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError> {
+        SeriesSummaries::push(self, samples, flags)
     }
     fn segment(&mut self, s: SeriesSegment) -> Result<(), SummaryError> {
         SeriesSummaries::segment(self, s)
@@ -58,19 +58,22 @@ pub(crate) struct SealAt {
     pub codec: Codec,
 }
 
-/// A series chunk encoded, written under its chain's lock.
+/// A series chunk encoded, written under its chain's lock: its column is the open frames' [AnyOpen::column].
 pub(crate) struct EncodedChunk {
     head: ChunkHead,
     spec: ColumnSpec,
-    column: Vec<u8>,
 }
 
 impl EncodedChunk {
-    pub fn write(&self, writer: &mut TapeWriter) -> Result<(), StoreError> {
-        writer.write_chunk(&self.head, &[(self.spec, &self.column)])?;
+    /// Write the chunk whose column `open` holds since it encoded it.
+    pub fn write(&self, writer: &mut TapeWriter, open: &dyn AnyOpen) -> Result<(), StoreError> {
+        writer.write_chunk(&self.head, &[(self.spec, open.column())])?;
         Ok(())
     }
 }
+
+/// Most runs of frames of different flags in one open chunk: one more seals it.
+pub(crate) const FLAG_RUNS_MAX: usize = 4096;
 
 /// One series track's open frames, whatever its sample type.
 pub(crate) trait AnyOpen: Send {
@@ -78,14 +81,19 @@ pub(crate) trait AnyOpen: Send {
     fn as_any(&self) -> &dyn Any;
     /// Frames (samples of every channel) in the open chunk.
     fn open_frames(&self) -> u64;
-    /// The open frames as one chunk.
-    fn encode(&self, at: &SealAt) -> Result<EncodedChunk, StoreError>;
+    /// Encode the open frames as one chunk into the column buffer, kept from one chunk to the next.
+    fn encode(&mut self, at: &SealAt) -> Result<EncodedChunk, StoreError>;
+    /// The column the last [Self::encode] made.
+    fn column(&self) -> &[u8];
+    /// Runs of frames of different flags in the open chunk.
+    fn flag_runs(&self) -> usize;
     fn clear(&mut self);
 }
 
 /// The summaries of one series track, whatever its sample type: fed the open frames of each chunk as it is sealed.
 pub(crate) trait AnySummaries: Send {
-    /// Take the frames of `open` (an [AnyOpen] of the same type), deferring finished nodes to `writer`.
+    /// Take the frames of `open` (an [AnyOpen] of the same type) with their flags, deferring finished nodes to
+    /// `writer`.
     fn push(&mut self, writer: &mut TapeWriter, open: &dyn AnyOpen) -> Result<(), StoreError>;
     /// Start the first stretch's summaries at `next`; nothing is written.
     fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError>;
@@ -102,6 +110,44 @@ pub(crate) struct SeriesOpen<T: Sample> {
     /// Scalars per frame: channels times the element's parts
     pub lanes: usize,
     pub open: Vec<T>,
+    /// The flags of the open scalars as runs (scalars up to, flags), the last run's end the open length; empty while
+    /// every open frame has flags 0
+    flags: Vec<(usize, u32)>,
+    /// The column of the chunk last encoded; its capacity stays for the next one
+    column: Vec<u8>,
+}
+
+impl<T: Sample> SeriesOpen<T> {
+    /// Append `values`, whole frames, handed with `flags`.
+    pub fn extend(&mut self, values: &[T], flags: u32) {
+        let before = self.open.len();
+        self.open.extend_from_slice(values);
+        let end = self.open.len();
+        match self.flags.last_mut() {
+            Some((last, f)) if *f == flags => *last = end,
+            // frames with flags 0 so far need no run
+            None if flags == 0 => {}
+            None => {
+                if before > 0 {
+                    self.flags.push((before, 0));
+                }
+                self.flags.push((end, flags));
+            }
+            Some(_) => self.flags.push((end, flags)),
+        }
+    }
+
+    /// The open scalars as runs of the same flags, in order.
+    fn runs(&self) -> impl Iterator<Item = (&[T], u32)> {
+        let all = (self.flags.is_empty()).then_some((self.open.as_slice(), 0));
+        let mut from = 0;
+        let runs = self.flags.iter().map(move |&(end, f)| {
+            let run = self.open.get(from..end).expect("flag runs end inside the open scalars, ascending");
+            from = end;
+            (run, f)
+        });
+        all.into_iter().chain(runs)
+    }
 }
 
 impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
@@ -117,14 +163,15 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
         (self.open.len() / self.lanes) as u64
     }
 
-    fn encode(&self, at: &SealAt) -> Result<EncodedChunk, StoreError> {
+    fn encode(&mut self, at: &SealAt) -> Result<EncodedChunk, StoreError> {
         let frames = self.open_frames();
         let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(crate::Refused::TooMany))?;
         let codec_err = |e| StoreError::Codec(CodecError::Samples(e));
         let max = ww_tape::samples::max_encoded_len(at.codec, self.shape, frames as usize).map_err(codec_err)?;
-        let mut column = vec![0u8; max];
-        let len = ww_tape::samples::encode(at.codec, self.shape, &self.open, &mut column).map_err(codec_err)?;
-        column.truncate(len);
+        // the codec writes every byte it reports; what is left from the last chunk past that is cut off below
+        self.column.resize(max, 0);
+        let len = ww_tape::samples::encode(at.codec, self.shape, &self.open, &mut self.column).map_err(codec_err)?;
+        self.column.truncate(len);
         let head = ChunkHead {
             kind: BlockKind::Series,
             track_id: at.track_id,
@@ -138,11 +185,20 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
             end_mode: EndMode::Absent,
         };
         let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
-        Ok(EncodedChunk { head, spec, column })
+        Ok(EncodedChunk { head, spec })
+    }
+
+    fn column(&self) -> &[u8] {
+        &self.column
+    }
+
+    fn flag_runs(&self) -> usize {
+        self.flags.len()
     }
 
     fn clear(&mut self) {
         self.open.clear();
+        self.flags.clear();
     }
 }
 
@@ -160,7 +216,9 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
             .as_any()
             .downcast_ref::<SeriesOpen<T>>()
             .expect("a track's open frames and summaries are made together");
-        s.push(&open.open).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        for (run, flags) in open.runs() {
+            s.push(run, flags).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        }
         for b in s.take_blocks() {
             writer.defer_block(b)?;
         }
@@ -209,7 +267,13 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
     ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
         let lanes = usize::try_from(shape.lanes()?).ok().filter(|l| *l > 0)?;
         Some((
-            Box::new(SeriesOpen::<T> { shape, lanes, open: Vec::new() }),
+            Box::new(SeriesOpen::<T> {
+                shape,
+                lanes,
+                open: Vec::new(),
+                flags: Vec::new(),
+                column: Vec::new(),
+            }),
             Box::new(SeriesSums::<T> { spec, summaries: None, make }),
         ))
     }
@@ -229,8 +293,9 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
     }
 }
 
-/// The sample codec a series track gets by default: delta for integers (fixed point), ALP for floats, plain bits for
-/// `Bool`.
+/// The sample codec a series track in the shared chain gets by default: delta for integers (fixed point), ALP for
+/// floats, plain bits for `Bool`. A series with a chain of its own stores its samples raw by default
+/// ([crate::RunWriter::add_series_track]).
 pub fn default_codec(element: Element) -> Codec {
     let scalar = element.scalar();
     if scalar == Element::Bool {

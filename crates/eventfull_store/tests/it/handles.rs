@@ -156,11 +156,11 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
     let folder = w.dir().series(eventfull_store::describe::track_def_id(&def));
     // a file where the chain's folder goes: as a full disk or no file handles left, the chain can't be made
     std::fs::write(&folder, b"in the way").expect("a file");
-    w.add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Own)
+    w.add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
         .expect_err("no chain");
     std::fs::remove_file(&folder).expect("cleared");
     let mut h = w
-        .add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Own)
+        .add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
         .expect("added on a second try");
     h.push_samples(&[1i16, 2, 3]).expect("samples");
     drop(h);
@@ -175,11 +175,14 @@ fn an_auto_series_goes_to_the_shared_chain_past_the_cap() {
     o.own_chains_max = 1;
     let mut w = RunWriter::create(root.path(), &common::run_record(59), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let auto = |w: &mut RunWriter, def| w.add_series_track(&def, Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("auto");
+    let auto = |w: &mut RunWriter, def| {
+        w.add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+            .expect("auto")
+    };
     assert!(auto(&mut w, fast(1)).has_own_chain());
     assert!(!auto(&mut w, fast(2)).has_own_chain(), "past the cap: shared");
     let e = w
-        .add_series_track(&fast(3), Tick(0), default_codec(Element::I16), SeriesChain::Own)
+        .add_series_track(&fast(3), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
         .expect_err("own past the cap");
     assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
 }
@@ -315,11 +318,17 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut slow_handles = Vec::new();
     for n in 1..=SLOW {
-        slow_handles.push(w.add_series_track(&slow(n), Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("slow"));
+        slow_handles.push(
+            w.add_series_track(&slow(n), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+                .expect("slow"),
+        );
     }
     let mut fast_handles = Vec::new();
     for n in SLOW + 1..=SLOW + FAST {
-        fast_handles.push(w.add_series_track(&fast(n), Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("fast"));
+        fast_handles.push(
+            w.add_series_track(&fast(n), Tick(0), Some(default_codec(Element::I16)), SeriesChain::Auto)
+                .expect("fast"),
+        );
     }
     assert!(slow_handles.iter().all(|h| !h.has_own_chain()) && fast_handles.iter().all(|h| h.has_own_chain()));
     for round in 0..3i16 {

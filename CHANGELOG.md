@@ -10,6 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `SeriesWriter::push_flagged`: samples with a flags word; summaries keep the OR of a node's flags (CORE-36).
+
+### Changed
+
+- **Breaking:** `RunWriter::add_series_track` takes `Option<Codec>`; None stores raw samples in an own chain, `default_codec` in the shared one (CORE-36).
+- A series seal reuses its column buffer instead of allocating one per chunk (CORE-36).
+
 ## [0.10.1] - 2026-11-16
 
 ### Added

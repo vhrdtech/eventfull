@@ -212,7 +212,7 @@ impl<R: Finish> W<R> {
     }
 
     pub fn add_series_track(&mut self, def: &TrackDefOwned, first: Tick, codec: ww_tape::Codec) -> Result<(), eventfull_store::StoreError> {
-        let h = self.w.get_mut().add_series_track(def, first, codec, self.chain)?;
+        let h = self.w.get_mut().add_series_track(def, first, Some(codec), self.chain)?;
         self.series.insert(def.number.0, h);
         Ok(())
     }

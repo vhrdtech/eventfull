@@ -695,14 +695,15 @@ impl RunWriter {
     }
 
     /// Add a series track and get its handle: ww_tape's definition of kind series (sticky, its sample type in the
-    /// definition), its first sample's tick, the codec of its sample columns ([default_codec](crate::default_codec)
-    /// gives the usual one) and the chain it goes to. A track of floats gets a [StoreNote::FloatSeries]: fixed point
+    /// definition), its first sample's tick, the codec of its sample columns and the chain it goes to. Without a codec,
+    /// a series with a chain of its own stores its samples raw, in the device's format, so its chunks are read in place;
+    /// one in the shared chain takes [default_codec](crate::default_codec). A track of floats gets a [StoreNote::FloatSeries]: fixed point
     /// is the default for data a producer controls.
     pub fn add_series_track(
         &mut self,
         def: &TrackDefOwned,
         first_tick: Tick,
-        codec: Codec,
+        codec: Option<Codec>,
         chain: SeriesChain,
     ) -> Result<SeriesWriter, StoreError> {
         SeriesWriter::add(&self.shared, def, first_tick, codec, chain)
