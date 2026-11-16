@@ -116,12 +116,17 @@ fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
 fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let root = tempfile::tempdir().expect("scratch");
     let from = written(root.path(), 13, 4);
-    let want = RunReader::open(&from, ReadMode::Prefix)
-        .expect("open")
+    let read = RunReader::open(&from, ReadMode::Prefix).expect("open");
+    let want = read.events.items(track_id(), None).expect("items").items;
+    // the middle of the first chunk: a finished piece ends padded to 4 KiB, its middle may be padding
+    let chunk = read
         .events
-        .items(track_id(), None)
-        .expect("items")
-        .items;
+        .chunks(track_id())
+        .iter()
+        .find(|c| c.piece == 0)
+        .copied()
+        .expect("a chunk in the first piece");
+    let at = (chunk.offset + u64::from(chunk.len) / 2) as usize;
     let other = tempfile::tempdir().expect("scratch");
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
@@ -134,7 +139,6 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
             let mut bytes = std::fs::read(&partial).expect("read");
             let len = std::fs::metadata(from.events().join(ww_tape::piece::piece_name(0))).expect("len").len() as usize;
             if bytes.len() == len {
-                let at = len / 2;
                 bytes[at] ^= 0x55;
                 std::fs::write(&partial, &bytes).expect("write");
                 broke = true;
