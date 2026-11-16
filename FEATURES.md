@@ -275,11 +275,15 @@ the note says so.
   ranges are stored as given; merging them is P2555#13nov-1920g.
 - ✅ **CORE-67 result-gc**: `Store::delete` marks a result deleted, from any opener at any time; `Store::gc`
   removes deleted results' folders, keeping one a pointer names, one this process holds or writes, and every input,
-  at any depth, of a result kept or not deleted (`GcReport`, `Kept`). A run may not read a deleted result. Every
-  open holds `store.lock` shared; gc needs it exclusively and refuses while another opener has the root
-  (`ResultRefused::InUse`), and while a journal is damaged or says what this build doesn't know. Holds are counts
-  in the process (`holds.rs`): `Store::read_result`, `Store::snapshot`, `Store::hold` and writers (their inputs
-  too). gc compacts the journal into its own file and removes the others (`gc.rs`). Anchors keep no result (R3).
+  at any depth, of a result kept or not deleted (`GcReport`, `Kept`). What gc can't read stops it: a journal that
+  is damaged, unopened or says what this build doesn't know, a run record on its way that doesn't read. A run may
+  not read a deleted result; a deleted result kept as an input can't be rerun or pointed at.
+  `Store::collect_forced` removes one anyway on request, the journal records who read it, and
+  `Store::missing_inputs` names what a result lacks. Every open holds `store.lock` shared; gc needs it exclusively
+  and refuses while another opener has the root (`ResultRefused::InUse`). Holds are counts in the process
+  (`holds.rs`): reads, snapshots (live results included), followed results and writers with their inputs. gc decides
+  under the state lock, works on files outside it, and compacts the journal into its own file after a folder sync
+  (`gc.rs`). Anchors keep no result (R3).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

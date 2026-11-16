@@ -44,6 +44,9 @@ pub enum JournalKind<'i> {
     Deleted { result: ResultId },
     /// gc removed the files of these deleted results.
     Collected { results: RefVec<'i, ResultId> },
+    /// The files of a deleted result were removed on request though the results `by` still read it: they are not
+    /// rebuildable any more. A [JournalKind::Collected] entry naming it follows.
+    Forced { result: ResultId, by: RefVec<'i, ResultId> },
     /// Part of the merged state of every journal of the root, written by gc before it drops the files it merged:
     /// pointers and results with the stamps of the entries that set them.
     Snapshot {

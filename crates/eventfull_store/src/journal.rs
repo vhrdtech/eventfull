@@ -170,6 +170,7 @@ fn within_limits(e: &JournalEntryOwned) -> bool {
             | JournalKindOwned::Finished { .. }
             | JournalKindOwned::Deleted { .. }
             | JournalKindOwned::Unknown(_) => true,
+            JournalKindOwned::Forced { by, .. } => by.len() <= ENTRY_ITEMS_MAX,
         }
 }
 
@@ -214,9 +215,20 @@ impl JournalState {
     /// Take in what the files in `dir` gained since the last call.
     pub fn refresh(&mut self, dir: &Path) -> Result<(), StoreError> {
         for (session, path) in journal_files(dir)? {
-            let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let Ok(meta) = std::fs::metadata(&path) else {
+                // read again at the next look; until then the state may miss what it says
+                self.unsure.entry(session).or_insert(Unsure::Unopened);
+                continue;
+            };
+            let len = meta.len();
             let mut seen = self.files.get(&session).copied().unwrap_or_default();
-            if len == seen.resume || matches!(self.unsure.get(&session), Some(Unsure::Damage { .. })) {
+            if matches!(self.unsure.get(&session), Some(Unsure::Damage { .. })) {
+                continue;
+            }
+            if len == seen.resume {
+                if self.unsure.get(&session) == Some(&Unsure::Unopened) {
+                    self.unsure.remove(&session);
+                }
                 continue;
             }
             let mut taken = Vec::new();
@@ -293,7 +305,8 @@ impl JournalState {
                     }
                 }
             }
-            JournalKindOwned::Finished { .. } => {}
+            // a record for people: the Collected entry after it changes the status
+            JournalKindOwned::Finished { .. } | JournalKindOwned::Forced { .. } => {}
             JournalKindOwned::Unknown(_) => {
                 self.unsure.entry(session).or_insert(Unsure::UnknownEntry);
             }

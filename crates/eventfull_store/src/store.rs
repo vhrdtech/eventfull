@@ -133,7 +133,8 @@ enum Entry {
     /// Written in this process.
     Live(Arc<LiveResult>),
     /// Written by another process, as last read.
-    Followed(Arc<ResultSnapshot>),
+    /// Written by another process, as last read, held while followed.
+    Followed(Arc<ResultSnapshot>, Hold),
     /// Seen finished: read it from its files.
     Finished,
 }
@@ -177,12 +178,16 @@ pub(crate) struct Inner {
     pub(crate) state: Mutex<JournalState>,
     journal: Mutex<JournalSlot>,
     pub(crate) holds: Arc<Holds>,
+    /// The journal state's version as last changed, read without its lock
+    journal_version: std::sync::atomic::AtomicU64,
     /// Held shared while the store is open
     pub(crate) store_lock: StoreLock,
     /// Holds of the results this session writes, until they finish
     writing: Mutex<BTreeMap<ResultId, Hold>>,
     /// The results each result's run record names as inputs, by result, as read
     pub(crate) inputs: Mutex<BTreeMap<ResultId, Vec<ResultId>>>,
+    /// The inputs of backfill results this process may start, put in `inputs` when one starts
+    pending: Mutex<BTreeMap<ResultId, Vec<ResultId>>>,
     results: Mutex<BTreeMap<ResultId, Entry>>,
     watch: Mutex<Watcher>,
     stop: Mutex<bool>,
@@ -213,7 +218,7 @@ impl Store {
         }
         let session = options.session.unwrap_or_else(unique_nonce);
         let store_lock = StoreLock::open(&roots.results)?;
-        let holds = Holds::new(&roots.results);
+        let holds = Holds::new(&roots.results, &store_lock);
         let mut state = JournalState::default();
         state.refresh(&roots.results.join(JOURNAL_DIR))?;
         let files = OpenFiles::new(options.open_files_max);
@@ -226,9 +231,11 @@ impl Store {
             state: Mutex::new(state),
             journal: Mutex::new(JournalSlot::NotYet),
             holds,
+            journal_version: std::sync::atomic::AtomicU64::new(0),
             store_lock,
             writing: Mutex::default(),
             inputs: Mutex::default(),
+            pending: Mutex::default(),
             results: Mutex::default(),
             watch: Mutex::default(),
             stop: Mutex::new(false),
@@ -270,39 +277,61 @@ impl Store {
     /// read later is kept by gc). The inputs the result root holds are held until the result is done.
     pub fn begin_result(&self, run: &RunRecordOwned, options: ResultOptions) -> Result<StoreWriter, StoreError> {
         let claims = ResultWriter::ids_of(run, &options)?;
-        {
-            let mut state = self.inner.lock_state();
-            self.inner.refresh_journal(&mut state)?;
-            if let Some(i) = run.inputs.iter().find(|i| state.is_deleted(i.result)) {
-                return Err(StoreError::Results(crate::ResultRefused::Deleted { result: i.result }));
-            }
-        }
+        // inputs are held before they are checked: gc claims only results nobody holds
         let mut inputs = Vec::new();
         for i in &run.inputs {
             match self.inner.holds.take(i.result) {
                 Ok(h) => inputs.push(h),
-                // an input from elsewhere: lineage only, nothing here to keep
+                // checked against the journal below: collected, or never here
                 Err(StoreError::Results(crate::ResultRefused::NotFound { .. })) => {}
                 Err(e) => return Err(e),
             }
         }
         {
+            // checked and registered in one step under the state lock, which delete and gc decide under
+            let mut state = self.inner.lock_state();
+            self.inner.refresh_journal(&mut state)?;
+            for i in &run.inputs {
+                match state.status(i.result) {
+                    eventfull_core::ResultStatus::Deleted => {
+                        return Err(StoreError::Results(crate::ResultRefused::Deleted { result: i.result }));
+                    }
+                    eventfull_core::ResultStatus::Collected => {
+                        return Err(StoreError::Results(crate::ResultRefused::NotFound { result: i.result }));
+                    }
+                    // a result this root doesn't hold and never held: an input from elsewhere, lineage only
+                    eventfull_core::ResultStatus::Live | eventfull_core::ResultStatus::Unknown(_) => {}
+                }
+            }
             let mut results = self.inner.lock_results();
             if claims.iter().any(|id| results.contains_key(id)) {
                 return Err(StoreError::Refused(Refused::Exists));
             }
             results.extend(claims.iter().map(|id| (*id, Entry::Claimed)));
+            drop(results);
+            let mut read: Vec<ResultId> = run.inputs.iter().map(|i| i.result).collect();
+            let mut pending = self.inner.lock_pending();
+            for (n, id) in claims.iter().enumerate() {
+                if n == 0 {
+                    self.inner.lock_inputs().insert(*id, read.clone());
+                } else {
+                    pending.insert(*id, read.clone());
+                }
+                // the backfill result of this one reads it
+                read.push(*id);
+            }
         }
         let unclaim = |e| {
             let mut results = self.inner.lock_results();
             for id in &claims {
                 results.remove(id);
+                self.inner.lock_inputs().remove(id);
+                self.inner.lock_pending().remove(id);
             }
             e
         };
         let writer = ResultWriter::create(&self.inner.roots.results, run, options).map_err(unclaim)?;
         let id = writer.dir().id();
-        self.inner.lock_inputs().insert(id, run.inputs.iter().map(|i| i.result).collect());
         let started = self.inner.holds.take(id).and_then(|h| {
             self.inner.lock_writing().insert(id, h);
             self.inner.journal(JournalKindOwned::Started { result: id })
@@ -362,9 +391,23 @@ impl Store {
         for (id, e) in entries {
             match e {
                 Entry::Live(l) => {
-                    snap.results.insert(id, l.snapshot());
+                    let live = l.snapshot();
+                    let mut ids = vec![live.result];
+                    let mut backfill = live.backfill.as_deref();
+                    while let Some(b) = backfill {
+                        ids.push(b.result);
+                        backfill = b.backfill.as_deref();
+                    }
+                    // a live result's files are read by path too: held like any other
+                    let mut all = true;
+                    for r in ids {
+                        all &= hold(r)?;
+                    }
+                    if all {
+                        snap.results.insert(id, live);
+                    }
                 }
-                Entry::Followed(s) => {
+                Entry::Followed(s, _) => {
                     if hold(id)? {
                         snap.results.insert(id, ResultSnapshot::clone(&s));
                     }
@@ -481,6 +524,10 @@ impl Inner {
         }
     }
 
+    fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<ResultId, Vec<ResultId>>> {
+        self.pending.lock().expect("no panic holds the pending inputs")
+    }
+
     pub(crate) fn lock_inputs(&self) -> MutexGuard<'_, BTreeMap<ResultId, Vec<ResultId>>> {
         self.inputs.lock().expect("no panic holds the input index")
     }
@@ -489,7 +536,7 @@ impl Inner {
     pub(crate) fn forget_results(&self, ids: &[ResultId]) {
         let mut results = self.lock_results();
         for id in ids {
-            if matches!(results.get(id), Some(Entry::Finished | Entry::Followed(_))) {
+            if matches!(results.get(id), Some(Entry::Finished | Entry::Followed(..))) {
                 results.remove(id);
             }
         }
@@ -534,6 +581,7 @@ impl Inner {
         let seq = write_entry(writer, (self.options.wall_ns)(), lamport, &kind)?;
         drop(guard);
         state.apply(self.session, JournalStamp { lamport, session: self.session, seq }, kind);
+        self.journal_version.store(state.version(), std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -584,6 +632,7 @@ impl Inner {
     pub(crate) fn refresh_journal(&self, state: &mut JournalState) -> Result<bool, StoreError> {
         let before = state.version();
         state.refresh(&self.roots.results.join(JOURNAL_DIR))?;
+        self.journal_version.store(state.version(), std::sync::atomic::Ordering::Release);
         Ok(state.version() != before)
     }
 
@@ -594,14 +643,14 @@ impl Inner {
         }
         let (mut skip, mut shown) = (BTreeSet::new(), BTreeSet::new());
         for (id, e) in self.lock_results().iter() {
-            if matches!(e, Entry::Followed(_)) {
+            if matches!(e, Entry::Followed(..)) {
                 shown.insert(*id)
             } else {
                 skip.insert(*id)
             };
         }
         let seen = self.lock_watch().poll(&self.roots.results, &self.files, &skip, &shown)?;
-        let mut changed = apply(&mut self.lock_results(), seen);
+        let mut changed = apply(&mut self.lock_results(), seen, |id| self.holds.take(id).ok());
         changed |= self.refresh_journal(&mut self.lock_state())?;
         if changed {
             self.hub.raise();
@@ -646,20 +695,22 @@ pub(crate) fn write_entry(writer: &mut JournalWriter, wall: i64, lamport: u64, k
 }
 
 /// Put what a watcher saw into the result map, only where the result is not this process's: one registered after
-/// the watcher looked keeps its entry. True when anything changed.
-fn apply(results: &mut BTreeMap<ResultId, Entry>, seen: Vec<(ResultId, Seen)>) -> bool {
+/// the watcher looked keeps its entry. A result followed is held (`hold`); one that can't be is left out. True when
+/// anything changed.
+fn apply(results: &mut BTreeMap<ResultId, Entry>, seen: Vec<(ResultId, Seen)>, mut hold: impl FnMut(ResultId) -> Option<Hold>) -> bool {
     let mut changed = false;
     for (id, s) in seen {
-        if matches!(results.get(&id), None | Some(Entry::Followed(_))) {
-            results.insert(
-                id,
-                match s {
-                    Seen::Followed(snap) => Entry::Followed(snap),
-                    Seen::Finished => Entry::Finished,
-                },
-            );
-            changed = true;
-        }
+        let entry = match (results.get(&id), s) {
+            (Some(Entry::Followed(_, h)), Seen::Followed(snap)) => Entry::Followed(snap, h.clone()),
+            (None, Seen::Followed(snap)) => match hold(id) {
+                Some(h) => Entry::Followed(snap, h),
+                None => continue,
+            },
+            (None | Some(Entry::Followed(..)), Seen::Finished) => Entry::Finished,
+            _ => continue,
+        };
+        results.insert(id, entry);
+        changed = true;
     }
     changed
 }
@@ -673,6 +724,10 @@ impl Registry for StoreRegistry {
             Some(inner) => {
                 let hold = inner.holds.take(id)?;
                 inner.lock_writing().insert(id, hold);
+                if let Some(read) = inner.lock_pending().remove(&id) {
+                    let _state = inner.lock_state();
+                    inner.lock_inputs().insert(id, read);
+                }
                 let started = inner.journal(JournalKindOwned::Started { result: id });
                 if started.is_err() {
                     inner.lock_writing().remove(&id);
@@ -781,6 +836,11 @@ impl Inner {
                 }
             }
         }
+        let mut pending = self.lock_pending();
+        for id in claims {
+            pending.remove(id);
+        }
+        drop(pending);
         let released: Vec<Hold> = {
             let mut writing = self.lock_writing();
             claims.iter().filter_map(|id| writing.remove(id)).collect()
@@ -856,7 +916,7 @@ impl Subscription {
     fn changes(&mut self) -> Vec<Change> {
         let Some(inner) = self.inner.upgrade() else { return Vec::new() };
         let mut out = Vec::new();
-        let version = inner.lock_state().version();
+        let version = inner.journal_version.load(std::sync::atomic::Ordering::Acquire);
         // a store whose journal has nothing yet has nothing to show at the first look
         if self.journal.replace(version).unwrap_or(0) != version {
             out.push(Change::Journal { version });
@@ -882,7 +942,7 @@ impl Subscription {
                         entries.push((b.result, Entry::Live(b)));
                     }
                 }
-                Entry::Followed(s) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
+                Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
                 Entry::Finished | Entry::Claimed => {}
             }
             for (track, version) in &versions {
@@ -901,18 +961,27 @@ mod tests {
 
     #[test]
     fn what_a_watcher_saw_never_replaces_a_result_of_this_process() {
+        let root = tempfile::tempdir().expect("scratch");
         let id = |n| ResultId { record: [n; 16], nonce: 0 };
+        let lock = StoreLock::open(root.path()).expect("lock");
+        let holds = Holds::new(root.path(), &lock);
+        std::fs::create_dir(ResultDir::new(root.path(), id(4)).path()).expect("folder");
         let mut results = BTreeMap::new();
         results.insert(id(1), Entry::Live(LiveResult::new(id(1))));
         results.insert(id(2), Entry::Claimed);
         results.insert(id(3), Entry::Finished);
         let empty = |n| Arc::new(ResultSnapshot { result: id(n), tracks: BTreeMap::new(), backfill: None });
-        let seen = (1..=4).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
-        assert!(apply(&mut results, seen));
+        let seen = (1..=5).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
+        assert!(apply(&mut results, seen, |r| holds.take(r).ok()));
         assert!(matches!(results.get(&id(1)), Some(Entry::Live(_))));
         assert!(matches!(results.get(&id(2)), Some(Entry::Claimed)));
         assert!(matches!(results.get(&id(3)), Some(Entry::Finished)));
-        assert!(matches!(results.get(&id(4)), Some(Entry::Followed(_))), "a result of another process is shown");
-        assert!(!apply(&mut results, vec![(id(1), Seen::Finished)]));
+        assert!(
+            matches!(results.get(&id(4)), Some(Entry::Followed(..))),
+            "a result of another process is shown, held"
+        );
+        assert!(!holds.claim(id(4)), "a followed result is held");
+        assert!(!results.contains_key(&id(5)), "one that can't be held is left out");
+        assert!(!apply(&mut results, vec![(id(1), Seen::Finished)], |r| holds.take(r).ok()));
     }
 }

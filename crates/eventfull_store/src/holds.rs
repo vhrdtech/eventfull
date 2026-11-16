@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_core::ResultId;
@@ -37,6 +38,8 @@ struct Table {
 pub(crate) struct Holds {
     root: PathBuf,
     table: Mutex<Table>,
+    /// Set when the store lock could not be taken shared again after a gc: no hold is safe then
+    lost: Arc<AtomicBool>,
 }
 
 /// One hold of a result: this process's gc leaves the result's files in place while it lives.
@@ -66,8 +69,13 @@ impl Drop for Hold {
 }
 
 impl Holds {
-    pub fn new(root: &Path) -> Arc<Self> {
-        Arc::new(Holds { root: root.to_path_buf(), table: Mutex::default() })
+    /// The holds of the store whose lock is `lock`.
+    pub fn new(root: &Path, lock: &StoreLock) -> Arc<Self> {
+        Arc::new(Holds {
+            root: root.to_path_buf(),
+            table: Mutex::default(),
+            lost: Arc::clone(&lock.lost),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Table> {
@@ -84,8 +92,11 @@ impl Holds {
         }
     }
 
-    /// Hold `result`; refused when gc is removing it or its folder is not there.
+    /// Hold `result`; refused when gc is removing it, its folder is not there or the store lock is lost.
     pub fn take(self: &Arc<Self>, result: ResultId) -> Result<Hold, StoreError> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(lost(&self.root));
+        }
         {
             let mut t = self.lock();
             if t.claimed.contains(&result) {
@@ -121,6 +132,12 @@ impl Holds {
 pub(crate) struct StoreLock {
     root: PathBuf,
     file: File,
+    lost: Arc<AtomicBool>,
+}
+
+/// The error of a store whose lock was lost.
+fn lost(root: &Path) -> StoreError {
+    io("the store lock was lost after a gc; reopen the store", &root.join(STORE_LOCK))(std::io::ErrorKind::Other.into())
 }
 
 impl StoreLock {
@@ -134,12 +151,15 @@ impl StoreLock {
             .open(&path)
             .map_err(io("opening the store lock", &path))?;
         file.lock_shared().map_err(io("locking the store", &path))?;
-        Ok(StoreLock { root: root.to_path_buf(), file })
+        Ok(StoreLock { root: root.to_path_buf(), file, lost: Arc::default() })
     }
 
     /// Run `f` with the root to this opener alone: the gc lock taken, the store lock exclusive. Refused without
     /// waiting when another gc runs or another opener has the root open; the store lock is shared again after.
     pub fn exclusive<T>(&self, f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(lost(&self.root));
+        }
         let gc_path = self.root.join(GC_LOCK);
         let gc = File::options()
             .create(true)
@@ -161,7 +181,11 @@ impl StoreLock {
             Err(TryLockError::WouldBlock) => Err(StoreError::Results(ResultRefused::InUse)),
             Err(TryLockError::Error(e)) => Err(io("locking the store", &path)(e)),
         };
-        self.file.lock_shared().map_err(io("locking the store", &path))?;
+        if let Err(e) = self.file.lock_shared() {
+            // without the lock another opener's gc could remove what this one reads: no read goes on
+            self.lost.store(true, Ordering::Release);
+            return Err(io("locking the store", &path)(e));
+        }
         out
     }
 }

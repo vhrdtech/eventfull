@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::delete` and `Store::gc`: gc removes deleted results nothing keeps, and only with the root to itself (CORE-67).
 - `Store::hold`, `HeldResult`: reads and snapshots keep their results' files from this store's gc (CORE-67).
 - gc compacts the journal: other sessions' files merge into one snapshot (CORE-67).
+- `Store::collect_forced` and `Store::missing_inputs`: remove a large input on request; readers report it missing (CORE-67).
 - `Store::run_record`; `StoreSnapshot::pointers` and `missing`; `Change::Journal` for pointer and deletion changes (CORE-66).
 - `Aborted`: pointers refuse aborted results unless allowed, and results missing a chain always (CORE-66).
 
@@ -25,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `JournalEntry` gains `lamport`; `JournalKind::SetPointer` names many `tracks`; `Format` and `Snapshot` kinds added (CORE-66).
 - A store opened only to read writes no journal file; a session number opens again and appends (CORE-66).
 - **Breaking:** `Store::snapshot` returns a `Result`; `Store::read_result` returns a `HeldResult` (CORE-67).
+- **Breaking:** `ResultRefused::Kept { why }` replaces `Pointed`, `Input` and `Writing` refusals (CORE-67).
 - **Breaking:** `rust-version` is 1.89 for std file locks.
 - A deterministic store journals the same bytes: the journal's run tag comes from its session.
 

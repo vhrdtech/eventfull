@@ -129,18 +129,17 @@ pub enum ResultRefused {
     NotFound { result: ResultId },
     /// The result is deleted: no new pointer and no new run may name it.
     Deleted { result: ResultId },
-    /// The result is not whole: a chain failed to open or is missing, or no chain holds its run record.
+    /// The result is not whole: a chain failed to open or is missing, or no chain holds its run record. gc and delete
+    /// refuse while they would need to know what such a result reads.
     Unreadable { result: ResultId },
     /// The result was aborted; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
     Aborted { result: ResultId },
     /// The result holds no track with this id, so a pointer of the track can't name it.
     NoTrack { result: ResultId, track: TrackId },
-    /// A current pointer of `track` names the result.
-    Pointed { result: ResultId, track: TrackId },
-    /// The run record of `by`, a result kept, names the result as an input.
-    Input { result: ResultId, by: ResultId },
-    /// This process writes the result.
-    Writing { result: ResultId },
+    /// The result is kept, and why: a current pointer, an input of a kept result, a hold or a writer here.
+    Kept { result: ResultId, why: crate::Kept },
+    /// The result is not deleted: only a deleted result is collected.
+    Live { result: ResultId },
     /// More layers or tracks than the limits allow.
     TooMany,
     /// Another opener, in this process or another, has the result root open, or runs gc on it: files are collected
