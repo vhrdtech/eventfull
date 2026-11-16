@@ -1,15 +1,20 @@
-//! A store writer with a reader beside it: does a reader at frame rate slow the writer?
+//! Store writers with a reader beside them: does a reader at frame rate slow the writers, and how long does the
+//! reader wait for them?
 //!
-//! The writer appends bursty items to one events track of a `ResultWriter` (reorder window 64, chunk 4096) in a
-//! scratch folder. Beside it a reader thread takes a snapshot of the live result and reads the newest 2000 items:
-//! not at all, every 16 ms (a widget frame), or back to back. Append time per item and its tail are compared.
+//! N worker threads each append bursty items to their own events track of one `ResultWriter`, through the track's
+//! handle (reorder window 64, chunk 4096), in a scratch folder. Beside them a reader thread takes a snapshot of the
+//! live result and reads the newest 2000 items of every track: not at all, every 16 ms (a widget frame), or back to
+//! back. The snapshot takes the tracks no writer holds without waiting and the busy ones last
+//! (`LiveResult::snapshot_ready`); the reader times each wait for a busy track. Append time per item and its tail are
+//! compared with the reader's longest wait: a seal writes its chunk under the shared chain's lock, outside the track's,
+//! so the reader's wait is bounded by the open-chunk lock, not by a seal.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, OpenFiles, ResultOptions, ResultWriter};
+use eventfull_store::{ChunkCache, EventsWriter, OpenFiles, ResultOptions, ResultWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -18,8 +23,9 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::data;
 
-const ITEMS: usize = 4_000_000;
-/// Items a frame reads, the newest.
+/// Items each writer appends.
+const ITEMS: usize = 1_000_000;
+/// Items a frame reads of each track, the newest.
 const FRAME_ITEMS: i64 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,7 +35,22 @@ enum Reader {
     Hammer,
 }
 
-fn result(dir: &std::path::Path, seed: u64) -> Result<ResultWriter, Box<dyn std::error::Error>> {
+/// What one run measured.
+struct Measured {
+    /// ns per item, over all writers
+    per_item: f64,
+    p99_ns: u64,
+    max_ns: u64,
+    frames: u64,
+    /// Snapshots that found a track busy, the 99th percentile and the longest wait for one
+    busy: u64,
+    wait_p99_ns: u64,
+    wait_max_ns: u64,
+    /// The longest time per track a snapshot of the tracks no writer held took: the reader's own share
+    ready_max_ns: u64,
+}
+
+fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
     let run = RunRecordOwned {
         producer: ProducerOwned {
             id: "bench".into(),
@@ -46,63 +67,106 @@ fn result(dir: &std::path::Path, seed: u64) -> Result<ResultWriter, Box<dyn std:
     let mut w = ResultWriter::create(dir, &run, o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
-    w.add_events_track(&TrackDefOwned {
-        number: UNib32(1),
-        key: ww_tape::track_key(0xbe7c, &[1]),
-        clock: UNib32(1),
-        dimensions: vec![DimensionOwned { name: "input".into(), value: "a".into() }],
-        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(1)],
-        item: None,
-        label: "rx".into(),
-        sticky: false,
-        kind: TrackKindOwned::Events(EventsDef::INSTANTS),
-    })?;
-    Ok(w)
+    let mut handles = Vec::new();
+    for n in 1..=writers {
+        handles.push(w.add_events_track(&TrackDefOwned {
+            number: UNib32(n),
+            key: ww_tape::track_key(0xbe7c, &[n]),
+            clock: UNib32(1),
+            dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
+            api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            item: None,
+            label: "rx".into(),
+            sticky: false,
+            kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+        })?);
+    }
+    Ok((w, handles))
 }
 
-/// Append every arrival with `reader` running beside; ns per item, p99 and max append ns, frames read.
-fn one(dir: &std::path::Path, arrivals: &[i64], reader: Reader, seed: u64) -> Result<(f64, u64, u64, u64), Box<dyn std::error::Error>> {
-    let mut w = result(dir, seed)?;
+/// Append `arrivals` on each of `writers` tracks from its own thread with `reader` beside them.
+fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Reader) -> Result<Measured, Box<dyn std::error::Error>> {
+    let (w, handles) = result(dir, u64::from(writers), writers)?;
     let live = w.live();
     let newest = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    let frames = Arc::new(AtomicU64::new(0));
     let cache = ChunkCache::new(64 << 20, OpenFiles::new(std::num::NonZeroUsize::new(16).ok_or("16")?));
-    let t = {
-        let (live, newest, stop, frames) = (Arc::clone(&live), Arc::clone(&newest), Arc::clone(&stop), Arc::clone(&frames));
+    let reading = {
+        let (live, newest, stop) = (Arc::clone(&live), Arc::clone(&newest), Arc::clone(&stop));
         std::thread::spawn(move || {
+            let mut frames = 0u64;
+            let mut waits = Vec::new();
+            let mut ready = Vec::new();
             while reader != Reader::None && !stop.load(Ordering::Relaxed) {
-                let snap = live.snapshot();
-                let end = newest.load(Ordering::Relaxed) as i64;
-                if let (Some(t), Some(span)) = (snap.tracks.values().next(), TickSpan::new(Tick(end - FRAME_ITEMS), Tick(end + 1))) {
-                    std::hint::black_box(t.items(Some(span), &cache).map(|r| r.items.len()).unwrap_or(0));
+                let t0 = Instant::now();
+                let (mut snap, waiting) = live.snapshot_ready();
+                ready.push(t0.elapsed().as_nanos() as u64 / (snap.tracks.len() as u64).max(1));
+                for t in waiting {
+                    let t0 = Instant::now();
+                    snap.tracks.insert(t.id, t.snapshot());
+                    waits.push(t0.elapsed().as_nanos() as u64);
                 }
-                frames.fetch_add(1, Ordering::Relaxed);
+                let end = newest.load(Ordering::Relaxed) as i64;
+                if let Some(span) = TickSpan::new(Tick(end - FRAME_ITEMS), Tick(end + 1)) {
+                    for t in snap.tracks.values() {
+                        std::hint::black_box(t.items(Some(span), &cache).map(|r| r.items.len()).unwrap_or(0));
+                    }
+                }
+                frames += 1;
                 if reader == Reader::Frame {
                     std::thread::sleep(Duration::from_millis(16));
                 }
             }
+            (frames, waits, ready)
         })
     };
-    let mut lat = Vec::with_capacity(arrivals.len());
     let start = Instant::now();
-    for &x in arrivals {
-        let t1 = Instant::now();
-        // late items go to the backfill result like any other
-        w.push(1, Tick(x), Tick(x), 0, &[0u8; 8])?;
-        lat.push(t1.elapsed().as_nanos() as u64);
-        newest.fetch_max(x.max(0) as u64, Ordering::Relaxed);
+    let threads: Vec<_> = handles
+        .into_iter()
+        .map(|mut h| {
+            let (arrivals, newest) = (Arc::clone(arrivals), Arc::clone(&newest));
+            std::thread::spawn(move || -> Result<Vec<u64>, eventfull_store::StoreError> {
+                let mut lat = Vec::with_capacity(arrivals.len());
+                for &x in arrivals.iter() {
+                    let t1 = Instant::now();
+                    // late items go to the backfill result like any other
+                    h.push(Tick(x), Tick(x), 0, &[0u8; 8])?;
+                    lat.push(t1.elapsed().as_nanos() as u64);
+                    newest.fetch_max(x.max(0) as u64, Ordering::Relaxed);
+                }
+                Ok(lat)
+            })
+        })
+        .collect();
+    let mut lat = Vec::new();
+    for t in threads {
+        lat.extend(t.join().map_err(|_e| "a writer panicked")??);
     }
-    let per = start.elapsed().as_nanos() as f64 / arrivals.len() as f64;
+    let per_item = start.elapsed().as_nanos() as f64 / lat.len() as f64;
     stop.store(true, Ordering::Relaxed);
-    t.join().map_err(|_e| "the reader panicked")?;
+    let (frames, mut waits, mut ready) = reading.join().map_err(|_e| "the reader panicked")?;
+    ready.sort_unstable();
+    let ready_max_ns = ready.last().copied().unwrap_or(0);
+    waits.sort_unstable();
+    let busy = waits.len() as u64;
+    let wait_p99_ns = waits.get(waits.len() * 99 / 100).copied().unwrap_or(0);
+    let wait_max_ns = waits.last().copied().unwrap_or(0);
     w.finish()?;
     lat.sort_unstable();
-    let p99 = lat[lat.len() * 99 / 100];
-    let max = lat.last().copied().unwrap_or(0);
-    Ok((per, p99, max, frames.load(Ordering::Relaxed)))
+    let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
+    let max_ns = lat.last().copied().unwrap_or(0);
+    Ok(Measured {
+        per_item,
+        p99_ns,
+        max_ns,
+        frames,
+        busy,
+        wait_p99_ns,
+        wait_max_ns,
+        ready_max_ns,
+    })
 }
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -114,11 +178,17 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             arrivals.swap(i - 1, i);
         }
     }
-    println!("== store live append, {ITEMS} items, chunk 4096, window 64, a reader beside the writer");
-    for (k, reader) in [Reader::None, Reader::Frame, Reader::Hammer].into_iter().enumerate() {
-        let dir = tempfile::tempdir_in(scratch)?;
-        let (per, p99, max, frames) = one(dir.path(), &arrivals, reader, k as u64)?;
-        println!("reader {reader:<7?} append {per:6.1} ns/item, p99 {p99:>6} ns, max {max:>9} ns, frames read {frames}");
+    let arrivals = Arc::new(arrivals);
+    println!("== store live append, {ITEMS} items per writer, chunk 4096, window 64, a reader beside the writers");
+    for writers in [1, 4, 16] {
+        for reader in [Reader::None, Reader::Frame, Reader::Hammer] {
+            let dir = tempfile::tempdir_in(scratch)?;
+            let m = one(dir.path(), &arrivals, writers, reader)?;
+            println!(
+                "writers {writers:>2} reader {reader:<7?} append {:6.1} ns/item, p99 {:>6} ns, max {:>9} ns; frames {:>6}, busy tracks {:>6}, wait p99 {:>6} ns, max {:>7} ns; free track max {:>7} ns",
+                m.per_item, m.p99_ns, m.max_ns, m.frames, m.busy, m.wait_p99_ns, m.wait_max_ns, m.ready_max_ns
+            );
+        }
     }
     Ok(())
 }

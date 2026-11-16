@@ -31,7 +31,7 @@ fn writer_child() {
     let mut options = ResultOptions::live();
     options.chunk_items = 64;
     options.window = 4;
-    let mut w = store.begin_result(&common::run_record(31), options).expect("begin");
+    let mut w = common::W::new(store.begin_result(&common::run_record(31), options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
     let (tx, rx) = mpsc::channel::<String>();

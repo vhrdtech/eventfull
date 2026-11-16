@@ -10,6 +10,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventsWriter` and `SeriesWriter`: a write handle per track, so worker threads write their tracks at once (CORE-68).
+- `LiveTrack::try_snapshot` and `LiveResult::snapshot_ready`: readers take free tracks first, busy ones last (CORE-68).
+- `SeriesChain` and `ResultOptions::own_chain_bytes_per_s`: slow series share the events chain (CORE-69).
+- `ResultReader::chain_of`: the chain holding a track, shared or its own (CORE-69).
+
+### Changed
+
+- **Breaking:** `add_events_track` and `add_series_track` return handles; `push`, `push_samples` move onto them (CORE-68).
+- **Breaking:** `series_gap` and `series_rescale` become `SeriesWriter::gap` and `rescale` (CORE-68).
+- **Breaking:** `finish` and `abort` refuse with `Refused::TrackHeld` while a handle is out (CORE-68).
+- Chains write describe records added since they last wrote, the whole set only at piece heads (CORE-68).
+- **Breaking:** `series_tracks_max` and `Refused::SeriesTracksMax` become `own_chains_max` and `OwnChainsMax` (CORE-69).
+
 ## [0.7.0] - 2026-11-16
 
 ### Added

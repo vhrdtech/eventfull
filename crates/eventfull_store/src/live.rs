@@ -4,19 +4,24 @@
 //! sealed, sorted by start, behind a short lock. A sealed chunk is written to its piece first and then, in one short
 //! critical section, leaves the open chunk and joins the track's list of sealed chunks, so a reader sees every item
 //! exactly once. [LiveResult::snapshot] takes each track's lock once: it copies the list of sealed chunks (shared
-//! segments, not the chunks) and the open chunk (shared until the track changes). Queries on a [ResultSnapshot] take
+//! segments, not the chunks) and the open chunk (shared until the track changes). It takes the tracks no writer holds
+//! first, without waiting ([LiveTrack::try_snapshot]), and waits only for the busy ones, each for its open-chunk lock
+//! alone; the encoding and writing of a seal happen outside that lock. Queries on a [ResultSnapshot] take
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache] of chunk bytes as read.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use eventfull_core::{ResultId, TrackId};
+use eventfull_core::{LiveLogMark, ResultId, TrackId};
 use eventfull_time::TickSpan;
-use ww_tape::{Block, ByteSource, MAX_BLOCK_LEN, TrackDefOwned};
+use ww_tape::{Block, ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
 
 use crate::error::{StoreError, io};
 use crate::layout::open_piece;
+use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
@@ -221,6 +226,24 @@ struct TrackState {
     open_copy: Option<Arc<OpenChunk>>,
     /// Counts every change
     version: u64,
+    /// Its items go to the live log as they come
+    logged: bool,
+    /// When the open chunk last went from empty to holding items, or was last sealed with items left (live log only)
+    open_since: Option<Duration>,
+}
+
+/// The live log of a result as a track's writer and its ticker reach it: the waiting records and the time now.
+pub(crate) struct LogAt<'a> {
+    pub log: &'a Mutex<LogWriter>,
+    pub now: Duration,
+    pub latency: Duration,
+}
+
+impl LogAt<'_> {
+    /// The waiting records; a leaf lock: nothing else is locked while it is held.
+    pub fn lock(&self) -> MutexGuard<'_, LogWriter> {
+        self.log.lock().expect("a writer that panicked holding the live log leaves it in no state to trust")
+    }
 }
 
 /// One events track of a result being written, see the [module docs](self).
@@ -228,30 +251,106 @@ struct TrackState {
 pub struct LiveTrack {
     pub def: TrackDefOwned,
     pub id: TrackId,
+    kind: EventsDef,
     state: Mutex<TrackState>,
+    /// Readers waiting for the lock: a writer lets them go first, so a reader waits for one writer's hold at most,
+    /// not for a writer that takes the lock again and again
+    readers: AtomicU32,
     /// Its result's hub, raised after each change
     notify: Arc<Notify>,
 }
 
 impl LiveTrack {
     fn version_now(&self) -> u64 {
-        self.lock().version
+        self.read_lock().version
     }
 
+    /// The lock for a writer: after every reader waiting for it.
     fn lock(&self) -> MutexGuard<'_, TrackState> {
+        while self.readers.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        self.state_lock()
+    }
+
+    /// The lock for a reader: writers wait while it waits.
+    fn read_lock(&self) -> MutexGuard<'_, TrackState> {
+        self.readers.fetch_add(1, Ordering::AcqRel);
+        let s = self.state_lock();
+        self.readers.fetch_sub(1, Ordering::AcqRel);
+        s
+    }
+
+    fn state_lock(&self) -> MutexGuard<'_, TrackState> {
         self.state.lock().expect("a writer that panicked holding a track leaves it in no state to trust")
     }
 
-    /// Insert an item into the open chunk; returns its index there and the open chunk's length after.
-    pub(crate) fn insert(&self, start: i64, end: i64, flags: u32, payload: &[u8]) -> (usize, usize) {
+    /// Insert an item into the open chunk; returns its index there and the open chunk's length after. With the live
+    /// log, an item of a logged track goes to it in the same critical section, so a reader of the log sees it once.
+    pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), log: Option<&LogAt<'_>>) -> Result<(usize, usize), StoreError> {
+        let (start, end, flags, payload) = item;
         let mut s = self.lock();
+        if let Some(log) = log {
+            if s.logged {
+                let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item)?;
+                log.lock().push(p);
+            }
+            if s.open.is_empty() {
+                s.open_since = Some(log.now);
+            }
+        }
         let at = s.open.insert(start, end, flags, payload);
         s.open_copy = None;
         s.version += 1;
         let len = s.open.len();
+        if let Some(log) = log {
+            self.slow_locked(&mut s, log)?;
+        }
         drop(s);
         self.notify.raise();
-        (at, len)
+        Ok((at, len))
+    }
+
+    /// Switch the track's log on when its open chunk is older than the latency: a mark, then every open item.
+    pub(crate) fn check_slow(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
+        self.slow_locked(&mut self.lock(), log)
+    }
+
+    fn slow_locked(&self, s: &mut TrackState, log: &LogAt<'_>) -> Result<(), StoreError> {
+        if s.logged || s.open_since.is_none_or(|since| log.now.saturating_sub(since) < log.latency) {
+            return Ok(());
+        }
+        s.logged = true;
+        let (number, clock) = (self.def.number.0, self.def.clock.0);
+        let at = s.open.starts.first().copied().unwrap_or(0);
+        let mark = LiveLogMark { track: number, on: true, first_ordinal: s.sealed.items() };
+        let mut l = log.lock();
+        l.mark(mark, clock, at)?;
+        l.open_chunk(self.kind, number, clock, &s.open)
+    }
+
+    /// Switch the track's log off when its open chunk filled within the latency; called before a full chunk is
+    /// sealed.
+    pub(crate) fn check_fast(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
+        let mut s = self.lock();
+        if s.logged && s.open_since.is_some_and(|since| log.now.saturating_sub(since) < log.latency) {
+            s.logged = false;
+            let mark = LiveLogMark {
+                track: self.def.number.0,
+                on: false,
+                first_ordinal: s.sealed.items(),
+            };
+            log.lock().mark(mark, self.def.clock.0, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Start the track's live log switched on (a new track is slow until a chunk of it fills within the latency).
+    pub(crate) fn log_from_start(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
+        let mut s = self.lock();
+        s.logged = true;
+        let mark = LiveLogMark { track: self.def.number.0, on: true, first_ordinal: 0 };
+        log.lock().mark(mark, self.def.clock.0, 0)
     }
 
     /// Run `f` on the open chunk without changing it.
@@ -259,12 +358,16 @@ impl LiveTrack {
         f(&self.lock().open)
     }
 
-    /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once.
-    pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>) {
+    /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
+    /// (`now`), the open chunk's age starts again when items are left.
+    pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>, now: Option<Duration>) {
         let mut s = self.lock();
         s.open.drain_front(n);
         for c in chunks {
             s.sealed.push(c);
+        }
+        if now.is_some() {
+            s.open_since = now.filter(|_| !s.open.is_empty());
         }
         s.open_copy = None;
         s.version += 1;
@@ -272,9 +375,23 @@ impl LiveTrack {
         self.notify.raise();
     }
 
+    /// The track as it is now, without waiting: None while its writer holds it.
+    pub fn try_snapshot(&self) -> Option<TrackSnapshot> {
+        let s = match self.state.try_lock() {
+            Ok(s) => s,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            // poisoned: lock() says why
+            Err(std::sync::TryLockError::Poisoned(_)) => self.state_lock(),
+        };
+        Some(self.snapshot_of(s))
+    }
+
     /// The track as it is now: its sealed chunks and a copy of its open chunk.
     pub fn snapshot(&self) -> TrackSnapshot {
-        let mut s = self.lock();
+        self.snapshot_of(self.read_lock())
+    }
+
+    fn snapshot_of(&self, mut s: MutexGuard<'_, TrackState>) -> TrackSnapshot {
         let open = match &s.open_copy {
             Some(c) => Arc::clone(c),
             None => {
@@ -382,10 +499,12 @@ impl LiveResult {
     }
 
     /// A new track of this result, raising its hub at each change.
-    pub(crate) fn add_track(&self, def: TrackDefOwned, id: TrackId) -> Arc<LiveTrack> {
+    pub(crate) fn add_track(&self, def: TrackDefOwned, kind: EventsDef, id: TrackId) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             def,
             id,
+            kind,
+            readers: AtomicU32::new(0),
             state: Mutex::new(TrackState::default()),
             notify: Arc::clone(&self.notify),
         });
@@ -425,15 +544,42 @@ impl LiveResult {
         self.backfill.lock().expect("no panic holds the backfill").clone()
     }
 
-    /// Every track as it is now; each track's lock is taken once, one track at a time.
+    /// The tracks, in order of id.
+    pub(crate) fn tracks(&self) -> Vec<Arc<LiveTrack>> {
+        self.tracks.lock().expect("no panic holds the track map").values().cloned().collect()
+    }
+
+    /// Every track as it is now. Tracks whose writer doesn't hold them are taken first, without waiting; then each
+    /// busy one, waiting only for its writer's short open-chunk lock. One track's lock at a time.
     pub fn snapshot(&self) -> ResultSnapshot {
-        let tracks: Vec<Arc<LiveTrack>> = self.tracks.lock().expect("no panic holds the track map").values().cloned().collect();
-        let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
-        ResultSnapshot {
-            result: self.result,
-            tracks: tracks.iter().map(|t| (t.id, t.snapshot())).collect(),
-            backfill: backfill.map(|b| Box::new(b.snapshot())),
+        let (mut snap, busy) = self.snapshot_ready();
+        for t in busy {
+            snap.tracks.insert(t.id, t.snapshot());
         }
+        snap
+    }
+
+    /// Every track whose writer doesn't hold it now, without waiting, and the busy ones: a reader takes these later
+    /// ([LiveTrack::snapshot], [LiveTrack::try_snapshot]) or draws them from its last snapshot. The backfill result's
+    /// tracks are all taken, waiting where busy.
+    pub fn snapshot_ready(&self) -> (ResultSnapshot, Vec<Arc<LiveTrack>>) {
+        let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
+        let mut tracks = BTreeMap::new();
+        let mut busy = Vec::new();
+        for t in self.tracks() {
+            match t.try_snapshot() {
+                Some(s) => {
+                    tracks.insert(t.id, s);
+                }
+                None => busy.push(t),
+            }
+        }
+        let snap = ResultSnapshot {
+            result: self.result,
+            tracks,
+            backfill: backfill.map(|b| Box::new(b.snapshot())),
+        };
+        (snap, busy)
     }
 }
 

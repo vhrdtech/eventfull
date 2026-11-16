@@ -3,8 +3,8 @@
 //! A result is a folder named by its [ResultId](eventfull_core::ResultId) ([layout]):
 //!
 //! ```text
-//! <root>/<result id>/events/00000000.wwt    every event and span track of the result, a chain of tape pieces
-//! <root>/<result id>/<track id>/00000000.wwt one series track
+//! <root>/<result id>/events/00000000.wwt    the shared chain: every events track and every slow series
+//! <root>/<result id>/<track id>/00000000.wwt one high-rate series track
 //! ```
 //!
 //! ww_tape owns every byte: this crate maps eventfull's model onto ww_tape's describe records, chunk blocks,
@@ -23,18 +23,21 @@ pub mod livelog;
 pub mod notify;
 pub mod read;
 mod series;
+mod series_writer;
 pub mod sources;
 pub mod store;
 pub mod write;
 
 pub use describe::Described;
 pub use error::{BlockWriteError, CodecError, ItemRule, Refused, StoreError};
+pub use events::EventsWriter;
 pub use follow::ResultFollower;
 pub use layout::ResultDir;
 pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveResult, LiveTrack, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use read::{ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, ResultReader, SampleRun, SamplesRead};
 pub use series::default_codec;
+pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
 pub use store::{Change, FollowOthers, JournalRead, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
-pub use write::{ResultFinished, ResultOptions, ResultWriter};
+pub use write::{ResultFinished, ResultOptions, ResultWriter, SeriesChain};

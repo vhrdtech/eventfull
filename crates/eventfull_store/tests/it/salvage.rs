@@ -131,11 +131,8 @@ fn a_bad_head_describe_block_is_read_from_its_copy() {
 
 #[test]
 fn a_bad_describe_block_and_its_copy_stop_only_their_piece() {
-    // the head's first block and every copy of it: no whole set is left in the piece
-    let d = damaged_describe(|describe| {
-        let first_len = describe.first().expect("a describe block").len;
-        describe.iter().filter(|e| e.len == first_len).copied().collect()
-    });
+    // every describe block of the piece: the head's copy of the set before, its own whole set and their copies
+    let d = damaged_describe(<[_]>::to_vec);
     let r = ChainReader::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
     assert_eq!(r.damage().first(), d.damage.first(), "the read stops at the head's bad block");
     assert_eq!(r.damage().len(), 1);

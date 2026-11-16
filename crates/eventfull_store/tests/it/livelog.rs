@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use eventfull_store::{EventItem, LiveClock, LiveLog, OpenFiles, ReadMode, ResultFollower, ResultOptions, ResultReader, ResultWriter};
+use eventfull_store::{EventItem, LiveClock, LiveLog, OpenFiles, ReadMode, ResultFollower, ResultOptions, ResultReader};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -13,7 +13,7 @@ use crate::live::{cache, options, track_id, writer};
 const LATENCY: Duration = Duration::from_millis(50);
 
 /// A writer whose live log runs on a clock the test moves.
-fn logged(root: &std::path::Path, seed: u64, chunk: u32, window: u32) -> (ResultWriter, Arc<AtomicU64>) {
+fn logged(root: &std::path::Path, seed: u64, chunk: u32, window: u32) -> (crate::common::W, Arc<AtomicU64>) {
     let clock = Arc::new(AtomicU64::new(0));
     let mut o: ResultOptions = options(chunk, window);
     o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
@@ -36,7 +36,7 @@ fn followed(f: &ResultFollower) -> Vec<EventItem> {
     read.items
 }
 
-fn written(w: &ResultWriter) -> Vec<EventItem> {
+fn written(w: &crate::common::W) -> Vec<EventItem> {
     w.live().snapshot().tracks[&track_id()].items(None, &cache()).expect("items").items
 }
 

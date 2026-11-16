@@ -84,12 +84,31 @@ impl Default for LiveLog {
     }
 }
 
+/// Bytes of live log records after which they are written without waiting for the latency.
+const LOG_FLUSH_BYTES: usize = 32 << 10;
+
 /// One record waiting to be written.
-struct Pending {
+pub(crate) struct Pending {
     track: u32,
     clock: u32,
     at: i64,
     item: Vec<u8>,
+}
+
+impl Pending {
+    /// The record of an item of track `track` on clock `clock`.
+    pub fn item(kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<Self, StoreError> {
+        let (start, end, flags, payload) = item;
+        let r = EventRecord {
+            end: (kind.ends == ww_tape::Ends::Spans).then_some(end),
+            flags,
+            payload,
+        };
+        let codec = |e| StoreError::Codec(CodecError::EventRecord(e));
+        let mut bytes = vec![0u8; r.encoded_len(kind, start).map_err(codec)?];
+        r.encode(kind, start, &mut bytes).map_err(codec)?;
+        Ok(Pending { track, clock, at: start, item: bytes })
+    }
 }
 
 /// Log records not written yet.
@@ -109,16 +128,8 @@ impl LogWriter {
 
     /// An item of track `track` on clock `clock`.
     pub fn item(&mut self, kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<(), StoreError> {
-        let (start, end, flags, payload) = item;
-        let r = EventRecord {
-            end: (kind.ends == ww_tape::Ends::Spans).then_some(end),
-            flags,
-            payload,
-        };
-        let codec = |e| StoreError::Codec(CodecError::EventRecord(e));
-        let mut bytes = vec![0u8; r.encoded_len(kind, start).map_err(codec)?];
-        r.encode(kind, start, &mut bytes).map_err(codec)?;
-        self.push(Pending { track, clock, at: start, item: bytes });
+        let p = Pending::item(kind, track, clock, item)?;
+        self.push(p);
         Ok(())
     }
 
@@ -140,7 +151,24 @@ impl LogWriter {
         Ok(())
     }
 
-    fn push(&mut self, p: Pending) {
+    /// Whether the log is due to be written at `now`: a block's worth waits, or half the latency passed.
+    pub fn due(&self, now: Duration, latency: Duration) -> bool {
+        self.bytes >= LOG_FLUSH_BYTES || now.saturating_sub(self.flushed) >= latency / 2
+    }
+
+    /// Take the waiting records, leaving the log empty and written at `now`.
+    pub fn take(&mut self, now: Duration) -> LogWriter {
+        let taken = LogWriter {
+            pending: std::mem::take(&mut self.pending),
+            bytes: self.bytes,
+            flushed: now,
+        };
+        self.bytes = 0;
+        self.flushed = now;
+        taken
+    }
+
+    pub fn push(&mut self, p: Pending) {
         self.bytes += p.item.len();
         self.pending.push(p);
     }

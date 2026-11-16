@@ -6,6 +6,7 @@ mod common;
 mod cut;
 mod determinism;
 mod follow;
+mod handles;
 mod live;
 mod livelog;
 mod procs;

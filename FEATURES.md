@@ -112,15 +112,14 @@ the note says so.
   (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
   drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
 - ✅ **CORE-19 save-load-file-format**: results as ww_tape v2 files. A result is a folder
-  `<result id>/events/<seq>.wwt` (all event and span tracks) and `<result id>/<track id>/<seq>.wwt` per series track,
+  `<result id>/events/<seq>.wwt` (all event and span tracks and slow series, CORE-69) and `<result id>/<track id>/<seq>.wwt` per high-rate series track,
   each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `ResultWriter` writes each chain's describe
   set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record as a typed
   item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with ww_tape's
   time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
   default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky records, series
   summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
-  `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). Each series track keeps its own chain open while written:
-  at most `ResultOptions::series_tracks_max` (256 by default) per result, refused above it. `ChainReader` finds pieces by tail or checkpoint, checks
+  `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
   segments up to the first damage and says where it stopped, opens piece files only while it reads them, at most
   `OPEN_FILES_MAX` per result (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
@@ -128,6 +127,31 @@ the note says so.
   lacks; every chain's describe set carries that `ResultManifest` (`read.rs`). Tested: a piece cut at every byte
   reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a result of
   events and two series round-trips (`tests/it/`).
+- ✅ **CORE-68 store-track-handles**: a write handle per track. `ResultWriter::add_events_track` returns an
+  `EventsWriter`, `add_series_track` a `SeriesWriter`; each owns its track's open chunk and is used from its own
+  thread, so worker threads write their tracks at once. A seal copies the items out under the track's short lock,
+  encodes them outside any lock, writes the chunk with its item tree or summaries under the shared chain's lock,
+  then swaps them into the sealed list under the track's lock (`events.rs`, `series_writer.rs`, `write.rs`). A
+  dropped handle goes back to the result (`ResultWriter::events`, `series` take it again); `finish` refuses with
+  `Refused::TrackHeld` while one is out and seals the rest in order of number. Readers: `LiveResult::snapshot`
+  takes the tracks no writer holds first (`LiveTrack::try_snapshot`, `snapshot_ready`) and waits only on the busy
+  ones, a writer letting a waiting reader go first (`live.rs`). The live log's records sit behind a leaf lock, so a
+  logged item and its record go in together. Describe records are written as what changed between piece heads, the
+  whole set only at a piece head (`describe.rs`, `chain.rs`); the manifest is split into records of 2048 tracks.
+  Tested: 8 threads writing 8 tracks beside a reader, handles parked and taken again, a track added between chunks
+  costs its definition (`tests/it/handles.rs`). Measured (`eventfull_benchmarks store-live`, 24 cores): 16 writers
+  append at 43 ns/item together; a reader at 60 frames per second waits at most 10 to 22 us for a busy track while
+  a seal under the shared lock takes up to 3 ms. A reader snapshotting back to back sees rare waits of 0.3 to 2.8
+  ms, alongside stalls of 0.1 to 0.2 ms of its own on tracks no writer held (OS scheduling or allocator, not the
+  lock).
+- ✅ **CORE-69 slow-series-shared-chain**: a series gets a chain of its own only when its declared rate (clock
+  rate over period, times its frame's bytes) reaches `ResultOptions::own_chain_bytes_per_s` (1 MiB/s by default),
+  or by `SeriesChain::Own`; the others (`SeriesChain::Shared`, or `Auto` below the rate) store their chunks,
+  segments and summaries in the shared chain with the events tracks, their summaries ended in each piece at a cut
+  (`series_writer.rs`). `ResultOptions::own_chains_max` (128) limits only own chains, replacing
+  `series_tracks_max`. `ResultReader::chain_of` finds a track's chain. Tested: 10 000 slow series and 4 fast ones
+  write with the shared chain and 4 own chains open and read back; slow series round-trip across cuts, each piece
+  reading alone (`tests/it/handles.rs`, `tests/it/series.rs`).
 - ✅ **CORE-65 tape-provisions-swap**: `eventfull_store` on ww_tape's format provisions revision (wire_weaver
   f331f97). Sticky records of events tracks are ww_tape's `EventRecord` (end and flags with the payload,
   `ChainReader::sticky_event`); each chain's first piece id is `PieceId::first_of(result, chain)`, chain 0 for events

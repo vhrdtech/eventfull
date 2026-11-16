@@ -823,7 +823,7 @@ impl ChainReader<PieceFiles> {
     }
 }
 
-/// Every chain of one result: the events chain and each series track's.
+/// Every chain of one result: the shared chain (events tracks and slow series) and each high-rate series' own.
 ///
 /// Every chain carries the result's manifest, the chains of the result and their tracks by id; the reader takes the
 /// union of all it finds. A chain a manifest names that is not in the folder is [missing](Self::missing); an absent
@@ -889,5 +889,10 @@ impl ResultReader {
         };
         let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
         Ok(ResultReader { events, series, manifest, missing, failed })
+    }
+
+    /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).
+    pub fn chain_of(&self, track: TrackId) -> &ChainReader<PieceFiles> {
+        self.series.get(&track).unwrap_or(&self.events)
     }
 }

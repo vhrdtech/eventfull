@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, ResultOptions, ResultReader, ResultSnapshot, ResultWriter};
+use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, ResultOptions, ResultReader, ResultSnapshot};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -15,8 +15,8 @@ pub(crate) fn cache() -> Arc<ChunkCache> {
 }
 
 /// A writer of one events track (number 1, instants with flags) on the host clock.
-pub(crate) fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> ResultWriter {
-    let mut w = ResultWriter::create(root, &common::run_record(seed), options).expect("create");
+pub(crate) fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> common::W {
+    let mut w = common::W::create(root, &common::run_record(seed), options).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
     w.add_events_track(&def).expect("track");

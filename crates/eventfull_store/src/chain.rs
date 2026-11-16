@@ -24,12 +24,12 @@ pub(crate) struct Chain {
     pub(crate) chunks: u64,
     pub(crate) started: Instant,
     pub(crate) finished: Vec<Finished>,
-    /// The describe set changed since it was last written to this chain; it is written before the next chunk or the
-    /// finish
-    pub(crate) describe_dirty: bool,
-    /// The manifest grew since the describe set was last written to this chain; the next piece and the finish get a
-    /// new set
-    pub(crate) manifest_stale: bool,
+    /// The piece being written has no whole describe set yet: it gets one before its first block after the head
+    pub(crate) full_due: bool,
+    /// Additions of the describe state this chain has written ([DescribeState::len])
+    pub(crate) seen: usize,
+    /// Additions its last whole describe set held: ww_tape starts a cut's next piece with a copy of that set
+    full_at: usize,
 }
 
 impl Chain {
@@ -60,9 +60,26 @@ impl Chain {
             chunks: 0,
             started: Instant::now(),
             finished: Vec::new(),
-            describe_dirty: true,
-            manifest_stale: false,
+            full_due: true,
+            seen: 0,
+            full_at: 0,
         })
+    }
+
+    /// A chain that ended: every write is refused.
+    pub(crate) fn ended(scope: Scope) -> Self {
+        Chain {
+            scope,
+            dir: PathBuf::new(),
+            writer: None,
+            seq: 0,
+            chunks: 0,
+            started: Instant::now(),
+            finished: Vec::new(),
+            full_due: false,
+            seen: 0,
+            full_at: 0,
+        }
     }
 
     pub(crate) fn writer(&mut self) -> Result<&mut TapeWriter, StoreError> {
@@ -76,8 +93,10 @@ impl Chain {
             || c.interval.is_some_and(|t: Duration| self.started.elapsed() >= t))
     }
 
-    /// End the current piece as continued and start the next.
-    pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
+    /// End the current piece as continued and start the next. The next piece starts with ww_tape's copy of the last
+    /// whole describe set; it gets a whole set of its own when records were added since (or `sticky`: sticky
+    /// records to repeat), so it reads alone.
+    pub(crate) fn cut(&mut self, sticky: bool) -> Result<(), StoreError> {
         let next_path = self.dir.join(piece_name(self.seq + 1));
         let current = self.writer.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         let (done, next) = current.cut(&next_path)?;
@@ -86,23 +105,34 @@ impl Chain {
         self.seq += 1;
         self.chunks = 0;
         self.started = Instant::now();
-        if self.manifest_stale {
-            self.describe_dirty = true;
-        }
+        self.full_due = sticky || self.seen != self.full_at;
         Ok(())
     }
 
-    /// Write the chain's describe set when it changed, with the newest records of its sticky tracks.
+    /// Write what the chain has not written of the describe state: the whole set with the newest records of its
+    /// sticky tracks at a piece's head, else the additions since it last wrote.
     pub(crate) fn flush_describe(&mut self, describe: &DescribeState, sticky: &[Sticky<'_>]) -> Result<(), StoreError> {
-        if self.describe_dirty {
-            let writer = self.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-            for b in describe.blocks(self.scope, writer.next_id(), sticky)? {
-                writer.write_block(&b)?;
-            }
-            self.describe_dirty = false;
-            self.manifest_stale = false;
+        if !self.full_due && self.seen == describe.len() {
+            return Ok(());
         }
+        let writer = self.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        let blocks = if self.full_due {
+            self.full_at = describe.len();
+            describe.blocks(self.scope, writer.next_id(), sticky)?
+        } else {
+            describe.delta_blocks(self.scope, self.seen, writer.next_id())?
+        };
+        for b in blocks {
+            writer.write_block(&b)?;
+        }
+        self.full_due = false;
+        self.seen = describe.len();
         Ok(())
+    }
+
+    /// Whether [Self::flush_describe] has anything to write.
+    pub(crate) fn describe_due(&self, describe_len: usize) -> bool {
+        self.full_due || self.seen != describe_len
     }
 
     pub(crate) fn finish(mut self, state: FinishState) -> Result<Vec<Finished>, StoreError> {

@@ -68,7 +68,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let mut options = options();
     options.index = ww_tape::IndexPolicy { bytes: 4096, interval: None };
-    let mut w = eventfull_store::ResultWriter::create(root.path(), &common::run_record(24), options).expect("create");
+    let mut w = common::W::create(root.path(), &common::run_record(24), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let tracks = common::workloads(1500, 24);
     let (def, items) = &tracks[0];

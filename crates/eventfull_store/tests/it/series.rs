@@ -77,7 +77,17 @@ const V_GAP: i64 = 900_000_000;
 
 /// Write a result of the [common::workloads] and the two series; returns what was written.
 fn write_all(root: &Path, options: ResultOptions) -> (ResultFinished, Vec<Written>, Volts, Vec<i16>) {
+    write_all_in(root, options, eventfull_store::SeriesChain::Own)
+}
+
+/// [write_all] with the series in chains `chain` says.
+fn write_all_in(
+    root: &Path,
+    options: ResultOptions,
+    chain: eventfull_store::SeriesChain,
+) -> (ResultFinished, Vec<Written>, Volts, Vec<i16>) {
     let mut w = common::start(root, 9, options);
+    w.chain = chain;
     let written = common::push_events(&mut w, 300, 9);
     let (v, q) = (voltage(), iq());
     w.add_series_track(&v, Tick(V_START), default_codec(Element::I32)).expect("voltage track");
@@ -465,15 +475,79 @@ fn a_float_series_is_noted_in_every_chain() {
 }
 
 #[test]
-fn series_tracks_past_the_limit_are_refused() {
+fn own_chains_past_the_limit_are_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = ResultOptions::deterministic();
-    o.series_tracks_max = 1;
+    o.own_chains_max = 1;
     let mut w = common::start(root.path(), 12, o);
     w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
     let e = w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect_err("past the limit");
-    assert!(matches!(e, StoreError::Refused(Refused::SeriesTracksMax { max: 1 })), "{e}");
+    assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
     assert_eq!(std::fs::read_dir(w.dir().path()).expect("list").count(), 2, "no chain folder for the refused track");
     w.push_samples(10, &wave_i32(100, 1)).expect("the first goes on");
+    w.chain = eventfull_store::SeriesChain::Shared;
+    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16))
+        .expect("a series in the shared chain is not limited");
     w.finish().expect("finish");
+}
+
+#[test]
+fn series_in_the_shared_chain_round_trip_across_cuts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = small_chunks();
+    o.cut.chunks = 7;
+    let (done, written, volts, iq_values) = write_all_in(root.path(), o, eventfull_store::SeriesChain::Shared);
+    assert!(done.series.is_empty(), "no chain of their own");
+    assert!(done.events.len() > 3, "{} pieces", done.events.len());
+    let names: Vec<_> = std::fs::read_dir(done.dir.path()).expect("list").map(|e| e.expect("entry").file_name()).collect();
+    assert_eq!(names, ["events"], "one chain folder");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    common::assert_items(&r.events, &written);
+    let v = r.chain_of(id(&voltage()));
+    assert_eq!(
+        v.samples::<i32>(id(&voltage()), None).expect("samples").runs,
+        vec![SampleRun { first_index: 0, values: volts.all(), suspect: false }]
+    );
+    let (timeline, errors) = v.series_timeline(id(&voltage())).expect("timeline");
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(timeline.segments().len(), 3);
+    assert_eq!(
+        r.chain_of(id(&iq())).samples::<i16>(id(&iq()), None).expect("samples").runs,
+        vec![SampleRun { first_index: 0, values: iq_values, suspect: false }]
+    );
+    let shared = &r.manifest[&eventfull_core::ChainRef::Events];
+    assert!(
+        shared.contains(&id(&voltage())) && shared.contains(&id(&iq())),
+        "the manifest names them in the shared chain"
+    );
+    // every piece holding a voltage chunk holds its summaries, and reads alone with its segment
+    let mut pieces_with_chunks = 0;
+    for f in &done.events {
+        let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+        let entries = t.entries(0).expect("entries");
+        let ours = |kind| entries.iter().any(|e| e.kind == kind && e.track_number == 10);
+        if ours(ww_tape::BlockKind::Series) {
+            pieces_with_chunks += 1;
+            assert!(ours(ww_tape::BlockKind::Summary), "summaries in {}", f.path.display());
+            let alone = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("alone");
+            let (timeline, errors) = alone.series_timeline(id(&voltage())).expect("timeline");
+            assert!(errors.is_empty() && !timeline.segments().is_empty(), "the segment in {}", f.path.display());
+        }
+    }
+    assert!(pieces_with_chunks > 1, "the series spans pieces");
+}
+
+#[test]
+fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 14, ResultOptions::deterministic());
+    w.chain = eventfull_store::SeriesChain::Auto;
+    // 48 kHz of i32: 192 kB/s, below 1 MiB/s
+    w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("voltage");
+    // 1 MHz of two channels of complex i16: 8 MB/s
+    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect("iq");
+    assert!(!w.series[&10].has_own_chain());
+    assert!(w.series[&11].has_own_chain());
+    let done = w.finish().expect("finish");
+    assert_eq!(done.series.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
 }

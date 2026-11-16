@@ -1,19 +1,23 @@
-//! An events track being written: its open chunk shared with readers ([LiveTrack]), its item tree, and the encoding
-//! of sealed items into chunk blocks.
+//! An events track being written through its handle, [EventsWriter]: its open chunk shared with readers
+//! ([LiveTrack]), and the encoding of sealed items into chunk blocks of the shared chain.
 
 use std::sync::Arc;
 
+use eventfull_core::TrackId;
+use eventfull_time::Tick;
 use ww_tape::chunk::chunk_len;
+use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::summary::EventTree;
 use ww_tape::times::EncodedTimes;
-use ww_tape::{ColumnSpec, Ends, EventFields, EventRecord, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
+use ww_tape::{ColumnSpec, Ends, EventFields, EventRecord, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
 
-use crate::chain::Chain;
+use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
-use crate::live::{ChunkLoc, LiveTrack, OpenChunk, PieceLoc};
+use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
+use crate::write::{BACKFILL_DEPTH_MAX, CHUNK_ITEMS_MAX, Core, Parked, Shared, StickyRecord};
 
-/// One events track being written.
+/// One events track's writer: what its handle holds, and the result while no handle does.
 pub(crate) struct EventTrack {
     pub id: u64,
     pub number: u32,
@@ -28,14 +32,34 @@ pub(crate) struct EventTrack {
     pub sealed_last: Option<i64>,
     /// The open chunk and the sealed chunks, shared with readers
     pub live: Arc<LiveTrack>,
-    /// The item tree of the current piece
-    pub tree: EventTree,
-    /// The start and record item ([EventRecord]) of the newest item in a sealed chunk, kept for a sticky track
-    pub newest: Option<(i64, Vec<u8>)>,
-    /// Its items go to the live log as they come
-    pub logged: bool,
-    /// When the open chunk last went from empty to holding items or was last sealed with items left (live log only)
-    pub open_since: Option<std::time::Duration>,
+    /// The backfill result's handle of this track, taken with the first late item
+    pub backfill: Option<Box<EventsWriter>>,
+}
+
+/// Items of a batch encoded as one chunk block, written under the shared lock.
+struct Prepared {
+    times: EncodedTimes,
+    payloads: EncodedPayloads,
+    len: usize,
+    from: usize,
+    to: usize,
+}
+
+/// How many of the first `front` items of `open` to seal for the byte cap: the fewest whose payloads reach
+/// `chunk_bytes`, 0 when all `front` together don't.
+fn front_reaching(open: &OpenChunk, front: usize, chunk_bytes: usize) -> usize {
+    let window_bytes: usize = open.lengths.get(front..).map_or(0, |l| l.iter().map(|n| *n as usize).sum());
+    if open.payload.len().saturating_sub(window_bytes) < chunk_bytes {
+        return 0;
+    }
+    let mut bytes = 0usize;
+    for (i, n) in open.lengths.iter().take(front).enumerate() {
+        bytes += *n as usize;
+        if bytes >= chunk_bytes {
+            return i + 1;
+        }
+    }
+    front
 }
 
 impl EventTrack {
@@ -46,24 +70,115 @@ impl EventTrack {
         }
     }
 
-    /// Encode `batch`, the oldest items of the open chunk, as chunk blocks of the current piece of `chain` at `piece`:
-    /// one, or halves of it where one would be longer than a block. Pushes each into the item tree, whose blocks go
-    /// to the chain; returns where the chunks are.
-    pub fn write_batch(&mut self, chain: &mut Chain, piece: &Arc<PieceLoc>, batch: &OpenChunk) -> Result<Vec<ChunkLoc>, StoreError> {
-        let mut out = Vec::new();
-        self.write_range(chain, piece, batch, 0, batch.len(), &mut out)?;
-        Ok(out)
+    /// Append an item; see [EventsWriter::push].
+    fn push(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        let track = self.number;
+        let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
+        if end < start {
+            return Err(bad(ItemRule::EndsBeforeStart));
+        }
+        if self.kind.ends == Ends::Instants && end != start {
+            return Err(bad(ItemRule::SpanOnInstants));
+        }
+        if !self.kind.flags && flags != 0 {
+            return Err(bad(ItemRule::FlagsWithout));
+        }
+        if u32::try_from(payload.len()).is_err() {
+            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
+        }
+        if self.sealed_last.is_some_and(|last| start.0 < last) {
+            return self.push_late(shared, start, end, flags, payload);
+        }
+        // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
+        if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2 && !item_fits(self.kind, start.0, end.0, flags, payload)? {
+            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
+        }
+        let log = shared.log_at();
+        let (_, open) = self.live.insert((start.0, end.0, flags, payload), log.as_ref())?;
+        let chunk = shared.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
+        let window = shared.options.window as usize;
+        // only items past the window may be sealed: the newest `window` stay open for items out of order
+        let front = open.saturating_sub(window);
+        let seal = if front >= chunk {
+            chunk
+        } else {
+            let chunk_bytes = shared.options.chunk_bytes;
+            self.live.with_open(|o| front_reaching(o, front, chunk_bytes))
+        };
+        if seal > 0 {
+            if let Some(log) = log.as_ref() {
+                self.live.check_fast(log)?;
+            }
+            self.seal_front(shared, seal)?;
+        }
+        shared.flush_log_if_due()
     }
 
-    fn write_range(
-        &mut self,
-        chain: &mut Chain,
-        piece: &Arc<PieceLoc>,
-        batch: &OpenChunk,
-        from: usize,
-        to: usize,
-        out: &mut Vec<ChunkLoc>,
-    ) -> Result<(), StoreError> {
+    /// Append a late item to the backfill result's handle of this track, taken with the first one.
+    fn push_late(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        if shared.depth >= BACKFILL_DEPTH_MAX {
+            return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::TooLate }));
+        }
+        if self.backfill.is_none() {
+            let b = shared.backfill()?;
+            let h = match b.take_events(self.number) {
+                Some(h) => h,
+                None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
+                None => EventsWriter::add(&b, &self.def)?,
+            };
+            self.backfill = Some(Box::new(h));
+        }
+        self.backfill.as_mut().expect("taken above").push(start, end, flags, payload)
+    }
+
+    /// Seal the whole open chunk, and the backfill handle's.
+    pub fn seal_all(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        if let Some(b) = self.backfill.as_mut() {
+            b.seal()?;
+        }
+        let n = self.live.with_open(OpenChunk::len);
+        self.seal_front(shared, n)
+    }
+
+    /// Seal the oldest `n` items of the open chunk. They are copied out and encoded while readers still see them
+    /// open; the chunks are written under the shared lock, the piece cut first when the policy says so; then, in one
+    /// short critical section of the track, the items leave the open chunk and their chunks join the sealed ones.
+    fn seal_front(&mut self, shared: &Shared, n: usize) -> Result<(), StoreError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let batch = self.live.with_open(|o| o.front(n));
+        let mut prepared = Vec::new();
+        self.prepare(&batch, 0, batch.len(), &mut prepared)?;
+        let newest = match (batch.starts.last(), batch.ends.last(), batch.flags.last(), batch.payloads().last()) {
+            (Some(&start), Some(&end), Some(&flags), Some(payload)) if self.sticky => Some(StickyRecord {
+                clock: self.clock,
+                at: start,
+                item: event_record(self.kind, start, end, flags, payload)?,
+            }),
+            _ => None,
+        };
+        let chunks = {
+            let mut guard = shared.core();
+            let core: &mut Core = &mut guard;
+            core.before_chunk(shared)?;
+            let mut chunks = Vec::with_capacity(prepared.len());
+            for p in &prepared {
+                chunks.push(self.commit(core, &batch, p)?);
+            }
+            if let Some(r) = newest {
+                core.sticky.insert(self.number, r);
+            }
+            chunks
+        };
+        self.live.sealed(n, chunks, shared.log_at().map(|l| l.now));
+        self.sealed_last = batch.starts.last().copied();
+        self.next_item += n as u64;
+        Ok(())
+    }
+
+    /// Encode items `from..to` of `batch` as chunk blocks: one, or halves of it where one would be longer than a block.
+    fn prepare(&self, batch: &OpenChunk, from: usize, to: usize, out: &mut Vec<Prepared>) -> Result<(), StoreError> {
         let starts = batch.starts.get(from..to).expect("a range of the batch");
         let ends = batch.ends.get(from..to).expect("a range of the batch");
         let flags = batch.flags.get(from..to).expect("a range of the batch");
@@ -74,50 +189,155 @@ impl EventTrack {
             Err(ww_tape::payloads::EncodeError::TooLong { .. }) => None,
             Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
         };
-        let columns: Option<Vec<_>> = payloads.as_ref().map(|p| times.columns().chain(p.columns()).collect());
-        let len = columns.as_ref().map(|c| {
-            let specs: Vec<ColumnSpec> = c.iter().map(|(spec, _)| *spec).collect();
+        let len = payloads.as_ref().map(|p| {
+            let specs: Vec<ColumnSpec> = times.columns().chain(p.columns()).map(|(spec, _)| spec).collect();
             chunk_len(&specs, 0)
         });
-        let Some((columns, len)) = columns.zip(len).filter(|(_, len)| *len <= MAX_BLOCK_LEN) else {
-            if to - from < 2 {
-                // push checks every item that may not fit alone
-                return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::TooLarge { len: 0 } }));
+        match (payloads, len) {
+            (Some(payloads), Some(len)) if len <= MAX_BLOCK_LEN => {
+                out.push(Prepared { times, payloads, len, from, to });
+                Ok(())
             }
-            let mid = from + (to - from) / 2;
-            self.write_range(chain, piece, batch, from, mid, out)?;
-            return self.write_range(chain, piece, batch, mid, to, out);
-        };
-        let first_item = self.next_item + from as u64;
-        let head = times.head.chunk_head(self.id, self.number, first_item);
-        // everything that can refuse the items passes before their chunk is written
-        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
-            self.tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+            _ if to - from < 2 => {
+                // push checks every item that may not fit alone
+                Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::TooLarge { len: 0 } }))
+            }
+            _ => {
+                let mid = from + (to - from) / 2;
+                self.prepare(batch, from, mid, out)?;
+                self.prepare(batch, mid, to, out)
+            }
         }
-        chain.chunks += 1;
-        let writer = chain.writer()?;
-        // the events chain is not aligned: the chunk block goes where the piece ends now
+    }
+
+    /// Write chunk `p` of `batch` to the shared chain, its items pushed into the piece's item tree first (everything
+    /// that can refuse them passes before the chunk is written); where the chunk is.
+    fn commit(&self, core: &mut Core, batch: &OpenChunk, p: &Prepared) -> Result<ChunkLoc, StoreError> {
+        let first_item = self.next_item + p.from as u64;
+        let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
+        let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
+        let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
+        let tree = core
+            .trees
+            .entry(self.number)
+            .or_insert_with(|| EventTree::new(self.id, self.number, self.fields(), first_item));
+        for ((s, e), f) in starts.iter().zip(ends).zip(flags) {
+            tree.push(*s, *e, *f).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
+        }
+        core.chain.chunks += 1;
+        let writer = core.chain.writer()?;
+        // the shared chain is not aligned: the chunk block goes where the piece ends now
         let offset = writer.bytes();
+        let head = p.times.head.chunk_head(self.id, self.number, first_item);
+        let columns: Vec<_> = p.times.columns().chain(p.payloads.columns()).collect();
         writer.write_chunk(&head, &columns)?;
-        for b in self.tree.take_blocks() {
+        for b in tree.take_blocks() {
             writer.defer_block(b)?;
         }
+        let first_tick = *starts.first().expect("a chunk holds an item");
+        let last_tick = *starts.last().expect("a chunk holds an item");
         let latest_end = if self.kind.ends == Ends::Spans {
-            ends.iter().copied().max()
+            ends.iter().copied().max().unwrap_or(last_tick)
         } else {
-            None
+            last_tick
         };
-        out.push(ChunkLoc {
-            piece: Arc::clone(piece),
+        Ok(ChunkLoc {
+            piece: Arc::clone(&core.piece),
             offset,
-            len: u32::try_from(len).expect("a chunk block is at most MAX_BLOCK_LEN"),
+            len: u32::try_from(p.len).expect("a chunk block is at most MAX_BLOCK_LEN"),
             first_item,
-            count: (to - from) as u64,
-            first_tick: *starts.first().expect("a chunk holds an item"),
-            last_tick: *starts.last().expect("a chunk holds an item"),
-            latest_end: latest_end.unwrap_or(*starts.last().expect("a chunk holds an item")),
-        });
-        Ok(())
+            count: (p.to - p.from) as u64,
+            first_tick,
+            last_tick,
+            latest_end,
+        })
+    }
+}
+
+/// The handle of one events track of a result: owns the track's open chunk, used from one thread at a time. Dropped,
+/// it goes back to its result ([ResultWriter::events](crate::ResultWriter::events) takes it again).
+pub struct EventsWriter {
+    shared: Arc<Shared>,
+    /// Some until dropped
+    t: Option<Box<EventTrack>>,
+}
+
+impl EventsWriter {
+    pub(crate) fn new(shared: Arc<Shared>, t: Box<EventTrack>) -> Self {
+        EventsWriter { shared, t: Some(t) }
+    }
+
+    /// Add events track `def` to the result of `shared` and make its handle.
+    pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned) -> Result<Self, StoreError> {
+        let TrackKindOwned::Events(kind) = def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        };
+        let id = shared.add_track(def, Scope::Events, None)?;
+        let live = shared.live.add_track(def.clone(), kind, TrackId(id));
+        if let Some(log) = shared.log_at() {
+            // a new track is slow until a chunk of it fills within the latency
+            live.log_from_start(&log)?;
+        }
+        let t = EventTrack {
+            id,
+            number: def.number.0,
+            clock: def.clock.0,
+            kind,
+            sticky: def.sticky,
+            def: def.clone(),
+            next_item: 0,
+            sealed_last: None,
+            live,
+            backfill: None,
+        };
+        Ok(Self::new(Arc::clone(shared), Box::new(t)))
+    }
+
+    fn t(&mut self) -> &mut EventTrack {
+        self.t.as_mut().expect("a handle holds its track until dropped")
+    }
+
+    fn track(&self) -> &EventTrack {
+        self.t.as_ref().expect("a handle holds its track until dropped")
+    }
+
+    /// The track's number in the result.
+    pub fn number(&self) -> u32 {
+        self.track().number
+    }
+
+    /// The track's identity id.
+    pub fn id(&self) -> TrackId {
+        TrackId(self.track().id)
+    }
+
+    /// The track as readers in this process see it.
+    pub fn live(&self) -> Arc<LiveTrack> {
+        Arc::clone(&self.track().live)
+    }
+
+    /// Append an item: its start, end (the start for an instant), flags and payload. Items may come out of order by
+    /// start; one starting before the newest sealed item goes to the backfill result.
+    pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        let shared = Arc::clone(&self.shared);
+        self.t().push(&shared, start, end, flags, payload)
+    }
+
+    /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill result's
+    /// open items of this track too.
+    pub fn seal(&mut self) -> Result<(), StoreError> {
+        let shared = Arc::clone(&self.shared);
+        self.t().seal_all(&shared)
+    }
+}
+
+impl Drop for EventsWriter {
+    fn drop(&mut self) {
+        if let Some(mut t) = self.t.take() {
+            // the backfill handle goes back to its own result first
+            t.backfill = None;
+            self.shared.park(t.number, Parked::Events(t));
+        }
     }
 }
 

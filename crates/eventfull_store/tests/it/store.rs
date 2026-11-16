@@ -11,8 +11,8 @@ use eventfull_time::Tick;
 use crate::common::{self, HOST};
 use crate::live::{cache, options, track_id};
 
-fn begin(store: &Store, seed: u64, chunk: u32) -> StoreWriter {
-    let mut w = store.begin_result(&common::run_record(seed), options(chunk, 0)).expect("begin");
+fn begin(store: &Store, seed: u64, chunk: u32) -> common::W<StoreWriter> {
+    let mut w = common::W::new(store.begin_result(&common::run_record(seed), options(chunk, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
     w.add_events_track(&def).expect("track");
@@ -260,7 +260,7 @@ fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
     let writing = Store::open(StoreRoots::one(root.path().join("a")), session(1)).expect("open");
     let mut o = options(4, 0);
     o.cut.chunks = 1;
-    let mut w = writing.begin_result(&common::run_record(1), o).expect("begin");
+    let mut w = common::W::new(writing.begin_result(&common::run_record(1), o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true }))
         .expect("track");

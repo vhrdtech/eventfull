@@ -1,48 +1,61 @@
-//! [ResultWriter]: one producer run written as a result folder.
+//! [ResultWriter]: one producer run written as a result folder, by a write handle per track.
 //!
-//! The event and span tracks go into one chain of tape pieces, `events/<seq>.wwt`; each series track into a chain of
-//! its own, `<track id>/<seq>.wwt`, whose chunk payloads are aligned to 4 KiB. Each piece starts with a piece head
-//! and its chain's describe set (producer, bundles, clocks, maps, the chain's tracks, run record), holds sealed
-//! chunks with their summaries, and ends with ww_tape's final index, finish block and tail.
+//! The result writer adds clocks, maps and tracks and hands out a handle per track: an [EventsWriter] for an events
+//! track, a [SeriesWriter] for a series. Each handle owns its track's open chunk and is used from its own thread, so
+//! worker threads write their tracks at the same time. A handle dropped goes back to the result
+//! ([ResultWriter::events], [ResultWriter::series] take it again); the result finishes once every handle is back.
+//!
+//! The event and span tracks and every series without a chain of its own go into one chain of tape pieces, the
+//! shared chain `events/<seq>.wwt`. A series whose declared rate reaches [ResultOptions::own_chain_bytes_per_s] (or
+//! that asks for it, [SeriesChain]) gets a chain of its own, `<track id>/<seq>.wwt`, whose chunk payloads are aligned
+//! to 4 KiB. Each piece starts with a piece head and its chain's whole describe set (producer, bundles, clocks, maps,
+//! the chain's tracks, run record, manifest), holds sealed chunks with their summaries, and ends with ww_tape's final
+//! index, finish block and tail. Between piece heads a chain writes only what was added to the describe records since
+//! it last wrote: a track added to a result of 10 000 costs its own definition, not the set again.
+//!
+//! Locks. The shared chain, the describe records, the item trees and the summaries of shared series are behind one
+//! lock, taken for a seal: the chunk is encoded before it, and in it written with its summaries. A track's open chunk
+//! is behind its own short lock ([LiveTrack](crate::LiveTrack)), the one lock a reader waits for. A series with its
+//! own chain takes the shared lock only when the describe records changed. The live log's waiting records are behind a
+//! leaf lock, taken inside a track's lock (a logged item goes in with the item) and inside the shared one (written
+//! before a chunk); nothing else is taken while it is held. A backfill result is made under its slot's lock, which
+//! takes the shared lock to copy the clocks.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
-//! puts it ([LiveTrack](crate::LiveTrack)). The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk
-//! holds [ResultOptions::window] more, or its payload [ResultOptions::chunk_bytes] bytes (time-storage Q27). An item
-//! that starts before the newest sealed item is late: it goes to a backfill result of this one (A9), made when the
-//! first late item comes, whose run record names this result as its input. A series track's samples are sealed at [ResultOptions::chunk_bytes]
-//! bytes of values, and at every [SeriesSegment]: a gap, a restart or a change of scale. A segment is a record of the
-//! track, repeated in every later describe set, so each piece holds the segment its samples are in. A piece is cut
-//! before a chunk by [ResultOptions::cut]. Each piece carries the summaries of its own items, a series' on across a change of scale,
-//! so a piece reads alone and a chain whose first pieces were deleted keeps its summaries.
+//! puts it. The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk holds
+//! [ResultOptions::window] more, or its payload [ResultOptions::chunk_bytes] bytes (time-storage Q27). An item that
+//! starts before the newest sealed item is late: it goes to a backfill result of this one (A9), made when the first
+//! late item comes, whose run record names this result as its input. A series track's samples are sealed at
+//! [ResultOptions::chunk_bytes] bytes of values, and at every [SeriesSegment](ww_tape::SeriesSegment): a gap, a
+//! restart or a change of scale. A segment is a record of the track, repeated in every later whole describe set, so
+//! each piece holds the segment its samples are in. A piece is cut before a chunk by [ResultOptions::cut]. Each piece
+//! carries the summaries of its own items, so a piece reads alone and a chain whose first pieces were deleted keeps its
+//! summaries.
 //!
-//! In deterministic mode ([ResultOptions::deterministic]) the same calls give the same bytes: the nonce is 0, chunks
-//! and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
+//! In deterministic mode ([ResultOptions::deterministic]) the same calls in the same order give the same bytes: the
+//! nonce is 0, chunks and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
+//! Handles written from several threads at once interleave their chunks as the threads run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{InputReadOwned, LiveLogMark, ResultId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{InputReadOwned, ResultId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::chunk::chunk_len;
-use ww_tape::lz4::lz4_max_len;
 use ww_tape::summary::{EventTree, SeriesStart};
-use ww_tape::{
-    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, CutPolicy, Ends, EventFields, FinishState, Finished,
-    IndexPolicy, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, SyncPolicy, TrackDefOwned,
-    TrackKindOwned,
-};
+use ww_tape::{ClockTime, Codec, CutPolicy, FinishState, Finished, IndexPolicy, Sticky, SyncPolicy, TrackDefOwned};
 
 use crate::chain::Chain;
-use crate::describe::{DescribeState, Scope, track_def_id};
-use crate::error::{CodecError, ItemRule, Refused, StoreError, io, push_error};
-use crate::events::{EventTrack, event_record, item_fits};
+use crate::describe::{DescribeState, Scope};
+use crate::error::{Refused, StoreError, io};
+use crate::events::{EventTrack, EventsWriter};
 use crate::layout::ResultDir;
-use crate::live::{LiveResult, OpenChunk, PieceLoc};
+use crate::live::{LiveResult, LogAt, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
-use crate::series::{AnySeries, SealAt, SeriesBuf, series_buf};
+use crate::series::AnySummaries;
+use crate::series_writer::{SeriesTrack, SeriesWriter};
 
 /// Most items in an events chunk (time-storage Q26).
 pub const CHUNK_ITEMS_MAX: u32 = 4096;
@@ -50,19 +63,17 @@ pub const CHUNK_ITEMS_MAX: u32 = 4096;
 pub const CHUNK_BYTES_DEFAULT: usize = 1 << 20;
 /// Default size after which a piece is cut: 256 MiB.
 pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
-/// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
-const SEGMENT_BLOCK_BYTES: usize = 256;
-/// Chain number of the events chain in its piece ids; a series chain's is its track id.
+/// Chain number of the shared chain in its piece ids; a series chain's is its track id.
 pub(crate) const EVENTS_CHAIN: u64 = 0;
 /// Default of [ResultOptions::window]: items an events track keeps open past a full chunk, for items that come out
 /// of order (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
-/// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate]).
+/// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate](crate::ItemRule)).
 pub const BACKFILL_DEPTH_MAX: u8 = 4;
-/// Default of [ResultOptions::series_tracks_max].
-pub const SERIES_TRACKS_MAX_DEFAULT: u32 = 256;
-/// Bytes of live log records after which they are written without waiting for the latency.
-const LOG_FLUSH_BYTES: usize = 32 << 10;
+/// Default of [ResultOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
+pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
+/// Default of [ResultOptions::own_chains_max].
+pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
 
 /// How a [ResultWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,8 +96,11 @@ pub struct ResultOptions {
     pub embed_bundles: bool,
     /// Log slow tracks' open items (time-storage Q44); None writes items only as chunks are sealed.
     pub live_log: Option<LiveLog>,
-    /// Most series tracks in the result: each keeps its own chain open while written, one file and its buffers.
-    pub series_tracks_max: u32,
+    /// Bytes per second of sample values from which a series gets a chain of its own ([SeriesChain::Auto]): its
+    /// declared rate (clock rate over period) times its frame's bytes.
+    pub own_chain_bytes_per_s: u64,
+    /// Most series with a chain of their own: each keeps a file and its buffers open while written.
+    pub own_chains_max: u32,
 }
 
 impl ResultOptions {
@@ -103,7 +117,8 @@ impl ResultOptions {
             bundles: Vec::new(),
             embed_bundles: true,
             live_log: None,
-            series_tracks_max: SERIES_TRACKS_MAX_DEFAULT,
+            own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
+            own_chains_max: OWN_CHAINS_MAX_DEFAULT,
         }
     }
 
@@ -116,6 +131,18 @@ impl ResultOptions {
             ..Self::deterministic()
         }
     }
+}
+
+/// Which chain a series track's chunks go to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SeriesChain {
+    /// Its own chain when its declared rate reaches [ResultOptions::own_chain_bytes_per_s], else the shared one.
+    #[default]
+    Auto,
+    /// A chain of its own: aligned chunks read in place, one more open file while written.
+    Own,
+    /// The shared chain, with the events tracks and the other slow series.
+    Shared,
 }
 
 /// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id.
@@ -139,135 +166,371 @@ fn backfill_run(run: &RunRecordOwned, parent: ResultId) -> RunRecordOwned {
 pub struct ResultFinished {
     pub dir: ResultDir,
     pub state: FinishState,
-    /// The pieces of the events chain, in order.
+    /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
     pub events: Vec<Finished>,
-    /// The pieces of each series track's chain, in order, by track id.
+    /// The pieces of each series chain of its own, in order, by track id.
     pub series: BTreeMap<TrackId, Vec<Finished>>,
     /// The result late items went to, when there were any.
     pub backfill: Option<Box<ResultFinished>>,
 }
 
-/// How many of the first `front` items of `open` to seal for the byte cap: the fewest whose payloads reach
-/// `chunk_bytes`, 0 when all `front` together don't.
-fn front_reaching(open: &OpenChunk, front: usize, chunk_bytes: usize) -> usize {
-    let window_bytes: usize = open.lengths.get(front..).map_or(0, |l| l.iter().map(|n| *n as usize).sum());
-    if open.payload.len().saturating_sub(window_bytes) < chunk_bytes {
-        return 0;
-    }
-    let mut bytes = 0usize;
-    for (i, n) in open.lengths.iter().take(front).enumerate() {
-        bytes += *n as usize;
-        if bytes >= chunk_bytes {
-            return i + 1;
+/// A sticky track's newest record, which every whole describe set of its chain repeats.
+pub(crate) struct StickyRecord {
+    pub clock: u32,
+    pub at: i64,
+    pub item: Vec<u8>,
+}
+
+/// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
+pub(crate) struct SharedSeries {
+    pub summaries: Box<dyn AnySummaries>,
+    /// Where the summaries start again after a cut: the track's next chunk, in its current segment
+    pub next: SeriesStart,
+}
+
+/// What the shared lock guards: the shared chain and everything a seal or a cut of it touches.
+pub(crate) struct Core {
+    pub describe: DescribeState,
+    /// Clocks and maps in the order added, for a backfill result
+    pub clocks: Vec<Clock>,
+    pub maps: Vec<ClockMap>,
+    pub chain: Chain,
+    /// The shared chain's current piece, as sealed chunks name it
+    pub piece: Arc<PieceLoc>,
+    /// Item trees of the current piece, made at a track's first chunk in it
+    pub trees: BTreeMap<u32, EventTree>,
+    /// The newest record of each sticky track of the shared chain
+    pub sticky: BTreeMap<u32, StickyRecord>,
+    /// Series in the shared chain, by number
+    pub series: BTreeMap<u32, SharedSeries>,
+    /// Identity ids of every track
+    pub ids: BTreeSet<u64>,
+    /// Series with a chain of their own
+    pub own_chains: u32,
+}
+
+impl Core {
+    /// Write the shared chain's describe records it has not written: the whole set with the sticky records at a
+    /// piece head, else what was added.
+    pub fn flush_describe(&mut self) -> Result<(), StoreError> {
+        if !self.chain.describe_due(self.describe.len()) {
+            return Ok(());
         }
-    }
-    front
-}
-
-/// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
-/// not even one does.
-fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<u64> {
-    let fits = |frames: u64| {
-        usize::try_from(frames)
-            .ok()
-            .and_then(|f| ww_tape::samples::max_encoded_len(codec, shape, f).ok())
-            .is_some_and(|len| {
-                let spec = ColumnSpec { kind: ColumnKind::Samples, codec, param: 0, len };
-                chunk_len(&[spec], ALIGNMENT as usize - 1) <= MAX_BLOCK_LEN
-            })
-    };
-    if fits(wanted) {
-        return Some(wanted);
-    }
-    if !fits(1) {
-        return None;
-    }
-    // fits(lo) and not fits(hi)
-    let (mut lo, mut hi) = (1, wanted);
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if fits(mid) { lo = mid } else { hi = mid }
-    }
-    Some(lo)
-}
-
-/// One series track being written, with its own chain.
-struct SeriesTrack {
-    id: u64,
-    number: u32,
-    clock: u32,
-    codec: Codec,
-    shape: SampleShape,
-    period: Ratio64,
-    /// Frames after which the open chunk is sealed
-    chunk_frames: u64,
-    /// Index of the open chunk's first sample
-    next_index: u64,
-    /// The segments so far, checked as they come; the last is the current one
-    timeline: SeriesTimeline,
-    buf: Box<dyn AnySeries>,
-    chain: Chain,
-}
-
-impl SeriesTrack {
-    fn segment(&self) -> SeriesSegment {
-        *self.timeline.segments().last().expect("a series track starts with its first segment")
+        let sticky: Vec<Sticky<'_>> = self
+            .sticky
+            .iter()
+            .map(|(n, r)| Sticky { track: *n, at: ClockTime::new(r.clock, r.at), item: &r.item })
+            .collect();
+        self.chain.flush_describe(&self.describe, &sticky)
     }
 
-    /// Where the series' summaries start again at sample `index`, in the current segment.
-    fn start_at(&self, index: u64) -> SeriesStart {
-        SeriesStart {
-            track_id: self.id,
-            track_number: self.number,
-            shape: self.shape,
-            first_item: index,
-            segment: self.segment(),
-            period: self.period,
+    /// Write the live log's waiting records, after the describe records when there are any: a reader knows a track
+    /// before its items.
+    pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
+        let mut taken = log.lock().take(log.now);
+        if taken.bytes() > 0 {
+            self.flush_describe()?;
         }
+        taken.flush(self.chain.writer()?, log.now)
     }
 
-    /// Write segment `s` as a record of the track at its first sample's tick.
-    fn write_segment(&mut self, s: &SeriesSegment) -> Result<(), StoreError> {
-        let tick = s.first_tick(self.period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let writer = self.chain.writer()?;
-        let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
-        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[self.clock])?;
-        b.push(self.number, ClockTime::new(self.clock, tick), &[&item]).map_err(push_error)?;
-        let len = b.finish();
-        writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
+    /// Everything before a chunk of the shared chain: the live log, a cut when due, the describe records.
+    pub fn before_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        if let Some(log) = shared.log_at() {
+            self.write_log(&log)?;
+        }
+        if self.chain.cut_due(&shared.options.cut)? {
+            self.cut()?;
+        }
+        self.flush_describe()
+    }
+
+    /// End every item tree and the summaries of every shared series in the current piece.
+    fn end_summaries(&mut self) -> Result<(), StoreError> {
+        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        for (_, mut tree) in std::mem::take(&mut self.trees) {
+            tree.finish().map_err(|e| StoreError::Codec(crate::CodecError::Summary(e)))?;
+            for b in tree.take_blocks() {
+                writer.defer_block(b)?;
+            }
+        }
+        for s in self.series.values_mut() {
+            s.summaries.restart(writer, None)?;
+        }
         Ok(())
+    }
+
+    /// End the shared chain's current piece and start the next, its summaries started again.
+    fn cut(&mut self) -> Result<(), StoreError> {
+        self.end_summaries()?;
+        self.chain.cut(!self.sticky.is_empty())?;
+        self.piece = Arc::new(PieceLoc { seq: self.chain.seq, ..PieceLoc::clone(&self.piece) });
+        let writer = self.chain.writer()?;
+        for s in self.series.values_mut() {
+            s.summaries.restart(writer, Some(s.next))?;
+        }
+        Ok(())
+    }
+}
+
+/// A track's writer while no handle holds it.
+pub(crate) enum Parked {
+    Events(Box<EventTrack>),
+    Series(Box<SeriesTrack>),
+}
+
+/// What a result's handles share, see the [module docs](self).
+pub(crate) struct Shared {
+    pub dir: ResultDir,
+    pub options: ResultOptions,
+    run: RunRecordOwned,
+    /// How many backfill results this one is below
+    pub depth: u8,
+    /// What readers in this process see
+    pub live: Arc<LiveResult>,
+    core: Mutex<Core>,
+    /// Live log records not written yet: a leaf lock
+    log: Mutex<LogWriter>,
+    /// [DescribeState::len], read by series chains of their own without the shared lock
+    pub describe_len: AtomicUsize,
+    /// Where late items go, made with the first one
+    backfill: Mutex<Option<Arc<Shared>>>,
+    /// Tracks no handle holds, by number
+    parked: Mutex<BTreeMap<u32, Parked>>,
+}
+
+impl Shared {
+    pub fn core(&self) -> MutexGuard<'_, Core> {
+        self.core
+            .lock()
+            .expect("a writer that panicked holding the shared chain leaves it in no state to trust")
+    }
+
+    fn parked(&self) -> MutexGuard<'_, BTreeMap<u32, Parked>> {
+        self.parked.lock().expect("no panic holds the parked tracks")
+    }
+
+    /// The live log as a writer reaches it now; None without one.
+    pub fn log_at(&self) -> Option<LogAt<'_>> {
+        self.options
+            .live_log
+            .as_ref()
+            .map(|l| LogAt { log: &self.log, now: l.clock.now(), latency: l.latency })
+    }
+
+    /// Write the live log when the latency allows no more waiting or a block's worth waits.
+    pub fn flush_log_if_due(&self) -> Result<(), StoreError> {
+        let Some(log) = self.log_at() else {
+            return Ok(());
+        };
+        if log.lock().due(log.now, log.latency) {
+            self.core().write_log(&log)?;
+        }
+        Ok(())
+    }
+
+    /// Track `number`'s writer goes back to the result.
+    pub fn park(&self, number: u32, t: Parked) {
+        self.parked().insert(number, t);
+    }
+
+    /// The backfill result, made now when there is none. Refused below [BACKFILL_DEPTH_MAX].
+    pub fn backfill(&self) -> Result<Arc<Shared>, StoreError> {
+        let mut slot = self.backfill.lock().expect("no panic holds the backfill slot");
+        if let Some(b) = slot.as_ref() {
+            return Ok(Arc::clone(b));
+        }
+        let run = backfill_run(&self.run, self.dir.id());
+        let root = self.dir.path().parent().expect("a result folder is under its root").to_path_buf();
+        let (clocks, maps) = {
+            let core = self.core();
+            (core.clocks.clone(), core.maps.clone())
+        };
+        let b = ResultWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
+        let ready = (|| {
+            for c in &clocks {
+                b.shared.add_clock(c)?;
+            }
+            for m in &maps {
+                b.shared.add_map(m)?;
+            }
+            self.live.set_backfill(b.live())
+        })();
+        if let Err(e) = ready {
+            b.discard();
+            return Err(e);
+        }
+        *slot = Some(Arc::clone(&b.shared));
+        Ok(Arc::clone(&b.shared))
+    }
+
+    /// Add a clock to this result and to its backfill results; returns its number. The backfill slot is held
+    /// throughout, so a backfill result made meanwhile gets the clock once.
+    fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
+        let slot = self.backfill.lock().expect("no panic holds the backfill slot");
+        let n = {
+            let mut core = self.core();
+            let n = core.describe.add_clock(clock)?;
+            core.clocks.push(clock.clone());
+            self.describe_len.store(core.describe.len(), Ordering::Release);
+            n
+        };
+        if let Some(b) = slot.as_ref() {
+            b.add_clock(clock)?;
+        }
+        Ok(n)
+    }
+
+    /// Add a map to this result and to its backfill results, as [Self::add_clock].
+    fn add_map(&self, map: &ClockMap) -> Result<(), StoreError> {
+        let slot = self.backfill.lock().expect("no panic holds the backfill slot");
+        {
+            let mut core = self.core();
+            core.describe.add_map(map)?;
+            core.maps.push(map.clone());
+            self.describe_len.store(core.describe.len(), Ordering::Release);
+        }
+        if let Some(b) = slot.as_ref() {
+            b.add_map(map)?;
+        }
+        Ok(())
+    }
+
+    /// The backfill result, when there is one.
+    fn backfill_now(&self) -> Option<Arc<Shared>> {
+        self.backfill.lock().expect("no panic holds the backfill slot").clone()
+    }
+
+    /// Add track `def` to the describe records, held by the chain `scope` names; refused when its number or identity
+    /// is taken. `note` goes with it.
+    pub fn add_track(&self, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
+        let id = crate::describe::track_def_id(def).0;
+        let mut core = self.core();
+        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK {
+            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
+        }
+        core.describe.add_track(def, scope)?;
+        if let Some(note) = note {
+            core.describe.add_note(note)?;
+        }
+        core.ids.insert(id);
+        self.describe_len.store(core.describe.len(), Ordering::Release);
+        Ok(id)
+    }
+
+    /// The handle of events track `number`, taken from the parked ones; None when it is held or not an events track.
+    pub fn take_events(self: &Arc<Self>, number: u32) -> Option<EventsWriter> {
+        let mut parked = self.parked();
+        match parked.remove(&number) {
+            Some(Parked::Events(t)) => Some(EventsWriter::new(Arc::clone(self), t)),
+            Some(other) => {
+                parked.insert(number, other);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// The handle of series track `number`, taken from the parked ones.
+    fn take_series(self: &Arc<Self>, number: u32) -> Option<SeriesWriter> {
+        let mut parked = self.parked();
+        match parked.remove(&number) {
+            Some(Parked::Series(t)) => Some(SeriesWriter::new(Arc::clone(self), t)),
+            Some(other) => {
+                parked.insert(number, other);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Whether the result has a track numbered `number`.
+    pub fn has_track(&self, number: u32) -> bool {
+        self.core().describe.has_track(number)
+    }
+
+    /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
+    fn tick(&self) -> Result<(), StoreError> {
+        if let Some(b) = self.backfill_now() {
+            b.tick()?;
+        }
+        let Some(log) = self.log_at() else {
+            return Ok(());
+        };
+        for t in self.live.tracks() {
+            t.check_slow(&log)?;
+        }
+        self.flush_log_if_due()
+    }
+
+    /// Seal every parked track's open chunk; a held one seals through its handle.
+    fn seal_parked(&self) -> Result<(), StoreError> {
+        if let Some(b) = self.backfill_now() {
+            b.seal_parked()?;
+        }
+        let mut parked = std::mem::take(&mut *self.parked());
+        let sealed = parked.values_mut().try_for_each(|t| match t {
+            Parked::Events(t) => t.seal_all(self),
+            Parked::Series(t) => t.seal(self),
+        });
+        let mut back = self.parked();
+        back.extend(parked);
+        sealed
+    }
+
+    /// Seal everything and end the result in `state`, `reason` in every chain's describe records when aborted.
+    fn end(&self, state: FinishState, reason: Option<&str>) -> Result<ResultFinished, StoreError> {
+        let mut parked = std::mem::take(&mut *self.parked());
+        let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
+        if let Some(held) = numbers.iter().find(|n| !parked.contains_key(n)) {
+            let held = *held;
+            self.parked().extend(std::mem::take(&mut parked));
+            return Err(StoreError::Refused(Refused::TrackHeld { number: held }));
+        }
+        // every handle is back, those of the backfill result with them
+        let backfill = match self.backfill.lock().expect("no panic holds the backfill slot").take() {
+            Some(b) => Some(Box::new(b.end(state, reason)?)),
+            None => None,
+        };
+        let mut own = Vec::new();
+        for t in parked.into_values() {
+            match t {
+                Parked::Events(mut t) => t.seal_all(self)?,
+                Parked::Series(mut t) => {
+                    t.seal(self)?;
+                    own.push(t);
+                }
+            }
+        }
+        let mut core = self.core();
+        if let Some(log) = self.log_at() {
+            core.write_log(&log)?;
+        }
+        core.end_summaries()?;
+        if let Some(reason) = reason {
+            core.describe.add_abort(reason)?;
+        }
+        core.flush_describe()?;
+        let mut series = BTreeMap::new();
+        for t in own {
+            let id = TrackId(t.id);
+            if let Some(finished) = t.finish_own(&core.describe, state)? {
+                series.insert(id, finished);
+            }
+        }
+        let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
+        let events = chain.finish(state)?;
+        Ok(ResultFinished { dir: self.dir.clone(), state, events, series, backfill })
     }
 }
 
 /// Writes one producer run as a result folder, see the [module docs](self).
 pub struct ResultWriter {
-    dir: ResultDir,
-    options: ResultOptions,
-    run: RunRecordOwned,
-    describe: DescribeState,
-    chain: Chain,
-    /// The events chain's current piece, as sealed chunks name it
-    piece: Arc<PieceLoc>,
-    /// What readers in this process see
-    live: Arc<LiveResult>,
-    /// Records of the live log not written yet
-    log: LogWriter,
-    /// Clocks and maps in the order added, for a backfill result
-    clocks: Vec<Clock>,
-    maps: Vec<ClockMap>,
-    /// How many backfill results this one is below
-    depth: u8,
-    /// Where late items go, made with the first one
-    backfill: Option<Box<ResultWriter>>,
-    /// Events tracks by number
-    tracks: BTreeMap<u32, EventTrack>,
-    /// Series tracks by number
-    series: BTreeMap<u32, SeriesTrack>,
+    shared: Arc<Shared>,
 }
 
 impl ResultWriter {
-    /// Start the result of `run` under `root` (which must exist): its folder, the first piece of its events chain and
+    /// Start the result of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
     /// the describe set. Refused when the result's folder is there already.
     pub fn create(root: &Path, run: &RunRecordOwned, options: ResultOptions) -> Result<Self, StoreError> {
         Self::create_at(root, run, options, 0)
@@ -310,590 +573,121 @@ impl ResultWriter {
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
         let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { result: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
-        let mut w = ResultWriter {
+        let mut core = Core {
+            describe,
+            clocks: Vec::new(),
+            maps: Vec::new(),
+            chain,
+            piece,
+            trees: BTreeMap::new(),
+            sticky: BTreeMap::new(),
+            series: BTreeMap::new(),
+            ids: BTreeSet::new(),
+            own_chains: 0,
+        };
+        core.flush_describe()?;
+        let shared = Shared {
             dir,
             options,
             run: run.clone(),
-            describe,
-            chain,
-            piece,
-            live: LiveResult::new(id),
-            log: LogWriter::default(),
-            clocks: Vec::new(),
-            maps: Vec::new(),
             depth,
-            backfill: None,
-            tracks: BTreeMap::new(),
-            series: BTreeMap::new(),
+            live: LiveResult::new(id),
+            describe_len: AtomicUsize::new(core.describe.len()),
+            core: Mutex::new(core),
+            log: Mutex::default(),
+            backfill: Mutex::default(),
+            parked: Mutex::default(),
         };
-        w.flush_events_describe()?;
-        Ok(w)
+        Ok(ResultWriter { shared: Arc::new(shared) })
     }
 
     /// Drop a result just made and remove its folder: a later try makes it again.
     pub(crate) fn discard(self) {
-        let path = self.dir.path().to_path_buf();
+        let path = self.shared.dir.path().to_path_buf();
         drop(self);
         std::fs::remove_dir_all(&path).ok();
     }
 
     /// The result's folder.
     pub fn dir(&self) -> &ResultDir {
-        &self.dir
+        &self.shared.dir
     }
 
     /// The result as readers in this process see it while it is written ([LiveResult::snapshot]).
     pub fn live(&self) -> Arc<LiveResult> {
-        Arc::clone(&self.live)
-    }
-
-    /// The manifest grew: every chain writes it with its next piece and its finish, except series track `written`'s,
-    /// which has it already.
-    fn manifest_grew(&mut self, written: Option<u32>) {
-        self.chain.manifest_stale = true;
-        for (n, s) in &mut self.series {
-            if Some(*n) != written {
-                s.chain.manifest_stale = true;
-            }
-        }
-    }
-
-    /// Mark every chain's describe set as changed.
-    fn describe_changed(&mut self) {
-        self.chain.describe_dirty = true;
-        for s in self.series.values_mut() {
-            s.chain.describe_dirty = true;
-        }
-    }
-
-    /// Write the events chain's describe set when it changed, with the newest item of each sticky track.
-    fn flush_events_describe(&mut self) -> Result<(), StoreError> {
-        let sticky: Vec<Sticky<'_>> = self
-            .tracks
-            .values()
-            .filter(|t| t.sticky)
-            .filter_map(|t| {
-                t.newest
-                    .as_ref()
-                    .map(|(at, item)| Sticky { track: t.number, at: ClockTime::new(t.clock, *at), item })
-            })
-            .collect();
-        self.chain.flush_describe(&self.describe, &sticky)
+        Arc::clone(&self.shared.live)
     }
 
     /// Add a clock; returns its number in the result's files, which [TrackDefOwned::clock] names. Refused when a
-    /// clock with its key was added before.
+    /// clock with its key was added before. A backfill result made before gets it too.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
-        let n = self.describe.add_clock(clock)?;
-        self.clocks.push(clock.clone());
-        self.describe_changed();
-        Ok(n)
+        self.shared.add_clock(clock)
     }
 
     /// Add a map between two clocks added before.
     pub fn add_map(&mut self, map: &ClockMap) -> Result<(), StoreError> {
-        self.describe.add_map(map)?;
-        self.maps.push(map.clone());
-        self.describe_changed();
-        Ok(())
+        self.shared.add_map(map)
     }
 
-    /// Refused when a track with `def`'s identity was added before.
-    fn check_new_identity(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
-        let id = track_def_id(def).0;
-        if self.tracks.values().any(|t| t.id == id) || self.series.values().any(|t| t.id == id) {
-            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
-        }
-        Ok(id)
+    /// Add an events track, ww_tape's definition of kind events with a new number and a clock added before, and get
+    /// its handle.
+    pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<EventsWriter, StoreError> {
+        EventsWriter::add(&self.shared, def)
     }
 
-    /// Add an events track: ww_tape's definition of kind events, with a new number and a clock added before.
-    pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<(), StoreError> {
-        let TrackKindOwned::Events(kind) = def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
-        };
-        if def.number.0 == LIVE_LOG_TRACK {
-            return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
-        }
-        let id = self.check_new_identity(def)?;
-        self.describe.add_track(def)?;
-        let number = def.number.0;
-        let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
-        let live = self.live.add_track(def.clone(), TrackId(id));
-        let t = EventTrack {
-            id,
-            number,
-            clock: def.clock.0,
-            kind,
-            sticky: def.sticky,
-            def: def.clone(),
-            next_item: 0,
-            sealed_last: None,
-            live,
-            tree: EventTree::new(id, number, fields, 0),
-            newest: None,
-            logged: self.options.live_log.is_some(),
-            open_since: None,
-        };
-        if t.logged {
-            // a new track is slow until a chunk of it fills within the latency
-            self.log.mark(LiveLogMark { track: number, on: true, first_ordinal: 0 }, t.clock, 0)?;
-        }
-        self.tracks.insert(number, t);
-        self.chain.describe_dirty = true;
-        self.manifest_grew(None);
-        Ok(())
+    /// Add a series track and get its handle: ww_tape's definition of kind series (sticky, its sample type in the
+    /// definition), its first sample's tick, the codec of its sample columns ([default_codec](crate::default_codec)
+    /// gives the usual one) and the chain it goes to. A track of floats gets a [StoreNote::FloatSeries]: fixed point
+    /// is the default for data a producer controls.
+    pub fn add_series_track(
+        &mut self,
+        def: &TrackDefOwned,
+        first_tick: Tick,
+        codec: Codec,
+        chain: SeriesChain,
+    ) -> Result<SeriesWriter, StoreError> {
+        SeriesWriter::add(&self.shared, def, first_tick, codec, chain)
     }
 
-    /// Add a series track: ww_tape's definition of kind series (sticky, its sample type in the definition), its first
-    /// sample's tick and the codec of its sample columns ([default_codec](crate::default_codec) gives the usual one).
-    /// The track gets a chain of its own. A track of floats gets a [StoreNote::FloatSeries] in every chain's describe
-    /// set: fixed point is the default for data a producer controls.
-    pub fn add_series_track(&mut self, def: &TrackDefOwned, first_tick: Tick, codec: Codec) -> Result<(), StoreError> {
-        let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
-        };
-        let number = def.number.0;
-        let series_err = |e| StoreError::Codec(CodecError::Series(e));
-        if !def.sticky {
-            return Err(series_err(ww_tape::SeriesError::Def("a series track is sticky")));
-        }
-        if def.item.is_some() {
-            return Err(series_err(ww_tape::SeriesError::Def(
-                "a series names its sample type in its definition, not as the item",
-            )));
-        }
-        if series.media.is_some() {
-            return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a result")));
-        }
-        if self.series.len() >= self.options.series_tracks_max as usize {
-            return Err(StoreError::Refused(Refused::SeriesTracksMax { max: self.options.series_tracks_max }));
-        }
-        let shape = series.shape;
-        // checks the element, channels and summaries as a decoded definition is checked
-        let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        ww_tape::SeriesDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
-        ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
-        let buf =
-            series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
-        let id = self.check_new_identity(def)?;
-        let mut timeline = SeriesTimeline::new(series.period);
-        timeline.push(SeriesSegment::start(0, first_tick.0, series.scale)).map_err(series_err)?;
-        let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
-        let wanted = ((self.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
-        let chunk_frames =
-            series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
-        self.describe.add_track(def)?;
-        if shape.element.scalar().is_float() {
-            self.describe.add_note(StoreNote::FloatSeries { track: TrackId(id) })?;
-            self.describe_changed();
-        }
-        let chain = Chain::create(self.dir.series(TrackId(id)), Scope::Series(number), self.dir.id(), id, &self.options)?;
-        let mut t = SeriesTrack {
-            id,
-            number,
-            clock: def.clock.0,
-            codec,
-            shape,
-            period: series.period,
-            chunk_frames,
-            next_index: 0,
-            timeline,
-            buf,
-            chain,
-        };
-        let first = t.segment();
-        Self::flush_series_describe(&self.describe, &mut t)?;
-        t.write_segment(&first)?;
-        let start = t.start_at(0);
-        let writer = t.chain.writer()?;
-        t.buf.restart_summaries(writer, Some(start))?;
-        self.series.insert(number, t);
-        self.manifest_grew(Some(number));
-        Ok(())
+    /// The handle of events track `number` again, after the one before was dropped; None while one is held, or for
+    /// no such track.
+    pub fn events(&self, number: u32) -> Option<EventsWriter> {
+        self.shared.take_events(number)
     }
 
-    /// Write a series chain's describe set when it changed, with the track's current segment.
-    fn flush_series_describe(describe: &DescribeState, t: &mut SeriesTrack) -> Result<(), StoreError> {
-        let s = t.segment();
-        let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let tick = s.first_tick(t.period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        let sticky = [Sticky { track: t.number, at: ClockTime::new(t.clock, tick), item: &item }];
-        t.chain.flush_describe(describe, &sticky)
-    }
-
-    /// Append an item to events track `track`: its start, end (the start for an instant), flags and payload. Items
-    /// may come out of order by start; one starting before the newest sealed item goes to the backfill result.
-    pub fn push(&mut self, track: u32, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
-        let t = self.tracks.get(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
-        let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
-        if end < start {
-            return Err(bad(ItemRule::EndsBeforeStart));
-        }
-        if t.kind.ends == Ends::Instants && end != start {
-            return Err(bad(ItemRule::SpanOnInstants));
-        }
-        if !t.kind.flags && flags != 0 {
-            return Err(bad(ItemRule::FlagsWithout));
-        }
-        if u32::try_from(payload.len()).is_err() {
-            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
-        }
-        if t.sealed_last.is_some_and(|last| start.0 < last) {
-            return self.push_late(track, start, end, flags, payload);
-        }
-        // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
-        if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2 && !item_fits(t.kind, start.0, end.0, flags, payload)? {
-            return Err(bad(ItemRule::TooLarge { len: payload.len() }));
-        }
-        let (_, open) = t.live.insert(start.0, end.0, flags, payload);
-        self.logged_item(track, open, (start.0, end.0, flags, payload))?;
-        let t = self.tracks.get(&track).expect("looked up above");
-        let chunk = self.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
-        let window = self.options.window as usize;
-        // only items past the window may be sealed: the newest `window` stay open for items out of order
-        let front = open.saturating_sub(window);
-        let seal = if front >= chunk {
-            chunk
-        } else {
-            let chunk_bytes = self.options.chunk_bytes;
-            t.live.with_open(|o| front_reaching(o, front, chunk_bytes))
-        };
-        if seal > 0 {
-            self.check_fast(track)?;
-            self.seal_front(track, seal)?;
-        }
-        self.flush_log_if_due()
-    }
-
-    /// The live log's part of a push: the item logged when its track is, the open chunk's age started when it was
-    /// empty, a slow track's log switched on.
-    fn logged_item(&mut self, track: u32, open: usize, item: (i64, i64, u32, &[u8])) -> Result<(), StoreError> {
-        let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) else {
-            return Ok(());
-        };
-        let t = self.tracks.get_mut(&track).expect("a pushed item's track exists");
-        if open == 1 {
-            t.open_since = Some(now);
-        }
-        if t.logged {
-            self.log.item(t.kind, t.number, t.clock, item)?;
-            return Ok(());
-        }
-        self.check_slow(track, now)
-    }
-
-    /// Switch track `track`'s log on when its open chunk is older than the latency: a mark, then every open item.
-    fn check_slow(&mut self, track: u32, now: Duration) -> Result<(), StoreError> {
-        let Some(latency) = self.options.live_log.as_ref().map(|l| l.latency) else {
-            return Ok(());
-        };
-        let t = self.tracks.get_mut(&track).expect("checked tracks exist");
-        if t.logged || t.open_since.is_none_or(|s| now.saturating_sub(s) < latency) {
-            return Ok(());
-        }
-        t.logged = true;
-        let open = t.live.with_open(OpenChunk::clone);
-        let at = open.starts.first().copied().unwrap_or(0);
-        self.log.mark(LiveLogMark { track, on: true, first_ordinal: t.next_item }, t.clock, at)?;
-        self.log.open_chunk(t.kind, track, t.clock, &open)
-    }
-
-    /// Switch track `track`'s log off when its open chunk filled within the latency; called before a full chunk is
-    /// sealed.
-    fn check_fast(&mut self, track: u32) -> Result<(), StoreError> {
-        let Some(live) = self.options.live_log.as_ref() else {
-            return Ok(());
-        };
-        let now = live.clock.now();
-        let t = self.tracks.get_mut(&track).expect("checked tracks exist");
-        if t.logged && t.open_since.is_some_and(|s| now.saturating_sub(s) < live.latency) {
-            t.logged = false;
-            self.log.mark(LiveLogMark { track, on: false, first_ordinal: t.next_item }, t.clock, 0)?;
-        }
-        Ok(())
-    }
-
-    /// Write the live log when the latency allows no more waiting or a block's worth waits.
-    fn flush_log_if_due(&mut self) -> Result<(), StoreError> {
-        let Some(live) = self.options.live_log.as_ref() else {
-            return Ok(());
-        };
-        let now = live.clock.now();
-        if self.log.bytes() >= LOG_FLUSH_BYTES || now.saturating_sub(self.log.flushed) >= live.latency / 2 {
-            self.write_log(now)?;
-        }
-        Ok(())
-    }
-
-    /// Write the live log now, after the describe set when it changed: a reader knows a track before its items.
-    fn write_log(&mut self, now: Duration) -> Result<(), StoreError> {
-        if self.log.bytes() > 0 {
-            self.flush_events_describe()?;
-        }
-        self.log.flush(self.chain.writer()?, now)
+    /// The handle of series track `number` again, after the one before was dropped; None while one is held, or for
+    /// no such track.
+    pub fn series(&self, number: u32) -> Option<SeriesWriter> {
+        self.shared.take_series(number)
     }
 
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
-    /// A live writer calls it at least every half latency while items may be open, also when none come.
-    pub fn tick(&mut self) -> Result<(), StoreError> {
-        if let Some(b) = self.backfill.as_mut() {
-            b.tick()?;
-        }
-        let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) else {
-            return Ok(());
-        };
-        let numbers: Vec<u32> = self.tracks.keys().copied().collect();
-        for n in numbers {
-            self.check_slow(n, now)?;
-        }
-        self.flush_log_if_due()
+    /// A live writer calls it at least every half latency while items may be open, also when none come; any thread
+    /// may, beside the handles.
+    pub fn tick(&self) -> Result<(), StoreError> {
+        self.shared.tick()
     }
 
-    /// Append a late item of events track `track` to the backfill result, made with the first one.
-    fn push_late(&mut self, track: u32, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
-        if self.depth >= BACKFILL_DEPTH_MAX {
-            return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::TooLate }));
-        }
-        if self.backfill.is_none() {
-            let run = backfill_run(&self.run, self.dir.id());
-            let root = self.dir.path().parent().expect("a result folder is under its root").to_path_buf();
-            let mut b = ResultWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
-            let ready = (|| {
-                for c in &self.clocks {
-                    b.add_clock(c)?;
-                }
-                for m in &self.maps {
-                    b.add_map(m)?;
-                }
-                self.live.set_backfill(b.live())
-            })();
-            if let Err(e) = ready {
-                b.discard();
-                return Err(e);
-            }
-            self.backfill = Some(Box::new(b));
-        }
-        let def = &self.tracks.get(&track).expect("a late item's track exists").def;
-        let b = self.backfill.as_mut().expect("made above");
-        if !b.tracks.contains_key(&track) {
-            b.add_events_track(def)?;
-        }
-        b.push(track, start, end, flags, payload)
-    }
-
-    /// Append samples to series track `track`: whole frames (every channel of a sample, a complex value as its two
-    /// parts), interleaved, as numbers of the track's element at the current segment's scale.
-    pub fn push_samples<T: Sample + Send + 'static>(&mut self, track: u32, values: &[T]) -> Result<(), StoreError> {
-        let t = self.series.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
-        let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
-        let buf = t.buf.as_any_mut().downcast_mut::<SeriesBuf<T>>().ok_or(bad(ItemRule::WrongSampleType))?;
-        let lanes = buf.lanes;
-        if values.len() % lanes != 0 {
-            return Err(bad(ItemRule::NotWholeFrames));
-        }
-        let mut rest = values;
-        while !rest.is_empty() {
-            let t = self.series.get_mut(&track).expect("looked up above");
-            let open = t.buf.open_frames();
-            let room = usize::try_from(t.chunk_frames.saturating_sub(open)).unwrap_or(usize::MAX).max(1);
-            let take = room.min(rest.len() / lanes) * lanes;
-            let (now, later) = rest.split_at(take);
-            let buf = t.buf.as_any_mut().downcast_mut::<SeriesBuf<T>>().expect("the type was checked above");
-            buf.open.extend_from_slice(now);
-            rest = later;
-            if t.buf.open_frames() >= t.chunk_frames {
-                self.seal_series(track)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Start a new stretch of series track `track` after a gap or a restart: its next sample is at `tick`, on a new
-    /// grid, at the current scale. Refused when `tick` is not after the last sample.
-    pub fn series_gap(&mut self, track: u32, tick: Tick) -> Result<(), StoreError> {
-        self.new_segment(track, |s, next| SeriesSegment::start(next, tick.0, s.scale))
-    }
-
-    /// Change the scale of series track `track` from its next sample on, keeping its time grid: what a stored number
-    /// is worth in the sample type's unit (a prefix change of an autoranging device).
-    pub fn series_rescale(&mut self, track: u32, scale: Magnitude) -> Result<(), StoreError> {
-        self.new_segment(track, |s, next| s.rescaled(next, scale))
-    }
-
-    fn new_segment(&mut self, track: u32, make: impl FnOnce(&SeriesSegment, u64) -> SeriesSegment) -> Result<(), StoreError> {
-        self.seal_series(track)?;
-        let t = self.series.get_mut(&track).ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))?;
-        let current = t.segment();
-        let s = make(&current, t.next_index);
-        if s.scale == current.scale && s.same_grid(&current) {
-            return Ok(());
-        }
-        if t.next_index == current.first_index {
-            // no sample in the current segment: it gives way to the new one
-            return Err(StoreError::Refused(Refused::BadItem { track, why: ItemRule::EmptySegment }));
-        }
-        t.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        // the record is the segment; describe sets written from here on repeat it as the track's sticky record
-        t.write_segment(&s)?;
-        let start = t.start_at(t.next_index);
-        let writer = t.chain.writer()?;
-        t.buf.segment(writer, s, start)?;
-        Ok(())
-    }
-
-    /// Seal every track's open chunk now, so its items and samples are in the files (a live writer's flush); the
-    /// backfill result's too.
-    pub fn seal_all(&mut self) -> Result<(), StoreError> {
-        if let Some(b) = self.backfill.as_mut() {
-            b.seal_all()?;
-        }
-        let numbers: Vec<u32> = self.tracks.keys().copied().collect();
-        numbers.into_iter().try_for_each(|n| self.seal(n))?;
-        let numbers: Vec<u32> = self.series.keys().copied().collect();
-        numbers.into_iter().try_for_each(|n| self.seal_series(n))
-    }
-
-    /// Seal events track `number`'s whole open chunk.
-    fn seal(&mut self, number: u32) -> Result<(), StoreError> {
-        let n = self.tracks.get(&number).map_or(0, |t| t.live.with_open(OpenChunk::len));
-        self.seal_front(number, n)
-    }
-
-    /// Seal the oldest `n` items of events track `number`'s open chunk, cutting to a new piece first when the policy
-    /// says so. They are encoded and written while readers still see them open; then, in one short critical section,
-    /// they leave the open chunk and their chunks join the sealed ones.
-    fn seal_front(&mut self, number: u32, n: usize) -> Result<(), StoreError> {
-        if n == 0 || !self.tracks.contains_key(&number) {
-            return Ok(());
-        }
-        // a chunk follows the log records of its items
-        let now = self.options.live_log.as_ref().map(|l| l.clock.now());
-        if let Some(now) = now {
-            self.write_log(now)?;
-        }
-        if self.chain.cut_due(&self.options.cut)? {
-            self.cut_events()?;
-        }
-        self.flush_events_describe()?;
-        let t = self.tracks.get_mut(&number).expect("checked above");
-        let batch = t.live.with_open(|o| o.front(n));
-        let chunks = t.write_batch(&mut self.chain, &self.piece, &batch)?;
-        t.live.sealed(n, chunks);
-        if now.is_some() {
-            t.open_since = now.filter(|_| t.live.with_open(|o| !o.is_empty()));
-        }
-        t.sealed_last = batch.starts.last().copied();
-        if t.sticky
-            && let (Some(&start), Some(&end), Some(&flags), Some(payload)) =
-                (batch.starts.last(), batch.ends.last(), batch.flags.last(), batch.payloads().last())
-        {
-            t.newest = Some((start, event_record(t.kind, start, end, flags, payload)?));
-        }
-        t.next_item += n as u64;
-        Ok(())
-    }
-
-    /// Seal series track `number`'s open chunk, cutting its chain to a new piece first when the policy says so.
-    fn seal_series(&mut self, number: u32) -> Result<(), StoreError> {
-        let Some(t) = self.series.get_mut(&number) else {
-            return Ok(());
-        };
-        let frames = t.buf.open_frames();
-        if frames == 0 {
-            return Ok(());
-        }
-        if t.chain.cut_due(&self.options.cut)? {
-            let writer = t.chain.writer()?;
-            t.buf.restart_summaries(writer, None)?;
-            t.chain.cut()?;
-            t.chain.describe_dirty = true;
-            let start = t.start_at(t.next_index);
-            let writer = t.chain.writer()?;
-            t.buf.restart_summaries(writer, Some(start))?;
-        }
-        Self::flush_series_describe(&self.describe, t)?;
-        let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
-        let (first_tick, last_tick) = t.timeline.chunk_ticks(t.next_index, count).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        let at = SealAt {
-            track_id: t.id,
-            track_number: t.number,
-            first_item: t.next_index,
-            first_tick,
-            last_tick,
-            codec: t.codec,
-        };
-        let writer = t.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        t.buf.seal(writer, &at)?;
-        t.chain.chunks += 1;
-        t.next_index += frames;
-        Ok(())
-    }
-
-    /// End every events track's item tree in the current piece of the events chain.
-    fn finish_trees(&mut self) -> Result<(), StoreError> {
-        let writer = self.chain.writer.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        for t in self.tracks.values_mut() {
-            t.tree.finish().map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-            for b in t.tree.take_blocks() {
-                writer.defer_block(b)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// End the current piece of the events chain and start the next, with new item trees and the describe set with
-    /// the newest sticky items.
-    fn cut_events(&mut self) -> Result<(), StoreError> {
-        self.finish_trees()?;
-        self.chain.cut()?;
-        self.piece = Arc::new(PieceLoc { seq: self.chain.seq, ..PieceLoc::clone(&self.piece) });
-        for t in self.tracks.values_mut() {
-            t.tree = EventTree::new(t.id, t.number, t.fields(), t.next_item);
-        }
-        if self.tracks.values().any(|t| t.newest.is_some()) {
-            self.chain.describe_dirty = true;
-        }
-        Ok(())
+    /// Seal the open chunk of every track no handle holds (and the backfill result's), so their items and samples are
+    /// in the files: a live writer's flush. A handle seals its own track ([EventsWriter::seal], [SeriesWriter::seal]).
+    pub fn seal_all(&self) -> Result<(), StoreError> {
+        self.shared.seal_parked()
     }
 
     /// Seal everything and end the result as complete: every piece of every chain finished, the last ones renamed to
     /// their final names.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::TrackHeld] while a handle is out: a result finishes once its handles are dropped. The result is then
+    /// left as a crash leaves it.
     pub fn finish(self) -> Result<ResultFinished, StoreError> {
-        self.end(FinishState::Complete, None)
+        self.shared.end(FinishState::Complete, None)
     }
 
-    /// Seal everything written so far and end the result as aborted, with `reason` in every chain's describe set.
+    /// Seal everything written so far and end the result as aborted, with `reason` in every chain's describe records.
+    /// Refused as [Self::finish] is while a handle is out.
     pub fn abort(self, reason: &str) -> Result<ResultFinished, StoreError> {
-        self.end(FinishState::Aborted, Some(reason))
-    }
-
-    fn end(mut self, state: FinishState, reason: Option<&str>) -> Result<ResultFinished, StoreError> {
-        let backfill = match self.backfill.take() {
-            Some(b) => Some(Box::new(b.end(state, reason)?)),
-            None => None,
-        };
-        self.seal_all()?;
-        if let Some(now) = self.options.live_log.as_ref().map(|l| l.clock.now()) {
-            self.write_log(now)?;
-        }
-        self.finish_trees()?;
-        if let Some(reason) = reason {
-            self.describe.add_abort(reason)?;
-            self.describe_changed();
-        }
-        // each chain's finish follows a describe set with the whole manifest
-        self.chain.describe_dirty |= self.chain.manifest_stale;
-        self.flush_events_describe()?;
-        let mut series = BTreeMap::new();
-        for mut t in std::mem::take(&mut self.series).into_values() {
-            let writer = t.chain.writer()?;
-            t.buf.restart_summaries(writer, None)?;
-            t.chain.describe_dirty |= t.chain.manifest_stale;
-            Self::flush_series_describe(&self.describe, &mut t)?;
-            series.insert(TrackId(t.id), t.chain.finish(state)?);
-        }
-        let events = self.chain.finish(state)?;
-        Ok(ResultFinished { dir: self.dir, state, events, series, backfill })
+        self.shared.end(FinishState::Aborted, Some(reason))
     }
 }

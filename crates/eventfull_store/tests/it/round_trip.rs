@@ -74,8 +74,7 @@ fn summaries_and_chunk_directory() {
 #[test]
 fn an_aborted_run_keeps_its_items_and_reason() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = eventfull_store::ResultWriter::create(root.path(), &common::run_record(1), eventfull_store::ResultOptions::deterministic())
-        .expect("create");
+    let mut w = common::W::create(root.path(), &common::run_record(1), eventfull_store::ResultOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(100, 1);
     let (def, items) = &tracks[0];
@@ -108,8 +107,7 @@ fn the_writer_refuses_items_out_of_rule() {
     use eventfull_store::{Refused, StoreError};
     use eventfull_time::Tick;
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = eventfull_store::ResultWriter::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic())
-        .expect("create");
+    let mut w = common::W::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(1, 1);
     let (def, _) = &tracks[0];
@@ -127,7 +125,7 @@ fn the_writer_refuses_items_out_of_rule() {
         w.add_clock(&common::clock(HOST, "again")),
         Err(StoreError::Refused(Refused::ClockTaken { .. }))
     ));
-    let again = eventfull_store::ResultWriter::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic());
+    let again = common::W::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic());
     assert!(matches!(again, Err(StoreError::Refused(Refused::Exists))));
 }
 

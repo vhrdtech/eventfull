@@ -92,8 +92,8 @@ pub fn write(root: &Path, n: usize, seed: u64, options: ResultOptions) -> (Resul
 }
 
 /// A result of `run_record(seed)` with the host and device clocks and the map between them.
-pub fn start(root: &Path, seed: u64, options: ResultOptions) -> ResultWriter {
-    let mut w = ResultWriter::create(root, &run_record(seed), options).expect("create");
+pub fn start(root: &Path, seed: u64, options: ResultOptions) -> W {
+    let mut w = W::create(root, &run_record(seed), options).expect("create");
     assert_eq!(w.add_clock(&clock(HOST, "host")).expect("clock"), 1);
     assert_eq!(w.add_clock(&clock(DEV, "dev")).expect("clock"), 2);
     let map = ClockMap::new(DEV, HOST, vec![MapSegment::new(Tick(0), None, Tick(500), Ratio64::ONE, 3).expect("segment")]).expect("map");
@@ -102,7 +102,7 @@ pub fn start(root: &Path, seed: u64, options: ResultOptions) -> ResultWriter {
 }
 
 /// Add the [workloads] as events tracks and push their items, interleaved by item.
-pub fn push_events(w: &mut ResultWriter, n: usize, seed: u64) -> Vec<Written> {
+pub fn push_events<R: Finish>(w: &mut W<R>, n: usize, seed: u64) -> Vec<Written> {
     let tracks = workloads(n, seed);
     for (def, _) in &tracks {
         w.add_events_track(def).expect("track");
@@ -126,4 +126,150 @@ pub fn assert_items<P: eventfull_store::PieceSources>(r: &ChainReader<P>, writte
 
 pub fn read_dir(dir: &Path) -> ChainReader<eventfull_store::PieceFiles> {
     ChainReader::open_dir(dir, ReadMode::Prefix).expect("open")
+}
+
+/// A writer that ends as a [ResultWriter] does: a [ResultWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
+pub trait Finish: Sized {
+    fn get(&self) -> &ResultWriter;
+    fn get_mut(&mut self) -> &mut ResultWriter;
+    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError>;
+}
+
+impl Finish for ResultWriter {
+    fn get(&self) -> &ResultWriter {
+        self
+    }
+    fn get_mut(&mut self) -> &mut ResultWriter {
+        self
+    }
+    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+        match abort {
+            None => self.finish(),
+            Some(r) => self.abort(r),
+        }
+    }
+}
+
+impl Finish for eventfull_store::StoreWriter {
+    fn get(&self) -> &ResultWriter {
+        self
+    }
+    fn get_mut(&mut self) -> &mut ResultWriter {
+        self
+    }
+    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+        match abort {
+            None => self.finish(),
+            Some(r) => self.abort(r),
+        }
+    }
+}
+
+/// A result writer with the handle of every track it added, called by track number as one thread would.
+pub struct W<R: Finish = ResultWriter> {
+    pub w: R,
+    pub events: std::collections::BTreeMap<u32, eventfull_store::EventsWriter>,
+    pub series: std::collections::BTreeMap<u32, eventfull_store::SeriesWriter>,
+    /// Where series go when added
+    pub chain: eventfull_store::SeriesChain,
+}
+
+impl W<ResultWriter> {
+    pub fn create(root: &Path, run: &RunRecordOwned, options: ResultOptions) -> Result<Self, eventfull_store::StoreError> {
+        ResultWriter::create(root, run, options).map(W::new)
+    }
+}
+
+impl<R: Finish> std::ops::Deref for W<R> {
+    type Target = ResultWriter;
+    fn deref(&self) -> &ResultWriter {
+        self.w.get()
+    }
+}
+
+impl<R: Finish> std::ops::DerefMut for W<R> {
+    fn deref_mut(&mut self) -> &mut ResultWriter {
+        self.w.get_mut()
+    }
+}
+
+impl<R: Finish> W<R> {
+    /// Series added get chains of their own, as the tests of a series chain want.
+    pub fn new(w: R) -> Self {
+        W {
+            w,
+            events: Default::default(),
+            series: Default::default(),
+            chain: eventfull_store::SeriesChain::Own,
+        }
+    }
+
+    pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<(), eventfull_store::StoreError> {
+        let h = self.w.get_mut().add_events_track(def)?;
+        self.events.insert(def.number.0, h);
+        Ok(())
+    }
+
+    pub fn add_series_track(&mut self, def: &TrackDefOwned, first: Tick, codec: ww_tape::Codec) -> Result<(), eventfull_store::StoreError> {
+        let h = self.w.get_mut().add_series_track(def, first, codec, self.chain)?;
+        self.series.insert(def.number.0, h);
+        Ok(())
+    }
+
+    fn ev(&mut self, track: u32) -> Result<&mut eventfull_store::EventsWriter, eventfull_store::StoreError> {
+        self.events
+            .get_mut(&track)
+            .ok_or(eventfull_store::StoreError::Refused(eventfull_store::Refused::UnknownTrack { number: track }))
+    }
+
+    fn se(&mut self, track: u32) -> Result<&mut eventfull_store::SeriesWriter, eventfull_store::StoreError> {
+        self.series
+            .get_mut(&track)
+            .ok_or(eventfull_store::StoreError::Refused(eventfull_store::Refused::UnknownTrack { number: track }))
+    }
+
+    pub fn push(&mut self, track: u32, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), eventfull_store::StoreError> {
+        self.ev(track)?.push(start, end, flags, payload)
+    }
+
+    pub fn push_samples<T: ww_tape::Sample + Send + 'static>(
+        &mut self,
+        track: u32,
+        values: &[T],
+    ) -> Result<(), eventfull_store::StoreError> {
+        self.se(track)?.push_samples(values)
+    }
+
+    pub fn series_gap(&mut self, track: u32, tick: Tick) -> Result<(), eventfull_store::StoreError> {
+        self.se(track)?.gap(tick)
+    }
+
+    pub fn series_rescale(&mut self, track: u32, scale: Magnitude) -> Result<(), eventfull_store::StoreError> {
+        self.se(track)?.rescale(scale)
+    }
+
+    /// Every track's open chunk sealed, as a live writer's flush.
+    pub fn seal_all(&mut self) -> Result<(), eventfull_store::StoreError> {
+        for h in self.events.values_mut() {
+            h.seal()?;
+        }
+        for h in self.series.values_mut() {
+            h.seal()?;
+        }
+        self.w.get().seal_all()
+    }
+
+    pub fn finish(self) -> Result<ResultFinished, eventfull_store::StoreError> {
+        let W { w, events, series, .. } = self;
+        drop(events);
+        drop(series);
+        w.end(None)
+    }
+
+    pub fn abort(self, reason: &str) -> Result<ResultFinished, eventfull_store::StoreError> {
+        let W { w, events, series, .. } = self;
+        drop(events);
+        drop(series);
+        w.end(Some(reason))
+    }
 }

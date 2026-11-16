@@ -62,11 +62,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
   Wire `w0.0`, checked by `tests/evolution.rs`.
 - `crates/eventfull_store/` — results on disk (CORE-19): `layout.rs` (result folder, chain folders, piece files),
-  `describe.rs` (clocks, maps, tracks, run record and abort reason in each chain's describe set), `write.rs`
-  (`ResultWriter`: the chains, chunks, segments, summaries, cuts, finish), `series.rs` (a series track's open chunk
-  and summaries over its element's type), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check, chunk
+  `describe.rs` (clocks, maps, tracks, run record and abort reason in each chain's describe set, whole or what changed),
+  `write.rs` (`ResultWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
+  chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `ResultReader`: pieces, chain check, chunk
   directory, items, samples, salvage), `sources.rs` (piece files opened while read, a bounded set of open files),
-  `chain.rs` (one chain of pieces), `events.rs` (an events track's chunks), `live.rs` (open chunks, snapshots, chunk
+  `chain.rs` (one chain of pieces), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
   cache), `follow.rs` (results another process writes, the watcher), `store.rs` (roots, journal, registration, subscriptions),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos

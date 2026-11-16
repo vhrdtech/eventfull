@@ -1,0 +1,243 @@
+//! Write handles per track: worker threads writing their own tracks at once beside a reader, handles going back to
+//! the result, many slow series in the shared chain, describe records written as what changed.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use eventfull_core::EventsDef;
+use eventfull_store::{ReadMode, Refused, ResultOptions, ResultReader, ResultWriter, SeriesChain, StoreError, default_codec};
+use eventfull_time::Tick;
+use exact_units::{Magnitude, Ratio64};
+use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
+use ww_tape::{Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+
+use crate::common::{self, HOST};
+use crate::live::cache;
+
+fn events_track(number: u32) -> TrackDefOwned {
+    common::track(number, 1, "worker", &format!("w{number}"), EventsDef::INSTANTS)
+}
+
+#[test]
+fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
+    const WORKERS: u32 = 8;
+    const ITEMS: i64 = 20_000;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_items = 500;
+    o.cut.chunks = 40;
+    let mut w = ResultWriter::create(root.path(), &common::run_record(51), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let handles: Vec<_> = (1..=WORKERS).map(|n| w.add_events_track(&events_track(n)).expect("track")).collect();
+    let live = w.live();
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (live, stop) = (Arc::clone(&live), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let cache = cache();
+            let mut frames = 0u32;
+            while !stop.load(Ordering::Acquire) {
+                let snap = live.snapshot();
+                for t in snap.tracks.values() {
+                    let items = t.items(None, &cache).expect("items").items;
+                    // each track's items are its own, in order, none lost or doubled
+                    assert!(items.iter().enumerate().all(|(i, it)| it.ordinal == i as u64 && it.start == i as i64 * 10));
+                }
+                frames += 1;
+            }
+            frames
+        })
+    };
+    let workers: Vec<_> = handles
+        .into_iter()
+        .map(|mut h| {
+            std::thread::spawn(move || {
+                let payload = h.number().to_le_bytes();
+                for i in 0..ITEMS {
+                    h.push(Tick(i * 10), Tick(i * 10), 0, &payload).expect("push");
+                }
+            })
+        })
+        .collect();
+    for t in workers {
+        t.join().expect("a worker");
+    }
+    stop.store(true, Ordering::Release);
+    assert!(reader.join().expect("the reader") > 0, "the reader read while the workers wrote");
+    let done = w.finish().expect("finish once every handle is dropped");
+    assert!(done.events.len() > 1, "the shared chain was cut");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    for n in 1..=WORKERS {
+        let id = eventfull_store::describe::track_def_id(&events_track(n));
+        let items = r.events.items(id, None).expect("items").items;
+        assert_eq!(items.len(), ITEMS as usize, "track {n}");
+        assert!(items.iter().enumerate().all(|(i, it)| it.start == i as i64 * 10 && it.payload == n.to_le_bytes()));
+    }
+}
+
+#[test]
+fn a_result_finishes_once_its_handles_are_back() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = ResultWriter::create(root.path(), &common::run_record(52), ResultOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut h = w.add_events_track(&events_track(1)).expect("track");
+    h.push(Tick(5), Tick(5), 0, b"a").expect("push");
+    assert!(w.events(1).is_none(), "held");
+    drop(h);
+    let mut h = w.events(1).expect("back");
+    h.push(Tick(6), Tick(6), 0, b"b").expect("the open chunk went with it");
+    let held = std::thread::spawn(move || h);
+    let h = held.join().expect("a handle moves between threads");
+    let _second = w.add_events_track(&events_track(2)).expect("track");
+    drop(h);
+    let e = w.finish().expect_err("track 2's handle is out");
+    assert!(matches!(e, StoreError::Refused(Refused::TrackHeld { number: 2 })), "{e}");
+}
+
+#[test]
+fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_items = 4;
+    o.window = 0;
+    let mut w = ResultWriter::create(root.path(), &common::run_record(53), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut h = w.add_events_track(&events_track(1)).expect("track");
+    for t in [10, 20, 30, 40, 50, 5, 60] {
+        h.push(Tick(t), Tick(t), 0, &[]).expect("push");
+    }
+    drop(h);
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("the late item's result");
+    let id = eventfull_store::describe::track_def_id(&events_track(1));
+    let starts = |dir| {
+        let r = ResultReader::open(dir, ReadMode::Prefix).expect("open");
+        r.events.items(id, None).expect("items").items.iter().map(|i| i.start).collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&done.dir), [10, 20, 30, 40, 50, 60]);
+    assert_eq!(starts(&backfill.dir), [5]);
+}
+
+/// A slow series: one sample a second of `i16`.
+fn slow(number: u32) -> TrackDefOwned {
+    let shape = SampleShape::scalar(Element::I16);
+    TrackDefOwned {
+        sticky: true,
+        kind: TrackKindOwned::Series(SeriesDefOwned {
+            sample: None,
+            shape,
+            period: Ratio64::new(1_000_000_000, 1).expect("positive"),
+            scale: Magnitude::ONE,
+            summaries: Some(SeriesSummarySpec {
+                base_shift: 4,
+                stats: SeriesStats::all(shape.element),
+                clip: None,
+            }),
+            media: None,
+        }),
+        ..common::track(number, 1, "temp", &format!("s{number}"), EventsDef::INSTANTS)
+    }
+}
+
+/// A fast series: 2 MHz of `i16`, 4 MB/s.
+fn fast(number: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        kind: match slow(number).kind {
+            TrackKindOwned::Series(s) => TrackKindOwned::Series(SeriesDefOwned { period: Ratio64::new(500, 1).expect("positive"), ..s }),
+            k => k,
+        },
+        label: "adc".into(),
+        ..slow(number)
+    }
+}
+
+/// Files this process holds open now.
+#[cfg(target_os = "linux")]
+fn open_files() -> usize {
+    std::fs::read_dir("/proc/self/fd").expect("fd list").count()
+}
+
+#[test]
+fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
+    const SLOW: u32 = 10_000;
+    const FAST: u32 = 4;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.cut.bytes = 4 << 20;
+    #[cfg(target_os = "linux")]
+    let before = open_files();
+    let mut w = ResultWriter::create(root.path(), &common::run_record(54), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut slow_handles = Vec::new();
+    for n in 1..=SLOW {
+        slow_handles.push(w.add_series_track(&slow(n), Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("slow"));
+    }
+    let mut fast_handles = Vec::new();
+    for n in SLOW + 1..=SLOW + FAST {
+        fast_handles.push(w.add_series_track(&fast(n), Tick(0), default_codec(Element::I16), SeriesChain::Auto).expect("fast"));
+    }
+    assert!(slow_handles.iter().all(|h| !h.has_own_chain()) && fast_handles.iter().all(|h| h.has_own_chain()));
+    for round in 0..3i16 {
+        for (i, h) in slow_handles.iter_mut().enumerate() {
+            h.push_samples(&[i as i16, round]).expect("slow samples");
+        }
+        for h in &mut fast_handles {
+            h.push_samples(&vec![round; 300_000]).expect("fast samples");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    assert!(open_files() - before <= 1 + FAST as usize + 2, "{} files open", open_files() - before);
+    drop((slow_handles, fast_handles));
+    let done = w.finish().expect("finish");
+    assert_eq!(done.series.len(), FAST as usize);
+    assert_eq!(
+        std::fs::read_dir(done.dir.path()).expect("list").count(),
+        1 + FAST as usize,
+        "the shared chain and 4 own"
+    );
+
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    assert!(r.missing.is_empty() && r.failed.is_empty());
+    for n in [1, 2, 5000, SLOW] {
+        let id = eventfull_store::describe::track_def_id(&slow(n));
+        let i = (n - 1) as i16;
+        let runs = r.chain_of(id).samples::<i16>(id, None).expect("samples").runs;
+        assert_eq!(runs.len(), 1, "track {n}");
+        assert_eq!(runs[0].values, [i, 0, i, 1, i, 2], "track {n}");
+    }
+    let id = eventfull_store::describe::track_def_id(&fast(SLOW + 1));
+    let values: usize = r.chain_of(id).samples::<i16>(id, None).expect("samples").runs.iter().map(|r| r.values.len()).sum();
+    assert_eq!(values, 900_000);
+}
+
+#[test]
+fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
+    const TRACKS: u32 = 400;
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = ResultOptions::deterministic();
+    o.chunk_items = 1;
+    o.window = 0;
+    let mut w = ResultWriter::create(root.path(), &common::run_record(55), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut first = w.add_events_track(&events_track(1)).expect("track");
+    for n in 2..=TRACKS {
+        w.add_events_track(&events_track(n)).expect("track");
+        first.push(Tick(i64::from(n)), Tick(i64::from(n)), 0, &[]).expect("a chunk between two tracks");
+    }
+    drop(first);
+    let done = w.finish().expect("finish");
+    let piece = std::fs::read(&done.events[0].path).expect("read");
+    let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
+    let describe_bytes: u64 = t
+        .entries(0)
+        .expect("entries")
+        .iter()
+        .filter(|e| e.kind == ww_tape::BlockKind::Describe)
+        .map(|e| u64::from(e.len))
+        .sum();
+    // a track definition and a manifest entry are some 200 bytes; the whole set each time would be some 16 MB
+    assert!(describe_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{describe_bytes} bytes of describe blocks");
+    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.described().tracks.len(), TRACKS as usize);
+    assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);
+}
