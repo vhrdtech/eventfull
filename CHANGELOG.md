@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChunkList::is_ordered`, `first_tick`, `last_tick` (CORE-71).
 - `Store::straighten`: a run and its backfill runs written again as one ordered run, on the user's command (CORE-71).
 - `StoreNote::Straightened`, `RunRefused::NotFinished`, `IsBackfill`, `NotWhole` (CORE-71).
+- `RunRecord::run_id_noted`: a straightened run's id hashes its note; a second straighten returns it (CORE-71).
 - `StoreOptions::extent_clocks_max`: runs with up to 4096 clocks journal their extent by default (CORE-70).
 
 ### Changed

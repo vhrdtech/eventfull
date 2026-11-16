@@ -335,7 +335,7 @@ the note says so.
   stays within the bound (`tests/it/timeline.rs`). `eventfull_benchmarks store-live` shows the ordered path
   unchanged: append time per item equal to main's within run-to-run noise. `Store::straighten`, a call the application makes on the
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
-  the run's record with the next nonce, its clocks, maps and track definitions, and `StoreNote::Straightened`.
+  the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
   file). Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
   (`straighten.rs`, `tests/it/straighten.rs`).

@@ -23,7 +23,7 @@ use crate::pointers::{backfill_of, run_of};
 use crate::read::RunReader;
 use crate::store::Store;
 use crate::timeline::TrackState;
-use crate::write::{RunFinished, RunOptions};
+use crate::write::{RunOptions, run_id_of};
 
 /// Items a straighten reads in one batch.
 const BATCH_ITEMS: usize = 4096;
@@ -31,9 +31,11 @@ const BATCH_ITEMS: usize = 4096;
 /// What a straighten wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Straightened {
-    /// The new run, finished.
+    /// The new run, finished. Its id is the run's record hashed with [StoreNote::Straightened] and the run's nonce:
+    /// the same for every straighten of the run, never a producer's.
     pub run: RunId,
-    pub finished: RunFinished,
+    /// False when an earlier straighten wrote it: it is returned as it is.
+    pub written: bool,
     /// The run's series tracks, not copied: they stay in the run.
     pub series_left: Vec<TrackId>,
 }
@@ -47,7 +49,8 @@ impl Store {
     ///
     /// [RunRefused::NotFinished] for a run still written or with unfinished files, [RunRefused::IsBackfill] for a
     /// backfill run, [RunRefused::Unreadable] when a backfill run is gone or a chunk doesn't read: a straighten
-    /// copies every item or none. A failed write is aborted and deleted; its id is free again once gc collects it.
+    /// copies every item or none, [RunRefused::NotWhole] when a chain of the run or a backfill run doesn't read whole.
+    /// A failed write is aborted and deleted; its id is free again once gc collects it.
     pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
         let refused = |r| Err(StoreError::Runs(r));
         if self.inner.live_of(run).is_some() {
@@ -99,13 +102,18 @@ impl Store {
         }
         series_left.sort_unstable();
         series_left.dedup();
+        let note = StoreNote::Straightened { of: run };
+        let id = run_id_of(&record, run.nonce, Some(&note))?;
+        if self.straightened_before(id, run)? {
+            return Ok(Some(Straightened { run: id, written: false, series_left }));
+        }
         let options = RunOptions {
-            nonce: run.nonce.wrapping_add(1),
+            nonce: run.nonce,
             embed_bundles: false,
             ..RunOptions::deterministic()
         };
-        let mut w = self.begin_noted(&record, options, Some(StoreNote::Straightened { of: run }))?;
-        let id = w.dir().id();
+        let mut w = self.begin_noted(&record, options, Some(note))?;
+        debug_assert_eq!(w.dir().id(), id, "the writer derives the same id");
         let copied = (|| {
             for (number, clock) in &described.clocks {
                 if w.add_clock(clock)? != *number {
@@ -133,8 +141,8 @@ impl Store {
         })();
         match copied {
             Ok(()) => {
-                let finished = w.finish()?;
-                Ok(Some(Straightened { run: id, finished, series_left }))
+                w.finish()?;
+                Ok(Some(Straightened { run: id, written: true, series_left }))
             }
             Err(e) => {
                 // a part copy is no straightened run: it goes, and the error says why
@@ -143,6 +151,19 @@ impl Store {
                 Err(e)
             }
         }
+    }
+}
+
+impl Store {
+    /// Whether run `id` is a whole, finished straighten of run `of`, not deleted: a straighten done before.
+    fn straightened_before(&self, id: RunId, of: RunId) -> Result<bool, StoreError> {
+        if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != eventfull_core::RunStatus::Live
+        {
+            return Ok(false);
+        }
+        let index = self.inner.run_index(id)?;
+        let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
+        Ok(noted && index.finished() && check_whole(&index.reader, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
     }
 }
 

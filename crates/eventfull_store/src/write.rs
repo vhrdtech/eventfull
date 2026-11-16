@@ -169,6 +169,20 @@ pub(crate) fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwne
     run
 }
 
+/// The id of the run of `run` with `nonce` and the store's `note` about it: a straightened run's id hashes its note
+/// too, so it never meets a producer's run; a backfill run's record already names its run.
+pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNote>) -> Result<RunId, StoreError> {
+    run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    let id = match note {
+        Some(n @ StoreNote::Straightened { .. }) => {
+            n.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            run.run_id_noted(nonce, n)
+        }
+        _ => run.run_id(nonce),
+    };
+    Ok(id.expect("the record and the note encode, checked above"))
+}
+
 /// What a finished or aborted run is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFinished {
@@ -640,11 +654,10 @@ impl RunWriter {
         Self::create_at(&ww_tape::Files, root, run, options, Some(note))
     }
 
-    /// The ids of the run of `run` and of the backfill run it may get: what a store claims before anything of them
-    /// is on disk.
-    pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions) -> Result<Vec<RunId>, StoreError> {
-        run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let id = run.run_id(options.nonce).expect("the record encodes, checked above");
+    /// The ids of the run of `run` with the store's `note` and of the backfill run it may get: what a store claims
+    /// before anything of them is on disk.
+    pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions, note: Option<&StoreNote>) -> Result<Vec<RunId>, StoreError> {
+        let id = run_id_of(run, options.nonce, note)?;
         let backfill = backfill_run(run, id);
         backfill.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         Ok(vec![id, backfill.run_id(options.nonce).expect("the record encodes, checked above")])
@@ -658,8 +671,7 @@ impl RunWriter {
         options: RunOptions,
         note: Option<StoreNote>,
     ) -> Result<Self, StoreError> {
-        run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
+        let id = run_id_of(run, options.nonce, note.as_ref())?;
         let dir = RunDir::new(root, id);
         match std::fs::create_dir(dir.path()) {
             Ok(()) => {}

@@ -302,7 +302,7 @@ impl Store {
         options: RunOptions,
         note: Option<StoreNote>,
     ) -> Result<StoreWriter, StoreError> {
-        let claims = RunWriter::ids_of(run, &options)?;
+        let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
         }

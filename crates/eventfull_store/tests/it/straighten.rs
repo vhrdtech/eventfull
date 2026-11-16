@@ -57,9 +57,10 @@ fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
     assert_eq!(want.len(), items.len());
 
     let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
-    assert!(s.finished.backfill.is_none(), "an ordered run gets no backfill run");
+    assert!(s.written);
+    let dir = RunDir::new(root.path(), s.run);
     assert_eq!(s.series_left, []);
-    let r = RunReader::open(&s.finished.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
     let got: Vec<(i64, i64, Vec<u8>)> = r
         .events
         .items(track_id(), None)
@@ -115,7 +116,7 @@ fn many_pieces(store: &Store) -> (eventfull_core::RunId, eventfull_core::RunId) 
     let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
     let mut o = options(4, 1);
     o.cut.chunks = 2;
-    let mut w = begin_with(store, &common::run_record(1), o, &items);
+    let w = begin_with(store, &common::run_record(1), o, &items);
     let main = w.dir().id();
     let done = w.finish().expect("finish");
     (main, done.backfill.as_ref().expect("a backfill run").dir.id())
@@ -160,4 +161,60 @@ fn a_run_or_backfill_run_with_a_lost_piece_is_not_straightened() {
             "{which}: nothing written"
         );
     }
+}
+
+/// Every file of run `run`'s folder under `root`, by path inside it, with its bytes.
+fn files_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let top = RunDir::new(root, run).path().to_path_buf();
+    let mut out = Vec::new();
+    let mut dirs = vec![top.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("list") {
+            let p = e.expect("entry").path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                out.push((p.strip_prefix(&top).expect("inside").to_path_buf(), std::fs::read(&p).expect("read")));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_second_straighten_returns_the_first_and_two_stores_write_the_same_bytes() {
+    let roots = [tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch")];
+    let mut made = Vec::new();
+    for root in &roots {
+        let store = open(root.path(), 1);
+        let items: Vec<(i64, i64)> = (0..300i64).map(|i| if i % 7 == 6 { (900 - i, 905 - i) } else { (i * 10, i * 10 + 3) }).collect();
+        let w = begin(&store, &common::run_record(1), &items);
+        let main = w.dir().id();
+        w.finish().expect("finish");
+        let first = store.straighten(main).expect("straighten").expect("a backfill run");
+        assert!(first.written);
+        assert_ne!(first.run.record, main.record, "the note gives the straightened run its own id");
+        assert_eq!(first.run.nonce, main.nonce);
+        let again = store.straighten(main).expect("again").expect("a backfill run");
+        assert_eq!((again.run, again.written), (first.run, false), "the run written before");
+        made.push(first.run);
+    }
+    assert_eq!(made[0], made[1], "one id for one source");
+    assert_eq!(files_of(roots[0].path(), made[0]), files_of(roots[1].path(), made[1]), "byte for byte");
+}
+
+#[test]
+fn a_producer_run_with_the_next_nonce_does_not_block_a_straighten() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let w = begin(&store, &common::run_record(1), &[(0, 1), (10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    let mut o = options(4, 1);
+    o.nonce = main.nonce + 1;
+    begin_with(&store, &common::run_record(1), o, &[(0, 1)])
+        .finish()
+        .expect("a producer's run, nonce 1");
+    assert!(store.straighten(main).expect("straighten").expect("a backfill run").written);
 }
