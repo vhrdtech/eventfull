@@ -1163,7 +1163,8 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
     /// Items pushed in any order, with any lateness, under any chunk size, window and flushes: none is refused, and
-    /// the timeline gives every one back in order of start, live and from the files.
+    /// the timeline gives every one back in order of start, live and from the files, whole and over ranges (instant
+    /// ones too), under any read budget: 0 lets every chunk go as soon as another is held.
     #[test]
     fn items_in_any_order_read_back_in_order(
         items in prop::collection::vec((-1000i64..1000, 0i64..50), 1..400),
@@ -1171,9 +1172,11 @@ proptest! {
         window in 0u32..5,
         seal_every in 0usize..60,
         cut_chunks in 0u64..4,
+        ranges in prop::collection::vec((-1100i64..1100, 0i64..300), 0..4),
+        budget in prop_oneof![Just(0usize), Just(600), Just(eventfull_store::READ_BYTES_MAX_DEFAULT)],
     ) {
         let root = tempfile::tempdir().expect("scratch");
-        let store = open(root.path(), 1);
+        let store = open_with_read_bytes(root.path(), 1, budget);
         let mut o = options(chunk, window);
         o.cut.chunks = cut_chunks;
         let mut w = common::W::new(store.begin_run(&record(1, None), o).expect("begin"));
@@ -1191,19 +1194,38 @@ proptest! {
         want.sort();
         let main = w.dir().id();
         store.set_current(main).expect("current");
-        let live = read(&store.timeline().expect("timeline"), None);
-        prop_assert_eq!(&live.holes, &vec![]);
-        let (got, in_order) = sorted_view(&live.items);
-        prop_assert!(in_order, "live: in order of start");
-        prop_assert_eq!(&got, &want, "live: every item once");
+        let ranges: Vec<TickSpan> = ranges.iter().map(|(a, len)| TickSpan::new(Tick(*a), Tick(a + len)).expect("ordered")).collect();
+        let check = |t: &Timeline, at: &str| -> Result<(), TestCaseError> {
+            for range in std::iter::once(None).chain(ranges.iter().copied().map(Some)) {
+                let read = read(t, range);
+                prop_assert_eq!(&read.holes, &vec![]);
+                let (got, in_order) = sorted_view(&read.items);
+                prop_assert!(in_order, "{}: in order of start, {:?}", at, range);
+                let shown: Vec<(i64, i64, Vec<u8>)> = want.iter().filter(|(s, e, _)| shows(*s, *e, range)).cloned().collect();
+                prop_assert_eq!(&got, &shown, "{}: every item once, {:?}", at, range);
+            }
+            Ok(())
+        };
+        check(&store.timeline().expect("timeline"), "live")?;
         let done = w.finish().expect("finish");
         prop_assert!(done.backfill.as_ref().is_none_or(|b| b.backfill.is_none()), "one backfill run at most");
         store.close().expect("close");
-        let files = read(&open(root.path(), 2).timeline().expect("timeline"), None);
-        prop_assert_eq!(&files.holes, &vec![]);
-        let (got, in_order) = sorted_view(&files.items);
-        prop_assert!(in_order, "files: in order of start");
-        prop_assert_eq!(&got, &want, "files: every item once");
+        check(&open_with_read_bytes(root.path(), 2, budget).timeline().expect("timeline"), "files")?;
+    }
+}
+
+/// Whether an item from `start` to `end` shows in a read of `range`, by the definition: they share a tick, or the
+/// item is an instant inside it; an instant range at `t` holds the items containing `t`.
+fn shows(start: i64, end: i64, range: Option<TickSpan>) -> bool {
+    let Some(r) = range else { return true };
+    let (a, b) = (r.start().0, r.end().0);
+    if a == b {
+        return if start == end { start == a } else { start <= a && a < end };
+    }
+    if start == end {
+        a <= start && start < b
+    } else {
+        start < b && a < end
     }
 }
 
@@ -1297,4 +1319,55 @@ fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
     assert_eq!(got, inside);
     assert_eq!(stats.items_decoded, stats.items, "only the items in range decoded: {stats:?}");
     assert!(stats.chunk_decodes <= chunks as u64 + 2, "{stats:?}");
+}
+
+/// Starts rising by `step` from `from` to `to`, with every fourth one late, anywhere in the range: a run with a
+/// backfill run.
+fn rising_with_late(from: i64, to: i64, step: i64) -> Vec<i64> {
+    (from..to)
+        .step_by(step as usize)
+        .enumerate()
+        .map(|(i, s)| if i % 4 == 3 { from + (i as i64 * 37) % (to - from) } else { s })
+        .collect()
+}
+
+#[test]
+fn backfill_items_show_under_several_layers_where_their_layer_owns_them() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open_with_read_bytes(root.path(), 1, 0);
+    let old_starts: Vec<i64> = (0..1000).step_by(10).collect();
+    let mid_starts = rising_with_late(300, 700, 7);
+    let top_starts = rising_with_late(450, 550, 3);
+    let old = write(&store, &record(1, None), &old_starts);
+    let mid = write(&store, &record(2, None), &mid_starts);
+    let top = write(&store, &record(3, None), &top_starts);
+    layers(&store, &[whole(old), ranged(mid, 300, 700), ranged(top, 450, 550)]);
+    let owner = |s: i64| match s {
+        450..550 => top,
+        300..700 => mid,
+        _ => old,
+    };
+    let mut want: Vec<(i64, RunId)> = [(old, &old_starts), (mid, &mid_starts), (top, &top_starts)]
+        .into_iter()
+        .flat_map(|(run, starts)| starts.iter().filter(move |s| owner(**s) == run).map(move |s| (*s, run)))
+        .collect();
+    want.sort_by_key(|(s, run)| (*s, record_of(&[old, mid, top], *run)));
+    let timeline = store.timeline().expect("timeline");
+    for range in [None, Some(span(400, 600)), Some(span(549, 551))] {
+        let got = read(&timeline, range);
+        assert_eq!(got.holes, [], "{range:?}");
+        let got: Vec<(i64, RunId)> = got.items.iter().map(|i| (i.item.start, i.layer)).collect();
+        let shown: Vec<(i64, RunId)> = want.iter().copied().filter(|(s, _)| shows(*s, *s, range)).collect();
+        assert!(got.windows(2).all(|w| w[0].0 <= w[1].0), "{range:?}: in order of start");
+        let mut sorted = got.clone();
+        sorted.sort_by_key(|(s, run)| (*s, record_of(&[old, mid, top], *run)));
+        assert_eq!(sorted, shown, "{range:?}");
+    }
+    let late = read(&timeline, None).items.iter().filter(|i| i.run != i.layer).count();
+    assert!(late > 10, "backfill items of mid and top show: {late}");
+}
+
+/// The place of `run` among `runs`: a sort key that doesn't depend on run ids.
+fn record_of(runs: &[RunId], run: RunId) -> usize {
+    runs.iter().position(|r| *r == run).expect("one of the runs")
 }
