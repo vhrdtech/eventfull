@@ -111,6 +111,11 @@ impl<C: ChunkTicks> ChunkOrder<C> {
         ChunkOrder { chunks, reach, end }
     }
 
+    /// The chunks, in order of first tick, then first item.
+    pub(crate) fn chunks(&self) -> &[C] {
+        &self.chunks
+    }
+
     /// The index of the first chunk that, or a chunk before it, reaches `tick` or later.
     fn reaching(&self, tick: i64) -> usize {
         self.reach.partition_point(|x| *x < tick)

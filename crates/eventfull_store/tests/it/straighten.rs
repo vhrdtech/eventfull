@@ -14,7 +14,7 @@ fn open(root: &std::path::Path, n: u64) -> Store {
 }
 
 /// A run of one spans track holding `items` pushed in the order given; the writer, not finished.
-fn begin(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> common::W<eventfull_store::StoreWriter> {
+pub(crate) fn begin(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> common::W<eventfull_store::StoreWriter> {
     begin_with(store, record, options(4, 1), items)
 }
 

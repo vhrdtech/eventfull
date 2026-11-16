@@ -328,7 +328,8 @@ the note says so.
   overlap in time and come in any order of start, each sorted inside; its tracks write no ww_tape item tree, which
   takes items in order of start only (`events.rs`). The run's own tracks stay strictly ordered. A live track's
   `ChunkList` says whether its chunks overlap and sorts them by start once per snapshot for a read; streams give a
-  run's open items where their first start falls (`parts.rs`). The merge holds at most `CHUNKS_HELD_MAX` sealed
+  run's open items where their first start falls (`parts.rs`). `TrackSnapshot::items` and `ChainReader::items` read
+  overlapping chunks in order of first start and sort: at a bad chunk they give the items starting before it. The merge holds at most `CHUNKS_HELD_MAX` sealed
   chunks decoded, plus one open chunk per source: past it the chunk whose next item comes last is let go, its place
   kept, and decoded again when due (`merge.rs`). Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read

@@ -23,7 +23,7 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
-use crate::read::{Damage, EventItem, ItemsRead, overlaps, read_items};
+use crate::read::{Damage, EventItem, ItemsRead, ordered_prefix, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
@@ -511,14 +511,21 @@ impl TrackSnapshot {
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read
     /// through `cache`, and the open ones, whose ordinals are provisional ([Self::open]). Stops at the first chunk
-    /// that doesn't read and says which. A track whose chunks overlap (a backfill run's) is read whole and sorted.
+    /// that doesn't read and says which; the items are those before it. Chunks that overlap in time (a backfill
+    /// run's) are read in order of first start, so the items are those starting before the bad chunk's first start,
+    /// held whole and sorted: a large range of such a track is read with the timeline's [Cursor](crate::Cursor).
     pub fn items(&self, range: Option<TickSpan>, cache: &ChunkCache) -> Result<ItemsRead, StoreError> {
         let mut items: Vec<EventItem> = Vec::new();
         let ordered = self.sealed.is_ordered();
         let sorted = ordered && self.open.starts.first().is_none_or(|f| self.sealed.last_tick().is_none_or(|l| l <= *f));
+        let by_start;
         let chunks: Box<dyn Iterator<Item = &ChunkLoc>> = match range {
             Some(r) if ordered => Box::new(self.sealed.reaching(r.start().0)),
-            _ => Box::new(self.sealed.iter()),
+            _ if ordered => Box::new(self.sealed.iter()),
+            _ => {
+                by_start = self.sealed.by_start();
+                Box::new(by_start.chunks().iter())
+            }
         };
         for c in chunks {
             if let Some(r) = range {
@@ -535,7 +542,8 @@ impl TrackSnapshot {
             let Some(bytes) = cache.chunk(c)? else {
                 let stopped = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
                 if !sorted {
-                    items.sort_by_key(|i| (i.start, i.ordinal));
+                    self.open.items(self.sealed.items(), range, &mut items);
+                    ordered_prefix(&mut items, Some(c.first_tick));
                 }
                 return Ok(ItemsRead { items, stopped: Some(stopped) });
             };
@@ -544,7 +552,7 @@ impl TrackSnapshot {
         }
         self.open.items(self.sealed.items(), range, &mut items);
         if !sorted {
-            items.sort_by_key(|i| (i.start, i.ordinal));
+            ordered_prefix(&mut items, None);
         }
         Ok(ItemsRead { items, stopped: None })
     }

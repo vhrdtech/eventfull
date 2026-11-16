@@ -23,7 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A run gets at most one backfill run, which takes items in any order; its chunks may overlap (CORE-71).
-- `TrackSnapshot::items` gives a backfill run's items in order of start (CORE-71).
+- `TrackSnapshot::items` and `ChainReader::items` give overlapping chunks' items in order of start; at damage, those before it (CORE-71).
 - Readers take extents of up to 65 536 clocks (`EXTENT_CLOCKS_MAX`); gc splits times entries by bytes (CORE-70).
 - **Breaking:** a v0.11 build takes an extent of over 64 clocks as damage: its journal is unsure, gc refuses (CORE-70).
 

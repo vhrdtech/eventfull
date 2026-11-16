@@ -158,12 +158,10 @@ fn items_late_by_any_amount_go_to_one_backfill_run() {
     let b = done.backfill.as_deref().expect("a backfill run");
     assert!(b.backfill.is_none(), "one backfill run, no nesting");
     let r = RunReader::open(&b.dir, ReadMode::Prefix).expect("open");
+    let sealed: Vec<i64> = r.events.chunks(track_id()).iter().map(|c| c.first_tick).collect();
+    assert_eq!(sealed, (801..1000).rev().collect::<Vec<_>>(), "each chunk of one, written as it came");
     let starts: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
-    assert_eq!(
-        starts,
-        (801..1000).rev().collect::<Vec<_>>(),
-        "in item order: each chunk of one, written as it came"
-    );
+    assert_eq!(starts, (801..1000).collect::<Vec<_>>(), "read in order of start");
 }
 
 #[test]
@@ -234,8 +232,8 @@ proptest! {
         if let (Some(bd), Some(md)) = (done.backfill.as_deref(), model.backfill.as_deref()) {
             prop_assert!(bd.backfill.is_none(), "one backfill run");
             let r = RunReader::open(&bd.dir, ReadMode::Prefix).expect("open");
-            // a file read gives item order: the chunks as sealed, each sorted
-            prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, md.items());
+            // its chunks overlap: a file read gives the items in order of start
+            prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, md.items_by_start());
         }
     }
 }
@@ -294,4 +292,49 @@ fn the_byte_cap_keeps_the_window_and_fills_chunks() {
     let counts: Vec<u64> = chunks.iter().map(|c| c.count).collect();
     assert!(counts[..counts.len() - 1].iter().all(|c| *c == 32), "{counts:?}");
     assert_eq!(counts.iter().sum::<u64>(), 400);
+}
+
+#[test]
+fn a_backfill_run_with_a_bad_chunk_reads_the_items_starting_before_it_in_order() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = eventfull_store::Store::open(
+        eventfull_store::StoreRoots::one(root.path()),
+        eventfull_store::StoreOptions {
+            session: Some(1),
+            ..eventfull_store::StoreOptions::deterministic()
+        },
+    )
+    .expect("open");
+    let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let done = crate::straighten::begin(&store, &common::run_record(1), &items).finish().expect("finish");
+    let dir = done.backfill.as_ref().expect("a backfill run").dir.clone();
+    let clean = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let chunks = clean.events.chunks(track_id()).to_vec();
+    assert!(chunks.windows(2).any(|w| w[0].last_tick > w[1].first_tick), "the chunks overlap");
+    let want = clean.events.items(track_id(), None).expect("items");
+    assert_eq!(want.stopped, None);
+    assert!(want.items.len() >= 80, "every far-back item, {}", want.items.len());
+    assert!(want.items.windows(2).all(|w| (w[0].start, w[0].ordinal) < (w[1].start, w[1].ordinal)), "in order");
+
+    let mut by_start = chunks.clone();
+    by_start.sort_by_key(|c| (c.first_tick, c.first_item));
+    let hit = by_start[by_start.len() / 2];
+    let at = clean.events.pieces()[hit.piece];
+    let path = clean.events.sources().paths()[at.source].clone();
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[(hit.offset + u64::from(hit.len) - 8) as usize] ^= 0x20;
+    std::fs::write(&path, bytes).expect("write");
+
+    let got = RunReader::open(&dir, ReadMode::Prefix)
+        .expect("damage is no error")
+        .events
+        .items(track_id(), None)
+        .expect("items");
+    assert_eq!(
+        got.stopped,
+        Some(eventfull_store::Damage { source: at.source, offset: hit.offset, len: u64::from(hit.len) })
+    );
+    let before: Vec<_> = want.items.iter().filter(|i| i.start < hit.first_tick).cloned().collect();
+    assert!(!before.is_empty() && before.len() < want.items.len());
+    assert_eq!(got.items, before, "every item starting before the bad chunk, in order");
 }

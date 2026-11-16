@@ -439,29 +439,53 @@ impl<P: PieceSources> ChainReader<P> {
         self.chunks.get(&track.0).map_or(&[], Vec::as_slice)
     }
 
-    /// Items of events track `track` that overlap `range` (all of them for None), in order. A [ReadMode::Prefix]
-    /// read stops at the first chunk that doesn't read and says which.
+    /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.
+    /// A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which; the items are those
+    /// before it. Chunks that overlap in time (a backfill run's) are read in order of first start, so the items are
+    /// those starting before the bad chunk's first start, held whole and sorted: a large range of such a track is
+    /// read with the timeline's [Cursor](crate::Cursor) instead.
     pub fn items(&self, track: TrackId, range: Option<TickSpan>) -> Result<ItemsRead, StoreError> {
         if self.described.track_by_id(track).is_none() && self.chunks(track).is_empty() {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
+        let chunks = self.chunks(track);
+        let ordered = chunks.windows(2).all(|w| matches!(w, [a, b] if a.last_tick <= b.first_tick));
+        let by_start;
+        let chunks = if ordered {
+            chunks
+        } else {
+            by_start = crate::parts::ChunkOrder::new(chunks.iter());
+            by_start.chunks()
+        };
         let mut items = Vec::new();
         let mut buf = Vec::new();
         let mut next_item = None;
-        for c in self.chunks(track) {
+        for c in chunks {
             if let Some(r) = range
                 && (c.first_tick >= r.end().0 || c.latest_end.max(c.last_tick) < r.start().0)
             {
                 continue;
             }
             // a chunk overlapping one read before (damage made two claim the same items) gives only its new items
-            let skip = next_item.map_or(0, |n: u64| n.saturating_sub(c.first_item));
+            let skip = if ordered {
+                next_item.map_or(0, |n: u64| n.saturating_sub(c.first_item))
+            } else {
+                0
+            };
             match self.read_block(c, &mut buf)? {
-                ChunkBlock::Stop(d) => return Ok(ItemsRead { items, stopped: Some(d) }),
+                ChunkBlock::Stop(d) => {
+                    if !ordered {
+                        ordered_prefix(&mut items, Some(c.first_tick));
+                    }
+                    return Ok(ItemsRead { items, stopped: Some(d) });
+                }
                 ChunkBlock::Skip => {}
                 ChunkBlock::Read(block) => read_items(&block, skip, range, &mut items)?,
             }
             next_item = Some(next_item.map_or(c.end_item(), |n: u64| n.max(c.end_item())));
+        }
+        if !ordered {
+            ordered_prefix(&mut items, None);
         }
         Ok(ItemsRead { items, stopped: None })
     }
@@ -641,6 +665,16 @@ fn read_samples<T: Sample>(
         Err(_) if salvage => Ok(None),
         Err(e) => Err(samples_err(e)),
     }
+}
+
+/// Items of chunks read in order of first start made an ordered prefix: those starting before `stop`, the first
+/// start of the chunk a read stopped at, sorted by start, then ordinal, each item once.
+pub(crate) fn ordered_prefix(items: &mut Vec<EventItem>, stop: Option<i64>) {
+    if let Some(stop) = stop {
+        items.retain(|i| i.start < stop);
+    }
+    items.sort_by_key(|i| (i.start, i.ordinal));
+    items.dedup_by_key(|i| (i.start, i.ordinal));
 }
 
 /// The items of chunk block `block` from item `skip` on that overlap `range`, into `out`.
