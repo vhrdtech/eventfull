@@ -306,3 +306,87 @@ pub fn default_codec(element: Element) -> Codec {
         Codec::DELTA
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every sample codec ww_tape has: a caller may name any of them.
+    const CODECS: [Codec; 11] = [
+        Codec::RAW,
+        Codec::BIG_ENDIAN,
+        Codec::PACKED10_LSB,
+        Codec::PACKED10_MSB,
+        Codec::PACKED12_LSB,
+        Codec::PACKED12_MSB,
+        Codec::PACKED24_LSB,
+        Codec::PACKED24_MSB,
+        Codec::ALP,
+        Codec::DELTA,
+        Codec::DELTA2,
+    ];
+
+    /// The columns of `values` encoded by `codec` into a fresh buffer and into one left full of 0xFF bytes by a
+    /// larger chunk; None when the codec doesn't take the element.
+    fn both<T: Sample + Send + 'static>(shape: SampleShape, codec: Codec, values: &[T]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let lanes = usize::try_from(shape.lanes()?).ok()?;
+        let at = SealAt {
+            track_id: 1,
+            track_number: 1,
+            first_item: 0,
+            first_tick: 0,
+            last_tick: 0,
+            codec,
+        };
+        let mut out = Vec::new();
+        for fill in [0x00, 0xFF] {
+            let mut open = SeriesOpen::<T> {
+                shape,
+                lanes,
+                open: Vec::new(),
+                flags: Vec::new(),
+                column: vec![fill; 1 << 20],
+            };
+            open.extend(values, 0);
+            open.encode(&at).ok()?;
+            out.push(open.column().to_vec());
+        }
+        let dirty = out.pop()?;
+        Some((out.pop()?, dirty))
+    }
+
+    /// `n` values of `T` from small signed numbers, so the packed widths take them.
+    fn values<T: Sample>(n: usize, of: impl Fn(i64) -> T) -> Vec<T> {
+        (0..n as i64).map(|i| of((i * 37) % 401 - 200)).collect()
+    }
+
+    #[test]
+    fn an_encoded_column_is_the_same_whatever_the_buffer_held() {
+        let mut took = std::collections::BTreeSet::new();
+        for frames in [1, 3, 7, 127, 129, 1001] {
+            let mut check = |name: &str, r: Option<(Vec<u8>, Vec<u8>)>, codec: Codec| {
+                if let Some((clean, dirty)) = r {
+                    assert_eq!(clean, dirty, "{name}, {codec:?}, {frames} frames");
+                    took.insert(codec.0);
+                }
+            };
+            for codec in CODECS {
+                let s = |e| SampleShape::scalar(e);
+                check("i8", both(s(Element::I8), codec, &values(frames, |v| v as i8)), codec);
+                check("i16", both(s(Element::I16), codec, &values(frames, |v| v as i16)), codec);
+                check("i32", both(s(Element::I32), codec, &values(frames, |v| v as i32)), codec);
+                check("i64", both(s(Element::I64), codec, &values(frames, |v| v)), codec);
+                check("u8", both(s(Element::U8), codec, &values(frames, |v| (v + 200) as u8)), codec);
+                check("u16", both(s(Element::U16), codec, &values(frames, |v| (v + 200) as u16)), codec);
+                check("u32", both(s(Element::U32), codec, &values(frames, |v| (v + 200) as u32)), codec);
+                check("f32", both(s(Element::F32), codec, &values(frames, |v| v as f32 * 0.25)), codec);
+                check("f64", both(s(Element::F64), codec, &values(frames, |v| v as f64 * 0.1)), codec);
+                check("bool", both(s(Element::Bool), codec, &values(frames, |v| v % 3 == 0)), codec);
+                let iq = SampleShape::new(Element::ComplexI16, 3);
+                check("complex i16 x3", both(iq, codec, &values(frames * 6, |v| v as i16)), codec);
+            }
+        }
+        // every codec was checked on some element
+        assert_eq!(took.len(), CODECS.len(), "{took:?}");
+    }
+}
