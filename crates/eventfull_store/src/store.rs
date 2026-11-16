@@ -324,24 +324,21 @@ impl Store {
             runs.extend(claims.iter().map(|id| (*id, Entry::Claimed)));
             drop(runs);
             let mut read: Vec<RunId> = run.inputs.iter().map(|i| i.run).collect();
-            let mut pending = self.inner.lock_pending();
-            for (n, id) in claims.iter().enumerate() {
-                if n == 0 {
-                    self.inner.lock_inputs().insert(*id, read.clone());
-                } else {
-                    pending.insert(*id, read.clone());
-                }
-                if let Some(parent) = n.checked_sub(1).and_then(|p| claims.get(p)) {
-                    self.inner.lock_backfills().insert(*id, *parent);
-                }
+            let mut each = Vec::with_capacity(claims.len());
+            for id in &claims {
+                each.push((*id, read.clone()));
                 // the backfill run of this one reads it
                 read.push(*id);
             }
+            let mut each = each.into_iter();
+            if let Some((id, read)) = each.next() {
+                self.inner.lock_inputs().insert(id, read);
+            }
+            self.inner.lock_pending().extend(each);
         }
         let unclaim = |e| {
-            let mut runs = self.inner.lock_runs();
             for id in &claims {
-                runs.remove(id);
+                self.inner.lock_runs().remove(id);
                 self.inner.lock_inputs().remove(id);
                 self.inner.lock_pending().remove(id);
             }
@@ -810,14 +807,18 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
 struct StoreRegistry(Weak<Inner>);
 
 impl Registry for StoreRegistry {
-    fn backfill_started(&self, id: RunId) -> Result<(), StoreError> {
+    fn backfill_started(&self, id: RunId, of: RunId) -> Result<(), StoreError> {
         match self.0.upgrade() {
             Some(inner) => {
                 let hold = inner.holds.take(id)?;
                 inner.lock_writing().insert(id, hold);
-                if let Some(read) = inner.lock_pending().remove(&id) {
+                // the lock order is state, then pending, then inputs and backfills: pending is let go first here
+                let read = inner.lock_pending().remove(&id);
+                if let Some(read) = read {
+                    // registered under the state lock, which delete and gc decide under
                     let _state = inner.lock_state();
                     inner.lock_inputs().insert(id, read);
+                    inner.lock_backfills().insert(id, of);
                 }
                 let started = inner.journal(JournalKindOwned::Started { run: id });
                 if started.is_err() {

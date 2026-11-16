@@ -16,8 +16,8 @@ use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{
-    JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, PointerStateOwned, RunExtentOwned, RunId, RunState, RunStatus,
-    RunTimesOwned, TrackId,
+    JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, PointerStateOwned, RunExtentOwned, RunId, RunState,
+    RunStatus, RunTimesOwned, TrackId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, FileBlocks, FileError};
@@ -439,7 +439,9 @@ impl JournalState {
     }
 
     fn times_of(&mut self, run: RunId) -> &mut RunTimesOwned {
-        self.times.entry(run).or_insert_with(|| RunTimesOwned { run, started: None, finished: None, extent: None })
+        self.times
+            .entry(run)
+            .or_insert_with(|| RunTimesOwned { run, started: None, finished: None, extent: None })
     }
 
     fn set_extent(&mut self, run: RunId, e: RunExtentOwned) {

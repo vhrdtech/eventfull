@@ -442,6 +442,62 @@ fn deleting_a_run_deletes_its_backfill_runs() {
     assert_eq!(collected.len(), 2, "the run and its backfill run");
 }
 
+/// `record` with an input of run `of` naming no track: what a backfill run's record looks like.
+fn shaped_like_a_backfill(record: &RunRecordOwned, of: RunId) -> RunRecordOwned {
+    let mut r = record.clone();
+    r.inputs.push(eventfull_core::InputReadOwned { run: of, tracks: Vec::new() });
+    r
+}
+
+#[test]
+fn a_derived_run_whose_input_names_no_track_is_not_a_backfill_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let base = record(1, None);
+    let r = write(&store, &base, &[0, 1, 2]);
+    // the very record and nonce a backfill run of `r` would have: its id is the backfill run's
+    let d = write(&store, &shaped_like_a_backfill(&base, r), &[1, 5]);
+    store.set_current(r).expect("current");
+    let t = store.timeline().expect("timeline");
+    assert_eq!(starts_and_runs(&t), [(0, r), (1, r), (2, r)], "d's items are not read as late items of r");
+    drop(t);
+    store.close().expect("close");
+    let store = open(root.path(), 2);
+    store.delete(d).expect("d goes alone, it is no backfill run");
+    assert_eq!(store.gc().expect("gc").collected, [d], "r stays");
+    assert_eq!(starts(&read(&store.timeline().expect("timeline"), None).items), [0, 1, 2]);
+}
+
+#[test]
+fn a_backfill_run_whose_run_is_collected_or_gone_is_deleted_alone() {
+    for collected in [true, false] {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = open(root.path(), 1);
+        let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
+        let main = w.dir().id();
+        w.finish().expect("finish");
+        let backfill = store
+            .snapshot()
+            .expect("snapshot")
+            .finished
+            .iter()
+            .copied()
+            .find(|r| *r != main)
+            .expect("a backfill run");
+        store.close().expect("close");
+        std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&main))).expect("lost by hand");
+        if collected {
+            // another opener collected it and this one never saw its files go
+            crate::runs::write_journal(root.path(), 7, vec![(crate::runs::FAR, JournalKindOwned::Collected { runs: vec![main] })]);
+        }
+        let store = open(root.path(), 2);
+        // the store learns the backfill run's parent from its note
+        store.gc().expect("gc");
+        store.delete(backfill).expect("an orphan goes alone");
+        assert_eq!(store.gc().expect("gc").collected, [backfill], "collected: {collected}");
+    }
+}
+
 #[test]
 fn damage_in_an_older_layer_leaves_a_hole_and_the_rest_reads() {
     let root = tempfile::tempdir().expect("scratch");

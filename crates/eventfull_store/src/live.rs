@@ -548,7 +548,7 @@ impl LiveRun {
     /// `b` takes this run's late items from now on; the store this run is written in journals its start.
     pub(crate) fn set_backfill(&self, b: Arc<LiveRun>) -> Result<(), StoreError> {
         if let Some(a) = self.notify.attached() {
-            a.registry.backfill_started(b.run)?;
+            a.registry.backfill_started(b.run, self.run)?;
             b.attach(a.clone());
         }
         *self.backfill.lock().expect("no panic holds the backfill") = Some(b);

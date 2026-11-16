@@ -125,9 +125,14 @@ pub(crate) struct DescribeState {
 }
 
 impl DescribeState {
-    /// The set of a run: its producer, the run record and, when `bundles` (hash, bytes) are given, those and
-    /// `eventfull_core`'s bundle.
-    pub fn new(record: &RunRecordOwned, run: RunId, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
+    /// The set of a run: its producer, the run record, when `bundles` (hash, bytes) are given those and
+    /// `eventfull_core`'s bundle, and for a backfill run of run `backfill_of` the note saying so.
+    pub fn new(
+        record: &RunRecordOwned,
+        run: RunId,
+        bundles: Option<&[(Vec<u8>, Vec<u8>)]>,
+        backfill_of: Option<RunId>,
+    ) -> Result<Self, StoreError> {
         let mut s = DescribeState {
             common: Vec::new(),
             tracks: BTreeMap::new(),
@@ -150,6 +155,10 @@ impl DescribeState {
             RUN_RECORD_PATH,
             record.to_ww_bytes_owned().map_err(StoreError::Encode)?,
         )))?;
+        if let Some(of) = backfill_of {
+            let value = StoreNote::Backfill { of }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            s.push_common(&DescribeOwned::Item(eventfull_item(NOTE_PATH, value)))?;
+        }
         // the first records are in every chain's first set
         s.added.clear();
         Ok(s)

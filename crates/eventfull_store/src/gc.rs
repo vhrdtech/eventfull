@@ -8,8 +8,9 @@
 //! What gc can't read or prove stops it, nothing is assumed absent: a journal that may say more than this build read,
 //! a run it would have to follow whose run record doesn't read. Both refuse naming the cause.
 //!
-//! A backfill run belongs to its run: it is kept while its run is, deleting it alone is refused
-//! ([Kept::Backfill]), and deleting its run deletes it too.
+//! A backfill run belongs to its run, as the store noted in its files ([StoreNote::Backfill](eventfull_core::StoreNote)):
+//! it is kept while its run is, deleting it alone is refused while its run is here and not deleted
+//! ([Kept::Backfill]), and deleting its run deletes it too. One whose run is collected or never here is deleted alone.
 //!
 //! A deleted run kept as an input stays deleted: no pointer and no run may name it, and a rerun of it is refused
 //! while its folder is there. [Store::collect_forced] removes such a run on request; the runs that read it are
@@ -26,7 +27,7 @@ use ww_tape::{RunTag, TapeWriter};
 use crate::error::{RunRefused, StoreError, io};
 use crate::journal::{ENTRY_ITEMS_MAX, JOURNAL_DIR, JournalState, journal_name};
 use crate::layout::{RunDir, parse_run_dir_name};
-use crate::pointers::run_of;
+use crate::pointers::{backfill_of, run_of};
 use crate::read::{ReadMode, RunReader};
 use crate::store::{Inner, Store};
 
@@ -91,7 +92,9 @@ impl Store {
             return Err(StoreError::Runs(RunRefused::NotFound { run: id }));
         }
         let backfills = self.inner.backfills();
-        if let Some(of) = backfills.parent(id).filter(|p| !state.is_deleted(*p)) {
+        // kept with a parent that is still here; one whose parent is collected or never here goes alone
+        let parent_here = |p: &RunId| !state.is_deleted(*p) && RunDir::new(&self.inner.roots.runs, *p).path().is_dir();
+        if let Some(of) = backfills.parent(id).filter(parent_here) {
             return kept(Kept::Backfill { of });
         }
         // the run and its backfill runs, at any depth, go together
@@ -210,7 +213,7 @@ fn closure(
     Ok(by)
 }
 
-/// Which runs are backfill runs of which, as this process has read their run records.
+/// Which runs are backfill runs of which, as this process has read their notes or begun them.
 pub(crate) struct Backfills {
     parents: BTreeMap<RunId, RunId>,
     children: BTreeMap<RunId, Vec<RunId>>,
@@ -240,11 +243,6 @@ impl Backfills {
         }
         out
     }
-}
-
-/// The run a run record is the backfill run of: its input naming no track, the last such ([InputRead](eventfull_core::InputRead)).
-pub(crate) fn backfill_parent(record: &eventfull_core::RunRecordOwned) -> Option<RunId> {
-    record.inputs.iter().rev().find(|i| i.tracks.is_empty()).map(|i| i.run)
 }
 
 impl Inner {
@@ -487,10 +485,11 @@ impl Inner {
                 Some(i) => Inputs::Read(i),
                 None => {
                     let read = RunReader::open_with(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()));
-                    let record = read.ok().and_then(|r| run_of(&r).cloned());
-                    if let Some(parent) = record.as_ref().and_then(backfill_parent) {
+                    let read = read.ok();
+                    if let Some(parent) = read.as_ref().and_then(backfill_of) {
                         self.lock_backfills().insert(id, parent);
                     }
+                    let record = read.as_ref().and_then(|r| run_of(r).cloned());
                     match record.map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>()) {
                         Some(inputs) => {
                             self.lock_inputs().insert(id, inputs.clone());

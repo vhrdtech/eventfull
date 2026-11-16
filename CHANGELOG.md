@@ -22,7 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `Store::set_pointer` refuses tracks and ranges on another or an unknown clock: `RunRefused::OtherClock`, `UnknownClock` (CORE-70).
-- A backfill run is kept while its run is; `Store::delete` refuses it alone (`Kept::Backfill`) and deletes it with its run (CORE-70).
+- A backfill run, known by its `StoreNote::Backfill`, is kept and deleted with its run; alone once its run is gone (CORE-70).
 - An instant range reads the items that contain its tick, items starting at it included (CORE-70).
 - gc's journal compaction keeps each run's start and finish: unranged stale checks stay decided (CORE-70).
 

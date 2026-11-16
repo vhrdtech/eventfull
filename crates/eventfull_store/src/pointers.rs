@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{JournalKindOwned, Layer, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{JournalKindOwned, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::ClockKey;
 
 use crate::error::{RunRefused, StoreError};
@@ -90,6 +90,17 @@ pub(crate) fn run_of(r: &RunReader) -> Option<&RunRecordOwned> {
     std::iter::once(&r.events).chain(r.series.values()).find_map(|c| c.described().run.as_ref())
 }
 
+/// The run a run is a backfill run of, as the store noted it in its files ([StoreNote::Backfill]); never inferred
+/// from the run record, whose shape a producer controls.
+pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
+    std::iter::once(&r.events).chain(r.series.values()).find_map(|c| {
+        c.described().notes.iter().find_map(|n| match n {
+            StoreNote::Backfill { of } => Some(*of),
+            StoreNote::FloatSeries { .. } | StoreNote::Unknown(_) => None,
+        })
+    })
+}
+
 /// The runs a pointer names, held, and the clock of each of their tracks.
 #[derive(Default)]
 pub(crate) struct Checked {
@@ -169,9 +180,9 @@ impl Inner {
             .or_insert_with(|| run_of(&r).map(|run| run.inputs.iter().map(|i| i.run).collect()).unwrap_or_default());
         if let Some(run) = run_of(&r) {
             self.lock_records().entry(id).or_insert_with(|| run.clone());
-            if let Some(parent) = crate::gc::backfill_parent(run) {
-                self.lock_backfills().insert(id, parent);
-            }
+        }
+        if let Some(parent) = backfill_of(&r) {
+            self.lock_backfills().insert(id, parent);
         }
         let mut clocks = BTreeMap::new();
         for c in std::iter::once(&r.events).chain(r.series.values()) {

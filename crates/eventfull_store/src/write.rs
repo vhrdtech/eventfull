@@ -380,7 +380,7 @@ impl Shared {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = RunWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
+        let b = RunWriter::create_at(&root, &run, self.options.clone(), Some((self.dir.id(), self.depth + 1)))?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -588,7 +588,7 @@ impl RunWriter {
     /// Start the run of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
     /// the describe set. Refused when the run's folder is there already.
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::create_at(root, run, options, 0)
+        Self::create_at(root, run, options, None)
     }
 
     /// The ids of the run of `run` and of each backfill run it may get, deepest last: what a store claims
@@ -605,7 +605,8 @@ impl RunWriter {
         Ok(ids)
     }
 
-    fn create_at(root: &Path, run: &RunRecordOwned, options: RunOptions, depth: u8) -> Result<Self, StoreError> {
+    /// Make the run of `run` under `root`; `backfill` names the run it is a backfill run of and its depth.
+    fn create_at(root: &Path, run: &RunRecordOwned, options: RunOptions, backfill: Option<(RunId, u8)>) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
         let dir = RunDir::new(root, id);
@@ -614,7 +615,7 @@ impl RunWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
-        let made = Self::start_in(dir.clone(), run, options, depth);
+        let made = Self::start_in(dir.clone(), run, options, backfill);
         if made.is_err() {
             // the folder is this call's own: a later try makes it again
             std::fs::remove_dir_all(dir.path()).ok();
@@ -623,9 +624,11 @@ impl RunWriter {
     }
 
     /// Start the run in its folder `dir`, just made.
-    fn start_in(dir: RunDir, run: &RunRecordOwned, options: RunOptions, depth: u8) -> Result<Self, StoreError> {
+    fn start_in(dir: RunDir, run: &RunRecordOwned, options: RunOptions, backfill: Option<(RunId, u8)>) -> Result<Self, StoreError> {
         let id = dir.id();
-        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
+        let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
+        let describe = DescribeState::new(run, id, bundles, backfill.map(|(of, _)| of))?;
+        let depth = backfill.map_or(0, |(_, d)| d);
         let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {

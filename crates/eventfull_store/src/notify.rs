@@ -100,8 +100,8 @@ impl Signal {
 
 /// What a store is told about the runs it registered, beyond their changes.
 pub(crate) trait Registry: Send + Sync {
-    /// A backfill run of a registered run was made: journal its start.
-    fn backfill_started(&self, id: RunId) -> Result<(), StoreError>;
+    /// Backfill run `id` of run `of`, a registered run, was made: journal its start.
+    fn backfill_started(&self, id: RunId, of: RunId) -> Result<(), StoreError>;
 }
 
 /// The store a live run is written in: its hub and its registry.

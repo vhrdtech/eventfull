@@ -40,7 +40,7 @@ use crate::journal::Pointers;
 use crate::layout::RunDir;
 use crate::merge::{Engine, Out, Owned, PartStream, owners};
 use crate::parts::{RunIndex, Source};
-use crate::pointers::run_of;
+use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
 use crate::write::{BACKFILL_DEPTH_MAX, backfill_run};
@@ -529,7 +529,8 @@ impl Timeline {
     }
 
     /// The backfill runs of `at`'s run, by the ids their records give: each one the journal or the run root knows
-    /// is read, or makes the layer partial.
+    /// is read, or makes the layer partial. A run under such an id whose files don't note it as the backfill run of
+    /// the one before ends the list.
     fn add_backfills(&self, at: &mut RunAt, track: TrackId, holds: &mut Vec<Hold>) -> Result<(), StoreError> {
         let Some(mut record) = at.record.clone() else { return Ok(()) };
         let mut ids = Vec::with_capacity(usize::from(BACKFILL_DEPTH_MAX));
@@ -544,6 +545,7 @@ impl Timeline {
             let state = self.inner.lock_state();
             ids.iter().map(|id| state.knows(*id)).collect()
         };
+        let mut parent = at.run;
         for (id, known) in ids.into_iter().zip(known) {
             let here = RunDir::new(&self.inner.roots.runs, id).path().is_dir();
             if !here && !known {
@@ -553,13 +555,20 @@ impl Timeline {
                 at.state = TrackState::Partial { backfill: id, why: Missing::Gone };
                 return Ok(());
             }
-            match self.inner.run_index(id) {
-                Ok(index) => self.add_source(at, id, track, &index),
+            let index = match self.inner.run_index(id) {
+                Ok(index) => index,
                 Err(_) => {
                     at.state = TrackState::Partial { backfill: id, why: Missing::Unreadable };
                     return Ok(());
                 }
+            };
+            // a run made by a producer under the derived id is not a backfill run: the store's note says which is
+            if backfill_of(&index.reader) != Some(parent) {
+                holds.pop();
+                break;
             }
+            self.add_source(at, id, track, &index);
+            parent = id;
         }
         Ok(())
     }
