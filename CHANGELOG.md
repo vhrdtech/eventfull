@@ -25,6 +25,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackSnapshot::items` gives a backfill run's items in order of start (CORE-71).
 - Readers take extents of up to 65 536 clocks (`EXTENT_CLOCKS_MAX`); gc splits times entries by bytes (CORE-70).
 
+### Fixed
+
+- `Store::set_current` and `set_pointer` take a run's series tracks that have chains of their own (CORE-66).
+
 ### Removed
 
 - **Breaking:** `ItemRule::TooLate` and `BACKFILL_DEPTH_MAX`: no item is too late. Nested v0.10.x backfill runs still read (CORE-71).

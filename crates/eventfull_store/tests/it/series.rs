@@ -549,3 +549,25 @@ fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     let done = w.finish().expect("finish");
     assert_eq!(done.series.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
 }
+
+#[test]
+fn set_current_points_every_series_track_at_the_run_in_any_chain() {
+    for chain in [eventfull_store::SeriesChain::Own, eventfull_store::SeriesChain::Shared] {
+        let root = tempfile::tempdir().expect("scratch");
+        let (done, _, _, _) = write_all_in(root.path(), small_chunks(), chain);
+        let run = done.dir.id();
+        let store = eventfull_store::Store::open(
+            eventfull_store::StoreRoots::one(root.path()),
+            eventfull_store::StoreOptions {
+                session: Some(1),
+                ..eventfull_store::StoreOptions::deterministic()
+            },
+        )
+        .expect("open");
+        let moved = store.set_current(run).expect("current");
+        for series in [id(&voltage()), id(&iq())] {
+            assert!(moved.contains(&series), "{chain:?}: {moved:?}");
+            assert_eq!(store.pointer(series).expect("pointer")[0].run, run, "{chain:?}");
+        }
+    }
+}

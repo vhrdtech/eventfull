@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{JournalKindOwned, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ChainRef, JournalKindOwned, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::ClockKey;
 
 use crate::error::{RunRefused, StoreError};
@@ -192,6 +192,11 @@ impl Inner {
                 }
             }
         }
-        Ok((r.manifest.values().flatten().copied().collect(), clocks))
+        // a series track in a chain of its own is named by its chain, with no track list
+        let own = r.manifest.keys().filter_map(|c| match c {
+            ChainRef::Series(id) => Some(*id),
+            ChainRef::Events | ChainRef::Unknown(_) => None,
+        });
+        Ok((r.manifest.values().flatten().copied().chain(own).collect(), clocks))
     }
 }
