@@ -10,14 +10,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-### Changed
-
-- **Breaking:** `eventfull_store` `ItemRule::StartsBefore` is gone: an earlier start is reordered or goes to the backfill result (CORE-51).
-- **Breaking:** `eventfull_store` writes ww_tape's format provisions revision: per-chain piece ids, run tags, describe set marks (CORE-65).
-- `eventfull_store` sticky records of events tracks carry end and flags (ww_tape `EventRecord`); `ChainReader::sticky_event` reads them (CORE-65).
-- `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
-- `eventfull_store` float series default to ww_tape's ALP codec instead of Gorilla (CORE-65).
-- `eventfull_store` builds on wire_weaver adb4940a (ww_tape hardening); `StoreError::BlockWrite` for refused record blocks (CORE-65).
+## [0.6.0] - 2026-11-16
 
 ### Added
 
@@ -32,6 +25,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store` live log of slow tracks: open items reach other processes and survive a crash; `ChainReader::unsealed` (CORE-51).
 - `eventfull_core` `LiveLogMark`, the live log's switch record (CORE-51).
 - `eventfull_core` `StoreNote`; `eventfull_store` notes a float series in every chain's describe set, `Described::notes` (CORE-19).
+
+### Changed
+
+- **Breaking:** `eventfull_store` `ItemRule::StartsBefore` is gone: an earlier start is reordered or goes to the backfill result (CORE-51).
+- **Breaking:** `eventfull_store` writes ww_tape's format provisions revision: per-chain piece ids, run tags, describe set marks (CORE-65).
+- `eventfull_store` sticky records of events tracks carry end and flags (ww_tape `EventRecord`); `ChainReader::sticky_event` reads them (CORE-65).
+- `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
+- `eventfull_store` float series default to ww_tape's ALP codec instead of Gorilla (CORE-65).
+- `eventfull_store` builds on wire_weaver adb4940a (ww_tape hardening); `StoreError::BlockWrite` for refused record blocks (CORE-65).
 
 ## [0.5.0] - 2026-11-15
 
