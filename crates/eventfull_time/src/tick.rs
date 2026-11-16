@@ -192,7 +192,7 @@ impl TickSpan {
     }
 }
 
-/// A span on a named clock: what a result covers, what an input was read over, what a pointer layer replaces.
+/// A span on a named clock: what a run covers, what an input was read over, what a pointer layer replaces.
 #[cfg_attr(feature = "shrink_wrap", derive_shrink_wrap(borrowed, owned(feature = "std")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClockSpan {

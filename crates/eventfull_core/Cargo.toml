@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_core"
-description = "The contract of eventfull: track identity and definitions, results, run records, user items and ops as wire_weaver types"
+description = "The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

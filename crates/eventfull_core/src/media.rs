@@ -6,7 +6,7 @@ use shrink_wrap::prelude::*;
 use crate::ids::ContentHash;
 use eventfull_time::ClockKey;
 
-/// A media file a result refers to: where it was, what it is, and the clock of a stream's time base.
+/// A media file a run refers to: where it was, what it is, and the clock of a stream's time base.
 ///
 /// The file stays outside the store (A7). Its content hash finds it again after a move.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]

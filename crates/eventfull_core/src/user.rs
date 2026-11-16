@@ -1,11 +1,11 @@
 //! The user log (R2): user items, manual clock map segments and pins, as operations with their inverses.
 //!
 //! Each actor session writes its own log; the store merges all logs in `(lamport, actor, session, seq)` order. The
-//! log is portable: it names results only through anchors, which resolve without them (R3), and pins.
+//! log is portable: it names runs only through anchors, which resolve without them (R3), and pins.
 
 use shrink_wrap::prelude::*;
 
-use crate::ids::{ItemRef, ResultId, TrackId};
+use crate::ids::{ItemRef, RunId, TrackId};
 use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
 use ww_tape::TypedItem;
 #[cfg(feature = "std")]
@@ -87,15 +87,15 @@ pub enum Change<'i> {
         to: ClockKey,
         a0: Tick,
     },
-    /// A person pins a result as current for a track identity over a range, over the store's pointer.
+    /// A person pins a run as current for a track identity over a range, over the store's pointer.
     Pin {
         track: TrackId,
-        result: ResultId,
+        run: RunId,
         span: Option<TickSpan>,
     },
     Unpin {
         track: TrackId,
-        result: ResultId,
+        run: RunId,
     },
 }
 
@@ -114,7 +114,7 @@ pub struct UserItem<'i> {
 /// Where a user item sits (MRK-7, R3).
 ///
 /// Always on the clock of the thing pointed at, never on a view's reference clock, so a better clock map moves the
-/// item with its data. With a track and an exact item, it still resolves by clock and track when that item's result
+/// item with its data. With a track and an exact item, it still resolves by clock and track when that item's run
 /// is gone, and the view marks it.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Anchor<'i> {
@@ -122,7 +122,7 @@ pub struct Anchor<'i> {
     pub place: Place,
     /// The track the item is about; none for a mark on time alone.
     pub track: Option<TrackId>,
-    /// The exact item, while its result exists; gc does not keep a result for it.
+    /// The exact item, while its run exists; gc does not keep a run for it.
     pub item: Option<ItemRef>,
     /// A field of that item, by its path in the item's type (`header.len`); empty for the whole item.
     pub field: &'i str,

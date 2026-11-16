@@ -1,16 +1,16 @@
-//! Identities: of tracks, types, results, items and content.
+//! Identities: of tracks, types, runs, items and content.
 
 use shrink_wrap::prelude::*;
 #[cfg(feature = "std")]
 use ww_tape::DimensionOwned;
 use ww_tape::{Dimension, track_id};
 
-/// Which track this is, whatever result holds it: a stable key and declared dimensions.
+/// Which track this is, whatever run holds it: a stable key and declared dimensions.
 ///
 /// The key comes from the name path of the track's resource in its API bundle (ww_tape's `track_key(api_root,
 /// name_path)`, STD-125): identity names and keyed-array keys, so renumbered ids keep the key. Two variants of one track
-/// coexist when their dimensions differ. A result is not part of the identity: "identity plus result" addresses one
-/// stored track, and the current pointers pick the result a reader sees.
+/// coexist when their dimensions differ. A run is not part of the identity: "identity plus run" addresses one
+/// stored track, and the current pointers pick the run a reader sees.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct TrackIdentity<'i> {
     pub key: u64,
@@ -69,7 +69,7 @@ impl TrackIdentityOwned {
     }
 }
 
-/// A hash of content: a finished result's bytes, a media file, a blob. BLAKE3, 32 bytes, computed by the writer
+/// A hash of content: a finished run's bytes, a media file, a blob. BLAKE3, 32 bytes, computed by the writer
 /// (ww_tape's finish block); this crate computes none.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ContentHash(pub [u8; 32]);
@@ -80,16 +80,16 @@ pub struct ContentHash(pub [u8; 32]);
 /// The nonce is 0 in deterministic mode, so a seeded run gets the same id every time; otherwise it is unique to the
 /// writer (random 64 bits), so two machines running the same record don't make one id with two contents.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
-pub struct ResultId {
+pub struct RunId {
     pub record: [u8; 16],
     pub nonce: u64,
 }
 
-impl ResultId {
-    /// Bytes of a result id: the record hash, then the nonce (u64 LE).
+impl RunId {
+    /// Bytes of a run id: the record hash, then the nonce (u64 LE).
     pub const LEN: usize = 24;
 
-    /// The id as ww_tape's opaque 32-byte result id of a tape piece: [Self::LEN] bytes, then zeros.
+    /// The id as ww_tape's opaque 32-byte run id of a tape piece: [Self::LEN] bytes, then zeros.
     pub fn to_tape(&self) -> ww_tape::ResultId {
         let mut b = [0u8; 32];
         let (record, rest) = b.split_at_mut(16);
@@ -100,14 +100,14 @@ impl ResultId {
         ww_tape::ResultId(b)
     }
 
-    /// The id a tape piece names, None when its last 8 bytes are not zeros: not a result of this layout.
-    pub fn from_tape(id: &ww_tape::ResultId) -> Option<ResultId> {
+    /// The id a tape piece names, None when its last 8 bytes are not zeros: not a run of this layout.
+    pub fn from_tape(id: &ww_tape::ResultId) -> Option<RunId> {
         let (record, rest) = id.0.split_at(16);
         let (nonce, zeros) = rest.split_at(8);
         if zeros.iter().any(|b| *b != 0) {
             return None;
         }
-        Some(ResultId {
+        Some(RunId {
             record: record.try_into().ok()?,
             nonce: u64::from_le_bytes(nonce.try_into().ok()?),
         })
@@ -120,11 +120,11 @@ impl From<ww_tape::ContentHash> for ContentHash {
     }
 }
 
-/// One item of a stored track: its result, track and ordinal (0 is the first item). Stable while the result exists:
+/// One item of a stored track: its run, track and ordinal (0 is the first item). Stable while the run exists:
 /// a deep link, a `based_on` reference, an anchor's optional exact item.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ItemRef {
-    pub result: ResultId,
+    pub run: RunId,
     pub track: TrackId,
     pub ordinal: u64,
 }

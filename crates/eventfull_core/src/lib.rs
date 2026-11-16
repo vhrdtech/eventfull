@@ -3,7 +3,7 @@
 //! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
 //!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
-//! - Results: a [RunRecord] says what a producer run was, its [ResultId] is the record's hash plus a nonce (R4).
+//! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4).
 //!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted, a [StoreNote] what the store saw. The store journal
 //!   ([JournalEntry]) holds pointer layers, deletions and run times (R2).
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
@@ -22,7 +22,7 @@
 mod ids;
 mod journal;
 mod media;
-mod result;
+mod run;
 mod user;
 
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
@@ -30,10 +30,10 @@ pub use eventfull_time;
 pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
-pub use ids::{BlobRef, ContentHash, ItemRef, ResultId, TrackId, TrackIdentity};
-pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, ResultState, ResultStatus};
+pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
+pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, RunState, RunStatus};
 pub use media::{Frame, MediaRef, MediaStream};
-pub use result::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, ResultManifest, RunRecord, StoreNote, TrackRead};
+pub use run::{Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, Producer, RunManifest, RunRecord, StoreNote, TrackRead};
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
 #[cfg(feature = "std")]
@@ -45,7 +45,7 @@ pub use journal::{JournalEntryOwned, JournalKindOwned, PointerStateOwned};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
-pub use result::{AbortOwned, ChainEntryOwned, InputReadOwned, ProducerOwned, ResultManifestOwned, RunRecordOwned, TrackReadOwned};
+pub use run::{AbortOwned, ChainEntryOwned, InputReadOwned, ProducerOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 

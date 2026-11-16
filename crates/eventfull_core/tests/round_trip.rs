@@ -19,8 +19,8 @@ fn hash(n: u8) -> ContentHash {
     ContentHash([n; 32])
 }
 
-fn result(n: u8) -> ResultId {
-    ResultId { record: [n; 16], nonce: u64::from(n) << 40 }
+fn run(n: u8) -> RunId {
+    RunId { record: [n; 16], nonce: u64::from(n) << 40 }
 }
 
 fn version() -> FullVersionOwned {
@@ -80,11 +80,11 @@ fn item() -> UserItemOwned {
             clock: ClockKey(2),
             place: Place::Span(span(100, 250)),
             track: Some(identity().id()),
-            item: Some(ItemRef { result: result(1), track: identity().id(), ordinal: 41 }),
+            item: Some(ItemRef { run: run(1), track: identity().id(), ordinal: 41 }),
             field: "header.len".into(),
         },
         payload: typed("Marker", marker),
-        based_on: Some(ItemRef { result: result(2), track: TrackId(5), ordinal: 0 }),
+        based_on: Some(ItemRef { run: run(2), track: TrackId(5), ordinal: 0 }),
     }
 }
 
@@ -92,8 +92,8 @@ fn item() -> UserItemOwned {
 fn identity_and_ids() {
     rt(&identity());
     rt(&identity().id());
-    rt(&result(7));
-    rt(&ItemRef { result: result(3), track: TrackId(u64::MAX), ordinal: u64::MAX });
+    rt(&run(7));
+    rt(&ItemRef { run: run(3), track: TrackId(u64::MAX), ordinal: u64::MAX });
     rt(&BlobRef { hash: hash(4), len: 1 << 40 });
     rt(&typed("Label", vec![1, 2, 3]));
 }
@@ -154,7 +154,7 @@ fn run_record() -> RunRecordOwned {
         settings: Some(typed("VadSettings", vec![0x10, 0x20])),
         inputs: vec![
             InputReadOwned {
-                result: result(1),
+                run: run(1),
                 tracks: vec![
                     TrackReadOwned {
                         identity: TrackIdentityOwned::new(5, [("input".into(), "cam1".into())]).expect("unique names"),
@@ -166,7 +166,7 @@ fn run_record() -> RunRecordOwned {
                     },
                 ],
             },
-            InputReadOwned { result: result(2), tracks: vec![] },
+            InputReadOwned { run: run(2), tracks: vec![] },
         ],
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
@@ -174,27 +174,27 @@ fn run_record() -> RunRecordOwned {
 }
 
 #[test]
-fn results() {
+fn runs() {
     let record = run_record();
     rt(&record);
     rt(&AbortOwned { reason: "killed".into() });
 }
 
 #[test]
-fn result_id_maps_onto_a_tape_result_id() {
-    let id = result(7);
+fn run_id_maps_onto_a_tape_result_id() {
+    let id = run(7);
     let tape = id.to_tape();
     assert_eq!(&tape.0[..16], &id.record);
     assert_eq!(&tape.0[16..24], &id.nonce.to_le_bytes());
     assert_eq!(&tape.0[24..], &[0; 8]);
-    assert_eq!(ResultId::from_tape(&tape), Some(id));
+    assert_eq!(RunId::from_tape(&tape), Some(id));
     let mut other = tape;
     other.0[31] = 1;
-    assert_eq!(ResultId::from_tape(&other), None);
+    assert_eq!(RunId::from_tape(&other), None);
 }
 
 #[test]
-fn result_id_is_the_record_hash_plus_nonce() {
+fn run_id_is_the_record_hash_plus_nonce() {
     let record = RunRecordOwned {
         producer: ProducerOwned { id: "vad".into(), version: version(), git_sha: String::new() },
         settings: None,
@@ -202,46 +202,46 @@ fn result_id_is_the_record_hash_plus_nonce() {
         covers: None,
         application: None,
     };
-    let a = record.result_id(0).expect("encodes");
-    assert_eq!(a, record.clone().result_id(0).expect("encodes"), "deterministic mode: same record, same id");
-    let b = record.result_id(77).expect("encodes");
+    let a = record.run_id(0).expect("encodes");
+    assert_eq!(a, record.clone().run_id(0).expect("encodes"), "deterministic mode: same record, same id");
+    let b = record.run_id(77).expect("encodes");
     assert_eq!(a.record, b.record);
     assert_ne!(a, b);
     let other = RunRecordOwned {
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 1) }),
         ..record
     };
-    assert_ne!(other.result_id(0).expect("encodes").record, a.record);
+    assert_ne!(other.run_id(0).expect("encodes").record, a.record);
 }
 
 #[test]
 fn journal() {
     let entries = [
-        JournalKindOwned::Started { result: result(1) },
-        JournalKindOwned::Finished { result: result(1), complete: true },
+        JournalKindOwned::Started { run: run(1) },
+        JournalKindOwned::Finished { run: run(1), complete: true },
         JournalKindOwned::SetPointer {
             tracks: vec![TrackId(5), TrackId(6)],
             layers: vec![
-                Layer { result: result(1), range: None },
+                Layer { run: run(1), range: None },
                 Layer {
-                    result: result(2),
+                    run: run(2),
                     range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
                 },
             ],
         },
-        JournalKindOwned::Deleted { result: result(0) },
-        JournalKindOwned::Collected { results: vec![result(0), result(3)] },
+        JournalKindOwned::Deleted { run: run(0) },
+        JournalKindOwned::Collected { runs: vec![run(0), run(3)] },
         JournalKindOwned::Format { version: JOURNAL_FORMAT },
         JournalKindOwned::Snapshot {
             pointers: vec![PointerStateOwned {
                 track: TrackId(5),
                 stamp: JournalStamp { lamport: 3, session: 9, seq: 4 },
-                layers: vec![Layer { result: result(1), range: None }],
+                layers: vec![Layer { run: run(1), range: None }],
             }],
-            results: vec![ResultState {
-                result: result(2),
+            runs: vec![RunState {
+                run: run(2),
                 stamp: JournalStamp { lamport: 2, session: 9, seq: 1 },
-                status: ResultStatus::Deleted,
+                status: RunStatus::Deleted,
             }],
         },
     ];
@@ -262,7 +262,7 @@ fn user_log() {
             changes: vec![
                 ChangeOwned::PutItem(item()),
                 ChangeOwned::PutMapSegment { from: ClockKey(2), to: ClockKey(1), segment: segment() },
-                ChangeOwned::Pin { track: TrackId(5), result: result(2), span: Some(span(0, 5)) },
+                ChangeOwned::Pin { track: TrackId(5), run: run(2), span: Some(span(0, 5)) },
             ],
         },
         OpKindOwned::Undo { op },
@@ -277,7 +277,7 @@ fn user_log() {
             inverse: vec![
                 ChangeOwned::DeleteItem { id: op },
                 ChangeOwned::DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) },
-                ChangeOwned::Unpin { track: TrackId(5), result: result(2) },
+                ChangeOwned::Unpin { track: TrackId(5), run: run(2) },
             ],
         });
     }
@@ -369,9 +369,9 @@ fn records_ride_in_a_tape_describe() {
 }
 
 #[test]
-fn result_manifest() {
-    rt(&ResultManifestOwned {
-        result: result(3),
+fn run_manifest() {
+    rt(&RunManifestOwned {
+        run: run(3),
         chains: vec![
             ChainEntryOwned { chain: ChainRef::Events, tracks: vec![TrackId(1), TrackId(2)] },
             ChainEntryOwned { chain: ChainRef::Series(TrackId(9)), tracks: vec![] },
@@ -381,12 +381,12 @@ fn result_manifest() {
 
 #[test]
 fn a_manifest_costs_a_few_bytes_per_track() {
-    let events = |n: u64| ResultManifestOwned {
-        result: result(1),
+    let events = |n: u64| RunManifestOwned {
+        run: run(1),
         chains: vec![ChainEntryOwned { chain: ChainRef::Events, tracks: (0..n).map(TrackId).collect() }],
     };
-    let series = |n: u64| ResultManifestOwned {
-        result: result(1),
+    let series = |n: u64| RunManifestOwned {
+        run: run(1),
         chains: std::iter::once(ChainEntryOwned { chain: ChainRef::Events, tracks: vec![] })
             .chain((0..n).map(|i| ChainEntryOwned { chain: ChainRef::Series(TrackId(i)), tracks: vec![] }))
             .collect(),
