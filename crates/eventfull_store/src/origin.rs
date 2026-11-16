@@ -429,7 +429,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the run doesn't read, or a chunk of its origin map doesn't ([RunRefused::Unreadable]).
+    /// When the run doesn't read, or doesn't read whole ([RunRefused::NotWhole] names it and the file), or a chunk
+    /// of its origin map doesn't ([RunRefused::Unreadable]).
     pub fn item_origin(&self, item: ItemRef) -> Result<Option<ItemRef>, StoreError> {
         let ordinal = item.ordinal;
         let Some(s) = self.find_stretch(item.run, item.track, Order::Map, &|s| s.first <= ordinal)? else {
@@ -448,7 +449,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the straightened run doesn't read, or a chunk of its origin track doesn't ([RunRefused::Unreadable]).
+    /// When the straightened run doesn't read, or doesn't read whole ([RunRefused::NotWhole] names it and the file),
+    /// or a chunk of its origin track doesn't ([RunRefused::Unreadable]).
     pub fn item_straightened(&self, item: ItemRef) -> Result<Option<ItemRef>, StoreError> {
         let id = {
             let mut state = self.inner.lock_state();
@@ -484,6 +486,10 @@ impl Store {
     ) -> Result<Option<OriginStretch>, StoreError> {
         let index = self.inner.run_index(run)?;
         let events = &index.reader.events;
+        // lost blocks take chunks and notes out of what reads: a search over the rest would answer "no such item"
+        if events.described().notes.iter().any(|n| matches!(n, StoreNote::Straightened { .. })) {
+            crate::straighten::check_whole(&index.reader, &crate::layout::RunDir::new(&self.inner.roots.runs, run))?;
+        }
         let Some(map) = events.described().notes.iter().find_map(|n| match (n, order) {
             (StoreNote::OriginMap { map, of }, Order::Map) | (StoreNote::OriginBySource { map, of }, Order::BySource) if *of == track => {
                 Some(*map)

@@ -432,3 +432,32 @@ fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
         assert!(store.origin_cache_bytes() <= BUDGET, "{i}: {} bytes held", store.origin_cache_bytes());
     }
 }
+
+#[test]
+fn a_lookup_in_a_straightened_run_with_lost_chunks_names_the_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let n = 5_000i64;
+    let items: Vec<(i64, i64)> = (0..n).map(|k| (k * 20, k * 20 + 1)).chain((0..n).map(|k| (k * 20 + 10, k * 20 + 11))).collect();
+    let w = begin_with(&store, &common::run_record(1), options(256, 1), &items);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let late = *refs_of(root.path(), backfill).last().map(|(r, _)| r).expect("late items");
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    let last = eventfull_core::ItemRef { run: s.run, track: track_id(), ordinal: 2 * n as u64 - 1 };
+    assert!(store.item_origin(last).expect("origin").is_some());
+    store.close().expect("close");
+
+    // the second half of the straightened run's piece is lost: its chunks leave the directory
+    let dir = RunDir::new(root.path(), s.run).events();
+    let piece = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).max().expect("a piece");
+    let mut bytes = std::fs::read(&piece).expect("read");
+    let half = bytes.len() / 2;
+    bytes[half..].fill(0);
+    std::fs::write(&piece, &bytes).expect("trash");
+    let store = open(root.path(), 2);
+    let not_whole = |e: StoreError| matches!(refused(e), RunRefused::NotWhole { run, .. } if run == s.run);
+    assert!(not_whole(store.item_origin(last).expect_err("not whole")), "not 'no such item'");
+    assert!(not_whole(store.item_straightened(late).expect_err("not whole")));
+}

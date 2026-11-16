@@ -280,7 +280,7 @@ pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 /// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
 /// first to a finished end, nothing damaged. A prefix read passes over a piece whose index doesn't read, so a read
 /// of the run's items alone would not see it gone.
-fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
+pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
     let run = dir.id();
     let folder = |c: &ChainRef| match c {
         ChainRef::Series(id) => dir.series(*id),

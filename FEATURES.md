@@ -351,7 +351,8 @@ the note says so.
   per stretch of items from consecutive items of one run, in order of the new ordinal (`StoreNote::OriginMap`) and of
   the source (`StoreNote::OriginBySource`, sorted in batches spilled to the root's `scratch` folder), so a reference
   taken before resolves after (`Store::item_straightened`) and back (`Store::item_origin`) by a binary search over
-  chunks, decoded chunks and probed first stretches cached under `StoreOptions::origin_cache_bytes_max` (`origin.rs`). A completed
+  chunks, decoded chunks and probed first stretches cached under `StoreOptions::origin_cache_bytes_max` (`origin.rs`); a straightened run
+  that doesn't read whole is refused (`RunRefused::NotWhole`), never answered "no such item". A completed
   straighten journals `JournalKind::Straightened`, kept by gc while the new run lives, so a reference resolves after
   the sources are deleted and collected. `set_current`
   of it moves the events tracks' pointers (`Straightened::events`); origin tracks take no pointer
