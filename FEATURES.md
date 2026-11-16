@@ -273,7 +273,8 @@ the note says so.
   run record and is refused. Tested: a run cut at every block boundary and inside the next block recovers exactly what a
   prefix read took; an own series chain across cuts; damage with data after it; a live writer; a store recovering
   another session's run (`tests/it/recover.rs`). Still to come: describe changes as ww_tape describe additions (waits on
-  ww_tape merging an addition without re-encoding the whole set), and `Store::memory` on memory sinks.
+  ww_tape merging an addition without re-encoding the whole set, P2401#16nov-2024). The memory store moves to the
+  project file (tpm P2555 `project-file.md`): one memory sink per file there.
 - 🚧 **CORE-48 late-events-backfill**, store side: an item that starts before its track's newest sealed item goes
   to a backfill run made with the first one, whose run record names the live run as its input; at most
   `BACKFILL_DEPTH_MAX` levels (`write.rs`). The timeline reads a run with its backfill runs as one layer, late
