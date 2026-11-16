@@ -178,7 +178,7 @@ fn a_result_with_events_and_two_series_round_trips() {
                 continue;
             }
             for i in 0..head.node_count() {
-                let (from, n) = head.node_items(i);
+                let (from, n) = head.node_items(i).expect("i is below the node count");
                 if from < 5500 && from + n > 5500 {
                     across += 1;
                     assert_eq!(block.summary().and_then(|s| s.scale()), Some(Magnitude::pow10(-6)), "the common scale");

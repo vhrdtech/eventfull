@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store` sticky records of events tracks carry end and flags (ww_tape `EventRecord`); `ChainReader::sticky_event` reads them (CORE-65).
 - `eventfull_store` prefix reads take a damaged head describe set from its copy instead of stopping the piece (CORE-65).
 - `eventfull_store` float series default to ww_tape's ALP codec instead of Gorilla (CORE-65).
+- `eventfull_store` builds on wire_weaver adb4940a (ww_tape hardening); `StoreError::BlockWrite` for refused record blocks (CORE-65).
 
 ### Added
 

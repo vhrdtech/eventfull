@@ -24,7 +24,7 @@ use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, FileBlocks, SyncPolicy, TapeWriter};
 
-use crate::error::{Refused, StoreError, io};
+use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
 use crate::layout::ResultDir;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveResult, ResultSnapshot};
@@ -349,9 +349,8 @@ impl Inner {
         let mut guard = self.journal.lock().expect("no panic holds the journal");
         let writer = guard.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         let mut buf = vec![0u8; JOURNAL_BLOCK_BYTES];
-        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[JOURNAL_CLOCK]);
-        b.push(JOURNAL_TRACK, ClockTime::new(JOURNAL_CLOCK, wall), &[&item])
-            .map_err(|_full| StoreError::Refused(Refused::TooMany))?;
+        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[JOURNAL_CLOCK])?;
+        b.push(JOURNAL_TRACK, ClockTime::new(JOURNAL_CLOCK, wall), &[&item]).map_err(push_error)?;
         let len = b.finish();
         writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
         Ok(())

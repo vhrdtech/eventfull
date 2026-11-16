@@ -27,8 +27,33 @@ pub enum StoreError {
     Codec(CodecError),
     /// A clock record names a clock `eventfull_time` refuses.
     Clock(ClockError),
+    /// A record block couldn't be made: a rule of ww_tape's block writer this crate broke.
+    BlockWrite(BlockWriteError),
     /// The call breaks a rule of the writer or reader.
     Refused(Refused),
+}
+
+/// Why ww_tape's block writer refused a record block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockWriteError {
+    /// The block couldn't start: its clocks or its buffer.
+    Start(ww_tape::BlockStartError),
+    /// A record was refused for another reason than a full block.
+    Push(ww_tape::PushError),
+}
+
+impl From<ww_tape::BlockStartError> for StoreError {
+    fn from(e: ww_tape::BlockStartError) -> Self {
+        StoreError::BlockWrite(BlockWriteError::Start(e))
+    }
+}
+
+/// A refused push as a store error: a full block is [Refused::TooMany], as a record too large for a block is.
+pub(crate) fn push_error(e: ww_tape::PushError) -> StoreError {
+    match e {
+        ww_tape::PushError::Full => StoreError::Refused(Refused::TooMany),
+        e => StoreError::BlockWrite(BlockWriteError::Push(e)),
+    }
 }
 
 /// Why a ww_tape codec refused a chunk's columns, a summary or a series segment.
@@ -120,6 +145,7 @@ impl core::fmt::Display for StoreError {
             StoreError::Encode(e) => write!(f, "encoding or decoding a record: {e:?}"),
             StoreError::Codec(e) => write!(f, "codec: {e:?}"),
             StoreError::Clock(e) => write!(f, "clock: {e}"),
+            StoreError::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
             StoreError::Refused(r) => write!(f, "refused: {r:?}"),
         }
     }

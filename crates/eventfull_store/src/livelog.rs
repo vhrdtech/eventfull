@@ -20,7 +20,7 @@ use eventfull_core::LiveLogMark;
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, EventRecord, EventsDef, TapeWriter};
 
-use crate::error::{CodecError, Refused, StoreError};
+use crate::error::{CodecError, Refused, StoreError, push_error};
 use crate::live::OpenChunk;
 
 /// The record track of [LiveLogMark]s; refused as a track's number.
@@ -166,13 +166,16 @@ impl LogWriter {
                 }
                 n += 1;
             }
-            let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &clocks);
+            // a block's clocks are in ascending order
+            clocks.sort_unstable();
+            let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &clocks)?;
             let mut taken = 0;
             for p in rest.get(..n).expect("n counts records of rest") {
-                if b.push(p.track, ClockTime::new(p.clock, p.at), &[&p.item]).is_err() {
-                    break;
+                match b.push(p.track, ClockTime::new(p.clock, p.at), &[&p.item]) {
+                    Ok(()) => taken += 1,
+                    Err(ww_tape::PushError::Full) => break,
+                    Err(e) => return Err(push_error(e)),
                 }
-                taken += 1;
             }
             if taken == 0 {
                 // one record larger than a block: an item is checked to fit a chunk block, which is larger

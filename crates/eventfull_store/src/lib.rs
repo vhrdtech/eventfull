@@ -28,7 +28,7 @@ pub mod store;
 pub mod write;
 
 pub use describe::Described;
-pub use error::{CodecError, ItemRule, Refused, StoreError};
+pub use error::{BlockWriteError, CodecError, ItemRule, Refused, StoreError};
 pub use follow::ResultFollower;
 pub use layout::ResultDir;
 pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveResult, LiveTrack, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};

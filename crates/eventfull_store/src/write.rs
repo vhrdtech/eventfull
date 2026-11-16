@@ -37,7 +37,7 @@ use ww_tape::{
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope, track_def_id};
-use crate::error::{CodecError, ItemRule, Refused, StoreError, io};
+use crate::error::{CodecError, ItemRule, Refused, StoreError, io, push_error};
 use crate::events::{EventTrack, event_record, item_fits};
 use crate::layout::ResultDir;
 use crate::live::{LiveResult, OpenChunk, PieceLoc};
@@ -227,9 +227,8 @@ impl SeriesTrack {
         let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let writer = self.chain.writer()?;
         let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
-        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[self.clock]);
-        b.push(self.number, ClockTime::new(self.clock, tick), &[&item])
-            .map_err(|_full| StoreError::Refused(Refused::TooMany))?;
+        let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[self.clock])?;
+        b.push(self.number, ClockTime::new(self.clock, tick), &[&item]).map_err(push_error)?;
         let len = b.finish();
         writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
         Ok(())

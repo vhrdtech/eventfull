@@ -341,6 +341,7 @@ impl<P: PieceSources> ChainReader<P> {
                     }
                     Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
                     Err(FileError::Cut { .. }) => break,
+                    Err(e) => return Err(StoreError::Read(Box::new(e))),
                 };
                 last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;

@@ -40,7 +40,7 @@ impl Chain {
         let mut writer = TapeWriter::create(&dir.join(piece_name(0)), options.sync)?;
         writer.set_index_policy(options.index);
         if let Scope::Series(_) = scope {
-            writer.set_alignment(ALIGNMENT);
+            writer.set_alignment(ALIGNMENT)?;
         }
         let tape_id = id.to_tape();
         writer.begin_piece(

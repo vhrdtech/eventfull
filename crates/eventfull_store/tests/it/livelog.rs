@@ -132,6 +132,28 @@ fn a_finished_result_reads_the_same_with_or_without_the_log() {
     assert_eq!(rs.events.unsealed(track_id()), None);
 }
 
+#[test]
+fn tracks_on_several_clocks_are_logged_in_one_block() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (mut w, clock) = logged(root.path(), 26, 16, 4);
+    let dev = w.add_clock(&crate::common::clock(crate::common::DEV, "dev")).expect("clock");
+    let def = crate::common::track(2, dev, "tx", "b", eventfull_core::EventsDef::INSTANTS);
+    let id = eventfull_store::describe::track_def_id(&def);
+    w.add_events_track(&def).expect("track");
+    let mut f = ResultFollower::new(w.dir(), files());
+    // the tracks' marks go first, then a block whose first record is on the later clock
+    advance(&clock, LATENCY / 2);
+    w.tick().expect("tick");
+    w.push(2, Tick(7), Tick(7), 0, b"dev").expect("push");
+    w.push(1, Tick(3), Tick(3), 1, b"host").expect("push");
+    advance(&clock, LATENCY / 2);
+    w.tick().expect("tick");
+    f.refresh().expect("refresh");
+    assert_eq!(followed(&f), written(&w));
+    let snap = f.snapshot();
+    assert_eq!(snap.tracks[&id].items(None, &cache()).expect("items").items.len(), 1);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
 
