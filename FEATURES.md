@@ -322,7 +322,7 @@ the note says so.
   finished while its files are unchanged, checked once per timeline. Property tests against naive models with spans
   and backfill runs, a fresh process reading the same timeline (`tests/it/timeline.rs`). Series tracks get coverage,
   not merged samples yet.
-- 🚧 **CORE-71 backfill-any-order**: a run has at most one backfill run, and no item is too late (`ItemRule::TooLate`
+- ✅ **CORE-71 backfill-any-order**: a run has at most one backfill run, and no item is too late (`ItemRule::TooLate`
   and `BACKFILL_DEPTH_MAX` are gone). The backfill run's tracks keep the reorder window, but their sealed chunks may
   overlap in time and come in any order of start, each sorted inside; its tracks write no ww_tape item tree, which
   takes items in order of start only (`events.rs`). The run's own tracks stay strictly ordered. A live track's
@@ -331,7 +331,11 @@ the note says so.
   chunks decoded, plus one open chunk per source: past it the chunk whose next item comes last is let go, its place
   kept, and decoded again when due (`merge.rs`). Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
-  stays within the bound (`tests/it/timeline.rs`). Still to come: straighten, on the user's command.
+  stays within the bound (`tests/it/timeline.rs`). `Store::straighten`, a call the application makes on the
+  user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
+  the run's record with the next nonce, its clocks, maps and track definitions, and `StoreNote::Straightened`.
+  Nothing is deleted and no pointer moves; series tracks stay in the run (`Straightened::series_left`)
+  (`straighten.rs`, `tests/it/straighten.rs`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

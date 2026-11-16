@@ -17,4 +17,5 @@ mod runs;
 mod salvage;
 mod series;
 mod store;
+mod straighten;
 mod timeline;

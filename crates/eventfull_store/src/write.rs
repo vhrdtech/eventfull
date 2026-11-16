@@ -416,7 +416,7 @@ impl Shared {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some(self.dir.id()))?;
+        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some(StoreNote::Backfill { of: self.dir.id() }))?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -635,6 +635,11 @@ impl RunWriter {
         Self::create_at(&ww_tape::Files, root, run, options, None)
     }
 
+    /// [Self::create] with the store's `note` about the run in its files.
+    pub(crate) fn create_noted(root: &Path, run: &RunRecordOwned, options: RunOptions, note: StoreNote) -> Result<Self, StoreError> {
+        Self::create_at(&ww_tape::Files, root, run, options, Some(note))
+    }
+
     /// The ids of the run of `run` and of the backfill run it may get: what a store claims before anything of them
     /// is on disk.
     pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions) -> Result<Vec<RunId>, StoreError> {
@@ -645,13 +650,13 @@ impl RunWriter {
         Ok(vec![id, backfill.run_id(options.nonce).expect("the record encodes, checked above")])
     }
 
-    /// Make the run of `run` under `root`; `backfill` names the run it is the backfill run of.
+    /// Make the run of `run` under `root`, with the store's `note` about it (the run it is the backfill run of).
     fn create_at(
         sinks: &Sinks,
         root: &Path,
         run: &RunRecordOwned,
         options: RunOptions,
-        backfill: Option<RunId>,
+        note: Option<StoreNote>,
     ) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
@@ -661,7 +666,7 @@ impl RunWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
-        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, backfill, lock));
+        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, note, lock));
         if made.is_err() {
             // the folder is this call's own: a later try makes it again
             std::fs::remove_dir_all(dir.path()).ok();
@@ -675,12 +680,13 @@ impl RunWriter {
         dir: RunDir,
         run: &RunRecordOwned,
         options: RunOptions,
-        backfill: Option<RunId>,
+        note: Option<StoreNote>,
         lock: std::fs::File,
     ) -> Result<Self, StoreError> {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
-        let describe = DescribeState::new(run, id, bundles, backfill)?;
+        let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
+        let describe = DescribeState::new(run, id, bundles, note)?;
         let chain = Chain::create(sinks, &dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {
@@ -696,7 +702,7 @@ impl RunWriter {
             own_chains: 0,
         };
         core.flush_describe()?;
-        let shared = Shared::new(dir, *sinks, options, run.clone(), backfill.is_some(), core, Some(lock));
+        let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock));
         Ok(RunWriter { shared: Arc::new(shared) })
     }
 
@@ -852,7 +858,7 @@ mod tests {
     fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
         let mut o = RunOptions::deterministic();
         o.embed_bundles = false;
-        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of).expect("create");
+        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of.map(|of| StoreNote::Backfill { of })).expect("create");
         let clock =
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");

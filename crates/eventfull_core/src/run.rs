@@ -108,6 +108,9 @@ pub enum StoreNote {
     /// The run is a backfill run of run `of`: it holds late items of it, is read in its layers and is kept and
     /// deleted with it.
     Backfill { of: RunId },
+    /// The run holds run `of`'s events tracks merged with its backfill runs, strictly ordered: written by a straighten
+    /// on the user's command, with `of`'s run record.
+    Straightened { of: RunId },
 }
 
 /// A switch of an events track's live log: the record blocks of an events chain that carry the items of slow tracks

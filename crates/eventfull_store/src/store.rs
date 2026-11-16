@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, SessionTag, SyncPolicy, TapeWriter};
@@ -287,6 +287,16 @@ impl Store {
     /// already, and when its run record names a deleted run as an input (no run reads a deleted run; a run
     /// read later is kept by gc). The inputs the run root holds are held until the run is done.
     pub fn begin_run(&self, run: &RunRecordOwned, options: RunOptions) -> Result<StoreWriter, StoreError> {
+        self.begin_noted(run, options, None)
+    }
+
+    /// [Self::begin_run] with the store's `note` about the run in its files.
+    pub(crate) fn begin_noted(
+        &self,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        note: Option<StoreNote>,
+    ) -> Result<StoreWriter, StoreError> {
         let claims = RunWriter::ids_of(run, &options)?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
@@ -344,7 +354,11 @@ impl Store {
             }
             e
         };
-        let writer = RunWriter::create(&self.inner.roots.runs, run, options).map_err(unclaim)?;
+        let writer = match note {
+            Some(n) => RunWriter::create_noted(&self.inner.roots.runs, run, options, n),
+            None => RunWriter::create(&self.inner.roots.runs, run, options),
+        }
+        .map_err(unclaim)?;
         let id = writer.dir().id();
         let started = self.inner.holds.take(id).and_then(|h| {
             self.inner.lock_writing().insert(id, h);

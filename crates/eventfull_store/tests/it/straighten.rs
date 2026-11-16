@@ -1,0 +1,106 @@
+//! Straighten: a run and its backfill run written again as one ordered run, on the user's command.
+
+use eventfull_core::{Ends, EventsDef, RunRecordOwned};
+use eventfull_store::{ReadMode, RunReader, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
+use eventfull_time::Tick;
+
+use crate::common::{self, HOST};
+use crate::live::{options, track_id};
+
+const SPANS: EventsDef = EventsDef { ends: Ends::Spans, flags: false };
+
+fn open(root: &std::path::Path, n: u64) -> Store {
+    Store::open(StoreRoots::one(root), StoreOptions { session: Some(n), ..StoreOptions::deterministic() }).expect("open")
+}
+
+/// A run of one spans track holding `items` pushed in the order given; the writer, not finished.
+fn begin(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> common::W<eventfull_store::StoreWriter> {
+    let mut w = common::W::new(store.begin_run(record, options(4, 1)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", SPANS)).expect("track");
+    for (i, (s, e)) in items.iter().enumerate() {
+        w.push(1, Tick(*s), Tick(*e), 0, &(i as u32).to_le_bytes()).expect("push");
+    }
+    w
+}
+
+fn refused(e: StoreError) -> RunRefused {
+    match e {
+        StoreError::Runs(r) => r,
+        other => panic!("not a refusal of the runs: {other}"),
+    }
+}
+
+/// (start, end, payload) of every item of [track_id] the timeline gives.
+fn timeline_items(store: &Store) -> Vec<(i64, i64, Vec<u8>)> {
+    let items = store.timeline().expect("timeline").track(track_id()).expect("track").items(None).expect("items");
+    assert_eq!(items.holes, []);
+    items.items.into_iter().map(|i| (i.item.start, i.item.end, i.item.payload)).collect()
+}
+
+#[test]
+fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    // rising items, and every fifth one far back: late by any amount, so the backfill run's chunks overlap
+    let items: Vec<(i64, i64)> = (0..500i64).map(|i| if i % 5 == 4 { (1000 - i, 1003 - i) } else { (i * 10, i * 10 + 2) }).collect();
+    let w = begin(&store, &common::run_record(1), &items);
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    store.set_current(main).expect("current");
+    let want = timeline_items(&store);
+    assert_eq!(want.len(), items.len());
+
+    let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
+    assert!(s.finished.backfill.is_none(), "an ordered run gets no backfill run");
+    assert_eq!(s.series_left, []);
+    let r = RunReader::open(&s.finished.dir, ReadMode::Prefix).expect("open");
+    let got: Vec<(i64, i64, Vec<u8>)> = r
+        .events
+        .items(track_id(), None)
+        .expect("items")
+        .items
+        .into_iter()
+        .map(|i| (i.start, i.end, i.payload))
+        .collect();
+    assert_eq!(got, want, "the files alone hold every item, in order");
+    assert!(r.events.described().notes.contains(&eventfull_core::StoreNote::Straightened { of: main }));
+    assert_eq!(r.events.described().run.as_ref(), Some(&common::run_record(1)), "the run's own record");
+
+    // nothing deleted, no pointer moved: the application does that
+    assert_eq!(store.pointer(track_id()).expect("pointer")[0].run, main);
+    for id in [main, backfill] {
+        assert!(root.path().join(eventfull_store::layout::run_dir_name(&id)).is_dir());
+    }
+    store.set_current(s.run).expect("the application points at it");
+    assert_eq!(timeline_items(&store), want, "the same items through the new run");
+    store.delete(main).expect("and deletes the old run when it wants to");
+    store.gc().expect("gc");
+    assert_eq!(timeline_items(&open(root.path(), 2)), want);
+}
+
+#[test]
+fn a_run_without_backfill_needs_no_straighten() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let w = begin(&store, &common::run_record(1), &[(0, 1), (5, 6), (10, 11)]);
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    assert_eq!(store.straighten(main).expect("straighten"), None);
+}
+
+#[test]
+fn a_run_being_written_or_a_backfill_run_is_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let w = begin(&store, &common::run_record(1), &[(0, 1), (10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
+    let main = w.dir().id();
+    assert_eq!(refused(store.straighten(main).expect_err("live")), RunRefused::NotFinished { run: main });
+    let done = w.finish().expect("finish");
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    assert_eq!(
+        refused(store.straighten(backfill).expect_err("a backfill run")),
+        RunRefused::IsBackfill { run: backfill, of: main }
+    );
+}

@@ -96,7 +96,7 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     std::iter::once(&r.events).chain(r.series.values()).find_map(|c| {
         c.described().notes.iter().find_map(|n| match n {
             StoreNote::Backfill { of } => Some(*of),
-            StoreNote::FloatSeries { .. } | StoreNote::Unknown(_) => None,
+            StoreNote::FloatSeries { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
         })
     })
 }

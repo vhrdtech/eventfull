@@ -1,0 +1,133 @@
+//! Straighten: a run's events tracks merged with its backfill runs and written again as one run, strictly ordered,
+//! on the user's command ([Store::straighten]).
+//!
+//! A backfill run keeps every late item, but its chunks may overlap, and a read merges them with the run's on every
+//! read ([Cursor](crate::Cursor)). A straighten reads each events track of a finished run through that merge and writes
+//! the items, in order of start, to a new run: the run's record with the next nonce, the run's clocks and maps, each
+//! track's definition, and [StoreNote::Straightened] naming the run. Nothing is deleted or pointed at: the
+//! application moves its pointers to the new run ([Store::set_pointer]) and deletes the old one when it wants to.
+//! Series tracks take no late samples and are not copied ([Straightened::series_left]). Bundles embedded in the run
+//! are not copied; each track's definition names its own.
+
+use std::num::NonZeroUsize;
+
+use eventfull_core::{RunId, StoreNote, TrackId};
+use eventfull_time::Tick;
+use ww_tape::TrackKindOwned;
+
+use crate::error::{RunRefused, StoreError};
+use crate::pointers::{backfill_of, run_of};
+use crate::store::Store;
+use crate::timeline::TrackState;
+use crate::write::{RunFinished, RunOptions};
+
+/// Items a straighten reads in one batch.
+const BATCH_ITEMS: usize = 4096;
+
+/// What a straighten wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Straightened {
+    /// The new run, finished.
+    pub run: RunId,
+    pub finished: RunFinished,
+    /// The run's series tracks, not copied: they stay in the run.
+    pub series_left: Vec<TrackId>,
+}
+
+impl Store {
+    /// Write run `run`'s events tracks, merged with its backfill runs, as one strictly ordered run, see the
+    /// [module docs](crate::straighten). None when the run has no backfill run: it is ordered already. A call the
+    /// application makes on the user's command, never on its own: it reads every item of the run.
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::NotFinished] for a run still written or with unfinished files, [RunRefused::IsBackfill] for a
+    /// backfill run, [RunRefused::Unreadable] when a backfill run is gone or a chunk doesn't read: a straighten
+    /// copies every item or none. A failed write is aborted and deleted; its id is free again once gc collects it.
+    pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
+        let refused = |r| Err(StoreError::Runs(r));
+        if self.inner.live_of(run).is_some() {
+            return refused(RunRefused::NotFinished { run });
+        }
+        let index = self.inner.run_index(run)?;
+        if !index.finished() {
+            return refused(RunRefused::NotFinished { run });
+        }
+        if let Some(of) = backfill_of(&index.reader) {
+            return refused(RunRefused::IsBackfill { run, of });
+        }
+        let Some(record) = run_of(&index.reader).cloned() else {
+            return refused(RunRefused::Unreadable { run });
+        };
+        let described = index.reader.events.described();
+        let timeline = self.timeline()?;
+        let mut events = Vec::new();
+        let mut series_left: Vec<TrackId> = index.reader.series.keys().copied().collect();
+        let mut backfilled = false;
+        for def in described.tracks.values() {
+            let id = crate::describe::track_def_id(def);
+            if matches!(def.kind, TrackKindOwned::Series(_)) {
+                series_left.push(id);
+                continue;
+            }
+            let track = timeline.run_track(run, id)?;
+            for (_, state, sources) in track.source_runs() {
+                match state {
+                    TrackState::Present => backfilled |= sources.len() > 1,
+                    TrackState::Partial { backfill, .. } => return refused(RunRefused::Unreadable { run: backfill }),
+                    TrackState::Missing(_) => return refused(RunRefused::Unreadable { run }),
+                }
+            }
+            events.push((def, track));
+        }
+        if !backfilled {
+            return Ok(None);
+        }
+        series_left.sort_unstable();
+        series_left.dedup();
+        let options = RunOptions {
+            nonce: run.nonce.wrapping_add(1),
+            embed_bundles: false,
+            ..RunOptions::deterministic()
+        };
+        let mut w = self.begin_noted(&record, options, Some(StoreNote::Straightened { of: run }))?;
+        let id = w.dir().id();
+        let copied = (|| {
+            for (number, clock) in &described.clocks {
+                if w.add_clock(clock)? != *number {
+                    // the definitions name clocks by number: a run whose numbers have gaps can't be copied as is
+                    return Err(StoreError::Runs(RunRefused::Unreadable { run }));
+                }
+            }
+            for map in described.maps.values() {
+                w.add_map(map)?;
+            }
+            let step = NonZeroUsize::new(BATCH_ITEMS).expect("not zero");
+            for (def, track) in &events {
+                let mut h = w.add_events_track(def)?;
+                let mut cursor = track.cursor(None)?;
+                while let Some(batch) = cursor.next_batch(step)? {
+                    if let Some(hole) = batch.holes.first() {
+                        return Err(StoreError::Runs(RunRefused::Unreadable { run: hole.run }));
+                    }
+                    for i in batch.items {
+                        h.push(Tick(i.item.start), Tick(i.item.end), i.item.flags, &i.item.payload)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        match copied {
+            Ok(()) => {
+                let finished = w.finish()?;
+                Ok(Some(Straightened { run: id, finished, series_left }))
+            }
+            Err(e) => {
+                // a part copy is no straightened run: it goes, and the error says why
+                w.abort("straighten failed")?;
+                self.delete(id)?;
+                Err(e)
+            }
+        }
+    }
+}

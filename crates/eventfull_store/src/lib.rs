@@ -35,6 +35,7 @@ mod series_writer;
 mod sink;
 pub mod sources;
 pub mod store;
+pub mod straighten;
 pub mod timeline;
 pub mod write;
 
@@ -59,6 +60,7 @@ pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
 pub use store::{Change, FollowOthers, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
+pub use straighten::Straightened;
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };

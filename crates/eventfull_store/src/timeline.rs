@@ -321,6 +321,11 @@ impl TimelineTrack {
         self.cursor(range)?.collect()
     }
 
+    /// The runs each layer's run is read from: itself and its backfill runs, by run, in the order of [Self::layers].
+    pub(crate) fn source_runs(&self) -> Vec<(RunId, TrackState, Vec<RunId>)> {
+        self.runs.iter().map(|r| (r.run, r.state, r.sources.iter().map(Source::run).collect())).collect()
+    }
+
     pub(crate) fn run_at(&self, run: RunId) -> Option<&RunAt> {
         self.runs.iter().find(|r| r.run == run)
     }

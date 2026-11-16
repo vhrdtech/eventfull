@@ -149,6 +149,11 @@ pub enum RunRefused {
     UnknownClock { run: RunId, track: TrackId },
     /// The run is kept, and why: a current pointer, an input of a kept run, a hold or a writer here.
     Kept { run: RunId, why: crate::Kept },
+    /// The run is still written, here or by another process, or its files are not finished: a straighten reads a
+    /// finished run.
+    NotFinished { run: RunId },
+    /// The run is the backfill run of run `of`: straighten `of`, which reads it.
+    IsBackfill { run: RunId, of: RunId },
     /// The run is not deleted: only a deleted run is collected.
     Live { run: RunId },
     /// More layers or tracks than the limits allow.
