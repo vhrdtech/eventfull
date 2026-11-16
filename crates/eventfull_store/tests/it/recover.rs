@@ -279,3 +279,35 @@ fn first_sixteen() -> Vec<EventItem> {
         })
         .collect()
 }
+
+#[test]
+fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 2);
+    let mut w = writer(root.path(), 43, o.clone());
+    let mut late = Vec::new();
+    for i in 0..120i64 {
+        // every third item far back: the backfill run's chunks overlap, and its open items start before them
+        let s = if i % 3 == 2 { 1000 - i * 7 } else { 1000 + i * 10 };
+        w.push(1, Tick(s), Tick(s), 0, &[i as u8; 3]).expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let main = w.dir().id();
+    let snapshot = w.live().snapshot();
+    let b = snapshot.backfill.as_ref().expect("a backfill run");
+    late.extend(b.tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items);
+    let backfill = b.run;
+    drop(w);
+    for id in [main, backfill] {
+        let done = RunWriter::recover(root.path(), id, &o).expect("recover");
+        assert_eq!(done.state, FinishState::Aborted);
+    }
+    let r = RunReader::open(&RunDir::new(root.path(), backfill), ReadMode::Prefix).expect("open");
+    assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
+    assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
+    let got = sealed(&r);
+    assert!(got.len() >= 30, "late items: {}", got.len());
+    assert_eq!(got, late, "every late item, in order of start");
+}
