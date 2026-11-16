@@ -329,8 +329,9 @@ the note says so.
   (`tests/it/fixed_rate.rs`). Measured on build-1 (`eventfull_benchmarks series-ingest`, load 1.4, 16 Nov 2026)
   into tmpfs: complex i16 raw 1.38 GB/s without summaries, 0.89 to 0.90 GB/s with every summary, on ww_tape's
   single-pass summary kernels (wire_weaver STD-133, 3eb5ae57e; before them 0.33 GB/s). Into build-1's virtio disk
-  the same run reaches 184 MB/s, 301 MB/s with no sync until the finish, against 763 MB/s for `dd`: the writer
-  syncs on its own thread and writes through the page cache. Open: no direct I/O and no sync off the writing
+  ingest runs at 156 to 436 MB/s, as fast as plain writes of incompressible bytes there (102 to 426 MB/s; the disk
+  is shared and noisy): btrfs `compress=zstd` makes `dd` of zeros (807 MB/s) no measure of the disk. With one piece
+  and no sync until the finish, pushes take 2.1 s for 2 GiB and the final sync 10 s. Open: no direct I/O and no sync off the writing
   thread; sealed chunks are not yet handed to live readers in place.
 - 💡 **CORE-37 expression-tracks**: for tracks that support it, a math expression that produces another track;
   compiled to wasm, a JIT-able scripting language or Python (N#36 "Expressions").
