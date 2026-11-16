@@ -684,31 +684,54 @@ fn a_read_in_progress_keeps_its_pointers() {
     store.set_current(a).expect("current");
     let mut cursor = store.timeline().expect("timeline").track(track_id()).expect("track").cursor(None).expect("cursor");
     let mut got = cursor.next_batch(NonZeroUsize::new(10).expect("ten")).expect("batch").expect("items").items;
+    // between two steps of one cursor: another pointer, the run deleted, gc
     store.set_current(b).expect("current");
+    store.delete(a).expect("delete");
+    assert_eq!(store.gc().expect("gc").kept, [(a, Kept::Held)], "the cursor holds it");
     while let Some(batch) = cursor.next_batch(NonZeroUsize::new(7).expect("seven")).expect("batch") {
         got.extend(batch.items);
     }
     assert_eq!(starts(&got), (0..40).collect::<Vec<_>>());
     assert!(got.iter().all(|i| i.run == a));
+    drop(cursor);
+    assert_eq!(store.gc().expect("gc").collected, [a], "let go with the cursor");
 }
 
 #[test]
 fn a_read_holds_about_one_chunk_per_source() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
-    let w = begin(&store, &record(1, None), options(64, 0), &(0..20_000).collect::<Vec<_>>());
+    // every 100th tick, an item 50 ticks late: the backfill run's chunks of 64 each span about 100 of the run's
+    let mut starts = Vec::new();
+    for s in 0..20_000i64 {
+        starts.push(s * 2);
+        if s % 100 == 99 {
+            starts.push(s * 2 - 101);
+        }
+    }
+    let w = begin(&store, &record(1, None), options(64, 0), &starts);
     let a = w.dir().id();
     w.finish().expect("finish");
-    let b = write(&store, &record(2, None), &(5000..5100).collect::<Vec<_>>());
-    layers(&store, &[whole(a), ranged(b, 5000, 5100)]);
-    let mut cursor = store.timeline().expect("timeline").track(track_id()).expect("track").cursor(None).expect("cursor");
-    let (mut n, mut largest) = (0, 0);
+    let b = write(&store, &record(2, None), &(10_000..10_100).collect::<Vec<_>>());
+    layers(&store, &[whole(a), ranged(b, 10_000, 10_100)]);
+    store.close().expect("close");
+    let store = open(root.path(), 2);
+    let track = store.timeline().expect("timeline").track(track_id()).expect("track");
+    assert_eq!(track.layers[0].state, TrackState::Present);
+    let mut cursor = track.cursor(None).expect("cursor");
+    let (mut got, mut largest, mut late) = (Vec::new(), 0, 0);
     while let Some(batch) = cursor.next_batch(NonZeroUsize::new(100).expect("hundred")).expect("batch") {
         largest = largest.max(batch.items.len());
-        n += batch.items.len();
+        late += batch.items.iter().filter(|i| i.run != a && i.layer == a).count();
+        got.extend(batch.items.iter().map(|i| i.item.start));
     }
-    assert_eq!((n, largest), (20_000, 100));
-    assert!(cursor.chunks_held_max() <= 2, "held {} chunks at once", cursor.chunks_held_max());
+    let mut want: Vec<i64> = starts.iter().copied().filter(|s| !(10_000..10_100).contains(s)).chain(10_000..10_100).collect();
+    want.sort_unstable();
+    assert_eq!((got.len(), largest), (want.len(), 100));
+    assert_eq!(got, want, "in order of start");
+    // those not past the newest sealed item went to the run's open chunk
+    assert!(late > 128, "more than two backfill chunks, each over many of the run's: {late}");
+    assert!(cursor.chunks_held_max() <= 3, "held {} chunks at once", cursor.chunks_held_max());
 }
 
 /// A run of track `det` that read track `rx` of `input` over each of `ranges`, None for all of it.
@@ -874,16 +897,57 @@ fn a_join_with_a_missing_run_is_refused() {
     assert_eq!(refused(e), RunRefused::NotFound { run: gone });
 }
 
-/// The run of the newest layer reaching tick `t`, as the naive model has it.
-fn naive_owner(by_run: &BTreeMap<RunId, Vec<(i64, i64)>>, layers: &[Layer], t: i64) -> Option<RunId> {
+/// One item of the ground truth: the run folder holding it, the run of the layer it shows in, its depth below that
+/// run (0 for the run's own) and the item.
+#[derive(Debug, Clone)]
+struct Truth {
+    run: RunId,
+    layer: RunId,
+    depth: usize,
+    item: eventfull_store::EventItem,
+}
+
+/// Every item of [track_id] in every run folder under `root`, read from its files alone; a backfill run is placed
+/// below its run by the store's note in its files.
+fn ground_truth(root: &std::path::Path) -> Vec<Truth> {
+    let mut parent = BTreeMap::new();
+    let mut items = BTreeMap::new();
+    for e in std::fs::read_dir(root).expect("list") {
+        let Some(dir) = eventfull_store::RunDir::at(&e.expect("entry").path()) else {
+            continue;
+        };
+        let r = eventfull_store::RunReader::open(&dir, eventfull_store::ReadMode::Prefix).expect("read");
+        for n in &r.events.described().notes {
+            if let eventfull_core::StoreNote::Backfill { of } = n {
+                parent.insert(dir.id(), *of);
+            }
+        }
+        items.insert(dir.id(), r.events.items(track_id(), None).map(|i| i.items).unwrap_or_default());
+    }
+    let mut out = Vec::new();
+    for (run, its) in items {
+        let (mut layer, mut depth) = (run, 0);
+        while let Some(p) = parent.get(&layer) {
+            layer = *p;
+            depth += 1;
+        }
+        out.extend(its.into_iter().map(|item| Truth { run, layer, depth, item }));
+    }
+    out
+}
+
+/// The run of the newest layer reaching tick `t`, as the naive model has it: an unranged layer reaches from the
+/// first start to past the last start and the latest end of its run's items, backfill runs' included.
+fn naive_owner(truth: &[Truth], layers: &[Layer], t: i64) -> Option<RunId> {
     let reach = |l: &Layer| -> Option<(i64, i64)> {
         match l.range {
             Some(r) => Some((r.span.start().0, r.span.end().0)),
-            None => by_run.get(&l.run).filter(|v| !v.is_empty()).map(|v| {
-                let first = v.iter().map(|i| i.0).min().expect("one");
-                let end = v.iter().map(|(s, e)| (*e).max(s + 1)).max().expect("one");
-                (first, end)
-            }),
+            None => {
+                let mine = truth.iter().filter(|x| x.layer == l.run);
+                let first = mine.clone().map(|x| x.item.start).min()?;
+                let end = mine.map(|x| x.item.end.max(x.item.start + 1)).max()?;
+                Some((first, end))
+            }
         }
     };
     layers.iter().rev().find(|l| reach(l).is_some_and(|(a, b)| a <= t && t < b)).map(|l| l.run)
@@ -893,7 +957,8 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
     /// Runs of random spans pushed in random order (late ones to backfill runs, the latest refused), under random
-    /// layers: the timeline matches the naive model, in order of start, and a join of two runs the naive pairs.
+    /// layers: the timeline gives exactly the items the naive model takes from the files, in its order, and a join
+    /// of two runs exactly the pairs a scan finds.
     #[test]
     fn the_timeline_matches_a_naive_model(
         runs in prop::collection::vec(prop::collection::vec((0i64..60, 0i64..6), 1..30), 1..4),
@@ -903,13 +968,11 @@ proptest! {
     ) {
         let root = tempfile::tempdir().expect("scratch");
         let store = open(root.path(), 1);
-        let mut by_run = BTreeMap::new();
         let mut ids = Vec::new();
         for (i, items) in runs.iter().enumerate() {
             let items: Vec<(i64, i64)> = items.iter().map(|(s, len)| (*s, s + len)).collect();
-            let (w, taken) = begin_on(&store, &record(10 + i as u64, None), options(4, 0), &items, 1);
+            let (w, _) = begin_on(&store, &record(10 + i as u64, None), options(4, 0), &items, 1);
             ids.push(w.dir().id());
-            by_run.insert(w.dir().id(), taken);
             w.finish().expect("finish");
         }
         let layers: Vec<Layer> = ranges
@@ -919,42 +982,57 @@ proptest! {
             .collect();
         store.set_pointer(&[track_id()], &layers, Aborted::Refuse).expect("pointer");
         store.close().expect("close");
+        let truth = ground_truth(root.path());
         let store = open(root.path(), 2);
         let q = span(query.0.min(query.1), query.0.max(query.1));
         let t = store.timeline().expect("timeline");
         let got = read(&t, Some(q));
         prop_assert_eq!(&got.holes, &vec![]);
-        prop_assert!(got.items.windows(2).all(|w| w[0].item.start <= w[1].item.start), "in order of start");
-        let mut got: Vec<(i64, i64, RunId)> = got.items.iter().map(|i| (i.item.start, i.item.end, i.layer)).collect();
-        let mut want = Vec::new();
-        for (run, items) in &by_run {
-            for (s, e) in items {
-                if naive_owner(&by_run, &layers, *s) == Some(*run) && span(*s, *e).overlaps(q) {
-                    want.push((*s, *e, *run));
-                }
-            }
-        }
-        got.sort();
-        want.sort();
-        prop_assert_eq!(got, want);
+        // a layer's run takes the slot of its first layer, as the merge does
+        let slot = |run: RunId| layers.iter().position(|l| l.run == run).expect("a layer's run");
+        let got: Vec<(i64, i64, RunId, RunId, u64)> =
+            got.items.iter().map(|i| (i.item.start, i.item.end, i.run, i.layer, i.item.ordinal)).collect();
+        let mut want: Vec<&Truth> = truth
+            .iter()
+            .filter(|x| naive_owner(&truth, &layers, x.item.start) == Some(x.layer) && span(x.item.start, x.item.end).overlaps(q))
+            .collect();
+        want.sort_by_key(|x| (x.item.start, slot(x.layer), x.depth, x.item.ordinal));
+        let want: Vec<(i64, i64, RunId, RunId, u64)> =
+            want.iter().map(|x| (x.item.start, x.item.end, x.run, x.layer, x.item.ordinal)).collect();
+        prop_assert_eq!(got, want, "exactly these items, in this order");
         for c in t.coverage(track_id(), span(0, 70)).expect("coverage") {
             for tick in c.span.start().0..c.span.end().0 {
-                prop_assert_eq!(c.owner.map(|o| o.run), naive_owner(&by_run, &layers, tick), "tick {}", tick);
+                prop_assert_eq!(c.owner.map(|o| o.run), naive_owner(&truth, &layers, tick), "tick {}", tick);
             }
         }
-        // the join of the first and last run against every pair a scan finds
+        // the join of the first and last run, each with its backfill runs, against every pair a scan finds
         let (a, b) = (ids[0], *ids.last().expect("one"));
         let join = t.join(track_id(), a, b, None, Ticks(slack)).expect("join").collect().expect("results");
-        prop_assert_eq!(join.holes, vec![]);
-        let tick_span = |(s, e): (i64, i64)| (s, if e > s { e - 1 } else { s });
-        let (left, right) = (&by_run[&a], &by_run[&b]);
-        let matches = |x: &(i64, i64), y: &(i64, i64)| {
-            let ((xl, xh), (yl, yh)) = (tick_span(*x), tick_span(*y));
+        prop_assert_eq!(&join.holes, &vec![]);
+        let key = |x: &Truth| (x.run, x.item.ordinal);
+        let ticks = |x: &Truth| (x.item.start, if x.item.end > x.item.start { x.item.end - 1 } else { x.item.start });
+        let matches = |x: &Truth, y: &Truth| {
+            let ((xl, xh), (yl, yh)) = (ticks(x), ticks(y));
             xl - slack <= yh && yl <= xh + slack
         };
-        let pairs = left.iter().map(|x| right.iter().filter(|y| matches(x, y)).count()).sum::<usize>();
-        prop_assert_eq!(join.matched.len(), pairs);
-        prop_assert_eq!(join.dropped.len(), left.iter().filter(|x| !right.iter().any(|y| matches(x, y))).count());
-        prop_assert_eq!(join.added.len(), right.iter().filter(|y| !left.iter().any(|x| matches(x, y))).count());
+        let left: Vec<&Truth> = truth.iter().filter(|x| x.layer == a).collect();
+        let right: Vec<&Truth> = truth.iter().filter(|x| x.layer == b).collect();
+        let r = |j: &eventfull_store::JoinRef| (j.item.run, j.item.ordinal);
+        let mut pairs: Vec<_> = join.matched.iter().map(|(x, y)| (r(x), r(y))).collect();
+        pairs.sort_unstable();
+        let mut want_pairs: Vec<_> =
+            left.iter().flat_map(|x| right.iter().filter(|y| matches(x, y)).map(|y| (key(x), key(y)))).collect();
+        want_pairs.sort_unstable();
+        prop_assert_eq!(pairs, want_pairs, "the pairs, by run and ordinal");
+        let mut dropped: Vec<_> = join.dropped.iter().map(r).collect();
+        dropped.sort_unstable();
+        let mut want_dropped: Vec<_> = left.iter().filter(|x| !right.iter().any(|y| matches(x, y))).map(|x| key(x)).collect();
+        want_dropped.sort_unstable();
+        prop_assert_eq!(dropped, want_dropped);
+        let mut added: Vec<_> = join.added.iter().map(r).collect();
+        added.sort_unstable();
+        let mut want_added: Vec<_> = right.iter().filter(|y| !left.iter().any(|x| matches(x, y))).map(|y| key(y)).collect();
+        want_added.sort_unstable();
+        prop_assert_eq!(added, want_added);
     }
 }
