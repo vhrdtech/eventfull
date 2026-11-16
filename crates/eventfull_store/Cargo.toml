@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_store"
-description = "eventfull results on disk: folders of ww_tape piece chains, written, read back and recovered"
+description = "eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

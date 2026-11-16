@@ -1,18 +1,18 @@
-//! Following a result another process writes, from its files alone.
+//! Following a run another process writes, from its files alone.
 //!
-//! A [ResultFollower] reads the events chain of one result as it grows. Each [refresh](ResultFollower::refresh) takes
+//! A [RunFollower] reads the events chain of one run as it grows. Each [refresh](RunFollower::refresh) takes
 //! the pieces in order by number: a piece found finished is read by its index; the piece being written is walked
 //! block by block from where the last refresh stopped. The writer writes each block with one write and no buffer, so
 //! a walk sees every block the writer wrote. A walk that meets the end of the file inside a block, or damage, waits
 //! there: the next refresh reads from that block again. Once the piece is finished (renamed to its final name, or a
-//! later piece is there), what still doesn't read is damage ([ResultFollower::damage]) and the walk moves on.
+//! later piece is there), what still doesn't read is damage ([RunFollower::damage]) and the walk moves on.
 //!
-//! [ResultFollower::snapshot] gives the same [ResultSnapshot] a reader in the writer's process gets, without the open
+//! [RunFollower::snapshot] gives the same [RunSnapshot] a reader in the writer's process gets, without the open
 //! chunk: a follower sees an item once its chunk is sealed. Series chains are read with [ChainReader](crate::ChainReader).
 //!
-//! A `Watcher` finds such results in a result root and keeps a follower of each until it is finished. A
+//! A `Watcher` finds such runs in a run root and keeps a follower of each until it is finished. A
 //! [Store](crate::Store) runs one only when [StoreOptions::follow](crate::StoreOptions::follow) asks for it, and never
-//! for a result the store itself registered.
+//! for a run the store itself registered.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -20,7 +20,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eventfull_core::{ResultId, TrackId};
+use eventfull_core::{RunId, TrackId};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::piece_name;
 use ww_tape::writer::partial_name;
@@ -28,8 +28,8 @@ use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState, TrackKindOwned
 
 use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
-use crate::layout::{ResultDir, open_piece, piece_files};
-use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, ResultSnapshot, TrackSnapshot};
+use crate::layout::{RunDir, open_piece, piece_files};
+use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
 use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, take_describe, take_records};
 use crate::sources::OpenFiles;
@@ -52,9 +52,9 @@ enum Walked {
     Stopped { offset: u64, len: u64 },
 }
 
-/// The events chain of a result another process writes, see the [module docs](self).
-pub struct ResultFollower {
-    result: ResultId,
+/// The events chain of a run another process writes, see the [module docs](self).
+pub struct RunFollower {
+    run: RunId,
     /// The events chain's folder
     dir: PathBuf,
     files: Arc<OpenFiles>,
@@ -73,12 +73,12 @@ pub struct ResultFollower {
     empty: Arc<OpenChunk>,
 }
 
-impl ResultFollower {
-    /// A follower of the result in `dir`, its finished pieces opened through `files`; nothing is read before
+impl RunFollower {
+    /// A follower of the run in `dir`, its finished pieces opened through `files`; nothing is read before
     /// [Self::refresh].
-    pub fn new(dir: &ResultDir, files: Arc<OpenFiles>) -> Self {
-        ResultFollower {
-            result: dir.id(),
+    pub fn new(dir: &RunDir, files: Arc<OpenFiles>) -> Self {
+        RunFollower {
+            run: dir.id(),
             dir: dir.events(),
             files,
             described: Described::default(),
@@ -93,8 +93,8 @@ impl ResultFollower {
         }
     }
 
-    pub fn result(&self) -> ResultId {
-        self.result
+    pub fn run(&self) -> RunId {
+        self.run
     }
 
     /// How the chain ended (complete or aborted); None while it may go on.
@@ -244,12 +244,7 @@ impl ResultFollower {
     }
 
     fn piece_loc(&self, seq: u64) -> PieceLoc {
-        PieceLoc {
-            result: self.result,
-            chain: EVENTS_CHAIN,
-            dir: self.dir.clone(),
-            seq,
-        }
+        PieceLoc { run: self.run, chain: EVENTS_CHAIN, dir: self.dir.clone(), seq }
     }
 
     /// Chunks taken and log changes so far.
@@ -262,8 +257,8 @@ impl ResultFollower {
         &self.log
     }
 
-    /// The result as read so far: every events track's sealed chunks, and its items the live log holds past them.
-    pub fn snapshot(&self) -> ResultSnapshot {
+    /// The run as read so far: every events track's sealed chunks, and its items the live log holds past them.
+    pub fn snapshot(&self) -> RunSnapshot {
         let mut tracks = BTreeMap::new();
         for def in self.described.tracks.values() {
             let TrackKindOwned::Events(kind) = def.kind else { continue };
@@ -290,7 +285,7 @@ impl ResultFollower {
                 version: t.version,
             });
         }
-        ResultSnapshot { result: self.result, tracks, backfill: None }
+        RunSnapshot { run: self.run, tracks, backfill: None }
     }
 }
 
@@ -341,38 +336,38 @@ fn finish_of(done: &Path) -> Option<FinishState> {
     t.pieces().last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state)))
 }
 
-/// What a [Watcher] saw of a followed result.
+/// What a [Watcher] saw of a followed run.
 #[derive(Debug, Clone)]
 pub(crate) enum Seen {
     /// Being written, as read now.
-    Followed(Arc<ResultSnapshot>),
+    Followed(Arc<RunSnapshot>),
     /// Finished: read it from its files.
     Finished,
 }
 
-/// Followers of the results other processes write in one result root, see the [module docs](self).
+/// Followers of the runs other processes write in one run root, see the [module docs](self).
 #[derive(Default)]
 pub(crate) struct Watcher {
-    followers: BTreeMap<ResultId, ResultFollower>,
-    /// Result folders seen finished, or not written by anyone: not looked at again
-    settled: BTreeSet<ResultId>,
-    /// The newest failure of each followed result's refresh
-    pub(crate) failed: BTreeMap<ResultId, StoreError>,
+    followers: BTreeMap<RunId, RunFollower>,
+    /// Run folders seen finished, or not written by anyone: not looked at again
+    settled: BTreeSet<RunId>,
+    /// The newest failure of each followed run's refresh
+    pub(crate) failed: BTreeMap<RunId, StoreError>,
 }
 
 impl Watcher {
-    /// Look for new results in `root` and read what the followed ones added. `skip` are results not to follow (the
+    /// Look for new runs in `root` and read what the followed ones added. `skip` are runs not to follow (the
     /// store's own), `shown` those the store shows as followed already. Returns what changed.
     pub(crate) fn poll(
         &mut self,
         root: &Path,
         files: &Arc<OpenFiles>,
-        skip: &BTreeSet<ResultId>,
-        shown: &BTreeSet<ResultId>,
-    ) -> Result<Vec<(ResultId, Seen)>, StoreError> {
-        let listed = std::fs::read_dir(root).map_err(crate::error::io("listing the result root", root))?;
+        skip: &BTreeSet<RunId>,
+        shown: &BTreeSet<RunId>,
+    ) -> Result<Vec<(RunId, Seen)>, StoreError> {
+        let listed = std::fs::read_dir(root).map_err(crate::error::io("listing the run root", root))?;
         for e in listed {
-            let Some(dir) = e.ok().and_then(|e| ResultDir::at(&e.path())) else {
+            let Some(dir) = e.ok().and_then(|e| RunDir::at(&e.path())) else {
                 continue;
             };
             let id = dir.id();
@@ -381,7 +376,7 @@ impl Watcher {
             }
             match written(&dir) {
                 Some(true) => {
-                    self.followers.insert(id, ResultFollower::new(&dir, Arc::clone(files)));
+                    self.followers.insert(id, RunFollower::new(&dir, Arc::clone(files)));
                 }
                 Some(false) => {
                     self.settled.insert(id);
@@ -414,9 +409,9 @@ impl Watcher {
     }
 }
 
-/// Whether a piece of the result's events chain is being written; None while it can't be told yet: the chain has no
+/// Whether a piece of the run's events chain is being written; None while it can't be told yet: the chain has no
 /// piece, or its newest piece is finished and continued by one not there yet.
-fn written(dir: &ResultDir) -> Option<bool> {
+fn written(dir: &RunDir) -> Option<bool> {
     let files = piece_files(&dir.events()).ok().filter(|f| !f.is_empty())?;
     if files.iter().any(|p| p.extension().is_some_and(|e| e == "partial")) {
         return Some(true);

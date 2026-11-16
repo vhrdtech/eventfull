@@ -1,11 +1,11 @@
-//! Why writing or reading a result failed.
+//! Why writing or reading a run failed.
 
 use std::path::PathBuf;
 
-use eventfull_core::{ResultId, TrackId};
+use eventfull_core::{RunId, TrackId};
 use eventfull_time::{ClockError, ClockKey};
 
-/// Why writing or reading a result failed.
+/// Why writing or reading a run failed.
 #[derive(Debug)]
 pub enum StoreError {
     /// A file system call failed, on `path`, while doing `what`.
@@ -14,7 +14,7 @@ pub enum StoreError {
         path: PathBuf,
         error: std::io::Error,
     },
-    /// The tape writer failed; the result takes no more items.
+    /// The tape writer failed; the run takes no more items.
     Write(ww_tape::WriteError),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
@@ -32,8 +32,8 @@ pub enum StoreError {
     BlockWrite(BlockWriteError),
     /// The call breaks a rule of the writer or reader.
     Refused(Refused),
-    /// A call on the results of a store refused: pointers, deletion, gc, holds.
-    Results(ResultRefused),
+    /// A call on the runs of a store refused: pointers, deletion, gc, holds.
+    Runs(RunRefused),
 }
 
 /// Why ww_tape's block writer refused a record block.
@@ -89,7 +89,7 @@ impl From<CodecError> for StoreError {
 /// A call the writer or reader refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// The result's folder is there already.
+    /// The run's folder is there already.
     Exists,
     /// A clock with this key was added before.
     ClockTaken { key: ClockKey },
@@ -105,44 +105,44 @@ pub enum Refused {
     UnknownTrack { number: u32 },
     /// A track definition whose kind the call isn't for: a series given as events, or the other way.
     WrongKind { number: u32 },
-    /// The result holds no track with this id.
+    /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
     /// An item or samples that break their track's rules.
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.
     TooMany,
-    /// The result has [ResultOptions::own_chains_max](crate::ResultOptions::own_chains_max) series with a chain of
+    /// The run has [RunOptions::own_chains_max](crate::RunOptions::own_chains_max) series with a chain of
     /// their own already: each holds a file open.
     OwnChainsMax { max: u32 },
-    /// A handle of this track is still out: a result finishes once every handle is dropped.
+    /// A handle of this track is still out: a run finishes once every handle is dropped.
     TrackHeld { number: u32 },
-    /// The result was finished or aborted.
+    /// The run was finished or aborted.
     Ended,
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
 }
 
-/// Why a store refuses a call on its results.
+/// Why a store refuses a call on its runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultRefused {
-    /// The result root holds no such result, or gc removed it.
-    NotFound { result: ResultId },
-    /// The result is deleted: no new pointer and no new run may name it.
-    Deleted { result: ResultId },
-    /// The result is not whole: a chain failed to open or is missing, or no chain holds its run record. gc and delete
-    /// refuse while they would need to know what such a result reads.
-    Unreadable { result: ResultId },
-    /// The result was aborted; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
-    Aborted { result: ResultId },
-    /// The result holds no track with this id, so a pointer of the track can't name it.
-    NoTrack { result: ResultId, track: TrackId },
-    /// The result is kept, and why: a current pointer, an input of a kept result, a hold or a writer here.
-    Kept { result: ResultId, why: crate::Kept },
-    /// The result is not deleted: only a deleted result is collected.
-    Live { result: ResultId },
+pub enum RunRefused {
+    /// The run root holds no such run, or gc removed it.
+    NotFound { run: RunId },
+    /// The run is deleted: no new pointer and no new run may name it.
+    Deleted { run: RunId },
+    /// The run is not whole: a chain failed to open or is missing, or no chain holds its run record. gc and delete
+    /// refuse while they would need to know what such a run reads.
+    Unreadable { run: RunId },
+    /// The run was aborted; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
+    Aborted { run: RunId },
+    /// The run holds no track with this id, so a pointer of the track can't name it.
+    NoTrack { run: RunId, track: TrackId },
+    /// The run is kept, and why: a current pointer, an input of a kept run, a hold or a writer here.
+    Kept { run: RunId, why: crate::Kept },
+    /// The run is not deleted: only a deleted run is collected.
+    Live { run: RunId },
     /// More layers or tracks than the limits allow.
     TooMany,
-    /// Another opener, in this process or another, has the result root open, or runs gc on it: files are collected
+    /// Another opener, in this process or another, has the run root open, or runs gc on it: files are collected
     /// only by the one opener of a root.
     InUse,
     /// The journal of `session` may say more than this build read (damage, an unknown entry, a newer format, a file
@@ -153,7 +153,7 @@ pub enum ResultRefused {
 /// The rule of its track an item or a batch of samples breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemRule {
-    /// It starts before the newest sealed item of its track, and the result is a backfill result
+    /// It starts before the newest sealed item of its track, and the run is a backfill run
     /// [BACKFILL_DEPTH_MAX](crate::write::BACKFILL_DEPTH_MAX) deep.
     TooLate,
     /// It ends before it starts.
@@ -185,10 +185,10 @@ impl core::fmt::Display for StoreError {
             StoreError::Clock(e) => write!(f, "clock: {e}"),
             StoreError::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
             StoreError::Refused(r) => write!(f, "refused: {r:?}"),
-            StoreError::Results(ResultRefused::InUse) => {
-                write!(f, "refused: the result root is in use by another opener; gc needs it to itself")
+            StoreError::Runs(RunRefused::InUse) => {
+                write!(f, "refused: the run root is in use by another opener; gc needs it to itself")
             }
-            StoreError::Results(r) => write!(f, "refused: {r:?}"),
+            StoreError::Runs(r) => write!(f, "refused: {r:?}"),
         }
     }
 }

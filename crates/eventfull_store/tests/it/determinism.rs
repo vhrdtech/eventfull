@@ -22,7 +22,7 @@ pub fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn the_same_input_writes_the_same_bytes() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
-    let mut options = eventfull_store::ResultOptions::deterministic();
+    let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 300;
     options.cut.chunks = 7;
     let (done_a, _) = common::write(a.path(), 4000, 5, options.clone());
@@ -42,8 +42,8 @@ fn the_same_input_writes_the_same_bytes() {
 #[test]
 fn a_live_writer_makes_its_own_id() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
-    let (done_a, _) = common::write(a.path(), 10, 5, eventfull_store::ResultOptions::live());
-    let (done_b, _) = common::write(b.path(), 10, 5, eventfull_store::ResultOptions::live());
+    let (done_a, _) = common::write(a.path(), 10, 5, eventfull_store::RunOptions::live());
+    let (done_b, _) = common::write(b.path(), 10, 5, eventfull_store::RunOptions::live());
     assert_eq!(done_a.dir.id().record, done_b.dir.id().record);
     assert_ne!(done_a.dir.id().nonce, done_b.dir.id().nonce);
 }
@@ -51,10 +51,10 @@ fn a_live_writer_makes_its_own_id() {
 /// Three tracks written from three threads that take turns, a batch each: the order of the calls fixes the bytes,
 /// whatever thread makes them.
 fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut options = eventfull_store::ResultOptions::deterministic();
+    let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 50;
     options.cut.chunks = 9;
-    let mut w = eventfull_store::ResultWriter::create(root, &common::run_record(70), options).expect("create");
+    let mut w = eventfull_store::RunWriter::create(root, &common::run_record(70), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let handles: Vec<_> = (1..=3)
         .map(|n| {

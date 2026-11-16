@@ -1,4 +1,4 @@
-//! Reading a result back: its chains of tape pieces, a directory of every track's chunks, its items.
+//! Reading a run back: its chains of tape pieces, a directory of every track's chunks, its items.
 //!
 //! A [ChainReader] takes the piece sources of one chain ([PieceSources]: files, bytes) and finds their pieces with
 //! ww_tape's [TapeReader]: a finished piece by its tail, an unfinished one from its newest checkpoint or a scan, so a
@@ -14,7 +14,7 @@
 //! [SampleRun::suspect]).
 //!
 //! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records of its chain,
-//! and read as runs of consecutive samples ([ChainReader::samples]). A [ResultReader] opens every chain of a result.
+//! and read as runs of consecutive samples ([ChainReader::samples]). A [RunReader] opens every chain of a run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -34,7 +34,7 @@ use ww_tape::{
 
 use crate::describe::Described;
 use crate::error::{CodecError, Refused, StoreError};
-use crate::layout::ResultDir;
+use crate::layout::RunDir;
 use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
@@ -80,7 +80,7 @@ pub struct PieceAt {
 /// One item of an events track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventItem {
-    /// Its number in the track, 0 for the first item of the result.
+    /// Its number in the track, 0 for the first item of the run.
     pub ordinal: u64,
     pub start: i64,
     /// The start for an instant.
@@ -823,19 +823,19 @@ impl ChainReader<PieceFiles> {
     }
 }
 
-/// Every chain of one result: the shared chain (events tracks and slow series) and each high-rate series' own.
+/// Every chain of one run: the shared chain (events tracks and slow series) and each high-rate series' own.
 ///
-/// Every chain carries the result's manifest, the chains of the result and their tracks by id; the reader takes the
+/// Every chain carries the run's manifest, the chains of the run and their tracks by id; the reader takes the
 /// union of all it finds. A chain a manifest names that is not in the folder is [missing](Self::missing); an absent
 /// or empty events chain reads as an empty chain beside whatever series chains there are. Damage in one chain stops
 /// only that chain's reads ([ChainReader::damage]); a chain whose folder can't be listed is [failed](Self::failed).
 /// The chains share one bounded set of open files.
-pub struct ResultReader {
+pub struct RunReader {
     /// The events chain; empty when the folder has none.
     pub events: ChainReader<PieceFiles>,
     /// The chain of each series track, by track id.
     pub series: BTreeMap<TrackId, ChainReader<PieceFiles>>,
-    /// The result's chains and their tracks, the union of every chain's manifest.
+    /// The run's chains and their tracks, the union of every chain's manifest.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Chains the manifest names that are not in the folder (the events chain when it has no piece).
     pub missing: Vec<ChainRef>,
@@ -843,15 +843,15 @@ pub struct ResultReader {
     pub failed: Vec<(ChainRef, StoreError)>,
 }
 
-impl ResultReader {
-    /// Read the chains of the result in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once.
-    pub fn open(dir: &ResultDir, mode: ReadMode) -> Result<Self, StoreError> {
+impl RunReader {
+    /// Read the chains of the run in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once.
+    pub fn open(dir: &RunDir, mode: ReadMode) -> Result<Self, StoreError> {
         Self::open_with(dir, mode, default_open_files())
     }
 
-    /// Read the chains of the result in `dir`: its events chain and every folder named as a series track's, their
-    /// files opened through `open`. Fails only when the result's folder can't be listed.
-    pub fn open_with(dir: &ResultDir, mode: ReadMode, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
+    /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
+    /// files opened through `open`. Fails only when the run's folder can't be listed.
+    pub fn open_with(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
         let empty = || ChainReader::open(PieceFiles::new(Vec::new(), Arc::clone(&open)), mode);
         let events_dir = dir.events();
@@ -888,7 +888,7 @@ impl ResultReader {
             _ => true,
         };
         let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
-        Ok(ResultReader { events, series, manifest, missing, failed })
+        Ok(RunReader { events, series, manifest, missing, failed })
     }
 
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).

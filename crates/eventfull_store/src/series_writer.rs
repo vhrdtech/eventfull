@@ -85,7 +85,7 @@ struct Own {
     summaries: Box<dyn AnySummaries>,
 }
 
-/// One series track's writer: what its handle holds, and the result while no handle does.
+/// One series track's writer: what its handle holds, and the run while no handle does.
 pub(crate) struct SeriesTrack {
     pub id: u64,
     number: u32,
@@ -274,8 +274,8 @@ impl SeriesTrack {
     }
 }
 
-/// The handle of one series track of a result: owns the track's open frames, used from one thread at a time.
-/// Dropped, it goes back to its result ([ResultWriter::series](crate::ResultWriter::series) takes it again).
+/// The handle of one series track of a run: owns the track's open frames, used from one thread at a time.
+/// Dropped, it goes back to its run ([RunWriter::series](crate::RunWriter::series) takes it again).
 pub struct SeriesWriter {
     shared: Arc<Shared>,
     /// Some until dropped
@@ -287,8 +287,8 @@ impl SeriesWriter {
         SeriesWriter { shared, t: Some(t) }
     }
 
-    /// Add series track `def` to the result of `shared` and make its handle; see
-    /// [ResultWriter::add_series_track](crate::ResultWriter::add_series_track).
+    /// Add series track `def` to the run of `shared` and make its handle; see
+    /// [RunWriter::add_series_track](crate::RunWriter::add_series_track).
     pub(crate) fn add(
         shared: &Arc<Shared>,
         def: &TrackDefOwned,
@@ -310,7 +310,7 @@ impl SeriesWriter {
             )));
         }
         if series.media.is_some() {
-            return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a result")));
+            return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a run")));
         }
         let shape = series.shape;
         // checks the element, channels and summaries as a decoded definition is checked
@@ -362,7 +362,7 @@ impl SeriesWriter {
                     drop(core);
                     let written = flushed.and_then(|()| write_segment(chain.writer()?, t.clock, number, t.period, &first).map(drop));
                     if let Err(e) = written {
-                        // added: the result keeps the track as dead, its chain as written so far
+                        // added: the run keeps the track as dead, its chain as written so far
                         shared.park(number, Parked::Dead);
                         return Err(e);
                     }
@@ -402,7 +402,7 @@ impl SeriesWriter {
     }
 
     /// Whether the series gets a chain of its own, the chain counted when it does: [SeriesChain::Own] is refused
-    /// past [ResultOptions::own_chains_max](crate::ResultOptions::own_chains_max), [SeriesChain::Auto] goes to the
+    /// past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max), [SeriesChain::Auto] goes to the
     /// shared chain then, and when its rate is below the threshold or not known.
     fn reserve_own(
         shared: &Shared,
@@ -437,7 +437,7 @@ impl SeriesWriter {
         self.t.as_ref().expect("a handle holds its track until dropped")
     }
 
-    /// The track's number in the result.
+    /// The track's number in the run.
     pub fn number(&self) -> u32 {
         self.track().number
     }

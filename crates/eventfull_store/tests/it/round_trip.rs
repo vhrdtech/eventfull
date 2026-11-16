@@ -1,6 +1,6 @@
-//! A result written and read back: items, clocks, maps, tracks, run record, finish.
+//! A run written and read back: items, clocks, maps, tracks, run record, finish.
 
-use eventfull_store::{ReadMode, ResultReader};
+use eventfull_store::{ReadMode, RunReader};
 use ww_tape::FinishState;
 
 use crate::common::{self, DEV, HOST};
@@ -8,7 +8,7 @@ use crate::common::{self, DEV, HOST};
 #[test]
 fn events_spans_and_flags_read_back() {
     let root = tempfile::tempdir().expect("scratch");
-    let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::ResultOptions::deterministic());
+    let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::RunOptions::deterministic());
     assert_eq!(done.state, FinishState::Complete);
     assert_eq!(done.events.len(), 1, "one piece at the default cut size");
     assert!(done.dir.events().join("00000000.wwt").is_file());
@@ -35,7 +35,7 @@ fn events_spans_and_flags_read_back() {
 #[test]
 fn ranges_select_overlapping_items() {
     let root = tempfile::tempdir().expect("scratch");
-    let (done, written) = common::write(root.path(), 3000, 3, eventfull_store::ResultOptions::deterministic());
+    let (done, written) = common::write(root.path(), 3000, 3, eventfull_store::RunOptions::deterministic());
     let r = common::read_dir(&done.dir.events());
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
@@ -54,7 +54,7 @@ fn ranges_select_overlapping_items() {
 #[test]
 fn summaries_and_chunk_directory() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut options = eventfull_store::ResultOptions::deterministic();
+    let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 512;
     let (done, written) = common::write(root.path(), 5000, 11, options);
     let r = eventfull_store::ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open");
@@ -74,7 +74,7 @@ fn summaries_and_chunk_directory() {
 #[test]
 fn an_aborted_run_keeps_its_items_and_reason() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::W::create(root.path(), &common::run_record(1), eventfull_store::ResultOptions::deterministic()).expect("create");
+    let mut w = common::W::create(root.path(), &common::run_record(1), eventfull_store::RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(100, 1);
     let (def, items) = &tracks[0];
@@ -95,7 +95,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
 fn a_run_aborted_before_any_item_keeps_its_reason() {
     // a piece without data blocks: every describe set in it comes before the first data block
     let root = tempfile::tempdir().expect("scratch");
-    let w = common::start(root.path(), 6, eventfull_store::ResultOptions::deterministic());
+    let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
     let done = w.abort("no input").expect("abort");
     let r = common::read_dir(&done.dir.events());
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("no input"));
@@ -107,7 +107,7 @@ fn the_writer_refuses_items_out_of_rule() {
     use eventfull_store::{Refused, StoreError};
     use eventfull_time::Tick;
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::W::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic()).expect("create");
+    let mut w = common::W::create(root.path(), &common::run_record(2), eventfull_store::RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let tracks = common::workloads(1, 1);
     let (def, _) = &tracks[0];
@@ -125,7 +125,7 @@ fn the_writer_refuses_items_out_of_rule() {
         w.add_clock(&common::clock(HOST, "again")),
         Err(StoreError::Refused(Refused::ClockTaken { .. }))
     ));
-    let again = common::W::create(root.path(), &common::run_record(2), eventfull_store::ResultOptions::deterministic());
+    let again = common::W::create(root.path(), &common::run_record(2), eventfull_store::RunOptions::deterministic());
     assert!(matches!(again, Err(StoreError::Refused(Refused::Exists))));
 }
 
@@ -143,11 +143,11 @@ fn noise(n: usize, seed: u64) -> Vec<u8> {
 }
 
 #[test]
-fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
+fn an_item_too_large_for_a_block_is_refused_and_the_run_still_finishes() {
     use eventfull_store::{ItemRule, Refused, StoreError};
     use eventfull_time::Tick;
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 21, eventfull_store::ResultOptions::deterministic());
+    let mut w = common::start(root.path(), 21, eventfull_store::RunOptions::deterministic());
     let def = common::track(1, 1, "blobs", "a", eventfull_core::EventsDef::INSTANTS);
     w.add_events_track(&def).expect("track");
     w.push(1, Tick(1), Tick(1), 0, b"before").expect("push");
@@ -161,8 +161,8 @@ fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
     let large = noise(40 << 20, 2);
     w.push(1, Tick(3), Tick(3), 0, &large).expect("a large item");
     w.push(1, Tick(4), Tick(4), 0, b"after").expect("push");
-    let done = w.finish().expect("the result finishes");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let done = w.finish().expect("the run finishes");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     let items = r.events.items(id, None).expect("items").items;
     let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
@@ -177,7 +177,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_result_still_finishes() {
 fn an_open_chunk_over_a_block_is_written_as_several() {
     use eventfull_time::Tick;
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::ResultOptions::deterministic();
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_bytes = usize::MAX;
     let mut w = common::start(root.path(), 22, o);
     let def = common::track(1, 1, "blobs", "a", eventfull_core::EventsDef::INSTANTS);
@@ -188,7 +188,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
         w.push(1, Tick(i as i64), Tick(i as i64), 0, p).expect("push");
     }
     let done = w.finish().expect("finish");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");
     let back = r.events.items(id, None).expect("items").items;

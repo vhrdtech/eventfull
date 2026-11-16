@@ -17,14 +17,14 @@ use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
 use crate::write::{BACKFILL_DEPTH_MAX, CHUNK_ITEMS_MAX, Core, Parked, Shared, StickyRecord};
 
-/// One events track's writer: what its handle holds, and the result while no handle does.
+/// One events track's writer: what its handle holds, and the run while no handle does.
 pub(crate) struct EventTrack {
     pub id: u64,
     pub number: u32,
     pub clock: u32,
     pub kind: EventsDef,
     pub sticky: bool,
-    /// The definition, for a backfill result's own copy of the track
+    /// The definition, for a backfill run's own copy of the track
     pub def: TrackDefOwned,
     /// Item number of the open chunk's first item
     pub next_item: u64,
@@ -32,7 +32,7 @@ pub(crate) struct EventTrack {
     pub sealed_last: Option<i64>,
     /// The open chunk and the sealed chunks, shared with readers
     pub live: Arc<LiveTrack>,
-    /// The backfill result's handle of this track, taken with the first late item
+    /// The backfill run's handle of this track, taken with the first late item
     pub backfill: Option<Box<EventsWriter>>,
 }
 
@@ -114,7 +114,7 @@ impl EventTrack {
         shared.flush_log_if_due()
     }
 
-    /// Append a late item to the backfill result's handle of this track, taken with the first one.
+    /// Append a late item to the backfill run's handle of this track, taken with the first one.
     fn push_late(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         if shared.depth >= BACKFILL_DEPTH_MAX {
             return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::TooLate }));
@@ -263,8 +263,8 @@ impl EventTrack {
     }
 }
 
-/// The handle of one events track of a result: owns the track's open chunk, used from one thread at a time. Dropped,
-/// it goes back to its result ([ResultWriter::events](crate::ResultWriter::events) takes it again).
+/// The handle of one events track of a run: owns the track's open chunk, used from one thread at a time. Dropped,
+/// it goes back to its run ([RunWriter::events](crate::RunWriter::events) takes it again).
 pub struct EventsWriter {
     shared: Arc<Shared>,
     /// Some until dropped
@@ -276,7 +276,7 @@ impl EventsWriter {
         EventsWriter { shared, t: Some(t) }
     }
 
-    /// Add events track `def` to the result of `shared` and make its handle.
+    /// Add events track `def` to the run of `shared` and make its handle.
     pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned) -> Result<Self, StoreError> {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
@@ -299,7 +299,7 @@ impl EventsWriter {
             // a new track is slow until a chunk of it fills within the latency
             && let Err(e) = t.live.log_from_start(&log)
         {
-            // added: the result keeps it, a handle takes it again
+            // added: the run keeps it, a handle takes it again
             shared.park(t.number, Parked::Events(Box::new(t)));
             return Err(e);
         }
@@ -314,7 +314,7 @@ impl EventsWriter {
         self.t.as_ref().expect("a handle holds its track until dropped")
     }
 
-    /// The track's number in the result.
+    /// The track's number in the run.
     pub fn number(&self) -> u32 {
         self.track().number
     }
@@ -330,14 +330,14 @@ impl EventsWriter {
     }
 
     /// Append an item: its start, end (the start for an instant), flags and payload. Items may come out of order by
-    /// start; one starting before the newest sealed item goes to the backfill result.
+    /// start; one starting before the newest sealed item goes to the backfill run.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().push(&shared, start, end, flags, payload)
     }
 
-    /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill result's
+    /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill run's
     /// open items of this track too.
     pub fn seal(&mut self) -> Result<(), StoreError> {
         self.shared.check_open()?;
@@ -357,7 +357,7 @@ impl core::fmt::Debug for EventsWriter {
 impl Drop for EventsWriter {
     fn drop(&mut self) {
         if let Some(mut t) = self.t.take() {
-            // the backfill handle goes back to its own result first
+            // the backfill handle goes back to its own run first
             t.backfill = None;
             self.shared.park(t.number, Parked::Events(t));
         }

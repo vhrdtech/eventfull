@@ -1,9 +1,9 @@
-//! A result of three event tracks on two clocks, written from seeded workloads.
+//! A run of three event tracks on two clocks, written from seeded workloads.
 
 use std::path::Path;
 
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChainReader, EventItem, ReadMode, ResultFinished, ResultOptions, ResultWriter};
+use eventfull_store::{ChainReader, EventItem, ReadMode, RunFinished, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -85,15 +85,15 @@ pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, Vec<EventItem>)> {
     ]
 }
 
-/// Write the [workloads] as one result under `root`, interleaving the tracks by item.
-pub fn write(root: &Path, n: usize, seed: u64, options: ResultOptions) -> (ResultFinished, Vec<Written>) {
+/// Write the [workloads] as one run under `root`, interleaving the tracks by item.
+pub fn write(root: &Path, n: usize, seed: u64, options: RunOptions) -> (RunFinished, Vec<Written>) {
     let mut w = start(root, seed, options);
     let written = push_events(&mut w, n, seed);
     (w.finish().expect("finish"), written)
 }
 
-/// A result of `run_record(seed)` with the host and device clocks and the map between them.
-pub fn start(root: &Path, seed: u64, options: ResultOptions) -> W {
+/// A run of `run_record(seed)` with the host and device clocks and the map between them.
+pub fn start(root: &Path, seed: u64, options: RunOptions) -> W {
     let mut w = W::create(root, &run_record(seed), options).expect("create");
     assert_eq!(w.add_clock(&clock(HOST, "host")).expect("clock"), 1);
     assert_eq!(w.add_clock(&clock(DEV, "dev")).expect("clock"), 2);
@@ -129,21 +129,21 @@ pub fn read_dir(dir: &Path) -> ChainReader<eventfull_store::PieceFiles> {
     ChainReader::open_dir(dir, ReadMode::Prefix).expect("open")
 }
 
-/// A writer that ends as a [ResultWriter] does: a [ResultWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
+/// A writer that ends as a [RunWriter] does: a [RunWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
 pub trait Finish: Sized {
-    fn get(&self) -> &ResultWriter;
-    fn get_mut(&mut self) -> &mut ResultWriter;
-    fn end(self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError>;
+    fn get(&self) -> &RunWriter;
+    fn get_mut(&mut self) -> &mut RunWriter;
+    fn end(self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError>;
 }
 
-impl Finish for ResultWriter {
-    fn get(&self) -> &ResultWriter {
+impl Finish for RunWriter {
+    fn get(&self) -> &RunWriter {
         self
     }
-    fn get_mut(&mut self) -> &mut ResultWriter {
+    fn get_mut(&mut self) -> &mut RunWriter {
         self
     }
-    fn end(mut self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+    fn end(mut self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError> {
         match abort {
             None => self.finish(),
             Some(r) => self.abort(r),
@@ -152,13 +152,13 @@ impl Finish for ResultWriter {
 }
 
 impl Finish for eventfull_store::StoreWriter {
-    fn get(&self) -> &ResultWriter {
+    fn get(&self) -> &RunWriter {
         self
     }
-    fn get_mut(&mut self) -> &mut ResultWriter {
+    fn get_mut(&mut self) -> &mut RunWriter {
         self
     }
-    fn end(mut self, abort: Option<&str>) -> Result<ResultFinished, eventfull_store::StoreError> {
+    fn end(mut self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError> {
         match abort {
             None => self.finish(),
             Some(r) => self.abort(r),
@@ -166,8 +166,8 @@ impl Finish for eventfull_store::StoreWriter {
     }
 }
 
-/// A result writer with the handle of every track it added, called by track number as one thread would.
-pub struct W<R: Finish = ResultWriter> {
+/// A run writer with the handle of every track it added, called by track number as one thread would.
+pub struct W<R: Finish = RunWriter> {
     pub w: R,
     pub events: std::collections::BTreeMap<u32, eventfull_store::EventsWriter>,
     pub series: std::collections::BTreeMap<u32, eventfull_store::SeriesWriter>,
@@ -175,21 +175,21 @@ pub struct W<R: Finish = ResultWriter> {
     pub chain: eventfull_store::SeriesChain,
 }
 
-impl W<ResultWriter> {
-    pub fn create(root: &Path, run: &RunRecordOwned, options: ResultOptions) -> Result<Self, eventfull_store::StoreError> {
-        ResultWriter::create(root, run, options).map(W::new)
+impl W<RunWriter> {
+    pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
+        RunWriter::create(root, run, options).map(W::new)
     }
 }
 
 impl<R: Finish> std::ops::Deref for W<R> {
-    type Target = ResultWriter;
-    fn deref(&self) -> &ResultWriter {
+    type Target = RunWriter;
+    fn deref(&self) -> &RunWriter {
         self.w.get()
     }
 }
 
 impl<R: Finish> std::ops::DerefMut for W<R> {
-    fn deref_mut(&mut self) -> &mut ResultWriter {
+    fn deref_mut(&mut self) -> &mut RunWriter {
         self.w.get_mut()
     }
 }
@@ -260,14 +260,14 @@ impl<R: Finish> W<R> {
         self.w.get().seal_all()
     }
 
-    pub fn finish(self) -> Result<ResultFinished, eventfull_store::StoreError> {
+    pub fn finish(self) -> Result<RunFinished, eventfull_store::StoreError> {
         let W { w, events, series, .. } = self;
         drop(events);
         drop(series);
         w.end(None)
     }
 
-    pub fn abort(self, reason: &str) -> Result<ResultFinished, eventfull_store::StoreError> {
+    pub fn abort(self, reason: &str) -> Result<RunFinished, eventfull_store::StoreError> {
         let W { w, events, series, .. } = self;
         drop(events);
         drop(series);

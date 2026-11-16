@@ -1,4 +1,4 @@
-//! Results cut into several pieces: whole chains, chains whose head was deleted, concatenated and open chains.
+//! Runs cut into several pieces: whole chains, chains whose head was deleted, concatenated and open chains.
 
 use eventfull_store::{ChainReader, ReadMode};
 use ww_tape::FinishState;
@@ -6,8 +6,8 @@ use ww_tape::piece::{ChainEnd, ChainLink};
 
 use crate::common;
 
-fn options() -> eventfull_store::ResultOptions {
-    let mut o = eventfull_store::ResultOptions::deterministic();
+fn options() -> eventfull_store::RunOptions {
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 200;
     o.cut.chunks = 5;
     o
@@ -96,7 +96,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
 #[test]
 fn a_sticky_record_is_the_newest_sealed_item_of_an_earlier_piece() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::ResultOptions::deterministic();
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 4;
     o.window = 0;
     o.cut.chunks = 1;
@@ -130,7 +130,7 @@ fn a_sticky_record_is_the_newest_sealed_item_of_an_earlier_piece() {
 #[test]
 fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::ResultOptions::deterministic();
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 1;
     o.window = 0;
     o.cut.chunks = 1;
@@ -138,7 +138,7 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let (done, written) = common::write(root.path(), 1000, 24, o);
     assert!(done.events.len() >= 3000, "{} pieces", done.events.len());
     let open = eventfull_store::OpenFiles::new(std::num::NonZeroUsize::new(8).expect("8"));
-    let r = eventfull_store::ResultReader::open_with(&done.dir, ReadMode::Prefix, std::sync::Arc::clone(&open)).expect("open");
+    let r = eventfull_store::RunReader::open_with(&done.dir, ReadMode::Prefix, std::sync::Arc::clone(&open)).expect("open");
     assert!(r.events.report().is_whole(), "{:?}", r.events.report());
     assert_eq!(r.events.pieces().len(), done.events.len());
     common::assert_items(&r.events, &written);

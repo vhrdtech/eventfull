@@ -1,11 +1,9 @@
-//! Series tracks: a result of events and two series round-trips, writes the same bytes twice, keeps its segments
+//! Series tracks: a run of events and two series round-trips, writes the same bytes twice, keeps its segments
 //! and summaries, and reads what damage left.
 
 use std::path::Path;
 
-use eventfull_store::{
-    ChainReader, Damage, ReadMode, Refused, ResultFinished, ResultOptions, ResultReader, SampleRun, StoreError, default_codec,
-};
+use eventfull_store::{ChainReader, Damage, ReadMode, Refused, RunFinished, RunOptions, RunReader, SampleRun, StoreError, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -75,17 +73,13 @@ impl Volts {
 pub const V_START: i64 = 1_000_000;
 const V_GAP: i64 = 900_000_000;
 
-/// Write a result of the [common::workloads] and the two series; returns what was written.
-fn write_all(root: &Path, options: ResultOptions) -> (ResultFinished, Vec<Written>, Volts, Vec<i16>) {
+/// Write a run of the [common::workloads] and the two series; returns what was written.
+fn write_all(root: &Path, options: RunOptions) -> (RunFinished, Vec<Written>, Volts, Vec<i16>) {
     write_all_in(root, options, eventfull_store::SeriesChain::Own)
 }
 
 /// [write_all] with the series in chains `chain` says.
-fn write_all_in(
-    root: &Path,
-    options: ResultOptions,
-    chain: eventfull_store::SeriesChain,
-) -> (ResultFinished, Vec<Written>, Volts, Vec<i16>) {
+fn write_all_in(root: &Path, options: RunOptions, chain: eventfull_store::SeriesChain) -> (RunFinished, Vec<Written>, Volts, Vec<i16>) {
     let mut w = common::start(root, 9, options);
     w.chain = chain;
     let written = common::push_events(&mut w, 300, 9);
@@ -106,8 +100,8 @@ fn write_all_in(
     (w.finish().expect("finish"), written, volts, iq_values)
 }
 
-fn small_chunks() -> ResultOptions {
-    let mut o = ResultOptions::deterministic();
+fn small_chunks() -> RunOptions {
+    let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     o
 }
@@ -117,11 +111,11 @@ pub fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
 }
 
 #[test]
-fn a_result_with_events_and_two_series_round_trips() {
+fn a_run_with_events_and_two_series_round_trips() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
     assert_eq!(done.series.len(), 2);
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Complete));
     assert_eq!(r.series.len(), 2);
@@ -257,7 +251,7 @@ fn a_series_chain_cut_at_its_head_keeps_its_segments() {
 fn the_writer_refuses_series_out_of_rule() {
     use eventfull_store::{Refused, StoreError};
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 4, ResultOptions::deterministic());
+    let mut w = common::start(root.path(), 4, RunOptions::deterministic());
     let def = voltage();
     let not_sticky = TrackDefOwned { sticky: false, ..def.clone() };
     assert!(w.add_series_track(&not_sticky, Tick(0), default_codec(Element::I32)).is_err());
@@ -285,7 +279,7 @@ fn block_kinds(path: &Path) -> Vec<ww_tape::BlockKind> {
 #[test]
 fn a_gap_writes_its_segment_record_not_the_describe_set() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 6, ResultOptions::deterministic());
+    let mut w = common::start(root.path(), 6, RunOptions::deterministic());
     let def = voltage();
     w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
     let gaps = 200;
@@ -307,7 +301,7 @@ fn a_gap_writes_its_segment_record_not_the_describe_set() {
 #[test]
 fn series_chunks_stay_within_a_block() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.chunk_bytes = usize::MAX;
     let mut w = common::start(root.path(), 8, o);
     let channels = 65_535;
@@ -339,7 +333,7 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
     for gone in chains {
         let root = tempfile::tempdir().expect("scratch");
         let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
-        let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
         assert!(r.missing.is_empty() && r.failed.is_empty());
         assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
         let dir = match gone {
@@ -347,7 +341,7 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
             _ => done.dir.events(),
         };
         std::fs::remove_dir_all(dir).expect("remove a chain");
-        let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("a missing chain is no error");
+        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("a missing chain is no error");
         assert_eq!(r.missing, [gone], "{gone:?} removed");
         assert!(r.failed.is_empty());
         // what is there still reads
@@ -367,7 +361,7 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
 fn damage_in_one_chain_hides_no_other() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
-    let clean = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let clean = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let v = &clean.series[&id(&voltage())];
     let hit = v.chunks(id(&voltage()))[3];
     let at = v.pieces()[hit.piece];
@@ -376,7 +370,7 @@ fn damage_in_one_chain_hides_no_other() {
     bytes[(hit.offset + u64::from(hit.len) - 8) as usize] ^= 0x20;
     std::fs::write(path, bytes).expect("write");
 
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("damage is no error");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("damage is no error");
     assert!(r.missing.is_empty() && r.failed.is_empty());
     let read = r.series[&id(&voltage())].samples::<i32>(id(&voltage()), None).expect("samples");
     assert_eq!(
@@ -400,7 +394,7 @@ fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     std::fs::remove_dir_all(done.dir.events()).expect("remove the events chain");
     // what a crash right after the events folder was made leaves
     std::fs::create_dir(done.dir.events()).expect("an empty events chain");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
     assert!(r.events.pieces().is_empty());
     assert_eq!(r.events.finish_state(), None);
     assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
@@ -427,7 +421,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     w.push_samples(10, &after).expect("samples");
     let done = w.finish().expect("finish");
 
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert!(r.missing.is_empty());
     // the manifest is ordered by chain, series chains by track id
     let mut chains = vec![ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))];
@@ -465,7 +459,7 @@ fn a_float_series_is_noted_in_every_chain() {
     w.push_samples(12, &values).expect("samples");
     let done = w.finish().expect("finish");
 
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let want = [StoreNote::FloatSeries { track: id(&float) }];
     assert_eq!(r.events.described().notes, want, "the events chain");
     assert_eq!(r.series[&id(&fixed)].described().notes, want, "the fixed-point track's chain");
@@ -477,7 +471,7 @@ fn a_float_series_is_noted_in_every_chain() {
 #[test]
 fn own_chains_past_the_limit_are_refused() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.own_chains_max = 1;
     let mut w = common::start(root.path(), 12, o);
     w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
@@ -501,7 +495,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     assert!(done.events.len() > 3, "{} pieces", done.events.len());
     let names: Vec<_> = std::fs::read_dir(done.dir.path()).expect("list").map(|e| e.expect("entry").file_name()).collect();
     assert_eq!(names, ["events"], "one chain folder");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     let v = r.chain_of(id(&voltage()));
     assert_eq!(
@@ -540,7 +534,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
 #[test]
 fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 14, ResultOptions::deterministic());
+    let mut w = common::start(root.path(), 14, RunOptions::deterministic());
     w.chain = eventfull_store::SeriesChain::Auto;
     // 48 kHz of i32: 192 kB/s, below 1 MiB/s
     w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("voltage");

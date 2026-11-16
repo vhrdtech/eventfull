@@ -73,7 +73,7 @@ impl Eq for LiveClock {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveLog {
     /// A track whose open chunk is older than this is slow and logged; the log is written at least this often, at a
-    /// push or a [tick](crate::ResultWriter::tick).
+    /// push or a [tick](crate::RunWriter::tick).
     pub latency: Duration,
     pub clock: LiveClock,
 }

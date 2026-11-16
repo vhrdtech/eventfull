@@ -1,32 +1,32 @@
-//! Where a result's files are: `<root>/<result id>/events/<seq>.wwt` and `<root>/<result id>/<track id>/<seq>.wwt`.
+//! Where a run's files are: `<root>/<run id>/events/<seq>.wwt` and `<root>/<run id>/<track id>/<seq>.wwt`.
 
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{ResultId, TrackId};
+use eventfull_core::{RunId, TrackId};
 
-/// Name of the folder of a result's event and span tracks.
+/// Name of the folder of a run's event and span tracks.
 pub const EVENTS_DIR: &str = "events";
 
-/// The folder of one result: its chains of tape pieces.
+/// The folder of one run: its chains of tape pieces.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultDir {
+pub struct RunDir {
     path: PathBuf,
-    id: ResultId,
+    id: RunId,
 }
 
-impl ResultDir {
-    /// The folder of result `id` under `root`.
-    pub fn new(root: &Path, id: ResultId) -> Self {
-        ResultDir { path: root.join(result_dir_name(&id)), id }
+impl RunDir {
+    /// The folder of run `id` under `root`.
+    pub fn new(root: &Path, id: RunId) -> Self {
+        RunDir { path: root.join(run_dir_name(&id)), id }
     }
 
-    /// A result folder at `path`, its id read from its name; None when the name is not a result id.
+    /// A run folder at `path`, its id read from its name; None when the name is not a run id.
     pub fn at(path: &Path) -> Option<Self> {
-        let id = parse_result_dir_name(path.file_name()?.to_str()?)?;
-        Some(ResultDir { path: path.to_path_buf(), id })
+        let id = parse_run_dir_name(path.file_name()?.to_str()?)?;
+        Some(RunDir { path: path.to_path_buf(), id })
     }
 
-    pub fn id(&self) -> ResultId {
+    pub fn id(&self) -> RunId {
         self.id
     }
 
@@ -68,9 +68,9 @@ pub fn parse_series_dir_name(name: &str) -> Option<TrackId> {
     u64::from_str_radix(name, 16).ok().map(TrackId)
 }
 
-/// The folder name of a result: its id in hex, the record hash then the nonce (big endian), 48 digits.
-pub fn result_dir_name(id: &ResultId) -> String {
-    let mut s = String::with_capacity(2 * ResultId::LEN);
+/// The folder name of a run: its id in hex, the record hash then the nonce (big endian), 48 digits.
+pub fn run_dir_name(id: &RunId) -> String {
+    let mut s = String::with_capacity(2 * RunId::LEN);
     for b in id.record {
         s.push_str(&format!("{b:02x}"));
     }
@@ -78,9 +78,9 @@ pub fn result_dir_name(id: &ResultId) -> String {
     s
 }
 
-/// The result id of a folder name made by [result_dir_name].
-pub fn parse_result_dir_name(name: &str) -> Option<ResultId> {
-    if name.len() != 2 * ResultId::LEN || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+/// The run id of a folder name made by [run_dir_name].
+pub fn parse_run_dir_name(name: &str) -> Option<RunId> {
+    if name.len() != 2 * RunId::LEN || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
     let (record_hex, nonce_hex) = name.split_at(32);
@@ -89,7 +89,7 @@ pub fn parse_result_dir_name(name: &str) -> Option<ResultId> {
         *b = u8::from_str_radix(record_hex.get(2 * i..2 * i + 2)?, 16).ok()?;
     }
     let nonce = u64::from_str_radix(nonce_hex, 16).ok()?;
-    Some(ResultId { record, nonce })
+    Some(RunId { record, nonce })
 }
 
 /// The piece files of a chain folder, by name (which sorts in chain order); files not named as pieces are left out.
@@ -128,14 +128,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn result_dir_names_round_trip() {
-        let id = ResultId { record: [0xab; 16], nonce: 0x0102_0304_0506_0708 };
-        let name = result_dir_name(&id);
+    fn run_dir_names_round_trip() {
+        let id = RunId { record: [0xab; 16], nonce: 0x0102_0304_0506_0708 };
+        let name = run_dir_name(&id);
         assert_eq!(name.len(), 48);
         assert!(name.ends_with("0102030405060708"));
-        assert_eq!(parse_result_dir_name(&name), Some(id));
-        assert_eq!(parse_result_dir_name(&name.to_uppercase()), None);
-        assert_eq!(parse_result_dir_name("events"), None);
+        assert_eq!(parse_run_dir_name(&name), Some(id));
+        assert_eq!(parse_run_dir_name(&name.to_uppercase()), None);
+        assert_eq!(parse_run_dir_name("events"), None);
         assert_eq!(parse_series_dir_name("00000000000000ab"), Some(TrackId(0xab)));
         assert_eq!(parse_series_dir_name("events"), None);
     }

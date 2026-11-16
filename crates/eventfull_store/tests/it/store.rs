@@ -1,4 +1,4 @@
-//! A store: two roots, the journal of each session, subscribers, results of another store followed.
+//! A store: two roots, the journal of each session, subscribers, runs of another store followed.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -12,7 +12,7 @@ use crate::common::{self, HOST};
 use crate::live::{cache, options, track_id};
 
 fn begin(store: &Store, seed: u64, chunk: u32) -> common::W<StoreWriter> {
-    let mut w = common::W::new(store.begin_result(&common::run_record(seed), options(chunk, 0)).expect("begin"));
+    let mut w = common::W::new(store.begin_run(&common::run_record(seed), options(chunk, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
     w.add_events_track(&def).expect("track");
@@ -23,7 +23,7 @@ fn session(n: u64) -> StoreOptions {
     StoreOptions { session: Some(n), ..StoreOptions::deterministic() }
 }
 
-/// A store that follows other processes' results at each poll.
+/// A store that follows other processes' runs at each poll.
 fn following(n: u64) -> StoreOptions {
     StoreOptions { follow: FollowOthers::OnPoll, ..session(n) }
 }
@@ -35,17 +35,14 @@ fn counting_wall() -> i64 {
 }
 
 #[test]
-fn each_session_journals_the_results_it_starts_and_finishes() {
+fn each_session_journals_the_runs_it_starts_and_finishes() {
     let root = tempfile::tempdir().expect("scratch");
-    let roots = StoreRoots {
-        results: root.path().join("results"),
-        user: root.path().join("user"),
-    };
+    let roots = StoreRoots { runs: root.path().join("runs"), user: root.path().join("user") };
     let store = Store::open(roots.clone(), StoreOptions { wall_ns: counting_wall, ..session(7) }).expect("open");
     assert!(roots.user.is_dir(), "the user root is made");
     let w = begin(&store, 1, 4);
     let a = w.dir().id();
-    assert!(w.dir().path().starts_with(&roots.results));
+    assert!(w.dir().path().starts_with(&roots.runs));
     w.finish().expect("finish");
     let w = begin(&store, 2, 4);
     let b = w.dir().id();
@@ -70,10 +67,10 @@ fn each_session_journals_the_results_it_starts_and_finishes() {
         kinds,
         [
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
-            JournalKindOwned::Started { result: a },
-            JournalKindOwned::Finished { result: a, complete: true },
-            JournalKindOwned::Started { result: b },
-            JournalKindOwned::Finished { result: b, complete: false },
+            JournalKindOwned::Started { run: a },
+            JournalKindOwned::Finished { run: a, complete: true },
+            JournalKindOwned::Started { run: b },
+            JournalKindOwned::Finished { run: b, complete: false },
         ]
     );
     let walls: Vec<i64> = read.sessions[&7].iter().map(|e| e.wall.0).collect();
@@ -82,7 +79,7 @@ fn each_session_journals_the_results_it_starts_and_finishes() {
         read.sessions[&8].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
         [
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
-            JournalKindOwned::Started { result: c }
+            JournalKindOwned::Started { run: c }
         ]
     );
     assert!(!read.sessions.contains_key(&9), "a store that only read writes no journal");
@@ -102,7 +99,7 @@ fn a_subscriber_sees_each_change_once() {
     let mut w = begin(&store, 1, 4);
     let id = w.dir().id();
     let first = sub.take();
-    assert!(first.contains(&Change::Result { result: id, finished: false }), "{first:?}");
+    assert!(first.contains(&Change::Run { run: id, finished: false }), "{first:?}");
     assert_eq!(sub.take(), [], "nothing new");
     for i in 0..10i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
@@ -110,16 +107,16 @@ fn a_subscriber_sees_each_change_once() {
     assert_eq!(woken.load(Ordering::Relaxed), 2, "one wake for the start, one for the ten pushes");
     let changes = sub.take();
     assert!(
-        matches!(changes[..], [Change::Track { result, track, .. }] if result == id && track == track_id()),
+        matches!(changes[..], [Change::Track { run, track, .. }] if run == id && track == track_id()),
         "{changes:?}"
     );
     w.finish().expect("finish");
-    assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Result { result: id, finished: true }]);
+    assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Run { run: id, finished: true }]);
     assert!(store.snapshot().expect("snapshot").finished.contains(&id));
 }
 
 #[test]
-fn a_store_follows_a_result_another_store_writes() {
+fn a_store_follows_a_run_another_store_writes() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
     let reading = Store::open(StoreRoots::one(root.path()), following(2)).expect("open");
@@ -132,23 +129,23 @@ fn a_store_follows_a_result_another_store_writes() {
     }
     assert!(reading.poll().expect("poll"));
     let changes = sub.take();
-    assert!(changes.contains(&Change::Result { result: id, finished: false }), "{changes:?}");
-    assert!(changes.iter().any(|c| matches!(c, Change::Track { result, .. } if *result == id)), "{changes:?}");
+    assert!(changes.contains(&Change::Run { run: id, finished: false }), "{changes:?}");
+    assert!(changes.iter().any(|c| matches!(c, Change::Track { run, .. } if *run == id)), "{changes:?}");
     let snap = reading.snapshot().expect("snapshot");
-    let items = snap.results[&id].tracks[&track_id()].items(None, &cache()).expect("items").items;
+    let items = snap.runs[&id].tracks[&track_id()].items(None, &cache()).expect("items").items;
     // two chunks of 4 sealed; two items open, seen only by the writer's process
     assert_eq!(items.iter().map(|i| i.start).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
     assert!(!reading.poll().expect("poll"), "nothing new");
     w.finish().expect("finish");
     assert!(reading.poll().expect("poll"));
-    assert!(sub.take().contains(&Change::Result { result: id, finished: true }));
-    let r = reading.read_result(id).expect("read");
+    assert!(sub.take().contains(&Change::Run { run: id, finished: true }));
+    let r = reading.read_run(id).expect("read");
     assert_eq!(r.events.items(track_id(), None).expect("items").items.len(), 10);
     assert!(reading.take_watch_failures().is_empty());
 }
 
 #[test]
-fn the_watcher_thread_finds_a_new_result_by_itself() {
+fn the_watcher_thread_finds_a_new_run_by_itself() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
     let reading = Store::open(
@@ -168,17 +165,17 @@ fn the_watcher_thread_finds_a_new_result_by_itself() {
     // waits for the watcher's raise: the hour is never reached
     loop {
         let changes = sub.wait(Duration::from_secs(3600));
-        if changes.iter().any(|c| matches!(c, Change::Track { result, .. } if *result == id)) {
+        if changes.iter().any(|c| matches!(c, Change::Track { run, .. } if *run == id)) {
             break;
         }
     }
-    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 4);
+    assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 4);
     w.finish().expect("finish");
     reading.close().expect("close");
 }
 
 #[test]
-fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
+fn a_run_folder_seen_before_its_first_piece_is_looked_at_again() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path().join("a")), session(1)).expect("open");
     let mut w = begin(&writing, 1, 4);
@@ -188,7 +185,7 @@ fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
     let from = w.dir().clone();
     let id = from.id();
     let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
-    let to = eventfull_store::ResultDir::new(&reading.roots().results, id);
+    let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
     std::fs::create_dir_all(to.events()).expect("an empty chain folder");
     assert!(!reading.poll().expect("poll"), "nothing to follow yet");
     // the first piece appears, being written
@@ -197,12 +194,12 @@ fn a_result_folder_seen_before_its_first_piece_is_looked_at_again() {
         std::fs::copy(&p, to.events().join(p.file_name().expect("a name"))).expect("copy");
     }
     assert!(reading.poll().expect("poll"));
-    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 4);
+    assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 4);
     w.finish().expect("finish");
 }
 
 #[test]
-fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
+fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), following(3)).expect("open");
     let mut w = begin(&store, 1, 4);
@@ -210,66 +207,66 @@ fn a_backfill_result_is_shown_inside_its_result_and_journalled() {
     for i in 0..8i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
     }
-    // before the sealed items: late, to the backfill result
+    // before the sealed items: late, to the backfill run
     w.push(1, Tick(5), Tick(5), 0, b"late").expect("push");
-    assert!(!store.poll().expect("poll"), "the store's own results are not followed");
+    assert!(!store.poll().expect("poll"), "the store's own runs are not followed");
     let snap = store.snapshot().expect("snapshot");
-    assert_eq!(snap.results.keys().copied().collect::<Vec<_>>(), [id], "the backfill result only inside its result");
-    let backfill = snap.results[&id].backfill.as_ref().expect("a backfill result");
+    assert_eq!(snap.runs.keys().copied().collect::<Vec<_>>(), [id], "the backfill run only inside its run");
+    let backfill = snap.runs[&id].backfill.as_ref().expect("a backfill run");
     assert_eq!(backfill.tracks[&track_id()].len(), 1);
-    let b = backfill.result;
+    let b = backfill.run;
     w.finish().expect("finish");
     let kinds: Vec<_> = store.journal().expect("journal").sessions[&3].iter().map(|e| e.kind.clone()).collect();
     assert_eq!(
         kinds,
         [
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
-            JournalKindOwned::Started { result: id },
-            JournalKindOwned::Started { result: b },
-            JournalKindOwned::Finished { result: id, complete: true },
-            JournalKindOwned::Finished { result: b, complete: true },
+            JournalKindOwned::Started { run: id },
+            JournalKindOwned::Started { run: b },
+            JournalKindOwned::Finished { run: id, complete: true },
+            JournalKindOwned::Finished { run: b, complete: true },
         ]
     );
     assert_eq!(
         store.snapshot().expect("snapshot").finished,
         [id, b].into_iter().collect(),
-        "the backfill results that never came are let go"
+        "the backfill runs that never came are let go"
     );
 }
 
 #[test]
-fn a_backfill_result_that_fails_to_start_leaves_nothing_behind() {
+fn a_backfill_run_that_fails_to_start_leaves_nothing_behind() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
     let mut w = begin(&store, 1, 4);
     for i in 0..8i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
     }
-    let results = || {
+    let runs = || {
         std::fs::read_dir(root.path())
             .expect("list")
             .filter(|e| {
-                eventfull_store::layout::parse_result_dir_name(e.as_ref().expect("entry").file_name().to_str().expect("utf-8")).is_some()
+                eventfull_store::layout::parse_run_dir_name(e.as_ref().expect("entry").file_name().to_str().expect("utf-8")).is_some()
             })
             .count()
     };
-    assert_eq!(results(), 1);
-    // with the journal finished the backfill result's start can't be journalled
+    assert_eq!(runs(), 1);
+    // with the journal finished the backfill run's start can't be journalled
     store.close().expect("close");
     for _ in 0..2 {
         let e = w.push(1, Tick(5), Tick(5), 0, b"late").expect_err("no journal");
         assert!(matches!(e, StoreError::Write(_)), "the journal's failure each time, never Exists: {e}");
-        assert_eq!(results(), 1, "the backfill result's folder is removed");
+        assert_eq!(runs(), 1, "the backfill run's folder is removed");
     }
 }
 
 #[test]
-fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
+fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     let root = tempfile::tempdir().expect("scratch");
     let writing = Store::open(StoreRoots::one(root.path().join("a")), session(1)).expect("open");
     let mut o = options(4, 0);
     o.cut.chunks = 1;
-    let mut w = common::W::new(writing.begin_result(&common::run_record(1), o).expect("begin"));
+    let mut w = common::W::new(writing.begin_run(&common::run_record(1), o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true }))
         .expect("track");
@@ -279,7 +276,7 @@ fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
     let from = w.dir().clone();
     let id = from.id();
     let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
-    let to = eventfull_store::ResultDir::new(&reading.roots().results, id);
+    let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
     std::fs::create_dir_all(to.events()).expect("the chain folder");
     let pieces: Vec<_> = std::fs::read_dir(from.events()).expect("list").map(|e| e.expect("entry").path()).collect();
     let (partial, finished): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|p| p.extension().is_some_and(|e| e == "partial"));
@@ -294,7 +291,7 @@ fn a_result_seen_while_a_piece_is_cut_is_looked_at_again() {
         copy(p);
     });
     assert!(reading.poll().expect("poll"), "the next piece is there");
-    assert_eq!(reading.snapshot().expect("snapshot").results[&id].tracks[&track_id()].len(), 12);
+    assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 12);
     w.finish().expect("finish");
 }
 
@@ -314,8 +311,8 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
         read.sessions[&5].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
         [
             JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
-            JournalKindOwned::Started { result: id },
-            JournalKindOwned::Finished { result: id, complete: true }
+            JournalKindOwned::Started { run: id },
+            JournalKindOwned::Finished { run: id, complete: true }
         ]
     );
 }

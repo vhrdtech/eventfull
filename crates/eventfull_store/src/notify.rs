@@ -1,6 +1,6 @@
 //! Change notification without an async runtime: a [Hub] raises a flag per subscriber, coalesced.
 //!
-//! A writer raises the hub on every change of a live result; each subscriber's [Signal] is one flag, so a burst of
+//! A writer raises the hub on every change of a live run; each subscriber's [Signal] is one flag, so a burst of
 //! changes costs one atomic swap per subscriber each and wakes a subscriber once. Only the edge from clear to raised
 //! takes the subscriber's lock and runs its wakers. What changed is not queued: a subscriber compares versions when it
 //! looks ([Subscription](crate::store::Subscription)), so nothing grows while it doesn't.
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use eventfull_core::ResultId;
+use eventfull_core::RunId;
 
 use crate::error::StoreError;
 
@@ -98,20 +98,20 @@ impl Signal {
     }
 }
 
-/// What a store is told about the results it registered, beyond their changes.
+/// What a store is told about the runs it registered, beyond their changes.
 pub(crate) trait Registry: Send + Sync {
-    /// A backfill result of a registered result was made: journal its start.
-    fn backfill_started(&self, id: ResultId) -> Result<(), StoreError>;
+    /// A backfill run of a registered run was made: journal its start.
+    fn backfill_started(&self, id: RunId) -> Result<(), StoreError>;
 }
 
-/// The store a live result is written in: its hub and its registry.
+/// The store a live run is written in: its hub and its registry.
 #[derive(Clone)]
 pub(crate) struct Attached {
     pub(crate) hub: Arc<Hub>,
     pub(crate) registry: Arc<dyn Registry>,
 }
 
-/// The store a live result tells of its changes: set once, by the store the result is written in.
+/// The store a live run tells of its changes: set once, by the store the run is written in.
 #[derive(Default)]
 pub(crate) struct Notify(OnceLock<Attached>);
 

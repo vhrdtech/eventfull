@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, ResultId, ResultManifestOwned, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -20,8 +20,8 @@ use crate::error::{Refused, StoreError};
 pub const RUN_RECORD_PATH: &str = "RunRecord";
 /// Path of the abort reason in `eventfull_core`'s bundle.
 pub const ABORT_PATH: &str = "Abort";
-/// Path of the result manifest in `eventfull_core`'s bundle.
-pub const MANIFEST_PATH: &str = "ResultManifest";
+/// Path of the run manifest in `eventfull_core`'s bundle.
+pub const MANIFEST_PATH: &str = "RunManifest";
 /// Path of a store note in `eventfull_core`'s bundle.
 pub const NOTE_PATH: &str = "StoreNote";
 
@@ -87,7 +87,7 @@ impl Numbers {
 }
 
 /// Which chain a describe set is for: the shared chain holds every events track and every series without a chain of
-/// its own; a series with its own chain holds that track and the aligned layout. Each also holds the result's
+/// its own; a series with its own chain holds that track and the aligned layout. Each also holds the run's
 /// manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -95,7 +95,7 @@ pub(crate) enum Scope {
     Series(u32),
 }
 
-/// One addition to a result's describe records, in the order made: what a chain writes as what changed since it last
+/// One addition to a run's describe records, in the order made: what a chain writes as what changed since it last
 /// wrote.
 #[derive(Debug, Clone, Copy)]
 enum Added {
@@ -103,13 +103,13 @@ enum Added {
     Common(usize),
     /// A track's definition, by number
     Track(u32),
-    /// A chain of the result
+    /// A chain of the run
     Chain(ChainRef),
     /// A track of the shared chain
     InShared(TrackId),
 }
 
-/// What a result writer puts into its describe sets: the whole set at each piece head, and what changed since a
+/// What a run writer puts into its describe sets: the whole set at each piece head, and what changed since a
 /// chain last wrote between them.
 pub(crate) struct DescribeState {
     /// Records every chain carries, encoded: producer, bundles, run record, clocks, maps, notes, abort reason
@@ -117,26 +117,26 @@ pub(crate) struct DescribeState {
     /// Track definitions by number, encoded, with the chain that holds each
     tracks: BTreeMap<u32, (Scope, Vec<u8>)>,
     clocks: Numbers,
-    result: ResultId,
-    /// The result's chains and the ids of their tracks, in the order added
+    run: RunId,
+    /// The run's chains and the ids of their tracks, in the order added
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
     /// Every addition after the first records, in order
     added: Vec<Added>,
 }
 
 impl DescribeState {
-    /// The set of a result: its producer, the run record and, when `bundles` (hash, bytes) are given, those and
+    /// The set of a run: its producer, the run record and, when `bundles` (hash, bytes) are given, those and
     /// `eventfull_core`'s bundle.
-    pub fn new(run: &RunRecordOwned, result: ResultId, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
+    pub fn new(record: &RunRecordOwned, run: RunId, bundles: Option<&[(Vec<u8>, Vec<u8>)]>) -> Result<Self, StoreError> {
         let mut s = DescribeState {
             common: Vec::new(),
             tracks: BTreeMap::new(),
             clocks: Numbers::default(),
-            result,
+            run,
             manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
             added: Vec::new(),
         };
-        s.push_common(&DescribeOwned::Producer(ProducerOwned { name: run.producer.id.clone() }))?;
+        s.push_common(&DescribeOwned::Producer(ProducerOwned { name: record.producer.id.clone() }))?;
         if let Some(bundles) = bundles {
             s.push_common(&DescribeOwned::Bundle {
                 hash: eventfull_core::API_HASH.to_vec(),
@@ -148,7 +148,7 @@ impl DescribeState {
         }
         s.push_common(&DescribeOwned::Item(eventfull_item(
             RUN_RECORD_PATH,
-            run.to_ww_bytes_owned().map_err(StoreError::Encode)?,
+            record.to_ww_bytes_owned().map_err(StoreError::Encode)?,
         )))?;
         // the first records are in every chain's first set
         s.added.clear();
@@ -271,7 +271,7 @@ impl DescribeState {
         }
         // a series chain names the chains; the shared chain's tracks are in the shared chain's sets
         let manifest = self.manifest.iter().map(|(c, t)| (*c, if scope == Scope::Events { t.clone() } else { Vec::new() }));
-        for r in manifest_records(self.result, manifest)? {
+        for r in manifest_records(self.run, manifest)? {
             insert(&mut set, &r)?;
         }
         if let Scope::Series(_) = scope {
@@ -321,7 +321,7 @@ impl DescribeState {
                 }
             }
         }
-        let manifest = manifest_records(self.result, chains.into_iter())?;
+        let manifest = manifest_records(self.run, chains.into_iter())?;
         records.extend(manifest.iter().map(Vec::as_slice));
         describe_blocks(&records, id)
     }
@@ -337,13 +337,13 @@ fn check_alone(bytes: &[u8]) -> Result<(), StoreError> {
 /// Most track ids in one manifest record: a record stays well inside a block, and a reader takes the union.
 const MANIFEST_TRACKS_MAX: usize = 2048;
 
-/// The manifest records of result `result` naming `chains`: none for no chains, several where the tracks are many.
-fn manifest_records(result: ResultId, chains: impl Iterator<Item = (ChainRef, Vec<TrackId>)>) -> Result<Vec<Vec<u8>>, StoreError> {
+/// The manifest records of run `run` naming `chains`: none for no chains, several where the tracks are many.
+fn manifest_records(run: RunId, chains: impl Iterator<Item = (ChainRef, Vec<TrackId>)>) -> Result<Vec<Vec<u8>>, StoreError> {
     let mut out = Vec::new();
     let mut entries: Vec<ChainEntryOwned> = Vec::new();
     let mut ids = 0usize;
     let mut emit = |entries: &mut Vec<ChainEntryOwned>| -> Result<(), StoreError> {
-        let value = ResultManifestOwned { result, chains: std::mem::take(entries) }
+        let value = RunManifestOwned { run, chains: std::mem::take(entries) }
             .to_ww_bytes_owned()
             .map_err(StoreError::Encode)?;
         out.push(
@@ -405,7 +405,7 @@ fn describe_blocks(records: &[&[u8]], id: BlockId) -> Result<Vec<Vec<u8>>, Store
 /// Bytes of a block besides one record's: header, record head, CRC.
 const BLOCK_OVERHEAD: usize = ww_tape::HEADER_LEN + ww_tape::MAX_RECORD_HEAD + ww_tape::CRC_LEN + ww_tape::MAX_CLOCK_TABLE;
 
-/// Most bytes of a describe block a result writer makes (a record longer than that gets a block of its own).
+/// Most bytes of a describe block a run writer makes (a record longer than that gets a block of its own).
 pub const DESCRIBE_BLOCK_BYTES: usize = 64 << 10;
 
 /// A typed item of `eventfull_core`'s type at `path`.
@@ -423,7 +423,7 @@ fn is_eventfull(item: &TypedItemOwned, path: &str) -> bool {
     item.ty.krate.crate_id == eventfull_core::crate_version().crate_id && item.ty.path == path
 }
 
-/// What a result's describe records say, merged in file order: a record replaces an earlier one of the same key.
+/// What a run's describe records say, merged in file order: a record replaces an earlier one of the same key.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Described {
     /// The producer's name.
@@ -437,13 +437,13 @@ pub struct Described {
     pub run: Option<RunRecordOwned>,
     /// Some when the run was aborted.
     pub abort: Option<AbortOwned>,
-    /// The result's chains and their tracks: the union of every manifest read.
+    /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Hashes of the API bundles.
     pub bundles: Vec<Vec<u8>>,
     /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
     pub items: Vec<TypedItemOwned>,
-    /// What the store noted about the result, each once.
+    /// What the store noted about the run, each once.
     pub notes: Vec<StoreNote>,
     /// The newest sticky record of each track by number: its start tick and item.
     pub sticky: BTreeMap<u32, (i64, Vec<u8>)>,
@@ -497,7 +497,7 @@ impl Described {
         {
             self.abort = Some(abort);
         } else if is_eventfull(&item, MANIFEST_PATH)
-            && let Ok(m) = ResultManifestOwned::from_ww_bytes_owned(&item.value)
+            && let Ok(m) = RunManifestOwned::from_ww_bytes_owned(&item.value)
         {
             for c in m.chains {
                 self.manifest.entry(c.chain).or_default().extend(c.tracks);

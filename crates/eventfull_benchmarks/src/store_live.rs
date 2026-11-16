@@ -1,11 +1,11 @@
 //! Store writers with a reader beside them: does a reader at frame rate slow the writers, and how long does the
 //! reader wait for them?
 //!
-//! N worker threads each append bursty items to their own events track of one `ResultWriter`, through the track's
+//! N worker threads each append bursty items to their own events track of one `RunWriter`, through the track's
 //! handle (reorder window 64, chunk 4096), in a scratch folder. Beside them a reader thread takes a snapshot of the
-//! live result and reads the newest 2000 items of every track: not at all, every 16 ms (a widget frame), or back to
+//! live run and reads the newest 2000 items of every track: not at all, every 16 ms (a widget frame), or back to
 //! back. The snapshot takes the tracks no writer holds without waiting and the busy ones last
-//! (`LiveResult::snapshot_ready`); the reader times each wait for a busy track. Append time per item and its tail are
+//! (`LiveRun::snapshot_ready`); the reader times each wait for a busy track. Append time per item and its tail are
 //! compared with the reader's longest wait: a seal writes its chunk under the shared chain's lock, outside the track's,
 //! so the reader's wait is bounded by the open-chunk lock, not by a seal.
 
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, EventsWriter, OpenFiles, ResultOptions, ResultWriter};
+use eventfull_store::{ChunkCache, EventsWriter, OpenFiles, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -50,7 +50,7 @@ struct Measured {
     ready_max_ns: u64,
 }
 
-fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
+fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
     let run = RunRecordOwned {
         producer: ProducerOwned {
             id: "bench".into(),
@@ -62,9 +62,9 @@ fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWrite
         covers: None,
         application: None,
     };
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
-    let mut w = ResultWriter::create(dir, &run, o)?;
+    let mut w = RunWriter::create(dir, &run, o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
     let mut handles = Vec::new();
@@ -89,7 +89,7 @@ fn result(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(ResultWrite
 
 /// Append `arrivals` on each of `writers` tracks from its own thread with `reader` beside them.
 fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Reader) -> Result<Measured, Box<dyn std::error::Error>> {
-    let (mut w, handles) = result(dir, u64::from(writers), writers)?;
+    let (mut w, handles) = make_run(dir, u64::from(writers), writers)?;
     let live = w.live();
     let newest = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -132,7 +132,7 @@ fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Re
                 let mut lat = Vec::with_capacity(arrivals.len());
                 for &x in arrivals.iter() {
                     let t1 = Instant::now();
-                    // late items go to the backfill result like any other
+                    // late items go to the backfill run like any other
                     h.push(Tick(x), Tick(x), 0, &[0u8; 8])?;
                     lat.push(t1.elapsed().as_nanos() as u64);
                     newest.fetch_max(x.max(0) as u64, Ordering::Relaxed);

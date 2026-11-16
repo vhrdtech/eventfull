@@ -2,7 +2,7 @@
 //! writer killed with SIGKILL loses only what its log had not written.
 //!
 //! The test binary runs itself as the writer ([writer_child], ignored unless started this way): it takes commands on
-//! stdin and calls [ResultWriter::tick](eventfull_store::ResultWriter::tick) every few milliseconds while it waits.
+//! stdin and calls [RunWriter::tick](eventfull_store::RunWriter::tick) every few milliseconds while it waits.
 
 use std::io::{BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eventfull_core::EventsDef;
-use eventfull_store::{FollowOthers, ReadMode, ResultOptions, ResultReader, Store, StoreOptions, StoreRoots};
+use eventfull_store::{FollowOthers, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -28,10 +28,10 @@ const POLL: Duration = Duration::from_millis(10);
 fn writer_child() {
     let Some(root) = std::env::var_os(ROLE) else { return };
     let store = Store::open(StoreRoots::one(root), StoreOptions::default()).expect("open");
-    let mut options = ResultOptions::live();
+    let mut options = RunOptions::live();
     options.chunk_items = 64;
     options.window = 4;
-    let mut w = common::W::new(store.begin_result(&common::run_record(31), options).expect("begin"));
+    let mut w = common::W::new(store.begin_run(&common::run_record(31), options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
     let (tx, rx) = mpsc::channel::<String>();
@@ -105,18 +105,18 @@ fn spawn_writer(root: &std::path::Path) -> (Child, ChildStdin, std::io::Lines<st
     (child, stdin, lines)
 }
 
-/// The folder of the one result under `root`.
-fn result_dir(root: &std::path::Path) -> eventfull_store::ResultDir {
+/// The folder of the one run under `root`.
+fn run_dir(root: &std::path::Path) -> eventfull_store::RunDir {
     std::fs::read_dir(root)
         .expect("list")
-        .find_map(|e| eventfull_store::ResultDir::at(&e.expect("entry").path()))
-        .expect("the result")
+        .find_map(|e| eventfull_store::RunDir::at(&e.expect("entry").path()))
+        .expect("the run")
 }
 
-/// The items of the one result being written, as the reading store sees it now.
+/// The items of the one run being written, as the reading store sees it now.
 fn seen(store: &Store) -> Vec<i64> {
     let snap = store.snapshot().expect("snapshot");
-    let Some(r) = snap.results.values().next() else { return Vec::new() };
+    let Some(r) = snap.runs.values().next() else { return Vec::new() };
     let Some(t) = r.tracks.get(&track_id()) else { return Vec::new() };
     t.items(None, &cache()).expect("items").items.iter().map(|i| i.start).collect()
 }
@@ -160,7 +160,7 @@ fn a_reader_in_another_process_follows_each_item() {
     assert!(child.wait().expect("the writer ends").success());
     // reported, not asserted: the bound is the log's half latency, the child's tick and the poll
     eprintln!("worst latency from push to a reader in another process: {worst:?}");
-    let r = ResultReader::open(&result_dir(root.path()), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&run_dir(root.path()), ReadMode::Prefix).expect("open");
     assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Complete));
     assert_eq!(r.events.items(track_id(), None).expect("items").items.len(), 150);
 }
@@ -184,7 +184,7 @@ fn a_writer_killed_loses_only_what_its_log_had_not_written() {
     // SIGKILL: no core dump, no chance to finish
     child.kill().expect("kill");
     child.wait().expect("reaped");
-    let r = ResultReader::open(&result_dir(root.path()), ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&run_dir(root.path()), ReadMode::Prefix).expect("open");
     let mut items: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
     if let Some((first, open)) = r.events.unsealed(track_id()) {
         assert_eq!(first as usize, items.len(), "the log goes on where the chunks end");

@@ -1,10 +1,10 @@
-//! A result while it is written: items out of order inside the reorder window, late items in the backfill result,
+//! A run while it is written: items out of order inside the reorder window, late items in the backfill run,
 //! snapshots that match a naive model at every step and take no lock of the writer while they are read.
 
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, ResultOptions, ResultReader, ResultSnapshot};
+use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, RunOptions, RunReader, RunSnapshot};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -15,7 +15,7 @@ pub(crate) fn cache() -> Arc<ChunkCache> {
 }
 
 /// A writer of one events track (number 1, instants with flags) on the host clock.
-pub(crate) fn writer(root: &std::path::Path, seed: u64, options: ResultOptions) -> common::W {
+pub(crate) fn writer(root: &std::path::Path, seed: u64, options: RunOptions) -> common::W {
     let mut w = common::W::create(root, &common::run_record(seed), options).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
@@ -80,7 +80,7 @@ impl Model {
 }
 
 /// The snapshot's items of the track, and of each backfill level below it, against the model's.
-fn assert_snapshot(snap: &ResultSnapshot, model: &Model, cache: &ChunkCache) {
+fn assert_snapshot(snap: &RunSnapshot, model: &Model, cache: &ChunkCache) {
     let t = &snap.tracks[&track_id()];
     let read = t.items(None, cache).expect("items");
     assert_eq!(read.stopped, None);
@@ -97,8 +97,8 @@ fn assert_snapshot(snap: &ResultSnapshot, model: &Model, cache: &ChunkCache) {
     }
 }
 
-pub(crate) fn options(chunk: u32, window: u32) -> ResultOptions {
-    let mut o = ResultOptions::deterministic();
+pub(crate) fn options(chunk: u32, window: u32) -> RunOptions {
+    let mut o = RunOptions::deterministic();
     o.chunk_items = chunk;
     o.window = window;
     o.embed_bundles = false;
@@ -116,7 +116,7 @@ fn items_out_of_order_inside_the_window_read_back_sorted() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "nothing came late");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let got: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
     let mut want = starts.clone();
     want.sort_unstable();
@@ -124,7 +124,7 @@ fn items_out_of_order_inside_the_window_read_back_sorted() {
 }
 
 #[test]
-fn a_late_item_goes_to_the_backfill_result_which_names_this_one() {
+fn a_late_item_goes_to_the_backfill_run_which_names_this_one() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 2, options(4, 0));
     for s in 0..8 {
@@ -133,13 +133,13 @@ fn a_late_item_goes_to_the_backfill_result_which_names_this_one() {
     w.push(1, Tick(5), Tick(5), 0, b"late").expect("a late item is taken");
     let live_id = w.dir().id();
     let done = w.finish().expect("finish");
-    let b = done.backfill.as_ref().expect("a backfill result");
-    let r = ResultReader::open(&b.dir, ReadMode::Prefix).expect("open the backfill");
+    let b = done.backfill.as_ref().expect("a backfill run");
+    let r = RunReader::open(&b.dir, ReadMode::Prefix).expect("open the backfill");
     let items = r.events.items(track_id(), None).expect("items").items;
     assert_eq!(items.iter().map(|i| (i.start, i.payload.as_slice())).collect::<Vec<_>>(), [(5, &b"late"[..])]);
     let run = r.events.described().run.as_ref().expect("a run record");
-    assert_eq!(run.inputs.last().map(|i| i.result), Some(live_id), "the backfill names the live result");
-    let main = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    assert_eq!(run.inputs.last().map(|i| i.run), Some(live_id), "the backfill names the live run");
+    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert_eq!(main.events.items(track_id(), None).expect("items").items.len(), 8);
 }
 
@@ -161,7 +161,7 @@ fn late_items_are_refused_below_the_deepest_backfill() {
         e,
         eventfull_store::StoreError::Refused(eventfull_store::Refused::BadItem { why: eventfull_store::ItemRule::TooLate, .. })
     ));
-    w.finish().expect("the result still finishes");
+    w.finish().expect("the run still finishes");
 }
 
 #[test]
@@ -233,18 +233,18 @@ proptest! {
         }
         let done = w.finish().expect("finish");
         seal_model(&mut model);
-        let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
         prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, model.items());
         let (mut b, mut m) = (done.backfill.as_deref(), model.backfill.as_deref());
         while let (Some(bd), Some(md)) = (b, m) {
-            let r = ResultReader::open(&bd.dir, ReadMode::Prefix).expect("open");
+            let r = RunReader::open(&bd.dir, ReadMode::Prefix).expect("open");
             prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, md.items());
             (b, m) = (bd.backfill.as_deref(), md.backfill.as_deref());
         }
     }
 }
 
-/// [ResultWriter::seal_all] done to the model: every open item sealed, at every level.
+/// [RunWriter::seal_all] done to the model: every open item sealed, at every level.
 fn seal_model(m: &mut Model) {
     let open = std::mem::take(&mut m.open);
     m.sealed.extend(open);
@@ -256,7 +256,7 @@ fn seal_model(m: &mut Model) {
 #[test]
 fn a_big_item_out_of_order_is_held_by_the_window() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.embed_bundles = false;
     let mut w = writer(root.path(), 6, o);
     for s in 100..110i64 {
@@ -270,7 +270,7 @@ fn a_big_item_out_of_order_is_held_by_the_window() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "inside the window: nothing late");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let items = r.events.items(track_id(), None).expect("items").items;
     let starts: Vec<i64> = items.iter().map(|i| i.start).collect();
     assert_eq!(starts, std::iter::once(50).chain(100..120).collect::<Vec<_>>());
@@ -280,7 +280,7 @@ fn a_big_item_out_of_order_is_held_by_the_window() {
 #[test]
 fn the_byte_cap_keeps_the_window_and_fills_chunks() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.embed_bundles = false;
     let window = o.window as i64;
     let mut w = writer(root.path(), 7, o);
@@ -292,7 +292,7 @@ fn the_byte_cap_keeps_the_window_and_fills_chunks() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "the window held every item");
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let chunks = r.events.chunks(track_id());
     // a 1 MiB cap and 32 KiB items: 32 to a chunk, the last one less
     let counts: Vec<u64> = chunks.iter().map(|c| c.count).collect();

@@ -7,7 +7,7 @@ use crate::common;
 
 fn written() -> (tempfile::TempDir, Vec<u8>, Vec<common::Written>) {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::ResultOptions::deterministic();
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 256;
     let (done, written) = common::write(root.path(), 2000, 41, o);
     let bytes = std::fs::read(&done.events[0].path).expect("read");
@@ -73,11 +73,11 @@ fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
     }
 }
 
-/// The pieces of a result whose second piece's describe blocks are damaged where `pick` says, the clean read, and
+/// The pieces of a run whose second piece's describe blocks are damaged where `pick` says, the clean read, and
 /// the damage each flipped byte made.
 fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexEntry>) -> DamagedDescribe {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::ResultOptions::deterministic();
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 200;
     o.cut.chunks = 5;
     let (done, written) = common::write(root.path(), 2000, 43, o);

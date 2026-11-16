@@ -1,40 +1,40 @@
-//! [ResultWriter]: one producer run written as a result folder, by a write handle per track.
+//! [RunWriter]: one producer run written as a run folder, by a write handle per track.
 //!
-//! The result writer adds clocks, maps and tracks and hands out a handle per track: an [EventsWriter] for an events
+//! The run writer adds clocks, maps and tracks and hands out a handle per track: an [EventsWriter] for an events
 //! track, a [SeriesWriter] for a series. Each handle owns its track's open chunk and is used from its own thread, so
-//! worker threads write their tracks at the same time. A handle dropped goes back to the result
-//! ([ResultWriter::events], [ResultWriter::series] take it again); the result finishes once every handle is back.
+//! worker threads write their tracks at the same time. A handle dropped goes back to the run
+//! ([RunWriter::events], [RunWriter::series] take it again); the run finishes once every handle is back.
 //!
 //! The event and span tracks and every series without a chain of its own go into one chain of tape pieces, the
-//! shared chain `events/<seq>.wwt`. A series whose declared rate reaches [ResultOptions::own_chain_bytes_per_s] (or
+//! shared chain `events/<seq>.wwt`. A series whose declared rate reaches [RunOptions::own_chain_bytes_per_s] (or
 //! that asks for it, [SeriesChain]) gets a chain of its own, `<track id>/<seq>.wwt`, whose chunk payloads are aligned
 //! to 4 KiB. Each piece starts with a piece head and its chain's whole describe set (producer, bundles, clocks, maps,
 //! the chain's tracks, run record, manifest), holds sealed chunks with their summaries, and ends with ww_tape's final
 //! index, finish block and tail. Between piece heads a chain writes only what was added to the describe records since
-//! it last wrote: a track added to a result of 10 000 costs its own definition, not the set again.
+//! it last wrote: a track added to a run of 10 000 costs its own definition, not the set again.
 //!
 //! Locks. The shared chain, the describe records, the item trees and the summaries of shared series are behind one
 //! lock, taken for a seal: the chunk is encoded before it, and in it written with its summaries. A track's open chunk
 //! is behind its own short lock ([LiveTrack](crate::LiveTrack)), the one lock a reader waits for. A series with its
 //! own chain takes the shared lock only when the describe records changed. The live log's waiting records are behind a
 //! leaf lock, taken inside a track's lock (a logged item goes in with the item) and inside the shared one (written
-//! before a chunk); nothing else is taken while it is held. A backfill result is made under its slot's lock, which
+//! before a chunk); nothing else is taken while it is held. A backfill run is made under its slot's lock, which
 //! takes the shared lock to copy the clocks. With the live log on, a push that finds the log due writes it under the
 //! shared lock, so it may wait behind another track's seal or cut; without it, a push takes the shared lock only to
 //! seal its own chunk.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
-//! puts it. The oldest [ResultOptions::chunk_items] items are sealed into a chunk once the open chunk holds
-//! [ResultOptions::window] more, or its payload [ResultOptions::chunk_bytes] bytes (time-storage Q27). An item that
-//! starts before the newest sealed item is late: it goes to a backfill result of this one (A9), made when the first
-//! late item comes, whose run record names this result as its input. A series track's samples are sealed at
-//! [ResultOptions::chunk_bytes] bytes of values, and at every [SeriesSegment](ww_tape::SeriesSegment): a gap, a
+//! puts it. The oldest [RunOptions::chunk_items] items are sealed into a chunk once the open chunk holds
+//! [RunOptions::window] more, or its payload [RunOptions::chunk_bytes] bytes (time-storage Q27). An item that
+//! starts before the newest sealed item is late: it goes to a backfill run of this one (A9), made when the first
+//! late item comes, whose run record names this run as its input. A series track's samples are sealed at
+//! [RunOptions::chunk_bytes] bytes of values, and at every [SeriesSegment](ww_tape::SeriesSegment): a gap, a
 //! restart or a change of scale. A segment is a record of the track, repeated in every later whole describe set, so
-//! each piece holds the segment its samples are in. A piece is cut before a chunk by [ResultOptions::cut]. Each piece
+//! each piece holds the segment its samples are in. A piece is cut before a chunk by [RunOptions::cut]. Each piece
 //! carries the summaries of its own items, so a piece reads alone and a chain whose first pieces were deleted keeps its
 //! summaries.
 //!
-//! In deterministic mode ([ResultOptions::deterministic]) the same calls in the same order give the same bytes: the
+//! In deterministic mode ([RunOptions::deterministic]) the same calls in the same order give the same bytes: the
 //! nonce is 0, chunks and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
 //! The calls may come from several threads, in turns: the order of the calls fixes the bytes, not the thread making
 //! them. Handles written from several threads at once interleave their chunks as the threads run, so their bytes
@@ -45,7 +45,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{InputReadOwned, ResultId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::summary::{EventTree, SeriesStart};
@@ -55,8 +55,8 @@ use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError, io};
 use crate::events::{EventTrack, EventsWriter};
-use crate::layout::ResultDir;
-use crate::live::{LiveResult, LogAt, PieceLoc};
+use crate::layout::RunDir;
+use crate::live::{LiveRun, LogAt, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
@@ -69,20 +69,20 @@ pub const CHUNK_BYTES_DEFAULT: usize = 1 << 20;
 pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
 /// Chain number of the shared chain in its piece ids; a series chain's is its track id.
 pub(crate) const EVENTS_CHAIN: u64 = 0;
-/// Default of [ResultOptions::window]: items an events track keeps open past a full chunk, for items that come out
+/// Default of [RunOptions::window]: items an events track keeps open past a full chunk, for items that come out
 /// of order (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
-/// Most backfill results below a result: a late item of the deepest is refused ([ItemRule::TooLate](crate::ItemRule)).
+/// Most backfill runs below a run: a late item of the deepest is refused ([ItemRule::TooLate](crate::ItemRule)).
 pub const BACKFILL_DEPTH_MAX: u8 = 4;
-/// Default of [ResultOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
+/// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
-/// Default of [ResultOptions::own_chains_max].
+/// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
 
-/// How a [ResultWriter] writes.
+/// How a [RunWriter] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultOptions {
-    /// The result id's nonce: 0 in deterministic mode, else unique to the writer ([ResultOptions::live]).
+pub struct RunOptions {
+    /// The run id's nonce: 0 in deterministic mode, else unique to the writer ([RunOptions::live]).
     pub nonce: u64,
     pub sync: SyncPolicy,
     pub index: IndexPolicy,
@@ -107,10 +107,10 @@ pub struct ResultOptions {
     pub own_chains_max: u32,
 }
 
-impl ResultOptions {
+impl RunOptions {
     /// Same calls, same bytes: nonce 0, checkpoints and cuts by bytes only.
     pub fn deterministic() -> Self {
-        ResultOptions {
+        RunOptions {
             nonce: 0,
             sync: SyncPolicy::default(),
             index: IndexPolicy::default(),
@@ -129,7 +129,7 @@ impl ResultOptions {
     /// As [Self::deterministic] with a nonce unique to this writer, so two machines running the same record make two
     /// ids (R4), and slow tracks logged within [LIVE_LATENCY_DEFAULT](crate::livelog::LIVE_LATENCY_DEFAULT).
     pub fn live() -> Self {
-        ResultOptions {
+        RunOptions {
             nonce: unique_nonce(),
             live_log: Some(LiveLog::default()),
             ..Self::deterministic()
@@ -140,7 +140,7 @@ impl ResultOptions {
 /// Which chain a series track's chunks go to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SeriesChain {
-    /// Its own chain when its declared rate reaches [ResultOptions::own_chain_bytes_per_s], else the shared one.
+    /// Its own chain when its declared rate reaches [RunOptions::own_chain_bytes_per_s], else the shared one.
     #[default]
     Auto,
     /// A chain of its own: aligned chunks read in place, one more open file while written.
@@ -158,24 +158,24 @@ pub(crate) fn unique_nonce() -> u64 {
     h.finish()
 }
 
-/// The run record of the backfill result of result `parent`, whose run record is `run`.
-fn backfill_run(run: &RunRecordOwned, parent: ResultId) -> RunRecordOwned {
+/// The run record of the backfill run of run `parent`, whose run record is `run`.
+fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwned {
     let mut run = run.clone();
-    run.inputs.push(InputReadOwned { result: parent, tracks: Vec::new() });
+    run.inputs.push(InputReadOwned { run: parent, tracks: Vec::new() });
     run
 }
 
-/// What a finished or aborted result is.
+/// What a finished or aborted run is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultFinished {
-    pub dir: ResultDir,
+pub struct RunFinished {
+    pub dir: RunDir,
     pub state: FinishState,
     /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
     pub events: Vec<Finished>,
     /// The pieces of each series chain of its own, in order, by track id.
     pub series: BTreeMap<TrackId, Vec<Finished>>,
-    /// The result late items went to, when there were any.
-    pub backfill: Option<Box<ResultFinished>>,
+    /// The run late items went to, when there were any.
+    pub backfill: Option<Box<RunFinished>>,
 }
 
 /// A sticky track's newest record, which every whole describe set of its chain repeats.
@@ -195,7 +195,7 @@ pub(crate) struct SharedSeries {
 /// What the shared lock guards: the shared chain and everything a seal or a cut of it touches.
 pub(crate) struct Core {
     pub describe: DescribeState,
-    /// Clocks and maps in the order added, for a backfill result
+    /// Clocks and maps in the order added, for a backfill run
     pub clocks: Vec<Clock>,
     pub maps: Vec<ClockMap>,
     pub chain: Chain,
@@ -288,22 +288,22 @@ pub(crate) enum Parked {
     Dead,
 }
 
-/// Where a track's writer is kept while no handle holds it: taken out by a handle, locked while the result seals it.
+/// Where a track's writer is kept while no handle holds it: taken out by a handle, locked while the run seals it.
 type Slot = Arc<Mutex<Option<Parked>>>;
 
 fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
     slot.lock().expect("a writer that panicked sealing a parked track leaves it in no state to trust")
 }
 
-/// What a result's handles share, see the [module docs](self).
+/// What a run's handles share, see the [module docs](self).
 pub(crate) struct Shared {
-    pub dir: ResultDir,
-    pub options: ResultOptions,
+    pub dir: RunDir,
+    pub options: RunOptions,
     run: RunRecordOwned,
-    /// How many backfill results this one is below
+    /// How many backfill runs this one is below
     pub depth: u8,
     /// What readers in this process see
-    pub live: Arc<LiveResult>,
+    pub live: Arc<LiveRun>,
     core: Mutex<Core>,
     /// Live log records not written yet: a leaf lock
     log: Mutex<LogWriter>,
@@ -313,7 +313,7 @@ pub(crate) struct Shared {
     backfill: Mutex<Option<Arc<Shared>>>,
     /// Each track's slot, by number: its writer while no handle holds it
     parked: Mutex<BTreeMap<u32, Slot>>,
-    /// The result was finished or aborted: a handle still out refuses every call
+    /// The run was finished or aborted: a handle still out refuses every call
     pub ended: AtomicBool,
 }
 
@@ -335,7 +335,7 @@ impl Shared {
         map.iter().map(|(n, s)| (*n, Arc::clone(s))).collect()
     }
 
-    /// Refused once the result ended.
+    /// Refused once the run ended.
     pub fn check_open(&self) -> Result<(), StoreError> {
         if self.ended.load(Ordering::Acquire) {
             return Err(StoreError::Refused(Refused::Ended));
@@ -363,24 +363,24 @@ impl Shared {
         Ok(())
     }
 
-    /// Track `number`'s writer goes back to the result.
+    /// Track `number`'s writer goes back to the run.
     pub fn park(&self, number: u32, t: Parked) {
         *lock_slot(&self.slot(number)) = Some(t);
     }
 
-    /// The backfill result, made now when there is none. Refused below [BACKFILL_DEPTH_MAX].
+    /// The backfill run, made now when there is none. Refused below [BACKFILL_DEPTH_MAX].
     pub fn backfill(&self) -> Result<Arc<Shared>, StoreError> {
         let mut slot = self.backfill.lock().expect("no panic holds the backfill slot");
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
         let run = backfill_run(&self.run, self.dir.id());
-        let root = self.dir.path().parent().expect("a result folder is under its root").to_path_buf();
+        let root = self.dir.path().parent().expect("a run folder is under its root").to_path_buf();
         let (clocks, maps) = {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = ResultWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
+        let b = RunWriter::create_at(&root, &run, self.options.clone(), self.depth + 1)?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -398,8 +398,8 @@ impl Shared {
         Ok(Arc::clone(&b.shared))
     }
 
-    /// Add a clock to this result and to its backfill results; returns its number. The backfill slot is held
-    /// throughout, so a backfill result made meanwhile gets the clock once.
+    /// Add a clock to this run and to its backfill runs; returns its number. The backfill slot is held
+    /// throughout, so a backfill run made meanwhile gets the clock once.
     fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
         let slot = self.backfill.lock().expect("no panic holds the backfill slot");
         let n = {
@@ -415,7 +415,7 @@ impl Shared {
         Ok(n)
     }
 
-    /// Add a map to this result and to its backfill results, as [Self::add_clock].
+    /// Add a map to this run and to its backfill runs, as [Self::add_clock].
     fn add_map(&self, map: &ClockMap) -> Result<(), StoreError> {
         let slot = self.backfill.lock().expect("no panic holds the backfill slot");
         {
@@ -430,7 +430,7 @@ impl Shared {
         Ok(())
     }
 
-    /// The backfill result, when there is one.
+    /// The backfill run, when there is one.
     fn backfill_now(&self) -> Option<Arc<Shared>> {
         self.backfill.lock().expect("no panic holds the backfill slot").clone()
     }
@@ -459,7 +459,7 @@ impl Shared {
         Ok(id)
     }
 
-    /// The writer of track `number` taken from its slot, waiting while the result seals it; None when a handle holds
+    /// The writer of track `number` taken from its slot, waiting while the run seals it; None when a handle holds
     /// it, it is dead, or `want` refuses it (it is put back then).
     fn take<H>(&self, number: u32, want: impl FnOnce(Parked) -> Result<H, Parked>) -> Option<H> {
         self.check_open().ok()?;
@@ -490,7 +490,7 @@ impl Shared {
         })
     }
 
-    /// Whether the result has a track numbered `number`.
+    /// Whether the run has a track numbered `number`.
     pub fn has_track(&self, number: u32) -> bool {
         self.core().describe.has_track(number)
     }
@@ -526,10 +526,10 @@ impl Shared {
         Ok(())
     }
 
-    /// Seal everything and end the result in `state`, `reason` in every chain's describe records when aborted.
+    /// Seal everything and end the run in `state`, `reason` in every chain's describe records when aborted.
     /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
     /// with what it sealed and refuses every later call.
-    fn end(&self, state: FinishState, reason: Option<&str>) -> Result<ResultFinished, StoreError> {
+    fn end(&self, state: FinishState, reason: Option<&str>) -> Result<RunFinished, StoreError> {
         self.check_open()?;
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
         let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
@@ -575,44 +575,44 @@ impl Shared {
         }
         let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
         let events = chain.finish(state)?;
-        Ok(ResultFinished { dir: self.dir.clone(), state, events, series, backfill })
+        Ok(RunFinished { dir: self.dir.clone(), state, events, series, backfill })
     }
 }
 
-/// Writes one producer run as a result folder, see the [module docs](self).
-pub struct ResultWriter {
+/// Writes one producer run as a run folder, see the [module docs](self).
+pub struct RunWriter {
     shared: Arc<Shared>,
 }
 
-impl ResultWriter {
-    /// Start the result of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
-    /// the describe set. Refused when the result's folder is there already.
-    pub fn create(root: &Path, run: &RunRecordOwned, options: ResultOptions) -> Result<Self, StoreError> {
+impl RunWriter {
+    /// Start the run of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
+    /// the describe set. Refused when the run's folder is there already.
+    pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         Self::create_at(root, run, options, 0)
     }
 
-    /// The ids of the result of `run` and of each backfill result it may get, deepest last: what a store claims
+    /// The ids of the run of `run` and of each backfill run it may get, deepest last: what a store claims
     /// before anything of them is on disk.
-    pub(crate) fn ids_of(run: &RunRecordOwned, options: &ResultOptions) -> Result<Vec<ResultId>, StoreError> {
+    pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions) -> Result<Vec<RunId>, StoreError> {
         let mut run = run.clone();
         let mut ids = Vec::with_capacity(usize::from(BACKFILL_DEPTH_MAX) + 1);
         for _ in 0..=BACKFILL_DEPTH_MAX {
             run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            let id = run.result_id(options.nonce).expect("the record encodes, checked above");
+            let id = run.run_id(options.nonce).expect("the record encodes, checked above");
             ids.push(id);
             run = backfill_run(&run, id);
         }
         Ok(ids)
     }
 
-    fn create_at(root: &Path, run: &RunRecordOwned, options: ResultOptions, depth: u8) -> Result<Self, StoreError> {
+    fn create_at(root: &Path, run: &RunRecordOwned, options: RunOptions, depth: u8) -> Result<Self, StoreError> {
         run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let id: ResultId = run.result_id(options.nonce).expect("the record encodes, checked above");
-        let dir = ResultDir::new(root, id);
+        let id: RunId = run.run_id(options.nonce).expect("the record encodes, checked above");
+        let dir = RunDir::new(root, id);
         match std::fs::create_dir(dir.path()) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
-            Err(e) => return Err(io("creating the result folder", dir.path())(e)),
+            Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
         let made = Self::start_in(dir.clone(), run, options, depth);
         if made.is_err() {
@@ -622,12 +622,12 @@ impl ResultWriter {
         made
     }
 
-    /// Start the result in its folder `dir`, just made.
-    fn start_in(dir: ResultDir, run: &RunRecordOwned, options: ResultOptions, depth: u8) -> Result<Self, StoreError> {
+    /// Start the run in its folder `dir`, just made.
+    fn start_in(dir: RunDir, run: &RunRecordOwned, options: RunOptions, depth: u8) -> Result<Self, StoreError> {
         let id = dir.id();
         let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()))?;
         let chain = Chain::create(dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
-        let piece = Arc::new(PieceLoc { result: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
+        let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {
             describe,
             clocks: Vec::new(),
@@ -646,7 +646,7 @@ impl ResultWriter {
             options,
             run: run.clone(),
             depth,
-            live: LiveResult::new(id),
+            live: LiveRun::new(id),
             describe_len: AtomicUsize::new(core.describe.len()),
             core: Mutex::new(core),
             log: Mutex::default(),
@@ -654,28 +654,28 @@ impl ResultWriter {
             parked: Mutex::default(),
             ended: AtomicBool::new(false),
         };
-        Ok(ResultWriter { shared: Arc::new(shared) })
+        Ok(RunWriter { shared: Arc::new(shared) })
     }
 
-    /// Drop a result just made and remove its folder: a later try makes it again.
+    /// Drop a run just made and remove its folder: a later try makes it again.
     pub(crate) fn discard(self) {
         let path = self.shared.dir.path().to_path_buf();
         drop(self);
         std::fs::remove_dir_all(&path).ok();
     }
 
-    /// The result's folder.
-    pub fn dir(&self) -> &ResultDir {
+    /// The run's folder.
+    pub fn dir(&self) -> &RunDir {
         &self.shared.dir
     }
 
-    /// The result as readers in this process see it while it is written ([LiveResult::snapshot]).
-    pub fn live(&self) -> Arc<LiveResult> {
+    /// The run as readers in this process see it while it is written ([LiveRun::snapshot]).
+    pub fn live(&self) -> Arc<LiveRun> {
         Arc::clone(&self.shared.live)
     }
 
-    /// Add a clock; returns its number in the result's files, which [TrackDefOwned::clock] names. Refused when a
-    /// clock with its key was added before. A backfill result made before gets it too.
+    /// Add a clock; returns its number in the run's files, which [TrackDefOwned::clock] names. Refused when a
+    /// clock with its key was added before. A backfill run made before gets it too.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
         self.shared.add_clock(clock)
     }
@@ -724,27 +724,27 @@ impl ResultWriter {
         self.shared.tick()
     }
 
-    /// Seal the open chunk of every track no handle holds (and the backfill result's), so their items and samples are
+    /// Seal the open chunk of every track no handle holds (and the backfill run's), so their items and samples are
     /// in the files: a live writer's flush. A handle seals its own track ([EventsWriter::seal], [SeriesWriter::seal]).
     pub fn seal_all(&self) -> Result<(), StoreError> {
         self.shared.seal_parked()
     }
 
-    /// Seal everything and end the result as complete: every piece of every chain finished, the last ones renamed to
+    /// Seal everything and end the run as complete: every piece of every chain finished, the last ones renamed to
     /// their final names. The writer refuses every call after.
     ///
     /// # Errors
     ///
     /// [Refused::TrackHeld] while a handle is out, and nothing changes: drop the handles and call again, or
     /// [Self::abort].
-    pub fn finish(&mut self) -> Result<ResultFinished, StoreError> {
+    pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
         self.shared.end(FinishState::Complete, None)
     }
 
-    /// Seal everything written so far and end the result as aborted, with `reason` in every chain's describe records.
+    /// Seal everything written so far and end the run as aborted, with `reason` in every chain's describe records.
     /// Handles still out keep only what they sealed (a series with a chain of its own leaves it unfinished) and refuse
     /// every later call with [Refused::Ended].
-    pub fn abort(&mut self, reason: &str) -> Result<ResultFinished, StoreError> {
+    pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
         self.shared.end(FinishState::Aborted, Some(reason))
     }
 }

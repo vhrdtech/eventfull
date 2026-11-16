@@ -1,15 +1,15 @@
 //! A piece file cut at every byte reads its longest good prefix: every chunk that lies wholly before the cut, for
 //! events and series chains.
 
-use eventfull_store::{ChainReader, ReadMode, ResultOptions, StoreError, default_codec};
+use eventfull_store::{ChainReader, ReadMode, RunOptions, StoreError, default_codec};
 use eventfull_time::Tick;
 use ww_tape::Element;
 
 use crate::common::{self, Written};
 use crate::series::{V_START, id, voltage, wave_i32};
 
-fn options() -> eventfull_store::ResultOptions {
-    let mut o = eventfull_store::ResultOptions::deterministic();
+fn options() -> eventfull_store::RunOptions {
+    let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 16;
     // chunks sealed as soon as they are full, so a short write still makes several
     o.window = 0;
@@ -104,7 +104,7 @@ fn the_last_piece_of_a_chain_cut_at_every_byte() {
 #[test]
 fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.chunk_bytes = 256;
     o.embed_bundles = false;
     o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
@@ -142,7 +142,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
 #[test]
 fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut o = ResultOptions::deterministic();
+    let mut o = RunOptions::deterministic();
     o.chunk_bytes = 256;
     o.embed_bundles = false;
     o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };

@@ -1,4 +1,4 @@
-//! eventfull_store's tests: results written to scratch folders and read back.
+//! eventfull_store's tests: runs written to scratch folders and read back.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod chains;
@@ -10,8 +10,8 @@ mod handles;
 mod live;
 mod livelog;
 mod procs;
-mod results;
 mod round_trip;
+mod runs;
 mod salvage;
 mod series;
 mod store;

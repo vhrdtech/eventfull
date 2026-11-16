@@ -1,12 +1,12 @@
-//! A result while it is written: what readers in the writer's process see of it, without the writer's help.
+//! A run while it is written: what readers in the writer's process see of it, without the writer's help.
 //!
-//! Each events track of a [ResultWriter](crate::ResultWriter) keeps its open chunk in a [LiveTrack]: items not yet
+//! Each events track of a [RunWriter](crate::RunWriter) keeps its open chunk in a [LiveTrack]: items not yet
 //! sealed, sorted by start, behind a short lock. A sealed chunk is written to its piece first and then, in one short
 //! critical section, leaves the open chunk and joins the track's list of sealed chunks, so a reader sees every item
-//! exactly once. [LiveResult::snapshot] takes each track's lock once: it copies the list of sealed chunks (shared
+//! exactly once. [LiveRun::snapshot] takes each track's lock once: it copies the list of sealed chunks (shared
 //! segments, not the chunks) and the open chunk (shared until the track changes). It takes the tracks no writer holds
 //! first, without waiting ([LiveTrack::try_snapshot]), and waits only for the busy ones, each for its open-chunk lock
-//! alone; the encoding and writing of a seal happen outside that lock. Queries on a [ResultSnapshot] take
+//! alone; the encoding and writing of a seal happen outside that lock. Queries on a [RunSnapshot] take
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache] of chunk bytes as read.
 
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use eventfull_core::{LiveLogMark, ResultId, TrackId};
+use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::TickSpan;
 use ww_tape::{Block, ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
 
@@ -34,7 +34,7 @@ pub const CHUNK_CACHE_BYTES_DEFAULT: usize = 64 << 20;
 /// A piece of a chain: its folder and number; its file is `<seq>.wwt` once finished, `<seq>.wwt.partial` before.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PieceLoc {
-    pub result: ResultId,
+    pub run: RunId,
     /// The chain's number: 0 for the events chain, the track id for a series chain.
     pub chain: u64,
     pub dir: PathBuf,
@@ -234,7 +234,7 @@ struct TrackState {
     sealing: usize,
 }
 
-/// The live log of a result as a track's writer and its ticker reach it: the waiting records and the time now.
+/// The live log of a run as a track's writer and its ticker reach it: the waiting records and the time now.
 pub(crate) struct LogAt<'a> {
     pub log: &'a Mutex<LogWriter>,
     pub now: Duration,
@@ -248,14 +248,14 @@ impl LogAt<'_> {
     }
 }
 
-/// One events track of a result being written, see the [module docs](self).
+/// One events track of a run being written, see the [module docs](self).
 #[derive(Debug)]
 pub struct LiveTrack {
     pub def: TrackDefOwned,
     pub id: TrackId,
     kind: EventsDef,
     state: Mutex<TrackState>,
-    /// Its result's hub, raised after each change
+    /// Its run's hub, raised after each change
     notify: Arc<Notify>,
 }
 
@@ -467,36 +467,36 @@ impl TrackSnapshot {
     }
 }
 
-/// A result as a snapshot holds it.
+/// A run as a snapshot holds it.
 #[derive(Debug, Clone)]
-pub struct ResultSnapshot {
-    pub result: ResultId,
+pub struct RunSnapshot {
+    pub run: RunId,
     /// Events tracks by id.
     pub tracks: BTreeMap<TrackId, TrackSnapshot>,
-    /// The result late items of this one went to, while it is written.
-    pub backfill: Option<Box<ResultSnapshot>>,
+    /// The run late items of this one went to, while it is written.
+    pub backfill: Option<Box<RunSnapshot>>,
 }
 
-/// A result being written, as its readers in the writer's process see it.
+/// A run being written, as its readers in the writer's process see it.
 #[derive(Debug)]
-pub struct LiveResult {
-    pub result: ResultId,
+pub struct LiveRun {
+    pub run: RunId,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
-    backfill: Mutex<Option<Arc<LiveResult>>>,
+    backfill: Mutex<Option<Arc<LiveRun>>>,
     notify: Arc<Notify>,
 }
 
-impl LiveResult {
-    pub(crate) fn new(result: ResultId) -> Arc<Self> {
-        Arc::new(LiveResult {
-            result,
+impl LiveRun {
+    pub(crate) fn new(run: RunId) -> Arc<Self> {
+        Arc::new(LiveRun {
+            run,
             tracks: Mutex::default(),
             backfill: Mutex::default(),
             notify: Arc::default(),
         })
     }
 
-    /// A new track of this result, raising its hub at each change.
+    /// A new track of this run, raising its hub at each change.
     pub(crate) fn add_track(&self, def: TrackDefOwned, kind: EventsDef, id: TrackId) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             def,
@@ -510,10 +510,10 @@ impl LiveResult {
         t
     }
 
-    /// `b` takes this result's late items from now on; the store this result is written in journals its start.
-    pub(crate) fn set_backfill(&self, b: Arc<LiveResult>) -> Result<(), StoreError> {
+    /// `b` takes this run's late items from now on; the store this run is written in journals its start.
+    pub(crate) fn set_backfill(&self, b: Arc<LiveRun>) -> Result<(), StoreError> {
         if let Some(a) = self.notify.attached() {
-            a.registry.backfill_started(b.result)?;
+            a.registry.backfill_started(b.run)?;
             b.attach(a.clone());
         }
         *self.backfill.lock().expect("no panic holds the backfill") = Some(b);
@@ -521,7 +521,7 @@ impl LiveResult {
         Ok(())
     }
 
-    /// Tell the store `to` of every change of this result and its backfill results from now on.
+    /// Tell the store `to` of every change of this run and its backfill runs from now on.
     pub(crate) fn attach(&self, to: Attached) {
         let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
         if let Some(b) = backfill {
@@ -536,8 +536,8 @@ impl LiveResult {
         out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
     }
 
-    /// The result late items of this one go to, once there is one.
-    pub(crate) fn backfill(&self) -> Option<Arc<LiveResult>> {
+    /// The run late items of this one go to, once there is one.
+    pub(crate) fn backfill(&self) -> Option<Arc<LiveRun>> {
         self.backfill.lock().expect("no panic holds the backfill").clone()
     }
 
@@ -548,7 +548,7 @@ impl LiveResult {
 
     /// Every track as it is now. Tracks whose writer doesn't hold them are taken first, without waiting; then each
     /// busy one, waiting only for its writer's short open-chunk lock. One track's lock at a time.
-    pub fn snapshot(&self) -> ResultSnapshot {
+    pub fn snapshot(&self) -> RunSnapshot {
         let (mut snap, busy) = self.snapshot_ready();
         for t in busy {
             snap.tracks.insert(t.id, t.snapshot());
@@ -557,9 +557,9 @@ impl LiveResult {
     }
 
     /// Every track whose writer doesn't hold it now, without waiting, and the busy ones: a reader takes these later
-    /// ([LiveTrack::snapshot], [LiveTrack::try_snapshot]) or draws them from its last snapshot. The backfill result's
+    /// ([LiveTrack::snapshot], [LiveTrack::try_snapshot]) or draws them from its last snapshot. The backfill run's
     /// tracks are all taken, waiting where busy.
-    pub fn snapshot_ready(&self) -> (ResultSnapshot, Vec<Arc<LiveTrack>>) {
+    pub fn snapshot_ready(&self) -> (RunSnapshot, Vec<Arc<LiveTrack>>) {
         let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
         let mut tracks = BTreeMap::new();
         let mut busy = Vec::new();
@@ -571,8 +571,8 @@ impl LiveResult {
                 None => busy.push(t),
             }
         }
-        let snap = ResultSnapshot {
-            result: self.result,
+        let snap = RunSnapshot {
+            run: self.run,
             tracks,
             backfill: backfill.map(|b| Box::new(b.snapshot())),
         };
@@ -589,7 +589,7 @@ pub struct ChunkCache {
 }
 
 /// A chunk's place, as the cache keys it.
-type ChunkKey = (ResultId, u64, u64, u64);
+type ChunkKey = (RunId, u64, u64, u64);
 
 #[derive(Debug, Default)]
 struct CacheInner {
@@ -654,7 +654,7 @@ impl ChunkCache {
     /// The bytes of chunk `c`'s block, read from its piece unless cached; None when they are not a good block (one
     /// longer than a block can be is not read).
     pub fn chunk(&self, c: &ChunkLoc) -> Result<Option<Arc<[u8]>>, StoreError> {
-        let key = (c.piece.result, c.piece.chain, c.piece.seq, c.offset);
+        let key = (c.piece.run, c.piece.chain, c.piece.seq, c.offset);
         if let Some(bytes) = self.lock().hit(&key) {
             return Ok(Some(bytes));
         }
@@ -679,7 +679,7 @@ mod tests {
 
     fn piece() -> Arc<PieceLoc> {
         Arc::new(PieceLoc {
-            result: ResultId { record: [1; 16], nonce: 0 },
+            run: RunId { record: [1; 16], nonce: 0 },
             chain: 0,
             dir: PathBuf::from("/nonexistent"),
             seq: 0,
@@ -716,8 +716,8 @@ mod tests {
             sticky: false,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         };
-        let result = LiveResult::new(ResultId { record: [1; 16], nonce: 0 });
-        let t = result.add_track(def, EventsDef::INSTANTS, TrackId(1));
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1));
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
             log: &log,
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn a_chunk_two_readers_read_is_held_and_counted_once() {
         let mut c = CacheInner::default();
-        let key = (piece().result, 0, 0, 0);
+        let key = (piece().run, 0, 0, 0);
         let first = c.insert(key, Arc::from(vec![1u8; 10]), 100);
         let second = c.insert(key, Arc::from(vec![2u8; 10]), 100);
         assert_eq!(second, first, "the first reader's bytes are kept");
@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn the_least_recently_used_chunk_goes_first() {
         let mut c = CacheInner::default();
-        let key = |n| (piece().result, 0, 0, n);
+        let key = |n| (piece().run, 0, 0, n);
         c.insert(key(1), Arc::from(vec![0u8; 10]), 20);
         c.insert(key(2), Arc::from(vec![0u8; 10]), 20);
         assert!(c.hit(&key(1)).is_some());

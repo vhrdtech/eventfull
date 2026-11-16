@@ -2,7 +2,7 @@
 //!
 //! A [ChainReader](crate::ChainReader) asks its [PieceSources] for a piece's bytes each time it reads them and keeps
 //! none open itself. [PieceFiles] are the files of one chain folder: they are opened through [OpenFiles], a bounded
-//! set of open files that the chains of a result share, so a result of many chains and many pieces holds at most
+//! set of open files that the chains of a run share, so a run of many chains and many pieces holds at most
 //! [OpenFiles::max_open] files open, plus one for each read in progress on another thread. [PieceBytes] are pieces
 //! already in memory.
 
@@ -16,7 +16,7 @@ use ww_tape::ByteSource;
 
 use crate::error::{StoreError, io};
 
-/// Default of [OpenFiles::max_open]: files a result's readers keep open at once.
+/// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
 pub const OPEN_FILES_MAX: NonZeroUsize = NonZeroUsize::new(64).expect("64 is not 0");
 
 /// The pieces of one chain: a count of sources, each opened when it is read.
@@ -81,7 +81,7 @@ impl ByteSource for PieceFile {
     }
 }
 
-/// A bounded set of open piece files, the least recently read closed first; shared by the chains of a result.
+/// A bounded set of open piece files, the least recently read closed first; shared by the chains of a run.
 #[derive(Debug)]
 pub struct OpenFiles {
     max_open: usize,

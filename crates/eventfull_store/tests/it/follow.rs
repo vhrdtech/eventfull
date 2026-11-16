@@ -1,8 +1,8 @@
-//! A result followed from its files while it grows: what a reader in another process sees.
+//! A run followed from its files while it grows: what a reader in another process sees.
 
 use std::path::Path;
 
-use eventfull_store::{EventItem, OpenFiles, ReadMode, ResultDir, ResultFollower, ResultReader};
+use eventfull_store::{EventItem, OpenFiles, ReadMode, RunDir, RunFollower, RunReader};
 use eventfull_time::Tick;
 use ww_tape::FinishState;
 
@@ -12,7 +12,7 @@ fn files() -> std::sync::Arc<OpenFiles> {
     OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4"))
 }
 
-fn followed(f: &ResultFollower) -> Vec<EventItem> {
+fn followed(f: &RunFollower) -> Vec<EventItem> {
     let snap = f.snapshot();
     let Some(t) = snap.tracks.get(&track_id()) else { return Vec::new() };
     let read = t.items(None, &cache()).expect("items");
@@ -27,7 +27,7 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     o.cut.chunks = 3;
     let mut w = writer(root.path(), 11, o);
     let live = w.live();
-    let mut f = ResultFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir(), files());
     assert!(!f.refresh().expect("refresh"), "nothing sealed yet");
     for i in 0..1000i64 {
         w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
@@ -44,14 +44,14 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     let done = w.finish().expect("finish");
     f.refresh().expect("refresh");
     assert_eq!(f.finish(), Some(FinishState::Complete));
-    let r = ResultReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert_eq!(followed(&f), r.events.items(track_id(), None).expect("items").items);
     assert!(f.damage().is_empty(), "{:?}", f.damage());
 }
 
 /// Copy the events chain of `from` into `to` the way a writer grows it: each piece as a partial file, `step` bytes at
 /// a time, renamed once whole; `each` runs after every step.
-fn grow(from: &ResultDir, to: &ResultDir, step: usize, mut each: impl FnMut(usize)) {
+fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
     let src = from.events();
     let dst = to.events();
     std::fs::create_dir_all(&dst).expect("events folder");
@@ -75,7 +75,7 @@ fn grow(from: &ResultDir, to: &ResultDir, step: usize, mut each: impl FnMut(usiz
     }
 }
 
-fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> ResultDir {
+fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     let mut o = options(8, 0);
     o.cut.chunks = chunks_per_piece;
     let mut w = writer(root, seed, o);
@@ -89,15 +89,15 @@ fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> ResultDir {
 fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
     let root = tempfile::tempdir().expect("scratch");
     let from = written(root.path(), 12, 4);
-    let want = ResultReader::open(&from, ReadMode::Prefix)
+    let want = RunReader::open(&from, ReadMode::Prefix)
         .expect("open")
         .events
         .items(track_id(), None)
         .expect("items")
         .items;
     let other = tempfile::tempdir().expect("scratch");
-    let to = ResultDir::new(other.path(), from.id());
-    let mut f = ResultFollower::new(&to, files());
+    let to = RunDir::new(other.path(), from.id());
+    let mut f = RunFollower::new(&to, files());
     let mut seen = 0;
     // 37 bytes: most steps end inside a block
     grow(&from, &to, 37, |_| {
@@ -116,15 +116,15 @@ fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
 fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let root = tempfile::tempdir().expect("scratch");
     let from = written(root.path(), 13, 4);
-    let want = ResultReader::open(&from, ReadMode::Prefix)
+    let want = RunReader::open(&from, ReadMode::Prefix)
         .expect("open")
         .events
         .items(track_id(), None)
         .expect("items")
         .items;
     let other = tempfile::tempdir().expect("scratch");
-    let to = ResultDir::new(other.path(), from.id());
-    let mut f = ResultFollower::new(&to, files());
+    let to = RunDir::new(other.path(), from.id());
+    let mut f = RunFollower::new(&to, files());
     let first = to.events().join(ww_tape::piece::piece_name(0));
     let partial = ww_tape::writer::partial_name(&first);
     let mut broke = false;

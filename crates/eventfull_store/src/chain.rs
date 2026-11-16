@@ -1,4 +1,4 @@
-//! [Chain]: one chain of tape pieces of a result, written over ww_tape's `TapeWriter`.
+//! [Chain]: one chain of tape pieces of a run, written over ww_tape's `TapeWriter`.
 //!
 //! ww_tape's `PieceChain` does the same but has no finish in another state than complete and no query whether a cut
 //! is due before the next chunk; P2401#15nov-2301 adds both, and this module then gives way to it.
@@ -6,13 +6,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use eventfull_core::ResultId;
+use eventfull_core::RunId;
 use ww_tape::piece::piece_name;
 use ww_tape::{ALIGNMENT, CutPolicy, FinishState, Finished, PieceHead, PieceId, PieceIdent, RunTag, Sticky, TapeWriter};
 
 use crate::describe::{DescribeState, Scope};
 use crate::error::{StoreError, io};
-use crate::write::ResultOptions;
+use crate::write::RunOptions;
 
 /// One chain of tape pieces: the piece being written and those before it.
 pub(crate) struct Chain {
@@ -33,9 +33,9 @@ pub(crate) struct Chain {
 }
 
 impl Chain {
-    /// Start chain `number` of result `id` in `dir` (which must not exist) with its first piece: the events chain is
+    /// Start chain `number` of run `id` in `dir` (which must not exist) with its first piece: the events chain is
     /// 0, a series track's chain its track id, so each chain has its own piece ids and run tag.
-    pub(crate) fn create(dir: PathBuf, scope: Scope, id: ResultId, number: u64, options: &ResultOptions) -> Result<Self, StoreError> {
+    pub(crate) fn create(dir: PathBuf, scope: Scope, id: RunId, number: u64, options: &RunOptions) -> Result<Self, StoreError> {
         std::fs::create_dir(&dir).map_err(io("creating a chain folder", &dir))?;
         let mut writer = TapeWriter::create(&dir.join(piece_name(0)), options.sync)?;
         writer.set_index_policy(options.index);
