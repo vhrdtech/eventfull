@@ -612,9 +612,12 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Samples of series track `track` whose indexes are in `range` (all of them for None), as runs of consecutive
     /// samples: a sample missing from the chain (a cut, a lost chunk) ends a run. `T` is the scalar of the track's
-    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which.
+    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which. A chunk whose
+    /// ticks are not what the segments give its samples (a lost block of puts held its segment) is damage too: a
+    /// prefix read stops at it, a salvaging read leaves it out.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
         let (_, shape, _) = self.series_def(track)?;
+        let (timeline, _) = self.series_timeline(track)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
@@ -628,6 +631,15 @@ impl<P: PieceSources> ChainReader<P> {
             let to = c.end_item().min(range.end);
             if from >= to {
                 continue;
+            }
+            let timed = u32::try_from(c.count).ok().and_then(|n| timeline.chunk_ticks(c.first_item, n).ok());
+            if timed != Some((c.first_tick, c.last_tick)) {
+                let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+                let d = Damage { source: at.source, offset: c.offset, len: u64::from(c.len) };
+                match self.mode {
+                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d) }),
+                    ReadMode::Salvage => continue,
+                }
             }
             let block = match self.read_block(c, &mut buf)? {
                 ChunkBlock::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),

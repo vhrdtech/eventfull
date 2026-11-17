@@ -576,3 +576,50 @@ fn set_current_points_every_series_track_at_the_run_in_any_chain() {
         }
     }
 }
+
+#[test]
+fn a_chunk_whose_segment_was_lost_is_damage_never_mistimed_samples() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 7, RunOptions::deterministic());
+    let def = voltage();
+    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.push_samples(10, &wave_i32(100, 1)).expect("samples");
+    let gap = Tick(1_000_000_000);
+    w.series_gap(10, gap).expect("gap");
+    w.push_samples(10, &wave_i32(100, 2)).expect("samples");
+    let done = w.finish().expect("finish");
+    // the series' own chain, one piece
+    let path = &done.series[&id(&def)][0].path;
+    let mut bytes = std::fs::read(path).expect("read");
+    // every block of puts that holds the second segment, its first put and any copy
+    let mut blocks = ww_tape::FileBlocks::new(bytes.as_slice());
+    let mut hit = Vec::new();
+    let mut buf = Vec::new();
+    while let Some(Ok(b)) = blocks.next_block() {
+        let len = b.len();
+        let holds = b.kind == ww_tape::BlockKind::Records
+            && b.is_repeat()
+            && b.decode(&mut buf)
+                .expect("decodes")
+                .records()
+                .filter_map(Result::ok)
+                .any(|r| r.track == 10 && r.at.is_some_and(|t| t.ticks == gap.0));
+        if holds {
+            hit.push((blocks.offset(), len));
+        }
+    }
+    assert!(!hit.is_empty(), "the second segment is put");
+    for (at, len) in &hit {
+        bytes[(*at + *len as u64 / 2) as usize] ^= 0x10;
+    }
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let read = r.samples::<i32>(id(&def), None).expect("samples");
+    let second = r
+        .chunks(id(&def))
+        .iter()
+        .find(|c| c.first_item == 100)
+        .copied()
+        .expect("the second segment's chunk");
+    assert_eq!(read.stopped.map(|d| d.offset), Some(second.offset), "the read stops at the mistimed chunk");
+    assert_eq!(read.runs.iter().map(|r| r.values.len()).sum::<usize>(), 100, "the first segment's samples only");
+}
