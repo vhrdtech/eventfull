@@ -180,3 +180,59 @@ fn a_state_push_of_the_payload_in_force_keeps_its_first_tick() {
     assert_eq!(items, [(10, b"a".to_vec()), (30, b"b".to_vec()), (40, b"a".to_vec())]);
     assert_eq!(r.state_at(id, eventfull_time::Tick(25)).map(|i| i.start), Some(10));
 }
+
+#[test]
+fn a_state_push_of_the_payload_in_force_after_a_cut_adds_no_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 1;
+    o.window = 0;
+    o.cut.chunks = 1;
+    let mut w = common::start(root.path(), 14, o);
+    w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&state).expect("state track");
+    w.push(2, eventfull_time::Tick(10), eventfull_time::Tick(10), 0, b"a").expect("put");
+    for t in [11, 12, 13] {
+        // chunks of one item, a piece each: cuts between the two pushes
+        w.push(1, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, b"x").expect("push");
+    }
+    w.push(2, eventfull_time::Tick(20), eventfull_time::Tick(20), 0, b"a").expect("put");
+    w.push(1, eventfull_time::Tick(21), eventfull_time::Tick(21), 0, b"x").expect("push");
+    let done = w.finish().expect("finish");
+    assert!(done.events.len() > 2, "{} pieces", done.events.len());
+    let id = eventfull_store::describe::track_def_id(&state);
+    let r = common::read_dir(&done.dir.events());
+    let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
+    assert_eq!(items, [(10, b"a".to_vec())]);
+    for f in &done.events {
+        let alone = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("a piece");
+        let starts: Vec<_> = alone.items(id, None).expect("items").items.iter().map(|i| i.start).collect();
+        assert!(starts.iter().all(|s| *s == 10), "{}: {starts:?}", f.path.display());
+    }
+}
+
+#[test]
+fn the_state_in_force_has_the_newest_start_not_the_last_write() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 15, eventfull_store::RunOptions::deterministic());
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&state).expect("state track");
+    for (t, payload) in [(100, b"a"), (50, b"b"), (100, b"c")] {
+        w.push(2, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, payload).expect("put");
+    }
+    let done = w.finish().expect("finish");
+    let r = common::read_dir(&done.dir.events());
+    let id = eventfull_store::describe::track_def_id(&state);
+    let at = |t| r.state_at(id, eventfull_time::Tick(t)).map(|i| i.payload);
+    assert_eq!(at(200), Some(b"c".to_vec()), "the newest start; of two at 100 the last written");
+    assert_eq!(at(70), Some(b"b".to_vec()));
+    assert_eq!(at(10), None);
+}

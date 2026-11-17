@@ -551,10 +551,17 @@ impl<P: PieceSources> ChainReader<P> {
         Some(items)
     }
 
-    /// The item of state events track `track` in force at tick `at`: the newest one written whose start is at most
-    /// `at`. None when there is none, or the track is not a state events track.
+    /// The item of state events track `track` in force at tick `at`: of those starting at or before `at`, the one with
+    /// the newest start, the last written of those with the same start. None when there is none, or the track is not
+    /// a state events track.
     pub fn state_at(&self, track: TrackId, at: Tick) -> Option<EventItem> {
-        self.state_items(track)?.into_iter().rev().find(|i| i.start <= at.0)
+        let mut best: Option<EventItem> = None;
+        for i in self.state_items(track)? {
+            if i.start <= at.0 && best.as_ref().is_none_or(|b| i.start >= b.start) {
+                best = Some(i);
+            }
+        }
+        best
     }
 
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
