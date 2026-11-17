@@ -62,11 +62,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
   Wire `w0.0`, checked by `tests/evolution.rs`.
 - `crates/eventfull_store/` — runs on disk (CORE-19): `layout.rs` (run folder, chain folders, piece files),
-  `describe.rs` (clocks, maps, tracks, run record and abort reason in each chain's describe set, whole or what changed),
+  `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts),
   `write.rs` (`RunWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
   chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk
   directory, items, samples, salvage; `read/series_summaries.rs`: zoomed-out series reads), `sources.rs` (piece files opened while read, a bounded set of open files),
-  `chain.rs` (one chain of pieces), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
+  `chain.rs` (one chain of pieces and its definitions), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
   cache), `follow.rs` (runs another process writes, the watcher), `store.rs` (roots, registration, subscriptions),
   `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the

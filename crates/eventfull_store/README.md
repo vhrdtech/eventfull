@@ -17,7 +17,7 @@ also after a crash or damage.
   threads write their tracks at once, taking the shared chain's lock only to write a sealed chunk. Readers in the
   process (`LiveRun::snapshot`) wait only for a track's short open-chunk lock.
 - Series tracks (`add_series_track`, `push_samples`, `gap`, `rescale`) keep their numbers in their element's type,
-  integers for fixed point, in ww_tape's sample codecs, with their segments as sticky records and summaries per
+  integers for fixed point, in ww_tape's sample codecs, with their segments as state records and summaries per
   piece and segment. A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks,
   `SeriesChain::Own`) gets an aligned chain of its own; the others share the events chain.
 - `ChainReader` reads a chain: pieces found by their tails or checkpoints, ordered and checked as a chain (whole,

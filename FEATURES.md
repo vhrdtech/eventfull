@@ -117,7 +117,7 @@ the note says so.
   set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record as a typed
   item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with ww_tape's
   time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
-  default) sealed by bytes and at every segment (gap, restart, change of scale), segments as sticky records, series
+  default) sealed by bytes and at every segment (gap, restart, change of scale), segments as state records, series
   summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
@@ -166,7 +166,8 @@ the note says so.
   and the track id for a series; blocks carry a `BlockId`; a prefix read takes a piece's describe set from its copy
   when a block of the head's set is damaged (`TapeReader::describe_set`); records are read through `Block::decode`;
   a salvaging walk passes over gaps and stale blocks and lets a replacing copy of a chunk win (`write.rs`,
-  `read.rs`). Floats default to `Codec::ALP` (`series.rs`).
+  `read.rs`). Floats default to `Codec::ALP` (`series.rs`). Sticky records and describe sets are superseded by
+  CORE-74.
 - 📋 **CORE-64 run-single-file**: a writer option that puts a run's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
   and one pass copying each track's blocks into a chain of its own (time-storage Q43).
@@ -371,6 +372,17 @@ the note says so.
   `Store::resolve` finds it again by its start, its place among the open items with that start and a check of its
   end, flags and payload: the `ItemRef` once sealed, a fresh provisional while open, or gone. A sealed late item's
   `ItemRef` names its backfill run, which `Store::item_straightened` resolves after a straighten.
+- 🚧 **CORE-74 tape-format-1**: eventfull_store on ww_tape format 1 (tpm P2555#17nov-1455). Each chain holds the run's
+  ww_tape `Definitions` beside its writer, under the same lock (`chain.rs`); the writer puts a definition before the
+  data that needs it, so a piece holds only the tracks it has data of, with their clocks, maps and bundles. The run
+  record, manifest, notes and abort reason are typed-item puts in every piece. The producer and layout are writer
+  options (own series chains aligned). A series segment is put at its start and before each chunk. An events track
+  with `TrackRepeat::State` puts each item (instants, no flags), and each new piece puts its item in force again;
+  `ChainReader::state_at` reads it. The live log counts on the reserved clock `u32::MAX`; the journal defines its
+  entry type. A prefix read takes each piece's definitions from its index (`TapeReader::definitions_at`) and passes
+  over a bad block of puts as damage (`read.rs`). Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks
+  across cuts and recovery), the whole store suite. Open: live in-process reads take a chunk's offset from ww_tape's
+  `write_chunk` (ww_tape TAPE-2).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
