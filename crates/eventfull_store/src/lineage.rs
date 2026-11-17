@@ -15,10 +15,11 @@
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
-use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_core::{RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
+use crate::item_name::ItemName;
 use crate::timeline::{Covered, Cursor, Hole, Missing, Timeline, TimelineItem, TrackState};
 
 /// Items a join takes from either cursor at a time.
@@ -51,23 +52,15 @@ pub enum Stale {
     RangeUnknown,
 }
 
-/// One item of a join's result: a stable reference, or a provisional one from an open chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct JoinRef {
-    pub item: ItemRef,
-    /// The ordinal may still move: not a stable reference until its chunk is sealed.
-    pub provisional: bool,
-}
-
 /// One step of a [JoinCursor].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JoinBatch {
     /// Pairs of an item of the first run and one of the second that match, found in order of the later start.
-    pub matched: Vec<(JoinRef, JoinRef)>,
+    pub matched: Vec<(ItemName, ItemName)>,
     /// Items of the first run that match none of the second.
-    pub dropped: Vec<JoinRef>,
+    pub dropped: Vec<ItemName>,
     /// Items of the second run that match none of the first.
-    pub added: Vec<JoinRef>,
+    pub added: Vec<ItemName>,
     /// Holes of either run's read: the join is exact only outside them.
     pub holes: Vec<Hole>,
 }
@@ -75,7 +68,7 @@ pub struct JoinBatch {
 /// An item in a join's reach: its ticks, both ends included, and whether it matched.
 struct Active {
     hi: i64,
-    r: JoinRef,
+    r: ItemName,
     hit: bool,
 }
 
@@ -205,7 +198,7 @@ impl Timeline {
 }
 
 /// The refusal of a join of a run that gives nothing.
-fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
+pub(crate) fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
     match m {
         Missing::Gone => RunRefused::NotFound { run },
         Missing::NoTrack => RunRefused::NoTrack { run, track },
@@ -227,14 +220,14 @@ impl Side {
                 None => self.done = true,
             }
         }
-        Ok(self.pulled.front().map(|i| i.item.start))
+        Ok(self.pulled.front().map(|i| i.start))
     }
 }
 
 /// The ticks an item takes, both ends included: an instant its own, a span `[start, end)` up to `end - 1`.
 fn ticks(i: &TimelineItem) -> (i64, i64) {
-    let last = if i.item.end > i.item.start { i.item.end - 1 } else { i.item.start };
-    (i.item.start, last)
+    let last = if i.end > i.start { i.end - 1 } else { i.start };
+    (i.start, last)
 }
 
 impl JoinCursor {
@@ -243,11 +236,6 @@ impl JoinCursor {
     /// [Cursor::next_batch].
     pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<JoinBatch>, StoreError> {
         let mut b = JoinBatch::default();
-        let track = self.track;
-        let r = |i: &TimelineItem| JoinRef {
-            item: ItemRef { run: i.run, track, ordinal: i.item.ordinal },
-            provisional: i.provisional,
-        };
         while !self.finished && b.matched.len() + b.dropped.len() + b.added.len() < max.get() {
             // a side failing ends the batch: what was found comes first, the next call tries the side again
             let heads = self.left.head(&mut b.holes).and_then(|l| Ok((l, self.right.head(&mut b.holes)?)));
@@ -284,7 +272,7 @@ impl JoinCursor {
             };
             prune(&mut mine.active, lo, out_mine, Some(self.slack));
             prune(&mut theirs.active, lo, out_theirs, Some(self.slack));
-            let me = r(&item);
+            let me = item.name;
             let mut hit = false;
             for o in theirs.active.iter_mut() {
                 o.hit = true;
@@ -313,7 +301,7 @@ impl JoinCursor {
 }
 
 /// Let go of the items whose reach ends before `at` (all for `slack` None), the unmatched ones into `out`.
-fn prune(active: &mut Vec<Active>, at: i64, out: &mut Vec<JoinRef>, slack: Option<i64>) {
+fn prune(active: &mut Vec<Active>, at: i64, out: &mut Vec<ItemName>, slack: Option<i64>) {
     active.retain(|a| {
         let keep = slack.is_some_and(|s| a.hi.saturating_add(s) >= at);
         if !keep && !a.hit {

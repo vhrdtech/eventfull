@@ -911,7 +911,7 @@ mod tests {
         let got: Vec<(i64, usize)> = items
             .items
             .iter()
-            .map(|i| (i.item.start, runs.iter().position(|r| *r == i.run).expect("one of the runs")))
+            .map(|i| (i.start, runs.iter().position(|r| *r == i.run()).expect("one of the runs")))
             .collect();
         let want = [
             (0, 0),

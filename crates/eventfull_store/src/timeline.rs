@@ -41,12 +41,13 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{Layer, RunExtentOwned, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{ItemRef, Layer, RunExtentOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::holds::Hold;
+use crate::item_name::{ItemName, ProvisionalItem};
 use crate::journal::Pointers;
 use crate::layout::RunDir;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
@@ -118,16 +119,28 @@ pub struct Covered {
     pub owner: Option<Owner>,
 }
 
-/// One item of the timeline: the run holding it (a layer's run or one of its backfill runs) and the item.
+/// One item of the timeline: its name, the layer it shows in, and what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineItem {
-    pub run: RunId,
-    /// The run of the layer it shows in: `run`, or the run `run` is a backfill run of.
+    /// An [ItemRef](eventfull_core::ItemRef) for an item of a sealed chunk, a provisional name for one still open
+    /// ([crate::item_name]); it names the run holding the item, a layer's run or one of its backfill runs.
+    pub name: ItemName,
+    /// The run of the layer it shows in: the item's run, or the run that is a backfill run of.
     pub layer: RunId,
-    pub item: EventItem,
-    /// From an open chunk: its ordinal may still move, as an item that comes later with an earlier start goes
-    /// before it. Not a stable reference until sealed.
-    pub provisional: bool,
+    pub start: i64,
+    /// The start for an instant.
+    pub end: i64,
+    pub flags: u32,
+    pub payload: Vec<u8>,
+    /// Read from a damaged chunk where its group or payload failed a check: may be wrong.
+    pub suspect: bool,
+}
+
+impl TimelineItem {
+    /// The run holding the item.
+    pub fn run(&self) -> RunId {
+        self.name.run()
+    }
 }
 
 /// Ticks a read gives no items for though a layer owns them.
@@ -316,7 +329,7 @@ impl TimelineTrack {
         }
         holes.sort_by_key(|h| h.span.start());
         Ok(Cursor {
-            _track: Arc::clone(self),
+            track: Arc::clone(self),
             engine: Engine::new(streams, self.read_alloc_bytes_max),
             sources,
             holes: holes.into(),
@@ -358,7 +371,7 @@ impl TimelineTrack {
 
 /// A read of a [TimelineTrack], see [TimelineTrack::cursor]. It holds the track, and so its runs, while it lives.
 pub struct Cursor {
-    _track: Arc<TimelineTrack>,
+    track: Arc<TimelineTrack>,
     engine: Engine<Box<dyn PartStream>>,
     /// Each stream's run and its layer's run
     sources: Vec<(RunId, RunId)>,
@@ -404,9 +417,15 @@ impl Cursor {
                 continue;
             }
             match self.peeked.take() {
-                Some(Out::Item { source, item, provisional }) => {
+                Some(Out::Item { source, item, open }) => {
                     let (run, layer) = *self.sources.get(source).expect("streams name sources");
-                    b.items.push(TimelineItem { run, layer, item, provisional });
+                    let track = self.track.id;
+                    let name = match open {
+                        None => ItemName::Sealed(ItemRef { run, track, ordinal: item.ordinal }),
+                        Some(open) => ItemName::Provisional(ProvisionalItem::new(run, track, &item, &open)),
+                    };
+                    let EventItem { start, end, flags, payload, suspect, .. } = item;
+                    b.items.push(TimelineItem { name, layer, start, end, flags, payload, suspect });
                 }
                 Some(Out::Damaged { source, spans, damage }) => {
                     let (run, layer) = *self.sources.get(source).expect("streams name sources");

@@ -26,6 +26,7 @@ use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::error::{RunRefused, StoreError, io};
 use crate::events::EventsWriter;
+use crate::item_name::ItemName;
 use crate::store::{Store, StoreWriter};
 use crate::timeline::TimelineTrack;
 
@@ -117,12 +118,16 @@ pub(crate) fn copy_track(
             return Err(StoreError::Runs(RunRefused::Unreadable { run: hole.run }));
         }
         for i in batch.items {
-            h.push(Tick(i.item.start), Tick(i.item.end), i.item.flags, &i.item.payload)?;
-            first_start.get_or_insert(i.item.start);
+            // the origin tracks keep references: an item still open has none
+            let ItemName::Sealed(from) = i.name else {
+                return Err(StoreError::Runs(RunRefused::NotFinished { run: i.run() }));
+            };
+            h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload)?;
+            first_start.get_or_insert(i.start);
             match &mut stretch {
-                Some((s, _, last)) if s.source == i.run && s.source_first + s.count == i.item.ordinal => {
+                Some((s, _, last)) if s.source == from.run && s.source_first + s.count == from.ordinal => {
                     s.count += 1;
-                    *last = i.item.start;
+                    *last = i.start;
                 }
                 _ => {
                     if let Some(done) = stretch.take() {
@@ -132,10 +137,10 @@ pub(crate) fn copy_track(
                     let s = OriginStretch {
                         first: next,
                         count: 1,
-                        source: i.run,
-                        source_first: i.item.ordinal,
+                        source: from.run,
+                        source_first: from.ordinal,
                     };
-                    stretch = Some((s, i.item.start, i.item.start));
+                    stretch = Some((s, i.start, i.start));
                 }
             }
             next += 1;

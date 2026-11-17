@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
 
 use eventfull_core::{ClockSpan, Ends, EventsDef, JournalKindOwned, Layer, RunId, RunRecordOwned};
-use eventfull_store::{
+use eventfull_store::{ItemName, 
     Aborted, Covered, HoleWhy, Kept, Missing, Owner, ReadMode, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions,
     StoreRoots, Timeline, TimelineItem, TrackState,
 };
@@ -93,11 +93,11 @@ fn read(t: &Timeline, range: Option<TickSpan>) -> eventfull_store::TimelineItems
 fn starts_and_runs(t: &Timeline) -> Vec<(i64, RunId)> {
     let items = read(t, None);
     assert_eq!(items.holes, [], "nothing missing");
-    items.items.iter().map(|i| (i.item.start, i.run)).collect()
+    items.items.iter().map(|i| (i.start, i.run())).collect()
 }
 
 fn starts(items: &[TimelineItem]) -> Vec<i64> {
-    items.iter().map(|i| i.item.start).collect()
+    items.iter().map(|i| i.start).collect()
 }
 
 /// A timeline as text: (start, run) of every item, and (start, end, run) of each covered span.
@@ -229,7 +229,7 @@ fn a_live_run_over_older_data_shows_both() {
     assert_eq!(starts_and_runs(&t), want, "sealed and open items of the live run");
     let items = read(&t, None).items;
     assert!(
-        items.iter().any(|i| i.provisional) && items.iter().any(|i| i.run == live && !i.provisional),
+        items.iter().any(|i| i.name.is_provisional()) && items.iter().any(|i| i.run() == live && !i.name.is_provisional()),
         "open items are marked"
     );
     assert_eq!(
@@ -287,8 +287,8 @@ fn equal_starts_in_a_run_and_its_backfill_come_run_first() {
     store.set_current(main).expect("current");
     let items = read(&open(root.path(), 2).timeline().expect("timeline"), None).items;
     assert_eq!(starts(&items), [0, 10, 10, 20, 30]);
-    assert_eq!(items[1].run, main);
-    assert_ne!(items[2].run, main, "the late one, from the backfill run");
+    assert_eq!(items[1].run(), main);
+    assert_ne!(items[2].run(), main, "the late one, from the backfill run");
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn spans_across_a_layer_edge_stay_whole_with_the_run_owning_their_start() {
     let new = write_spans(&store, &record(2, None), &[(9, 11), (11, 22)]);
     layers(&store, &[whole(old), ranged(new, 10, 20)]);
     let t = store.timeline().expect("timeline");
-    let got: Vec<(i64, i64, bool)> = read(&t, None).items.iter().map(|i| (i.item.start, i.item.end, i.run == new)).collect();
+    let got: Vec<(i64, i64, bool)> = read(&t, None).items.iter().map(|i| (i.start, i.end, i.run() == new)).collect();
     assert_eq!(
         got,
         [(0, 4, false), (8, 14, false), (11, 22, true), (20, 25, false)],
@@ -316,7 +316,7 @@ fn an_instant_query_gives_the_items_that_contain_its_tick() {
     let run = write_spans(&store, &record(1, None), &[(3, 8), (5, 5), (8, 8), (8, 9)]);
     store.set_current(run).expect("current");
     let t = store.timeline().expect("timeline");
-    let got = |q: i64| read(&t, Some(span(q, q))).items.iter().map(|i| (i.item.start, i.item.end)).collect::<Vec<_>>();
+    let got = |q: i64| read(&t, Some(span(q, q))).items.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>();
     assert_eq!(got(5), [(3, 8), (5, 5)], "an instant at the tick and a span over it");
     assert_eq!(got(8), [(8, 8), (8, 9)], "a span ending at the tick doesn't hold it");
     let r =
@@ -346,7 +346,7 @@ fn a_run_that_is_gone_keeps_its_range_as_a_hole() {
     let mut cursor = t.track(track_id()).expect("track").cursor(None).expect("cursor");
     let mut seen = Vec::new();
     while let Some(b) = cursor.next_batch(NonZeroUsize::MIN).expect("batch") {
-        seen.extend(b.items.iter().map(|i| i.item.start).chain(b.holes.iter().map(|h| -h.span.start().0 - 100)));
+        seen.extend(b.items.iter().map(|i| i.start).chain(b.holes.iter().map(|h| -h.span.start().0 - 100)));
     }
     assert_eq!(seen, [0, 1, -102, 5, 6, 7, 8, 9], "the hole at 2, after 1 and before 5");
     assert_eq!(t.track(track_id()).expect("track").layers[1].state, TrackState::Missing(Missing::Gone));
@@ -805,7 +805,7 @@ fn a_read_in_progress_keeps_its_pointers() {
         got.extend(batch.items);
     }
     assert_eq!(starts(&got), (0..40).collect::<Vec<_>>());
-    assert!(got.iter().all(|i| i.run == a));
+    assert!(got.iter().all(|i| i.run() == a));
     drop(cursor);
     assert_eq!(store.gc().expect("gc").collected, [a], "let go with the cursor");
 }
@@ -835,8 +835,8 @@ fn a_read_holds_about_one_chunk_per_source() {
     let (mut got, mut largest, mut late) = (Vec::new(), 0, 0);
     while let Some(batch) = cursor.next_batch(NonZeroUsize::new(100).expect("hundred")).expect("batch") {
         largest = largest.max(batch.items.len());
-        late += batch.items.iter().filter(|i| i.run != a && i.layer == a).count();
-        got.extend(batch.items.iter().map(|i| i.item.start));
+        late += batch.items.iter().filter(|i| i.run() != a && i.layer == a).count();
+        got.extend(batch.items.iter().map(|i| i.start));
     }
     let mut want: Vec<i64> = starts.iter().copied().filter(|s| !(10_000..10_100).contains(s)).chain(10_000..10_100).collect();
     want.sort_unstable();
@@ -963,11 +963,11 @@ fn a_join_matches_items_of_two_runs_by_overlap() {
     let join = fresh.timeline().expect("timeline").join(track_id(), a, b, None, Ticks(1)).expect("join");
     assert_eq!(join.states, (TrackState::Present, TrackState::Present));
     let join = join.collect().expect("results");
-    let at = |r: &eventfull_store::JoinRef| r.item.ordinal;
+    let at = |r: &ItemName| r.sealed().expect("a finished run's items are sealed").ordinal;
     assert_eq!(join.matched.iter().map(|(x, y)| (at(x), at(y))).collect::<Vec<_>>(), [(1, 0), (2, 1)]);
     assert_eq!(join.dropped.iter().map(at).collect::<Vec<_>>(), [0]);
     assert_eq!(join.added.iter().map(at).collect::<Vec<_>>(), [2]);
-    assert!(join.matched.iter().all(|(x, y)| x.item.run == a && y.item.run == b && !x.provisional));
+    assert!(join.matched.iter().all(|(x, y)| x.run() == a && y.run() == b));
 }
 
 #[test]
@@ -981,7 +981,7 @@ fn a_run_read_then_written_on_then_finished_reads_anew() {
     let reader = open(root.path(), 2);
     let sealed = |r: &Store| -> Vec<u64> {
         let join = r.timeline().expect("timeline").join(track_id(), run, far, None, Ticks(0)).expect("join");
-        let mut got: Vec<u64> = join.collect().expect("results").dropped.iter().map(|d| d.item.ordinal).collect();
+        let mut got: Vec<u64> = join.collect().expect("results").dropped.iter().filter_map(ItemName::sealed).map(|r| r.ordinal).collect();
         got.sort_unstable();
         got
     };
@@ -1105,7 +1105,7 @@ proptest! {
         // a layer's run takes the slot of its first layer, as the merge does
         let slot = |run: RunId| layers.iter().position(|l| l.run == run).expect("a layer's run");
         let got: Vec<(i64, i64, RunId, RunId, u64)> =
-            got.items.iter().map(|i| (i.item.start, i.item.end, i.run, i.layer, i.item.ordinal)).collect();
+            got.items.iter().map(|i| (i.start, i.end, i.run(), i.layer, i.name.sealed().expect("written whole").ordinal)).collect();
         let mut want: Vec<&Truth> = truth
             .iter()
             .filter(|x| naive_owner(&truth, &layers, x.item.start) == Some(x.layer) && span(x.item.start, x.item.end).overlaps(q))
@@ -1131,7 +1131,7 @@ proptest! {
         };
         let left: Vec<&Truth> = truth.iter().filter(|x| x.layer == a).collect();
         let right: Vec<&Truth> = truth.iter().filter(|x| x.layer == b).collect();
-        let r = |j: &eventfull_store::JoinRef| (j.item.run, j.item.ordinal);
+        let r = |j: &ItemName| { let s = j.sealed().expect("written whole"); (s.run, s.ordinal) };
         let mut pairs: Vec<_> = join.matched.iter().map(|(x, y)| (r(x), r(y))).collect();
         pairs.sort_unstable();
         let mut want_pairs: Vec<_> =
@@ -1153,8 +1153,8 @@ proptest! {
 
 /// Every item of a read as (start, end, payload), and whether the starts never go back.
 fn sorted_view(items: &[TimelineItem]) -> (Vec<(i64, i64, Vec<u8>)>, bool) {
-    let in_order = items.windows(2).all(|w| w[0].item.start <= w[1].item.start);
-    let mut all: Vec<(i64, i64, Vec<u8>)> = items.iter().map(|i| (i.item.start, i.item.end, i.item.payload.clone())).collect();
+    let in_order = items.windows(2).all(|w| w[0].start <= w[1].start);
+    let mut all: Vec<(i64, i64, Vec<u8>)> = items.iter().map(|i| (i.start, i.end, i.payload.clone())).collect();
     all.sort();
     (all, in_order)
 }
@@ -1263,7 +1263,7 @@ fn read_starts(store: &Store, range: Option<TickSpan>) -> (Vec<i64>, eventfull_s
     let mut got = Vec::new();
     while let Some(b) = cursor.next_batch(NonZeroUsize::new(64).expect("64")).expect("batch") {
         assert_eq!(b.holes, []);
-        got.extend(b.items.iter().map(|i| i.item.start));
+        got.extend(b.items.iter().map(|i| i.start));
     }
     (got, cursor.stats())
 }
@@ -1403,14 +1403,14 @@ fn backfill_items_show_under_several_layers_where_their_layer_owns_them() {
     for range in [None, Some(span(400, 600)), Some(span(549, 551))] {
         let got = read(&timeline, range);
         assert_eq!(got.holes, [], "{range:?}");
-        let got: Vec<(i64, RunId)> = got.items.iter().map(|i| (i.item.start, i.layer)).collect();
+        let got: Vec<(i64, RunId)> = got.items.iter().map(|i| (i.start, i.layer)).collect();
         let shown: Vec<(i64, RunId)> = want.iter().copied().filter(|(s, _)| shows(*s, *s, range)).collect();
         assert!(got.windows(2).all(|w| w[0].0 <= w[1].0), "{range:?}: in order of start");
         let mut sorted = got.clone();
         sorted.sort_by_key(|(s, run)| (*s, record_of(&[old, mid, top], *run)));
         assert_eq!(sorted, shown, "{range:?}");
     }
-    let late = read(&timeline, None).items.iter().filter(|i| i.run != i.layer).count();
+    let late = read(&timeline, None).items.iter().filter(|i| i.run() != i.layer).count();
     assert!(late > 10, "backfill items of mid and top show: {late}");
 }
 

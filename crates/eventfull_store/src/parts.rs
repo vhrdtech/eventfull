@@ -19,7 +19,7 @@ use ww_tape::Block;
 
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
-use crate::live::{ChunkCache, ChunkLoc, OpenChunk, TrackSnapshot};
+use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
 
@@ -394,7 +394,7 @@ impl Filter {
     }
 
     /// The open items `open`, numbered from `first_ordinal`, as a part.
-    fn open(&self, open: &OpenChunk, first_ordinal: u64) -> Loaded {
+    fn open(&self, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
         let (f, l, _) = open_bounds(open).expect("an open part holds items");
         let mut items = Vec::new();
         open.items(first_ordinal, self.range, &mut items);
@@ -403,7 +403,7 @@ impl Filter {
         }
         Loaded::Items {
             items: ItemColumns::from_items(items, 0),
-            provisional: true,
+            open: Some(Arc::new(OpenPart { first_ordinal, chunk: Arc::clone(open) })),
             again: None,
         }
     }
@@ -431,7 +431,7 @@ fn snap_chunk(cache: &Arc<ChunkCache>, c: &ChunkLoc, filter: &Arc<Filter>) -> Re
         };
         let block = Block::read(&bytes).map_err(StoreError::Block)?;
         let items = decode_items(&block, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
-        Ok(Loaded::Items { items, provisional: false, again: None })
+        Ok(Loaded::Items { items, open: None, again: None })
     };
     let mut loaded = read(cache, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
@@ -532,7 +532,7 @@ fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc
         let shows = filter.shows(c.first_tick, c.last_tick);
         Ok(match index.reader.chain_of(track).chunk_columns(c, from, filter.range, &shows)? {
             Err(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
-            Ok(items) => Loaded::Items { items, provisional: false, again: None },
+            Ok(items) => Loaded::Items { items, open: None, again: None },
         })
     };
     let mut loaded = read(index, c, filter, 0)?;

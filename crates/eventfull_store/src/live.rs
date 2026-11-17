@@ -190,6 +190,23 @@ impl ChunkList {
     }
 }
 
+/// The open items a read took from a snapshot: the chunk as it was and the ordinal of its first item.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OpenPart {
+    pub first_ordinal: u64,
+    pub chunk: Arc<OpenChunk>,
+}
+
+impl OpenPart {
+    /// The place of the item numbered `ordinal`, starting at `start`, among the open items with that start: it stays
+    /// while the item is in the run, as an item that comes later with the same start goes after it.
+    pub(crate) fn rank(&self, start: i64, ordinal: u64) -> u64 {
+        let before = self.chunk.starts.partition_point(|s| *s < start) as u64;
+        let at = ordinal.checked_sub(self.first_ordinal).expect("an open item is numbered from the part's first ordinal");
+        at.checked_sub(before).expect("an item comes after the open items that start before it")
+    }
+}
+
 /// Items of a track not sealed yet, sorted by start (an item after those with the same start): columns as the
 /// chunk codecs take them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

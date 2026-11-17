@@ -13,10 +13,12 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use eventfull_time::TickSpan;
 
 use crate::error::{Refused, StoreError};
+use crate::live::OpenPart;
 use crate::read::{Damage, EventItem, ItemColumns};
 
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
@@ -148,11 +150,11 @@ pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError>>;
 
 /// A part as a stream loads it.
 pub(crate) enum Loaded {
-    /// Its items, sorted by start then ordinal, those not shown left out; `provisional` for an open chunk's, whose
+    /// Its items, sorted by start then ordinal, those not shown left out; `open` for an open chunk's, whose
     /// ordinals may still move. `again` decodes a sealed chunk again; an open chunk has none and is never let go.
     Items {
         items: ItemColumns,
-        provisional: bool,
+        open: Option<Arc<OpenPart>>,
         again: Option<Again>,
     },
     /// The part doesn't read: the ticks its items would start in that its run owns, cut to the range read, in order,
@@ -163,10 +165,10 @@ pub(crate) enum Loaded {
 impl core::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Loaded::Items { items, provisional, .. } => f
+            Loaded::Items { items, open, .. } => f
                 .debug_struct("Items")
                 .field("items", &items.len())
-                .field("provisional", provisional)
+                .field("open", &open.is_some())
                 .finish_non_exhaustive(),
             Loaded::Damaged { spans, damage } => f.debug_struct("Damaged").field("spans", spans).field("damage", damage).finish(),
         }
@@ -197,7 +199,7 @@ pub(crate) enum Out {
     Item {
         source: usize,
         item: EventItem,
-        provisional: bool,
+        open: Option<Arc<OpenPart>>,
     },
     Damaged {
         source: usize,
@@ -241,7 +243,7 @@ struct Held {
     items: ItemColumns,
     at: usize,
     bytes: usize,
-    provisional: bool,
+    open: Option<Arc<OpenPart>>,
     again: Option<Again>,
 }
 
@@ -349,7 +351,7 @@ impl<S: PartStream> Engine<S> {
                 }
                 match loaded {
                     Some(Loaded::Damaged { spans, damage }) => return Ok(Some(Out::Damaged { source: s, spans, damage })),
-                    Some(Loaded::Items { items, provisional, again }) => self.hold(s, items, provisional, again),
+                    Some(Loaded::Items { items, open, again }) => self.hold(s, items, open, again),
                     None => {}
                 }
             }
@@ -368,7 +370,7 @@ impl<S: PartStream> Engine<S> {
                         if items.key(0).map(|(start, ordinal)| (start, parked.source, ordinal)) != Some(key) {
                             return Err(self.broken(Refused::PartChanged { at: key.0 }));
                         }
-                        self.hold(parked.source, items, false, Some(parked.again));
+                        self.hold(parked.source, items, None, Some(parked.again));
                     }
                     Loaded::Damaged { spans, damage } => {
                         // what was handed out of it stays; the rest is a hole
@@ -384,7 +386,7 @@ impl<S: PartStream> Engine<S> {
             let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
             let item = held.items.item(held.at);
             held.at += 1;
-            let (source, provisional) = (held.source, held.provisional);
+            let (source, open) = (held.source, held.open.clone());
             match held.key() {
                 Some(k) => self.loaded.push(Reverse((k, slot))),
                 None => {
@@ -395,7 +397,7 @@ impl<S: PartStream> Engine<S> {
                 continue;
             }
             self.stats.items += 1;
-            return Ok(Some(Out::Item { source, item, provisional }));
+            return Ok(Some(Out::Item { source, item, open }));
         }
     }
 
@@ -423,7 +425,7 @@ impl<S: PartStream> Engine<S> {
 
     /// Hold `items` of `source`; past [Self::bytes_max], let go of the sealed parts whose next items come last, never
     /// the one just held.
-    fn hold(&mut self, source: usize, items: ItemColumns, provisional: bool, again: Option<Again>) {
+    fn hold(&mut self, source: usize, items: ItemColumns, open: Option<Arc<OpenPart>>, again: Option<Again>) {
         if again.is_some() {
             self.stats.chunk_decodes += 1;
             self.stats.items_decoded += items.len() as u64;
@@ -432,7 +434,7 @@ impl<S: PartStream> Engine<S> {
         }
         self.stats.decode_bytes_max = self.stats.decode_bytes_max.max(items.decode_bytes());
         let bytes = items.bytes();
-        let held = Held { source, items, at: 0, bytes, provisional, again };
+        let held = Held { source, items, at: 0, bytes, open, again };
         let Some(first) = held.key() else { return };
         let slot = match self.free.pop() {
             Some(i) => {
@@ -630,13 +632,13 @@ mod tests {
                     let rest = copy.get(from..).unwrap_or_default().to_vec();
                     Ok(Loaded::Items {
                         items: ItemColumns::from_items(rest, from),
-                        provisional: false,
+                        open: None,
                         again: None,
                     })
                 });
                 Loaded::Items {
                     items: ItemColumns::from_items(items, 0),
-                    provisional: false,
+                    open: None,
                     again: Some(again),
                 }
             }))
@@ -750,13 +752,13 @@ mod tests {
                     let rest = moved.get(from..).unwrap_or_default().to_vec();
                     Ok(Loaded::Items {
                         items: ItemColumns::from_items(rest, from),
-                        provisional: false,
+                        open: None,
                         again: None,
                     })
                 });
                 Loaded::Items {
                     items: ItemColumns::from_items(items, 0),
-                    provisional: false,
+                    open: None,
                     again: Some(again),
                 }
             }))

@@ -10,6 +10,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ItemName` and `ProvisionalItem`: an item still in an open chunk gets no `ItemRef` (CORE-73).
+- `Store::resolve`: a provisional item's `ItemRef` once its chunk is sealed, or that it is gone (CORE-73).
+
+### Changed
+
+- `TimelineItem` carries `name: ItemName` and the item's fields; `run`, `item` and `provisional` are gone (CORE-73).
+- `JoinBatch` holds `ItemName`s; `JoinRef` is removed (CORE-73).
+- A straighten refuses a source item still open with `RunRefused::NotFinished` (CORE-73).
+
 ## [0.12.0] - 2026-11-16
 
 ### Added

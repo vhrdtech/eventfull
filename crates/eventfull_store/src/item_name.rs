@@ -1,0 +1,174 @@
+//! What a read names an item by: an [ItemRef] once its chunk is sealed, a [ProvisionalItem] while it is open.
+//!
+//! An item's ordinal is final once its chunk is sealed. Before that it may still move: an item that comes later with
+//! an earlier start goes before it, in the open chunk of a run as in that of its backfill run. So a read hands out
+//! an [ItemRef] only for an item of a sealed chunk ([ItemName::Sealed]): it stays valid while its run exists, and may
+//! be kept as an anchor's item, a `based_on` reference or a deep link. An open item is an [ItemName::Provisional]:
+//! it names the item for the read that gave it, compares equal only to the same item of the same moment, and has no
+//! conversion into an [ItemRef], so no place that keeps a reference takes it. [Store::resolve] asks the store again:
+//! the [ItemRef] once the item's chunk is sealed, a fresh provisional while it is still open, or that it is gone.
+//!
+//! A late item is named by the same test. One in a sealed chunk of a backfill run has an [ItemRef] naming the backfill
+//! run; after a [straighten](Store::straighten) [Store::item_straightened] turns it into the straightened run's item.
+//! It is not provisional for being late, nor for its chunk overlapping others in time.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_time::{Tick, TickSpan};
+
+use crate::error::StoreError;
+use crate::lineage::refusal;
+use crate::live::OpenPart;
+use crate::read::EventItem;
+use crate::store::Store;
+use crate::timeline::{Missing, TrackState};
+
+/// What a read names an item by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ItemName {
+    /// In a sealed chunk: a stable reference.
+    Sealed(ItemRef),
+    /// In an open chunk: its ordinal may still move.
+    Provisional(ProvisionalItem),
+}
+
+impl ItemName {
+    /// The run holding the item: a layer's run or one of its backfill runs.
+    pub fn run(&self) -> RunId {
+        match self {
+            ItemName::Sealed(r) => r.run,
+            ItemName::Provisional(p) => p.run,
+        }
+    }
+
+    /// The track the item is of.
+    pub fn track(&self) -> TrackId {
+        match self {
+            ItemName::Sealed(r) => r.track,
+            ItemName::Provisional(p) => p.track,
+        }
+    }
+
+    /// The stable reference; None for an item still open.
+    pub fn sealed(&self) -> Option<ItemRef> {
+        match self {
+            ItemName::Sealed(r) => Some(*r),
+            ItemName::Provisional(_) => None,
+        }
+    }
+
+    /// Whether the item is still open.
+    pub fn is_provisional(&self) -> bool {
+        matches!(self, ItemName::Provisional(_))
+    }
+
+    /// Its ordinal as the read that gave it saw it: final for a sealed item.
+    pub(crate) fn ordinal(&self) -> u64 {
+        match self {
+            ItemName::Sealed(r) => r.ordinal,
+            ItemName::Provisional(p) => p.ordinal,
+        }
+    }
+}
+
+/// An item of an open chunk, as one read saw it: valid with that read only, never an [ItemRef].
+///
+/// It keeps the item's start, its place among the open items with that start, which stays while the item is in its
+/// run, and a check of its end, flags and payload; [Store::resolve] finds the item again by them. It is not a wire
+/// type and is not kept: a reference that is kept is an [ItemRef].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProvisionalItem {
+    run: RunId,
+    track: TrackId,
+    start: i64,
+    /// The ordinal of the first open item of the read
+    first_open: u64,
+    /// Its place among the open items starting at `start`
+    rank: u64,
+    /// Its ordinal in the read that gave it
+    ordinal: u64,
+    check: u64,
+}
+
+impl ProvisionalItem {
+    /// The item `item` of the open part `open` of `track` in run `run`.
+    pub(crate) fn new(run: RunId, track: TrackId, item: &EventItem, open: &OpenPart) -> Self {
+        ProvisionalItem {
+            run,
+            track,
+            start: item.start,
+            first_open: open.first_ordinal,
+            rank: open.rank(item.start, item.ordinal),
+            ordinal: item.ordinal,
+            check: check(item.end, item.flags, &item.payload),
+        }
+    }
+
+    /// The run holding the item.
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    /// The track the item is of.
+    pub fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The item's start, ticks of the track's clock.
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+}
+
+/// A check of what an item holds besides its start.
+fn check(end: i64, flags: u32, payload: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    (end, flags, payload).hash(&mut h);
+    h.finish()
+}
+
+/// What [Store::resolve] found of a provisional item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    /// Its chunk is sealed: the stable reference.
+    Sealed(ItemRef),
+    /// Its chunk is still open: the item as the store holds it now.
+    Open(ProvisionalItem),
+    /// Its run holds no such item any more: a writer stopped before sealing it and the run was recovered without it,
+    /// or the run was straightened before its chunk was sealed.
+    Gone,
+}
+
+impl Store {
+    /// The item a read named provisionally, as the store holds it now: its [ItemRef] once its chunk is sealed.
+    ///
+    /// # Errors
+    ///
+    /// When the item's run gives nothing of its track (deleted, unreadable, on another clock), as a
+    /// [join](crate::Timeline::join) of that run is refused, and when a chunk reaching its start doesn't read.
+    pub fn resolve(&self, item: &ProvisionalItem) -> Result<Resolved, StoreError> {
+        let timeline = self.timeline()?;
+        let track = timeline.run_track(item.run, item.track)?;
+        let state = track.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
+        if let TrackState::Missing(m) = state {
+            return Err(StoreError::Runs(refusal(item.run, item.track, m)));
+        }
+        let found = track.items(Some(TickSpan::instant(Tick(item.start))))?;
+        // an item sealed or still open keeps its order among those of its run with its start
+        let mut same = found
+            .items
+            .into_iter()
+            .filter(|i| i.run() == item.run && i.start == item.start && i.name.ordinal() >= item.first_open);
+        let Some(found) = usize::try_from(item.rank).ok().and_then(|k| same.nth(k)) else {
+            return Ok(Resolved::Gone);
+        };
+        if check(found.end, found.flags, &found.payload) != item.check {
+            return Ok(Resolved::Gone);
+        }
+        Ok(match found.name {
+            ItemName::Sealed(r) => Resolved::Sealed(r),
+            ItemName::Provisional(p) => Resolved::Open(p),
+        })
+    }
+}

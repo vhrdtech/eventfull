@@ -363,6 +363,14 @@ the note says so.
   its writer lock, with its scratch folder, and writes it again; gc removes scratch folders left by straightens that
   stopped (`GcReport::scratch_removed`)
   (`straighten.rs`, `tests/it/straighten.rs`).
+- ✅ **CORE-73 provisional-item-names**: an item gets an `ItemRef` only once its chunk is sealed; one still open,
+  in a run or its backfill run, gets a `ProvisionalItem` (`item_name.rs`). `TimelineItem::name` and the join's
+  results are an `ItemName` (sealed or provisional); `TimelineItem` carries no raw ordinal. A provisional names the
+  item for the read that gave it, has no conversion into an `ItemRef`, is no wire type, and no place that keeps a
+  reference (anchors, `based_on`, origin tracks, origin lookups) takes it; a straighten refuses an item still open.
+  `Store::resolve` finds it again by its start, its place among the open items with that start and a check of its
+  end, flags and payload: the `ItemRef` once sealed, a fresh provisional while open, or gone. A sealed late item's
+  `ItemRef` names its backfill run, which `Store::item_straightened` resolves after a straighten.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
