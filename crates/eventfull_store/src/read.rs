@@ -31,8 +31,8 @@ use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
 use ww_tape::times::EventTimes;
 use ww_tape::{
-    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape, Samples,
-    SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
+    Samples, SeriesError, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
 
 use crate::describe::Described;
@@ -157,8 +157,30 @@ pub struct ChainReader<P: PieceSources> {
     /// Items of the live log not in a chunk
     log: LogReader,
     damage: Vec<Damage>,
+    /// State records the chain lost: where a [Self::state_at] may miss the item in force
+    lost_states: LostStates,
     /// Sources that didn't open or hold no tape ww_tape reads, with why
     unread: Vec<(usize, StoreError)>,
+}
+
+/// State records a read didn't get, for [ChainReader::state_at].
+#[derive(Debug, Default)]
+pub(crate) struct LostStates {
+    /// Records of each state track by number, as (tick, item hash), whose block of puts didn't read
+    records: BTreeMap<u32, Vec<(i64, ItemHash)>>,
+    /// Part of the chain whose state records are not known (a piece's index doesn't read or doesn't cover all of
+    /// it, a salvage walk skipped bytes): any state may be missing
+    unknown: bool,
+}
+
+/// The item of a state events track in force at a tick, see [ChainReader::state_at].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateAt {
+    /// The item in force; None when no item starts at or before the tick.
+    pub item: Option<EventItem>,
+    /// Whether no lost record can be the one in force: false when a block of puts that didn't read held a record of
+    /// the track between the item's start and the tick, or the chain has state records not known at all.
+    pub whole: bool,
 }
 
 /// A failure of the byte source, for an [std::io::Read] over it.
@@ -210,6 +232,8 @@ pub(crate) struct PieceFound {
     definitions: Vec<Vec<u8>>,
     /// Blocks of definitions that didn't read, offsets in the piece: an older record of their slots was taken
     lost: Vec<u64>,
+    /// Whether the index leaves part of the piece uncovered, or ran out of its read budget: state records may lie there
+    partial: bool,
 }
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
@@ -233,6 +257,7 @@ impl<P: PieceSources> ChainReader<P> {
             records: BTreeMap::new(),
             log: LogReader::default(),
             damage: Vec::new(),
+            lost_states: LostStates::default(),
             unread: Vec::new(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
@@ -297,6 +322,8 @@ impl<P: PieceSources> ChainReader<P> {
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
         for (i, at) in self.pieces.iter().enumerate() {
             let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
+                // a piece whose index doesn't read: its state records are not known
+                self.lost_states.unknown = true;
                 continue;
             };
             let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
@@ -306,6 +333,7 @@ impl<P: PieceSources> ChainReader<P> {
                 records: &mut self.records,
                 log: &mut self.log,
                 damage: &mut self.damage,
+                lost_states: &mut self.lost_states,
             };
             let chunks = &mut self.chunks;
             index_piece(&*src, at.source, info, &found, into, |e| {
@@ -343,6 +371,7 @@ impl<P: PieceSources> ChainReader<P> {
                     Ok(bytes) => bytes,
                     Err(FileError::Bad { offset: o, skipped, .. }) => {
                         self.damage.push(Damage { source: at.source, offset: info.start + o, len: skipped });
+                        self.lost_states.unknown = true;
                         continue;
                     }
                     Err(
@@ -351,6 +380,7 @@ impl<P: PieceSources> ChainReader<P> {
                         | FileError::Stale { offset: o, len, .. },
                     ) => {
                         self.damage.push(Damage { source: at.source, offset: info.start + o, len });
+                        self.lost_states.unknown = true;
                         continue;
                     }
                     Err(FileError::Replaced { .. }) => {
@@ -368,6 +398,7 @@ impl<P: PieceSources> ChainReader<P> {
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;
                 if !block.is_intact() {
                     self.damage.push(Damage { source: at.source, offset, len: block.len() as u64 });
+                    self.lost_states.unknown = true;
                 }
                 match block.kind {
                     BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
@@ -556,16 +587,18 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The item of state events track `track` in force at tick `at`: of those starting at or before `at`, the one with
-    /// the newest start, the last written of those with the same start. None when there is none, or the track is not
-    /// a state events track.
-    pub fn state_at(&self, track: TrackId, at: Tick) -> Option<EventItem> {
+    /// the newest start, the last written of those with the same start. Not [whole](StateAt::whole) when a block of
+    /// puts that didn't read may have held a newer one. None when the track is not a state events track.
+    pub fn state_at(&self, track: TrackId, at: Tick) -> Option<StateAt> {
+        let number = self.described.track_by_id(track)?.number.0;
         let mut best: Option<EventItem> = None;
         for i in self.state_items(track)? {
             if i.start <= at.0 && best.as_ref().is_none_or(|b| i.start >= b.start) {
                 best = Some(i);
             }
         }
-        best
+        let whole = !self.lost_states.hides(number, best.as_ref().map(|b| b.start), at.0, self.records(number));
+        Some(StateAt { item: best, whole })
     }
 
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
@@ -1022,8 +1055,9 @@ where
                     // a lookup never fails on damage: what didn't read is listed, an older record taken
                     let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
                     let lost = at.lost.iter().map(|l| l.offset).collect();
+                    let partial = !at.uncovered.is_empty() || at.spent;
                     let definitions = at.items.into_values().map(|s| s.item).collect();
-                    entries.push(Some(PieceFound { entries: e, definitions, lost }));
+                    entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
                 }
                 Err(_) => {
                     // an index that doesn't read: the piece gives nothing after its head
@@ -1042,6 +1076,7 @@ pub(crate) struct Taken<'a> {
     pub records: &'a mut TrackRecords,
     pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
+    pub lost_states: &'a mut LostStates,
 }
 
 /// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
@@ -1061,6 +1096,7 @@ where
     for item in &found.definitions {
         into.described.take(item)?;
     }
+    into.lost_states.unknown |= found.partial;
     let mut buf = Vec::new();
     let mut last_read = None;
     for e in &found.entries {
@@ -1080,6 +1116,7 @@ where
         let offset = info.start + e.offset;
         if state && found.lost.contains(&e.offset) {
             into.damage.push(Damage { source, offset, len: u64::from(e.len) });
+            into.lost_states.block(&found.entries, e.offset);
             continue;
         }
         buf.resize(e.len as usize, 0);
@@ -1087,6 +1124,7 @@ where
         let Ok(block) = Block::read(&buf) else {
             into.damage.push(Damage { source, offset, len: u64::from(e.len) });
             if state {
+                into.lost_states.block(&found.entries, e.offset);
                 continue;
             }
             // a prefix read takes nothing of the piece past a bad block of data
@@ -1099,6 +1137,29 @@ where
         }
     }
     Ok(())
+}
+
+impl LostStates {
+    /// The state records of the block of puts at `offset` in a piece, from its index `entries`, as lost.
+    fn block(&mut self, entries: &[IndexEntry], offset: u64) {
+        for s in entries.iter().filter(|e| e.offset == offset).filter_map(IndexEntry::state) {
+            if let Slot::State { track } = s.slot {
+                self.records.entry(track).or_default().push((s.ticks, s.hash));
+            }
+        }
+    }
+
+    /// Whether a lost record of track `number` may be the item in force at `at` instead of one starting at `from`
+    /// (None: no item): one starting in `from..=at` that `kept` (the track's records that read) holds no copy of.
+    fn hides(&self, number: u32, from: Option<i64>, at: i64, kept: &[(i64, Vec<u8>)]) -> bool {
+        if self.unknown {
+            return true;
+        }
+        let Some(lost) = self.records.get(&number) else { return false };
+        lost.iter().any(|(tick, hash)| {
+            from.is_none_or(|f| f <= *tick) && *tick <= at && !kept.iter().any(|(t, item)| t == tick && ItemHash::of(item) == *hash)
+        })
+    }
 }
 
 /// Records of every track by number, as (tick, item).

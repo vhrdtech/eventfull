@@ -57,7 +57,8 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{
-    ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, SummaryNode, SummaryRead,
+    ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, StateAt, SummaryNode,
+    SummaryRead,
 };
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;

@@ -338,11 +338,17 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
     let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     let id = eventfull_store::describe::track_def_id(&state);
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.state_at(id, Tick(i64::MAX)).map(|i| (i.start, i.payload)), newest);
+    assert_eq!(
+        r.events.state_at(id, Tick(i64::MAX)).and_then(crate::common::whole).map(|i| (i.start, i.payload)),
+        newest
+    );
     // the piece the recovery wrote the open items to reads the state alone
     let last = std::fs::read(&done.events.last().expect("a piece").path).expect("read");
     let alone = eventfull_store::ChainReader::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
-    assert_eq!(alone.state_at(id, Tick(i64::MAX)).map(|i| (i.start, i.payload)), newest);
+    assert_eq!(
+        alone.state_at(id, Tick(i64::MAX)).and_then(crate::common::whole).map(|i| (i.start, i.payload)),
+        newest
+    );
 }
 
 #[test]

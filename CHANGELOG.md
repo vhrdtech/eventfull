@@ -12,7 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `ChainReader::state_at`: the item of a state events track in force at a tick (CORE-74).
+- `ChainReader::state_at`: a state track's item in force at a tick, not whole where a block of puts was lost (CORE-74).
 - `RunRefused::OtherFormat` and `Refused::OtherFormat`: a run or piece of another ww_tape format (CORE-74).
 
 ### Changed

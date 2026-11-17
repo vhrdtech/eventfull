@@ -381,7 +381,8 @@ the note says so.
   `ChainReader::state_at` reads it. A push of the payload in force at a later tick writes nothing: the state keeps
   its first tick. The live log counts on the reserved clock `u32::MAX`; the journal defines its
   entry type. A prefix read takes each piece's definitions from its index (`TapeReader::definitions_at`) and passes
-  over a bad block of puts as damage (`read.rs`). A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
+  over a bad block of puts as damage (`read.rs`): a series chunk whose ticks are not what its segment gives is damage
+  naming the chunk, and a `state_at` read that a lost record of the track may change is not `whole`. A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
   refused by name and version (`RunRefused::OtherFormat`) by reads, pointers, timelines and gc, never shown as holes. A track
   with no data is defined in no piece: the manifest lists it, a timeline layer and a pointer take it as present and
   empty, and a straighten numbers the clocks its files define anew, by key. Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks

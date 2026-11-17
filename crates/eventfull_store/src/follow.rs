@@ -31,7 +31,7 @@ use crate::error::StoreError;
 use crate::layout::{RunDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
-use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, is_state_block, take_records, take_state};
+use crate::read::{Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, take_records, take_state};
 use crate::sources::OpenFiles;
 use crate::write::EVENTS_CHAIN;
 
@@ -70,6 +70,8 @@ pub struct RunFollower {
     /// How the chain ended, once a piece says it did
     finish: Option<FinishState>,
     damage: Vec<Damage>,
+    /// State records of the run that didn't read
+    lost_states: LostStates,
     empty: Arc<OpenChunk>,
 }
 
@@ -89,6 +91,7 @@ impl RunFollower {
             walk: None,
             finish: None,
             damage: Vec::new(),
+            lost_states: LostStates::default(),
             empty: Arc::default(),
         }
     }
@@ -177,6 +180,7 @@ impl RunFollower {
                 records: &mut self.records,
                 log: &mut self.log,
                 damage: &mut self.damage,
+                lost_states: &mut self.lost_states,
             };
             let tracks = &mut self.tracks;
             index_piece(&*src, source, info, found, into, |e| take_chunk(tracks, &loc, info.start + e.offset, e))?;

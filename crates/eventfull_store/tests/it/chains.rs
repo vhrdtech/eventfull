@@ -154,7 +154,7 @@ fn a_state_track_puts_its_item_in_force_in_each_piece() {
         if let Some(f) = &in_force {
             assert_eq!(items.first(), Some(f), "piece {n}");
         }
-        let newest = r.state_at(id, eventfull_time::Tick(i64::MAX)).map(|i| (i.start, i.payload));
+        let newest = r.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload));
         assert_eq!(newest.as_ref(), items.last(), "piece {n}");
         in_force = newest.or(in_force);
     }
@@ -178,7 +178,7 @@ fn a_state_push_of_the_payload_in_force_keeps_its_first_tick() {
     let id = eventfull_store::describe::track_def_id(&state);
     let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
     assert_eq!(items, [(10, b"a".to_vec()), (30, b"b".to_vec()), (40, b"a".to_vec())]);
-    assert_eq!(r.state_at(id, eventfull_time::Tick(25)).map(|i| i.start), Some(10));
+    assert_eq!(r.state_at(id, eventfull_time::Tick(25)).and_then(common::whole).map(|i| i.start), Some(10));
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
     let done = w.finish().expect("finish");
     let r = common::read_dir(&done.dir.events());
     let id = eventfull_store::describe::track_def_id(&state);
-    let at = |t| r.state_at(id, eventfull_time::Tick(t)).map(|i| i.payload);
+    let at = |t| r.state_at(id, eventfull_time::Tick(t)).and_then(common::whole).map(|i| i.payload);
     assert_eq!(at(200), Some(b"c".to_vec()), "the newest start; of two at 100 the last written");
     assert_eq!(at(70), Some(b"b".to_vec()));
     assert_eq!(at(10), None);
@@ -289,6 +289,61 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
         let alone = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("a piece");
         assert!(alone.damage().is_empty(), "{:?}", alone.damage());
         assert!(alone.described().run.is_some(), "{}: the run record", f.path.display());
-        assert!(alone.state_at(id, eventfull_time::Tick(i64::MAX)).is_some(), "{}: the state", f.path.display());
+        assert!(
+            alone.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(common::whole).is_some(),
+            "{}: the state",
+            f.path.display()
+        );
     }
+}
+
+#[test]
+fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 1;
+    let mut w = common::start(root.path(), 16, o);
+    w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&state).expect("state track");
+    w.push(2, eventfull_time::Tick(10), eventfull_time::Tick(10), 0, b"a").expect("put");
+    // a sealed chunk puts what the piece holds so far: the next state goes to a block of its own
+    for t in [11, 12] {
+        w.push(1, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, b"x").expect("push");
+    }
+    w.push(2, eventfull_time::Tick(30), eventfull_time::Tick(30), 0, b"b").expect("put");
+    let done = w.finish().expect("finish");
+    assert_eq!(done.events.len(), 1, "one piece");
+    let path = &done.events[0].path;
+    let mut bytes = std::fs::read(path).expect("read");
+    let (start, puts) = {
+        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("tape");
+        let start = t.pieces()[0].start;
+        (start, t.state_entries(0).expect("state entries"))
+    };
+    let of = |ticks| {
+        puts.iter()
+            .find(|(_, s)| s.slot == ww_tape::Slot::State { track: 2 } && s.ticks == ticks)
+            .map(|(e, _)| *e)
+            .expect("the record's entry")
+    };
+    let (a, b) = (of(10), of(30));
+    assert_ne!(a.offset, b.offset, "the two states in blocks of their own");
+    bytes[(start + b.offset + u64::from(b.len) / 2) as usize] ^= 0x10;
+    std::fs::write(path, bytes).expect("write");
+
+    let r = common::read_dir(&done.dir.events());
+    assert!(!r.damage().is_empty(), "the block of puts is damage");
+    let id = eventfull_store::describe::track_def_id(&state);
+    let at = |t| r.state_at(id, eventfull_time::Tick(t)).expect("a state track");
+    let after = at(40);
+    assert_eq!(after.item.map(|i| i.payload), Some(b"a".to_vec()), "the older state is all that reads");
+    assert!(!after.whole, "a newer state may have been in the lost block");
+    let before = at(20);
+    assert_eq!(before.item.map(|i| i.payload), Some(b"a".to_vec()));
+    assert!(before.whole, "no lost record starts before 20");
 }
