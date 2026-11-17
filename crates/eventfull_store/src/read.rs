@@ -6,15 +6,17 @@
 //! says whether the chain is whole, cut at its head (the first pieces deleted) or open. A source is open only while
 //! it is read, so a chain of thousands of pieces holds a bounded number of files open ([OpenFiles]).
 //!
-//! [ReadMode::Prefix], the default, trusts each piece's index and reads up to the first bad block: a bad describe or
-//! record block ends its piece ([ChainReader::damage]), a bad chunk ends a read of items or samples, which returns
-//! what came before it and says where it stopped ([ItemsRead::stopped]). Damage never fails the open.
+//! [ReadMode::Prefix], the default, trusts each piece's index and reads up to the first bad block. A piece's
+//! definitions and typed items are looked up by the index's state entries ([TapeReader::definitions_at]), each
+//! slot's newest record that reads, so a bad block of definitions costs the copy behind it; a bad record block of
+//! data ends its piece ([ChainReader::damage]), a bad chunk ends a read of items or samples, which returns what came
+//! before it and says where it stopped ([ItemsRead::stopped]). Damage never fails the open.
 //! [ReadMode::Salvage] walks every byte instead ([Recovery::Resync]): it reads on after damage, takes chunk blocks
 //! whose payload is damaged but whose head is good, and marks the items that may be wrong ([EventItem::suspect],
 //! [SampleRun::suspect]).
 //!
-//! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records of its chain,
-//! and read as runs of consecutive samples ([ChainReader::samples]), or zoomed out as their stored summary nodes
+//! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records its state track
+//! holds in its chain, and read as runs of consecutive samples ([ChainReader::samples]), or zoomed out as their stored summary nodes
 //! ([ChainReader::series_summaries]). A [RunReader] opens every chain of a run.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,8 +31,8 @@ use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
 use ww_tape::times::EventTimes;
 use ww_tape::{
-    Block, BlockKind, ByteSource, ColumnKind, EventRecord, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape,
-    Samples, SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, PieceInfo, Recovery, Sample, SampleShape, Samples,
+    SeriesError, SeriesTimeline, TapeReader, TrackKindOwned,
 };
 
 use crate::describe::Described;
@@ -149,7 +151,8 @@ pub struct ChainReader<P: PieceSources> {
     chunks: BTreeMap<u64, Vec<ChunkRef>>,
     /// Summary blocks by (track id, level), by first item: read by [series_summaries]
     summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
-    /// Records of every track by number, as (tick, item), in the order found: record blocks and sticky repeats
+    /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
+    /// state tracks (a segment once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
     /// Items of the live log not in a chunk
     log: LogReader,
@@ -199,12 +202,14 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
     StoreError::Read(Box::new(SourceFailure(e)))
 }
 
-/// What pass one found of a piece in [ReadMode::Prefix]: its index entries and its current describe set.
+/// What pass one found of a piece in [ReadMode::Prefix]: its index entries and the definitions in force at its end.
 pub(crate) struct PieceFound {
     entries: Vec<IndexEntry>,
-    /// The newest whole describe set with the whole additions after it, as ww_tape reads it: offsets in the piece and
-    /// the blocks; empty when no set reads whole.
-    describe: Vec<(u64, Vec<u8>)>,
+    /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
+    /// its items, in slot order (tracks, clocks, maps, then bundles and typed items)
+    definitions: Vec<Vec<u8>>,
+    /// Blocks of definitions that didn't read, offsets in the piece: an older record of their slots was taken
+    lost: Vec<u64>,
 }
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
@@ -264,7 +269,7 @@ impl<P: PieceSources> ChainReader<P> {
             // a piece whose head is lost still holds self-locating chunks
             r.pieces.extend(headless);
         }
-        // pass two, in chain order: describe sets and records, so the newest of each wins
+        // pass two, in chain order: definitions and records, so the newest of each wins
         match mode {
             ReadMode::Prefix => r.index_by_entries(entries)?,
             ReadMode::Salvage => r.index_by_walk()?,
@@ -284,7 +289,7 @@ impl<P: PieceSources> ChainReader<P> {
         find_pieces(&*src, i, self.mode == ReadMode::Prefix, &mut self.damage)
     }
 
-    /// The chunk, describe and record blocks each piece's index lists, see [index_piece].
+    /// The chunk and record blocks each piece's index lists, see [index_piece].
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
         for (i, at) in self.pieces.iter().enumerate() {
             let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
@@ -361,7 +366,7 @@ impl<P: PieceSources> ChainReader<P> {
                     self.damage.push(Damage { source: at.source, offset, len: block.len() as u64 });
                 }
                 match block.kind {
-                    BlockKind::Describe => take_describe(&mut self.described, &mut self.records, &block)?,
+                    BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
@@ -408,17 +413,25 @@ impl<P: PieceSources> ChainReader<P> {
         info.finish.as_ref().map(|(f, _)| f.state).or(info.tail.map(|t| t.state))
     }
 
-    /// The tracks the chain holds chunks of, by id, with their definitions where the describe records have them.
+    /// The tracks the chain holds chunks of, by id, with their definitions where the definitions have them.
     pub fn tracks(&self) -> impl Iterator<Item = (TrackId, Option<&ww_tape::TrackDefOwned>)> + '_ {
         self.chunks.keys().map(|id| (TrackId(*id), self.described.track_by_id(TrackId(*id))))
     }
 
-    /// What the describe records of all pieces say.
+    /// What the definitions and typed items of all pieces say.
     pub fn described(&self) -> &Described {
         &self.described
     }
 
-    /// Bytes skipped and chunks salvaged ([ReadMode::Salvage]); describe and record blocks a [ReadMode::Prefix]
+    /// Whether the chain knows track `track`: by its definition, its chunks, or the manifest (a piece holds the
+    /// definitions only of the tracks it has data of).
+    fn knows(&self, track: TrackId) -> bool {
+        self.described.track_by_id(track).is_some()
+            || !self.chunks(track).is_empty()
+            || self.described.manifest.values().any(|t| t.contains(&track))
+    }
+
+    /// Bytes skipped and chunks salvaged ([ReadMode::Salvage]); blocks of puts passed over and record blocks a [ReadMode::Prefix]
     /// read stopped a piece at, and pieces whose index doesn't read.
     pub fn damage(&self) -> &[Damage] {
         &self.damage
@@ -445,7 +458,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// those starting before the bad chunk's first start, held whole and sorted: a large range of such a track is
     /// read with the timeline's [Cursor](crate::Cursor) instead.
     pub fn items(&self, track: TrackId, range: Option<TickSpan>) -> Result<ItemsRead, StoreError> {
-        if self.described.track_by_id(track).is_none() && self.chunks(track).is_empty() {
+        if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
         let chunks = self.chunks(track);
@@ -527,30 +540,6 @@ impl<P: PieceSources> ChainReader<P> {
     /// The live log as read: what [Self::unsealed] gives, and the tracks whose log was damaged.
     pub fn log(&self) -> &LogReader {
         &self.log
-    }
-
-    /// The newest sticky record of events track `track` the describe sets carry, as an item ([EventRecord]); its
-    /// ordinal is not known from the record and is 0. None when the track has none.
-    pub fn sticky_event(&self, track: TrackId) -> Result<Option<EventItem>, StoreError> {
-        let def = self
-            .described
-            .track_by_id(track)
-            .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
-        let TrackKindOwned::Events(kind) = def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
-        };
-        let Some((start, item)) = self.described.sticky.get(&def.number.0) else {
-            return Ok(None);
-        };
-        let r = EventRecord::decode(kind, *start, item).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
-        Ok(Some(EventItem {
-            ordinal: 0,
-            start: *start,
-            end: r.end.unwrap_or(*start),
-            flags: r.flags,
-            payload: r.payload.to_vec(),
-            suspect: false,
-        }))
     }
 
     /// The definition of series track `track`: its number, shape and the series definition's period.
@@ -956,7 +945,7 @@ fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
 }
 
 /// The pieces ww_tape finds in `src`, source number `source`, its length, and with `prefix` each piece's index entries
-/// and describe set; a piece whose index doesn't read is damage.
+/// and its definitions; a piece whose index doesn't read is damage.
 pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -972,10 +961,11 @@ where
         for (piece, info) in t.pieces().iter().enumerate() {
             match t.entries(piece) {
                 Ok(e) => {
-                    // damage in every copy of the set leaves it empty: the piece's own describe blocks then
-                    // stop the read where they are bad
-                    let describe = t.describe_set(piece).unwrap_or_default();
-                    entries.push(Some(PieceFound { entries: e, describe: describe.blocks }));
+                    // a lookup never fails on damage: what didn't read is listed, an older record taken
+                    let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+                    let lost = at.lost.iter().map(|l| l.offset).collect();
+                    let definitions = at.items.into_values().map(|s| s.item).collect();
+                    entries.push(Some(PieceFound { entries: e, definitions, lost }));
                 }
                 Err(_) => {
                     // an index that doesn't read: the piece gives nothing after its head
@@ -996,9 +986,9 @@ pub(crate) struct Taken<'a> {
     pub damage: &'a mut Vec<Damage>,
 }
 
-/// The chunk, describe and record blocks a piece's index lists, up to a describe or record block that doesn't read;
-/// the piece's current describe set first, so a damaged block of the head's set is read from a copy. Each chunk block's
-/// entry goes to `chunk`.
+/// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
+/// block in file order up to a record block of data that doesn't read. A block of puts that doesn't read is passed
+/// over: its records have copies, or older records stand. Each chunk block's entry goes to `chunk`.
 pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -1010,20 +1000,11 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    for (_, bytes) in &found.describe {
-        let block = Block::read(bytes).map_err(StoreError::Block)?;
-        take_describe(into.described, into.records, &block)?;
+    for item in &found.definitions {
+        into.described.take(item)?;
     }
-    let in_set = |offset: u64| found.describe.iter().any(|(o, _)| *o == offset);
-    // a bad describe block in the head, before the first data block, is of the set a copy replaces: the read goes on
-    // past it
-    let data_from = found
-        .entries
-        .iter()
-        .find(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series | BlockKind::Records))
-        .map_or(u64::MAX, |e| e.offset);
-    let head_replaced = !found.describe.is_empty();
     let mut buf = Vec::new();
+    let mut last_read = None;
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
             if e.kind == BlockKind::Events {
@@ -1032,22 +1013,29 @@ where
             chunk(e);
             continue;
         }
-        if !matches!(e.kind, BlockKind::Describe | BlockKind::Records) || in_set(e.offset) {
+        // a block of state records has an entry per record: it is read once
+        if e.kind != BlockKind::Records || last_read == Some(e.offset) {
             continue;
         }
+        last_read = Some(e.offset);
+        let state = e.track_id == ww_tape::index::STATE_TRACK_ID;
         let offset = info.start + e.offset;
+        if state && found.lost.contains(&e.offset) {
+            into.damage.push(Damage { source, offset, len: u64::from(e.len) });
+            continue;
+        }
         buf.resize(e.len as usize, 0);
         src.read_at(offset, &mut buf).map_err(source_err)?;
         let Ok(block) = Block::read(&buf) else {
             into.damage.push(Damage { source, offset, len: u64::from(e.len) });
-            if e.kind == BlockKind::Describe && head_replaced && e.offset < data_from {
+            if state {
                 continue;
             }
-            // a prefix read takes nothing of the piece past a bad block
+            // a prefix read takes nothing of the piece past a bad block of data
             break;
         };
-        if e.kind == BlockKind::Describe {
-            take_describe(into.described, into.records, &block)?;
+        if state {
+            take_state(into.described, into.records, &block, false)?;
         } else {
             take_records(into.described, into.records, into.log, &block)?;
         }
@@ -1058,17 +1046,32 @@ where
 /// Records of every track by number, as (tick, item).
 pub(crate) type TrackRecords = BTreeMap<u32, Vec<(i64, Vec<u8>)>>;
 
-/// Take a describe block's records: describe records into `d`, the sticky records after them as each track's newest
-/// and among its records.
-pub(crate) fn take_describe(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>) -> Result<(), StoreError> {
+/// Whether record block `block` holds state records: puts (marked [FLAG_REPEAT](ww_tape::FLAG_REPEAT)), or
+/// definitions on track 0 first.
+pub(crate) fn is_state_block(block: &Block<'_>) -> bool {
+    if block.is_repeat() {
+        return true;
+    }
+    let mut buf = Vec::new();
+    block
+        .decode(&mut buf)
+        .ok()
+        .and_then(|b| b.records().next().and_then(Result::ok).map(|r| r.track == ww_tape::DESCRIBE_TRACK))
+        .unwrap_or(false)
+}
+
+/// Take a block of state records: the records of state tracks (a series' segments) into `records`, and with
+/// `definitions` the definitions and typed items on track 0 into `d`, in file order.
+pub(crate) fn take_state(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>, definitions: bool) -> Result<(), StoreError> {
     let mut buf = Vec::new();
     let block = block.decode(&mut buf).map_err(StoreError::Block)?;
     for r in block.records() {
         let r = r.map_err(StoreError::Block)?;
         if r.track == ww_tape::DESCRIBE_TRACK {
-            d.take(r.item)?;
+            if definitions {
+                d.take(r.item)?;
+            }
         } else if let Some(at) = r.at {
-            d.sticky.insert(r.track, (at.ticks, r.item.to_vec()));
             records.entry(r.track).or_default().push((at.ticks, r.item.to_vec()));
         }
     }

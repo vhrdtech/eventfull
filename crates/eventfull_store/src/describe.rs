@@ -509,7 +509,8 @@ fn is_eventfull(item: &TypedItemOwned, path: &str) -> bool {
     item.ty.krate.crate_id == eventfull_core::crate_version().crate_id && item.ty.path == path
 }
 
-/// What a run's describe records say, merged in file order: a record replaces an earlier one of the same key.
+/// What a run's definitions and typed items say, merged in chain order: a definition replaces an earlier one of the
+/// same slot.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Described {
     /// The producer's name.
@@ -531,14 +532,12 @@ pub struct Described {
     pub items: Vec<TypedItemOwned>,
     /// What the store noted about the run, each once.
     pub notes: Vec<StoreNote>,
-    /// The newest sticky record of each track by number: its start tick and item.
-    pub sticky: BTreeMap<u32, (i64, Vec<u8>)>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
 }
 
 impl Described {
-    /// Take one describe record; records of variants this reader doesn't know are skipped.
+    /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
         match d {

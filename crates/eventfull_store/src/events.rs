@@ -10,7 +10,7 @@ use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::summary::EventTree;
 use ww_tape::times::EncodedTimes;
-use ww_tape::{ColumnSpec, Ends, EventFields, EventRecord, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
+use ww_tape::{ColumnSpec, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
 
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
@@ -21,7 +21,6 @@ use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
 pub(crate) struct EventTrack {
     pub id: u64,
     pub number: u32,
-    pub clock: u32,
     pub kind: EventsDef,
     /// A backfill run's track: items in any order, chunks that may overlap, no item tree
     pub unordered: bool,
@@ -284,7 +283,6 @@ impl EventsWriter {
         let t = EventTrack {
             id,
             number: def.number.0,
-            clock: def.clock.0,
             kind,
             unordered: shared.unordered,
             def: def.clone(),
@@ -374,13 +372,4 @@ pub(crate) fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, paylo
     };
     let specs: Vec<ColumnSpec> = times.columns().chain(payloads.columns()).map(|(spec, _)| spec).collect();
     Ok(chunk_len(&specs, 0) <= MAX_BLOCK_LEN)
-}
-
-/// The record item of an event: its end and flags as the track's kind says, then the payload ([EventRecord]).
-pub(crate) fn event_record(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<Vec<u8>, StoreError> {
-    let r = EventRecord { end: (kind.ends == Ends::Spans).then_some(end), flags, payload };
-    let len = r.encoded_len(kind, start).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
-    let mut out = vec![0u8; len];
-    r.encode(kind, start, &mut out).map_err(|e| StoreError::Codec(CodecError::EventRecord(e)))?;
-    Ok(out)
 }

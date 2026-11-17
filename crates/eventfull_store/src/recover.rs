@@ -7,7 +7,8 @@
 //! kept up to its last block a reader takes, what the writer added after it written again. Nothing a reader takes is
 //! dropped: a piece whose bytes past that point are more than one block cut off by the end (or zeros) is refused
 //! ([RunRefused::WouldDrop]), and a salvage read still reads it. The writer's describe state is read back from the
-//! shared chain's describe records. The items the live log holds past each events track's last chunk are sealed into
+//! definitions and typed items in force at the end of each piece of the shared chain, looked up by the index; each
+//! chain holds them again and puts what it uses, which writes nothing where the same lies close behind. The items the live log holds past each events track's last chunk are sealed into
 //! chunks of a new piece, with summaries of their own; the resumed piece keeps the summaries it had. Every chain then
 //! ends aborted, [RECOVERED_REASON] in its describe records: the open chunks of tracks the log did not hold are lost.
 
@@ -16,20 +17,20 @@ use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{RunId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{RunId, RunRecordOwned, StoreNote};
 use shrink_wrap::prelude::*;
 use ww_tape::{ByteSource, DescribeOwned, FinishState, TapeReader, TrackKindOwned};
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError, io};
-use crate::events::{EventTrack, event_record};
+use crate::events::EventTrack;
 use crate::layout::{RunDir, piece_files};
 use crate::live::PieceLoc;
 use crate::read::{ChainReader, ReadMode, RunReader, read_err};
 use crate::sink::Sinks;
 use crate::sources::PieceFiles;
-use crate::write::{Core, EVENTS_CHAIN, RunFinished, RunOptions, Shared, StickyRecord};
+use crate::write::{Core, EVENTS_CHAIN, RunFinished, RunOptions, Shared};
 
 /// The abort reason of a recovered run.
 pub const RECOVERED_REASON: &str = "the writer stopped before the finish; recovered";
@@ -99,11 +100,16 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     let describe = DescribeState::from_records(id, records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
     let mut options = options.clone();
     options.live_log = None;
-    let seen = describe.len();
-    let events = Chain::resume(sinks, &dir.events(), Scope::Events, id, EVENTS_CHAIN, &options, seen)?;
+    // the options a chain was written with name the run's producer
+    let producer = match (&run, &reader.events.described().producer) {
+        (Some(r), _) => r.producer.id.clone(),
+        (None, Some(p)) => p.clone(),
+        (None, None) => String::new(),
+    };
+    let events = Chain::resume(sinks, &dir.events(), (Scope::Events, &producer), id, EVENTS_CHAIN, &options)?;
     let mut owns = Vec::new();
     for (number, track, _) in &own {
-        if let Some(c) = Chain::resume(sinks, &dir.series(*track), Scope::Series(*number), id, track.0, &options, seen)? {
+        if let Some(c) = Chain::resume(sinks, &dir.series(*track), (Scope::Series(*number), &producer), id, track.0, &options)? {
             owns.push((*track, c));
         }
     }
@@ -131,7 +137,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     };
     for (track, mut chain) in owns {
         let finished = describe.with(|d| {
-            chain.flush_describe(d, &[])?;
+            chain.sync(d)?;
             chain.finish(state)
         })?;
         done.series.insert(track, finished);
@@ -168,27 +174,12 @@ fn shared_chain(
 ) -> Result<Arc<Shared>, StoreError> {
     let id = dir.id();
     let d = events.described();
-    let mut sticky = BTreeMap::new();
     let mut open = Vec::new();
     for def in d.tracks.values() {
-        let track = track_def_id(def);
-        let number = def.number.0;
-        if let TrackKindOwned::Events(kind) = def.kind {
-            if def.sticky
-                && let Some(r) = newest_item(events, track)?
-            {
-                let item = event_record(kind, r.start, r.end, r.flags, &r.payload)?;
-                sticky.insert(number, StickyRecord { clock: def.clock.0, at: r.start, item });
-            }
-            if let Some(o) = events.unsealed(track) {
-                open.push((def.clone(), kind, o));
-            }
-        } else if def.sticky {
-            // a series' newest segment: a record after the set, else the set's sticky record
-            let newest = events.records(number).last().map(|(at, item)| (*at, item.clone()));
-            if let Some((at, item)) = newest.or_else(|| d.sticky.get(&number).cloned()) {
-                sticky.insert(number, StickyRecord { clock: def.clock.0, at, item });
-            }
+        if let TrackKindOwned::Events(kind) = def.kind
+            && let Some(o) = events.unsealed(track_def_id(def))
+        {
+            open.push((def.clone(), kind, o));
         }
     }
     let seq = chain.seq();
@@ -199,7 +190,6 @@ fn shared_chain(
         chain,
         piece: Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq }),
         trees: BTreeMap::new(),
-        sticky,
         series: BTreeMap::new(),
         ids: d.tracks.values().map(|t| track_def_id(t).0).collect::<BTreeSet<_>>(),
         own_chains: 0,
@@ -224,9 +214,7 @@ fn shared_chain(
         shared.park_events(EventTrack {
             id: track.0,
             number: def.number.0,
-            clock: def.clock.0,
             kind,
-            sticky: def.sticky,
             def,
             next_item: first,
             sealed_last: None,
@@ -238,52 +226,20 @@ fn shared_chain(
     Ok(shared)
 }
 
-/// The newest sealed item of events track `track`, by the writer's rule: the latest start, the later item of equal
-/// ones. The last item of the chunk whose last start is latest; a backfill run's last chunk may start earlier.
-fn newest_item(events: &ChainReader<PieceFiles>, track: TrackId) -> Result<Option<crate::EventItem>, StoreError> {
-    let Some(last) = events.chunks(track).iter().max_by_key(|c| (c.last_tick, c.first_item)) else {
-        return Ok(None);
-    };
-    // a chunk that doesn't read gives none, as no chunk would
-    Ok(events
-        .chunk_columns(last, 0, None, &|_| true)?
-        .ok()
-        .and_then(|c| c.len().checked_sub(1).map(|i| c.item(i))))
-}
-
-/// The describe records of the chain in `dir`, each once: of its newest piece whose describe set reads whole and
-/// every piece after it, which together hold everything its writer described.
+/// The definitions and typed items of the chain in `dir`, each once, in chain order: those in force at the end of
+/// each of its pieces, looked up by the index, which together hold everything its writer put.
 fn describe_records(dir: &Path) -> Result<Vec<Vec<u8>>, StoreError> {
     let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
-    let mut from = 0;
-    for (i, path) in files.iter().enumerate().rev() {
-        let file = File::open(path).map_err(io("opening a piece", path))?;
-        let t = TapeReader::open(&file).map_err(read_err)?;
-        let whole = match t.pieces().len().checked_sub(1) {
-            Some(last) => t.describe_set(last).is_ok_and(|s| s.base.is_some()),
-            None => false,
-        };
-        if whole {
-            from = i;
-            break;
-        }
-    }
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
-    let (mut buf, mut decoded) = (Vec::new(), Vec::new());
-    for path in files.get(from..).unwrap_or_default() {
+    for path in &files {
         let file = File::open(path).map_err(io("opening a piece", path))?;
         let t = TapeReader::open(&file).map_err(read_err)?;
         for piece in 0..t.pieces().len() {
-            let entries = t.track_entries(piece, u64::from(ww_tape::DESCRIBE_TRACK)).map_err(read_err)?;
-            for e in entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Describe) {
-                // a damaged block: its records are in a copy, or were never taken by a reader either
-                let Ok(block) = t.read_block(piece, e, &mut buf) else { continue };
-                let Ok(block) = block.decode(&mut decoded) else { continue };
-                for r in block.records() {
-                    let r = r.map_err(StoreError::Block)?;
-                    if r.track == ww_tape::DESCRIBE_TRACK && r.at.is_none() && seen.insert(r.item.to_vec()) {
-                        out.push(r.item.to_vec());
-                    }
+            // damage is never an error: an older record of a slot stands for one that didn't read
+            let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+            for item in at.items.into_values().map(|s| s.item) {
+                if seen.insert(item.clone()) {
+                    out.push(item);
                 }
             }
         }

@@ -31,7 +31,7 @@ use crate::error::StoreError;
 use crate::layout::{RunDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
-use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, take_describe, take_records};
+use crate::read::{Damage, Taken, TrackRecords, find_pieces, index_piece, is_state_block, take_records, take_state};
 use crate::sources::OpenFiles;
 use crate::write::EVENTS_CHAIN;
 
@@ -205,8 +205,8 @@ impl RunFollower {
                     let n = b.len() as u64;
                     let entry = match b.kind {
                         BlockKind::Events => IndexEntry::of_block(0, &b),
-                        BlockKind::Describe => {
-                            take_describe(&mut self.described, &mut self.records, &b)?;
+                        BlockKind::Records if is_state_block(&b) => {
+                            take_state(&mut self.described, &mut self.records, &b, true)?;
                             None
                         }
                         BlockKind::Records => {

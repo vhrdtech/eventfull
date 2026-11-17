@@ -53,9 +53,4 @@ impl Out<'_> {
     pub fn next_id(&self) -> BlockId {
         self.w.next_id()
     }
-
-    /// Bytes of the piece so far.
-    pub fn bytes(&self) -> u64 {
-        self.w.bytes()
-    }
 }
