@@ -384,6 +384,9 @@ the note says so.
   over a bad block of puts as damage (`read.rs`). Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks
   across cuts and recovery), the whole store suite. Live in-process reads take a chunk's offset from what ww_tape's
   `write_chunk` placed (ww_tape TAPE-2).
+- 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
+  a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
+  load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Cause not found yet.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
