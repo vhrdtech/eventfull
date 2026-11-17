@@ -399,8 +399,9 @@ the note says so.
   `SeriesGrid` and scale, and a series track is a stream track with no records: no segment puts, no state policy
   (`series_writer.rs`). A gap starts a new grid more than a period after the last sample, else
   `SeriesError::GridTooClose`. `ChainReader::series_timeline` builds the grids from the chunk heads alone and names
-  each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read.rs`). Tested:
-  `tests/it/series.rs` (grids, gaps, a damaged head), `tests/it/fixed_rate.rs`.
+  each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read.rs`). `samples` stops at (prefix) or
+  leaves out (salvage) such a chunk. Tested:
+  `tests/it/series.rs` (grids, gaps, a damaged head, an overlapping chunk), `tests/it/fixed_rate.rs`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

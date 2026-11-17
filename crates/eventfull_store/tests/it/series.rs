@@ -610,3 +610,44 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     let read = r.samples::<i32>(id(&def), None).expect("samples");
     assert_eq!(read.stopped.map(|d| d.offset), Some(second.offset), "the read stops at the damaged chunk");
 }
+
+/// The pieces of the voltage series' own chain of a run of `samples` from tick `start`, sealed every `frames` samples,
+/// a piece per chunk.
+fn voltage_pieces(root: &Path, start: i64, samples: usize, frames: usize) -> Vec<Vec<u8>> {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = frames * 4;
+    o.cut.chunks = 1;
+    std::fs::create_dir_all(root).expect("root");
+    let mut w = common::start(root, 21, o);
+    w.add_series_track(&voltage(), Tick(start), default_codec(Element::I32)).expect("track");
+    w.push_samples(10, &wave_i32(samples, 1)).expect("samples");
+    let done = w.finish().expect("finish");
+    done.series[&id(&voltage())].iter().map(|f| std::fs::read(&f.path).expect("read")).collect()
+}
+
+#[test]
+fn a_chunk_the_timeline_refuses_gives_no_samples() {
+    let root = tempfile::tempdir().expect("scratch");
+    // one run's first piece holds samples 0 to 99; the same run written again on another grid holds 60 to 119 in its
+    // second piece, which links to the first: that chunk overlaps
+    let a = voltage_pieces(&root.path().join("a"), 0, 200, 100);
+    let b = voltage_pieces(&root.path().join("b"), 1_000_000_000, 240, 60);
+    for mode in [ReadMode::Prefix, ReadMode::Salvage] {
+        let r = ChainReader::from_bytes(vec![a[0].clone(), b[1].clone()], mode).expect("open");
+        let over = r
+            .chunks(id(&voltage()))
+            .iter()
+            .find(|c| c.first_item == 60)
+            .copied()
+            .expect("the overlapping chunk");
+        let (_, damage) = r.series_timeline(id(&voltage())).expect("timeline");
+        assert!(damage.iter().any(|d| d.offset == over.offset), "{mode:?}: the timeline refuses it: {damage:?}");
+        let read = r.samples::<i32>(id(&voltage()), None).expect("samples");
+        let last = read.runs.iter().map(|r| r.first_index + r.values.len() as u64).max();
+        assert_eq!(last, Some(100), "{mode:?}: no sample of the refused chunk");
+        match mode {
+            ReadMode::Prefix => assert_eq!(read.stopped.map(|d| d.offset), Some(over.offset), "the read stops at it"),
+            ReadMode::Salvage => assert_eq!(read.stopped, None, "a salvaging read leaves it out"),
+        }
+    }
+}

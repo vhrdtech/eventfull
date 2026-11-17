@@ -668,10 +668,12 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Samples of series track `track` whose indexes are in `range` (all of them for None), as runs of consecutive
     /// samples: a sample missing from the chain (a cut, a lost chunk) ends a run. `T` is the scalar of the track's
-    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which. Their ticks are
-    /// the [series timeline](Self::series_timeline)'s, which names the chunks off their grid.
+    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read, or that the [series
+    /// timeline](Self::series_timeline) refuses (overlapping, off its grid, a new grid too close), and says which; a
+    /// [ReadMode::Salvage] read leaves such a chunk out. The samples' ticks are the timeline's.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
         let (_, shape, _) = self.series_def(track)?;
+        let (_, refused) = self.series_timeline(track)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
@@ -685,6 +687,13 @@ impl<P: PieceSources> ChainReader<P> {
             let to = c.end_item().min(range.end);
             if from >= to {
                 continue;
+            }
+            let d = self.chunk_damage(c);
+            if refused.contains(&d) {
+                match self.mode {
+                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d) }),
+                    ReadMode::Salvage => continue,
+                }
             }
             let block = match self.read_block(c, &mut buf)? {
                 ChunkBlock::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),
