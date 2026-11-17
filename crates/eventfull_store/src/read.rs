@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::{ChainRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
@@ -160,6 +160,18 @@ pub struct ChainReader<P: PieceSources> {
     lost_states: LostStates,
     /// Sources that didn't open or hold no tape ww_tape reads, with why
     unread: Vec<(usize, StoreError)>,
+    /// Each series track's timeline, built from its chunk heads once per reader: the chain doesn't change after open
+    timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
+}
+
+/// A series track's timeline as a reader built it, see [ChainReader::series_timeline].
+#[derive(Debug)]
+struct SeriesRead {
+    timeline: SeriesTimeline,
+    /// The chunks whose head doesn't read or that the timeline refused, in order found
+    damage: Vec<Damage>,
+    /// The same chunks by (source, offset)
+    refused: BTreeSet<(usize, u64)>,
 }
 
 /// State records a read didn't get, for [ChainReader::state_at].
@@ -258,6 +270,7 @@ impl<P: PieceSources> ChainReader<P> {
             damage: Vec::new(),
             lost_states: LostStates::default(),
             unread: Vec::new(),
+            timelines: Mutex::default(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -620,7 +633,23 @@ impl<P: PieceSources> ChainReader<P> {
     /// The grids of series track `track` from the heads of its chunks alone, checked between neighbours
     /// ([SeriesTimeline::from_chunks]); each chunk whose head doesn't read, or that the timeline refused (off its grid,
     /// overlapping another, a new grid too close), is damage naming it, beside the timeline.
+    ///
+    /// The first call for a track reads the head of every chunk of it, and the reader keeps the result. At the default
+    /// [chunk_bytes](crate::RunOptions::chunk_bytes) that is one head per MiB of samples: about 300 bytes each in the
+    /// shared chain, about 4 KiB each in an aligned chain of its own. An hour of 48 kHz `i32` (660 chunks) in its own
+    /// chain reads about 2.6 MiB of heads.
     pub fn series_timeline(&self, track: TrackId) -> Result<(SeriesTimeline, Vec<Damage>), StoreError> {
+        let read = self.series_read(track)?;
+        Ok((read.timeline.clone(), read.damage.clone()))
+    }
+
+    /// The timeline of series track `track`, built on the first call ([Self::series_timeline]).
+    fn series_read(&self, track: TrackId) -> Result<Arc<SeriesRead>, StoreError> {
+        let lock = || self.timelines.lock().expect("no panic holds the timelines");
+        if let Some(read) = lock().get(&track) {
+            return Ok(Arc::clone(read));
+        }
+        // built without the lock: two threads may build it at once, the first one kept
         let (_, _, period) = self.series_def(track)?;
         let mut buf = Vec::new();
         let mut heads = Vec::new();
@@ -639,7 +668,9 @@ impl<P: PieceSources> ChainReader<P> {
                 damage.push(d);
             }
         }
-        Ok((timeline, damage))
+        let refused = damage.iter().map(|d| (d.source, d.offset)).collect();
+        let read = Arc::new(SeriesRead { timeline, damage, refused });
+        Ok(Arc::clone(lock().entry(track).or_insert(read)))
     }
 
     /// Where chunk `c` lies, as damage names it.
@@ -670,10 +701,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// samples: a sample missing from the chain (a cut, a lost chunk) ends a run. `T` is the scalar of the track's
     /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read, or that the [series
     /// timeline](Self::series_timeline) refuses (overlapping, off its grid, a new grid too close), and says which; a
-    /// [ReadMode::Salvage] read leaves such a chunk out. The samples' ticks are the timeline's.
+    /// [ReadMode::Salvage] read leaves such a chunk out. The samples' ticks are the timeline's. The first read of a track
+    /// builds its timeline from every chunk head, whatever the range: [Self::series_timeline] says what that costs.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
         let (_, shape, _) = self.series_def(track)?;
-        let (_, refused) = self.series_timeline(track)?;
+        let series = self.series_read(track)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
@@ -689,7 +721,7 @@ impl<P: PieceSources> ChainReader<P> {
                 continue;
             }
             let d = self.chunk_damage(c);
-            if refused.contains(&d) {
+            if series.refused.contains(&(d.source, d.offset)) {
                 match self.mode {
                     ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d) }),
                     ReadMode::Salvage => continue,
