@@ -1,8 +1,9 @@
 //! Repeats found in a track read back from a run, written as a track of another run and read back.
 
-use eventfull_core::{Ends, EventsDef};
+use eventfull_core::{Ends, EventsDef, RepeatedSequenceOwned};
 use eventfull_store::{RepeatOptions, RunOptions, describe::track_def_id, find_repeats, write_repeats};
 use eventfull_time::Tick;
+use shrink_wrap::prelude::*;
 
 use crate::common;
 
@@ -29,14 +30,16 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
     let read = common::read_dir(&done.dir.events()).items(track_def_id(&input), None).expect("items");
     assert_eq!((read.items.len(), read.stopped), (frames.len(), None));
     let options = RepeatOptions {
-        depth: 4,
         propagate_flags: true,
         compare_flags: true,
-        unit_payload: false,
+        ..RepeatOptions::new(4)
     };
-    let found = find_repeats(&read.items, &options);
+    let found = find_repeats(&read.items, &options).expect("depth above 0");
     assert_eq!(found.len(), 50, "one repeat per burst");
-    assert!(found.iter().all(|r| r.payload == [0x10]), "every repeat starts on a poll");
+    for (burst, r) in (0u8..50).zip(&found) {
+        assert_eq!(r.sequence, [vec![0x10], vec![0x20, burst % 3]], "a poll and its answer");
+        assert_eq!(r.cycles, u64::from(2 + burst % 4));
+    }
     let flagged: Vec<u32> = (0u8..50).map(|b| u32::from(b % 5 == 0)).collect();
     assert_eq!(found.iter().map(|r| r.flags).collect::<Vec<_>>(), flagged);
 
@@ -48,7 +51,13 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
     let done = w.finish().expect("finish");
 
     let back = common::read_dir(&done.dir.events()).items(track_def_id(&output), None).expect("items").items;
-    let back: Vec<_> = back.into_iter().map(|i| (i.start, i.end, i.flags, i.payload)).collect();
-    let want: Vec<_> = found.into_iter().map(|r| (r.start, r.end, r.flags, r.payload)).collect();
+    let back: Vec<_> = back
+        .into_iter()
+        .map(|i| (i.start, i.end, i.flags, RepeatedSequenceOwned::from_ww_bytes_owned(&i.payload).expect("decodes")))
+        .collect();
+    let want: Vec<_> = found
+        .into_iter()
+        .map(|r| (r.start, r.end, r.flags, RepeatedSequenceOwned { cycles: r.cycles, sequence: r.sequence }))
+        .collect();
     assert_eq!(back, want);
 }

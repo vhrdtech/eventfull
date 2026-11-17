@@ -61,11 +61,13 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   events so a zoomed-out view iterates a bounded number of segments instead of every raw event
   (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
   bypass it when rendering (see AGENTS.md).
-- ✅ **CORE-7 Repeating sequence detection**: `find_repeats(items, &RepeatOptions)` finds repeated runs of items
-  (sequences up to `depth`, the longest stretch winning, at least two whole copies) in a store track's items, and
-  `write_repeats` appends them to an events track (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). The
-  port fixed ten defects of the legacy `repeating_sequences.rs`, each with a test; `tests/it/repeating.rs` round-trips
-  a track.
+- ✅ **CORE-7 Repeating sequence detection**: `RepeatFinder` is fed a track's items one by one (batch and live are
+  one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
+  cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
+  (`eventfull_core::RepeatedSequence`); held payload bytes are bounded by `RepeatOptions::history_bytes_max`, past
+  which a repeat may be split. `find_repeats` and `write_repeats` wrap it; depth 0 is `Refused::RepeatDepthZero`.
+  Defects R1 to R10 of the legacy code (tpm `prj/P2555-eventfull/design/ram-store.md` §4) each have a test; writing
+  the result as a derived unsaved run waits for the RAM store (RS3).
 - ✅ **CORE-8 Event generator**: synthetic event streams for tests/demos: `Generator` appends a batch to a
   `&mut Track` each time its owner calls `step`, continuing from where it stopped (`event_generator.rs`).
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary

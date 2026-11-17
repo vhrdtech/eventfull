@@ -14,16 +14,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `EventReads`: lower bound, last at or before, get, counts, iteration and `scan` on packed event chunks (CORE-77, CORE-55).
 - `ChainReader::event_tree` and `event_tree_levels`: the stored item tree read by level (CORE-77).
-- Repeating-sequence detection on store items, written to an events track (`find_repeats`, `write_repeats`) (CORE-7).
+- Repeating-sequence detection on store items: streaming `RepeatFinder`, `find_repeats`, `write_repeats` (CORE-7).
+- `eventfull_core::RepeatedSequence`: a repeat's sequence and cycle count as an item payload (CORE-7).
 - `eventfull_benchmarks event-reads`: packed reads and tree levels on 10 M events, checked and timed (CORE-77).
 
 ### Changed
 
-- `StoreError::Damaged` and `Refused::UnorderedTrack` are new variants (CORE-77).
+- `StoreError::Damaged`, `Refused::UnorderedTrack` and `Refused::RepeatDepthZero` are new variants (CORE-77, CORE-7).
 
 ### Fixed
 
 - Repeat detection compares flags on request; repeats at the end, pairs and long runs are found whole (CORE-15).
+- Repeats need two whole cycles; the history held is bounded in bytes (CORE-7).
 
 ## [0.12.4] - 2026-11-17
 

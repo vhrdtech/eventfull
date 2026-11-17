@@ -133,6 +133,16 @@ pub struct OriginStretch {
     pub source_first: u64,
 }
 
+/// A sequence of items that came several times in a row in an events track: the payload of an item of a track of
+/// repeats, which spans the repeated items.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RepeatedSequence<'i> {
+    /// Times the sequence came in a row, at least 2.
+    pub cycles: u64,
+    /// The payloads of the sequence's items, in order.
+    pub sequence: RefVec<'i, RefVec<'i, u8>>,
+}
+
 /// A switch of an events track's live log: the record blocks of an events chain that carry the items of slow tracks
 /// before their chunks are sealed. Switched on, the log holds every item of the track not yet in a chunk, from item
 /// `first_ordinal` on; switched off, it holds none once the track's next chunk is sealed.

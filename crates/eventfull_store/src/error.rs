@@ -134,6 +134,8 @@ pub enum Refused {
     /// Reads on packed chunks need a track whose chunks follow each other in time; a backfill run's track is read
     /// with the timeline's [Cursor](crate::Cursor).
     UnorderedTrack { id: eventfull_core::TrackId },
+    /// A search for repeats with depth 0: no sequence is that short ([RepeatOptions](crate::RepeatOptions)).
+    RepeatDepthZero,
 }
 
 /// Why a store refuses a call on its runs.

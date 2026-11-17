@@ -61,7 +61,7 @@ pub use read::{
     ChainReader, ChunkRef, Damage, EventItem, EventReads, ItemTimes, ItemsRead, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, RunReader,
     SampleRun, SamplesRead, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, tree_node_items,
 };
-pub use repeating::{Repeat, RepeatOptions, find_repeats, write_repeats};
+pub use repeating::{REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatFinder, RepeatOptions, find_repeats, write_repeats};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
