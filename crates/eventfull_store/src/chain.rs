@@ -1,35 +1,53 @@
-//! [Chain]: one chain of tape pieces of a run, ww_tape's [PieceChain] with what the chain wrote of the describe state.
+//! [Chain]: one chain of tape pieces of a run, ww_tape's [PieceChain] with the [Definitions] its files need.
+//!
+//! The definitions sit beside the writer under the same lock: the shared chain's under the run's shared lock, a
+//! series chain's in its handle. A chain takes what the run added to its [DescribeState] before it writes
+//! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes, abort reason)
+//! in each of its pieces, so each piece reads alone.
 
 use std::path::Path;
 
 use eventfull_core::RunId;
-use ww_tape::{ALIGNMENT, ChainOptions, FinishState, Finished, PieceChain, Sticky, WriterOptions};
+use shrink_wrap::prelude::*;
+use ww_tape::{ChainOptions, Definitions, Describe, DescribeError, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain, WriterOptions};
 
 use crate::describe::{DescribeState, Scope};
 use crate::error::StoreError;
-use crate::sink::{Sinks, Writer};
+use crate::sink::{Out, Sinks};
 use crate::write::RunOptions;
 
-/// One chain of tape pieces: the piece being written and those before it.
+/// One chain of tape pieces: the piece being written and those before it, and the definitions they need.
 pub(crate) struct Chain {
     pub(crate) scope: Scope,
     /// None once the chain ended
     pieces: Option<PieceChain<Sinks>>,
-    /// The piece being written has no whole describe set yet: it gets one before its first block after the head
-    full_due: bool,
-    /// Additions of the describe state this chain has written ([DescribeState::len])
+    /// The definitions of the run this chain's files need, given with every write
+    defs: Definitions,
+    /// Definitions an epoch clock waits with for its link, in the order taken
+    waiting: Vec<Vec<u8>>,
+    /// Additions of the describe state this chain has taken ([DescribeState::len])
     seen: usize,
-    /// Additions its last whole describe set held: ww_tape starts a cut's next piece with a copy of that set
-    full_at: usize,
+    /// Sequence number of the piece the run's typed items were put in
+    items_in: Option<u64>,
+    /// Typed items taken since, to put in that piece
+    items: Vec<Vec<u8>>,
+    /// Most state entries a piece lists ([ww_tape::IndexPolicy::state_entries_max])
+    state_entries_max: usize,
 }
 
-/// The options of chain `scope`'s pieces: a series chain of its own has its chunk payloads aligned.
-pub(crate) fn chain_options(scope: Scope, options: &RunOptions) -> ChainOptions {
+/// The options of chain `scope`'s pieces, named for `producer`: a series chain of its own has its chunk payloads
+/// aligned.
+pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) -> ChainOptions {
     ChainOptions {
         writer: WriterOptions {
             sync: options.sync,
             index: options.index,
-            alignment: if let Scope::Series(_) = scope { ALIGNMENT } else { 0 },
+            layout: if let Scope::Series(_) = scope {
+                Layout::ALIGNED
+            } else {
+                Layout::UNALIGNED
+            },
+            producer: producer.to_owned(),
             ..WriterOptions::default()
         },
         cut: options.cut,
@@ -37,40 +55,47 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions) -> ChainOptions 
 }
 
 impl Chain {
-    /// Start chain `number` of run `id` in `dir` (which must not exist) with its first piece: the events chain is
-    /// 0, a series track's chain its track id, so each chain has its own piece ids and session tag.
+    fn with(scope: Scope, pieces: Option<PieceChain<Sinks>>, options: &RunOptions) -> Self {
+        Chain {
+            scope,
+            pieces,
+            defs: Definitions::new(),
+            waiting: Vec::new(),
+            seen: 0,
+            items_in: None,
+            items: Vec::new(),
+            state_entries_max: options.index.state_entries_max,
+        }
+    }
+
+    /// Start chain `number` of run `id` in `dir` (which must not exist) with its first piece, named for `producer`:
+    /// the events chain is 0, a series track's chain its track id, so each chain has its own piece ids and session
+    /// tag.
     pub(crate) fn create(
         sinks: &Sinks,
         dir: &Path,
-        scope: Scope,
+        (scope, producer): (Scope, &str),
         id: RunId,
         number: u64,
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
         crate::sink::create_dir(dir)?;
-        let pieces = PieceChain::create_on(*sinks, dir, id.to_tape(), number, &[], chain_options(scope, options))?;
-        Ok(Chain { scope, pieces: Some(pieces), full_due: true, seen: 0, full_at: 0 })
+        let pieces = PieceChain::create_on(*sinks, dir, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
+        Ok(Self::with(scope, Some(pieces), options))
     }
 
-    /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]), every addition
-    /// of the describe state up to `seen` written. None when its last piece ended already.
+    /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]); it takes the
+    /// describe state again from its start. None when its last piece ended already.
     pub(crate) fn resume(
         sinks: &Sinks,
         dir: &Path,
-        scope: Scope,
+        (scope, producer): (Scope, &str),
         id: RunId,
         number: u64,
         options: &RunOptions,
-        seen: usize,
     ) -> Result<Option<Self>, StoreError> {
-        match PieceChain::resume_on(*sinks, dir, id.to_tape(), number, chain_options(scope, options)) {
-            Ok((pieces, _)) => Ok(Some(Chain {
-                scope,
-                pieces: Some(pieces),
-                full_due: false,
-                seen,
-                full_at: seen,
-            })),
+        match PieceChain::resume_on(*sinks, dir, id.to_tape(), number, chain_options(scope, options, producer)) {
+            Ok((pieces, _)) => Ok(Some(Self::with(scope, Some(pieces), options))),
             Err(ww_tape::WriteError::Ended(_)) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -78,7 +103,16 @@ impl Chain {
 
     /// A chain that ended: every write is refused.
     pub(crate) fn ended(scope: Scope) -> Self {
-        Chain { scope, pieces: None, full_due: false, seen: 0, full_at: 0 }
+        Chain {
+            scope,
+            pieces: None,
+            defs: Definitions::new(),
+            waiting: Vec::new(),
+            seen: 0,
+            items_in: None,
+            items: Vec::new(),
+            state_entries_max: 0,
+        }
     }
 
     /// Whether the chain ended.
@@ -90,9 +124,10 @@ impl Chain {
         self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))
     }
 
-    /// The piece being written.
-    pub(crate) fn writer(&mut self) -> Result<&mut Writer, StoreError> {
-        Ok(self.pieces()?.writer()?)
+    /// The piece being written, with the definitions the chain holds.
+    pub(crate) fn out(&mut self) -> Result<Out<'_>, StoreError> {
+        let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
+        Ok(Out { w, defs: &self.defs })
     }
 
     /// Sequence number of the piece being written.
@@ -100,47 +135,97 @@ impl Chain {
         self.pieces.as_ref().map_or(0, PieceChain::seq)
     }
 
-    /// Whether the cut policy says the current piece is full, checked before a chunk.
-    pub(crate) fn cut_due(&self) -> bool {
-        self.pieces.as_ref().is_some_and(PieceChain::cut_due)
+    /// Whether the cut policy says the current piece is full, or it has no room for the state entries of a chunk of
+    /// track `track` and what [Self::sync] of a describe state of `describe_len` additions puts before it: checked
+    /// before a chunk.
+    pub(crate) fn cut_due(&mut self, track: u32, describe_len: usize) -> bool {
+        // each addition makes at most one typed item, the manifest at most one more
+        let items = if self.items_in == Some(self.seq()) {
+            self.items.len()
+        } else {
+            describe_len.saturating_add(1)
+        };
+        let puts = self.defs.needs(track).len().saturating_add(1).saturating_add(items);
+        let entries_max = self.state_entries_max;
+        let Some(pieces) = self.pieces.as_mut() else { return false };
+        if pieces.cut_due() {
+            return true;
+        }
+        pieces
+            .writer()
+            .is_ok_and(|w| w.state_entries().saturating_add(puts).saturating_add(HEAD_ENTRIES) > entries_max)
     }
 
-    /// End the current piece as continued and start the next. The next piece starts with ww_tape's copy of the last
-    /// whole describe set; it gets a whole set of its own when records were added since (or `sticky`: sticky
-    /// records to repeat), so it reads alone.
-    pub(crate) fn cut(&mut self, sticky: bool) -> Result<(), StoreError> {
+    /// End the current piece as continued and start the next; [Self::sync] puts the run's typed items in it.
+    pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
         self.pieces()?.cut_now()?;
-        self.full_due = sticky || self.seen != self.full_at;
+        self.items.clear();
+        self.items_in = None;
         Ok(())
     }
 
-    /// Write what the chain has not written of the describe state: the whole set with the newest records of its
-    /// sticky tracks at a piece's head, else the additions since it last wrote.
-    pub(crate) fn flush_describe(&mut self, describe: &DescribeState, sticky: &[Sticky<'_>]) -> Result<(), StoreError> {
-        if !self.describe_due(describe.len()) {
+    /// Whether [Self::sync] has anything to do.
+    pub(crate) fn describe_due(&self, describe_len: usize) -> bool {
+        self.seen != describe_len || !self.items.is_empty() || self.items_in != Some(self.seq())
+    }
+
+    /// Take what the run added to `describe` since the chain last looked: definitions held, typed items put; in a
+    /// piece without the run's typed items, all of them.
+    pub(crate) fn sync(&mut self, describe: &DescribeState) -> Result<(), StoreError> {
+        if self.seen != describe.len() {
+            let taken = describe.take(self.scope, self.seen)?;
+            self.hold(taken.defs)?;
+            self.items.extend(taken.items);
+            self.seen = describe.len();
+        }
+        let seq = self.seq();
+        let items = if self.items_in == Some(seq) {
+            std::mem::take(&mut self.items)
+        } else {
+            self.items.clear();
+            describe.whole_items(self.scope)?
+        };
+        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        for bytes in &items {
+            let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? else {
+                return Err(StoreError::Describe(DescribeError::Unknown));
+            };
+            pieces.put_item(&self.defs, &item)?;
+        }
+        // a put may cut a piece that has no room left: the new one gets the run's items at the next sync
+        self.items_in = (pieces.seq() == seq).then_some(seq);
+        Ok(())
+    }
+
+    /// Hold `defs` in the chain's definitions, in order; an epoch clock (and what names it) waits for its link.
+    fn hold(&mut self, defs: Vec<Vec<u8>>) -> Result<(), StoreError> {
+        let mut batch = std::mem::take(&mut self.waiting);
+        batch.extend(defs);
+        let decoded = batch
+            .iter()
+            .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.defs.define_all(&decoded).is_ok() {
             return Ok(());
         }
-        let (scope, full_due, seen) = (self.scope, self.full_due, self.seen);
-        let writer = self.writer()?;
-        let blocks = if full_due {
-            describe.blocks(scope, writer.next_id(), sticky)?
-        } else {
-            describe.delta_blocks(scope, seen, writer.next_id())?
-        };
-        for b in blocks {
-            writer.write_block(&b)?;
+        let mut waiting = Vec::new();
+        for (d, bytes) in decoded.iter().zip(&batch) {
+            match self.defs.define(d) {
+                Ok(()) => {}
+                Err(DescribeError::EpochUnmapped { .. } | DescribeError::UnknownClock { .. }) => waiting.push(bytes.clone()),
+                Err(e) => return Err(StoreError::Describe(e)),
+            }
         }
-        if full_due {
-            self.full_at = describe.len();
+        // the link may have come before the clock in the same batch
+        let rest = waiting
+            .iter()
+            .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !rest.is_empty() && self.defs.define_all(&rest).is_ok() {
+            return Ok(());
         }
-        self.full_due = false;
-        self.seen = describe.len();
+        self.waiting = waiting;
         Ok(())
-    }
-
-    /// Whether [Self::flush_describe] has anything to write.
-    pub(crate) fn describe_due(&self, describe_len: usize) -> bool {
-        self.full_due || self.seen != describe_len
     }
 
     /// Finish the last piece in `state`; every piece of the chain.

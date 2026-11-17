@@ -456,8 +456,7 @@ impl Inner {
         }
         let mut tape = TapeWriter::create(&aside, self.journal_sync())?;
         tape.set_session(SessionTag::from_seed(&self.session.to_le_bytes()))?;
-        crate::store::write_head(&mut tape)?;
-        let mut writer = crate::store::JournalWriter::detached(tape);
+        let mut writer = crate::store::JournalWriter::detached(tape)?;
         let all = std::iter::once(JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT }).chain(entries);
         for kind in all {
             crate::store::write_entry(&mut writer, self.wall_ns(), lamport, &kind)?;

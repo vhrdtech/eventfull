@@ -53,7 +53,7 @@ use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::summary::{EventTree, SeriesStart};
-use ww_tape::{ClockTime, Codec, CutPolicy, FinishState, Finished, IndexPolicy, Sticky, SyncPolicy, TrackDefOwned};
+use ww_tape::{Codec, CutPolicy, FinishState, Finished, IndexPolicy, SyncPolicy, TrackDefOwned};
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
@@ -196,13 +196,6 @@ pub struct RunFinished {
     pub backfill: Option<Box<RunFinished>>,
 }
 
-/// A sticky track's newest record, which every whole describe set of its chain repeats.
-pub(crate) struct StickyRecord {
-    pub clock: u32,
-    pub at: i64,
-    pub item: Vec<u8>,
-}
-
 /// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
 pub(crate) struct SharedSeries {
     pub summaries: Box<dyn AnySummaries>,
@@ -221,8 +214,6 @@ pub(crate) struct Core {
     pub piece: Arc<PieceLoc>,
     /// Item trees of the current piece, made at a track's first chunk in it
     pub trees: BTreeMap<u32, EventTree>,
-    /// The newest record of each sticky track of the shared chain
-    pub sticky: BTreeMap<u32, StickyRecord>,
     /// Series in the shared chain, by number
     pub series: BTreeMap<u32, SharedSeries>,
     /// Identity ids of every track
@@ -232,67 +223,64 @@ pub(crate) struct Core {
 }
 
 impl Core {
-    /// Write the shared chain's describe records it has not written: the whole set with the sticky records at a
-    /// piece head, else what was added.
+    /// Take what the run added to the describe state into the shared chain's definitions, and put the run's typed
+    /// items it has not put in its current piece.
     pub fn flush_describe(&mut self) -> Result<(), StoreError> {
         if !self.chain.describe_due(self.describe.len()) {
             return Ok(());
         }
-        let sticky: Vec<Sticky<'_>> = self
-            .sticky
-            .iter()
-            .map(|(n, r)| Sticky { track: *n, at: ClockTime::new(r.clock, r.at), item: &r.item })
-            .collect();
-        self.chain.flush_describe(&self.describe, &sticky)
+        self.chain.sync(&self.describe)
     }
 
-    /// Write the live log's waiting records, after the describe records when there are any: a reader knows a track
-    /// before its items.
+    /// Write the live log's waiting records, the definitions taken first: a reader knows a track before its items.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
         if taken.bytes() > 0 {
             self.flush_describe()?;
         }
-        taken.flush(self.chain.writer()?, log.now)
+        taken.flush(&mut self.chain.out()?, log.now)
     }
 
-    /// Everything before a chunk of the shared chain: the live log, a cut when due, the describe records.
-    pub fn before_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
+    /// Everything before a chunk of track `track` in the shared chain: the live log, a cut when due, the definitions.
+    pub fn before_chunk(&mut self, shared: &Shared, track: u32) -> Result<(), StoreError> {
         if self.chain.is_ended() {
             return Err(StoreError::Refused(Refused::Ended));
         }
         if let Some(log) = shared.log_at() {
             self.write_log(&log)?;
         }
-        if self.chain.cut_due() {
+        self.flush_describe()?;
+        if self.chain.cut_due(track, self.describe.len()) {
             self.cut()?;
-        }
-        self.flush_describe()
-    }
-
-    /// End every item tree and the summaries of every shared series in the current piece.
-    fn end_summaries(&mut self) -> Result<(), StoreError> {
-        let writer = self.chain.writer()?;
-        for (_, mut tree) in std::mem::take(&mut self.trees) {
-            tree.finish().map_err(|e| StoreError::Codec(crate::CodecError::Summary(e)))?;
-            for b in tree.take_blocks() {
-                writer.defer_block(b)?;
-            }
-        }
-        for s in self.series.values_mut() {
-            s.summaries.restart(writer, None)?;
         }
         Ok(())
     }
 
-    /// End the shared chain's current piece and start the next, its summaries started again.
+    /// End every item tree and the summaries of every shared series in the current piece.
+    fn end_summaries(&mut self) -> Result<(), StoreError> {
+        let mut out = self.chain.out()?;
+        for (_, mut tree) in std::mem::take(&mut self.trees) {
+            tree.finish().map_err(|e| StoreError::Codec(crate::CodecError::Summary(e)))?;
+            for b in tree.take_blocks() {
+                out.defer_block(b)?;
+            }
+        }
+        for s in self.series.values_mut() {
+            s.summaries.restart(&mut out, None)?;
+        }
+        Ok(())
+    }
+
+    /// End the shared chain's current piece and start the next with the run's typed items, its summaries started
+    /// again.
     pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
         self.end_summaries()?;
-        self.chain.cut(!self.sticky.is_empty())?;
+        self.chain.cut()?;
+        self.chain.sync(&self.describe)?;
         self.piece = Arc::new(PieceLoc { seq: self.chain.seq(), ..PieceLoc::clone(&self.piece) });
-        let writer = self.chain.writer()?;
+        let mut out = self.chain.out()?;
         for s in self.series.values_mut() {
-            s.summaries.restart(writer, Some(s.next))?;
+            s.summaries.restart(&mut out, Some(s.next))?;
         }
         Ok(())
     }
@@ -365,6 +353,11 @@ impl Shared {
             ended: AtomicBool::new(false),
             lock,
         }
+    }
+
+    /// The producer the run's pieces name.
+    pub fn producer(&self) -> &str {
+        &self.run.producer.id
     }
 
     pub fn core(&self) -> MutexGuard<'_, Core> {
@@ -698,8 +691,11 @@ impl RunWriter {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
-        let describe = DescribeState::new(run, id, bundles, note)?;
-        let chain = Chain::create(sinks, &dir.events(), Scope::Events, id, EVENTS_CHAIN, &options)?;
+        let mut describe = DescribeState::new(run, id, bundles, note)?;
+        if options.live_log.is_some() {
+            describe.add_live_log()?;
+        }
+        let chain = Chain::create(sinks, &dir.events(), (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
         let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
         let mut core = Core {
             describe,
@@ -708,7 +704,6 @@ impl RunWriter {
             chain,
             piece,
             trees: BTreeMap::new(),
-            sticky: BTreeMap::new(),
             series: BTreeMap::new(),
             ids: BTreeSet::new(),
             own_chains: 0,
@@ -866,7 +861,7 @@ mod tests {
             keys: vec![],
             item: None,
             label: "rx".into(),
-            sticky: false,
+            repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         }
     }

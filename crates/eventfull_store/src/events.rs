@@ -15,7 +15,7 @@ use ww_tape::{ColumnSpec, Ends, EventFields, EventRecord, EventsDef, MAX_BLOCK_L
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
-use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared, StickyRecord};
+use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
 pub(crate) struct EventTrack {
@@ -23,7 +23,6 @@ pub(crate) struct EventTrack {
     pub number: u32,
     pub clock: u32,
     pub kind: EventsDef,
-    pub sticky: bool,
     /// A backfill run's track: items in any order, chunks that may overlap, no item tree
     pub unordered: bool,
     /// The definition, for a backfill run's own copy of the track
@@ -164,26 +163,12 @@ impl EventTrack {
     fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<ChunkLoc>, StoreError> {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
-        let newest = match (batch.starts.last(), batch.ends.last(), batch.flags.last(), batch.payloads().last()) {
-            (Some(&start), Some(&end), Some(&flags), Some(payload)) if self.sticky => Some(StickyRecord {
-                clock: self.clock,
-                at: start,
-                item: event_record(self.kind, start, end, flags, payload)?,
-            }),
-            _ => None,
-        };
         let mut guard = shared.core();
         let core: &mut Core = &mut guard;
-        core.before_chunk(shared)?;
+        core.before_chunk(shared, self.number)?;
         let mut chunks = Vec::with_capacity(prepared.len());
         for p in &prepared {
             chunks.push(self.commit(core, batch, p)?);
-        }
-        if let Some(r) = newest
-            // a backfill run's chunk may end before the newest record repeated so far
-            && core.sticky.get(&self.number).is_none_or(|old| old.at <= r.at)
-        {
-            core.sticky.insert(self.number, r);
         }
         Ok(chunks)
     }
@@ -240,14 +225,12 @@ impl EventTrack {
             }
         }
         let blocks = tree.map(EventTree::take_blocks).unwrap_or_default();
-        let writer = core.chain.writer()?;
-        // the shared chain is not aligned: the chunk block goes where the piece ends now
-        let offset = writer.bytes();
+        let mut out = core.chain.out()?;
         let head = p.times.head.chunk_head(self.id, self.number, first_item);
         let columns: Vec<_> = p.times.columns().chain(p.payloads.columns()).collect();
-        writer.write_chunk(&head, &columns)?;
+        let offset = out.write_chunk(&head, &columns)?;
         for b in blocks {
-            writer.defer_block(b)?;
+            out.defer_block(b)?;
         }
         let first_tick = *starts.first().expect("a chunk holds an item");
         let last_tick = *starts.last().expect("a chunk holds an item");
@@ -303,7 +286,6 @@ impl EventsWriter {
             number: def.number.0,
             clock: def.clock.0,
             kind,
-            sticky: def.sticky,
             unordered: shared.unordered,
             def: def.clone(),
             next_item: 0,

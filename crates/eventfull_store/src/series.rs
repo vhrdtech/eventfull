@@ -12,7 +12,7 @@ use ww_tape::chunk::{ColumnKind, ColumnSpec};
 use ww_tape::summary::{Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
 use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesSegment, SummaryError};
 
-use crate::sink::Writer;
+use crate::sink::Out;
 
 use crate::error::{CodecError, StoreError};
 
@@ -68,8 +68,8 @@ pub(crate) struct EncodedChunk {
 
 impl EncodedChunk {
     /// Write the chunk whose column `open` holds since it encoded it.
-    pub fn write(&self, writer: &mut Writer, open: &dyn AnyOpen) -> Result<(), StoreError> {
-        writer.write_chunk(&self.head, &[(self.spec, open.column())])?;
+    pub fn write(&self, out: &mut Out<'_>, open: &dyn AnyOpen) -> Result<(), StoreError> {
+        out.write_chunk(&self.head, &[(self.spec, open.column())])?;
         Ok(())
     }
 }
@@ -95,15 +95,15 @@ pub(crate) trait AnyOpen: Send {
 /// The summaries of one series track, whatever its sample type: fed the open frames of each chunk as it is sealed.
 pub(crate) trait AnySummaries: Send {
     /// Take the frames of `open` (an [AnyOpen] of the same type) with their flags, deferring finished nodes to
-    /// `writer`.
-    fn push(&mut self, writer: &mut Writer, open: &dyn AnyOpen) -> Result<(), StoreError>;
+    /// `out`.
+    fn push(&mut self, out: &mut Out<'_>, open: &dyn AnyOpen) -> Result<(), StoreError>;
     /// Start the first stretch's summaries at `next`; nothing is written.
     fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError>;
     /// End the current stretch's summaries, deferring their blocks, and start the next one at `next` (None: no next).
-    fn restart(&mut self, writer: &mut Writer, next: Option<SeriesStart>) -> Result<(), StoreError>;
+    fn restart(&mut self, out: &mut Out<'_>, next: Option<SeriesStart>) -> Result<(), StoreError>;
     /// Go on with segment `s` from the next sample; summaries restart at `start` only when the new scale has no
     /// common scale with the ones before.
-    fn segment(&mut self, writer: &mut Writer, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError>;
+    fn segment(&mut self, out: &mut Out<'_>, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError>;
 }
 
 /// The open frames of a series track of scalar type `T`.
@@ -212,7 +212,7 @@ struct SeriesSums<T> {
 }
 
 impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
-    fn push(&mut self, writer: &mut Writer, open: &dyn AnyOpen) -> Result<(), StoreError> {
+    fn push(&mut self, out: &mut Out<'_>, open: &dyn AnyOpen) -> Result<(), StoreError> {
         let Some(s) = self.summaries.as_mut() else { return Ok(()) };
         let open = open
             .as_any()
@@ -222,7 +222,7 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
             s.push(run, flags).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
         }
         for b in s.take_blocks() {
-            writer.defer_block(b)?;
+            out.defer_block(b)?;
         }
         Ok(())
     }
@@ -234,12 +234,12 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
         Ok(())
     }
 
-    fn restart(&mut self, writer: &mut Writer, next: Option<SeriesStart>) -> Result<(), StoreError> {
+    fn restart(&mut self, out: &mut Out<'_>, next: Option<SeriesStart>) -> Result<(), StoreError> {
         let summary_err = |e| StoreError::Codec(CodecError::Summary(e));
         if let Some(mut s) = self.summaries.take() {
             s.finish().map_err(summary_err)?;
             for b in s.take_blocks() {
-                writer.defer_block(b)?;
+                out.defer_block(b)?;
             }
         }
         if let (Some(spec), Some(start)) = (self.spec, next) {
@@ -248,12 +248,12 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
         Ok(())
     }
 
-    fn segment(&mut self, writer: &mut Writer, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError> {
+    fn segment(&mut self, out: &mut Out<'_>, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError> {
         let Some(summaries) = self.summaries.as_mut() else { return Ok(()) };
         match summaries.segment(s) {
             Ok(()) => Ok(()),
             // no scale both are whole multiples of: the refused segment left the summaries as they were
-            Err(SummaryError::Scale(_)) => self.restart(writer, Some(start)),
+            Err(SummaryError::Scale(_)) => self.restart(out, Some(start)),
             Err(e) => Err(StoreError::Codec(CodecError::Summary(e))),
         }
     }

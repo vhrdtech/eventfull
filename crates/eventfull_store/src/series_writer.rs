@@ -4,7 +4,10 @@
 //! A series in the shared chain keeps its open frames in its handle and its summaries under the shared lock
 //! ([SharedSeries]): a seal encodes the frames first, then writes the chunk and feeds the summaries under the lock, so
 //! a cut of the chain by any track ends the summaries in their piece. A series with a chain of its own keeps both in
-//! its handle and takes the shared lock only to write describe records added since its chain last wrote.
+//! its handle, with its chain's definitions, and takes the shared lock only to take what the run added since.
+//!
+//! A series track is a state track: its [SeriesSegment]s are put at the first sample's tick when a segment starts
+//! and before each chunk, so every piece holds the segment its samples are in.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,19 +18,16 @@ use shrink_wrap::prelude::*;
 use ww_tape::chunk::chunk_len;
 use ww_tape::summary::SeriesStart;
 use ww_tape::{
-    ALIGNMENT, BlockKind, BlockWriter, ClockTime, Codec, ColumnKind, ColumnSpec, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64,
-    Sample, SampleShape, SeriesSegment, SeriesTimeline, Sticky, TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, Codec, ColumnKind, ColumnSpec, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample, SampleShape, SeriesSegment,
+    SeriesTimeline, TrackDefOwned, TrackKindOwned,
 };
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
-use crate::error::{CodecError, ItemRule, Refused, StoreError, push_error};
+use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
-use crate::sink::Writer;
-use crate::write::{Parked, SeriesChain, Shared, SharedSeries, StickyRecord};
-
-/// Most bytes of a segment record block: one record of a [SeriesSegment] and the block's head.
-const SEGMENT_BLOCK_BYTES: usize = 256;
+use crate::sink::Out;
+use crate::write::{Parked, SeriesChain, Shared, SharedSeries};
 
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
 /// not even one does.
@@ -68,16 +68,11 @@ fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> O
     num.checked_div(den)
 }
 
-/// Write segment `s` of track `number` on clock `clock` as a record at its first sample's tick.
-fn write_segment(writer: &mut Writer, clock: u32, number: u32, period: Ratio64, s: &SeriesSegment) -> Result<StickyRecord, StoreError> {
+/// Put segment `s` of series track `number` at its first sample's tick: written unless it lies close behind.
+fn put_segment(out: &mut Out<'_>, number: u32, period: Ratio64, s: &SeriesSegment) -> Result<(), StoreError> {
     let tick = s.first_tick(period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
     let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let mut buf = vec![0u8; SEGMENT_BLOCK_BYTES];
-    let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &[clock])?;
-    b.push(number, ClockTime::new(clock, tick), &[&item]).map_err(push_error)?;
-    let len = b.finish();
-    writer.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
-    Ok(StickyRecord { clock, at: tick, item })
+    out.put(number, tick, &item)
 }
 
 /// A series' own chain and its summaries.
@@ -90,7 +85,6 @@ struct Own {
 pub(crate) struct SeriesTrack {
     pub id: u64,
     number: u32,
-    clock: u32,
     codec: Codec,
     shape: SampleShape,
     period: Ratio64,
@@ -122,41 +116,28 @@ impl SeriesTrack {
         }
     }
 
-    /// Write what the own chain has not written of the describe records, the current segment as its sticky record.
-    fn flush_own_describe(chain: &mut Chain, describe: &DescribeState, sticky: &StickyRecord, number: u32) -> Result<(), StoreError> {
-        let sticky = [Sticky {
-            track: number,
-            at: ClockTime::new(sticky.clock, sticky.at),
-            item: &sticky.item,
-        }];
-        chain.flush_describe(describe, &sticky)
-    }
-
-    /// The current segment as its sticky record.
-    fn sticky(&self) -> Result<StickyRecord, StoreError> {
-        let s = self.segment();
-        let at = s.first_tick(self.period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        Ok(StickyRecord {
-            clock: self.clock,
-            at,
-            item: s.to_ww_bytes_owned().map_err(StoreError::Encode)?,
-        })
+    /// Take what the run added to its describe state into the own chain `chain`, under the shared lock when there is
+    /// anything to take.
+    fn sync_own(chain: &mut Chain, shared: &Shared) -> Result<(), StoreError> {
+        if chain.describe_due(shared.describe_len.load(Ordering::Acquire)) {
+            let core = shared.core();
+            chain.sync(&core.describe)?;
+        }
+        Ok(())
     }
 
     /// Before a chunk of the own chain: a cut when due (summaries ended in the old piece, started in the new), and
-    /// the describe records added since the chain last wrote.
+    /// what the run added since the chain last took it.
     fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
-        let sticky = self.sticky()?;
+        let number = self.number;
         let own = self.own.as_mut().expect("called for a series with its own chain");
-        if own.chain.cut_due() {
-            own.summaries.restart(own.chain.writer()?, None)?;
-            own.chain.cut(true)?;
-            own.summaries.restart(own.chain.writer()?, Some(next))?;
-        }
-        if own.chain.describe_due(shared.describe_len.load(Ordering::Acquire)) {
-            let core = shared.core();
-            Self::flush_own_describe(&mut own.chain, &core.describe, &sticky, self.number)?;
+        Self::sync_own(&mut own.chain, shared)?;
+        if own.chain.cut_due(number, shared.describe_len.load(Ordering::Acquire)) {
+            own.summaries.restart(&mut own.chain.out()?, None)?;
+            own.chain.cut()?;
+            Self::sync_own(&mut own.chain, shared)?;
+            own.summaries.restart(&mut own.chain.out()?, Some(next))?;
         }
         Ok(())
     }
@@ -208,20 +189,23 @@ impl SeriesTrack {
             codec: self.codec,
         };
         let chunk = self.open.encode(&at)?;
+        let segment = self.segment();
         if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
-            let writer = own.chain.writer()?;
-            chunk.write(writer, self.open.as_ref())?;
-            own.summaries.push(writer, self.open.as_ref())?;
+            let mut out = own.chain.out()?;
+            put_segment(&mut out, self.number, self.period, &segment)?;
+            chunk.write(&mut out, self.open.as_ref())?;
+            own.summaries.push(&mut out, self.open.as_ref())?;
         } else {
             let mut core = shared.core();
-            core.before_chunk(shared)?;
+            core.before_chunk(shared, self.number)?;
             let core = &mut *core;
-            let writer = core.chain.writer()?;
-            chunk.write(writer, self.open.as_ref())?;
+            let mut out = core.chain.out()?;
+            put_segment(&mut out, self.number, self.period, &segment)?;
+            chunk.write(&mut out, self.open.as_ref())?;
             let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-            s.summaries.push(writer, self.open.as_ref())?;
+            s.summaries.push(&mut out, self.open.as_ref())?;
             s.next.first_item = self.next_index + frames;
         }
         self.open.clear();
@@ -243,35 +227,33 @@ impl SeriesTrack {
         }
         self.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
         let start = self.start_at(self.next_index);
-        // the record is the segment; whole describe sets from here on repeat it as the track's sticky record
+        // the segment is the track's state from its first sample on: put now, and again before each chunk
         if let Some(own) = self.own.as_mut() {
-            let writer = own.chain.writer()?;
-            write_segment(writer, self.clock, self.number, self.period, &s)?;
-            own.summaries.segment(writer, s, start)?;
+            Self::sync_own(&mut own.chain, shared)?;
+            let mut out = own.chain.out()?;
+            put_segment(&mut out, self.number, self.period, &s)?;
+            own.summaries.segment(&mut out, s, start)?;
         } else {
             let mut core = shared.core();
             core.flush_describe()?;
             let core = &mut *core;
-            let writer = core.chain.writer()?;
-            let sticky = write_segment(writer, self.clock, self.number, self.period, &s)?;
-            core.sticky.insert(self.number, sticky);
+            let mut out = core.chain.out()?;
+            put_segment(&mut out, self.number, self.period, &s)?;
             let shared_series = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-            shared_series.summaries.segment(writer, s, start)?;
+            shared_series.summaries.segment(&mut out, s, start)?;
             shared_series.next = start;
         }
         Ok(())
     }
 
-    /// End the own chain in `state`: summaries ended, the describe records added since it last wrote, the finish.
-    /// None for a series in the shared chain, which ends with it.
+    /// End the own chain in `state`: summaries ended, what the run added since it last took it, the finish. None
+    /// for a series in the shared chain, which ends with it.
     pub fn finish_own(self: Box<Self>, describe: &DescribeState, state: FinishState) -> Result<Option<Vec<Finished>>, StoreError> {
-        let sticky = self.sticky()?;
-        let number = self.number;
         let Some(mut own) = self.own else {
             return Ok(None);
         };
-        own.summaries.restart(own.chain.writer()?, None)?;
-        Self::flush_own_describe(&mut own.chain, describe, &sticky, number)?;
+        own.summaries.restart(&mut own.chain.out()?, None)?;
+        own.chain.sync(describe)?;
         own.chain.finish(state).map(Some)
     }
 }
@@ -302,8 +284,8 @@ impl SeriesWriter {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
         let series_err = |e| StoreError::Codec(CodecError::Series(e));
-        if !def.sticky {
-            return Err(series_err(ww_tape::SeriesError::Def("a series track is sticky")));
+        if def.repeat.state().is_none() {
+            return Err(series_err(ww_tape::SeriesError::Def("a series track is a state track")));
         }
         if def.item.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def(
@@ -352,7 +334,6 @@ impl SeriesWriter {
         let t = SeriesTrack {
             id,
             number: def.number.0,
-            clock: def.clock.0,
             codec,
             shape,
             period: series.period,
@@ -363,7 +344,7 @@ impl SeriesWriter {
             own: None,
         };
         summaries.begin(t.start_at(0))?;
-        t.sticky()?;
+        t.segment().first_tick(t.period).map_err(series_err)?;
         Ok((t, summaries))
     }
 
@@ -378,22 +359,21 @@ impl SeriesWriter {
         let (id, number, shape) = (t.id, t.number, t.shape);
         let first = t.segment();
         let start = t.start_at(0);
-        let sticky = t.sticky()?;
         let mut summaries = Some(summaries);
         let scope = if own { Scope::Series(number) } else { Scope::Events };
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
             let dir = shared.dir.series(TrackId(id));
-            let made = Chain::create(&shared.sinks, &dir, scope, shared.dir.id(), id, &shared.options);
+            let made = Chain::create(&shared.sinks, &dir, (scope, shared.producer()), shared.dir.id(), id, &shared.options);
             let added = made.and_then(|chain| {
                 let mut core = shared.core();
                 shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))
             });
             match added {
                 Ok((mut chain, core)) => {
-                    let flushed = SeriesTrack::flush_own_describe(&mut chain, &core.describe, &sticky, number);
+                    let synced = chain.sync(&core.describe);
                     drop(core);
-                    let written = flushed.and_then(|()| write_segment(chain.writer()?, t.clock, number, t.period, &first).map(drop));
+                    let written = synced.and_then(|()| put_segment(&mut chain.out()?, number, t.period, &first));
                     if let Err(e) = written {
                         // added: the run keeps the track as dead, its chain as written so far
                         shared.park(number, Parked::Dead);
@@ -412,12 +392,9 @@ impl SeriesWriter {
             let mut core = shared.core();
             shared.add_track(&mut core, def, scope, note)?;
             let core = &mut *core;
-            let written = core
-                .flush_describe()
-                .and_then(|()| write_segment(core.chain.writer()?, t.clock, number, t.period, &first));
+            let written = core.flush_describe().and_then(|()| put_segment(&mut core.chain.out()?, number, t.period, &first));
             match written {
-                Ok(segment) => {
-                    core.sticky.insert(number, segment);
+                Ok(()) => {
                     core.series
                         .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
                     None

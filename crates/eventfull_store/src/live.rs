@@ -393,11 +393,10 @@ impl LiveTrack {
         }
         s.logged = true;
         let (number, clock) = (self.def.number.0, self.def.clock.0);
-        let at = s.open.starts.get(s.sealing).copied().unwrap_or(0);
         let first_ordinal = s.sealed.items() + s.sealing as u64;
         let mark = LiveLogMark { track: number, on: true, first_ordinal };
         let mut l = log.lock();
-        l.mark(mark, clock, at)?;
+        l.mark(mark, log.now)?;
         l.open_chunk(self.kind, number, clock, &s.open, s.sealing)
     }
 
@@ -412,7 +411,7 @@ impl LiveTrack {
                 on: false,
                 first_ordinal: s.sealed.items() + s.sealing as u64,
             };
-            log.lock().mark(mark, self.def.clock.0, 0)?;
+            log.lock().mark(mark, log.now)?;
         }
         Ok(())
     }
@@ -422,7 +421,7 @@ impl LiveTrack {
         let mut s = self.lock();
         s.logged = true;
         let mark = LiveLogMark { track: self.def.number.0, on: true, first_ordinal: 0 };
-        log.lock().mark(mark, self.def.clock.0, 0)
+        log.lock().mark(mark, log.now)
     }
 
     /// Run `f` on the open chunk without changing it.

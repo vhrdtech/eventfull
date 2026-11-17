@@ -4,7 +4,8 @@
 //! reader in another process and of recovery after a crash. While a track is slow, the writer also writes each of its
 //! items as a record ([EventRecord] at its start) to record blocks of the events chain, batched,
 //! always before the chunk that seals them. A [LiveLogMark] on [LIVE_LOG_TRACK] switches a track's log on (followed
-//! by every item of its open chunk) or off.
+//! by every item of its open chunk) or off. The marks count the live log's own clock, [LIVE_LOG_CLOCK]: nanoseconds
+//! of the writer's [LiveClock], since a record counts its track's clock and the marks are of tracks on any clock.
 //!
 //! A reader ([LogReader]) keeps per track the logged items not yet in a chunk: at each chunk of the track it drops as
 //! many of the oldest as the chunk holds past the ones dropped before. The writer sorts its open chunk by start, an item
@@ -25,6 +26,8 @@ use crate::live::OpenChunk;
 
 /// The record track of [LiveLogMark]s; refused as a track's number.
 pub const LIVE_LOG_TRACK: u32 = u32::MAX;
+/// The clock of [LIVE_LOG_TRACK]: nanoseconds of the live writer's [LiveClock], a number no clock of a run takes.
+pub const LIVE_LOG_CLOCK: u32 = u32::MAX;
 /// Default of [LiveLog::latency]: a slow track's items are in the files within about 50 ms.
 pub const LIVE_LATENCY_DEFAULT: Duration = Duration::from_millis(50);
 /// Bytes of a live log record block.
@@ -133,10 +136,11 @@ impl LogWriter {
         Ok(())
     }
 
-    /// A switch of track `track`'s log, at `at` on its clock `clock`.
-    pub fn mark(&mut self, mark: LiveLogMark, clock: u32, at: i64) -> Result<(), StoreError> {
+    /// A switch of a track's log, at `now` of the live log's clock.
+    pub fn mark(&mut self, mark: LiveLogMark, now: Duration) -> Result<(), StoreError> {
         let item = mark.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        self.push(Pending { track: LIVE_LOG_TRACK, clock, at, item });
+        let at = i64::try_from(now.as_nanos()).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
+        self.push(Pending { track: LIVE_LOG_TRACK, clock: LIVE_LOG_CLOCK, at, item });
         Ok(())
     }
 
@@ -180,7 +184,7 @@ impl LogWriter {
     }
 
     /// Write the waiting records to `writer` as record blocks, in order; `now` becomes the last write.
-    pub fn flush(&mut self, writer: &mut crate::sink::Writer, now: Duration) -> Result<(), StoreError> {
+    pub fn flush(&mut self, writer: &mut crate::sink::Out<'_>, now: Duration) -> Result<(), StoreError> {
         self.flushed = now;
         if self.pending.is_empty() {
             return Ok(());

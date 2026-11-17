@@ -84,7 +84,7 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
                 path: ORIGIN_PATH.to_owned(),
             }),
             label: format!("{}.{label}", def.label),
-            sticky: false,
+            repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef { ends, flags: false }),
         }
     };

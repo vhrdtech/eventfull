@@ -31,9 +31,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
-use eventfull_time::Tick;
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, SessionTag, SyncPolicy, TapeWriter};
+use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
 
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -163,6 +163,8 @@ enum Entry {
 /// This session's journal file and the number of entries in it.
 pub(crate) struct JournalWriter {
     tape: TapeWriter,
+    /// The journal's clock and track, given with every entry
+    defs: Definitions,
     /// Locked while this session appends, so two opens of one session number never write the file at once; none for
     /// a file not yet in place
     _lock: Option<std::fs::File>,
@@ -170,9 +172,27 @@ pub(crate) struct JournalWriter {
 }
 
 impl JournalWriter {
+    /// The writer of `tape`, which names the journal as its producer, holding `lock`; `entries` written before.
+    fn new(mut tape: TapeWriter, lock: Option<std::fs::File>, entries: u64) -> Result<Self, StoreError> {
+        tape.set_producer(JOURNAL_PRODUCER);
+        let clock = Clock::with_tick_resolution(
+            ClockKey(ww_tape::UNIX_CLOCK_KEY),
+            ClockOrigin::UnixEpoch,
+            Rate::new(ww_tape::Magnitude::pow10(9)),
+            "wall".to_owned(),
+        )
+        .map_err(StoreError::Clock)?;
+        let track = crate::describe::store_track(JOURNAL_TRACK, JOURNAL_CLOCK, "journal", crate::describe::JOURNAL_ENTRY_PATH);
+        let defs = crate::describe::definitions_of(&[
+            DescribeOwned::Clock(crate::describe::clock_to_tape(JOURNAL_CLOCK, &clock)),
+            DescribeOwned::Track(track),
+        ])?;
+        Ok(JournalWriter { tape, defs, _lock: lock, entries })
+    }
+
     /// A writer of a new file that is not in place yet.
-    pub(crate) fn detached(tape: TapeWriter) -> Self {
-        JournalWriter { tape, _lock: None, entries: 0 }
+    pub(crate) fn detached(tape: TapeWriter) -> Result<Self, StoreError> {
+        Self::new(tape, None, 0)
     }
 
     pub(crate) fn finish(self) -> Result<(), StoreError> {
@@ -755,8 +775,7 @@ impl Inner {
         let mut seed = self.session.to_le_bytes().to_vec();
         seed.extend_from_slice(&start.to_le_bytes());
         tape.set_session(SessionTag::from_seed(&seed))?;
-        write_head(&mut tape)?;
-        Ok(JournalWriter { tape, _lock: Some(lock), entries: state.entries_of(self.session) })
+        JournalWriter::new(tape, Some(lock), state.entries_of(self.session))
     }
 
     /// Finish this session's journal file; the next entry opens it again.
@@ -807,23 +826,8 @@ impl Inner {
     }
 }
 
-/// Name of the producer a journal's describe block names.
+/// The producer a journal file names.
 const JOURNAL_PRODUCER: &str = "eventfull store journal";
-/// A journal's describe block: one record.
-const JOURNAL_HEAD_BYTES: usize = 256;
-
-/// Start a run of a journal file with a describe block: on a file, a run appended after another starts with one.
-pub(crate) fn write_head(tape: &mut TapeWriter) -> Result<(), StoreError> {
-    let record = ww_tape::DescribeOwned::Producer(ww_tape::ProducerOwned { name: JOURNAL_PRODUCER.to_owned() })
-        .to_ww_bytes_owned()
-        .map_err(StoreError::Encode)?;
-    let mut buf = vec![0u8; JOURNAL_HEAD_BYTES + record.len()];
-    let mut b = BlockWriter::new(&mut buf, BlockKind::Describe, tape.next_id(), &[])?;
-    b.push_describe(&[&record]).map_err(|ww_tape::Full| StoreError::Refused(Refused::TooMany))?;
-    let len = b.finish();
-    tape.write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
-    Ok(())
-}
 
 /// Append one entry to `writer`; returns its place in the file.
 pub(crate) fn write_entry(writer: &mut JournalWriter, wall: i64, lamport: u64, kind: &JournalKindOwned) -> Result<u64, StoreError> {
@@ -836,7 +840,7 @@ pub(crate) fn write_entry(writer: &mut JournalWriter, wall: i64, lamport: u64, k
     let len = b.finish();
     writer
         .tape
-        .write_block(buf.get(..len).expect("a block writer reports a length within its buffer"))?;
+        .write_block(&writer.defs, buf.get(..len).expect("a block writer reports a length within its buffer"))?;
     let seq = writer.entries;
     writer.entries += 1;
     Ok(seq)
