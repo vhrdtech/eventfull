@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-11-17
+
 ### Changed
 
 - Series chunks carry their own time grid and scale (ww_tape TAPE-3); runs with older series chunks don't read (CORE-76).
