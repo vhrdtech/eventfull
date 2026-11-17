@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-17
+
 ### Added
 
 - `ItemName` and `ProvisionalItem`: an item still in an open chunk gets no `ItemRef` (CORE-73).
