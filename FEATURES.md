@@ -392,7 +392,9 @@ the note says so.
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's
   `write_chunk` and `write_block` read back and decode each block they are handed, under the shared lock; looked at in
-  ww_tape, nothing to change here.
+  ww_tape, nothing to change here. On ww_tape 99ed211 (no re-decode in `write_chunk`), load 1.0 (1 min) and 6.7
+  (5 min), 17 Nov 2026: one writer with the hammering reader 159 to 296 ns against 238 to 328 on v0.12.1, no longer
+  slower; one writer without a reader 130 to 162 ns against 107 to 109, to be measured again at a lower 5-min load.
 - ✅ **CORE-76 series-chunk-grids**: on ww_tape 99ed211 (TAPE-3) each series chunk's head carries its samples'
   `SeriesGrid` and scale, and a series track is a stream track with no records: no segment puts, no state policy
   (`series_writer.rs`). A gap starts a new grid more than a period after the last sample, else
