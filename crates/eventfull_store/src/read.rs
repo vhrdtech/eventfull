@@ -561,29 +561,14 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(Ok(items))
     }
 
-    /// The items of state events track `track` in write order, each the track's state from its start on; None for a
-    /// track that is not one. A record put again (a copy, or at a new piece's start) is the item once.
+    /// The items of state events track `track`, see [state_items]; None for a track that is not one.
     fn state_items(&self, track: TrackId) -> Option<Vec<EventItem>> {
-        let def = self.described.track_by_id(track)?;
-        if !matches!(def.kind, TrackKindOwned::Events(_)) || def.repeat.state().is_none() {
-            return None;
-        }
-        let mut items: Vec<EventItem> = Vec::new();
-        for (tick, payload) in self.records(def.number.0) {
-            if items.last().is_some_and(|l| l.start == *tick && l.payload == *payload) {
-                continue;
-            }
-            let ordinal = items.len() as u64;
-            items.push(EventItem {
-                ordinal,
-                start: *tick,
-                end: *tick,
-                flags: 0,
-                payload: payload.clone(),
-                suspect: false,
-            });
-        }
-        Some(items)
+        state_items(&self.described, &self.records, &self.lost_states, track)
+    }
+
+    /// The items of state events track `track` as an open part, see [state_part]; None for a track that is not one.
+    pub(crate) fn state_part(&self, track: TrackId) -> Option<(OpenChunk, Vec<u64>)> {
+        self.state_items(track).map(state_part)
     }
 
     /// The item of state events track `track` in force at tick `at`: of those starting at or before `at`, the one with
@@ -797,6 +782,15 @@ impl ItemColumns {
             c.push(place, i.ordinal, i.start, i.end, i.flags, i.suspect, &i.payload);
         }
         c
+    }
+
+    /// Mark the items numbered as in `ordinals` (sorted) suspect.
+    pub(crate) fn mark_suspect(&mut self, ordinals: &[u64]) {
+        for (o, suspect) in self.ordinals.iter().zip(self.suspect.iter_mut()) {
+            if ordinals.binary_search(o).is_ok() {
+                *suspect = true;
+            }
+        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "one per column")]
@@ -1160,6 +1154,60 @@ impl LostStates {
             from.is_none_or(|f| f <= *tick) && *tick <= at && !kept.iter().any(|(t, item)| t == tick && ItemHash::of(item) == *hash)
         })
     }
+}
+
+/// The items of state events track `track` in order of start, then write order, each the track's state from its start
+/// on; None for a track that is not one. A record put again (a copy, or at a new piece's start) is the item once. An
+/// item is [suspect](EventItem::suspect) when a block of puts that didn't read may have ended its state early
+/// ([StateAt::whole]).
+pub(crate) fn state_items(described: &Described, records: &TrackRecords, lost: &LostStates, track: TrackId) -> Option<Vec<EventItem>> {
+    let def = described.track_by_id(track)?;
+    if !matches!(def.kind, TrackKindOwned::Events(_)) || def.repeat.state().is_none() {
+        return None;
+    }
+    let number = def.number.0;
+    let records = records.get(&number).map_or(&[][..], Vec::as_slice);
+    let mut items: Vec<EventItem> = Vec::new();
+    for (tick, payload) in records {
+        if items.last().is_some_and(|l| l.start == *tick && l.payload == *payload) {
+            continue;
+        }
+        items.push(EventItem {
+            ordinal: 0,
+            start: *tick,
+            end: *tick,
+            flags: 0,
+            payload: payload.clone(),
+            suspect: false,
+        });
+    }
+    // stable: of items with one start, the last written is the one in force
+    items.sort_by_key(|i| i.start);
+    for n in 0..items.len() {
+        let start = items.get(n).expect("n is within the items").start;
+        let until = items
+            .get(n + 1..)
+            .and_then(|rest| rest.iter().find(|i| i.start > start))
+            .map_or(i64::MAX, |i| i.start - 1);
+        let item = items.get_mut(n).expect("n is within the items");
+        item.ordinal = n as u64;
+        item.suspect = lost.hides(number, Some(start), until, records);
+    }
+    Some(items)
+}
+
+/// State items ([state_items]) as an open chunk, sorted by start, and the ordinals of those that are suspect: how a
+/// reader takes a track no chunk holds.
+pub(crate) fn state_part(items: Vec<EventItem>) -> (OpenChunk, Vec<u64>) {
+    let mut open = OpenChunk::default();
+    let mut suspect = Vec::new();
+    for i in items {
+        if i.suspect {
+            suspect.push(i.ordinal);
+        }
+        open.insert(i.start, i.end, i.flags, &i.payload);
+    }
+    (open, suspect)
 }
 
 /// Records of every track by number, as (tick, item).

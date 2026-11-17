@@ -251,8 +251,11 @@ pub(crate) enum Source {
         index: Arc<RunIndex>,
         track: TrackId,
         order: Arc<ChunkOrder<ChunkRef>>,
-        /// What a writer that stopped left unsealed, and the ordinal of its first item
+        /// What a writer that stopped left unsealed, or a state track's items, and the ordinal of its first item
         unsealed: Option<(u64, Arc<OpenChunk>)>,
+        /// Ordinals of the unsealed items that may be wrong, sorted: a state track's items whose state a lost block
+        /// of puts may have ended early
+        suspect: Arc<[u64]>,
     },
 }
 
@@ -328,7 +331,7 @@ impl Source {
                     open: true,
                 })
             }
-            Source::Chain { index, track, order, unsealed, .. } => {
+            Source::Chain { index, track, order, unsealed, suspect, .. } => {
                 let at = range.map_or(0, |r| order.reaching(r.start().0));
                 Box::new(ChainStream {
                     index: Arc::clone(index),
@@ -337,6 +340,7 @@ impl Source {
                     at,
                     filter,
                     unsealed: unsealed.clone(),
+                    suspect: Arc::clone(suspect),
                 })
             }
         }
@@ -551,6 +555,7 @@ struct ChainStream {
     at: usize,
     filter: Arc<Filter>,
     unsealed: Option<(u64, Arc<OpenChunk>)>,
+    suspect: Arc<[u64]>,
 }
 
 impl ChainStream {
@@ -587,7 +592,13 @@ impl PartStream for ChainStream {
         let (sealed, open) = (self.next_sealed(), self.next_open());
         if open_first(sealed, open) {
             let (first, open) = self.unsealed.take().expect("next_open found the unsealed items");
-            return Ok(Some(self.filter.open(&open, first)));
+            let mut loaded = self.filter.open(&open, first);
+            if let Loaded::Items { items, .. } = &mut loaded
+                && !self.suspect.is_empty()
+            {
+                items.mark_suspect(&self.suspect);
+            }
+            return Ok(Some(loaded));
         }
         let Some(c) = self.order.chunks.get(self.at) else { return Ok(None) };
         let loaded = chain_chunk(&self.index, self.track, c, &self.filter)?;

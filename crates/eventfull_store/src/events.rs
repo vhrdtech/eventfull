@@ -89,7 +89,11 @@ impl EventTrack {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
         if self.state {
-            shared.core().put_state(shared, track, start.0, payload)?;
+            let put = shared.core().put_state(shared, track, start.0, payload)?;
+            if put {
+                // readers in this process see the item as open: it is never sealed into a chunk
+                self.live.insert((start.0, end.0, flags, payload), None)?;
+            }
             return shared.flush_log_if_due();
         }
         if !self.unordered && self.sealed_last.is_some_and(|last| start.0 < last) {
@@ -136,6 +140,10 @@ impl EventTrack {
 
     /// Seal the whole open chunk, and the backfill handle's.
     pub fn seal_all(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        if self.state {
+            // its items are in the files as puts already
+            return Ok(());
+        }
         if let Some(b) = self.backfill.as_mut() {
             b.seal()?;
         }
@@ -304,6 +312,8 @@ impl EventsWriter {
             backfill: None,
         };
         if let Some(log) = shared.log_at()
+            // a state track's items are puts, in no chunk and no log
+            && !state
             // a new track is slow until a chunk of it fills within the latency
             && let Err(e) = t.live.log_from_start(&log)
         {

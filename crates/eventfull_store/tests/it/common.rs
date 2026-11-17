@@ -280,3 +280,21 @@ pub fn whole(s: eventfull_store::StateAt) -> Option<eventfull_store::EventItem> 
     assert!(s.whole, "a state read with nothing lost: {s:?}");
     s.item
 }
+
+/// A state events track, number 2 on clock 1: instants, each the track's state from its start on.
+pub fn state_track() -> TrackDefOwned {
+    TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..track(2, 1, "mode", "m", EventsDef::INSTANTS)
+    }
+}
+
+/// The id of [state_track].
+pub fn state_id() -> eventfull_core::TrackId {
+    eventfull_store::describe::track_def_id(&state_track())
+}
+
+/// (start, payload) of each item.
+pub fn starts_payloads<'a>(items: impl IntoIterator<Item = &'a eventfull_store::EventItem>) -> Vec<(i64, Vec<u8>)> {
+    items.into_iter().map(|i| (i.start, i.payload.clone())).collect()
+}

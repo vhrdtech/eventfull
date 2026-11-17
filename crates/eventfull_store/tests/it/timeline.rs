@@ -1531,3 +1531,64 @@ fn a_run_whose_track_holds_no_data_shows_the_older_layers_through() {
     assert_eq!(items.holes, [], "an empty track is present and empty");
     assert_eq!(starts(&items.items), [0, 10, 20]);
 }
+
+/// (start, payload) of every item of the state track the timeline gives, through a cursor; no holes.
+fn state_items(t: &Timeline) -> Vec<(i64, Vec<u8>, bool)> {
+    let mut cursor = t.track(common::state_id()).expect("track").cursor(None).expect("cursor");
+    let mut out = Vec::new();
+    while let Some(b) = cursor.next_batch(NonZeroUsize::new(2).expect("2")).expect("batch") {
+        assert_eq!(b.holes, [], "nothing missing");
+        out.extend(b.items.into_iter().map(|i| (i.start, i.payload, i.suspect)));
+    }
+    out
+}
+
+#[test]
+fn a_state_track_reads_in_the_timeline_live_and_finished() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = begin(&store, &record(1, None), options(4, 0), &[1, 2]);
+    w.add_events_track(&common::state_track()).expect("state track");
+    for (t, p) in [(5, b"a"), (8, b"b"), (12, b"a")] {
+        w.push(2, Tick(t), Tick(t), 0, p).expect("put");
+    }
+    let run = w.dir().id();
+    store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
+    let want = vec![(5, b"a".to_vec(), false), (8, b"b".to_vec(), false), (12, b"a".to_vec(), false)];
+    assert_eq!(state_items(&store.timeline().expect("timeline")), want, "live, from the writer");
+    w.finish().expect("finish");
+    store.close().expect("close");
+    assert_eq!(state_items(&open(root.path(), 2).timeline().expect("timeline")), want, "finished, from the files");
+}
+
+#[test]
+fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = begin(&store, &record(1, None), options(1, 0), &[]);
+    w.add_events_track(&common::state_track()).expect("state track");
+    w.push(2, Tick(10), Tick(10), 0, b"a").expect("put");
+    // a sealed chunk puts what the piece holds so far: the next state goes to a block of its own
+    for t in [11, 12] {
+        w.push(1, Tick(t), Tick(t), 0, b"x").expect("push");
+    }
+    w.push(2, Tick(30), Tick(30), 0, b"b").expect("put");
+    let run = w.dir().id();
+    w.finish().expect("finish");
+    store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
+    store.close().expect("close");
+    let piece = root.path().join(eventfull_store::layout::run_dir_name(&run)).join("events").join("00000000.wwt");
+    let mut bytes = std::fs::read(&piece).expect("piece");
+    let (start, puts) = {
+        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("tape");
+        (t.pieces()[0].start, t.state_entries(0).expect("state entries"))
+    };
+    let (e, _) = puts
+        .iter()
+        .find(|(_, s)| s.slot == ww_tape::Slot::State { track: 2 } && s.ticks == 30)
+        .expect("the newer state's entry");
+    bytes[(start + e.offset + u64::from(e.len) / 2) as usize] ^= 0x10;
+    std::fs::write(&piece, bytes).expect("damaged");
+    let t = open(root.path(), 2).timeline().expect("timeline");
+    assert_eq!(state_items(&t), [(10, b"a".to_vec(), true)], "the older state reads, and may have ended at 30");
+}

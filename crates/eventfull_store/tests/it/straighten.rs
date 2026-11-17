@@ -528,3 +528,30 @@ fn a_run_whose_first_clock_counts_no_data_is_straightened() {
     store.set_current(s.run).expect("current");
     assert_eq!(timeline_items(&store), want);
 }
+
+#[test]
+fn a_straightened_run_keeps_a_state_track_as_puts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    // a late item makes a backfill run
+    let mut w = begin(&store, &common::run_record(3), &[(10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
+    w.add_events_track(&common::state_track()).expect("state track");
+    for (t, p) in [(12, b"a"), (35, b"b")] {
+        w.push(2, Tick(t), Tick(t), 0, p).expect("put");
+    }
+    let main = w.dir().id();
+    let done = w.finish().expect("finish");
+    assert!(done.backfill.is_some(), "a backfill run");
+    let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
+    assert!(s.events.contains(&common::state_id()));
+    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    let def = r.events.described().track_by_id(common::state_id()).expect("the state track");
+    assert!(def.repeat.state().is_some(), "a state track in the new run");
+    let want = [(12, b"a".to_vec()), (35, b"b".to_vec())];
+    assert_eq!(common::starts_payloads(&r.events.items(common::state_id(), None).expect("items").items), want);
+    assert_eq!(r.events.chunks(common::state_id()), [], "puts, no chunk");
+    assert_eq!(
+        r.events.state_at(common::state_id(), Tick(40)).and_then(common::whole).map(|i| i.payload),
+        Some(b"b".to_vec())
+    );
+}

@@ -695,6 +695,7 @@ impl Timeline {
                     track,
                     order: index.order(track),
                     unsealed: None,
+                    suspect: Arc::from([]),
                 });
             }
             return;
@@ -704,13 +705,18 @@ impl Timeline {
             at.series = Some(def.number.0);
             return;
         }
-        let unsealed = chain.unsealed(track).map(|(first, o)| (first, Arc::new(o)));
+        // a state track's items are puts, in no chunk: they read as an open part
+        let (unsealed, suspect) = match chain.state_part(track) {
+            Some((o, suspect)) => ((!o.is_empty()).then(|| (0, Arc::new(o))), Arc::from(suspect)),
+            None => (chain.unsealed(track).map(|(first, o)| (first, Arc::new(o))), Arc::from([])),
+        };
         at.sources.push(Source::Chain {
             run: id,
             index: Arc::clone(index),
             track,
             order: index.order(track),
             unsealed,
+            suspect,
         });
     }
 

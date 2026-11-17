@@ -31,7 +31,9 @@ use crate::error::StoreError;
 use crate::layout::{RunDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
-use crate::read::{Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, take_records, take_state};
+use crate::read::{
+    Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, state_items, state_part, take_records, take_state,
+};
 use crate::sources::OpenFiles;
 use crate::write::EVENTS_CHAIN;
 
@@ -251,9 +253,16 @@ impl RunFollower {
         PieceLoc { run: self.run, chain: EVENTS_CHAIN, dir: self.dir.clone(), seq }
     }
 
-    /// Chunks taken and log changes so far.
+    /// Chunks taken, log changes and state records so far.
     fn versions(&self) -> u64 {
-        self.tracks.values().map(|t| t.version).sum::<u64>() + self.log.all_changes()
+        let states: u64 = self.described.tracks.values().map(|d| self.state_changes(d.number.0)).sum();
+        self.tracks.values().map(|t| t.version).sum::<u64>() + self.log.all_changes() + states
+    }
+
+    /// Records of track `number` read so far when it is a state track, else 0.
+    fn state_changes(&self, number: u32) -> u64 {
+        let state = self.described.tracks.get(&number).is_some_and(|d| d.repeat.state().is_some());
+        if state { self.records(number).len() as u64 } else { 0 }
     }
 
     /// The live log as read: tracks whose log was damaged.
@@ -269,14 +278,18 @@ impl RunFollower {
             let id = track_def_id(def);
             let number = def.number.0;
             let followed = self.tracks.get(&id);
-            let open = self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o));
+            // a state track's items are puts, in no chunk: they show as open
+            let open = match state_items(&self.described, &self.records, &self.lost_states, id) {
+                Some(items) => Arc::new(state_part(items).0),
+                None => self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
+            };
             let snap = TrackSnapshot {
                 id,
                 number,
                 clock: self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
                 sealed: followed.map(|t| t.sealed.clone()).unwrap_or_default(),
                 open,
-                version: followed.map_or(0, |t| t.version) + self.log.changes(number),
+                version: followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
             };
             tracks.insert(id, snap);
         }

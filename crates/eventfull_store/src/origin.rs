@@ -95,7 +95,8 @@ pub(crate) fn origin_defs(def: &TrackDefOwned, number: u32) -> OriginDefs {
 }
 
 /// Copy events track `id` (`def`), read through `track`, to `w` in order of start, and where each item came from to
-/// its origin tracks `origins`; the stretches are sorted by source in `scratch`, a folder of this copy's own.
+/// its origin tracks `origins`; the stretches are sorted by source in `scratch`, a folder of this copy's own. A state
+/// track's items are put again, its origin tracks left empty: a put has no reference.
 pub(crate) fn copy_track(
     w: &mut StoreWriter,
     def: &TrackDefOwned,
@@ -107,6 +108,22 @@ pub(crate) fn copy_track(
     let mut h = w.add_events_track(def)?;
     let map_id = crate::describe::track_def_id(&origins.map);
     let mut o = w.add_events_track_noted(&origins.map, StoreNote::OriginMap { map: map_id, of: id })?;
+    if def.repeat.state().is_some() {
+        // a state track's items are puts, with no reference to keep: copied as puts, its origin tracks empty
+        drop(o);
+        let by_id = crate::describe::track_def_id(&origins.by_source);
+        drop(w.add_events_track_noted(&origins.by_source, StoreNote::OriginBySource { map: by_id, of: id })?);
+        let mut cursor = track.cursor(None)?;
+        while let Some(batch) = cursor.next_batch(NonZeroUsize::new(BATCH_ITEMS).expect("not zero"))? {
+            if let Some(hole) = batch.holes.first() {
+                return Err(StoreError::Runs(RunRefused::Unreadable { run: hole.run }));
+            }
+            for i in batch.items {
+                h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload)?;
+            }
+        }
+        return Ok(());
+    }
     let mut sorter = Sorter::new(scratch.to_path_buf(), ORIGIN_SORT_BYTES_MAX / core::mem::size_of::<Stretch>());
     let mut stretch: Option<(OriginStretch, i64, i64)> = None;
     let mut first_start = None;

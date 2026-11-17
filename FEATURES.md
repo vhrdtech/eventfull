@@ -378,7 +378,8 @@ the note says so.
   record, manifest, notes and abort reason are typed-item puts in every piece. The producer and layout are writer
   options (own series chains aligned). A series segment is put at its start and before each chunk. An events track
   with `TrackRepeat::State` puts each item (instants, no flags), and each new piece puts its item in force again;
-  `ChainReader::state_at` reads it. A push of the payload in force at a later tick writes nothing: the state keeps
+  `ChainReader::state_at` reads it. Every reader shows its items: a live snapshot and a follower as open items, the
+  timeline from the files as an open part (suspect where a lost put may have ended a state), a straighten as puts. A push of the payload in force at a later tick writes nothing: the state keeps
   its first tick. The live log counts on the reserved clock `u32::MAX`; the journal defines its
   entry type. A prefix read takes each piece's definitions from its index (`TapeReader::definitions_at`) and passes
   over a bad block of puts as damage (`read.rs`): a series chunk whose ticks are not what its segment gives is damage

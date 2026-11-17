@@ -155,3 +155,29 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let last = want.last().expect("items");
     assert_eq!(got.last(), Some(last), "the pieces after the damage are read");
 }
+
+#[test]
+fn a_follower_sees_a_state_tracks_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 32, options(4, 0));
+    w.add_events_track(&crate::common::state_track()).expect("state track");
+    let mut f = RunFollower::new(w.dir(), files());
+    let state = |f: &RunFollower| {
+        let snap = f.snapshot();
+        let Some(t) = snap.tracks.get(&crate::common::state_id()) else {
+            return Vec::new();
+        };
+        crate::common::starts_payloads(&t.items(None, &cache()).expect("items").items)
+    };
+    w.push(2, Tick(5), Tick(5), 0, b"a").expect("put");
+    // a sealed chunk puts what the piece holds before it
+    for i in 0..4i64 {
+        w.push(1, Tick(10 + i), Tick(10 + i), 0, b"x").expect("push");
+    }
+    assert!(f.refresh().expect("refresh"), "a change");
+    assert_eq!(state(&f), [(5, b"a".to_vec())], "while written");
+    w.push(2, Tick(20), Tick(20), 0, b"b").expect("put");
+    w.finish().expect("finish");
+    assert!(f.refresh().expect("refresh"), "a change");
+    assert_eq!(state(&f), [(5, b"a".to_vec()), (20, b"b".to_vec())], "finished");
+}

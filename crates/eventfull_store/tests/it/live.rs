@@ -338,3 +338,26 @@ fn a_backfill_run_with_a_bad_chunk_reads_the_items_starting_before_it_in_order()
     assert!(!before.is_empty() && before.len() < want.items.len());
     assert_eq!(got.items, before, "every item starting before the bad chunk, in order");
 }
+
+#[test]
+fn a_live_snapshot_shows_a_state_tracks_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 31, options(4, 0));
+    w.add_events_track(&common::state_track()).expect("state track");
+    let live = w.live();
+    for (t, p) in [(5, b"a"), (8, b"b"), (9, b"b"), (12, b"a")] {
+        w.push(2, Tick(t), Tick(t), 0, p).expect("put");
+    }
+    let snap = live.snapshot();
+    let read = snap.tracks[&common::state_id()].items(None, &cache()).expect("items");
+    assert_eq!(read.stopped, None);
+    let want = [(5, b"a".to_vec()), (8, b"b".to_vec()), (12, b"a".to_vec())];
+    assert_eq!(common::starts_payloads(&read.items), want, "the payload in force pushed again is no item");
+    let done = w.finish().expect("finish");
+    let r = common::read_dir(&done.dir.events());
+    assert_eq!(
+        common::starts_payloads(&r.items(common::state_id(), None).expect("items").items),
+        want,
+        "as the files hold them"
+    );
+}

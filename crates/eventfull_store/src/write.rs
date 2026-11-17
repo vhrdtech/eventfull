@@ -299,15 +299,15 @@ impl Core {
     }
 
     /// Put `item` at `ticks` as the item in force of state events track `track` from then on. The item in force
-    /// pushed again changes nothing: the state keeps the tick it has in the files.
-    pub fn put_state(&mut self, shared: &Shared, track: u32, ticks: i64, item: &[u8]) -> Result<(), StoreError> {
+    /// pushed again changes nothing: the state keeps the tick it has in the files. Whether it put the item.
+    pub fn put_state(&mut self, shared: &Shared, track: u32, ticks: i64, item: &[u8]) -> Result<bool, StoreError> {
         if self.states.get(&track).is_some_and(|(_, current)| current.as_slice() == item) {
-            return Ok(());
+            return Ok(false);
         }
         self.before_chunk(shared, track)?;
         self.chain.out()?.put(track, ticks, item)?;
         self.states.insert(track, (ticks, item.to_vec()));
-        Ok(())
+        Ok(true)
     }
 }
 
