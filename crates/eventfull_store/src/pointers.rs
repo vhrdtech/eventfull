@@ -105,21 +105,24 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     })
 }
 
-/// What [Inner::read_checked] gives: the tracks that take a pointer, each track's clock, the origin tracks.
-type Readable = (BTreeSet<TrackId>, BTreeMap<TrackId, ClockKey>, BTreeSet<TrackId>);
+/// What [Inner::read_checked] gives: the tracks that take a pointer, each track's clock, the origin tracks, the
+/// tracks its files define (a track without data has no definition).
+type Readable = (BTreeSet<TrackId>, BTreeMap<TrackId, ClockKey>, BTreeSet<TrackId>, BTreeSet<TrackId>);
 
 /// The runs a pointer names, held, and the clock of each of their tracks.
 #[derive(Default)]
 pub(crate) struct Checked {
     holds: Vec<Hold>,
     clocks: BTreeMap<RunId, BTreeMap<TrackId, ClockKey>>,
+    /// The tracks each run defines in its files or its writer has
+    defined: BTreeMap<RunId, BTreeSet<TrackId>>,
 }
 
 impl Inner {
     /// The tracks of run `id`: of its files, and of its writer when this process writes it.
     pub(crate) fn tracks_of(&self, id: RunId) -> Result<BTreeSet<TrackId>, StoreError> {
         let _hold = self.holds.take(id)?;
-        let (mut tracks, _, _) = self.read_checked(id, Aborted::Allow)?;
+        let (mut tracks, _, _, _) = self.read_checked(id, Aborted::Allow)?;
         tracks.extend(self.live_tracks(id).unwrap_or_default());
         Ok(tracks)
     }
@@ -129,13 +132,14 @@ impl Inner {
         let mut held = Checked::default();
         for id in runs {
             held.holds.push(self.holds.take(*id)?);
-            let (mut has, mut clocks, origins) = self.read_checked(*id, aborted)?;
+            let (mut has, mut clocks, origins, mut defined) = self.read_checked(*id, aborted)?;
             if let Some(track) = tracks.iter().find(|t| origins.contains(t)) {
                 return Err(StoreError::Runs(RunRefused::OriginTrack { run: *id, track: *track }));
             }
             if let Some(live) = self.live_snapshot(*id) {
                 for t in live.tracks.values() {
                     has.insert(t.id);
+                    defined.insert(t.id);
                     if let Some(c) = t.clock {
                         clocks.insert(t.id, c);
                     }
@@ -145,6 +149,7 @@ impl Inner {
                 return Err(StoreError::Runs(RunRefused::NoTrack { run: *id, track: *track }));
             }
             held.clocks.insert(*id, clocks);
+            held.defined.insert(*id, defined);
         }
         Ok(held)
     }
@@ -155,11 +160,14 @@ impl Inner {
         for track in tracks {
             let mut clock: Option<ClockKey> = None;
             for l in layers {
-                let Some(of_run) = checked.clocks.get(&l.run).and_then(|c| c.get(track)).copied() else {
+                let of_run = checked.clocks.get(&l.run).and_then(|c| c.get(track)).copied();
+                // a track the run's files never define has no data there: it gives nothing and counts no clock
+                let defined = checked.defined.get(&l.run).is_some_and(|d| d.contains(track));
+                if of_run.is_none() && defined {
                     return Err(StoreError::Runs(RunRefused::UnknownClock { run: l.run, track: *track }));
-                };
+                }
                 let range = l.range.map(|r| r.clock).or_else(|| self.record_of(l.run).and_then(|r| r.covers).map(|c| c.clock));
-                for c in std::iter::once(of_run).chain(range) {
+                for c in of_run.into_iter().chain(range) {
                     match clock {
                         Some(k) if k != c => {
                             return Err(StoreError::Runs(RunRefused::OtherClock { run: l.run, track: *track, clock: c }));
@@ -196,8 +204,10 @@ impl Inner {
             self.lock_backfills().insert(id, parent);
         }
         let mut clocks = BTreeMap::new();
+        let mut defined = BTreeSet::new();
         for c in std::iter::once(&r.events).chain(r.series.values()) {
             for def in c.described().tracks.values() {
+                defined.insert(crate::describe::track_def_id(def));
                 if let Some(clock) = c.described().clocks.get(&def.clock.0) {
                     clocks.insert(crate::describe::track_def_id(def), clock.key());
                 }
@@ -217,6 +227,6 @@ impl Inner {
             })
             .collect();
         let tracks = r.manifest.values().flatten().copied().chain(own).filter(|t| !origins.contains(t)).collect();
-        Ok((tracks, clocks, origins))
+        Ok((tracks, clocks, origins, defined))
     }
 }

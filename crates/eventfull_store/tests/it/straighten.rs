@@ -507,3 +507,24 @@ fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch()
     assert_eq!(store.gc().expect("gc").scratch_removed, 1);
     assert!(!stale.exists());
 }
+
+#[test]
+fn a_run_whose_first_clock_counts_no_data_is_straightened() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = common::W::new(store.begin_run(&common::run_record(3), options(4, 1)).expect("begin"));
+    // clock 1 counts nothing: the files define clock 2 only
+    w.add_clock(&common::clock(common::DEV, "dev")).expect("clock");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 2, "rx", "a", SPANS)).expect("track");
+    for (i, s) in [10i64, 20, 30, 40, 50, 60, 5, 70].iter().enumerate() {
+        w.push(1, Tick(*s), Tick(*s), 0, &(i as u32).to_le_bytes()).expect("push");
+    }
+    let main = w.dir().id();
+    w.finish().expect("finish");
+    store.set_current(main).expect("current");
+    let want = timeline_items(&store);
+    let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
+    store.set_current(s.run).expect("current");
+    assert_eq!(timeline_items(&store), want);
+}

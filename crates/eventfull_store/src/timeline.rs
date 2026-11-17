@@ -730,10 +730,12 @@ impl Timeline {
 }
 
 /// The clock of the track: of the newest run giving items whose track names a known clock. A run giving items
-/// with no known clock is [Missing::UnknownClock], one on another clock [Missing::OtherClock].
+/// with no known clock is [Missing::UnknownClock], one on another clock [Missing::OtherClock]. A run whose files hold
+/// no data of the track (its manifest lists it, no piece defines it) gives no items and needs no clock.
 fn check_clocks(runs: &mut [RunAt], slots: &[usize]) -> Option<ClockKey> {
     let clock = slots.iter().rev().filter_map(|s| runs.get(*s)).filter(|r| r.state.gives()).find_map(|r| r.clock);
-    for r in runs.iter_mut().filter(|r| r.state.gives()) {
+    let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some());
+    for r in runs.iter_mut().filter(|r| gives(r)) {
         match (r.clock, clock) {
             (None, _) => r.state = TrackState::Missing(Missing::UnknownClock),
             (Some(c), Some(k)) if c != k => r.state = TrackState::Missing(Missing::OtherClock { clock: c }),

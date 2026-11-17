@@ -168,17 +168,24 @@ impl Store {
         let scratch = self.inner.roots.runs.join(SCRATCH_DIR).join(crate::layout::run_dir_name(&id));
         remove_scratch(&scratch)?;
         let copied = (|| {
+            // a run's files define only the clocks its data counts: the new run numbers them anew, by key
+            let mut numbers = std::collections::BTreeMap::new();
             for (number, clock) in &described.clocks {
-                if w.add_clock(clock)? != *number {
-                    // the definitions name clocks by number: a run whose numbers have gaps can't be copied as is
-                    return Err(StoreError::Runs(RunRefused::Unreadable { run }));
-                }
+                numbers.insert(*number, w.add_clock(clock)?);
             }
             for map in described.maps.values() {
                 w.add_map(map)?;
             }
+            let renumbered = |d: &TrackDefOwned| -> Result<TrackDefOwned, StoreError> {
+                let clock = numbers.get(&d.clock.0).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
+                Ok(TrackDefOwned { clock: shrink_wrap::prelude::UNib32(*clock), ..d.clone() })
+            };
             for (id, def, origins, track) in &copies {
-                copy_track(&mut w, def, origins, track, *id, &scratch.join(id.0.to_string()))?;
+                let origins = OriginDefs {
+                    map: renumbered(&origins.map)?,
+                    by_source: renumbered(&origins.by_source)?,
+                };
+                copy_track(&mut w, &renumbered(def)?, &origins, track, *id, &scratch.join(id.0.to_string()))?;
             }
             Ok(())
         })();

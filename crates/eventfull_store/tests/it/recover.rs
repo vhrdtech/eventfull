@@ -344,3 +344,25 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
     let alone = eventfull_store::ChainReader::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
     assert_eq!(alone.state_at(id, Tick(i64::MAX)).map(|i| (i.start, i.payload)), newest);
 }
+
+#[test]
+fn a_recovered_run_keeps_a_track_that_holds_no_data() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 2);
+    let mut w = writer(root.path(), 45, o.clone());
+    let empty = crate::common::track(2, 1, "idle", "i", eventfull_core::EventsDef::INSTANTS);
+    w.add_events_track(&empty).expect("track");
+    for i in 0..40i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8]).expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let dir = w.dir().clone();
+    drop(w);
+    RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(&empty);
+    assert!(r.manifest[&eventfull_core::ChainRef::Events].contains(&id), "{:?}", r.manifest);
+    assert_eq!(r.events.items(id, None).expect("present and empty").items, []);
+}

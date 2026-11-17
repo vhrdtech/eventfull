@@ -1518,3 +1518,16 @@ fn an_open_item_a_stopped_writer_never_sealed_is_gone_after_recovery() {
     second.recover(id, &options(8, 0)).expect("recover");
     assert_eq!(second.resolve(&p).expect("resolve"), Resolved::Gone);
 }
+
+#[test]
+fn a_run_whose_track_holds_no_data_shows_the_older_layers_through() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let old = write(&store, &record(1, None), &[0, 10, 20]);
+    // the track is added and given nothing: no piece of the run defines it, its manifest lists it
+    let empty = write(&store, &record(2, None), &[]);
+    layers(&store, &[whole(old), whole(empty)]);
+    let items = read(&store.timeline().expect("timeline"), None);
+    assert_eq!(items.holes, [], "an empty track is present and empty");
+    assert_eq!(starts(&items.items), [0, 10, 20]);
+}

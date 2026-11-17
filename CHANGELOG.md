@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackDefOwned::sticky` is now `repeat: TrackRepeat`; a series track must be `TrackRepeat::State` (CORE-74).
 - An events track with `TrackRepeat::State` puts each item; only instants without flags (CORE-74).
 - A piece defines only the tracks, clocks and maps it holds data of (CORE-74).
+- A run's track without data is present and empty in timelines and pointers, not a hole (CORE-74).
 - A damaged block of puts is reported as damage and passed over; the piece reads on (CORE-74).
 - Dependencies come from their new repos: shrink_wrap, ww_base, ww_tape (CORE-74).
 
