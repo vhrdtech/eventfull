@@ -3836,7 +3836,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cc9160cb6d2754ffed7d7b5b3a4cb38c20101a59"
+source = "git+https://github.com/vhrdtech/ww_tape#e83b06c13057c0b46e73a21e711c91f3cc94097f"
 dependencies = [
  "blake3",
  "crc",

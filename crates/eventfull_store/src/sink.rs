@@ -25,12 +25,9 @@ pub(crate) struct Out<'a> {
 }
 
 impl Out<'_> {
-    /// A chunk block ([TapeWriter::write_chunk]); where it starts in the piece.
+    /// A chunk block ([TapeWriter::write_chunk]); where it starts in the piece, after the puts placed before it.
     pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<u64, StoreError> {
-        // TODO(CORE-74): the offset ww_tape places the chunk at, after the puts before it
-        let offset = self.w.bytes();
-        self.w.write_chunk(self.defs, head, columns)?;
-        Ok(offset)
+        Ok(self.w.write_chunk(self.defs, head, columns)?.offset)
     }
 
     /// A small block placed in the next gap ([TapeWriter::defer_block]).
@@ -40,7 +37,8 @@ impl Out<'_> {
 
     /// A record block of data ([TapeWriter::write_block]).
     pub fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
-        Ok(self.w.write_block(self.defs, block)?)
+        self.w.write_block(self.defs, block)?;
+        Ok(())
     }
 
     /// Put a state track's item at `ticks` ([TapeWriter::put]).
