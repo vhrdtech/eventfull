@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-11-17
+
 ### Added
 
 - `ChainReader::state_at`: a state track's item in force at a tick, not whole where a block of puts was lost (CORE-74).
