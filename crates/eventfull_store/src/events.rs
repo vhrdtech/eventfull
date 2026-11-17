@@ -340,7 +340,8 @@ impl EventsWriter {
     /// Append an item: its start, end (the start for an instant), flags and payload. Items may come in any order of
     /// start, and none is too late: one starting before the newest sealed item goes to the backfill run, which takes
     /// every item. On a state track the item is the track's state from then on: it is put at once, in write order, and
-    /// again at the start of each later piece.
+    /// again at the start of each later piece. A push of the payload in force, at a later tick, writes nothing: the
+    /// state keeps the tick it was first pushed at.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);

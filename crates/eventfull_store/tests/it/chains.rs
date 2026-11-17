@@ -160,3 +160,23 @@ fn a_state_track_puts_its_item_in_force_in_each_piece() {
     }
     assert_eq!(in_force.as_ref(), written.last());
 }
+
+#[test]
+fn a_state_push_of_the_payload_in_force_keeps_its_first_tick() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 13, eventfull_store::RunOptions::deterministic());
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&state).expect("state track");
+    for (t, payload) in [(10, b"a"), (20, b"a"), (30, b"b"), (40, b"a")] {
+        w.push(2, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, payload).expect("put");
+    }
+    let done = w.finish().expect("finish");
+    let r = common::read_dir(&done.dir.events());
+    let id = eventfull_store::describe::track_def_id(&state);
+    let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
+    assert_eq!(items, [(10, b"a".to_vec()), (30, b"b".to_vec()), (40, b"a".to_vec())]);
+    assert_eq!(r.state_at(id, eventfull_time::Tick(25)).map(|i| i.start), Some(10));
+}
