@@ -65,7 +65,10 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
   cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
   (`eventfull_core::RepeatedSequence`); held payload bytes are bounded by `RepeatOptions::history_bytes_max`, past
-  which a repeat may be split. `find_repeats` and `write_repeats` wrap it; depth 0 is `Refused::RepeatDepthZero`.
+  which the finder decides early and marks the repeat (`RepeatEnd::Limit`). O(depth) per item; `push_gap` and
+  suspect items as gaps end the open repeat, `peek` shows it. The search is greedy from the left (module docs).
+  `find_repeats` and `write_repeats` wrap it; a bad depth, items out of order or a destination that can't take spans
+  are `Refused::Repeat`.
   Defects R1 to R10 of the legacy code (tpm `prj/P2555-eventfull/design/ram-store.md` §4) each have a test; writing
   the result as a derived unsaved run waits for the RAM store (RS3).
 - ✅ **CORE-8 Event generator**: synthetic event streams for tests/demos: `Generator` appends a batch to a

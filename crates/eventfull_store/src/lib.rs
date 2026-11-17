@@ -43,7 +43,7 @@ pub mod timeline;
 pub mod write;
 
 pub use describe::Described;
-pub use error::{BlockWriteError, CodecError, ItemRule, Refused, RunRefused, StoreError};
+pub use error::{BlockWriteError, CodecError, ItemRule, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
 pub use follow::RunFollower;
 pub use gc::{GcReport, Kept};
@@ -61,7 +61,9 @@ pub use read::{
     ChainReader, ChunkRef, Damage, EventItem, EventReads, EventSummary, ItemTimes, ItemsRead, PARSED_BYTES_DEFAULT, PieceAt, ReadMode,
     RunReader, SampleRun, SamplesRead, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, tree_node_items,
 };
-pub use repeating::{REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatFinder, RepeatOptions, find_repeats, write_repeats};
+pub use repeating::{
+    REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
+};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};

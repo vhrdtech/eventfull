@@ -5,40 +5,57 @@
 //! `(1 2)` three times and `(3)` three times. Two items match when their payloads are equal, and their flags when
 //! [RepeatOptions::compare_flags] asks. The search goes left to right: from the first item not yet in a repeat it
 //! takes the sequence length whose repeats cover the most items, the shortest on a tie, and goes on after them. An
-//! item where no sequence repeats is passed over.
+//! item where no sequence repeats is passed over. The earliest start wins over more items later, and a trailing
+//! partial cycle is never part of a repeat: with depth 2, `1 1 2 1 2 1 2` gives `(1)` twice, then `(2 1)` twice, and
+//! the last `2` is left out, not `1` then `(1 2)` three times.
 //!
-//! A [RepeatFinder] takes items one at a time, so a finished track and a live one are searched by the same code; a
-//! repeat comes out once the item that ends it is in, or at [RepeatFinder::finish]. It holds at most
-//! [RepeatOptions::history_bytes_max] payload bytes: a long repeat is kept as its first sequence, its last `depth`
-//! items and the start, end and flags of the rest. When the next item would take it past the limit, the finder
-//! decides with what it holds, as if the track broke off before that item: the repeat with the most items so far is
-//! taken, and the items after it are searched again with the new one. A repeat may then be cut in two, or a repeat
-//! of long payloads missed. A single item longer than the limit is held alone.
+//! A [RepeatFinder] takes items one at a time in order of start, so a finished track and a live one are searched by
+//! the same code, at a cost of O(depth) per item. A repeat comes out once the item that ends it is in, at a gap
+//! ([RepeatFinder::push_gap]) or at [RepeatFinder::finish]; [Repeat::ended] says which.
 //!
-//! A repeat is written as one item spanning its items, half-open as every span of the store: from the first item's
-//! start to the latest end of its items. A repeat of instants is a span from the first instant to the last, or an
-//! instant when they share one tick. Its payload is a [RepeatedSequence](eventfull_core::RepeatedSequence): the sequence and how many times it came.
-//! The items go to an [EventsWriter] the caller gives ([write_repeats]) or back to the caller ([find_repeats]); a
-//! derived run of its own, unsaved, waits on the RAM store's unsaved runs (RS3).
+//! The finder holds each distinct payload of its window once, and a record per item not yet known to be in the
+//! coming repeat: a long repeat is kept as its first sequence and the start, end and flags of the rest. What it holds
+//! is at most [RepeatOptions::history_bytes_max] ([RepeatFinder::held_bytes]). When an item takes it past the limit,
+//! the finder decides at once with the items it holds, as if the input ended there: the repeat with the most items
+//! so far is taken ([RepeatEnd::Limit]), or the first item passed over, until it is within the limit again. A repeat
+//! may then be cut in two, or one of long payloads missed; an item whose payload alone passes the limit is passed
+//! over. [RepeatFinder::limit_decisions] counts these decisions.
+//!
+//! A repeat is written as one item spanning its items, half-open as every span of the store: from the earliest start
+//! of its items to their latest end. For instants the end is the last instant's tick, so `[first, last)` holds every
+//! instant but the last, which is the end tick, as for every span of the store. The destination track must take
+//! spans ([write_repeats]). Its payload is a [RepeatedSequence](eventfull_core::RepeatedSequence): the sequence and
+//! how many times it came. The items go to an [EventsWriter] the caller gives ([write_repeats]) or back to the caller
+//! ([find_repeats]); a derived run of its own, unsaved, waits on the RAM store's unsaved runs (RS3).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use eventfull_core::RepeatedSequenceOwned;
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
+use ww_tape::Ends;
 
-use crate::error::{Refused, StoreError};
+use crate::error::{ItemRule, Refused, RepeatRefused, StoreError};
 use crate::events::EventsWriter;
 use crate::read::EventItem;
 
-/// The default of [RepeatOptions::history_bytes_max]: 1 MiB of payloads.
+/// The default of [RepeatOptions::history_bytes_max]: 1 MiB.
 pub const REPEAT_HISTORY_BYTES_MAX_DEFAULT: usize = 1 << 20;
+/// The deepest search taken: the finder keeps state per sequence length.
+pub const REPEAT_DEPTH_MAX: usize = 1024;
+/// A freed payload buffer with more capacity than this is dropped, not kept for the next payload.
+const SPARE_CAPACITY_MAX: usize = 4096;
+/// Freed payload buffers kept for reuse at most.
+const SPARES_MAX: usize = 64;
+/// Bytes counted for each distinct payload held besides its buffer: its slot and its place in the index.
+const SLOT_OVERHEAD_BYTES: usize = size_of::<Slot>() + size_of::<u32>();
 
 /// How a [RepeatFinder] matches items, what it puts into each repeat and how much it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepeatOptions {
-    /// The longest sequence looked for, in items: every length from 1 to it is. 0 is refused. The search costs up
-    /// to depth squared per item.
+    /// The longest sequence looked for, in items: every length from 1 to it is. 0 and above [REPEAT_DEPTH_MAX]
+    /// are refused.
     pub depth: usize,
     /// A repeat carries the OR of its items' flags; else 0.
     pub propagate_flags: bool,
@@ -46,21 +63,41 @@ pub struct RepeatOptions {
     pub compare_flags: bool,
     /// A repeat carries no sequence, and is written with an empty payload.
     pub unit_payload: bool,
-    /// The most payload bytes the finder holds, see the [module docs](crate::repeating).
+    /// An item read from damage ([EventItem::suspect]) is a gap ([RepeatFinder::push_gap]) and is in no repeat; else
+    /// it is matched as any other.
+    pub suspect_as_gap: bool,
+    /// The most bytes the finder holds, see the [module docs](crate::repeating).
     pub history_bytes_max: usize,
 }
 
 impl RepeatOptions {
-    /// Sequences of up to `depth` items, payloads alone compared, flags dropped, the sequence kept, the default limit.
+    /// Sequences of up to `depth` items, payloads alone compared, flags dropped, the sequence kept, suspect items
+    /// matched, the default limit.
     pub fn new(depth: usize) -> Self {
         RepeatOptions {
             depth,
             propagate_flags: false,
             compare_flags: false,
             unit_payload: false,
+            suspect_as_gap: false,
             history_bytes_max: REPEAT_HISTORY_BYTES_MAX_DEFAULT,
         }
     }
+}
+
+/// What ended a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatEnd {
+    /// The next item broke the sequence.
+    Broken,
+    /// The input ended ([RepeatFinder::finish]).
+    Finished,
+    /// A gap in the input ([RepeatFinder::push_gap], [RepeatOptions::suspect_as_gap]): it may go on after it.
+    Gap,
+    /// The finder reached [RepeatOptions::history_bytes_max]: the next repeat may go on with the same sequence.
+    Limit,
+    /// Not ended: the repeat open now ([RepeatFinder::peek]).
+    Open,
 }
 
 /// One repeat found, as the item [write_repeats] writes for it.
@@ -76,6 +113,8 @@ pub struct Repeat {
     pub sequence: Vec<Vec<u8>>,
     /// Times the sequence came in a row, at least 2.
     pub cycles: u64,
+    /// What ended it.
+    pub ended: RepeatEnd,
 }
 
 impl Repeat {
@@ -94,58 +133,144 @@ impl Repeat {
     }
 }
 
-/// An item as the finder holds it.
-#[derive(Debug)]
-struct Held {
-    start: i64,
-    end: i64,
-    flags: u32,
+/// One distinct payload held, with the flags that are part of its identity.
+#[derive(Debug, Clone, Default)]
+struct Slot {
     payload: Vec<u8>,
-}
-
-/// Start, end and flags of the items of a repeat no longer held.
-#[derive(Debug, Clone, Copy)]
-struct Folded {
-    count: usize,
-    start: i64,
-    end: i64,
     flags: u32,
+    hash: u64,
+    refs: u32,
 }
 
-/// One sequence length's match from the front of the window.
-#[derive(Debug, Clone, Copy)]
-struct Period {
-    /// Items from `len` on that match the item `len` before them, in a row.
-    along: usize,
-    alive: bool,
+/// The distinct payloads the finder holds, each once, by id.
+#[derive(Debug, Clone, Default)]
+struct Payloads {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    by_hash: HashMap<u64, Vec<u32>>,
+    spare: Vec<Vec<u8>>,
+    /// Buffer capacity and overhead of the slots in use.
+    bytes: usize,
 }
 
-impl Period {
-    /// Items its whole repeats cover; 0 below two.
-    fn covered(self, len: usize) -> usize {
-        if self.along >= len { (len + self.along) / len * len } else { 0 }
+impl Payloads {
+    /// The id of `payload` with `flags`, held once more.
+    fn intern(&mut self, payload: &[u8], flags: u32) -> u32 {
+        let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((payload, flags));
+        let bucket = self.by_hash.entry(hash).or_default();
+        for &id in bucket.iter() {
+            if let Some(s) = self.slots.get_mut(id as usize)
+                && s.flags == flags
+                && s.payload == payload
+            {
+                s.refs += 1;
+                return id;
+            }
+        }
+        let mut buf = self.spare.pop().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(payload);
+        self.bytes += buf.capacity() + SLOT_OVERHEAD_BYTES;
+        let slot = Slot { payload: buf, flags, hash, refs: 1 };
+        let id = match self.free.pop() {
+            Some(id) => {
+                if let Some(s) = self.slots.get_mut(id as usize) {
+                    *s = slot;
+                }
+                id
+            }
+            None => {
+                self.slots.push(slot);
+                u32::try_from(self.slots.len() - 1).expect("fewer distinct payloads held than the items a window holds")
+            }
+        };
+        bucket.push(id);
+        id
+    }
+
+    fn retain(&mut self, id: u32) {
+        if let Some(s) = self.slots.get_mut(id as usize) {
+            s.refs += 1;
+        }
+    }
+
+    fn release(&mut self, id: u32) {
+        let Some(s) = self.slots.get_mut(id as usize) else { return };
+        debug_assert!(s.refs > 0, "a payload released more often than held");
+        s.refs -= 1;
+        if s.refs > 0 {
+            return;
+        }
+        let buf = std::mem::take(&mut s.payload);
+        if let Some(bucket) = self.by_hash.get_mut(&s.hash) {
+            bucket.retain(|i| *i != id);
+            if bucket.is_empty() {
+                self.by_hash.remove(&s.hash);
+            }
+        }
+        self.bytes -= buf.capacity() + SLOT_OVERHEAD_BYTES;
+        if buf.capacity() <= SPARE_CAPACITY_MAX && self.spare.len() < SPARES_MAX {
+            self.spare.push(buf);
+        }
+        self.free.push(id);
+    }
+
+    fn get(&self, id: u32) -> &[u8] {
+        self.slots.get(id as usize).map_or(&[], |s| s.payload.as_slice())
     }
 }
 
+/// An item of the window as the finder holds it.
+#[derive(Debug, Clone, Copy)]
+struct Meta {
+    start: i64,
+    end: i64,
+    flags: u32,
+    id: u32,
+}
+
+/// Start, end and flags of the window's first items, no longer held: all in the coming repeat.
+#[derive(Debug, Clone, Copy, Default)]
+struct Folded {
+    count: u64,
+    start: i64,
+    end: i64,
+    flags: u32,
+}
+
+/// Where one sequence length fails to match: item `i` differs from item `i - len`.
+#[derive(Debug, Clone, Default)]
+struct Misses {
+    /// The first at or after the window's front plus the length: where a repeat from the front ends.
+    first: Option<u64>,
+    /// Later ones a front after the coming repeat needs, in order.
+    later: VecDeque<u64>,
+}
+
 /// Repeats in items fed in order of start, one at a time: see the [module docs](crate::repeating).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RepeatFinder {
     options: RepeatOptions,
-    /// The window from the first item not yet in a repeat: its first `depth` items, then those after `folded`.
-    held: VecDeque<Held>,
-    /// Items of the window between the first `depth` and the rest, no longer held: all in the repeat to come.
+    payloads: Payloads,
+    /// Index of the window's first item, items counted from the first one pushed.
+    front: u64,
+    /// Index of the next item.
+    next: u64,
+    /// Payload ids of the window's first `depth` items.
+    head: VecDeque<u32>,
+    /// The window's items from `front + folded.count` on.
+    metas: VecDeque<Meta>,
     folded: Folded,
-    /// Items in the window, held and folded.
-    len: usize,
-    /// Payload bytes held.
-    bytes: usize,
-    /// The match of sequence length `i + 1`, for each length the window has reached.
-    periods: Vec<Period>,
-    /// Items to feed again after a decision, before the next pushed one.
-    queue: VecDeque<Held>,
+    /// For each sequence length `i + 1`.
+    misses: Vec<Misses>,
+    /// Lengths whose [Misses::first] is known: all of them, and the repeat from the front is decided.
+    dead: usize,
+    later_count: usize,
+    /// Items from the front surely in the coming repeat, and the sequence length whose repeats cover them.
+    sure: (u64, usize),
+    last_start: Option<i64>,
+    limit_decisions: u64,
     found: VecDeque<Repeat>,
-    /// Payload buffers of items no longer held, reused.
-    spare: Vec<Vec<u8>>,
 }
 
 impl RepeatFinder {
@@ -153,30 +278,80 @@ impl RepeatFinder {
     ///
     /// # Errors
     ///
-    /// [Refused::RepeatDepthZero] for depth 0.
+    /// [RepeatRefused::DepthZero] and [RepeatRefused::DepthAboveMax].
     pub fn new(options: RepeatOptions) -> Result<Self, StoreError> {
         if options.depth == 0 {
-            return Err(StoreError::Refused(Refused::RepeatDepthZero));
+            return Err(StoreError::Refused(Refused::Repeat(RepeatRefused::DepthZero)));
+        }
+        if options.depth > REPEAT_DEPTH_MAX {
+            return Err(StoreError::Refused(Refused::Repeat(RepeatRefused::DepthAboveMax { max: REPEAT_DEPTH_MAX })));
         }
         Ok(RepeatFinder {
             options,
-            held: VecDeque::new(),
-            folded: Folded { count: 0, start: 0, end: 0, flags: 0 },
-            len: 0,
-            bytes: 0,
-            periods: vec![],
-            queue: VecDeque::new(),
+            payloads: Payloads::default(),
+            front: 0,
+            next: 0,
+            head: VecDeque::new(),
+            metas: VecDeque::new(),
+            folded: Folded::default(),
+            misses: vec![Misses::default(); options.depth],
+            dead: 0,
+            later_count: 0,
+            sure: (0, 0),
+            last_start: None,
+            limit_decisions: 0,
             found: VecDeque::new(),
-            spare: vec![],
         })
     }
 
     /// Feed the next item; the repeats it ends are taken with [Self::drain].
-    pub fn push(&mut self, item: &EventItem) {
-        let mut payload = self.spare.pop().unwrap_or_default();
-        payload.clone_from(&item.payload);
-        self.queue.push_back(Held { start: item.start, end: item.end, flags: item.flags, payload });
-        self.run_queue();
+    ///
+    /// # Errors
+    ///
+    /// [RepeatRefused::OutOfOrder] for an item starting before the item before it; the finder is as before.
+    pub fn push(&mut self, item: &EventItem) -> Result<(), StoreError> {
+        if let Some(after) = self.last_start
+            && item.start < after
+        {
+            return Err(StoreError::Refused(Refused::Repeat(RepeatRefused::OutOfOrder { start: item.start, after })));
+        }
+        self.last_start = Some(item.start);
+        if item.suspect && self.options.suspect_as_gap {
+            self.push_gap();
+            return Ok(());
+        }
+        let flags = if self.options.compare_flags { item.flags } else { 0 };
+        let id = self.payloads.intern(&item.payload, flags);
+        let k = self.next;
+        let len = k - self.front;
+        let floor = self.front + self.sure.0.max(1);
+        for p in 1..=(self.options.depth as u64).min(len) {
+            if self.id_at(k - p) != id {
+                self.miss(p, k, floor);
+            }
+        }
+        if (len as usize) < self.options.depth {
+            self.head.push_back(id);
+            self.payloads.retain(id);
+        }
+        self.metas.push_back(Meta { start: item.start, end: item.end, flags: item.flags, id });
+        self.next += 1;
+        self.update_sure();
+        while self.dead == self.options.depth && self.front < self.next {
+            self.decide(RepeatEnd::Broken);
+        }
+        while self.held_bytes() > self.options.history_bytes_max && self.front < self.next {
+            self.limit_decisions += 1;
+            self.decide(RepeatEnd::Limit);
+        }
+        Ok(())
+    }
+
+    /// A gap in the input: the items held are decided as at the end, and no repeat goes across it.
+    pub fn push_gap(&mut self) {
+        while self.front < self.next {
+            self.decide(RepeatEnd::Gap);
+        }
     }
 
     /// The repeats found so far and not yet taken, in order.
@@ -184,137 +359,193 @@ impl RepeatFinder {
         self.found.drain(..)
     }
 
+    /// The repeat open at the window's front: what the next repeat would be if the input ended now.
+    pub fn peek(&self) -> Option<Repeat> {
+        let (covered, len) = self.best();
+        (covered > 0).then(|| self.repeat_of(covered, len, RepeatEnd::Open))
+    }
+
     /// End the input: every repeat not yet taken, the ones the last items hold included.
     pub fn finish(mut self) -> Vec<Repeat> {
-        while self.len > 0 {
-            self.decide();
-            self.run_queue();
+        while self.front < self.next {
+            self.decide(RepeatEnd::Finished);
         }
         self.found.into()
     }
 
-    /// Payload bytes held now, at most [RepeatOptions::history_bytes_max] unless one item alone is longer.
+    /// Bytes held now: distinct payloads, with their buffers' capacity, and the records of items, at most
+    /// [RepeatOptions::history_bytes_max]. Fixed state of the depth's size and at most 64 freed buffers of at most
+    /// 4 KiB kept for reuse are not counted.
     pub fn held_bytes(&self) -> usize {
-        self.bytes
+        self.payloads.bytes
+            + self.head.len() * size_of::<u32>()
+            + self.metas.len() * size_of::<Meta>()
+            + self.later_count * size_of::<u64>()
     }
 
-    /// Items held now.
+    /// Item records held now: the items of the window not folded into the coming repeat.
     pub fn held_items(&self) -> usize {
-        self.held.len()
+        self.metas.len()
     }
 
-    fn run_queue(&mut self) {
-        while let Some(item) = self.queue.pop_front() {
-            if self.len > 0 && self.bytes + item.payload.len() > self.options.history_bytes_max {
-                self.queue.push_front(item);
-                self.decide();
-            } else {
-                self.step(item);
-            }
+    /// Decisions taken early for [RepeatOptions::history_bytes_max] so far.
+    pub fn limit_decisions(&self) -> u64 {
+        self.limit_decisions
+    }
+
+    /// The payload id of the window's item `at`.
+    fn id_at(&self, at: u64) -> u32 {
+        let off = at - self.front;
+        let get = |q: &VecDeque<u32>, i: u64| q.get(i as usize).copied();
+        let id = if off < self.head.len() as u64 {
+            get(&self.head, off)
+        } else if off >= self.folded.count {
+            self.metas.get((off - self.folded.count) as usize).map(|m| m.id)
+        } else {
+            // a folded item follows the sequence of the repeat it is folded into
+            get(&self.head, off % self.sure.1 as u64)
+        };
+        id.expect("a window item is held, in the head, after the folded ones or as a repeat of the head")
+    }
+
+    /// Item `k` does not match the one `len` before it.
+    fn miss(&mut self, len: u64, k: u64, floor: u64) {
+        let Some(m) = self.misses.get_mut(len as usize - 1) else { return };
+        if m.first.is_none() {
+            m.first = Some(k);
+            self.dead += 1;
+        } else if k >= floor + len {
+            m.later.push_back(k);
+            self.later_count += 1;
         }
     }
 
-    fn same(&self, a: &Held, b: &Held) -> bool {
-        a.payload == b.payload && (!self.options.compare_flags || a.flags == b.flags)
-    }
-
-    /// The held item at window index `at`, one not folded.
-    fn at(&self, at: usize) -> Option<&Held> {
-        let pos = if at < self.options.depth { at } else { at - self.folded.count };
-        self.held.get(pos)
-    }
-
-    fn step(&mut self, item: Held) {
-        let k = self.len;
-        for len in 1..=self.options.depth.min(k) {
-            if self.periods.len() < len {
-                self.periods.push(Period { along: 0, alive: true });
-            }
-            let matched = self.at(k - len).is_some_and(|back| self.same(back, &item));
-            if let Some(p) = self.periods.get_mut(len - 1)
-                && p.alive
-            {
-                if matched {
-                    p.along += 1;
-                } else {
-                    p.alive = false;
-                }
-            }
-        }
-        self.bytes += item.payload.len();
-        self.held.push_back(item);
-        self.len += 1;
-        self.fold();
-        if self.periods.len() == self.options.depth && self.periods.iter().all(|p| !p.alive) {
-            self.decide();
-        }
-    }
-
-    /// The most items a repeat from the window's front covers, and its sequence length; (0, 0) for none.
-    fn best(&self) -> (usize, usize) {
+    /// The most items a repeat from the front covers, and its sequence length, with the input ending now; (0, 0)
+    /// for none.
+    fn best(&self) -> (u64, usize) {
         let mut best = (0, 0);
-        for (i, p) in self.periods.iter().enumerate() {
-            let covered = p.covered(i + 1);
-            if covered > best.0 {
-                best = (covered, i + 1);
+        let started = (self.options.depth as u64).min(self.next - self.front);
+        for (i, m) in self.misses.iter().take(started as usize).enumerate() {
+            let len = i as u64 + 1;
+            let along = m.first.unwrap_or(self.next) - (self.front + len);
+            if along >= len {
+                let covered = (len + along) / len * len;
+                if covered > best.0 {
+                    best = (covered, i + 1);
+                }
             }
         }
         best
     }
 
-    /// Fold the held items that are surely in the coming repeat and that no later item is compared with.
-    fn fold(&mut self) {
-        let depth = self.options.depth;
-        let sure = self.best().0;
-        while depth + self.folded.count < sure && depth + self.folded.count + depth < self.len {
-            let Some(item) = self.held.remove(depth) else { break };
+    /// Take what is now sure about the coming repeat: drop the misses no front needs, fold the items surely in it.
+    fn update_sure(&mut self) {
+        let best = self.best();
+        if best.0 <= self.sure.0 {
+            return;
+        }
+        self.sure = best;
+        // misses before `floor` are kept only from a front of `front + 1` on, which keeps none
+        let floor = self.front + self.sure.0;
+        if self.sure.0 > 1 {
+            for (i, m) in self.misses.iter_mut().enumerate() {
+                while m.later.front().is_some_and(|k| *k < floor + i as u64 + 1) {
+                    m.later.pop_front();
+                    self.later_count -= 1;
+                }
+            }
+        }
+        while self.folded.count < self.sure.0 {
+            let Some(m) = self.metas.pop_front() else { break };
             let f = &mut self.folded;
             if f.count == 0 {
-                (f.start, f.end, f.flags) = (item.start, item.end, item.flags);
+                (f.start, f.end, f.flags) = (m.start, m.end, m.flags);
             } else {
-                (f.start, f.end, f.flags) = (f.start.min(item.start), f.end.max(item.end), f.flags | item.flags);
+                (f.start, f.end, f.flags) = (f.start.min(m.start), f.end.max(m.end), f.flags | m.flags);
             }
             f.count += 1;
-            self.bytes -= item.payload.len();
-            self.spare.push(item.payload);
+            self.payloads.release(m.id);
         }
     }
 
-    /// Take the repeat at the window's front, or pass over its first item, and queue the rest to be fed again.
-    fn decide(&mut self) {
-        let (covered, len) = self.best();
+    /// The repeat of the window's first `covered` items, of sequences of `len`.
+    fn repeat_of(&self, covered: u64, len: usize, ended: RepeatEnd) -> Repeat {
         let f = self.folded;
-        // the folded items lie inside the repeat, which covers more items than it
-        let mut taken: Vec<Held> = self.held.drain(..if covered == 0 { 1 } else { covered - f.count }).collect();
-        if covered > 0 {
-            let (mut start, mut end, mut flags) = (i64::MAX, i64::MIN, 0);
-            for i in &taken {
-                (start, end, flags) = (start.min(i.start), end.max(i.end), flags | i.flags);
-            }
-            if f.count > 0 {
-                (start, end, flags) = (start.min(f.start), end.max(f.end), flags | f.flags);
-            }
-            let sequence = if self.options.unit_payload {
-                vec![]
-            } else {
-                taken.iter_mut().take(len).map(|i| std::mem::take(&mut i.payload)).collect()
-            };
-            self.found.push_back(Repeat {
-                start,
-                end,
-                flags: if self.options.propagate_flags { flags } else { 0 },
-                sequence,
-                cycles: (covered / len) as u64,
-            });
+        let held = self.metas.iter().take((covered - f.count) as usize);
+        let (mut start, mut end, mut flags) = if f.count > 0 {
+            (f.start, f.end, f.flags)
+        } else {
+            (i64::MAX, i64::MIN, 0)
+        };
+        for m in held {
+            (start, end, flags) = (start.min(m.start), end.max(m.end), flags | m.flags);
         }
-        self.spare.extend(taken.into_iter().map(|i| i.payload).filter(|p| p.capacity() > 0));
-        for item in self.held.drain(..).rev() {
-            self.queue.push_front(item);
+        let sequence = if self.options.unit_payload {
+            vec![]
+        } else {
+            self.head.iter().take(len).map(|id| self.payloads.get(*id).to_vec()).collect()
+        };
+        Repeat {
+            start,
+            end,
+            flags: if self.options.propagate_flags { flags } else { 0 },
+            sequence,
+            cycles: covered / len as u64,
+            ended,
         }
-        self.folded = Folded { count: 0, start: 0, end: 0, flags: 0 };
-        self.len = 0;
-        self.bytes = 0;
-        self.periods.clear();
+    }
+
+    /// Take the repeat at the window's front, as if the input ended now, or pass over its first item.
+    fn decide(&mut self, ended: RepeatEnd) {
+        let (covered, len) = self.best();
+        if covered == 0 {
+            if let Some(m) = self.metas.pop_front() {
+                self.payloads.release(m.id);
+            }
+            if let Some(id) = self.head.pop_front() {
+                self.payloads.release(id);
+            }
+            self.front += 1;
+        } else {
+            let r = self.repeat_of(covered, len, ended);
+            self.found.push_back(r);
+            for _ in 0..covered - self.folded.count {
+                if let Some(m) = self.metas.pop_front() {
+                    self.payloads.release(m.id);
+                }
+            }
+            for id in self.head.drain(..) {
+                self.payloads.release(id);
+            }
+            self.front += covered;
+            self.folded = Folded::default();
+        }
+        // the head is the first `depth` items of the new window
+        let want = (self.next - self.front).min(self.options.depth as u64) as usize;
+        while self.head.len() < want {
+            let Some(m) = self.metas.get(self.head.len()) else { break };
+            self.head.push_back(m.id);
+            self.payloads.retain(m.id);
+        }
+        self.dead = 0;
+        for (i, m) in self.misses.iter_mut().enumerate() {
+            let from = self.front + i as u64 + 1;
+            if m.first.is_some_and(|k| k < from) {
+                m.first = None;
+                while let Some(k) = m.later.pop_front() {
+                    self.later_count -= 1;
+                    if k >= from {
+                        m.first = Some(k);
+                        break;
+                    }
+                }
+            }
+            if m.first.is_some() {
+                self.dead += 1;
+            }
+        }
+        self.sure = (0, 0);
+        self.update_sure();
     }
 }
 
@@ -323,11 +554,11 @@ impl RepeatFinder {
 ///
 /// # Errors
 ///
-/// [Refused::RepeatDepthZero] for depth 0.
+/// What [RepeatFinder::new] and [RepeatFinder::push] refuse.
 pub fn find_repeats<'a>(items: impl IntoIterator<Item = &'a EventItem>, options: &RepeatOptions) -> Result<Vec<Repeat>, StoreError> {
     let mut finder = RepeatFinder::new(*options)?;
     for item in items {
-        finder.push(item);
+        finder.push(item)?;
     }
     Ok(finder.finish())
 }
@@ -336,13 +567,22 @@ pub fn find_repeats<'a>(items: impl IntoIterator<Item = &'a EventItem>, options:
 ///
 /// # Errors
 ///
-/// [Refused::RepeatDepthZero] for depth 0; what [EventsWriter::push] refuses: a repeat longer than an instant on an
-/// instants track, flags on a track without them. The repeats before it are pushed.
+/// [RepeatRefused::Output], before any push, for an `out` of instants, or without flags when
+/// [RepeatOptions::propagate_flags] asks for them; what [RepeatFinder::new] and [RepeatFinder::push] refuse and what
+/// [EventsWriter::push] refuses, with the repeats before it pushed.
 pub fn write_repeats<'a>(
     items: impl IntoIterator<Item = &'a EventItem>,
     options: &RepeatOptions,
     out: &mut EventsWriter,
 ) -> Result<usize, StoreError> {
+    let kind = out.kind();
+    let refuse = |why| Err(StoreError::Refused(Refused::Repeat(RepeatRefused::Output { track: out.number(), why })));
+    if kind.ends == Ends::Instants {
+        return refuse(ItemRule::SpanOnInstants);
+    }
+    if options.propagate_flags && !kind.flags {
+        return refuse(ItemRule::FlagsWithout);
+    }
     let mut finder = RepeatFinder::new(*options)?;
     let mut written = 0;
     let mut put = |r: Repeat| -> Result<(), StoreError> {
@@ -351,7 +591,7 @@ pub fn write_repeats<'a>(
         Ok(())
     };
     for item in items {
-        finder.push(item);
+        finder.push(item)?;
         for r in finder.drain() {
             put(r)?;
         }
@@ -368,6 +608,17 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    fn item(i: u64, payload: Vec<u8>) -> EventItem {
+        EventItem {
+            ordinal: i,
+            start: i as i64,
+            end: i as i64,
+            flags: 0,
+            payload,
+            suspect: false,
+        }
+    }
+
     /// Instants at ticks 0, 1, 2, ... with one-byte payloads and no flags.
     fn items(payloads: &[u8]) -> Vec<EventItem> {
         flagged(payloads, &vec![0; payloads.len()])
@@ -375,15 +626,13 @@ mod tests {
 
     fn flagged(payloads: &[u8], flags: &[u32]) -> Vec<EventItem> {
         (0..payloads.len())
-            .map(|i| EventItem {
-                ordinal: i as u64,
-                start: i as i64,
-                end: i as i64,
-                flags: flags[i],
-                payload: vec![payloads[i]],
-                suspect: false,
-            })
+            .map(|i| EventItem { flags: flags[i], ..item(i as u64, vec![payloads[i]]) })
             .collect()
+    }
+
+    /// Instants with 100-byte payloads of `i % period`.
+    fn wide(n: u64, period: u64) -> Vec<EventItem> {
+        (0..n).map(|i| item(i, vec![(i % period) as u8; 100])).collect()
     }
 
     fn opts(depth: usize) -> RepeatOptions {
@@ -391,7 +640,7 @@ mod tests {
     }
 
     fn found(items: &[EventItem], options: &RepeatOptions) -> Vec<Repeat> {
-        find_repeats(items, options).expect("depth above 0")
+        find_repeats(items, options).expect("depth above 0, items in order")
     }
 
     fn spans(found: &[Repeat]) -> Vec<(i64, i64)> {
@@ -400,6 +649,13 @@ mod tests {
 
     fn find(payloads: &[u8], depth: usize) -> Vec<(i64, i64)> {
         spans(&found(&items(payloads), &opts(depth)))
+    }
+
+    fn refused(r: Result<impl std::fmt::Debug, StoreError>) -> RepeatRefused {
+        match r {
+            Err(StoreError::Refused(Refused::Repeat(why))) => why,
+            other => panic!("not refused: {other:?}"),
+        }
     }
 
     // Ported from eventfull_legacy's repeating_sequences tests.
@@ -441,7 +697,7 @@ mod tests {
         assert_eq!(find(&[0, 1, 2, 3, 1, 2, 1, 2, 1, 2, 3, 3, 3, 1, 2], 2), vec![(4, 9), (10, 12)]);
     }
 
-    // Defects of the legacy code, R1 to R10 of the design.
+    // Defects of the legacy code, R1 to R10 of the design, and of the review, B1 to B8.
 
     /// R1: no repeat without two whole cycles.
     #[test]
@@ -450,12 +706,15 @@ mod tests {
         assert_eq!(find(&[1, 2, 3, 1, 2], 3), vec![]);
     }
 
-    /// R10: depth 0 refused with a typed error.
+    /// R10: depth 0 and a depth above the maximum refused with a typed error.
     #[test]
     fn repeat_depth_0_refused() {
-        let refused = find_repeats(&items(&[1, 1, 1]), &opts(0));
-        assert!(matches!(refused, Err(StoreError::Refused(Refused::RepeatDepthZero))), "{refused:?}");
-        assert!(RepeatFinder::new(opts(0)).is_err());
+        assert_eq!(refused(find_repeats(&items(&[1, 1, 1]), &opts(0))), RepeatRefused::DepthZero);
+        assert_eq!(
+            refused(RepeatFinder::new(opts(REPEAT_DEPTH_MAX + 1))),
+            RepeatRefused::DepthAboveMax { max: REPEAT_DEPTH_MAX }
+        );
+        assert_eq!(find(&[1, 1, 1], REPEAT_DEPTH_MAX), vec![(0, 2)]);
     }
 
     /// R2, R10: depth 1 finds two equal items, at the end too.
@@ -486,11 +745,45 @@ mod tests {
         assert_eq!(find(&[1, 1, 2, 1, 1, 2, 1, 1, 2], 3), vec![(0, 8)]);
     }
 
+    /// The search is greedy from the left, as the module docs say: `(1)` twice, then `(2 1)` twice, the last `2`
+    /// left out, though `1` then `(1 2)` three times would cover every item.
+    #[test]
+    fn repeat_greedy_from_the_left() {
+        assert_eq!(find(&[1, 1, 2, 1, 2], 2), vec![(0, 1)]);
+        assert_eq!(find(&[1, 1, 2, 1, 2, 1, 2], 2), vec![(0, 1), (2, 5)]);
+    }
+
     /// R4: a broken match keeps its items for the next search.
     #[test]
     fn repeat_ends_on_a_whole_sequence() {
         // the trailing 1 of (1, 2) (1, 2) 1 starts the next stretch
         assert_eq!(find(&[1, 2, 1, 2, 1, 1, 1], 2), vec![(0, 3), (4, 6)]);
+    }
+
+    /// A repeat as (start, end, its sequence's one-byte payloads, cycles).
+    type Want<'a> = (i64, i64, &'a [u8], u64);
+
+    /// The reviewer's probe cases, with what the definition gives.
+    #[test]
+    fn repeat_probe_cases() {
+        let cases: &[(&[u8], usize, &[Want])] = &[
+            (&[1, 1], 2, &[(0, 1, &[1], 2)]),
+            (&[1, 1, 1], 3, &[(0, 2, &[1], 3)]),
+            (&[9, 1, 2, 1, 2], 4, &[(1, 4, &[1, 2], 2)]),
+            (&[5, 5, 5, 5], 4, &[(0, 3, &[5], 4)]),
+            (&[1, 2, 1, 2, 1, 2, 1, 2], 4, &[(0, 7, &[1, 2], 4)]),
+            (&[1, 2, 1, 2, 1], 2, &[(0, 3, &[1, 2], 2)]),
+            (&[1, 2, 3, 1, 2, 3, 3, 3, 3, 3], 3, &[(0, 5, &[1, 2, 3], 2), (6, 9, &[3], 4)]),
+            (&[0, 1, 0, 1, 1, 0, 1, 0, 1, 1], 5, &[(0, 9, &[0, 1, 0, 1, 1], 2)]),
+        ];
+        for (payloads, depth, want) in cases {
+            let got: Vec<_> = found(&items(payloads), &RepeatOptions::new(*depth))
+                .into_iter()
+                .map(|r| (r.start, r.end, r.sequence.concat(), r.cycles))
+                .collect();
+            let want: Vec<_> = want.iter().map(|(a, b, s, c)| (*a, *b, s.to_vec(), *c)).collect();
+            assert_eq!(got, want, "{payloads:?} at depth {depth}");
+        }
     }
 
     /// R5: a repeat carries its whole sequence and its count of cycles.
@@ -503,6 +796,7 @@ mod tests {
             flags: 0,
             sequence: vec![vec![1], vec![2]],
             cycles: 3,
+            ended: RepeatEnd::Broken,
         };
         assert_eq!(found(&items(&[0, 1, 2, 1, 2, 1, 2, 3]), &o), vec![want]);
         assert_eq!(found(&items(&[1, 2, 1, 2]), &opts(2))[0].sequence, Vec::<Vec<u8>>::new(), "unit payload");
@@ -556,6 +850,89 @@ mod tests {
         assert_eq!(spans(&found(&it, &opts(2))), vec![(0, 50), (4, 30)]);
     }
 
+    /// B7: an item starting before the one before it is refused, and the finder goes on as before.
+    #[test]
+    fn repeat_out_of_order_refused() {
+        let mut it = items(&[1, 1, 2, 2]);
+        it[2].start = -5;
+        assert_eq!(refused(find_repeats(&it, &opts(1))), RepeatRefused::OutOfOrder { start: -5, after: 1 });
+        let mut f = RepeatFinder::new(opts(1)).expect("depth above 0");
+        for i in [&it[0], &it[1]] {
+            f.push(i).expect("in order");
+        }
+        assert!(f.push(&it[2]).is_err());
+        f.push(&it[3]).expect("after the item before it");
+        assert_eq!(spans(&f.finish()), vec![(0, 1)]);
+    }
+
+    /// B4: a gap ends the open repeat, and no repeat goes across it.
+    #[test]
+    fn repeat_gap_ends_the_open_repeat() {
+        let it = items(&[1, 1, 1, 1, 1]);
+        let mut f = RepeatFinder::new(opts(1)).expect("depth above 0");
+        for i in &it[..3] {
+            f.push(i).expect("in order");
+        }
+        f.push_gap();
+        for i in &it[3..] {
+            f.push(i).expect("in order");
+        }
+        let got: Vec<_> = f.finish().into_iter().map(|r| (r.start, r.end, r.cycles, r.ended)).collect();
+        assert_eq!(got, vec![(0, 2, 3, RepeatEnd::Gap), (3, 4, 2, RepeatEnd::Finished)]);
+    }
+
+    /// B4: a suspect item is a gap when asked, else matched as any other.
+    #[test]
+    fn repeat_suspect_item_as_a_gap() {
+        let mut it = items(&[1, 1, 1, 1]);
+        it[2].suspect = true;
+        assert_eq!(find(&[1, 1, 1, 1], 1), vec![(0, 3)]);
+        assert_eq!(spans(&found(&it, &opts(1))), vec![(0, 3)], "suspect matched");
+        let o = RepeatOptions { suspect_as_gap: true, ..opts(1) };
+        let got: Vec<_> = found(&it, &o).into_iter().map(|r| (r.start, r.end, r.ended)).collect();
+        assert_eq!(got, vec![(0, 1, RepeatEnd::Gap)]);
+    }
+
+    /// B1: a repeat that fits the limit is not cut, whatever the depth.
+    #[test]
+    fn repeat_limit_holds_a_repeat_that_fits() {
+        let o = |max| RepeatOptions { history_bytes_max: max, ..RepeatOptions::new(8) };
+        let r = found(&wide(40, 1), &o(1000));
+        assert_eq!((spans(&r), r[0].ended), (vec![(0, 39)], RepeatEnd::Finished));
+        assert_eq!(spans(&found(&wide(10, 2), &o(450))), vec![(0, 9)]);
+    }
+
+    /// B1: a decision the limit forces marks its repeat and is counted.
+    #[test]
+    fn repeat_limit_decisions_are_marked_and_counted() {
+        // 1 1 1 1, then distinct items that longer sequences may still repeat: the window holds them all
+        let mut it = wide(4, 1);
+        it.extend((4..12).map(|i| item(i, vec![i as u8; 100])));
+        let o = RepeatOptions { history_bytes_max: 600, ..RepeatOptions::new(8) };
+        let mut f = RepeatFinder::new(o).expect("depth above 0");
+        for i in &it {
+            f.push(i).expect("in order");
+            assert!(f.held_bytes() <= 600, "{} bytes", f.held_bytes());
+        }
+        assert!(f.limit_decisions() > 0);
+        let got: Vec<_> = f.finish().into_iter().map(|r| (r.start, r.end, r.ended)).collect();
+        assert_eq!(got, vec![(0, 3, RepeatEnd::Limit)]);
+        assert_eq!(spans(&found(&it, &RepeatOptions::new(8))), vec![(0, 3)], "the same repeat without the limit");
+    }
+
+    /// B6: what the finder holds counts buffers, and a long payload's buffer is not kept for short ones.
+    #[test]
+    fn repeat_held_bytes_count_buffers() {
+        let mut f = RepeatFinder::new(RepeatOptions::new(2)).expect("depth above 0");
+        f.push(&item(0, vec![0; 1 << 19])).expect("in order");
+        assert!(f.held_bytes() >= 1 << 19, "{} bytes", f.held_bytes());
+        for i in 1..10u8 {
+            f.push(&item(i.into(), vec![i])).expect("in order");
+        }
+        assert!(f.held_bytes() > 0 && f.held_bytes() < 1024, "{} bytes", f.held_bytes());
+        assert!(f.payloads.spare.iter().all(|b| b.capacity() <= SPARE_CAPACITY_MAX));
+    }
+
     /// The stretches by definition: from the first item not yet in a stretch, each period's count of whole repeats
     /// compared as slices; the most items wins, the shortest period on a tie. As (first, last, period).
     fn model(keys: &[(u8, u32)], depth: usize) -> Vec<(usize, usize, usize)> {
@@ -581,44 +958,64 @@ mod tests {
         out
     }
 
+    /// A repeat without what ended it.
+    fn plain(r: &Repeat) -> (i64, i64, u32, Vec<Vec<u8>>, u64) {
+        (r.start, r.end, r.flags, r.sequence.clone(), r.cycles)
+    }
+
     proptest! {
-        /// R3, R8: the finder equals the model; fed in any split, it equals one pass.
+        /// R3, R8: the finder equals the model.
         #[test]
-        fn repeat_any_split_equals_one_pass_and_the_model(
+        fn repeat_matches_the_model(
             keys in proptest::collection::vec((0u8..3, 0u32..2), 0..60),
             depth in 1usize..5,
             compare_flags: bool,
-            cuts in proptest::collection::vec(0usize..60, 0..8),
+        ) {
+            let payloads: Vec<u8> = keys.iter().map(|k| k.0).collect();
+            let flags: Vec<u32> = keys.iter().map(|k| k.1).collect();
+            let o = RepeatOptions { propagate_flags: true, compare_flags, ..RepeatOptions::new(depth) };
+            let one: Vec<_> = found(&flagged(&payloads, &flags), &o).iter().map(plain).collect();
+            let keyed: Vec<(u8, u32)> = keys.iter().map(|&(p, f)| (p, if compare_flags { f } else { 0 })).collect();
+            let want: Vec<_> = model(&keyed, depth)
+                .into_iter()
+                .map(|(a, b, p)| {
+                    let flags = flags[a..=b].iter().fold(0, |x, f| x | f);
+                    let sequence = payloads[a..a + p].iter().map(|x| vec![*x]).collect();
+                    (a as i64, b as i64, flags, sequence, ((b + 1 - a) / p) as u64)
+                })
+                .collect();
+            prop_assert_eq!(one, want);
+        }
+
+        /// B3, R8: at every item, what was taken and a finish of a clone equal one pass over the items so far; the
+        /// open repeat is the one that finish gives first, and peeking changes nothing.
+        #[test]
+        fn repeat_any_cut_equals_one_pass(
+            keys in proptest::collection::vec((0u8..3, 0u32..2), 0..40),
+            depth in 1usize..5,
+            compare_flags: bool,
         ) {
             let payloads: Vec<u8> = keys.iter().map(|k| k.0).collect();
             let flags: Vec<u32> = keys.iter().map(|k| k.1).collect();
             let it = flagged(&payloads, &flags);
             let o = RepeatOptions { propagate_flags: true, compare_flags, ..RepeatOptions::new(depth) };
-            let one = found(&it, &o);
-
             let mut finder = RepeatFinder::new(o).expect("depth above 0");
-            let mut split = vec![];
+            let mut taken = vec![];
             for (i, item) in it.iter().enumerate() {
-                finder.push(item);
-                if cuts.contains(&i) {
-                    split.extend(finder.drain());
+                finder.push(item).expect("in order");
+                taken.extend(finder.drain());
+                let rest = finder.clone().finish();
+                let open = finder.peek();
+                if let (Some(open), Some(first)) = (&open, rest.first()) {
+                    prop_assert_eq!(plain(open), plain(first));
                 }
+                prop_assert!(open.is_none() || !rest.is_empty());
+                let mut so_far = taken.clone();
+                so_far.extend(rest);
+                prop_assert_eq!(&so_far, &found(&it[..=i], &o));
             }
-            split.extend(finder.finish());
-            prop_assert_eq!(&split, &one);
-
-            let keyed: Vec<(u8, u32)> = keys.iter().map(|&(p, f)| (p, if compare_flags { f } else { 0 })).collect();
-            let want: Vec<Repeat> = model(&keyed, depth)
-                .into_iter()
-                .map(|(a, b, p)| Repeat {
-                    start: a as i64,
-                    end: b as i64,
-                    flags: flags[a..=b].iter().fold(0, |x, f| x | f),
-                    sequence: payloads[a..a + p].iter().map(|x| vec![*x]).collect(),
-                    cycles: ((b + 1 - a) / p) as u64,
-                })
-                .collect();
-            prop_assert_eq!(one, want);
+            taken.extend(finder.finish());
+            prop_assert_eq!(&taken, &found(&it, &o));
         }
 
         /// R9: under any limit the finder holds no more, and every repeat it gives is one.
@@ -626,21 +1023,15 @@ mod tests {
         fn repeat_within_a_small_limit_gives_true_repeats(
             keys in proptest::collection::vec((0u8..3, 1usize..6), 0..80),
             depth in 1usize..5,
-            history_bytes_max in 0usize..40,
+            history_bytes_max in 0usize..400,
         ) {
-            let it: Vec<EventItem> = keys
-                .iter()
-                .enumerate()
-                .map(|(i, &(p, n))| EventItem {
-                    ordinal: i as u64, start: i as i64, end: i as i64, flags: 0, payload: vec![p; n], suspect: false,
-                })
-                .collect();
+            let it: Vec<EventItem> = keys.iter().enumerate().map(|(i, &(p, n))| item(i as u64, vec![p; n])).collect();
             let o = RepeatOptions { history_bytes_max, ..RepeatOptions::new(depth) };
             let mut finder = RepeatFinder::new(o).expect("depth above 0");
             let mut out = vec![];
             for item in &it {
-                finder.push(item);
-                prop_assert!(finder.held_bytes() <= history_bytes_max || finder.held_items() == 1, "{} bytes", finder.held_bytes());
+                finder.push(item).expect("in order");
+                prop_assert!(finder.held_bytes() <= history_bytes_max, "{} bytes", finder.held_bytes());
                 out.extend(finder.drain());
             }
             out.extend(finder.finish());
@@ -659,36 +1050,60 @@ mod tests {
         }
     }
 
-    /// R9: a repeat of 10 M items stays within a few items held and goes through in a time budget.
+    /// R9: a repeat of 10 M items stays within a few records held and goes through in a time budget.
     #[test]
     fn repeat_ten_million_items_held_bounded() {
         let started = std::time::Instant::now();
         let o = RepeatOptions { propagate_flags: true, ..RepeatOptions::new(4) };
         let mut finder = RepeatFinder::new(o).expect("depth above 0");
-        let mut item = EventItem {
-            ordinal: 0,
-            start: 0,
-            end: 0,
-            flags: 0,
-            payload: vec![0; 8],
-            suspect: false,
-        };
+        let mut it = item(0, vec![0; 8]);
         let (mut bytes_max, mut items_max) = (0, 0);
         let n: i64 = 9_999_999;
         for i in 0..n {
-            (item.start, item.end, item.flags) = (i, i + 2, u32::from(i == 5_000_000));
-            item.payload[0] = (i % 3) as u8;
-            finder.push(&item);
+            (it.start, it.end, it.flags) = (i, i + 2, u32::from(i == 5_000_000));
+            it.payload[0] = (i % 3) as u8;
+            finder.push(&it).expect("in order");
             bytes_max = bytes_max.max(finder.held_bytes());
             items_max = items_max.max(finder.held_items());
         }
         let out = finder.finish();
         let sequence = (0..3).map(|b| vec![b, 0, 0, 0, 0, 0, 0, 0]).collect();
-        assert_eq!(out, vec![Repeat { start: 0, end: n + 1, flags: 1, sequence, cycles: 3_333_333 }]);
-        assert!(items_max <= 3 * 4 + 2, "{items_max} items held");
-        assert!(bytes_max <= 8 * items_max, "{bytes_max} bytes held");
+        let want = Repeat {
+            start: 0,
+            end: n + 1,
+            flags: 1,
+            sequence,
+            cycles: 3_333_333,
+            ended: RepeatEnd::Finished,
+        };
+        assert_eq!(out, vec![want]);
+        assert!(items_max <= 8, "{items_max} records held");
+        assert!(bytes_max <= 512, "{bytes_max} bytes held");
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(120), "took {took:?}");
+    }
+
+    /// B2: passing over items costs O(depth) each, not O(depth squared): 10 M random items at depth 64.
+    #[test]
+    fn repeat_depth_64_on_10m_random_items_in_budget() {
+        let started = std::time::Instant::now();
+        let mut finder = RepeatFinder::new(RepeatOptions::new(64)).expect("depth above 0");
+        let mut it = item(0, vec![0; 8]);
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut repeats = 0;
+        for i in 0..10_000_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (it.start, it.end) = (i, i);
+            it.payload[0] = (x % 256) as u8;
+            finder.push(&it).expect("in order");
+            repeats += finder.drain().count();
+        }
+        repeats += finder.finish().len();
+        assert!(repeats > 10_000, "pairs of equal bytes repeat: {repeats}");
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(60), "took {took:?}");
     }
 
     #[test]
@@ -707,25 +1122,15 @@ mod tests {
             .iter()
             .zip(payloads)
             .enumerate()
-            .map(|(i, (s, payload))| EventItem {
-                ordinal: i as u64,
-                start: *s,
-                end: *s,
-                flags: 0,
-                payload,
-                suspect: false,
-            })
+            .map(|(i, (s, payload))| EventItem { start: *s, end: *s, ..item(i as u64, payload) })
             .collect();
-        let want: Vec<Repeat> = planted
+        let want: Vec<_> = planted
             .iter()
-            .map(|&(at, times)| Repeat {
-                start: w.starts[at],
-                end: w.starts[at + times * 3 - 1],
-                flags: 0,
-                sequence: vec![vec![0xa0], vec![0xa1], vec![0xa2]],
-                cycles: times as u64,
+            .map(|&(at, times)| {
+                let sequence = vec![vec![0xa0], vec![0xa1], vec![0xa2]];
+                (w.starts[at], w.starts[at + times * 3 - 1], 0, sequence, times as u64)
             })
             .collect();
-        assert_eq!(found(&it, &RepeatOptions::new(4)), want);
+        assert_eq!(found(&it, &RepeatOptions::new(4)).iter().map(plain).collect::<Vec<_>>(), want);
     }
 }

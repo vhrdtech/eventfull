@@ -1,7 +1,9 @@
 //! Repeats found in a track read back from a run, written as a track of another run and read back.
 
 use eventfull_core::{Ends, EventsDef, RepeatedSequenceOwned};
-use eventfull_store::{RepeatOptions, RunOptions, describe::track_def_id, find_repeats, write_repeats};
+use eventfull_store::{
+    EventItem, ItemRule, Refused, RepeatOptions, RepeatRefused, RunOptions, StoreError, describe::track_def_id, find_repeats, write_repeats,
+};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
@@ -60,4 +62,44 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
         .map(|r| (r.start, r.end, r.flags, RepeatedSequenceOwned { cycles: r.cycles, sequence: r.sequence }))
         .collect();
     assert_eq!(back, want);
+}
+
+/// B5: a destination of instants, or without flags when flags are asked for, is refused before any push.
+#[test]
+fn repeats_refuse_a_destination_that_cannot_take_them() {
+    let root = tempfile::tempdir().expect("scratch");
+    let polls: Vec<EventItem> = (0..6)
+        .map(|i| EventItem {
+            ordinal: i,
+            start: i as i64,
+            end: i as i64,
+            flags: 0,
+            payload: vec![(i % 2) as u8],
+            suspect: false,
+        })
+        .collect();
+    let instants = common::track(1, 1, "polls.instants", "a", EventsDef { ends: Ends::Instants, flags: true });
+    let unflagged = common::track(2, 1, "polls.unflagged", "a", EventsDef { ends: Ends::Spans, flags: false });
+    let mut w = common::start(root.path(), 3, RunOptions::deterministic());
+    w.add_events_track(&instants).expect("track");
+    w.add_events_track(&unflagged).expect("track");
+    let flags = RepeatOptions { propagate_flags: true, ..RepeatOptions::new(2) };
+    let refused = |r: Result<usize, StoreError>| match r {
+        Err(StoreError::Refused(Refused::Repeat(RepeatRefused::Output { why, .. }))) => why,
+        other => panic!("not refused: {other:?}"),
+    };
+    let out = w.events.get_mut(&1).expect("the handle");
+    assert_eq!(refused(write_repeats(&polls, &RepeatOptions::new(2), out)), ItemRule::SpanOnInstants);
+    let out = w.events.get_mut(&2).expect("the handle");
+    assert_eq!(refused(write_repeats(&polls, &flags, out)), ItemRule::FlagsWithout);
+    assert_eq!(write_repeats(&polls, &RepeatOptions::new(2), out).expect("no flags asked"), 1);
+    let done = w.finish().expect("finish");
+    let r = common::read_dir(&done.dir.events());
+    assert_eq!(r.items(track_def_id(&instants), None).expect("items").items, vec![], "nothing pushed");
+    let back = r.items(track_def_id(&unflagged), None).expect("items").items;
+    assert_eq!(
+        back.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>(),
+        vec![(0, 5)],
+        "the last instant is the end tick"
+    );
 }

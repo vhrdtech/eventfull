@@ -134,8 +134,21 @@ pub enum Refused {
     /// Reads on packed chunks need a track whose chunks follow each other in time; a backfill run's track is read
     /// with the timeline's [Cursor](crate::Cursor).
     UnorderedTrack { id: eventfull_core::TrackId },
-    /// A search for repeats with depth 0: no sequence is that short ([RepeatOptions](crate::RepeatOptions)).
-    RepeatDepthZero,
+    /// A search for repeats refused ([repeating](crate::repeating)).
+    Repeat(RepeatRefused),
+}
+
+/// Why a search for repeats is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatRefused {
+    /// Depth 0: no sequence is that short.
+    DepthZero,
+    /// A depth above [REPEAT_DEPTH_MAX](crate::repeating::REPEAT_DEPTH_MAX).
+    DepthAboveMax { max: usize },
+    /// An item starting at `start`, before the item before it at `after`: items come in order of start.
+    OutOfOrder { start: i64, after: i64 },
+    /// The track repeats are written to can't take them: `why` names the rule a repeat would break.
+    Output { track: u32, why: ItemRule },
 }
 
 /// Why a store refuses a call on its runs.

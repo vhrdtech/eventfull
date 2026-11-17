@@ -357,6 +357,11 @@ impl EventsWriter {
         TrackId(self.track().id)
     }
 
+    /// The track's kind: instants or spans, with or without flags.
+    pub fn kind(&self) -> EventsDef {
+        self.track().kind
+    }
+
     /// The track as readers in this process see it.
     pub fn live(&self) -> Arc<LiveTrack> {
         Arc::clone(&self.track().live)
