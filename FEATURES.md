@@ -391,7 +391,9 @@ the note says so.
   `write_chunk` placed (ww_tape TAPE-2).
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
-  load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Cause not found yet.
+  load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's
+  `write_chunk` and `write_block` read back and decode each block they are handed, under the shared lock; looked at in
+  ww_tape, nothing to change here.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
