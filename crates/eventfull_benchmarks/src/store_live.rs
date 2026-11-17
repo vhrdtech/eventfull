@@ -80,7 +80,7 @@ fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter
             keys: vec![],
             item: None,
             label: "rx".into(),
-            sticky: false,
+            repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef::INSTANTS),
         })?);
     }

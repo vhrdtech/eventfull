@@ -73,7 +73,7 @@ fn a_chunk_with_a_bad_head_is_skipped_and_the_rest_reads() {
     }
 }
 
-/// The pieces of a run whose second piece's describe blocks are damaged where `pick` says, the clean read, and
+/// The pieces of a run whose second piece's blocks of puts are damaged where `pick` says, and
 /// the damage each flipped byte made.
 fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexEntry>) -> DamagedDescribe {
     let root = tempfile::tempdir().expect("scratch");
@@ -83,15 +83,11 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
     let (done, written) = common::write(root.path(), 2000, 43, o);
     assert!(done.events.len() >= 3, "{} pieces", done.events.len());
     let mut pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
-    let clean = ChainReader::from_bytes(pieces.clone(), ReadMode::Prefix).expect("open");
     let piece = pieces.get(1).expect("a second piece").clone();
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
-    let describe: Vec<_> = t
-        .entries(0)
-        .expect("entries")
-        .into_iter()
-        .filter(|e| e.kind == ww_tape::BlockKind::Describe)
-        .collect();
+    // a block of puts has an index entry per record: each block once
+    let mut describe: Vec<_> = t.entries(0).expect("entries").into_iter().filter(|e| e.repeat).collect();
+    describe.dedup_by_key(|e| e.offset);
     let mut damage = Vec::new();
     for e in pick(&describe) {
         let offset = t.pieces()[0].start + e.offset;
@@ -101,7 +97,6 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
     DamagedDescribe {
         _root: root,
         pieces,
-        clean,
         written,
         damage,
         piece_count: done.events.len(),
@@ -111,7 +106,6 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
 struct DamagedDescribe {
     _root: tempfile::TempDir,
     pieces: Vec<Vec<u8>>,
-    clean: ChainReader<eventfull_store::PieceBytes>,
     written: Vec<common::Written>,
     damage: Vec<Damage>,
     piece_count: usize,
@@ -130,24 +124,15 @@ fn a_bad_head_describe_block_is_read_from_its_copy() {
 }
 
 #[test]
-fn a_bad_describe_block_and_its_copy_stop_only_their_piece() {
-    // every describe block of the piece: the head's copy of the set before, its own whole set and their copies
+fn bad_blocks_of_puts_lose_nothing_the_chain_defines_elsewhere() {
+    // every block of puts of the piece: its definitions, the run's items and their copies
     let d = damaged_describe(<[_]>::to_vec);
-    let r = ChainReader::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
-    assert_eq!(r.damage().first(), d.damage.first(), "the read stops at the head's bad block");
-    assert_eq!(r.damage().len(), 1);
+    let r = ChainReader::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad block of puts doesn't fail the open");
+    assert_eq!(r.damage(), d.damage.as_slice(), "each bad block of puts is passed over and reported");
     assert_eq!(r.pieces().len(), d.piece_count, "every piece is in the chain");
-    let clean = &d.clean;
-    let mut lost_chunks = 0;
+    // the chain's other pieces define the tracks: the damaged piece's chunks still read
     for w in &d.written {
-        let id = eventfull_store::describe::track_def_id(&w.def);
-        // the second piece's chunks are lost, the others read
-        let lost: Vec<_> = clean.chunks(id).iter().filter(|c| clean.pieces()[c.piece].source == 1).collect();
-        lost_chunks += lost.len();
-        let lost_item = |o: u64| lost.iter().any(|c| o >= c.first_item && o < c.first_item + c.count);
-        let want: Vec<_> = w.items.iter().filter(|it| !lost_item(it.ordinal)).cloned().collect();
-        let read = r.items(id, None).expect("items");
-        assert_eq!((read.items, read.stopped), (want, None), "track {}", w.def.label);
+        let read = r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items");
+        assert_eq!((read.items, read.stopped), (w.items.clone(), None), "track {}", w.def.label);
     }
-    assert!(lost_chunks > 0, "the damaged piece held chunks");
 }

@@ -50,7 +50,7 @@ fn track() -> TrackDefOwned {
         keys: vec![],
         item: None,
         label: "rx".into(),
-        sticky: false,
+        repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),
     }
 }

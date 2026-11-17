@@ -513,12 +513,14 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let mut w = begin(&store, &record(2, None), options(4, 0), &(0..8).collect::<Vec<_>>());
     let run = w.dir().id();
-    // a byte of the block between the first two chunks flipped while the run is written: a prefix read stops
-    // there, its chunk directory one chunk long
-    let r = eventfull_store::RunReader::open(w.dir(), eventfull_store::ReadMode::Prefix).expect("read");
-    let (c0, c1) = (r.events.chunks(track_id())[0], r.events.chunks(track_id())[1]);
-    let at = c0.offset + u64::from(c0.len) + 10;
-    assert!(at < c1.offset, "a block between the chunks");
+    // a byte of a block of puts flipped while the run is written: a prefix read passes over it as damage
+    let partial = w.dir().events().join("00000000.wwt.partial");
+    let at = {
+        let bytes = std::fs::read(&partial).expect("piece");
+        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
+        let e = t.entries(0).expect("entries").into_iter().find(|e| e.repeat).expect("a block of puts");
+        t.pieces()[0].start + e.offset + u64::from(e.len) / 2
+    };
     // the piece being written, flipped in place: the writer goes on appending to it
     let piece = std::fs::OpenOptions::new()
         .read(true)
@@ -534,7 +536,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     w.finish().expect("finish");
     let r =
         eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), run), eventfull_store::ReadMode::Prefix).expect("read");
-    assert_eq!((r.events.damage().len(), r.events.chunks(track_id()).len()), (1, 1), "the read stops at the damage");
+    assert_eq!(r.events.damage().len(), 1, "the damage is found");
     assert!(!journaled_extent(&store, 1, run), "a hull of what read before the damage would under-claim");
     let r = under_a_lost_run(root.path(), &store, old, run);
     assert_eq!(r.items, [], "the hole is every tick");

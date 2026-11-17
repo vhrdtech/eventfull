@@ -414,14 +414,14 @@ pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u6
     use shrink_wrap::prelude::*;
     let path = root.join("journal").join(format!("{session:016x}.wwt"));
     let mut tape = ww_tape::TapeWriter::create(&path, ww_tape::SyncPolicy::EveryBlocks(1)).expect("create");
-    let record = ww_tape::DescribeOwned::Producer(ww_tape::ProducerOwned { name: "test".into() })
-        .to_ww_bytes_owned()
-        .expect("encode");
-    let mut buf = vec![0u8; 4096];
-    let mut b = ww_tape::BlockWriter::new(&mut buf, ww_tape::BlockKind::Describe, tape.next_id(), &[]).expect("block");
-    b.push_describe(&[&record]).expect("describe");
-    let len = b.finish();
-    tape.write_block(&buf[..len]).expect("write");
+    tape.set_producer("test");
+    let clock =
+        ww_tape::DescribeOwned::Clock(eventfull_store::describe::clock_to_tape(1, &crate::common::clock(crate::common::HOST, "wall")));
+    let track = ww_tape::DescribeOwned::Track(crate::common::track(1, 1, "journal", "j", eventfull_core::EventsDef::INSTANTS));
+    let bytes = [clock, track].map(|d| d.to_ww_bytes_owned().expect("encode"));
+    let mut defs = ww_tape::Definitions::new();
+    defs.define_all(&bytes.iter().map(|b| ww_tape::Describe::from_ww_bytes(b).expect("decode")).collect::<Vec<_>>())
+        .expect("define");
     for (lamport, kind) in kinds {
         let item = eventfull_core::JournalEntryOwned { wall: Tick(0), lamport, kind }
             .to_ww_bytes_owned()
@@ -430,7 +430,7 @@ pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u6
         let mut b = ww_tape::BlockWriter::new(&mut buf, ww_tape::BlockKind::Records, tape.next_id(), &[1]).expect("block");
         b.push(1, ww_tape::ClockTime::new(1, 0), &[&item]).expect("push");
         let len = b.finish();
-        tape.write_block(&buf[..len]).expect("write");
+        tape.write_block(&defs, &buf[..len]).expect("write");
     }
     tape.finish().expect("finish");
 }

@@ -93,13 +93,14 @@ fn an_aborted_run_keeps_its_items_and_reason() {
 
 #[test]
 fn a_run_aborted_before_any_item_keeps_its_reason() {
-    // a piece without data blocks: every describe set in it comes before the first data block
+    // a piece without data blocks: only the run's items are put in it
     let root = tempfile::tempdir().expect("scratch");
     let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
     let done = w.abort("no input").expect("abort");
     let r = common::read_dir(&done.dir.events());
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("no input"));
-    assert_eq!(r.described().clocks.len(), 2);
+    // a clock is put only before data on it
+    assert_eq!(r.described().clocks.len(), 0);
 }
 
 #[test]

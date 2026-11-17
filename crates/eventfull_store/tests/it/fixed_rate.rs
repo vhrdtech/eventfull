@@ -11,7 +11,7 @@ use crate::common::{self, HOST};
 
 fn series(number: u32, label: &str, shape: SampleShape, period: Ratio64, base_shift: u8) -> TrackDefOwned {
     TrackDefOwned {
-        sticky: true,
+        repeat: ww_tape::TrackRepeat::STATE,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,

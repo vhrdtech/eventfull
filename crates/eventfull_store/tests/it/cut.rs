@@ -13,7 +13,7 @@ fn options() -> eventfull_store::RunOptions {
     o.chunk_items = 16;
     // chunks sealed as soon as they are full, so a short write still makes several
     o.window = 0;
-    o.index = ww_tape::IndexPolicy { bytes: 1024, interval: None };
+    o.index = ww_tape::IndexPolicy { bytes: 1024, interval: None, ..ww_tape::IndexPolicy::NONE };
     // the bundles are most of a small file's bytes and change nothing about where it can be cut
     o.embed_bundles = false;
     o
@@ -107,7 +107,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 256;
     o.embed_bundles = false;
-    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
+    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None, ..ww_tape::IndexPolicy::NONE };
     let mut w = common::start(root.path(), 3, o);
     let def = voltage();
     w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
@@ -145,7 +145,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 256;
     o.embed_bundles = false;
-    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None };
+    o.index = ww_tape::IndexPolicy { bytes: 8192, interval: None, ..ww_tape::IndexPolicy::NONE };
     o.cut.chunks = 4;
     let mut w = common::start(root.path(), 5, o);
     let def = voltage();

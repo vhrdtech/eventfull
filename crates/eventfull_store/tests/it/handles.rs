@@ -270,7 +270,7 @@ fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
 fn slow(number: u32) -> TrackDefOwned {
     let shape = SampleShape::scalar(Element::I16);
     TrackDefOwned {
-        sticky: true,
+        repeat: ww_tape::TrackRepeat::STATE,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,
@@ -382,16 +382,14 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     let done = w.finish().expect("finish");
     let piece = std::fs::read(&done.events[0].path).expect("read");
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
-    let describe_bytes: u64 = t
-        .entries(0)
-        .expect("entries")
-        .iter()
-        .filter(|e| e.kind == ww_tape::BlockKind::Describe)
-        .map(|e| u64::from(e.len))
-        .sum();
+    // a block of puts has an index entry per record
+    let put_blocks: std::collections::BTreeMap<u64, u32> =
+        t.entries(0).expect("entries").iter().filter(|e| e.repeat).map(|e| (e.offset, e.len)).collect();
+    let put_bytes: u64 = put_blocks.values().map(|l| u64::from(*l)).sum();
     // a track definition and a manifest entry are some 200 bytes; the whole set each time would be some 16 MB
-    assert!(describe_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{describe_bytes} bytes of describe blocks");
+    assert!(put_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{put_bytes} bytes of put blocks");
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.described().tracks.len(), TRACKS as usize);
+    // a track is defined in the files only before its data; the manifest names every track
+    assert_eq!(r.events.described().tracks.len(), 1);
     assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);
 }

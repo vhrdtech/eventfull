@@ -51,7 +51,7 @@ fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
         keys: vec![],
         item: None,
         label: "iq".into(),
-        sticky: true,
+        repeat: ww_tape::TrackRepeat::STATE,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,

@@ -20,7 +20,7 @@ fn period_48k() -> Ratio64 {
 fn series_track(number: u32, clock: u32, label: &str, shape: SampleShape, period: Ratio64, scale: Magnitude) -> TrackDefOwned {
     let stats = SeriesStats::all(shape.element);
     TrackDefOwned {
-        sticky: true,
+        repeat: ww_tape::TrackRepeat::STATE,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,
@@ -253,7 +253,7 @@ fn the_writer_refuses_series_out_of_rule() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 4, RunOptions::deterministic());
     let def = voltage();
-    let not_sticky = TrackDefOwned { sticky: false, ..def.clone() };
+    let not_sticky = TrackDefOwned { repeat: ww_tape::TrackRepeat::Stream, ..def.clone() };
     assert!(w.add_series_track(&not_sticky, Tick(0), default_codec(Element::I32)).is_err());
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
     assert!(w.add_series_track(&def, Tick(0), ww_tape::Codec::ALP).is_err(), "a float codec for integers");
@@ -267,35 +267,40 @@ fn the_writer_refuses_series_out_of_rule() {
 }
 
 /// The kinds of the blocks of a file, in order.
-fn block_kinds(path: &Path) -> Vec<ww_tape::BlockKind> {
+/// Blocks of puts (marked repeat) in the file at `path`, and the other record blocks.
+fn record_blocks(path: &Path) -> (usize, usize) {
     let mut blocks = ww_tape::FileBlocks::with_recovery(std::fs::File::open(path).expect("open"), ww_tape::Recovery::Prefix);
-    let mut kinds = Vec::new();
+    let (mut puts, mut other) = (0, 0);
     while let Some(Ok(b)) = blocks.next_block() {
-        kinds.push(b.kind);
+        match (b.kind, b.is_repeat()) {
+            (ww_tape::BlockKind::Records, true) => puts += 1,
+            (ww_tape::BlockKind::Records, false) => other += 1,
+            _ => {}
+        }
     }
-    kinds
+    (puts, other)
 }
 
 #[test]
-fn a_gap_writes_its_segment_record_not_the_describe_set() {
+fn a_gap_puts_its_segment_not_every_definition() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 6, RunOptions::deterministic());
     let def = voltage();
     w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
-    let gaps = 200;
+    let gaps: i32 = 200;
     for i in 0..gaps {
         w.push_samples(10, &[i]).expect("a sample");
         w.series_gap(10, Tick(i64::from(i + 1) * 1_000_000)).expect("gap");
     }
     w.push_samples(10, &[0]).expect("a sample");
     let done = w.finish().expect("finish");
-    let kinds = block_kinds(&done.series[&id(&def)][0].path);
-    let describe = kinds.iter().filter(|k| **k == ww_tape::BlockKind::Describe).count();
-    let records = kinds.iter().filter(|k| **k == ww_tape::BlockKind::Records).count();
-    assert_eq!(records, gaps as usize + 1, "one record block per segment");
-    assert!(describe < 10, "{describe} describe blocks for {gaps} gaps");
+    let segments = gaps as usize + 1;
+    let (puts, other) = record_blocks(&done.series[&id(&def)][0].path);
+    assert_eq!(other, 0, "a series chain's records are all puts");
+    // one block of puts per segment, and a few for the definitions and the run's items
+    assert!((segments..segments + 10).contains(&puts), "{puts} blocks of puts for {segments} segments");
     let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
-    assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.segments().len(), gaps as usize + 1);
+    assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.segments().len(), segments);
 }
 
 #[test]
