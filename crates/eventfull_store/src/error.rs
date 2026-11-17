@@ -24,7 +24,7 @@ pub enum StoreError {
     Describe(ww_tape::DescribeError),
     /// A record doesn't encode or decode.
     Encode(shrink_wrap::Error),
-    /// A ww_tape codec refused a chunk's columns, a summary or a series segment.
+    /// A ww_tape codec refused a chunk's columns, a summary or a series grid.
     Codec(CodecError),
     /// A clock record names a clock `eventfull_time` refuses.
     Clock(ClockError),
@@ -59,7 +59,7 @@ pub(crate) fn push_error(e: ww_tape::PushError) -> StoreError {
     }
 }
 
-/// Why a ww_tape codec refused a chunk's columns, a summary or a series segment.
+/// Why a ww_tape codec refused a chunk's columns, a summary or a series grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodecError {
     /// A chunk's times don't encode.
@@ -72,7 +72,7 @@ pub enum CodecError {
     PayloadsRead(ww_tape::payloads::PayloadsError),
     /// A sample column doesn't encode or decode.
     Samples(ww_tape::SampleError),
-    /// A series definition, segment or chunk breaks a rule of ww_tape's series.
+    /// A series definition, grid or chunk breaks a rule of ww_tape's series.
     Series(ww_tape::SeriesError),
     /// A summary tree refused an item.
     Summary(ww_tape::SummaryError),
@@ -198,7 +198,7 @@ pub enum ItemRule {
     WrongSampleType,
     /// Values that are not whole frames of the track's channels.
     NotWholeFrames,
-    /// A new segment before any sample of the current one.
+    /// A new grid or scale before any sample on the current one.
     EmptySegment,
 }
 

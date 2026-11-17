@@ -270,7 +270,7 @@ fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
 fn slow(number: u32) -> TrackDefOwned {
     let shape = SampleShape::scalar(Element::I16);
     TrackDefOwned {
-        repeat: ww_tape::TrackRepeat::STATE,
+        repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,

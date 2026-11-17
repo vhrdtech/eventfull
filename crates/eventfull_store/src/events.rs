@@ -10,7 +10,22 @@ use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::summary::EventTree;
 use ww_tape::times::EncodedTimes;
-use ww_tape::{ColumnSpec, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
+use ww_tape::{BlockKind, ChunkHead, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
+
+/// An events chunk head: what a chunk's length is measured with (an events chunk carries no grid).
+const EVENTS_HEAD: ChunkHead = ChunkHead {
+    kind: BlockKind::Events,
+    track_id: 0,
+    track_number: 0,
+    first_item: 0,
+    count: 1,
+    first_tick: 0,
+    last_tick: 0,
+    latest_end: 0,
+    time_mode: 0,
+    end_mode: EndMode::Absent,
+    grid: None,
+};
 
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
@@ -200,7 +215,7 @@ impl EventTrack {
         };
         let len = payloads.as_ref().map(|p| {
             let specs: Vec<ColumnSpec> = times.columns().chain(p.columns()).map(|(spec, _)| spec).collect();
-            chunk_len(&specs, 0)
+            chunk_len(&EVENTS_HEAD, &specs, 0)
         });
         match (payloads, len) {
             (Some(payloads), Some(len)) if len <= MAX_BLOCK_LEN => {
@@ -395,5 +410,5 @@ pub(crate) fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, paylo
         Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
     };
     let specs: Vec<ColumnSpec> = times.columns().chain(payloads.columns()).map(|(spec, _)| spec).collect();
-    Ok(chunk_len(&specs, 0) <= MAX_BLOCK_LEN)
+    Ok(chunk_len(&EVENTS_HEAD, &specs, 0) <= MAX_BLOCK_LEN)
 }

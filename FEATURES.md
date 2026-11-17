@@ -79,7 +79,7 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   records for `Clock` and `ClockMap` (`wire.rs`), refusing on read what the constructors refuse (CORE-63).
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
   same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `SeriesDef`,
-  `SeriesSegment`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
+  `SeriesGrid`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
   nonce and its place in ww_tape's result id, `Abort` with the reason of an aborted run; how a run ended is ww_tape's
   finish block (`run.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
@@ -117,11 +117,11 @@ the note says so.
   set (producer, bundles, clocks and maps from `eventfull_time`, ww_tape track definitions, the run record as a typed
   item, the aligned layout in series chains), events chunks sealed by item count and payload bytes with ww_tape's
   time and payload codecs, each piece's item tree, series chunks in ww_tape's sample codecs (delta for fixed point by
-  default) sealed by bytes and at every segment (gap, restart, change of scale), segments as state records, series
+  default) sealed by bytes and at every new grid (gap, restart, change of scale), each chunk head carrying its grid, series
   summaries per piece, on across a change of scale, cuts by size or chunk count, a finish complete or aborted with an
   `Abort` reason (`write.rs`, `series.rs`, `describe.rs`). `ChainReader` finds pieces by tail or checkpoint, checks
   the chain (whole, head cut, open), keeps a chunk directory, reads items by range and samples by index with their
-  segments up to the first damage and says where it stopped, opens piece files only while it reads them, at most
+  grids up to the first damage and says where it stopped, opens piece files only while it reads them, at most
   `OPEN_FILES_MAX` per run (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
   items; `RunReader` opens every chain of a run and names a chain the run's manifest lists but the folder
   lacks; every chain's describe set carries that `RunManifest` (`read.rs`). Tested: a piece cut at every byte
@@ -155,7 +155,7 @@ the note says so.
   rate over period, times its frame's bytes) reaches `RunOptions::own_chain_bytes_per_s` (1 MiB/s by default),
   or by `SeriesChain::Own`; the others (`SeriesChain::Shared`, or `Auto` below the rate, at an unknown rate or past
   `own_chains_max`) store their chunks,
-  segments and summaries in the shared chain with the events tracks, their summaries ended in each piece at a cut
+  and summaries in the shared chain with the events tracks, their summaries ended in each piece at a cut
   (`series_writer.rs`). `RunOptions::own_chains_max` (128) limits only own chains, replacing
   `series_tracks_max`. `RunReader::chain_of` finds a track's chain. Tested: 10 000 slow series and 4 fast ones
   write with the shared chain and 4 own chains open and read back; slow series round-trip across cuts, each piece
@@ -376,14 +376,13 @@ the note says so.
   ww_tape `Definitions` beside its writer, under the same lock (`chain.rs`); the writer puts a definition before the
   data that needs it, so a piece holds only the tracks it has data of, with their clocks, maps and bundles. The run
   record, manifest, notes and abort reason are typed-item puts in every piece. The producer and layout are writer
-  options (own series chains aligned). A series segment is put at its start and before each chunk. An events track
+  options (own series chains aligned). An events track
   with `TrackRepeat::State` puts each item (instants, no flags), and each new piece puts its item in force again;
   `ChainReader::state_at` reads it. Every reader shows its items: a live snapshot and a follower as open items, the
   timeline from the files as an open part (suspect where a lost put may have ended a state), a straighten as puts. A push of the payload in force at a later tick writes nothing: the state keeps
   its first tick. The live log counts on the reserved clock `u32::MAX`; the journal defines its
   entry type. A prefix read takes each piece's definitions from its index (`TapeReader::definitions_at`) and passes
-  over a bad block of puts as damage (`read.rs`): a series chunk whose ticks are not what its segment gives is damage
-  naming the chunk, and a `state_at` read that a lost record of the track may change is not `whole`. A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
+  over a bad block of puts as damage (`read.rs`): a `state_at` read that a lost record of the track may change is not `whole`. A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
   refused by name and version (`RunRefused::OtherFormat`) by reads, pointers, timelines and gc, never shown as holes. A track
   with no data is defined in no piece: the manifest lists it, a timeline layer and a pointer take it as present and
   empty, and a straighten numbers the clocks its files define anew, by key. Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks
@@ -394,6 +393,12 @@ the note says so.
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's
   `write_chunk` and `write_block` read back and decode each block they are handed, under the shared lock; looked at in
   ww_tape, nothing to change here.
+- ✅ **CORE-76 series-chunk-grids**: on ww_tape 99ed211 (TAPE-3) each series chunk's head carries its samples'
+  `SeriesGrid` and scale, and a series track is a stream track with no records: no segment puts, no state policy
+  (`series_writer.rs`). A gap starts a new grid more than a period after the last sample, else
+  `SeriesError::GridTooClose`. `ChainReader::series_timeline` builds the grids from the chunk heads alone and names
+  each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read.rs`). Tested:
+  `tests/it/series.rs` (grids, gaps, a damaged head), `tests/it/fixed_rate.rs`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

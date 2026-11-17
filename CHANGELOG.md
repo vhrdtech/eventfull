@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Series chunks carry their own time grid and scale (ww_tape TAPE-3); runs with older series chunks don't read (CORE-76).
+- A series track is `TrackRepeat::Stream`; a state series track is refused (CORE-76).
+- `SeriesWriter::gap` refuses a new grid within a period of the last sample: `SeriesError::GridTooClose` (CORE-76).
+- `ChainReader::series_timeline` reads chunk heads and returns the refused chunks as `Damage` (CORE-76).
+- `eventfull_core` re-exports `SeriesGrid` in place of `SeriesSegment` (CORE-76).
+
 ## [0.12.2] - 2026-11-17
 
 ### Added

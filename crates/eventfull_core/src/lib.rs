@@ -55,7 +55,7 @@ pub use ww_tape::summary::SeriesSummarySpec;
 pub use ww_tape::{Dimension, TypeRef, TypedItem, track_id, track_key};
 #[cfg(feature = "std")]
 pub use ww_tape::{DimensionOwned, TypeRefOwned, TypedItemOwned};
-pub use ww_tape::{Element, Ends, EventsDef, SampleShape, SeriesDef, SeriesSegment, TrackKind};
+pub use ww_tape::{Element, Ends, EventsDef, SampleShape, SeriesDef, SeriesGrid, TrackKind};
 #[cfg(feature = "std")]
 pub use ww_tape::{SeriesDefOwned, TrackKindOwned};
 pub use ww_version::{FullVersion, Version, WireVersion};

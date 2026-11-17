@@ -51,7 +51,7 @@ fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
         keys: vec![],
         item: None,
         label: "iq".into(),
-        repeat: ww_tape::TrackRepeat::STATE,
+        repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,
@@ -200,9 +200,10 @@ fn stages(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             latest_end: frames as i64 - 1,
             time_mode: 0,
             end_mode: ww_tape::EndMode::Absent,
+            grid: Some(ww_tape::SeriesGrid::start(0, 0, ww_tape::Magnitude::ONE)),
         };
         let col = column.get(..len).ok_or("column")?;
-        let mut block = vec![0u8; ww_tape::chunk::chunk_len(&[spec], 0)];
+        let mut block = vec![0u8; ww_tape::chunk::chunk_len(&head, &[spec], 0)];
         let id = ww_tape::BlockId { session: ww_tape::SessionTag::NONE, seq: 1 };
         let blk = time(&mut || {
             ww_tape::chunk::write_chunk(&mut block, id, &head, &[(spec, col)], 0).expect("a chunk");

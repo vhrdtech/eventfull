@@ -10,7 +10,7 @@ use std::any::Any;
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
 use ww_tape::summary::{Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
-use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesSegment, SummaryError};
+use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesGrid, SummaryError};
 
 use crate::sink::Out;
 
@@ -19,7 +19,7 @@ use crate::error::{CodecError, StoreError};
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
     fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError>;
-    fn segment(&mut self, s: SeriesSegment) -> Result<(), SummaryError>;
+    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), SummaryError>;
     fn finish(&mut self) -> Result<(), SummaryError>;
     fn take_blocks(&mut self) -> Vec<Vec<u8>>;
 }
@@ -28,8 +28,8 @@ impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
     fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError> {
         SeriesSummaries::push(self, samples, flags)
     }
-    fn segment(&mut self, s: SeriesSegment) -> Result<(), SummaryError> {
-        SeriesSummaries::segment(self, s)
+    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), SummaryError> {
+        SeriesSummaries::set_grid(self, g)
     }
     fn finish(&mut self) -> Result<(), SummaryError> {
         SeriesSummaries::finish(self)
@@ -57,6 +57,8 @@ pub(crate) struct SealAt {
     pub first_item: u64,
     pub first_tick: i64,
     pub last_tick: i64,
+    /// The samples' grid and scale, carried in the chunk's head
+    pub grid: SeriesGrid,
     pub codec: Codec,
 }
 
@@ -101,9 +103,9 @@ pub(crate) trait AnySummaries: Send {
     fn begin(&mut self, next: SeriesStart) -> Result<(), StoreError>;
     /// End the current stretch's summaries, deferring their blocks, and start the next one at `next` (None: no next).
     fn restart(&mut self, out: &mut Out<'_>, next: Option<SeriesStart>) -> Result<(), StoreError>;
-    /// Go on with segment `s` from the next sample; summaries restart at `start` only when the new scale has no
-    /// common scale with the ones before.
-    fn segment(&mut self, out: &mut Out<'_>, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError>;
+    /// Go on with grid `g` from the next sample; summaries restart at `start` only when the new scale has no common
+    /// scale with the ones before.
+    fn set_grid(&mut self, out: &mut Out<'_>, g: SeriesGrid, start: SeriesStart) -> Result<(), StoreError>;
 }
 
 /// The open frames of a series track of scalar type `T`.
@@ -185,6 +187,7 @@ impl<T: Sample + Send + 'static> AnyOpen for SeriesOpen<T> {
             latest_end: at.last_tick,
             time_mode: 0,
             end_mode: EndMode::Absent,
+            grid: Some(at.grid),
         };
         let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
         Ok(EncodedChunk { head, spec })
@@ -248,11 +251,11 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
         Ok(())
     }
 
-    fn segment(&mut self, out: &mut Out<'_>, s: SeriesSegment, start: SeriesStart) -> Result<(), StoreError> {
+    fn set_grid(&mut self, out: &mut Out<'_>, g: SeriesGrid, start: SeriesStart) -> Result<(), StoreError> {
         let Some(summaries) = self.summaries.as_mut() else { return Ok(()) };
-        match summaries.segment(s) {
+        match summaries.set_grid(g) {
             Ok(()) => Ok(()),
-            // no scale both are whole multiples of: the refused segment left the summaries as they were
+            // no scale both are whole multiples of: the refused grid left the summaries as they were
             Err(SummaryError::Scale(_)) => self.restart(out, Some(start)),
             Err(e) => Err(StoreError::Codec(CodecError::Summary(e))),
         }
@@ -338,6 +341,7 @@ mod tests {
             first_item: 0,
             first_tick: 0,
             last_tick: 0,
+            grid: SeriesGrid::start(0, 0, ww_tape::Magnitude::ONE),
             codec,
         };
         let mut out = Vec::new();

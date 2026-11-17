@@ -15,8 +15,7 @@
 //! whose payload is damaged but whose head is good, and marks the items that may be wrong ([EventItem::suspect],
 //! [SampleRun::suspect]).
 //!
-//! A series track's samples are timed by its segments ([ChainReader::series_timeline]), the records its state track
-//! holds in its chain, and read as runs of consecutive samples ([ChainReader::samples]), or zoomed out as their stored summary nodes
+//! A series track's samples are timed by the grids their chunk heads carry ([ChainReader::series_timeline]), and read as runs of consecutive samples ([ChainReader::samples]), or zoomed out as their stored summary nodes
 //! ([ChainReader::series_summaries]). A [RunReader] opens every chain of a run.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +30,8 @@ use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
 use ww_tape::times::EventTimes;
 use ww_tape::{
-    Block, BlockKind, ByteSource, ColumnKind, FileBlocks, FileError, FinishState, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
-    Samples, SeriesError, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, ColumnKind, FileBlocks, FileError, FinishState, ItemHash, PieceInfo,
+    Recovery, Sample, SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
 
 use crate::describe::Described;
@@ -152,7 +151,7 @@ pub struct ChainReader<P: PieceSources> {
     /// Summary blocks by (track id, level), by first item: read by [series_summaries]
     summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
-    /// state tracks (a segment once per piece and copy)
+    /// state tracks (an item once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
     /// Items of the live log not in a chunk
     log: LogReader,
@@ -618,24 +617,61 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// The segments of series track `track` from its records, checked; the records that failed a check are left out
-    /// and their errors returned beside the timeline.
-    pub fn series_timeline(&self, track: TrackId) -> Result<(SeriesTimeline, Vec<SeriesError>), StoreError> {
-        let (number, _, period) = self.series_def(track)?;
-        Ok(SeriesTimeline::from_records(
-            period,
-            self.records(number).iter().map(|(t, item)| (*t, item.as_slice())),
-        ))
+    /// The grids of series track `track` from the heads of its chunks alone, checked between neighbours
+    /// ([SeriesTimeline::from_chunks]); each chunk whose head doesn't read, or that the timeline refused (off its grid,
+    /// overlapping another, a new grid too close), is damage naming it, beside the timeline.
+    pub fn series_timeline(&self, track: TrackId) -> Result<(SeriesTimeline, Vec<Damage>), StoreError> {
+        let (_, _, period) = self.series_def(track)?;
+        let mut buf = Vec::new();
+        let mut heads = Vec::new();
+        let mut damage = Vec::new();
+        for c in self.chunks(track) {
+            match self.chunk_head(c, &mut buf)? {
+                Ok(h) => heads.push((h, self.chunk_damage(c))),
+                Err(d) => damage.push(d),
+            }
+        }
+        // sorted by first sample, as from_chunks pushes them, so a refused head is known by its place
+        heads.sort_by_key(|(h, _)| h.first_item);
+        let mut timeline = SeriesTimeline::new(period);
+        for (h, d) in heads {
+            if timeline.push_chunk(&h).is_err() {
+                damage.push(d);
+            }
+        }
+        Ok((timeline, damage))
+    }
+
+    /// Where chunk `c` lies, as damage names it.
+    fn chunk_damage(&self, c: &ChunkRef) -> Damage {
+        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+        Damage { source: at.source, offset: c.offset, len: u64::from(c.len) }
+    }
+
+    /// The head of chunk `c`, its payload not read, using `buf`; damage when it doesn't read.
+    fn chunk_head(&self, c: &ChunkRef, buf: &mut Vec<u8>) -> Result<Result<ChunkHead, Damage>, StoreError> {
+        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+        let len = c.len as usize;
+        if len < CHUNK_HEAD_PREFIX {
+            return Ok(Err(self.chunk_damage(c)));
+        }
+        let src = self.sources.open(at.source)?;
+        buf.resize(CHUNK_HEAD_PREFIX, 0);
+        src.read_at(c.offset, buf).map_err(source_err)?;
+        let Some(head_len) = ChunkHead::head_len(buf).ok().filter(|n| *n <= len) else {
+            return Ok(Err(self.chunk_damage(c)));
+        };
+        buf.resize(head_len, 0);
+        src.read_at(c.offset, buf).map_err(source_err)?;
+        Ok(ChunkHead::read_head(buf).map_err(|_e| self.chunk_damage(c)))
     }
 
     /// Samples of series track `track` whose indexes are in `range` (all of them for None), as runs of consecutive
     /// samples: a sample missing from the chain (a cut, a lost chunk) ends a run. `T` is the scalar of the track's
-    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which. A chunk whose
-    /// ticks are not what the segments give its samples (a lost block of puts held its segment) is damage too: a
-    /// prefix read stops at it, a salvaging read leaves it out.
+    /// element. A [ReadMode::Prefix] read stops at the first chunk that doesn't read and says which. Their ticks are
+    /// the [series timeline](Self::series_timeline)'s, which names the chunks off their grid.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
         let (_, shape, _) = self.series_def(track)?;
-        let (timeline, _) = self.series_timeline(track)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
@@ -649,15 +685,6 @@ impl<P: PieceSources> ChainReader<P> {
             let to = c.end_item().min(range.end);
             if from >= to {
                 continue;
-            }
-            let timed = u32::try_from(c.count).ok().and_then(|n| timeline.chunk_ticks(c.first_item, n).ok());
-            if timed != Some((c.first_tick, c.last_tick)) {
-                let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
-                let d = Damage { source: at.source, offset: c.offset, len: u64::from(c.len) };
-                match self.mode {
-                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d) }),
-                    ReadMode::Salvage => continue,
-                }
             }
             let block = match self.read_block(c, &mut buf)? {
                 ChunkBlock::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),
@@ -1227,7 +1254,7 @@ pub(crate) fn is_state_block(block: &Block<'_>) -> bool {
         .unwrap_or(false)
 }
 
-/// Take a block of state records: the records of state tracks (a series' segments) into `records`, and with
+/// Take a block of state records: the records of state tracks into `records`, and with
 /// `definitions` the definitions and typed items on track 0 into `d`, in file order.
 pub(crate) fn take_state(d: &mut Described, records: &mut TrackRecords, block: &Block<'_>, definitions: bool) -> Result<(), StoreError> {
     let mut buf = Vec::new();

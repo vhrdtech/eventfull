@@ -6,8 +6,8 @@
 //! a cut of the chain by any track ends the summaries in their piece. A series with a chain of its own keeps both in
 //! its handle, with its chain's definitions, and takes the shared lock only to take what the run added since.
 //!
-//! A series track is a state track: its [SeriesSegment]s are put at the first sample's tick when a segment starts
-//! and before each chunk, so every piece holds the segment its samples are in.
+//! Each series chunk's head carries its samples' [SeriesGrid] and scale: a gap or a change of scale holds from the
+//! next chunk on, and a series track has no records.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,18 +15,17 @@ use std::sync::atomic::Ordering;
 use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::chunk::chunk_len;
+use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
 use ww_tape::summary::SeriesStart;
 use ww_tape::{
-    ALIGNMENT, Codec, ColumnKind, ColumnSpec, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample, SampleShape, SeriesSegment,
-    SeriesTimeline, TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64,
+    Sample, SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
 };
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
-use crate::sink::Out;
 use crate::write::{Parked, SeriesChain, Shared, SharedSeries};
 
 /// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
@@ -38,7 +37,9 @@ fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<
             .and_then(|f| ww_tape::samples::max_encoded_len(codec, shape, f).ok())
             .is_some_and(|len| {
                 let spec = ColumnSpec { kind: ColumnKind::Samples, codec, param: 0, len };
-                chunk_len(&[spec], ALIGNMENT as usize - 1) <= MAX_BLOCK_LEN
+                // a head without a grid, plus the longest grid a later scale may take
+                let grid_max = SERIES_GRID_LEN + ww_tape::series::SCALE_LEN_MAX;
+                chunk_len(&HEAD_NO_GRID, &[spec], ALIGNMENT as usize - 1).saturating_add(grid_max) <= MAX_BLOCK_LEN
             })
     };
     if fits(wanted) {
@@ -68,11 +69,23 @@ fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> O
     num.checked_div(den)
 }
 
-/// Put segment `s` of series track `number` at its first sample's tick: written unless it lies close behind.
-fn put_segment(out: &mut Out<'_>, number: u32, period: Ratio64, s: &SeriesSegment) -> Result<(), StoreError> {
-    let tick = s.first_tick(period).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-    let item = s.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    out.put(number, tick, &item)
+/// A series chunk head with no grid: what [series_chunk_frames] measures a chunk's other bytes with.
+const HEAD_NO_GRID: ChunkHead = ChunkHead {
+    kind: BlockKind::Series,
+    track_id: 0,
+    track_number: 0,
+    first_item: 0,
+    count: 1,
+    first_tick: 0,
+    last_tick: 0,
+    latest_end: 0,
+    time_mode: 0,
+    end_mode: EndMode::Absent,
+    grid: None,
+};
+
+fn series_err(e: SeriesError) -> StoreError {
+    StoreError::Codec(CodecError::Series(e))
 }
 
 /// A series' own chain and its summaries.
@@ -92,26 +105,24 @@ pub(crate) struct SeriesTrack {
     chunk_frames: u64,
     /// Index of the open chunk's first sample
     next_index: u64,
-    /// The segments so far, checked as they come; the last is the current one
-    timeline: SeriesTimeline,
+    /// The grid and scale of the open chunk's samples
+    grid: SeriesGrid,
+    /// The first sample on [Self::grid] at its scale
+    grid_from: u64,
     open: Box<dyn AnyOpen>,
     /// Its own chain; None in the shared chain
     own: Option<Own>,
 }
 
 impl SeriesTrack {
-    fn segment(&self) -> SeriesSegment {
-        *self.timeline.segments().last().expect("a series track starts with its first segment")
-    }
-
-    /// Where the series' summaries start again at sample `index`, in the current segment.
+    /// Where the series' summaries start again at sample `index`, on the current grid.
     fn start_at(&self, index: u64) -> SeriesStart {
         SeriesStart {
             track_id: self.id,
             track_number: self.number,
             shape: self.shape,
             first_item: index,
-            segment: self.segment(),
+            grid: self.grid,
             period: self.period,
         }
     }
@@ -126,7 +137,7 @@ impl SeriesTrack {
         Ok(())
     }
 
-    /// Before a chunk or a segment of the own chain: a cut when due (summaries ended in the old piece, started in the
+    /// Before a chunk or a new grid of the own chain: a cut when due (summaries ended in the old piece, started in the
     /// new), then what the run added since the chain last took it. Every cut of an own chain is made here.
     fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
@@ -175,25 +186,21 @@ impl SeriesTrack {
             return Ok(());
         }
         let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
-        let (first_tick, last_tick) = self
-            .timeline
-            .chunk_ticks(self.next_index, count)
-            .map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
+        let (first_tick, last_tick) = self.grid.chunk_ticks(self.period, self.next_index, count).map_err(series_err)?;
         let at = SealAt {
             track_id: self.id,
             track_number: self.number,
             first_item: self.next_index,
             first_tick,
             last_tick,
+            grid: self.grid,
             codec: self.codec,
         };
         let chunk = self.open.encode(&at)?;
-        let segment = self.segment();
         if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
             let mut out = own.chain.out()?;
-            put_segment(&mut out, self.number, self.period, &segment)?;
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
         } else {
@@ -201,7 +208,6 @@ impl SeriesTrack {
             core.before_chunk(shared, self.number)?;
             let core = &mut *core;
             let mut out = core.chain.out()?;
-            put_segment(&mut out, self.number, self.period, &segment)?;
             chunk.write(&mut out, self.open.as_ref())?;
             let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
             s.summaries.push(&mut out, self.open.as_ref())?;
@@ -212,37 +218,43 @@ impl SeriesTrack {
         Ok(())
     }
 
-    /// Seal, then go on with the segment `make` gives from the current one and the next index.
-    fn new_segment(&mut self, shared: &Shared, make: impl FnOnce(&SeriesSegment, u64) -> SeriesSegment) -> Result<(), StoreError> {
+    /// Seal, then go on with the grid `make` gives from the current one and the next index. A new grid starts more
+    /// than a period after the last sample ([ww_tape::series::is_gap]).
+    fn new_grid(&mut self, shared: &Shared, make: impl FnOnce(&SeriesGrid, u64) -> SeriesGrid) -> Result<(), StoreError> {
         self.seal(shared)?;
-        let current = self.segment();
-        let s = make(&current, self.next_index);
-        if s.scale == current.scale && s.same_grid(&current) {
+        let current = self.grid;
+        let g = make(&current, self.next_index);
+        if g == current {
             return Ok(());
         }
-        if self.next_index == current.first_index {
-            // no sample in the current segment: it gives way to the new one
+        if self.next_index == self.grid_from {
+            // no sample on the current grid: it gives way to the new one
             return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::EmptySegment }));
         }
-        self.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
-        let start = self.start_at(self.next_index);
-        // the segment is the track's state from its first sample on: put now, and again before each chunk
+        let first_item = self.next_index;
+        g.chunk_ticks(self.period, first_item, 1).map_err(series_err)?;
+        if !g.same_grid(&current) {
+            let last = current.tick(self.period, first_item - 1).ok_or(series_err(SeriesError::NoSamples { first_item }))?;
+            if !ww_tape::series::is_gap(self.period, last, g.grid_tick) {
+                return Err(series_err(SeriesError::GridTooClose { first_item }));
+            }
+        }
+        self.grid = g;
+        self.grid_from = first_item;
+        let start = self.start_at(first_item);
         if self.own.is_some() {
             self.before_own_chunk(shared)?;
             let own = self.own.as_mut().expect("checked above");
-            let mut out = own.chain.out()?;
-            put_segment(&mut out, self.number, self.period, &s)?;
-            own.summaries.segment(&mut out, s, start)?;
+            own.summaries.set_grid(&mut own.chain.out()?, g, start)?;
         } else {
             let mut core = shared.core();
             core.flush_describe()?;
-            // the track's definitions are held once taken: room for them and the segment
+            // a restart of the summaries writes blocks of the track: room for its definitions
             core.make_room(Some(self.number))?;
             let core = &mut *core;
             let mut out = core.chain.out()?;
-            put_segment(&mut out, self.number, self.period, &s)?;
             let shared_series = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
-            shared_series.summaries.segment(&mut out, s, start)?;
+            shared_series.summaries.set_grid(&mut out, g, start)?;
             shared_series.next = start;
         }
         Ok(())
@@ -285,9 +297,8 @@ impl SeriesWriter {
         let TrackKindOwned::Series(series) = &def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
-        let series_err = |e| StoreError::Codec(CodecError::Series(e));
-        if def.repeat.state().is_none() {
-            return Err(series_err(ww_tape::SeriesError::Def("a series track is a state track")));
+        if def.repeat.state().is_some() {
+            return Err(series_err(SeriesError::Def("a series track is a stream track")));
         }
         if def.item.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def(
@@ -319,15 +330,14 @@ impl SeriesWriter {
         codec: Option<Codec>,
         own: bool,
     ) -> Result<(SeriesTrack, Box<dyn AnySummaries>), StoreError> {
-        let series_err = |e| StoreError::Codec(CodecError::Series(e));
         let shape = series.shape;
         // samples in their device format in a chain of their own, read in place; compact in the shared chain
         let codec = codec.unwrap_or(if own { Codec::RAW } else { default_codec(shape.element) });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
         let (open, mut summaries) =
             series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
-        let mut timeline = SeriesTimeline::new(series.period);
-        timeline.push(SeriesSegment::start(0, first_tick.0, series.scale)).map_err(series_err)?;
+        let grid = SeriesGrid::start(0, first_tick.0, series.scale);
+        grid.chunk_ticks(series.period, 0, 1).map_err(series_err)?;
         let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
         let chunk_frames =
@@ -341,12 +351,12 @@ impl SeriesWriter {
             period: series.period,
             chunk_frames,
             next_index: 0,
-            timeline,
+            grid,
+            grid_from: 0,
             open,
             own: None,
         };
         summaries.begin(t.start_at(0))?;
-        t.segment().first_tick(t.period).map_err(series_err)?;
         Ok((t, summaries))
     }
 
@@ -359,7 +369,6 @@ impl SeriesWriter {
         own: bool,
     ) -> Result<Self, StoreError> {
         let (id, number, shape) = (t.id, t.number, t.shape);
-        let first = t.segment();
         let start = t.start_at(0);
         let mut summaries = Some(summaries);
         let scope = if own { Scope::Series(number) } else { Scope::Events };
@@ -375,8 +384,7 @@ impl SeriesWriter {
                 Ok((mut chain, core)) => {
                     let synced = chain.sync(&core.describe);
                     drop(core);
-                    let written = synced.and_then(|()| put_segment(&mut chain.out()?, number, t.period, &first));
-                    if let Err(e) = written {
+                    if let Err(e) = synced {
                         // added: the run keeps the track as dead, its chain as written so far
                         shared.park(number, Parked::Dead);
                         return Err(e);
@@ -393,22 +401,9 @@ impl SeriesWriter {
         } else {
             let mut core = shared.core();
             shared.add_track(&mut core, def, scope, note)?;
-            let core = &mut *core;
-            let written = core
-                .flush_describe()
-                .and_then(|()| core.make_room(Some(number)))
-                .and_then(|()| put_segment(&mut core.chain.out()?, number, t.period, &first));
-            match written {
-                Ok(()) => {
-                    core.series
-                        .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
-                    None
-                }
-                Err(e) => {
-                    shared.park(number, Parked::Dead);
-                    return Err(e);
-                }
-            }
+            core.series
+                .insert(number, SharedSeries { summaries: summaries.take().expect("made above"), next: start });
+            None
         };
         if let (Some(chain), Some(summaries)) = (own_chain, summaries) {
             t.own = Some(Own { chain, summaries });
@@ -468,7 +463,7 @@ impl SeriesWriter {
     }
 
     /// Append samples: whole frames (every channel of a sample, a complex value as its two parts), interleaved, as
-    /// numbers of the track's element at the current segment's scale.
+    /// numbers of the track's element at the current scale.
     pub fn push_samples<T: Sample + Send + 'static>(&mut self, values: &[T]) -> Result<(), StoreError> {
         self.push_flagged(values, 0)
     }
@@ -482,11 +477,11 @@ impl SeriesWriter {
     }
 
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current
-    /// scale. Refused when `tick` is not after the last sample.
+    /// scale. Refused when `tick` is not more than a period after the last sample ([SeriesError::GridTooClose]).
     pub fn gap(&mut self, tick: Tick) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().new_segment(&shared, |s, next| SeriesSegment::start(next, tick.0, s.scale))
+        self.t().new_grid(&shared, |g, next| SeriesGrid::start(next, tick.0, g.scale))
     }
 
     /// Change the scale from the next sample on, keeping the time grid: what a stored number is worth in the sample
@@ -494,7 +489,7 @@ impl SeriesWriter {
     pub fn rescale(&mut self, scale: Magnitude) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().new_segment(&shared, |s, next| s.rescaled(next, scale))
+        self.t().new_grid(&shared, |g, _| g.rescaled(scale))
     }
 
     /// Seal the open frames now, so they are in the files (a live writer's flush).

@@ -145,7 +145,6 @@ fn track_kinds() {
         summaries: Some(summaries),
         media: None,
     }));
-    rt(&SeriesSegment::start(48_000, -9, Magnitude::pow10(-3)));
 }
 
 fn run_record() -> RunRecordOwned {

@@ -16,7 +16,7 @@ use crate::error::StoreError;
 use crate::sink::{Out, Sinks};
 use crate::write::RunOptions;
 
-/// Puts beside a sync and a record's definitions that [Chain::cut_due] leaves room for: a segment, an abort reason.
+/// Puts beside a sync and a record's definitions that [Chain::cut_due] leaves room for: a state item, an abort reason.
 const PUTS_MARGIN: usize = 4;
 
 /// One chain of tape pieces: the piece being written and those before it, and the definitions they need.

@@ -17,11 +17,11 @@ also after a crash or damage.
   threads write their tracks at once, taking the shared chain's lock only to write a sealed chunk. Readers in the
   process (`LiveRun::snapshot`) wait only for a track's short open-chunk lock.
 - Series tracks (`add_series_track`, `push_samples`, `gap`, `rescale`) keep their numbers in their element's type,
-  integers for fixed point, in ww_tape's sample codecs, with their segments as state records and summaries per
-  piece and segment. A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks,
+  integers for fixed point, in ww_tape's sample codecs, each chunk's head carrying its time grid and scale, and
+  summaries per piece. A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks,
   `SeriesChain::Own`) gets an aligned chain of its own; the others share the events chain.
 - `ChainReader` reads a chain: pieces found by their tails or checkpoints, ordered and checked as a chain (whole,
-  head cut, open), a directory of every track's chunks, items by range, samples by index and their segments.
+  head cut, open), a directory of every track's chunks, items by range, samples by index and their grids.
   `ReadMode::Salvage` reads on after damage and marks suspect items. `RunReader` opens every chain of a run.
 - `RunOptions::deterministic()` gives the same bytes for the same calls in the same order, from one thread or
   from several taking turns. Handles written from several threads at once interleave their chunks as the threads

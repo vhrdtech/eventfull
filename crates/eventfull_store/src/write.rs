@@ -32,9 +32,8 @@
 //! any order of start, each sorted inside. Readers merge them on read; nothing is refused as too
 //! late, and the run's own tracks stay strictly ordered. A backfill run's tracks write no item tree: ww_tape's
 //! tree takes items in order of start only. A series track's samples are sealed at
-//! [RunOptions::chunk_bytes] bytes of values, and at every [SeriesSegment](ww_tape::SeriesSegment): a gap, a
-//! restart or a change of scale. A segment is a record of the track, repeated in every later whole describe set, so
-//! each piece holds the segment its samples are in. A piece is cut before a chunk by [RunOptions::cut]. Each piece
+//! [RunOptions::chunk_bytes] bytes of values, and at every new [SeriesGrid](ww_tape::SeriesGrid): a gap, a restart
+//! or a change of scale. Each chunk's head carries its grid, so a chunk reads alone. A piece is cut before a chunk by [RunOptions::cut]. Each piece
 //! carries the summaries of its own items, so a piece reads alone and a chain whose first pieces were deleted keeps its
 //! summaries.
 //!
@@ -199,7 +198,7 @@ pub struct RunFinished {
 /// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
 pub(crate) struct SharedSeries {
     pub summaries: Box<dyn AnySummaries>,
-    /// Where the summaries start again after a cut: the track's next chunk, in its current segment
+    /// Where the summaries start again after a cut: the track's next chunk, on its current grid
     pub next: SeriesStart,
 }
 

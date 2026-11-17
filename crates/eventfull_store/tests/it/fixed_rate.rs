@@ -5,13 +5,13 @@ use eventfull_store::{ChainReader, PieceFiles, ReadMode, RunDir, RunOptions, Run
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec, Value};
-use ww_tape::{Codec, Element, SampleShape, SeriesDefOwned, SeriesSegment, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
 
 use crate::common::{self, HOST};
 
 fn series(number: u32, label: &str, shape: SampleShape, period: Ratio64, base_shift: u8) -> TrackDefOwned {
     TrackDefOwned {
-        repeat: ww_tape::TrackRepeat::STATE,
+        repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(SeriesDefOwned {
             sample: None,
             shape,
@@ -119,10 +119,10 @@ fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let (timeline, errors) = a.series_timeline(id(&audio())).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
-        timeline.segments(),
-        &[
-            SeriesSegment::start(0, AUDIO_START, Magnitude::pow10(-3)),
-            SeriesSegment::start(50 * 480, AUDIO_GAP, Magnitude::pow10(-3)),
+        timeline.stretches().iter().map(|s| (s.first_item, s.grid)).collect::<Vec<_>>(),
+        [
+            (0, SeriesGrid::start(0, AUDIO_START, Magnitude::pow10(-3))),
+            (50 * 480, SeriesGrid::start(50 * 480, AUDIO_GAP, Magnitude::pow10(-3))),
         ]
     );
     // exact periods, no time per sample: sample 48 000 * k / 1000 is k ms after the start, to the nanosecond

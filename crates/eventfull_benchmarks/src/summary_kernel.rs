@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::summary::{SeriesStart, SeriesStats, SeriesSummaries, SeriesSummarySpec};
-use ww_tape::{Element, SampleShape, SeriesSegment};
+use ww_tape::{Element, SampleShape, SeriesGrid};
 
 /// Frames a block sums in narrow lanes before the block's sums go to the node totals.
 const BLOCK_FRAMES: usize = 64;
@@ -156,7 +156,7 @@ pub(crate) fn run() {
                 track_number: 1,
                 shape: SampleShape::scalar(Element::ComplexI16),
                 first_item: 0,
-                segment: SeriesSegment::start(0, 0, Magnitude::ONE),
+                grid: SeriesGrid::start(0, 0, Magnitude::ONE),
                 period: Ratio64::ONE,
             };
             let mut s = SeriesSummaries::<i16>::new(start, spec).expect("a valid spec");
