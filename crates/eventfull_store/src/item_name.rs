@@ -77,6 +77,14 @@ impl ItemName {
 /// It keeps the item's start, its place among the open items with that start, which stays while the item is in its
 /// run, and a check of its end, flags and payload; [Store::resolve] finds the item again by them. It is not a wire
 /// type and is not kept: a reference that is kept is an [ItemRef].
+///
+/// Where a reference is kept, a provisional item does not compile:
+///
+/// ```compile_fail
+/// fn kept(p: eventfull_store::ProvisionalItem) -> eventfull_core::ItemRef {
+///     p.into()
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProvisionalItem {
     run: RunId,

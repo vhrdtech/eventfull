@@ -202,7 +202,9 @@ impl OpenPart {
     /// while the item is in the run, as an item that comes later with the same start goes after it.
     pub(crate) fn rank(&self, start: i64, ordinal: u64) -> u64 {
         let before = self.chunk.starts.partition_point(|s| *s < start) as u64;
-        let at = ordinal.checked_sub(self.first_ordinal).expect("an open item is numbered from the part's first ordinal");
+        let at = ordinal
+            .checked_sub(self.first_ordinal)
+            .expect("an open item is numbered from the part's first ordinal");
         at.checked_sub(before).expect("an item comes after the open items that start before it")
     }
 }

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
 
-use eventfull_core::{ClockSpan, Ends, EventsDef, JournalKindOwned, Layer, RunId, RunRecordOwned};
-use eventfull_store::{ItemName, 
-    Aborted, Covered, HoleWhy, Kept, Missing, Owner, ReadMode, RunOptions, RunReader, RunRefused, Store, StoreError, StoreOptions,
-    StoreRoots, Timeline, TimelineItem, TrackState,
+use eventfull_core::{ClockSpan, Ends, EventsDef, ItemRef, JournalKindOwned, Layer, RunId, RunRecordOwned};
+use eventfull_store::{
+    Aborted, Covered, HoleWhy, ItemName, Kept, Missing, Owner, ReadMode, Resolved, RunOptions, RunReader, RunRefused, Store, StoreError,
+    StoreOptions, StoreRoots, Timeline, TimelineItem, TrackState,
 };
 use eventfull_time::{Tick, TickSpan, Ticks};
 use proptest::prelude::*;
@@ -981,7 +981,14 @@ fn a_run_read_then_written_on_then_finished_reads_anew() {
     let reader = open(root.path(), 2);
     let sealed = |r: &Store| -> Vec<u64> {
         let join = r.timeline().expect("timeline").join(track_id(), run, far, None, Ticks(0)).expect("join");
-        let mut got: Vec<u64> = join.collect().expect("results").dropped.iter().filter_map(ItemName::sealed).map(|r| r.ordinal).collect();
+        let mut got: Vec<u64> = join
+            .collect()
+            .expect("results")
+            .dropped
+            .iter()
+            .filter_map(ItemName::sealed)
+            .map(|r| r.ordinal)
+            .collect();
         got.sort_unstable();
         got
     };
@@ -1417,4 +1424,95 @@ fn backfill_items_show_under_several_layers_where_their_layer_owns_them() {
 /// The place of `run` among `runs`: a sort key that doesn't depend on run ids.
 fn record_of(runs: &[RunId], run: RunId) -> usize {
     runs.iter().position(|r| *r == run).expect("one of the runs")
+}
+
+/// The name of the item starting at `start` in a read of the current layers of the test track.
+fn name_at(t: &Timeline, start: i64) -> ItemName {
+    let items = read(t, None).items;
+    items.iter().find(|i| i.start == start).map(|i| i.name).expect("an item starting there")
+}
+
+#[test]
+fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = begin(&store, &record(1, None), options(4, 4), &[0, 10, 20, 30, 40, 50]);
+    let main = w.dir().id();
+    store.set_current(main).expect("current");
+    let t = store.timeline().expect("timeline");
+    assert!(read(&t, None).items.iter().all(|i| i.name.is_provisional()), "nothing sealed: no item reference");
+    let ItemName::Provisional(p) = name_at(&t, 40) else {
+        panic!("open")
+    };
+    assert_eq!((p.run(), p.track(), p.start()), (main, track_id(), 40));
+    // a later item with an earlier start goes before it: its ordinal moves
+    w.push(1, Tick(35), Tick(35), 0, b"x").expect("push");
+    let Resolved::Open(moved) = store.resolve(&p).expect("resolve") else {
+        panic!("still open")
+    };
+    assert_ne!(moved, p, "a provisional is of the read that gave it");
+    assert_eq!(moved.start(), 40);
+    // 0..30 sealed, 35 on still open
+    for s in [60, 70] {
+        w.push(1, Tick(s), Tick(s), 0, b"x").expect("push");
+    }
+    let t = store.timeline().expect("timeline");
+    let sealed = w.live().snapshot().tracks[&track_id()].sealed_items();
+    assert_eq!(sealed, 4);
+    for i in read(&t, None).items {
+        match i.name {
+            ItemName::Sealed(r) => assert!(r.ordinal < sealed, "{r:?} is sealed"),
+            ItemName::Provisional(_) => assert!(i.start >= 35),
+        }
+    }
+    assert!(matches!(store.resolve(&p).expect("resolve"), Resolved::Open(_)));
+    w.finish().expect("finish");
+    let Resolved::Sealed(r) = store.resolve(&p).expect("resolve") else {
+        panic!("sealed at the finish")
+    };
+    assert_eq!(r, ItemRef { run: main, track: track_id(), ordinal: 5 }, "after 0, 10, 20, 30 and 35");
+    assert_eq!(name_at(&store.timeline().expect("timeline"), 40), ItemName::Sealed(r));
+}
+
+#[test]
+fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let mut w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 40, 50, 5]);
+    let main = w.dir().id();
+    store.set_current(main).expect("current");
+    let t = store.timeline().expect("timeline");
+    let ItemName::Provisional(p) = name_at(&t, 5) else {
+        panic!("open in the backfill run")
+    };
+    let backfill = p.run();
+    assert_ne!(backfill, main);
+    assert!(matches!(name_at(&t, 10), ItemName::Sealed(r) if r.run == main), "the run's own sealed item");
+    // an earlier late item goes before it and seals the backfill run's chunk
+    w.push(1, Tick(3), Tick(3), 0, b"x").expect("push");
+    let Resolved::Sealed(r) = store.resolve(&p).expect("resolve") else {
+        panic!("sealed")
+    };
+    assert_eq!(r, ItemRef { run: backfill, track: track_id(), ordinal: 1 });
+    let t = store.timeline().expect("timeline");
+    assert_eq!(name_at(&t, 5), ItemName::Sealed(r));
+    w.finish().expect("finish");
+    assert_eq!(name_at(&store.timeline().expect("timeline"), 5), ItemName::Sealed(r), "stable after the finish");
+}
+
+#[test]
+fn an_open_item_a_stopped_writer_never_sealed_is_gone_after_recovery() {
+    let root = tempfile::tempdir().expect("scratch");
+    let first = open(root.path(), 1);
+    let w = begin(&first, &record(1, None), options(8, 0), &(0..20).collect::<Vec<_>>());
+    let id = w.dir().id();
+    first.set_current(id).expect("current");
+    let ItemName::Provisional(p) = name_at(&first.timeline().expect("timeline"), 18) else {
+        panic!("open")
+    };
+    drop(w);
+    drop(first);
+    let second = open(root.path(), 2);
+    second.recover(id, &options(8, 0)).expect("recover");
+    assert_eq!(second.resolve(&p).expect("resolve"), Resolved::Gone);
 }
