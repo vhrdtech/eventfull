@@ -66,6 +66,8 @@ pub(crate) enum Inputs {
     Read(Vec<RunId>),
     /// The run record doesn't read: what it read is not known.
     Unreadable,
+    /// The run's files are of ww_tape format `version`, which this build doesn't read.
+    OtherFormat(u8),
 }
 
 /// The inputs of every run folder of the root.
@@ -171,6 +173,7 @@ impl Store {
                     }
                 }
                 Some(Inputs::Unreadable) => return Err(StoreError::Runs(RunRefused::Unreadable { run: r })),
+                Some(Inputs::OtherFormat(version)) => return Err(StoreError::Runs(RunRefused::OtherFormat { run: r, version: *version })),
                 None => {}
             }
         }
@@ -209,6 +212,7 @@ fn closure(
                 }
             }
             Some(Inputs::Unreadable) => return Err(StoreError::Runs(RunRefused::Unreadable { run: r })),
+            Some(Inputs::OtherFormat(version)) => return Err(StoreError::Runs(RunRefused::OtherFormat { run: r, version: *version })),
             // an input this root doesn't hold: nothing here to follow
             None => {}
         }
@@ -512,6 +516,10 @@ impl Inner {
                 Some(i) => Inputs::Read(i),
                 None => {
                     let read = RunReader::open_with(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()));
+                    if let Err(StoreError::Runs(RunRefused::OtherFormat { version, .. })) = read {
+                        graph.insert(id, Inputs::OtherFormat(version));
+                        continue;
+                    }
                     let read = read.ok();
                     if let Some(parent) = read.as_ref().and_then(backfill_of) {
                         self.lock_backfills().insert(id, parent);

@@ -249,6 +249,10 @@ impl<P: PieceSources> ChainReader<P> {
             r.lens.push(len);
             entries.push(found);
         }
+        // a piece of another format is never read in part: its run's definitions are not where this build looks
+        if let Some(version) = r.infos.iter().flatten().find_map(|p| p.version) {
+            return Err(StoreError::Refused(Refused::OtherFormat { version }));
+        }
         let mut all: Vec<PieceAt> = Vec::new();
         let mut summaries = Vec::new();
         let mut headless = Vec::new();
@@ -1189,8 +1193,10 @@ impl RunReader {
         } else {
             empty()
         };
+        let other = |version| StoreError::Runs(crate::RunRefused::OtherFormat { run: dir.id(), version });
         let events = match opened {
             Ok(r) => r,
+            Err(StoreError::Refused(Refused::OtherFormat { version })) => return Err(other(version)),
             Err(e) => {
                 failed.push((ChainRef::Events, e));
                 empty()?
@@ -1202,6 +1208,7 @@ impl RunReader {
                 Ok(r) => {
                     series.insert(id, r);
                 }
+                Err(StoreError::Refused(Refused::OtherFormat { version })) => return Err(other(version)),
                 Err(e) => failed.push((ChainRef::Series(id), e)),
             }
         }

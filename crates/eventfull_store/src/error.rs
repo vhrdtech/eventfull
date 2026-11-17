@@ -127,6 +127,8 @@ pub enum Refused {
     /// A chunk decoded again for a read ([StoreOptions::read_alloc_bytes_max](crate::StoreOptions::read_alloc_bytes_max)) no
     /// longer gives the item it stopped at, starting at `at`: its files changed under the read.
     PartChanged { at: i64 },
+    /// A piece of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]).
+    OtherFormat { version: u8 },
 }
 
 /// Why a store refuses a call on its runs.
@@ -176,6 +178,9 @@ pub enum RunRefused {
     /// The journal of `session` may say more than this build read (damage, an unknown entry, a newer format, a file
     /// that didn't open): nothing is collected.
     JournalUnsure { session: u64, why: crate::journal::Unsure },
+    /// The run's files are of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]): it is
+    /// not read at all.
+    OtherFormat { run: RunId, version: u8 },
 }
 
 /// The rule of its track an item or a batch of samples breaks.

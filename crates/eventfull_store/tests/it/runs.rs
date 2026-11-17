@@ -681,3 +681,38 @@ fn a_journal_file_that_does_not_open_stops_gc() {
         "never removed unread"
     );
 }
+
+/// A run v0.12.1 wrote (ww_tape format 2), copied into `root`: one events track `rx`, eight instants.
+fn old_format_run(root: &std::path::Path) -> eventfull_core::RunId {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0_12_1");
+    let name = "84b97220239445fd364ac24cd69b0ca50000000000000000";
+    let events = root.join(name).join("events");
+    std::fs::create_dir_all(&events).expect("folder");
+    std::fs::copy(fixtures.join(name).join("events/00000000.wwt"), events.join("00000000.wwt")).expect("copy");
+    eventfull_store::layout::parse_run_dir_name(name).expect("a run folder name")
+}
+
+#[test]
+fn a_run_of_another_format_is_refused_by_name_never_read_as_holes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let old = old_format_run(root.path());
+    let refused = |e: StoreError| matches!(e, StoreError::Runs(RunRefused::OtherFormat { run, version: 2 }) if run == old);
+    let read =
+        eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), old), eventfull_store::ReadMode::Prefix).map(|_| ());
+    assert!(read.is_err_and(refused), "a direct read");
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
+    assert!(store.set_current(old).is_err_and(refused), "a pointer");
+    drop(store);
+    // a journal of an older build names the run as current
+    let pointer = JournalKindOwned::SetPointer {
+        tracks: vec![track_id()],
+        layers: vec![eventfull_core::Layer { run: old, range: None }],
+    };
+    write_journal(root.path(), 7, vec![(FAR, pointer)]);
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(8), ..StoreOptions::deterministic() }).expect("open");
+    let items = store.timeline().and_then(|t| t.track(track_id()).and_then(|t| t.items(None)).map(|_| ()));
+    assert!(items.is_err_and(refused), "a timeline");
+    assert!(store.gc().map(|_| ()).is_err_and(refused), "gc");
+}

@@ -616,6 +616,8 @@ impl Timeline {
         } else {
             let index = match self.run_index(run) {
                 Ok(i) => i,
+                // a run of another format is no hole: its data is there, this build doesn't read it
+                Err(e @ StoreError::Runs(RunRefused::OtherFormat { .. })) => return Err(e),
                 Err(_) => return Ok(RunAt::missing(run, Missing::Unreadable, at.journaled)),
             };
             at.record = run_of(&index.reader).cloned();
@@ -660,6 +662,7 @@ impl Timeline {
             }
             let index = match self.run_index(id) {
                 Ok(index) => index,
+                Err(e @ StoreError::Runs(RunRefused::OtherFormat { .. })) => return Err(e),
                 Err(_) => {
                     at.state = TrackState::Partial { backfill: id, why: Missing::Unreadable };
                     return Ok(());

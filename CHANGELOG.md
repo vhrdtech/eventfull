@@ -13,9 +13,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ChainReader::state_at`: the item of a state events track in force at a tick (CORE-74).
+- `RunRefused::OtherFormat` and `Refused::OtherFormat`: a run or piece of another ww_tape format (CORE-74).
 
 ### Changed
 
+- Runs written by v0.12.1 and earlier (ww_tape format 2) no longer read: refused as `RunRefused::OtherFormat` (CORE-74).
 - Runs are written in ww_tape format 1: definitions are put before the data that needs them (CORE-74).
 - `TrackDefOwned::sticky` is now `repeat: TrackRepeat`; a series track must be `TrackRepeat::State` (CORE-74).
 - An events track with `TrackRepeat::State` puts each item; only instants without flags (CORE-74).
