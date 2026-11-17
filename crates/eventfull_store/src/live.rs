@@ -23,7 +23,7 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
-use crate::read::{Damage, EventItem, ItemsRead, ordered_prefix, overlaps, read_items};
+use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, ordered_prefix, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
@@ -525,6 +525,31 @@ impl TrackSnapshot {
     /// Items in sealed chunks: an item's ordinal is final when below this, provisional when not.
     pub fn sealed_items(&self) -> u64 {
         self.sealed.items()
+    }
+
+    /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a
+    /// track whose chunks overlap in time (a backfill run's).
+    pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
+        let locs: Vec<ChunkLoc> = self.sealed.iter().cloned().collect();
+        let dir = locs
+            .iter()
+            .map(|c| Entry {
+                at: Damage { source: 0, offset: c.offset, len: u64::from(c.len) },
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+            })
+            .collect();
+        let fetch: crate::read::Fetch<'static> = Box::new(move |i| {
+            let c = locs.get(i).expect("the directory is made of these chunks");
+            Ok(match cache.chunk(c)? {
+                Some(bytes) => Fetched::Bytes(bytes),
+                None => Fetched::Bad(Damage { source: 0, offset: c.offset, len: u64::from(c.len) }),
+            })
+        });
+        EventReads::new(self.id, dir, fetch, Arc::clone(&self.open), self.sealed.items(), false)
     }
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read

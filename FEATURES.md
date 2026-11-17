@@ -61,9 +61,11 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   events so a zoomed-out view iterates a bounded number of segments instead of every raw event
   (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
   bypass it when rendering (see AGENTS.md).
-- ✅ **CORE-7 Repeating sequence detection**: `repeating_sequences(src, dst, depth, propagate_flags)` finds
-  repeated runs of events (by depth) in a track and writes grouped entries to another track
-  (`repeating_sequences.rs`).
+- ✅ **CORE-7 Repeating sequence detection**: `find_repeats(items, &RepeatOptions)` finds repeated runs of items
+  (sequences up to `depth`, the longest stretch winning, at least two whole copies) in a store track's items, and
+  `write_repeats` appends them to an events track (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). The
+  port fixed ten defects of the legacy `repeating_sequences.rs`, each with a test; `tests/it/repeating.rs` round-trips
+  a track.
 - ✅ **CORE-8 Event generator**: synthetic event streams for tests/demos: `Generator` appends a batch to a
   `&mut Track` each time its owner calls `step`, continuing from where it stopped (`event_generator.rs`).
 - ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
@@ -100,8 +102,8 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
 - 📋 **CORE-12 Count with `saturating_add`, warn on overflow** (`track.rs:123` TODO).
 - 📋 **CORE-13 Lazy stats** if insert performance needs it (`track.rs:124` TODO).
 - 📋 **CORE-14 `timeshift` `starting_from` doesn't update `active_ranges`** (`track.rs:416` TODO).
-- 📋 **CORE-15 `repeating_sequences` ignores flags** when matching, could be a setting (`repeating_sequences.rs:29`
-  TODO).
+- ✅ **CORE-15 repeats compare flags**: `RepeatOptions::compare_flags` makes flags part of the match
+  (`eventfull_store/src/repeating.rs`).
 
 Collected on 13 Oct 2026 from the consumers' trackers (see
 [Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless
@@ -402,6 +404,15 @@ the note says so.
   each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read.rs`). `samples` stops at (prefix) or
   leaves out (salvage) such a chunk. Tested:
   `tests/it/series.rs` (grids, gaps, a damaged head, an overlapping chunk), `tests/it/fixed_rate.rs`.
+- ✅ **CORE-77 packed-event-reads**: reads of an events track on its packed chunk bytes, nothing decoded ahead
+  (tpm P2555#13nov-1920c). `EventReads` (`read/events.rs`), from `ChainReader::event_reads` or
+  `TrackSnapshot::reads`: lower bound, last at or before (CORE-55), get by ordinal, times or payload alone, counts
+  in a range by two lower bounds, iteration either way, `scan` a decoded group at a time, and the summary node of
+  any ordinal range from group headers and group flag ORs. A chunk is checked and parsed once and kept parsed up to
+  a byte budget. The stored item tree reads by level with `ChainReader::event_tree` (`read/event_tree.rs`), the
+  stored-tree walk shared with series summaries. A track whose chunks overlap (a backfill run's) is refused
+  (`Refused::UnorderedTrack`); a bad chunk is `StoreError::Damaged`. Tested against a naive model:
+  `tests/it/event_reads.rs`; on 10 M events by `eventfull_benchmarks event-reads`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
@@ -437,9 +448,9 @@ the note says so.
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): what the widget items below need from
 the storage.
 
-- 📋 **CORE-55 last-at-or-before**: a cheap query for the last event of a track at or before a time. It feeds the
+- ✅ **CORE-55 last-at-or-before**: a cheap query for the last event of a track at or before a time. It feeds the
   value-at-cursor readout (TRK-2), replay (IX-15) and every "state at time T" view of an app (Foxglove "message
-  latching", rerun). *expected*
+  latching", rerun). *expected* `EventReads::last_at_or_before` (CORE-77).
 - 📋 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
   defmt span and its log lines, the address / data / ack parts of one I2C transfer with their own times. Drawn by
   TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected*

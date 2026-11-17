@@ -34,6 +34,8 @@ pub enum StoreError {
     Refused(Refused),
     /// A call on the runs of a store refused: pointers, deletion, gc, holds.
     Runs(RunRefused),
+    /// A chunk a read needs doesn't read: its block is bad.
+    Damaged(crate::read::Damage),
 }
 
 /// Why ww_tape's block writer refused a record block.
@@ -129,6 +131,9 @@ pub enum Refused {
     PartChanged { at: i64 },
     /// A piece of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]).
     OtherFormat { version: u8 },
+    /// Reads on packed chunks need a track whose chunks follow each other in time; a backfill run's track is read
+    /// with the timeline's [Cursor](crate::Cursor).
+    UnorderedTrack { id: eventfull_core::TrackId },
 }
 
 /// Why a store refuses a call on its runs.
@@ -219,6 +224,7 @@ impl core::fmt::Display for StoreError {
                 write!(f, "refused: the run root is in use by another opener; gc needs it to itself")
             }
             StoreError::Runs(r) => write!(f, "refused: {r:?}"),
+            StoreError::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
         }
     }
 }

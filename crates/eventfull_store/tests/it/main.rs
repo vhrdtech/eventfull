@@ -5,6 +5,7 @@ mod chains;
 mod common;
 mod cut;
 mod determinism;
+mod event_reads;
 mod fixed_rate;
 mod follow;
 mod handles;

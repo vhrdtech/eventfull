@@ -12,6 +12,7 @@ publish = false
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
 shrink_wrap = { workspace = true, features = ["std"] }
+yoke = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

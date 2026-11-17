@@ -12,12 +12,15 @@
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
+//! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
+//!   items and timed, 10 M events per workload (`N=` sets the count).
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 
 mod bits;
 mod codec;
 mod data;
+mod event_reads;
 mod live;
 mod render;
 mod series_ingest;
@@ -369,6 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("render") => render::run(),
+        Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

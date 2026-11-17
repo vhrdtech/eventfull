@@ -40,8 +40,13 @@ use crate::layout::RunDir;
 use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 
+mod event_tree;
+mod events;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
+pub use event_tree::{TreeNode, TreeRead, tree_node_items};
+pub(crate) use events::{Entry, Fetch, Fetched};
+pub use events::{EventReads, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
@@ -148,7 +153,7 @@ pub struct ChainReader<P: PieceSources> {
     described: Described,
     /// Chunks of every track by identity id, by first item
     chunks: BTreeMap<u64, Vec<ChunkRef>>,
-    /// Summary blocks by (track id, level), by first item: read by [series_summaries]
+    /// Summary blocks by (track id, level), by first item: read by [series_summaries] and [event_tree]
     summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
     /// state tracks (an item once per piece and copy)
@@ -351,7 +356,7 @@ impl<P: PieceSources> ChainReader<P> {
             index_piece(&*src, at.source, info, &found, into, |e| {
                 chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e))
             })?;
-            // series summary blocks, for series_summaries
+            // summary blocks: series summaries and item trees
             for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
                 self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info, e));
             }
@@ -497,6 +502,51 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunks of track `track`, by first item.
     pub fn chunks(&self, track: TrackId) -> &[ChunkRef] {
         self.chunks.get(&track.0).map_or(&[], Vec::as_slice)
+    }
+
+    /// Reads of events track `track` on its packed chunks ([EventReads]), with the items of the live log past its
+    /// last chunk ([Self::unsealed]) after them; a state track's items are all open items. Refuses a track whose
+    /// chunks overlap in time (a backfill run's).
+    pub fn event_reads(&self, track: TrackId) -> Result<EventReads<'_>, StoreError>
+    where
+        P: Sync,
+    {
+        if !self.knows(track) {
+            return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
+        }
+        if let Some((open, _)) = self.state_part(track) {
+            let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
+            return EventReads::new(track, Vec::new(), fetch, Arc::new(open), 0, false);
+        }
+        let chunks = self.chunks(track);
+        let dir = chunks
+            .iter()
+            .map(|c| Entry {
+                at: Damage {
+                    source: self.pieces.get(c.piece).map_or(0, |p| p.source),
+                    offset: c.offset,
+                    len: u64::from(c.len),
+                },
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+            })
+            .collect::<Vec<_>>();
+        let (open_first, open) = match self.unsealed(track) {
+            Some((first, open)) => (first, open),
+            None => (chunks.last().map_or(0, ChunkRef::end_item), OpenChunk::default()),
+        };
+        let fetch: events::Fetch<'_> = Box::new(move |i| {
+            let c = chunks.get(i).expect("the directory is made of these chunks");
+            let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+            let src = self.sources.open(at.source)?;
+            let mut buf = vec![0u8; c.len as usize];
+            src.read_at(c.offset, &mut buf).map_err(source_err)?;
+            Ok(Fetched::Bytes(Arc::from(buf)))
+        });
+        EventReads::new(track, dir, fetch, Arc::new(open), open_first, self.mode == ReadMode::Salvage)
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

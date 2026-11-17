@@ -13,6 +13,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
+use ww_tape::summary::Summary;
 use ww_tape::summary::{FANOUT_SHIFT, LEVEL_MAX, SeriesNode, SeriesSummarySpec};
 use ww_tape::{SummaryError, TrackKindOwned};
 
@@ -79,7 +80,10 @@ impl<P: PieceSources> ChainReader<P> {
                 false => Err(undeclared()),
             };
         };
-        levels.into_iter().map(|l| Ok((l, 1u64 << node_shift(spec, l).ok_or_else(undeclared)?))).collect()
+        levels
+            .into_iter()
+            .map(|l| Ok((l, 1u64 << node_shift(spec.base_shift, l).ok_or_else(undeclared)?)))
+            .collect()
     }
 
     /// The highest level of `track` whose nodes hold at most `samples` samples (a pixel's worth); None when even its
@@ -92,13 +96,45 @@ impl<P: PieceSources> ChainReader<P> {
     /// `level` gives those of its highest level below it. Nodes at the ends may reach past the range.
     pub fn series_summaries(&self, track: TrackId, level: u8, range: Range<u64>) -> Result<SummaryRead, StoreError> {
         let spec = self.summary_spec(track)?;
-        let mut read = SummaryRead::default();
+        let Some(spec) = spec else {
+            return Ok(SummaryRead { uncovered: vec![range], ..SummaryRead::default() });
+        };
+        let r = self.stored_nodes(
+            track,
+            level,
+            range,
+            |l| node_shift(spec.base_shift, l),
+            |s, i, level, first_item, items| Some(SummaryNode { level, first_item, items, node: s.series_node(i)? }),
+        )?;
+        Ok(SummaryRead {
+            nodes: r.nodes,
+            uncovered: r.uncovered,
+            blocks: r.blocks,
+            skipped: r.skipped,
+            stopped: r.stopped,
+        })
+    }
+
+    /// The nodes of `track`'s stored tree at `level` covering items `range`, made by `node` from block, node index,
+    /// level, first item and items; a stretch without nodes at `level` gives those of its highest level below it.
+    /// `shift` gives log2 of the items in a node of a level.
+    pub(super) fn stored_nodes<N: Placed>(
+        &self,
+        track: TrackId,
+        level: u8,
+        range: Range<u64>,
+        shift: impl Fn(u8) -> Option<u8>,
+        node: impl Fn(&Summary<'_>, usize, u8, u64, u64) -> Option<N>,
+    ) -> Result<NodesRead<N>, StoreError> {
+        let mut read = NodesRead {
+            nodes: Vec::new(),
+            uncovered: Vec::new(),
+            blocks: 0,
+            skipped: Vec::new(),
+            stopped: None,
+        };
         // the parts of the range no node covers yet, ascending
         let mut gaps = vec![range];
-        let Some(spec) = spec else {
-            read.uncovered = gaps;
-            return Ok(read);
-        };
         let mut buf = Vec::new();
         for l in (0..=level.min(LEVEL_MAX)).rev() {
             let refs = self.summary_refs(track, l);
@@ -112,7 +148,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
             let mut found = Vec::new();
             for r in picks.iter().filter_map(|&i| refs.get(i)) {
-                let Err(d) = self.take_nodes(r, l, node_shift(spec, l), &gaps, &mut buf, &mut found)? else {
+                let Err(d) = self.take_nodes(r, l, shift(l), &gaps, &mut buf, &node, &mut found)? else {
                     read.blocks += 1;
                     continue;
                 };
@@ -122,30 +158,32 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 read.skipped.push(d);
             }
-            // the same node twice (a concatenated copy, a resumed piece): the one covering the most samples stays
-            found.sort_by_key(|n| (n.first_item, Reverse(n.items)));
-            found.dedup_by_key(|n| n.first_item);
+            // the same node twice (a concatenated copy, a resumed piece): the one covering the most items stays
+            found.sort_by_key(|n| (n.first_item(), Reverse(n.items())));
+            found.dedup_by_key(|n| n.first_item());
             gaps = uncovered(&gaps, &found);
             read.nodes.extend(found);
             if read.stopped.is_some() || gaps.is_empty() {
                 break;
             }
         }
-        read.nodes.sort_by_key(|n| n.first_item);
+        read.nodes.sort_by_key(Placed::first_item);
         read.uncovered = gaps;
         Ok(read)
     }
 
-    /// Add the nodes of summary block `r` of `level` (nodes of `2^shift` samples) that reach into `gaps` to `out`,
+    /// Add the nodes of summary block `r` of `level` (nodes of `2^shift` items) that reach into `gaps` to `out`,
     /// all or none; Err with where when the block is bad.
-    fn take_nodes(
+    #[expect(clippy::too_many_arguments, reason = "the state of one level's walk")]
+    fn take_nodes<N>(
         &self,
         r: &ChunkRef,
         level: u8,
         shift: Option<u8>,
         gaps: &[Range<u64>],
         buf: &mut Vec<u8>,
-        out: &mut Vec<SummaryNode>,
+        node: &impl Fn(&Summary<'_>, usize, u8, u64, u64) -> Option<N>,
+        out: &mut Vec<N>,
     ) -> Result<Result<(), Damage>, StoreError> {
         let at = self.pieces.get(r.piece).expect("summary refs name pieces of this reader");
         let bad = Damage { source: at.source, offset: r.offset, len: u64::from(r.len) };
@@ -170,8 +208,10 @@ impl<P: PieceSources> ChainReader<P> {
             if gaps.get(g).is_none_or(|g| g.start >= end) {
                 continue;
             }
-            let Some(node) = s.series_node(i) else { return Ok(Err(bad)) };
-            nodes.push(SummaryNode { level, first_item, items, node });
+            let Some(n) = node(&s, i, level, first_item, items) else {
+                return Ok(Err(bad));
+            };
+            nodes.push(n);
         }
         out.extend(nodes);
         Ok(Ok(()))
@@ -183,11 +223,36 @@ impl<P: PieceSources> ChainReader<P> {
     }
 }
 
-/// Log2 of the samples in a node of `level` of a tree declared by `spec`; None past the levels a tree has.
-fn node_shift(spec: SeriesSummarySpec, level: u8) -> Option<u8> {
+/// What a stored tree read found: nodes in item order, the ranges no node covers, and the damage met.
+pub(super) struct NodesRead<N> {
+    pub nodes: Vec<N>,
+    pub uncovered: Vec<Range<u64>>,
+    pub blocks: usize,
+    pub skipped: Vec<Damage>,
+    pub stopped: Option<Damage>,
+}
+
+/// A stored node's place among the items.
+pub(super) trait Placed {
+    fn first_item(&self) -> u64;
+    fn items(&self) -> u64;
+}
+
+impl Placed for SummaryNode {
+    fn first_item(&self) -> u64 {
+        self.first_item
+    }
+    fn items(&self) -> u64 {
+        self.items
+    }
+}
+
+/// Log2 of the items in a node of `level` of a tree whose level-0 nodes hold `2^base_shift`; None past the levels
+/// a tree has.
+pub(super) fn node_shift(base_shift: u8, level: u8) -> Option<u8> {
     FANOUT_SHIFT
         .checked_mul(level)?
-        .checked_add(spec.base_shift)
+        .checked_add(base_shift)
         .filter(|s| *s <= ww_tape::summary::NODE_SHIFT_MAX)
 }
 
@@ -197,16 +262,16 @@ fn undeclared() -> StoreError {
 }
 
 /// The parts of `gaps` (ascending, disjoint) that no node of `nodes` (ascending) covers.
-fn uncovered(gaps: &[Range<u64>], nodes: &[SummaryNode]) -> Vec<Range<u64>> {
+fn uncovered<N: Placed>(gaps: &[Range<u64>], nodes: &[N]) -> Vec<Range<u64>> {
     let mut out = Vec::new();
     for gap in gaps {
         let mut at = gap.start;
-        let from = nodes.partition_point(|n| n.first_item.saturating_add(n.items) <= gap.start);
-        for n in nodes.get(from..).unwrap_or_default().iter().take_while(|n| n.first_item < gap.end) {
-            if n.first_item > at {
-                out.push(at..n.first_item);
+        let from = nodes.partition_point(|n| n.first_item().saturating_add(n.items()) <= gap.start);
+        for n in nodes.get(from..).unwrap_or_default().iter().take_while(|n| n.first_item() < gap.end) {
+            if n.first_item() > at {
+                out.push(at..n.first_item());
             }
-            at = at.max(n.first_item.saturating_add(n.items));
+            at = at.max(n.first_item().saturating_add(n.items()));
         }
         if at < gap.end {
             out.push(at..gap.end);
@@ -257,7 +322,7 @@ mod tests {
     #[test]
     fn uncovered_leaves_what_no_node_covers() {
         let all = std::slice::from_ref(&(0..100));
-        assert_eq!(uncovered(all, &[]), all);
+        assert_eq!(uncovered::<SummaryNode>(all, &[]), all);
         assert_eq!(uncovered(all, &[node(0, 16), node(32, 16)]), vec![16..32, 48..100]);
         // nodes reaching past a gap cover only the gap
         assert_eq!(uncovered(&[10..20, 40..50], &[node(0, 16), node(48, 16)]), vec![16..20, 40..48]);
