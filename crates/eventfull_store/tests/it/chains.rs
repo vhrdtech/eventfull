@@ -67,7 +67,7 @@ fn concatenated_pieces_read_as_the_chain() {
 fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let mut options = options();
-    options.index = ww_tape::IndexPolicy { bytes: 4096, interval: None };
+    options.index = ww_tape::IndexPolicy { bytes: 4096, interval: None, ..ww_tape::IndexPolicy::NONE };
     let mut w = common::W::create(root.path(), &common::run_record(24), options).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let tracks = common::workloads(1500, 24);
@@ -94,40 +94,6 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
 }
 
 #[test]
-fn a_sticky_record_is_the_newest_sealed_item_of_an_earlier_piece() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut o = eventfull_store::RunOptions::deterministic();
-    o.chunk_items = 4;
-    o.window = 0;
-    o.cut.chunks = 1;
-    o.embed_bundles = false;
-    let mut w = common::start(root.path(), 12, o);
-    let def = ww_tape::TrackDefOwned {
-        sticky: true,
-        ..common::track(1, 1, "state", "a", eventfull_core::EventsDef { ends: ww_tape::Ends::Spans, flags: true })
-    };
-    w.add_events_track(&def).expect("track");
-    for i in 0..20u8 {
-        let start = i64::from(i) * 10;
-        w.push(1, eventfull_time::Tick(start), eventfull_time::Tick(start + 3), u32::from(i) << 4, &[i])
-            .expect("push");
-    }
-    let done = w.finish().expect("finish");
-    assert!(done.events.len() > 3, "{} pieces", done.events.len());
-    let id = eventfull_store::describe::track_def_id(&def);
-    let mut last_before: Option<eventfull_store::EventItem> = None;
-    for f in &done.events {
-        let r = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("a piece");
-        let sticky = r.sticky_event(id).expect("decodes");
-        // the newest item sealed before the piece's describe set, never one of the piece's own, with its end and flags
-        assert_eq!(sticky, last_before, "{}", f.path.display());
-        if let Some(it) = r.items(id, None).expect("items").items.last() {
-            last_before = Some(eventfull_store::EventItem { ordinal: 0, ..it.clone() });
-        }
-    }
-}
-
-#[test]
 fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
@@ -144,4 +110,53 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     common::assert_items(&r.events, &written);
     assert!(open.open_most() <= 8, "{} files open at once", open.open_most());
     assert!(open.open_now() <= 8);
+}
+
+#[test]
+fn a_state_track_puts_its_item_in_force_in_each_piece() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 4;
+    o.window = 0;
+    o.cut.chunks = 1;
+    o.embed_bundles = false;
+    let mut w = common::start(root.path(), 12, o);
+    w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&state).expect("state track");
+    let mut written = Vec::new();
+    for i in 0..40u8 {
+        let t = eventfull_time::Tick(i64::from(i) * 10);
+        w.push(1, t, t, 0, &[i]).expect("push");
+        if i % 7 == 0 {
+            w.push(2, t, t, 0, &[i, 0xa5]).expect("put");
+            written.push((t.0, vec![i, 0xa5]));
+        }
+    }
+    let done = w.finish().expect("finish");
+    assert!(done.events.len() > 3, "{} pieces", done.events.len());
+    let id = eventfull_store::describe::track_def_id(&state);
+    let of = |r: &ChainReader<eventfull_store::PieceBytes>| -> Vec<(i64, Vec<u8>)> {
+        r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect()
+    };
+    let pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let whole = ChainReader::from_bytes(pieces.clone(), ReadMode::Prefix).expect("the chain");
+    assert_eq!(of(&whole), written, "each item once, in write order");
+    let mut in_force: Option<(i64, Vec<u8>)> = None;
+    for (n, piece) in pieces.into_iter().enumerate() {
+        let r = ChainReader::from_bytes(vec![piece], ReadMode::Prefix).expect("a piece");
+        let items = of(&r);
+        // a piece read alone starts with the item in force where it begins
+        if let Some(f) = &in_force {
+            assert_eq!(items.first(), Some(f), "piece {n}");
+        }
+        let newest = r.state_at(id, eventfull_time::Tick(i64::MAX)).map(|i| (i.start, i.payload));
+        assert_eq!(newest.as_ref(), items.last(), "piece {n}");
+        in_force = newest.or(in_force);
+    }
+    assert_eq!(in_force.as_ref(), written.last());
 }

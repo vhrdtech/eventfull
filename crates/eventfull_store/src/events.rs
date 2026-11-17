@@ -24,6 +24,8 @@ pub(crate) struct EventTrack {
     pub kind: EventsDef,
     /// A backfill run's track: items in any order, chunks that may overlap, no item tree
     pub unordered: bool,
+    /// A state track ([ww_tape::TrackRepeat::State]): each item is put as the track's state from then on, in no chunk
+    pub state: bool,
     /// The definition, for a backfill run's own copy of the track
     pub def: TrackDefOwned,
     /// Item number of the open chunk's first item
@@ -85,6 +87,10 @@ impl EventTrack {
         }
         if u32::try_from(payload.len()).is_err() {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
+        }
+        if self.state {
+            shared.core().put_state(shared, track, start.0, payload)?;
+            return shared.flush_log_if_due();
         }
         if !self.unordered && self.sealed_last.is_some_and(|last| start.0 < last) {
             return self.push_late(shared, start, end, flags, payload);
@@ -269,6 +275,11 @@ impl EventsWriter {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
+        let state = def.repeat.state().is_some();
+        // a state record has a tick and an item, no end and no flags
+        if state && (kind.ends == Ends::Spans || kind.flags) {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        }
         let (id, clock) = {
             let mut core = shared.core();
             let id = shared.add_track(&mut core, def, Scope::Events, note)?;
@@ -285,6 +296,7 @@ impl EventsWriter {
             number: def.number.0,
             kind,
             unordered: shared.unordered,
+            state,
             def: def.clone(),
             next_item: 0,
             sealed_last: None,
@@ -327,7 +339,8 @@ impl EventsWriter {
 
     /// Append an item: its start, end (the start for an instant), flags and payload. Items may come in any order of
     /// start, and none is too late: one starting before the newest sealed item goes to the backfill run, which takes
-    /// every item.
+    /// every item. On a state track the item is the track's state from then on: it is put at once, in write order, and
+    /// again at the start of each later piece.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);

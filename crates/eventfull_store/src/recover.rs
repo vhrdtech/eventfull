@@ -193,6 +193,13 @@ fn shared_chain(
         series: BTreeMap::new(),
         ids: d.tracks.values().map(|t| track_def_id(t).0).collect::<BTreeSet<_>>(),
         own_chains: 0,
+        // the newest record of each state events track: what a new piece puts again
+        states: d
+            .tracks
+            .values()
+            .filter(|t| matches!(t.kind, TrackKindOwned::Events(_)) && t.repeat.state().is_some())
+            .filter_map(|t| events.records(t.number.0).last().map(|r| (t.number.0, r.clone())))
+            .collect(),
     };
     if !open.is_empty() {
         // the resumed piece's item trees are not read back: the sealed items get a piece with trees of its own
@@ -221,6 +228,7 @@ fn shared_chain(
             live,
             backfill: None,
             unordered,
+            state: false,
         });
     }
     Ok(shared)

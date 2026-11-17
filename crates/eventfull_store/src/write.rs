@@ -220,6 +220,8 @@ pub(crate) struct Core {
     pub ids: BTreeSet<u64>,
     /// Series with a chain of their own
     pub own_chains: u32,
+    /// The item in force of each state events track, by number, as (tick, payload): put again in each new piece
+    pub states: BTreeMap<u32, (i64, Vec<u8>)>,
 }
 
 impl Core {
@@ -282,6 +284,17 @@ impl Core {
         for s in self.series.values_mut() {
             s.summaries.restart(&mut out, Some(s.next))?;
         }
+        for (track, (ticks, item)) in &self.states {
+            out.put(*track, *ticks, item)?;
+        }
+        Ok(())
+    }
+
+    /// Put `item` at `ticks` as the item in force of state events track `track` from then on.
+    pub fn put_state(&mut self, shared: &Shared, track: u32, ticks: i64, item: &[u8]) -> Result<(), StoreError> {
+        self.before_chunk(shared, track)?;
+        self.chain.out()?.put(track, ticks, item)?;
+        self.states.insert(track, (ticks, item.to_vec()));
         Ok(())
     }
 }
@@ -705,6 +718,7 @@ impl RunWriter {
             piece,
             trees: BTreeMap::new(),
             series: BTreeMap::new(),
+            states: BTreeMap::new(),
             ids: BTreeSet::new(),
             own_chains: 0,
         };
@@ -752,7 +766,7 @@ impl RunWriter {
         EventsWriter::add(&self.shared, def, Some(note))
     }
 
-    /// Add a series track and get its handle: ww_tape's definition of kind series (sticky, its sample type in the
+    /// Add a series track and get its handle: ww_tape's definition of kind series (state, its sample type in the
     /// definition), its first sample's tick, the codec of its sample columns and the chain it goes to. Without a codec,
     /// a series with a chain of its own stores its samples raw, in the device's format, so its chunks are read in place;
     /// one in the shared chain takes [default_codec](crate::default_codec). A track of floats gets a [StoreNote::FloatSeries]: fixed point

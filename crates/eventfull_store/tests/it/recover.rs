@@ -313,47 +313,34 @@ fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
 }
 
 #[test]
-fn a_recovered_backfill_run_keeps_its_newest_start_as_sticky() {
+fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let o = logged_options(&clock, 2);
-    let mut w = crate::common::W::new(RunWriter::create(root.path(), &crate::common::run_record(44), o.clone()).expect("create"));
-    w.add_clock(&crate::common::clock(crate::common::HOST, "host")).expect("clock");
-    let def = ww_tape::TrackDefOwned {
-        sticky: true,
-        ..crate::common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS)
+    let mut w = writer(root.path(), 44, o.clone());
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..crate::common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
     };
-    w.add_events_track(&def).expect("track");
-    for i in 0..120i64 {
-        // late items come with falling starts: the backfill run's last chunk holds its oldest ones
-        let s = if i % 3 == 2 { 1000 - i * 7 } else { 1000 + i * 10 };
-        w.push(1, Tick(s), Tick(s), 0, &[i as u8]).expect("push");
+    w.add_events_track(&state).expect("state track");
+    let mut newest = None;
+    for i in 0..60i64 {
+        w.push(1, Tick(i * 3), Tick(i * 3), 0, &[i as u8]).expect("push");
+        if i % 7 == 0 {
+            w.push(2, Tick(i * 3), Tick(i * 3), 0, &[i as u8, 7]).expect("put");
+            newest = Some((i * 3, vec![i as u8, 7]));
+        }
         clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
-    let snapshot = w.live().snapshot();
-    let b = snapshot.backfill.as_ref().expect("a backfill run");
-    let backfill = b.run;
-    let t = &b.tracks[&track_id()];
-    let newest = t
-        .items(None, &crate::live::cache())
-        .expect("items")
-        .items
-        .iter()
-        .map(|i| i.start)
-        .max()
-        .expect("late items");
-    let chunks: Vec<_> = t.sealed.iter().map(|c| (c.first_tick, c.last_tick)).collect();
-    assert!(chunks.last().is_some_and(|c| c.1 < newest), "the last sealed chunk is not the newest: {chunks:?}");
-    let main = w.dir().id();
+    let dir = w.dir().clone();
     drop(w);
-    for id in [main, backfill] {
-        RunWriter::recover(root.path(), id, &o).expect("recover");
-    }
-    let r = RunReader::open(&RunDir::new(root.path(), backfill), ReadMode::Prefix).expect("open");
-    assert_eq!(
-        r.events.described().sticky.get(&1).map(|s| s.0),
-        Some(newest),
-        "the newest start, as the writer keeps it"
-    );
+    let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    let id = eventfull_store::describe::track_def_id(&state);
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.state_at(id, Tick(i64::MAX)).map(|i| (i.start, i.payload)), newest);
+    // the piece the recovery wrote the open items to reads the state alone
+    let last = std::fs::read(&done.events.last().expect("a piece").path).expect("read");
+    let alone = eventfull_store::ChainReader::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
+    assert_eq!(alone.state_at(id, Tick(i64::MAX)).map(|i| (i.start, i.payload)), newest);
 }

@@ -103,7 +103,8 @@ pub enum Refused {
     TrackNumberTaken { number: u32 },
     /// No track of the kind the call is for has this number.
     UnknownTrack { number: u32 },
-    /// A track definition whose kind the call isn't for: a series given as events, or the other way.
+    /// A track definition whose kind the call isn't for: a series given as events, or the other way; or a state
+    /// events track of spans or with flags, which a state record can't hold.
     WrongKind { number: u32 },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },

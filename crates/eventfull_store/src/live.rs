@@ -829,7 +829,7 @@ mod tests {
             keys: Vec::new(),
             item: None,
             label: "t".into(),
-            sticky: false,
+            repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });

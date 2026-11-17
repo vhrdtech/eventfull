@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::{ChainRef, TrackId};
-use eventfull_time::TickSpan;
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::payloads::Payloads;
 use ww_tape::piece::ChainReport;
@@ -461,6 +461,10 @@ impl<P: PieceSources> ChainReader<P> {
         if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
+        if let Some(items) = self.state_items(track) {
+            let shown = |i: &EventItem| range.is_none_or(|r| i.start >= r.start().0 && i.start < r.end().0);
+            return Ok(ItemsRead { items: items.into_iter().filter(shown).collect(), stopped: None });
+        }
         let chunks = self.chunks(track);
         let ordered = chunks.windows(2).all(|w| matches!(w, [a, b] if a.last_tick <= b.first_tick));
         let by_start;
@@ -520,6 +524,37 @@ impl<P: PieceSources> ChainReader<P> {
         };
         items.block_bytes = buf.capacity();
         Ok(Ok(items))
+    }
+
+    /// The items of state events track `track` in write order, each the track's state from its start on; None for a
+    /// track that is not one. A record put again (a copy, or at a new piece's start) is the item once.
+    fn state_items(&self, track: TrackId) -> Option<Vec<EventItem>> {
+        let def = self.described.track_by_id(track)?;
+        if !matches!(def.kind, TrackKindOwned::Events(_)) || def.repeat.state().is_none() {
+            return None;
+        }
+        let mut items: Vec<EventItem> = Vec::new();
+        for (tick, payload) in self.records(def.number.0) {
+            if items.last().is_some_and(|l| l.start == *tick && l.payload == *payload) {
+                continue;
+            }
+            let ordinal = items.len() as u64;
+            items.push(EventItem {
+                ordinal,
+                start: *tick,
+                end: *tick,
+                flags: 0,
+                payload: payload.clone(),
+                suspect: false,
+            });
+        }
+        Some(items)
+    }
+
+    /// The item of state events track `track` in force at tick `at`: the newest one written whose start is at most
+    /// `at`. None when there is none, or the track is not a state events track.
+    pub fn state_at(&self, track: TrackId, at: Tick) -> Option<EventItem> {
+        self.state_items(track)?.into_iter().rev().find(|i| i.start <= at.0)
     }
 
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
