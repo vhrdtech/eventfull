@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-11-17
+
 ### Fixed
 
 - `ChainReader::samples` gives no samples of a chunk the series timeline refuses: damage, as before (CORE-76).
