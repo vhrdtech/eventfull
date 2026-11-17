@@ -12,6 +12,7 @@ mod live;
 mod livelog;
 mod procs;
 mod recover;
+mod repeating;
 mod round_trip;
 mod runs;
 mod salvage;

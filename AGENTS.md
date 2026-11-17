@@ -71,7 +71,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the
   timeline: layers merged on read, track states), `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part
-  streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join). Uses ww_tape's API, never its byte layouts.
+  streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p

@@ -32,6 +32,7 @@ pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
 pub mod recover;
+pub mod repeating;
 mod series;
 mod series_writer;
 mod sink;
@@ -60,6 +61,7 @@ pub use read::{
     ChainReader, ChunkRef, Damage, EventItem, ItemsRead, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, StateAt, SummaryNode,
     SummaryRead,
 };
+pub use repeating::{Repeat, RepeatOptions, find_repeats, write_repeats};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
