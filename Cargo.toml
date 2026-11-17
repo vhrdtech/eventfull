@@ -18,6 +18,7 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_store = { path = "crates/eventfull_store" }
 eventfull_time = { path = "crates/eventfull_time" }
+eventfull_view = { path = "crates/eventfull_view" }
 # Sibling repos by git, as wire_weaver takes them: shrink_wrap and exact_units from romixlab, ww_version from
 # ww_base, ww_tape from its own repo, the framework crates from wire_weaver. Cargo.lock pins each commit.
 shrink_wrap = { version = "0.2.0", git = "https://github.com/romixlab/shrink_wrap", default-features = false }

@@ -1,0 +1,96 @@
+//! Views sharing a context (API-1).
+
+use eventfull_time::{ClockKey, Tick};
+use eventfull_view::{LinkError, Selection, ViewContext, Viewport};
+
+use crate::{close, item, view};
+
+#[test]
+fn two_views_follow_one_context_both_ways() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(5.0, 2.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    assert!(close(b.window().start_s(), 0.0), "b joins a's window");
+
+    let vp = Viewport::new(800.0).expect("positive");
+    a.pan_px(400.0, vp).expect("pans");
+    a.set_cursor(Some(Tick(700_000_000)));
+    assert!(b.sync(), "b sees a change");
+    assert!(close(b.window().start_s(), 0.5));
+    assert_eq!(b.cursor(), Some(Tick(700_000_000)));
+    assert!(!b.sync(), "nothing new");
+
+    b.zoom(2.0).expect("zooms");
+    b.select(Selection::item(item(3, 1)));
+    b.set_hover(Some(item(3, 2)));
+    assert!(a.sync(), "and back");
+    assert!(close(a.window().span_s(), 0.5));
+    assert_eq!(a.selection().items(), &[item(3, 1)]);
+    assert_eq!(a.hover(), Some(item(3, 2)));
+}
+
+#[test]
+fn pinned_view_keeps_its_range_and_shares_the_cursor() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut overview = view(0.0, 100.0);
+    let mut detail = view(0.0, 1.0);
+    overview.set_pinned(true);
+    detail.link(&ctx).expect("same clock");
+    overview.link(&ctx).expect("same clock");
+    assert!(close(overview.window().span_s(), 100.0), "pinned at link time");
+
+    detail.zoom(10.0).expect("zooms");
+    detail.set_cursor(Some(Tick(42)));
+    assert!(overview.sync());
+    assert!(close(overview.window().span_s(), 100.0), "the pinned view keeps its range");
+    assert_eq!(overview.cursor(), Some(Tick(42)), "but shows the shared cursor");
+
+    overview.zoom(2.0).expect("zooms");
+    assert!(!detail.sync(), "a pinned view's window stays its own");
+    assert!(close(detail.window().span_s(), 0.1));
+
+    overview.set_pinned(false);
+    assert!(close(overview.window().span_s(), 0.1), "unpinned, it follows again");
+}
+
+#[test]
+fn version_moves_only_on_change() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    let v = ctx.version();
+    a.set_cursor(None);
+    assert_eq!(ctx.version(), v, "same value, no new version");
+    let host = ctx.update(|s| s.cursor = Some(Tick(9))).expect("same clock");
+    assert_eq!(host, v + 1);
+    assert!(a.sync());
+    assert_eq!(a.cursor(), Some(Tick(9)), "the host drives the view");
+    assert!(ctx.same(a.context().expect("linked")));
+}
+
+#[test]
+fn concurrent_writes_are_not_lost() {
+    // b changes the cursor; before b syncs, a writes the hover: b still takes a's change in
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    a.set_hover(Some(item(1, 1)));
+    b.set_cursor(Some(Tick(5)));
+    assert!(b.sync());
+    assert_eq!(b.hover(), Some(item(1, 1)));
+    assert!(a.sync());
+    assert_eq!(a.cursor(), Some(Tick(5)));
+}
+
+#[test]
+fn another_clock_does_not_link() {
+    let ctx = ViewContext::new(ClockKey(2));
+    let mut a = view(0.0, 1.0);
+    assert_eq!(a.link(&ctx), Err(LinkError::ClockMismatch { view: ClockKey(1), context: ClockKey(2) }));
+    let w = eventfull_view::Window::new(eventfull_time::AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 1.0).expect("valid");
+    assert!(ctx.update(|s| s.window = Some(w)).is_err(), "a window on another clock is refused");
+}

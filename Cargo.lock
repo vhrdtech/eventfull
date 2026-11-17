@@ -902,6 +902,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_view"
+version = "0.12.4"
+dependencies = [
+ "eventfull_core",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver_evolution",
+]
+
+[[package]]
 name = "exact_units"
 version = "0.1.0"
 source = "git+https://github.com/romixlab/exact_units#f2f368ee08afcf44dd51ad01fb36834ccf92e8f8"

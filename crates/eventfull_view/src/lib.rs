@@ -1,0 +1,30 @@
+//! The view model of eventfull, without egui: what a timeline view shows and where, apart from how it is drawn.
+//!
+//! - [ViewState]: one view's reference clock, visible [Window], cursor, hover, selection and pinned flag, with pure
+//!   pan, zoom, fit and focus, and pixel to tick conversion over a [Viewport].
+//! - [ViewContext]: shared by several views and the host (API-1). Linked views follow it both ways; a pinned view
+//!   keeps its own window but shares the cursor, hover and selection. A version counter tells a view it changed.
+//! - [Layout]: the saved layout (API-2) as wire_weaver types: rows by [TrackId](eventfull_core::TrackId), heights, hidden and pinned rows,
+//!   groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.
+//! - [rows]: the ordered row list from track identities and a layout, in identity order, grouped by path prefix,
+//!   with a lane group per clock that has no map path to the reference clock (TL-23).
+//! - [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.
+//! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
+//!
+//! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
+//! a saved snapshot.
+
+mod command;
+mod context;
+mod intent;
+mod layout;
+pub mod rows;
+mod state;
+mod window;
+
+pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
+pub use context::{Shared, ViewContext};
+pub use intent::{EditIntent, IntentError, OpStamp};
+pub use layout::{DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef};
+pub use state::{LinkError, Selection, ViewState};
+pub use window::{ViewSettings, Viewport, Window, WindowError};

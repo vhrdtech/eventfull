@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_view"
+description = "The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the saved layout: w0, the design line, as eventfull_core's; tests/it/evolution.rs checks it
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[dependencies]
+eventfull_core = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+exact_units = { workspace = true }
+wire_weaver_evolution = { workspace = true }
+
+[lints]
+workspace = true

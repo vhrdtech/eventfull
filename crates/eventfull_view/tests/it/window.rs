@@ -1,0 +1,76 @@
+//! Pan, zoom, fit and pixel conversion of one view.
+
+use eventfull_time::{AxisAnchor, ClockKey, Rounding, Tick};
+use eventfull_view::{Viewport, Window, WindowError};
+
+use crate::{close, ns, span, view};
+
+#[test]
+fn pixels_and_ticks_convert_both_ways() {
+    let v = view(0.0, 1.0);
+    let vp = Viewport::new(1000.0).expect("positive");
+    assert_eq!(v.tick_at_px(250.0, vp, Rounding::NearestEven), Ok(Tick(250_000_000)));
+    assert!(v.px_at_tick(Tick(750_000_000), vp).is_ok_and(|px| close(px, 750.0)));
+    assert_eq!(Viewport::new(0.0), None);
+    assert_eq!(Viewport::new(f64::NAN), None);
+}
+
+#[test]
+fn zoom_about_a_point_keeps_it_under_the_pointer() {
+    let mut v = view(0.0, 1.0);
+    let vp = Viewport::new(1000.0).expect("positive");
+    let before = v.tick_at_px(200.0, vp, Rounding::NearestEven);
+    v.zoom_about_px(200.0, 4.0, vp).expect("zooms");
+    assert!(close(v.window().span_s(), 0.25));
+    assert_eq!(v.tick_at_px(200.0, vp, Rounding::NearestEven), before);
+    v.pan_px(500.0, vp).expect("pans");
+    assert!(close(v.window().start_s(), 0.15 + 0.125));
+    assert_eq!(v.zoom_about_px(0.0, 0.0, vp), Err(WindowError::NotPositive));
+    assert_eq!(v.zoom(f64::NAN), Err(WindowError::NotFinite));
+}
+
+#[test]
+fn span_limits_hold() {
+    let mut v = view(0.0, 1.0);
+    v.zoom(1e30).expect("zooms");
+    assert!(close(v.window().span_s(), v.settings().span_min_s));
+    v.zoom(1e-40).expect("zooms");
+    assert!(close(v.window().span_s(), v.settings().span_max_s));
+}
+
+#[test]
+fn fit_and_focus() {
+    let mut v = view(0.0, 1.0);
+    v.fit(span(2_000_000_000, 3_000_000_000)).expect("fits");
+    let visible = v.visible().expect("in range");
+    assert!(visible.start() <= Tick(2_000_000_000) && visible.end() >= Tick(3_000_000_000));
+    assert!(close(v.window().span_s(), 1.1), "5 % margin each side");
+
+    let it = crate::item(1, 4);
+    v.focus(it, span(10_000_000_000, 10_000_000_100)).expect("focuses");
+    assert!(close(v.window().span_s(), 1.1), "a short item keeps the zoom");
+    assert_eq!(v.cursor(), Some(Tick(10_000_000_000)));
+    assert_eq!(v.selection().items(), &[it]);
+}
+
+#[test]
+fn far_windows_rebase_the_anchor() {
+    // a 10 ns window an hour in: the anchor moves to the window so f64 offsets stay exact
+    let hour = 3_600_000_000_000_i64;
+    let mut v = view(0.0, 1.0);
+    v.fit(span(hour, hour + 10)).expect("fits");
+    assert!(v.window().anchor().tick > Tick(0), "anchor moved");
+    let vp = Viewport::new(1000.0).expect("positive");
+    let px = v.px_at_tick(Tick(hour + 5), vp).expect("in range");
+    assert_eq!(v.tick_at_px(px, vp, Rounding::NearestEven), Ok(Tick(hour + 5)));
+}
+
+#[test]
+fn another_clock_is_refused() {
+    let w = Window::new(AxisAnchor::new(ClockKey(9), Tick(0)), 0.0, 1.0).expect("valid");
+    assert_eq!(
+        eventfull_view::ViewState::new(ns(), w).err(),
+        Some(WindowError::ClockMismatch { expected: ClockKey(1), got: ClockKey(9) })
+    );
+    assert_eq!(Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, -1.0), Err(WindowError::NotPositive));
+}

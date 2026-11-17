@@ -1,0 +1,211 @@
+//! The visible window: f64 seconds from an [AxisAnchor] on the reference clock, and its conversion to pixels.
+
+use core::fmt;
+
+use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
+
+/// Limits and steps of navigation, with defaults a host may change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewSettings {
+    /// The shortest visible span, in seconds.
+    pub span_min_s: f64,
+    /// The longest visible span, in seconds.
+    pub span_max_s: f64,
+    /// How much one zoom step scales the span.
+    pub zoom_step: f64,
+    /// Room left on each side when a view fits a range, as a fraction of the range.
+    pub fit_margin: f64,
+}
+
+impl Default for ViewSettings {
+    fn default() -> ViewSettings {
+        ViewSettings {
+            span_min_s: 1e-12,
+            span_max_s: 1e9,
+            zoom_step: 2.0,
+            fit_margin: 0.05,
+        }
+    }
+}
+
+/// The width a view draws its window in, in points: finite and above zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    width_px: f64,
+}
+
+impl Viewport {
+    /// A viewport `width_px` wide; `None` unless finite and above zero.
+    pub fn new(width_px: f64) -> Option<Viewport> {
+        (width_px.is_finite() && width_px > 0.0).then_some(Viewport { width_px })
+    }
+
+    /// The width in points.
+    pub fn width_px(&self) -> f64 {
+        self.width_px
+    }
+}
+
+/// Why a window or a move of it was refused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WindowError {
+    /// A value that is not finite: NaN or infinite.
+    NotFinite,
+    /// A span or a zoom factor that is not above zero.
+    NotPositive,
+    /// A window or tick on another clock than the view's reference clock.
+    ClockMismatch { expected: ClockKey, got: ClockKey },
+    /// A tick past what `i64` holds.
+    Overflow,
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WindowError::NotFinite => write!(f, "a window value is not finite"),
+            WindowError::NotPositive => write!(f, "a span or zoom factor is not above zero"),
+            WindowError::ClockMismatch { expected, got } => write!(f, "clock {} where the view counts clock {}", got.0, expected.0),
+            WindowError::Overflow => write!(f, "a tick past i64"),
+        }
+    }
+}
+
+impl core::error::Error for WindowError {}
+
+/// The visible window: `start_s` to `start_s + span_s` seconds from an anchor tick of the reference clock.
+///
+/// The anchor keeps f64 offsets precise: [Window::rebased] moves it to the window when it falls more than
+/// [ANCHOR_DISTANCE_SPANS_MAX](eventfull_time::ANCHOR_DISTANCE_SPANS_MAX) spans away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    anchor: AxisAnchor,
+    start_s: f64,
+    span_s: f64,
+}
+
+impl Window {
+    /// The window from `start_s` for `span_s` seconds after `anchor`.
+    pub fn new(anchor: AxisAnchor, start_s: f64, span_s: f64) -> Result<Window, WindowError> {
+        if !start_s.is_finite() || !span_s.is_finite() || !(start_s + span_s).is_finite() {
+            return Err(WindowError::NotFinite);
+        }
+        if span_s <= 0.0 {
+            return Err(WindowError::NotPositive);
+        }
+        Ok(Window { anchor, start_s, span_s })
+    }
+
+    /// The window showing exactly `span` of `clock`, anchored at its start; an instant is refused.
+    pub fn of_ticks(clock: &Clock, span: TickSpan) -> Result<Window, WindowError> {
+        let anchor = AxisAnchor::new(clock.key(), span.start());
+        let end = anchor.seconds(clock, span.end()).ok_or(WindowError::Overflow)?;
+        Window::new(anchor, 0.0, end)
+    }
+
+    /// The anchor offsets count from.
+    pub fn anchor(&self) -> AxisAnchor {
+        self.anchor
+    }
+
+    /// The reference clock.
+    pub fn clock(&self) -> ClockKey {
+        self.anchor.clock
+    }
+
+    /// Seconds from the anchor to the left edge.
+    pub fn start_s(&self) -> f64 {
+        self.start_s
+    }
+
+    /// The visible span in seconds.
+    pub fn span_s(&self) -> f64 {
+        self.span_s
+    }
+
+    /// Seconds from the anchor to the right edge.
+    pub fn end_s(&self) -> f64 {
+        self.start_s + self.span_s
+    }
+
+    /// Seconds from the anchor to the middle.
+    pub fn center_s(&self) -> f64 {
+        self.start_s + self.span_s / 2.0
+    }
+
+    /// Seconds from the anchor at `px` points from the left edge.
+    pub fn seconds_at_px(&self, px: f64, vp: Viewport) -> f64 {
+        self.start_s + px / vp.width_px * self.span_s
+    }
+
+    /// Points from the left edge at `s` seconds from the anchor.
+    pub fn px_at_seconds(&self, s: f64, vp: Viewport) -> f64 {
+        (s - self.start_s) / self.span_s * vp.width_px
+    }
+
+    /// Seconds from the anchor to `t` of `clock`.
+    pub fn seconds_of(&self, clock: &Clock, t: Tick) -> Result<f64, WindowError> {
+        self.check(clock)?;
+        self.anchor.seconds(clock, t).ok_or(WindowError::Overflow)
+    }
+
+    /// The tick of `clock` at `s` seconds from the anchor, rounded by `r`.
+    pub fn tick_at(&self, clock: &Clock, s: f64, r: Rounding) -> Result<Tick, WindowError> {
+        self.check(clock)?;
+        self.anchor.tick_at(clock, s, r).ok_or(WindowError::Overflow)
+    }
+
+    /// The ticks of `clock` the window covers, rounded outward.
+    pub fn visible(&self, clock: &Clock) -> Result<TickSpan, WindowError> {
+        let start = self.tick_at(clock, self.start_s, Rounding::Floor)?;
+        let end = self.tick_at(clock, self.end_s(), Rounding::Ceil)?;
+        TickSpan::new(start, end).ok_or(WindowError::NotPositive)
+    }
+
+    /// The same window with the anchor moved to its start when it sits too far away for f64 offsets.
+    pub fn rebased(&self, clock: &Clock) -> Result<Window, WindowError> {
+        let anchor = self.anchor.rebased(self.visible(clock)?);
+        if anchor == self.anchor {
+            return Ok(*self);
+        }
+        let moved = self.anchor.seconds(clock, anchor.tick).ok_or(WindowError::Overflow)?;
+        Window::new(anchor, self.start_s - moved, self.span_s)
+    }
+
+    /// The window moved by `ds` seconds.
+    pub fn panned(&self, ds: f64) -> Result<Window, WindowError> {
+        Window::new(self.anchor, self.start_s + ds, self.span_s)
+    }
+
+    /// The window scaled by `1 / factor` about `about_s`, which stays where it is on screen.
+    pub fn zoomed(&self, about_s: f64, factor: f64) -> Result<Window, WindowError> {
+        if !factor.is_finite() || !about_s.is_finite() {
+            return Err(WindowError::NotFinite);
+        }
+        if factor <= 0.0 {
+            return Err(WindowError::NotPositive);
+        }
+        Window::new(self.anchor, about_s - (about_s - self.start_s) / factor, self.span_s / factor)
+    }
+
+    /// The window centred on `center_s` with the same span.
+    pub fn centred(&self, center_s: f64) -> Result<Window, WindowError> {
+        Window::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
+    }
+
+    /// The window with its span held inside the settings' limits, about its middle.
+    pub(crate) fn limited(&self, settings: &ViewSettings) -> Result<Window, WindowError> {
+        let span = self.span_s.clamp(settings.span_min_s, settings.span_max_s);
+        if span == self.span_s {
+            return Ok(*self);
+        }
+        Window::new(self.anchor, self.center_s() - span / 2.0, span)
+    }
+
+    fn check(&self, clock: &Clock) -> Result<(), WindowError> {
+        if clock.key() == self.anchor.clock {
+            Ok(())
+        } else {
+            Err(WindowError::ClockMismatch { expected: self.anchor.clock, got: clock.key() })
+        }
+    }
+}

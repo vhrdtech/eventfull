@@ -1,0 +1,146 @@
+//! The saved layout (API-2): rows by track identity, groups, the reference clock and the zoom, as wire_weaver types.
+
+use shrink_wrap::prelude::*;
+
+use eventfull_core::TrackId;
+use eventfull_time::{ClockKey, TickSpan};
+
+/// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
+pub const DEPTH_DEFAULT: u8 = 4;
+
+/// One view's layout: what rows show in which order, how they group, and where the view looks.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Layout<'i> {
+    /// The name a person picks it by among [Layouts].
+    pub name: &'i str,
+    /// The clock the view's axis counts; none picks the first track's.
+    pub reference: Option<ClockKey>,
+    /// The visible window on the reference clock; none fits everything.
+    pub window: Option<TickSpan>,
+    /// Rows a person has placed or changed, in display order; tracks not listed follow in identity order.
+    pub rows: RefVec<'i, RowDef>,
+    /// Groups a person made, in order; a track sits in the first that names it.
+    pub groups: RefVec<'i, GroupDef<'i>>,
+    /// Groups shown folded, user groups and default ones alike.
+    pub collapsed: RefVec<'i, GroupKey<'i>>,
+    /// Levels of default groups made from the path prefix; 0 makes none.
+    pub depth_max: u8,
+}
+
+/// One row's settings, by the identity of its track.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct RowDef {
+    pub track: TrackId,
+    /// Height in points; none is the widget's default.
+    pub height: Option<u16>,
+    pub hidden: bool,
+    /// Kept at the top of its lane group, out of any group.
+    pub pinned: bool,
+}
+
+/// A group a person made: a name and its members.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct GroupDef<'i> {
+    pub name: &'i str,
+    pub members: RefVec<'i, TrackId>,
+}
+
+/// Which group: a default one by its path prefix, or one a person made by its name.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq), derive_owned(PartialOrd, Ord, Hash), ww_repr = u4)]
+pub enum GroupKey<'i> {
+    /// The readable path segments every member's path starts with.
+    Path {
+        segments: RefVec<'i, &'i str>,
+    },
+    User {
+        name: &'i str,
+    },
+}
+
+/// Named layouts of one capture or project, one of them in use.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Layouts<'i> {
+    pub active: &'i str,
+    pub layouts: RefVec<'i, Layout<'i>>,
+}
+
+impl RowDef {
+    /// A row with no settings changed.
+    pub fn new(track: TrackId) -> RowDef {
+        RowDef { track, height: None, hidden: false, pinned: false }
+    }
+}
+
+impl LayoutOwned {
+    /// An empty layout called `name`: identity order, default groups [DEPTH_DEFAULT] deep.
+    pub fn new(name: impl Into<String>) -> LayoutOwned {
+        LayoutOwned {
+            name: name.into(),
+            reference: None,
+            window: None,
+            rows: Vec::new(),
+            groups: Vec::new(),
+            collapsed: Vec::new(),
+            depth_max: DEPTH_DEFAULT,
+        }
+    }
+
+    /// The settings of `track`'s row, if any were saved.
+    pub fn row(&self, track: TrackId) -> Option<&RowDef> {
+        self.rows.iter().find(|r| r.track == track)
+    }
+
+    /// The settings of `track`'s row, added at the end of the order when missing.
+    pub fn row_mut(&mut self, track: TrackId) -> &mut RowDef {
+        let i = match self.rows.iter().position(|r| r.track == track) {
+            Some(i) => i,
+            None => {
+                self.rows.push(RowDef::new(track));
+                self.rows.len() - 1
+            }
+        };
+        self.rows.get_mut(i).expect("the index was found or just pushed")
+    }
+
+    /// Whether `key` is folded.
+    pub fn is_collapsed(&self, key: &GroupKeyOwned) -> bool {
+        self.collapsed.contains(key)
+    }
+
+    /// Folds or unfolds `key`; true when that changed anything.
+    pub fn set_collapsed(&mut self, key: &GroupKeyOwned, collapsed: bool) -> bool {
+        let at = self.collapsed.iter().position(|k| k == key);
+        match (at, collapsed) {
+            (None, true) => {
+                self.collapsed.push(key.clone());
+                self.collapsed.sort();
+                true
+            }
+            (Some(i), false) => {
+                self.collapsed.remove(i);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl LayoutsOwned {
+    /// The layout in use, if one has the active name.
+    pub fn active(&self) -> Option<&LayoutOwned> {
+        self.layouts.iter().find(|l| l.name == self.active)
+    }
+
+    /// The layout named `name`.
+    pub fn get(&self, name: &str) -> Option<&LayoutOwned> {
+        self.layouts.iter().find(|l| l.name == name)
+    }
+
+    /// Adds `layout`, or replaces the one with its name.
+    pub fn put(&mut self, layout: LayoutOwned) {
+        match self.layouts.iter_mut().find(|l| l.name == layout.name) {
+            Some(old) => *old = layout,
+            None => self.layouts.push(layout),
+        }
+    }
+}

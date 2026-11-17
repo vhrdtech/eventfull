@@ -1,0 +1,41 @@
+//! eventfull_view's tests: one binary, a module per part.
+
+mod commands;
+mod context;
+mod evolution;
+mod intents;
+mod layout;
+mod rows;
+mod window;
+
+use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_view::{ViewState, Window};
+use exact_units::Magnitude;
+
+/// The 1 ns host clock every view here counts.
+pub fn ns() -> Clock {
+    Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_owned()).expect("valid")
+}
+
+pub fn span(a: i64, b: i64) -> TickSpan {
+    TickSpan::new(Tick(a), Tick(b)).expect("ordered")
+}
+
+/// A view on [ns] showing `start_s` for `span_s` seconds after tick 0.
+pub fn view(start_s: f64, span_s: f64) -> ViewState {
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), start_s, span_s).expect("valid window");
+    ViewState::new(ns(), w).expect("same clock")
+}
+
+pub fn item(track: u64, ordinal: u64) -> ItemRef {
+    ItemRef {
+        run: RunId { record: [7; 16], nonce: 0 },
+        track: TrackId(track),
+        ordinal,
+    }
+}
+
+pub fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+}

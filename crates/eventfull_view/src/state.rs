@@ -1,0 +1,352 @@
+//! One view's state: reference clock, window, cursor, hover, selection, and its link to a shared context.
+
+use core::fmt;
+
+use eventfull_core::ItemRef;
+use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
+
+use crate::context::{Shared, ViewContext};
+use crate::window::{ViewSettings, Viewport, Window, WindowError};
+
+/// Selected items and a selected range on the reference clock.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Selection {
+    items: Vec<ItemRef>,
+    range: Option<TickSpan>,
+}
+
+impl Selection {
+    /// A selection of `items`, kept sorted and unique, and `range`.
+    pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Selection {
+        let mut items: Vec<ItemRef> = items.into_iter().collect();
+        items.sort_unstable();
+        items.dedup();
+        Selection { items, range }
+    }
+
+    /// One item.
+    pub fn item(item: ItemRef) -> Selection {
+        Selection { items: vec![item], range: None }
+    }
+
+    /// A range alone.
+    pub fn range_only(range: TickSpan) -> Selection {
+        Selection { items: Vec::new(), range: Some(range) }
+    }
+
+    /// The selected items, sorted.
+    pub fn items(&self) -> &[ItemRef] {
+        &self.items
+    }
+
+    /// The selected range.
+    pub fn range(&self) -> Option<TickSpan> {
+        self.range
+    }
+
+    /// Whether nothing is selected.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.range.is_none()
+    }
+}
+
+/// Why a view could not link to a context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkError {
+    /// The context counts another clock than the view's reference clock.
+    ClockMismatch { view: ClockKey, context: ClockKey },
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkError::ClockMismatch { view, context } => {
+                write!(f, "the view counts clock {} and the context clock {}", view.0, context.0)
+            }
+        }
+    }
+}
+
+impl core::error::Error for LinkError {}
+
+/// One view's state, outside the widget: the widget takes `&mut ViewState` each frame.
+///
+/// Linked to a [ViewContext], every change of the cursor, hover, selection or window goes to the context too, and
+/// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways.
+#[derive(Debug, Clone)]
+pub struct ViewState {
+    clock: Clock,
+    settings: ViewSettings,
+    window: Window,
+    cursor: Option<Tick>,
+    hover: Option<ItemRef>,
+    selection: Selection,
+    pinned: bool,
+    link: Option<Link>,
+}
+
+#[derive(Debug, Clone)]
+struct Link {
+    ctx: ViewContext,
+    /// The context version this view has taken in.
+    seen: u64,
+}
+
+impl ViewState {
+    /// A view on the reference clock `clock`, showing `window`, with default settings.
+    pub fn new(clock: Clock, window: Window) -> Result<ViewState, WindowError> {
+        let mut v = ViewState {
+            window: Window::new(window.anchor(), 0.0, 1.0)?,
+            clock,
+            settings: ViewSettings::default(),
+            cursor: None,
+            hover: None,
+            selection: Selection::default(),
+            pinned: false,
+            link: None,
+        };
+        v.set_window(window)?;
+        Ok(v)
+    }
+
+    /// The reference clock.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// The navigation limits and steps.
+    pub fn settings(&self) -> &ViewSettings {
+        &self.settings
+    }
+
+    /// The visible window.
+    pub fn window(&self) -> Window {
+        self.window
+    }
+
+    /// The cursor (playhead) on the reference clock.
+    pub fn cursor(&self) -> Option<Tick> {
+        self.cursor
+    }
+
+    /// The item under the pointer.
+    pub fn hover(&self) -> Option<ItemRef> {
+        self.hover
+    }
+
+    /// The selection.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Whether the view keeps its own window while linked.
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// The context this view is linked to.
+    pub fn context(&self) -> Option<&ViewContext> {
+        self.link.as_ref().map(|l| &l.ctx)
+    }
+
+    /// Changes the navigation settings; the window keeps inside the new limits.
+    pub fn set_settings(&mut self, settings: ViewSettings) -> Result<(), WindowError> {
+        self.settings = settings;
+        self.set_window(self.window)
+    }
+
+    /// Shows `window`, its span held inside the limits.
+    pub fn set_window(&mut self, window: Window) -> Result<(), WindowError> {
+        if window.clock() != self.clock.key() {
+            return Err(WindowError::ClockMismatch { expected: self.clock.key(), got: window.clock() });
+        }
+        let w = window.limited(&self.settings)?.rebased(&self.clock)?;
+        self.window = w;
+        if !self.pinned {
+            self.push(|s| s.window = Some(w));
+        }
+        Ok(())
+    }
+
+    /// Moves the window by `dx_px` points: a positive move shows later time.
+    pub fn pan_px(&mut self, dx_px: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.set_window(self.window.panned(dx_px / vp.width_px() * self.window.span_s())?)
+    }
+
+    /// Zooms in by `factor` (out below 1) about `px` points from the left edge, which stays put.
+    pub fn zoom_about_px(&mut self, px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.zoom_about_s(self.window.seconds_at_px(px, vp), factor)
+    }
+
+    /// Zooms in by `factor` (out below 1) about the middle.
+    pub fn zoom(&mut self, factor: f64) -> Result<(), WindowError> {
+        self.zoom_about_s(self.window.center_s(), factor)
+    }
+
+    /// Zooms by `factor` about `about_s`, the factor cut so the span lands inside the limits: a clamp after the
+    /// zoom would lose the window's place to rounding at extreme factors.
+    fn zoom_about_s(&mut self, about_s: f64, factor: f64) -> Result<(), WindowError> {
+        let w = self.window.zoomed(about_s, factor)?;
+        let span = w.span_s().clamp(self.settings.span_min_s, self.settings.span_max_s);
+        self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
+    }
+
+    /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
+    pub fn fit(&mut self, span: TickSpan) -> Result<(), WindowError> {
+        if span.is_instant() {
+            return self.centre_on(span.start());
+        }
+        let w = Window::of_ticks(&self.clock, span)?;
+        let margin = w.span_s() * self.settings.fit_margin;
+        self.set_window(Window::new(w.anchor(), -margin, w.span_s() + 2.0 * margin)?)
+    }
+
+    /// Centres the window on `t`, keeping the zoom.
+    pub fn centre_on(&mut self, t: Tick) -> Result<(), WindowError> {
+        let s = self.window.seconds_of(&self.clock, t)?;
+        self.set_window(self.window.centred(s)?)
+    }
+
+    /// Puts the cursor on `t` and centres the window there.
+    pub fn go_to(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.centre_on(t)?;
+        self.set_cursor(Some(t));
+        Ok(())
+    }
+
+    /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
+    /// current zoom, or fitted when it is longer than the window.
+    pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
+        let start = self.window.seconds_of(&self.clock, span.start())?;
+        let end = self.window.seconds_of(&self.clock, span.end())?;
+        if end - start > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin) {
+            self.fit(span)?;
+        } else {
+            self.set_window(self.window.centred((start + end) / 2.0)?)?;
+        }
+        self.select(Selection::item(item));
+        self.set_cursor(Some(span.start()));
+        Ok(())
+    }
+
+    /// The tick at `px` points from the left edge, rounded by `r`.
+    pub fn tick_at_px(&self, px: f64, vp: Viewport, r: Rounding) -> Result<Tick, WindowError> {
+        self.window.tick_at(&self.clock, self.window.seconds_at_px(px, vp), r)
+    }
+
+    /// Points from the left edge at tick `t`.
+    pub fn px_at_tick(&self, t: Tick, vp: Viewport) -> Result<f64, WindowError> {
+        Ok(self.window.px_at_seconds(self.window.seconds_of(&self.clock, t)?, vp))
+    }
+
+    /// The ticks the window covers, rounded outward.
+    pub fn visible(&self) -> Result<TickSpan, WindowError> {
+        self.window.visible(&self.clock)
+    }
+
+    /// Sets the cursor.
+    pub fn set_cursor(&mut self, cursor: Option<Tick>) {
+        self.cursor = cursor;
+        self.push(|s| s.cursor = cursor);
+    }
+
+    /// Sets the hovered item.
+    pub fn set_hover(&mut self, hover: Option<ItemRef>) {
+        self.hover = hover;
+        self.push(|s| s.hover = hover);
+    }
+
+    /// Sets the selection.
+    pub fn select(&mut self, selection: Selection) {
+        self.selection = selection.clone();
+        self.push(|s| s.selection = selection);
+    }
+
+    /// Pins the view to its own window, or unpins it to follow the context's again.
+    pub fn set_pinned(&mut self, pinned: bool) {
+        let was = self.pinned;
+        self.pinned = pinned;
+        if was
+            && !pinned
+            && let Some(l) = &self.link
+        {
+            match l.ctx.get().1.window {
+                Some(w) => self.window = w,
+                None => {
+                    let w = self.window;
+                    self.push(|s| s.window = Some(w));
+                }
+            }
+        }
+    }
+
+    /// Links the view to `ctx`, replacing a link it had. The context's state wins where it has one; a context
+    /// nobody changed yet takes the view's.
+    pub fn link(&mut self, ctx: &ViewContext) -> Result<(), LinkError> {
+        if ctx.clock() != self.clock.key() {
+            return Err(LinkError::ClockMismatch { view: self.clock.key(), context: ctx.clock() });
+        }
+        let (version, shared) = ctx.get();
+        self.link = Some(Link { ctx: ctx.clone(), seen: version });
+        if version == 0 {
+            let mine = self.shared();
+            self.push(|s| *s = mine);
+        } else {
+            let has_window = shared.window.is_some();
+            self.adopt(shared);
+            if !self.pinned && !has_window {
+                let w = self.window;
+                self.push(|s| s.window = Some(w));
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the link; the view keeps what it shows.
+    pub fn unlink(&mut self) {
+        self.link = None;
+    }
+
+    /// Takes in what others changed in the context since the last call; true when anything did, so the widget
+    /// repaints.
+    pub fn sync(&mut self) -> bool {
+        let Some(l) = &self.link else { return false };
+        let (version, shared) = l.ctx.get();
+        if version == l.seen {
+            return false;
+        }
+        self.adopt(shared);
+        if let Some(l) = &mut self.link {
+            l.seen = version;
+        }
+        true
+    }
+
+    fn adopt(&mut self, s: Shared) {
+        self.cursor = s.cursor;
+        self.hover = s.hover;
+        self.selection = s.selection;
+        if !self.pinned
+            && let Some(w) = s.window
+        {
+            self.window = w;
+        }
+    }
+
+    fn shared(&self) -> Shared {
+        Shared {
+            cursor: self.cursor,
+            hover: self.hover,
+            selection: self.selection.clone(),
+            window: (!self.pinned).then_some(self.window),
+        }
+    }
+
+    fn push(&mut self, f: impl FnOnce(&mut Shared)) {
+        let Some(l) = &mut self.link else { return };
+        let (version, current) = l.ctx.push(l.seen, f);
+        if current {
+            l.seen = version;
+        }
+    }
+}

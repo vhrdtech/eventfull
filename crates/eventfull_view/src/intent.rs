@@ -1,0 +1,140 @@
+//! Edits a person makes in a view, turned into `eventfull_core` ops with their inverses.
+//!
+//! Places are on the clock of the anchor, never on the view's reference clock: the widget converts a drag through
+//! the clock maps before it makes an intent.
+
+use core::fmt;
+
+use eventfull_core::{
+    API_HASH, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpId, OpKindOwned, OpOwned, Place, Tick, TickSpan, TypeRefOwned,
+    TypedItemOwned, UserItemOwned, crate_version,
+};
+use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
+
+/// An edit of user items.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditIntent {
+    /// A new marker at the anchor's place.
+    CreateMarker {
+        anchor: AnchorOwned,
+        marker: MarkerOwned,
+    },
+    /// A new label on the anchor's place or item.
+    Label {
+        anchor: AnchorOwned,
+        label: LabelOwned,
+    },
+    /// `item` moved to `to`, a place of the same kind on its anchor's clock. It no longer sits on an exact derived
+    /// item, so the anchor's `item` and `field` are dropped; its track stays.
+    Move {
+        item: UserItemOwned,
+        to: Place,
+    },
+    /// A span item given a new span on its anchor's clock.
+    Resize {
+        item: UserItemOwned,
+        span: TickSpan,
+    },
+    Delete {
+        item: UserItemOwned,
+    },
+}
+
+/// What the store's session gives a new op: its id, Lamport clock and wall time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpStamp {
+    pub id: OpId,
+    pub lamport: u64,
+    pub wall: Tick,
+}
+
+/// Why an intent makes no op.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntentError {
+    /// A move from a tick to a span or back; a span's length changes by [EditIntent::Resize].
+    PlaceKind,
+    /// A resize of an item placed at a tick.
+    NotASpan,
+    /// The payload did not encode.
+    Encode(ShrinkWrapError),
+}
+
+impl fmt::Display for IntentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IntentError::PlaceKind => write!(f, "a move keeps a tick a tick and a span a span"),
+            IntentError::NotASpan => write!(f, "only a span item resizes"),
+            IntentError::Encode(e) => write!(f, "encoding the payload: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for IntentError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            IntentError::Encode(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl EditIntent {
+    /// The changes this intent makes and the changes that undo it; a new item takes the id `id`.
+    pub fn changes(&self, id: OpId) -> Result<(Vec<ChangeOwned>, Vec<ChangeOwned>), IntentError> {
+        let created = |anchor: &AnchorOwned, payload: TypedItemOwned| {
+            let item = UserItemOwned { id, anchor: anchor.clone(), payload, based_on: None };
+            (vec![ChangeOwned::PutItem(item)], vec![ChangeOwned::DeleteItem { id }])
+        };
+        Ok(match self {
+            EditIntent::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
+            EditIntent::Label { anchor, label } => created(anchor, typed("Label", label)?),
+            EditIntent::Move { item, to } => {
+                let same_kind = matches!((item.anchor.place, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
+                if !same_kind {
+                    return Err(IntentError::PlaceKind);
+                }
+                let mut moved = item.clone();
+                moved.anchor.place = *to;
+                moved.anchor.item = None;
+                moved.anchor.field.clear();
+                replaced(item, moved)
+            }
+            EditIntent::Resize { item, span } => {
+                if !matches!(item.anchor.place, Place::Span(_)) {
+                    return Err(IntentError::NotASpan);
+                }
+                let mut resized = item.clone();
+                resized.anchor.place = Place::Span(*span);
+                replaced(item, resized)
+            }
+            EditIntent::Delete { item } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
+        })
+    }
+
+    /// The op of this intent, stamped by `stamp`.
+    pub fn into_op(&self, stamp: OpStamp) -> Result<OpOwned, IntentError> {
+        let (changes, inverse) = self.changes(stamp.id)?;
+        Ok(OpOwned {
+            id: stamp.id,
+            lamport: stamp.lamport,
+            wall: stamp.wall,
+            kind: OpKindOwned::Apply { changes },
+            inverse,
+        })
+    }
+}
+
+fn replaced(old: &UserItemOwned, new: UserItemOwned) -> (Vec<ChangeOwned>, Vec<ChangeOwned>) {
+    (vec![ChangeOwned::PutItem(new)], vec![ChangeOwned::PutItem(old.clone())])
+}
+
+/// `value`, a type of eventfull_core at `path`, as a typed item.
+fn typed(path: &str, value: &impl SerializeShrinkWrapOwned) -> Result<TypedItemOwned, IntentError> {
+    let value = value.to_ww_bytes_owned().map_err(IntentError::Encode)?;
+    let ty = TypeRefOwned {
+        bundle: API_HASH.to_vec(),
+        krate: crate_version().make_owned(),
+        path: path.to_owned(),
+    };
+    Ok(TypedItemOwned { ty, value })
+}
