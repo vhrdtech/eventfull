@@ -236,3 +236,59 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
     assert_eq!(at(70), Some(b"b".to_vec()));
     assert_eq!(at(10), None);
 }
+
+#[test]
+fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 1;
+    o.window = 0;
+    o.embed_bundles = false;
+    // a small piece: states, definitions and the run's typed items fill it within a few rounds
+    o.index.state_entries_max = 48;
+    let mut w = common::start(root.path(), 16, o);
+    let rx = common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS);
+    let state = ww_tape::TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::STATE,
+        ..common::track(2, 1, "mode", "m", eventfull_core::EventsDef::INSTANTS)
+    };
+    w.add_events_track(&rx).expect("track");
+    w.add_events_track(&state).expect("state track");
+    let slow = exact_units::Ratio64::new(1_000_000_000, 1).expect("positive");
+    for k in 0..24u32 {
+        let t = eventfull_time::Tick(i64::from(k));
+        w.push(2, t, t, 0, &k.to_le_bytes()).expect("put");
+        // float series in the shared chain, no data between: each adds a note and a manifest entry, typed items put
+        // with no chunk to check the room before them
+        for j in 0..1 {
+            let n = 100 + k + j;
+            let shape = ww_tape::SampleShape::scalar(ww_tape::Element::F32);
+            let f = crate::series::series_track(n, 1, &format!("f{n}"), shape, slow, exact_units::Magnitude::ONE);
+            w.add_series_track(&f, t, eventfull_store::default_codec(ww_tape::Element::F32)).expect("series");
+        }
+        w.push(1, t, t, 0, &[k as u8]).expect("push");
+    }
+    let snapshot = w.live().snapshot();
+    let done = w.finish().expect("finish");
+    assert!(done.events.len() > 1, "{} pieces", done.events.len());
+    // the run names the piece each chunk is in: a chunk block starts at its offset there
+    for c in snapshot.tracks[&eventfull_store::describe::track_def_id(&rx)].sealed.iter() {
+        let f = done
+            .events
+            .iter()
+            .find(|f| f.path.ends_with(ww_tape::piece::piece_name(c.piece.seq)))
+            .expect("its piece");
+        let bytes = std::fs::read(&f.path).expect("read");
+        let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
+        let at = t.entries(0).expect("entries").into_iter().find(|e| e.offset == c.offset).map(|e| e.kind);
+        assert_eq!(at, Some(ww_tape::BlockKind::Events), "piece {} offset {}", c.piece.seq, c.offset);
+    }
+    // each piece reads alone: the state in force and the run's items in it
+    let id = eventfull_store::describe::track_def_id(&state);
+    for f in &done.events {
+        let alone = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("a piece");
+        assert!(alone.damage().is_empty(), "{:?}", alone.damage());
+        assert!(alone.described().run.is_some(), "{}: the run record", f.path.display());
+        assert!(alone.state_at(id, eventfull_time::Tick(i64::MAX)).is_some(), "{}: the state", f.path.display());
+    }
+}

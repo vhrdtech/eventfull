@@ -126,20 +126,19 @@ impl SeriesTrack {
         Ok(())
     }
 
-    /// Before a chunk of the own chain: a cut when due (summaries ended in the old piece, started in the new), and
-    /// what the run added since the chain last took it.
+    /// Before a chunk or a segment of the own chain: a cut when due (summaries ended in the old piece, started in the
+    /// new), then what the run added since the chain last took it. Every cut of an own chain is made here.
     fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
         let number = self.number;
         let own = self.own.as_mut().expect("called for a series with its own chain");
-        Self::sync_own(&mut own.chain, shared)?;
-        if own.chain.cut_due(number, shared.describe_len.load(Ordering::Acquire)) {
+        if own.chain.cut_due(Some(number), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             own.chain.cut()?;
             Self::sync_own(&mut own.chain, shared)?;
             own.summaries.restart(&mut own.chain.out()?, Some(next))?;
         }
-        Ok(())
+        Self::sync_own(&mut own.chain, shared)
     }
 
     /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
@@ -228,14 +227,17 @@ impl SeriesTrack {
         self.timeline.push(s).map_err(|e| StoreError::Codec(CodecError::Series(e)))?;
         let start = self.start_at(self.next_index);
         // the segment is the track's state from its first sample on: put now, and again before each chunk
-        if let Some(own) = self.own.as_mut() {
-            Self::sync_own(&mut own.chain, shared)?;
+        if self.own.is_some() {
+            self.before_own_chunk(shared)?;
+            let own = self.own.as_mut().expect("checked above");
             let mut out = own.chain.out()?;
             put_segment(&mut out, self.number, self.period, &s)?;
             own.summaries.segment(&mut out, s, start)?;
         } else {
             let mut core = shared.core();
             core.flush_describe()?;
+            // the track's definitions are held once taken: room for them and the segment
+            core.make_room(Some(self.number))?;
             let core = &mut *core;
             let mut out = core.chain.out()?;
             put_segment(&mut out, self.number, self.period, &s)?;
@@ -392,7 +394,10 @@ impl SeriesWriter {
             let mut core = shared.core();
             shared.add_track(&mut core, def, scope, note)?;
             let core = &mut *core;
-            let written = core.flush_describe().and_then(|()| put_segment(&mut core.chain.out()?, number, t.period, &first));
+            let written = core
+                .flush_describe()
+                .and_then(|()| core.make_room(Some(number)))
+                .and_then(|()| put_segment(&mut core.chain.out()?, number, t.period, &first));
             match written {
                 Ok(()) => {
                     core.series

@@ -16,6 +16,9 @@ use crate::error::StoreError;
 use crate::sink::{Out, Sinks};
 use crate::write::RunOptions;
 
+/// Puts beside a sync and a record's definitions that [Chain::cut_due] leaves room for: a segment, an abort reason.
+const PUTS_MARGIN: usize = 4;
+
 /// One chain of tape pieces: the piece being written and those before it, and the definitions they need.
 pub(crate) struct Chain {
     pub(crate) scope: Scope,
@@ -135,17 +138,20 @@ impl Chain {
         self.pieces.as_ref().map_or(0, PieceChain::seq)
     }
 
-    /// Whether the cut policy says the current piece is full, or it has no room for the state entries of a chunk of
-    /// track `track` and what [Self::sync] of a describe state of `describe_len` additions puts before it: checked
-    /// before a chunk.
-    pub(crate) fn cut_due(&mut self, track: u32, describe_len: usize) -> bool {
-        // each addition makes at most one typed item, the manifest at most one more
+    /// Whether the cut policy says the current piece is full, or it may have no room for the state entries of what
+    /// comes next: [Self::sync] of a describe state of `describe_len` additions, the definitions a record of track
+    /// `track` needs, and a few puts. Checked before every write, so that every cut is the run's own: ww_tape is never
+    /// left to cut a piece inside a call.
+    pub(crate) fn cut_due(&mut self, track: Option<u32>, describe_len: usize) -> bool {
+        // each addition not taken yet makes at most one typed item; a piece without the run's items gets them all,
+        // at most one per addition and the manifest
         let items = if self.items_in == Some(self.seq()) {
-            self.items.len()
+            self.items.len().saturating_add(describe_len.saturating_sub(self.seen))
         } else {
             describe_len.saturating_add(1)
         };
-        let puts = self.defs.needs(track).len().saturating_add(1).saturating_add(items);
+        let needs = track.map_or(0, |t| self.defs.needs(t).len());
+        let puts = items.saturating_add(needs).saturating_add(PUTS_MARGIN);
         let entries_max = self.state_entries_max;
         let Some(pieces) = self.pieces.as_mut() else { return false };
         if pieces.cut_due() {
@@ -185,15 +191,15 @@ impl Chain {
             self.items.clear();
             describe.whole_items(self.scope)?
         };
-        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        // the piece's own writer, which never cuts: the caller made room ([Self::cut_due])
+        let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
         for bytes in &items {
             let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? else {
                 return Err(StoreError::Describe(DescribeError::Unknown));
             };
-            pieces.put_item(&self.defs, &item)?;
+            w.put_item(&self.defs, &item)?;
         }
-        // a put may cut a piece that has no room left: the new one gets the run's items at the next sync
-        self.items_in = (pieces.seq() == seq).then_some(seq);
+        self.items_in = Some(seq);
         Ok(())
     }
 

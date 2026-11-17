@@ -17,7 +17,7 @@ fn period_48k() -> Ratio64 {
     Ratio64::new(62_500, 3).expect("positive")
 }
 
-fn series_track(number: u32, clock: u32, label: &str, shape: SampleShape, period: Ratio64, scale: Magnitude) -> TrackDefOwned {
+pub(crate) fn series_track(number: u32, clock: u32, label: &str, shape: SampleShape, period: Ratio64, scale: Magnitude) -> TrackDefOwned {
     let stats = SeriesStats::all(shape.element);
     TrackDefOwned {
         repeat: ww_tape::TrackRepeat::STATE,

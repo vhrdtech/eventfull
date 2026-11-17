@@ -231,13 +231,24 @@ impl Core {
         if !self.chain.describe_due(self.describe.len()) {
             return Ok(());
         }
+        self.make_room(None)?;
         self.chain.sync(&self.describe)
+    }
+
+    /// Cut when the piece is full or may have no room for the puts of a write of track `track` (or of none): every
+    /// cut of the shared chain is [Self::cut].
+    pub fn make_room(&mut self, track: Option<u32>) -> Result<(), StoreError> {
+        if self.chain.cut_due(track, self.describe.len()) {
+            self.cut()?;
+        }
+        Ok(())
     }
 
     /// Write the live log's waiting records, the definitions taken first: a reader knows a track before its items.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
         if taken.bytes() > 0 {
+            self.make_room(None)?;
             self.flush_describe()?;
         }
         taken.flush(&mut self.chain.out()?, log.now)
@@ -248,14 +259,11 @@ impl Core {
         if self.chain.is_ended() {
             return Err(StoreError::Refused(Refused::Ended));
         }
+        self.make_room(Some(track))?;
         if let Some(log) = shared.log_at() {
             self.write_log(&log)?;
         }
-        self.flush_describe()?;
-        if self.chain.cut_due(track, self.describe.len()) {
-            self.cut()?;
-        }
-        Ok(())
+        self.flush_describe()
     }
 
     /// End every item tree and the summaries of every shared series in the current piece.
@@ -623,6 +631,8 @@ impl Shared {
             }
         }
         let mut core = self.core();
+        // the last cut, before the summaries end: what follows fits the piece
+        core.make_room(None)?;
         if let Some(log) = self.log_at() {
             core.write_log(&log)?;
         }
@@ -630,7 +640,8 @@ impl Shared {
         if let Some(reason) = reason {
             core.describe.add_abort(reason)?;
         }
-        core.flush_describe()?;
+        let c = &mut *core;
+        c.chain.sync(&c.describe)?;
         let mut series = BTreeMap::new();
         for t in own {
             let id = TrackId(t.id);
