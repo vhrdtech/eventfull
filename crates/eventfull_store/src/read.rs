@@ -45,8 +45,8 @@ mod events;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
-pub(crate) use events::{Entry, Fetch, Fetched};
-pub use events::{EventReads, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
+pub(crate) use events::{Entry, Fetch, Fetched, OpenItems};
+pub use events::{EventReads, EventSummary, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
@@ -505,18 +505,23 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// Reads of events track `track` on its packed chunks ([EventReads]), with the items of the live log past its
-    /// last chunk ([Self::unsealed]) after them; a state track's items are all open items. Refuses a track whose
-    /// chunks overlap in time (a backfill run's).
+    /// last chunk ([Self::unsealed]) after them; a state track's items are all open items, those a lost block of puts
+    /// may hide suspect. Refuses a track of another kind, and a track whose chunks overlap in time (a backfill run's).
+    /// A chunk that doesn't read is [StoreError::Damaged] for the queries that reach it, in either [ReadMode]: unlike
+    /// [Self::items], a [ReadMode::Prefix] read doesn't stop there (see [EventReads]).
     pub fn event_reads(&self, track: TrackId) -> Result<EventReads<'_>, StoreError>
     where
         P: Sync,
     {
-        if !self.knows(track) {
+        if self.described.track_by_id(track).is_some() {
+            self.events_number(track)?;
+        } else if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
-        if let Some((open, _)) = self.state_part(track) {
+        if let Some((open, suspect)) = self.state_part(track) {
             let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
-            return EventReads::new(track, Vec::new(), fetch, Arc::new(open), 0, false);
+            let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
+            return EventReads::new(track, Vec::new(), fetch, open, false);
         }
         let chunks = self.chunks(track);
         let dir = chunks
@@ -546,7 +551,8 @@ impl<P: PieceSources> ChainReader<P> {
             src.read_at(c.offset, &mut buf).map_err(source_err)?;
             Ok(Fetched::Bytes(Arc::from(buf)))
         });
-        EventReads::new(track, dir, fetch, Arc::new(open), open_first, self.mode == ReadMode::Salvage)
+        let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
+        EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

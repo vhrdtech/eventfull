@@ -321,9 +321,11 @@ impl LogReader {
     }
 
     /// The logged items of track `track` (kind `kind`) not in a chunk, sorted as the writer's open chunk, and the
-    /// ordinal of the first; None when its log is off and empty. Records that don't decode are left out.
+    /// ordinal of the first; None when its log is off and empty, or when its base can't number its items (past
+    /// u64, damage). Records that don't decode are left out.
     pub fn open(&self, track: u32, kind: EventsDef) -> Option<(u64, OpenChunk)> {
         let t = self.tracks.get(&track).filter(|t| !t.items.is_empty())?;
+        t.base.checked_add(t.items.len() as u64)?;
         let mut items: Vec<&(i64, Vec<u8>)> = t.items.iter().collect();
         items.sort_by_key(|(start, _)| *start);
         let mut open = OpenChunk::default();
@@ -390,6 +392,17 @@ mod tests {
         assert_eq!(starts(&log), [1, 2], "an item after the switch is not taken");
         log.chunk(1, 0, 1);
         assert_eq!(starts(&log), []);
+        assert_eq!(log.open(1, KIND), None);
+    }
+
+    /// A base from the file that can't number its items gives no open items: their ordinals would pass u64.
+    #[test]
+    fn a_base_that_cannot_number_the_items_gives_none() {
+        let mut log = LogReader::default();
+        on(&mut log, u64::MAX - 1);
+        log.record(1, 1, &item(1, 0));
+        assert_eq!(starts(&log), [1], "one item numbered u64::MAX - 1");
+        log.record(1, 2, &item(2, 0));
         assert_eq!(log.open(1, KIND), None);
     }
 

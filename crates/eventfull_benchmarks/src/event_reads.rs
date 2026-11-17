@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Workload;
+use eventfull_store::EventSummary;
 use eventfull_store::{ChainReader, ReadMode, RunOptions, RunWriter, tree_node_items};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
@@ -181,7 +182,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
                 for i in a + 1..b {
                     want.merge(&EventNode::item(starts[i], ends[i], flags_of(i)));
                 }
-                assert_eq!(node.node, want, "{label}: level {level} node at {a}");
+                assert_eq!(node.node, EventSummary::from(want), "{label}: level {level} node at {a}");
                 assert_eq!(node.items, (*per).min(n as u64 - node.first_item));
             }
             assert_eq!(Some(*per), tree_node_items(*level));

@@ -8,9 +8,17 @@
 //! and kept parsed while the reads live, up to a byte budget; past it a chunk is parsed for the call and let go.
 //!
 //! Item numbers are the track's ordinals: a chunk's items are numbered from its first item, the open items after
-//! the last sealed one. Ordinals that no chunk holds (damage a reader passed over) are skipped by iteration and
-//! give None from [EventReads::get]. Reads need a track whose chunks follow each other in time, as a run's own
-//! tracks do; a backfill run's track, whose chunks overlap, is read with the timeline's [Cursor](crate::Cursor).
+//! the last sealed one. Ordinals that no chunk holds (chunks a reader passed over or lost) are skipped by
+//! iteration and give None from [EventReads::get]. Reads need a track whose chunks follow each other in time, as a
+//! run's own tracks do; a backfill run's track, whose chunks overlap, is read with the timeline's
+//! [Cursor](crate::Cursor).
+//!
+//! A chunk that doesn't read gives [StoreError::Damaged] to each query that reaches it, and iteration ends there;
+//! queries on the other chunks still answer. A chunk whose head says other than its directory entry (track, first
+//! item, count, ticks) is such a chunk. This holds in [ReadMode::Prefix](crate::ReadMode::Prefix) too, where
+//! [ChainReader::items](crate::ChainReader::items) instead stops at the first bad chunk and gives the items before
+//! it. In [ReadMode::Salvage](crate::ReadMode::Salvage) a chunk whose block fails its check is salvaged and its
+//! items may be [suspect](EventItem::suspect).
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,18 +26,42 @@ use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
 use eventfull_time::TickSpan;
-use ww_tape::Block;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::Payloads;
 use ww_tape::summary::EventNode;
 use ww_tape::times::EventTimes;
+use ww_tape::{Block, BlockKind};
 
-use crate::error::{CodecError, Refused, StoreError};
+use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
 use crate::read::{Damage, EventItem};
 
 /// Default of [EventReads::with_budget]: 64 MiB of parsed chunk bytes kept.
 pub const PARSED_BYTES_DEFAULT: usize = 64 << 20;
+
+/// The summary of a run of items: one node of the item tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventSummary {
+    /// The start of the first item.
+    pub first_start: i64,
+    /// The start of the last item.
+    pub last_start: i64,
+    /// The OR of the items' flags.
+    pub flags: u32,
+    /// The largest end of any item, at least [Self::last_start].
+    pub latest_end: i64,
+}
+
+impl From<EventNode> for EventSummary {
+    fn from(n: EventNode) -> Self {
+        EventSummary {
+            first_start: n.first_tick,
+            last_start: n.last_tick,
+            flags: n.flags,
+            latest_end: n.latest_end,
+        }
+    }
+}
 
 /// One chunk of the directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +76,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// Past its last item; [EventReads::new] refuses an entry where this overflows.
     fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
     }
@@ -57,7 +90,7 @@ pub(crate) enum Fetched {
     Bad(Damage),
 }
 
-/// Fetches the bytes of chunk `i` of the directory.
+/// Fetches the bytes of chunk `i` of the directory as given to [EventReads::new].
 pub(crate) type Fetch<'a> = Box<dyn Fn(usize) -> Result<Fetched, StoreError> + Send + Sync + 'a>;
 
 /// A chunk's columns, parsed in place over its bytes.
@@ -78,21 +111,23 @@ impl Parsed {
         &self.0.get().times
     }
 
+    /// Item `i`'s payload, and whether it may be wrong.
     fn payload(&self, i: usize) -> (&[u8], bool) {
         let v = self.0.get();
-        match &v.payloads {
+        let (payload, suspect) = match &v.payloads {
             Some(p) => match p.get(i) {
                 Some(bytes) => (bytes, p.is_suspect(i)),
-                // a chunk whose payload columns hold fewer items than its times
-                None => (&[], true),
+                // a salvaged chunk whose payload columns hold fewer items than its times
+                None => (&[][..], true),
             },
-            None => (&[], false),
-        }
+            None => (&[][..], false),
+        };
+        (payload, suspect || (v.salvaged && v.times.is_suspect(i)))
     }
 
-    fn suspect(&self, i: usize) -> bool {
-        let v = self.0.get();
-        v.salvaged && v.times.is_suspect(i)
+    fn item_times(&self, i: usize, ordinal: u64) -> ItemTimes {
+        let t = self.times();
+        ItemTimes { ordinal, start: t.start(i), end: t.end(i), flags: t.flag(i) }
     }
 }
 
@@ -123,11 +158,21 @@ pub struct ItemTimes {
     pub flags: u32,
 }
 
+/// Items after the sealed ones, sorted by start, numbered from `first`.
+pub(crate) struct OpenItems {
+    pub chunk: Arc<OpenChunk>,
+    pub first: u64,
+    /// Ordinals of the open items that may be wrong, sorted
+    pub suspect: Vec<u64>,
+}
+
 /// Reads of one ordered events track, see the [module docs](self).
 pub struct EventReads<'a> {
     track: TrackId,
     dir: Vec<Entry>,
     fetch: Fetch<'a>,
+    /// Each chunk's place in the directory as given, which `fetch` takes
+    given: Vec<usize>,
     /// Past the last item of each chunk: what an ordinal is searched in
     ends: Vec<u64>,
     /// The last start of each chunk: what a tick is searched in
@@ -140,8 +185,14 @@ pub struct EventReads<'a> {
     budget: usize,
     /// Items after the sealed ones, sorted by start
     open: Arc<OpenChunk>,
-    /// Ordinal of the first open item
+    /// Ordinal of the first open item; past the last chunk when there is none
     open_first: u64,
+    /// Past the last open item: the end ordinal
+    open_end: u64,
+    /// Where each open item's payload ends in the open chunk's payload bytes
+    open_payload_ends: Vec<usize>,
+    /// Ordinals of the open items that may be wrong, sorted
+    open_suspect: Vec<u64>,
     /// Whether a block that fails its check is salvaged instead of refused
     salvage: bool,
 }
@@ -157,51 +208,82 @@ impl core::fmt::Debug for EventReads<'_> {
 }
 
 impl<'a> EventReads<'a> {
-    /// The reads of `track` over chunks `dir` (by first item), fetched by `fetch`, and `open` items numbered from
-    /// `open_first`. Refuses chunks that don't follow each other in time, or open items starting before the last
-    /// sealed start. A chunk whose items an earlier chunk numbered already (a copy damage left) is passed over.
-    pub(crate) fn new(
-        track: TrackId,
-        mut dir: Vec<Entry>,
-        fetch: Fetch<'a>,
-        open: Arc<OpenChunk>,
-        open_first: u64,
-        salvage: bool,
-    ) -> Result<Self, StoreError> {
+    /// The reads of `track` over chunks `dir` (by first item), fetched by `fetch`, and the `open` items. Refuses
+    /// chunks that don't follow each other in time, or open items starting before the last sealed start or numbered
+    /// below the last sealed item. A chunk whose items an earlier chunk numbered already (a copy damage left) is
+    /// passed over; one whose ordinals or ticks can't be (past u64, last tick before first) is damage.
+    ///
+    /// # Panics
+    ///
+    /// When the open items' ordinals pass u64: their numbers come from a writer or the log reader, which refuses
+    /// such a base.
+    pub(crate) fn new(track: TrackId, mut dir: Vec<Entry>, fetch: Fetch<'a>, open: OpenItems, salvage: bool) -> Result<Self, StoreError> {
+        if let Some(e) = dir.iter().find(|e| e.first_item.checked_add(e.count).is_none() || e.last_tick < e.first_tick) {
+            return Err(StoreError::Damaged(e.at));
+        }
         let mut end = 0u64;
-        dir.retain(|e| {
-            let keep = e.count > 0 && e.first_item >= end;
-            if keep {
-                end = e.end_item();
-            }
-            keep
+        let given: Vec<usize> = (0..dir.len())
+            .filter(|i| {
+                let e = dir.get(*i).expect("i is within the directory");
+                let keep = e.count > 0 && e.first_item >= end;
+                if keep {
+                    end = e.end_item();
+                }
+                keep
+            })
+            .collect();
+        let mut place = 0;
+        dir.retain(|_| {
+            place += 1;
+            given.binary_search(&(place - 1)).is_ok()
         });
+        let OpenItems { chunk: open, first, suspect: open_suspect } = open;
+        let sealed_end = dir.last().map_or(0, Entry::end_item);
+        // with no open item, the open part starts where the chunks end, whatever number it came with
+        let open_first = if open.is_empty() { sealed_end } else { first };
+        let open_end = open_first
+            .checked_add(open.len() as u64)
+            .expect("open ordinals fit u64: writers and the log reader number them so");
         let ordered = dir.windows(2).all(|w| matches!(w, [a, b] if a.last_tick <= b.first_tick));
         let open_after = match (dir.last(), open.starts.first()) {
-            (Some(l), Some(f)) => l.last_tick <= *f && l.end_item() <= open_first,
+            (Some(l), Some(f)) => l.last_tick <= *f && sealed_end <= open_first,
             _ => true,
         };
         if !ordered || !open_after {
             return Err(StoreError::Refused(Refused::UnorderedTrack { id: track }));
         }
         let parsed = (0..dir.len()).map(|_| OnceLock::new()).collect();
+        // counts of chunks with disjoint ordinals below u64::MAX: no sum overflows
+        let held = core::iter::once(0)
+            .chain(dir.iter().scan(0u64, |n, e| {
+                *n += e.count;
+                Some(*n)
+            }))
+            .collect();
+        let open_payload_ends = open
+            .lengths
+            .iter()
+            .scan(0usize, |at, l| {
+                *at += *l as usize;
+                Some(*at)
+            })
+            .collect();
         Ok(EventReads {
             track,
             ends: dir.iter().map(Entry::end_item).collect(),
             last_ticks: dir.iter().map(|e| e.last_tick).collect(),
-            held: core::iter::once(0)
-                .chain(dir.iter().scan(0u64, |n, e| {
-                    *n += e.count;
-                    Some(*n)
-                }))
-                .collect(),
+            held,
             dir,
             fetch,
+            given,
             parsed,
             parsed_bytes: AtomicUsize::new(0),
             budget: PARSED_BYTES_DEFAULT,
             open,
             open_first,
+            open_end,
+            open_payload_ends,
+            open_suspect,
             salvage,
         })
     }
@@ -218,16 +300,12 @@ impl<'a> EventReads<'a> {
 
     /// The ordinal past the last item: the number of items when no chunk was lost.
     pub fn end_ordinal(&self) -> u64 {
-        if self.open.is_empty() {
-            self.dir.last().map_or(0, Entry::end_item)
-        } else {
-            self.open_first + self.open.len() as u64
-        }
+        self.open_end
     }
 
     /// Items held: those of the chunks read and the open ones.
     pub fn len(&self) -> u64 {
-        self.dir.iter().map(|e| e.count).sum::<u64>() + self.open.len() as u64
+        self.held.last().copied().unwrap_or(0) + self.open.len() as u64
     }
 
     pub fn is_empty(&self) -> bool {
@@ -236,10 +314,7 @@ impl<'a> EventReads<'a> {
 
     /// The ordinal of the first item the reads hold; None when there is none.
     pub fn first_ordinal(&self) -> Option<u64> {
-        self.dir
-            .first()
-            .map(|e| e.first_item)
-            .or_else(|| (!self.open.is_empty()).then_some(self.open_first))
+        self.next_held(0)
     }
 
     /// The first start and the last start of the track; None when empty.
@@ -256,25 +331,21 @@ impl<'a> EventReads<'a> {
         sealed.max(open)
     }
 
-    /// Chunk `i` of the directory, parsed.
+    /// Chunk `i` of the directory, parsed, its head checked against its entry.
     fn chunk(&self, i: usize) -> Result<Held<'_>, StoreError> {
         let slot = self.parsed.get(i).expect("i names a chunk of the directory");
         if let Some(p) = slot.get() {
             return Ok(Held::Kept(p));
         }
-        let bytes = match (self.fetch)(i)? {
+        let bytes = match (self.fetch)(*self.given.get(i).expect("i names a chunk of the directory"))? {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Bad(d) => return Err(StoreError::Damaged(d)),
         };
         let len = bytes.len();
-        let salvage = self.salvage;
-        let at = self.dir.get(i).expect("i names a chunk of the directory").at;
-        let parsed = yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| parse(b, salvage))
+        let e = self.dir.get(i).expect("i names a chunk of the directory");
+        let parsed = yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| parse(b, self.salvage, self.track, e).ok_or(()))
             .map(Parsed)
-            .map_err(|e| match e {
-                ParseError::Bad => StoreError::Damaged(at),
-                ParseError::Store(e) => e,
-            })?;
+            .map_err(|()| StoreError::Damaged(e.at))?;
         if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) <= self.budget {
             // a race parsed it twice at most: either copy is the same
             let _ = slot.set(parsed);
@@ -300,28 +371,25 @@ impl<'a> EventReads<'a> {
         self.dir.get(i).filter(|e| e.first_item <= ordinal).map(|_| i)
     }
 
-    /// Item `ordinal` with its payload; None when no chunk or open item has it.
-    pub fn get(&self, ordinal: u64) -> Result<Option<EventItem>, StoreError> {
-        if let Some(at) = self.open_index(ordinal) {
-            return Ok(Some(open_item(&self.open, at, ordinal)));
-        }
+    /// `f` on the parsed chunk holding `ordinal` and the item's index in it; None when no chunk holds it.
+    fn in_chunk<R>(&self, ordinal: u64, f: impl FnOnce(&Parsed, usize) -> R) -> Result<Option<R>, StoreError> {
         let Some(ci) = self.chunk_of(ordinal) else { return Ok(None) };
         let e = self.dir.get(ci).expect("chunk_of names a chunk");
         let c = self.chunk(ci)?;
-        let i = (ordinal - e.first_item) as usize;
-        let t = c.times();
-        if i >= t.len() {
-            return Ok(None);
+        // the head's count equals the entry's: the index is within the chunk
+        Ok(Some(f(&c, (ordinal - e.first_item) as usize)))
+    }
+
+    /// Item `ordinal` with its payload; None when no chunk or open item has it.
+    pub fn get(&self, ordinal: u64) -> Result<Option<EventItem>, StoreError> {
+        if let Some(at) = self.open_index(ordinal) {
+            return Ok(Some(self.open_item(at, ordinal)));
         }
-        let (payload, payload_suspect) = c.payload(i);
-        Ok(Some(EventItem {
-            ordinal,
-            start: t.start(i),
-            end: t.end(i),
-            flags: t.flag(i),
-            payload: payload.to_vec(),
-            suspect: c.suspect(i) || payload_suspect,
-        }))
+        self.in_chunk(ordinal, |c, i| {
+            let t = c.item_times(i, ordinal);
+            let (payload, suspect) = c.payload(i);
+            item(t, payload, suspect)
+        })
     }
 
     /// The start, end and flags of item `ordinal`; None when no chunk or open item has it.
@@ -329,20 +397,7 @@ impl<'a> EventReads<'a> {
         if let Some(at) = self.open_index(ordinal) {
             return Ok(open_times(&self.open, at, ordinal));
         }
-        let Some(ci) = self.chunk_of(ordinal) else { return Ok(None) };
-        let e = self.dir.get(ci).expect("chunk_of names a chunk");
-        let c = self.chunk(ci)?;
-        let i = (ordinal - e.first_item) as usize;
-        let t = c.times();
-        if i >= t.len() {
-            return Ok(None);
-        }
-        let start = t.start(i);
-        let end = match t.ends() {
-            ww_tape::times::Ends::Absent => start,
-            _ => t.end(i),
-        };
-        Ok(Some(ItemTimes { ordinal, start, end, flags: t.flag(i) }))
+        self.in_chunk(ordinal, |c, i| c.item_times(i, ordinal))
     }
 
     /// The start of item `ordinal` alone: one group header and one load; None when no chunk or open item has it.
@@ -350,29 +405,62 @@ impl<'a> EventReads<'a> {
         if let Some(at) = self.open_index(ordinal) {
             return Ok(self.open.starts.get(at).copied());
         }
-        let Some(ci) = self.chunk_of(ordinal) else { return Ok(None) };
-        let e = self.dir.get(ci).expect("chunk_of names a chunk");
-        let c = self.chunk(ci)?;
-        let i = (ordinal - e.first_item) as usize;
-        let t = c.times();
-        Ok((i < t.len()).then(|| t.start(i)))
+        self.in_chunk(ordinal, |c, i| c.times().start(i))
     }
 
     /// The payload of item `ordinal`; None when no chunk or open item has it.
     pub fn payload(&self, ordinal: u64) -> Result<Option<Vec<u8>>, StoreError> {
         if let Some(at) = self.open_index(ordinal) {
-            return Ok(self.open.payloads().nth(at).map(<[u8]>::to_vec));
+            return Ok(Some(self.open_payload(at).to_vec()));
         }
-        let Some(ci) = self.chunk_of(ordinal) else { return Ok(None) };
-        let e = self.dir.get(ci).expect("chunk_of names a chunk");
-        let c = self.chunk(ci)?;
-        let i = (ordinal - e.first_item) as usize;
-        Ok((i < c.times().len()).then(|| c.payload(i).0.to_vec()))
+        self.in_chunk(ordinal, |c, i| c.payload(i).0.to_vec())
     }
 
     fn open_index(&self, ordinal: u64) -> Option<usize> {
         let at = usize::try_from(ordinal.checked_sub(self.open_first)?).ok()?;
         (at < self.open.len()).then_some(at)
+    }
+
+    fn open_payload(&self, at: usize) -> &[u8] {
+        let from = at.checked_sub(1).map_or(0, |p| *self.open_payload_ends.get(p).expect("at is an open item"));
+        let to = *self.open_payload_ends.get(at).expect("at is an open item");
+        self.open.payload.get(from..to).expect("lengths add up to the payload bytes")
+    }
+
+    /// Open item `at`, numbered `ordinal`.
+    fn open_item(&self, at: usize, ordinal: u64) -> EventItem {
+        let t = open_times(&self.open, at, ordinal).expect("at is an open item");
+        item(t, self.open_payload(at), self.open_suspect.binary_search(&ordinal).is_ok())
+    }
+
+    /// Whether a chunk or open item holds `ordinal`.
+    fn holds(&self, ordinal: u64) -> bool {
+        self.open_index(ordinal).is_some() || self.chunk_of(ordinal).is_some()
+    }
+
+    /// The first ordinal at or after `o` an item has; None when none is.
+    fn next_held(&self, o: u64) -> Option<u64> {
+        if self.holds(o) {
+            return Some(o);
+        }
+        let ci = self.ends.partition_point(|e| *e <= o);
+        match self.dir.get(ci) {
+            Some(e) => Some(e.first_item),
+            None => (o < self.open_first && !self.open.is_empty()).then_some(self.open_first),
+        }
+    }
+
+    /// The last ordinal below `o` an item has; None when none is.
+    fn prev_held(&self, o: u64) -> Option<u64> {
+        let o = o.checked_sub(1)?;
+        if self.holds(o) {
+            return Some(o);
+        }
+        if !self.open.is_empty() && o >= self.open_end {
+            return Some(self.open_end - 1);
+        }
+        let ci = self.ends.partition_point(|e| *e <= o);
+        ci.checked_sub(1).and_then(|i| self.ends.get(i)).map(|e| e - 1)
     }
 
     /// The ordinal of the first item starting at or after `t`; [Self::end_ordinal] when none does.
@@ -386,11 +474,8 @@ impl<'a> EventReads<'a> {
             let i = c.times().starts().lower_bound(t);
             return Ok(e.first_item + i as u64);
         }
-        let at = self.open.starts.partition_point(|s| *s < t);
-        if at == 0 && self.open.is_empty() {
-            return Ok(self.end_ordinal());
-        }
-        Ok(self.open_first + at as u64)
+        // past every chunk: in the open items, or the end when there are none
+        Ok(self.open_first + self.open.starts.partition_point(|s| *s < t) as u64)
     }
 
     /// The ordinal of the last item starting at or before `t` (CORE-55); None when every item starts after it.
@@ -399,17 +484,12 @@ impl<'a> EventReads<'a> {
             Some(t1) => self.lower_bound(t1)?,
             None => self.end_ordinal(),
         };
-        // the item before `past`, past any ordinals no chunk holds
-        let Some(before) = past.checked_sub(1) else { return Ok(None) };
-        if before >= self.open_first || self.chunk_of(before).is_some() {
-            return Ok(Some(before));
-        }
-        let ci = self.dir.partition_point(|e| e.end_item() <= before);
-        Ok(ci.checked_sub(1).and_then(|i| self.dir.get(i)).map(|e| e.end_item() - 1))
+        Ok(self.prev_held(past))
     }
 
-    /// Items starting in `range` (an instant range: those starting at its tick), by two lower bounds.
-    pub fn count(&self, range: TickSpan) -> Result<u64, StoreError> {
+    /// The ordinals of the items starting in `range` (an instant range: those starting at its tick), by two lower
+    /// bounds.
+    fn span_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
         let from = self.lower_bound(range.start().0)?;
         let to = match range.is_instant() {
             true => match range.start().0.checked_add(1) {
@@ -418,7 +498,13 @@ impl<'a> EventReads<'a> {
             },
             false => self.lower_bound(range.end().0)?,
         };
-        Ok(self.held_between(from, to.max(from)))
+        Ok(from..to.max(from))
+    }
+
+    /// Items starting in `range` (an instant range: those starting at its tick).
+    pub fn count(&self, range: TickSpan) -> Result<u64, StoreError> {
+        let r = self.span_ordinals(range)?;
+        Ok(self.held_between(r.start, r.end))
     }
 
     /// Items held with ordinals in `from..to`: what no chunk holds is not counted.
@@ -429,10 +515,9 @@ impl<'a> EventReads<'a> {
     /// Items held with ordinals below `o`.
     fn held_below(&self, o: u64) -> u64 {
         let ci = self.ends.partition_point(|e| *e <= o);
-        let before = self.held.get(ci).copied().unwrap_or(0);
+        let before = *self.held.get(ci).expect("held has one more than the chunks");
         let inside = self.dir.get(ci).map_or(0, |e| o.saturating_sub(e.first_item).min(e.count));
-        let open_to = self.open_first + self.open.len() as u64;
-        before + inside + open_to.min(o).saturating_sub(self.open_first)
+        before + inside + self.open_end.min(o).saturating_sub(self.open_first)
     }
 
     /// The times of items `ordinals`, in order; `.rev()` walks them back. Decoded a group of 128 at a time.
@@ -459,11 +544,11 @@ impl<'a> EventReads<'a> {
         let mut buf: Option<Box<GroupBuf>> = None;
         while it.front < it.back {
             let o = match back {
-                false => match it.next_held(it.front) {
+                false => match self.next_held(it.front) {
                     Some(o) if o < it.back => o,
                     _ => break,
                 },
-                true => match it.prev_held(it.back) {
+                true => match self.prev_held(it.back) {
                     Some(o) if o >= it.front => o,
                     _ => break,
                 },
@@ -471,7 +556,7 @@ impl<'a> EventReads<'a> {
             if let Some(at) = self.open_index(o) {
                 // the open items from `o` in one batch
                 let (lo, hi) = match back {
-                    false => (at, (it.back - self.open_first).min(self.open.len() as u64) as usize),
+                    false => (at, (it.back.min(self.open_end) - self.open_first) as usize),
                     true => ((it.front.max(self.open_first) - self.open_first) as usize, at + 1),
                 };
                 let batch = TimesBatch {
@@ -489,9 +574,7 @@ impl<'a> EventReads<'a> {
                 }
                 continue;
             }
-            if !it.load(o, &mut buf)? {
-                break;
-            }
+            it.load(o, &mut buf)?;
             let b = buf.as_deref().expect("loaded");
             let lo = (it.front.max(b.first) - b.first) as usize;
             let hi = (it.back.min(b.first + b.n as u64) - b.first) as usize;
@@ -516,37 +599,25 @@ impl<'a> EventReads<'a> {
     pub fn iter_items(&self, ordinals: Range<u64>) -> impl DoubleEndedIterator<Item = Result<EventItem, StoreError>> + '_ {
         self.iter_times(ordinals).map(move |t| {
             let t = t?;
-            let payload = self.payload(t.ordinal)?.unwrap_or_default();
-            let suspect = self.suspect(t.ordinal)?;
-            Ok(EventItem {
-                ordinal: t.ordinal,
-                start: t.start,
-                end: t.end,
-                flags: t.flags,
-                payload,
-                suspect,
-            })
+            if let Some(at) = self.open_index(t.ordinal) {
+                return Ok(self.open_item(at, t.ordinal));
+            }
+            let item = self.in_chunk(t.ordinal, |c, i| {
+                let (payload, suspect) = c.payload(i);
+                item(t, payload, suspect)
+            })?;
+            Ok(item.expect("iteration gives held ordinals"))
         })
     }
 
-    fn suspect(&self, ordinal: u64) -> Result<bool, StoreError> {
-        let Some(ci) = self.chunk_of(ordinal) else { return Ok(false) };
-        let e = self.dir.get(ci).expect("chunk_of names a chunk");
-        let c = self.chunk(ci)?;
-        let i = (ordinal - e.first_item) as usize;
-        Ok(c.suspect(i) || c.payload(i).1)
-    }
-
-    /// The times of the items starting in `range`, in order.
+    /// The times of the items starting in `range` (an instant range: those starting at its tick), in order.
     pub fn iter_range(&self, range: TickSpan) -> Result<TimesIter<'_, 'a>, StoreError> {
-        let from = self.lower_bound(range.start().0)?;
-        let to = self.lower_bound(range.end().0)?;
-        Ok(self.iter_times(from..to.max(from)))
+        Ok(self.iter_times(self.span_ordinals(range)?))
     }
 
     /// The summary of items `ordinals` as one tree node (first and last start, flags OR, latest end), from group
     /// headers and the group flag ORs where a whole group is inside; None when no item is held there.
-    pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventNode>, StoreError> {
+    pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         let mut acc: Option<EventNode> = None;
         let mut merge = |n: EventNode| match acc.as_mut() {
             Some(a) => a.merge(&n),
@@ -560,10 +631,11 @@ impl<'a> EventReads<'a> {
             }
             let from = (ordinals.start.max(e.first_item) - e.first_item) as usize;
             let to = (ordinals.end.min(e.end_item()) - e.first_item) as usize;
+            // the head's count equals the entry's: `to` is within the chunk
+            let c = self.chunk(ci)?;
+            let t = c.times();
             if from == 0 && to as u64 == e.count {
                 // flags need the chunk: its groups' ORs
-                let c = self.chunk(ci)?;
-                let t = c.times();
                 let flags = (0..t.starts().group_count()).fold(0, |f, g| f | t.group_flags(g));
                 merge(EventNode {
                     first_tick: e.first_tick,
@@ -573,8 +645,6 @@ impl<'a> EventReads<'a> {
                 });
                 continue;
             }
-            let c = self.chunk(ci)?;
-            let t = c.times();
             let mut i = from;
             while i < to {
                 let g = i / GROUP;
@@ -601,28 +671,24 @@ impl<'a> EventReads<'a> {
                 }
             }
         }
-        let open_to = self.open_first + self.open.len() as u64;
-        for o in ordinals.start.max(self.open_first)..ordinals.end.min(open_to) {
+        for o in ordinals.start.max(self.open_first)..ordinals.end.min(self.open_end) {
             let at = (o - self.open_first) as usize;
             if let Some(t) = open_times(&self.open, at, o) {
                 merge(EventNode::item(t.start, t.end, t.flags));
             }
         }
-        Ok(acc)
+        Ok(acc.map(EventSummary::from))
     }
 }
 
-/// Open item `at`, numbered `ordinal`.
-fn open_item(open: &OpenChunk, at: usize, ordinal: u64) -> EventItem {
-    let t = open_times(open, at, ordinal).expect("at is an open item");
-    let payload = open.payloads().nth(at).map(<[u8]>::to_vec).unwrap_or_default();
+fn item(t: ItemTimes, payload: &[u8], suspect: bool) -> EventItem {
     EventItem {
-        ordinal,
+        ordinal: t.ordinal,
         start: t.start,
         end: t.end,
         flags: t.flags,
-        payload,
-        suspect: false,
+        payload: payload.to_vec(),
+        suspect,
     }
 }
 
@@ -635,31 +701,41 @@ fn open_times(open: &OpenChunk, at: usize, ordinal: u64) -> Option<ItemTimes> {
     })
 }
 
-enum ParseError {
-    Bad,
-    Store(StoreError),
-}
-
-/// The columns of chunk block `bytes`, checked; salvaged when the check fails and `salvage`.
-fn parse(bytes: &[u8], salvage: bool) -> Result<Views<'_>, ParseError> {
+/// The columns of chunk block `bytes` of track `track`, checked, its head equal to entry `e`; salvaged when the
+/// check fails and `salvage`. None when it doesn't read or its head says other than `e`.
+fn parse<'b>(bytes: &'b [u8], salvage: bool, track: TrackId, e: &Entry) -> Option<Views<'b>> {
     let block = match Block::read(bytes) {
         Ok(b) => b,
-        Err(_) if salvage => Block::salvage(bytes).map_err(|_| ParseError::Bad)?,
-        Err(_) => return Err(ParseError::Bad),
+        Err(_) if salvage => Block::salvage(bytes).ok()?,
+        Err(_) => return None,
     };
-    let chunk = block.chunk().ok_or(ParseError::Store(StoreError::Refused(Refused::WrongKind { number: 0 })))?;
+    let chunk = block.chunk()?;
+    let h = chunk.head();
+    let same = h.kind == BlockKind::Events
+        && h.track_id == track.0
+        && h.first_item == e.first_item
+        && u64::from(h.count) == e.count
+        && h.first_tick == e.first_tick
+        && h.last_tick == e.last_tick
+        && h.latest_end == e.latest_end;
+    if !same {
+        return None;
+    }
     let intact = block.is_intact();
     let times = match intact {
         true => EventTimes::read(&chunk),
         false => EventTimes::salvage(&chunk),
     }
-    .map_err(|e| ParseError::Store(StoreError::Codec(CodecError::TimesRead(e))))?;
+    .ok()?;
+    if times.len() as u64 != e.count {
+        return None;
+    }
     let payloads = match intact {
         true => Payloads::read(&chunk),
         false => Payloads::salvage(&chunk),
     }
-    .map_err(|e| ParseError::Store(StoreError::Codec(CodecError::PayloadsRead(e))))?;
-    Ok(Views { times, payloads, salvaged: !intact })
+    .ok()?;
+    Some(Views { times, payloads, salvaged: !intact })
 }
 
 /// The times of consecutive items, numbered from `first`: one decoded group, or open items.
@@ -708,18 +784,14 @@ pub struct TimesIter<'r, 'a> {
 }
 
 impl TimesIter<'_, '_> {
-    /// Decode the group holding `ordinal` into `buf`; false when no chunk holds it.
-    fn load(&self, ordinal: u64, buf: &mut Option<Box<GroupBuf>>) -> Result<bool, StoreError> {
+    /// Decode the group holding `ordinal`, which a chunk holds, into `buf`.
+    fn load(&self, ordinal: u64, buf: &mut Option<Box<GroupBuf>>) -> Result<(), StoreError> {
         let r = self.reads;
-        let Some(ci) = r.chunk_of(ordinal) else { return Ok(false) };
+        let ci = r.chunk_of(ordinal).expect("a chunk holds the ordinal");
         let e = r.dir.get(ci).expect("chunk_of names a chunk");
         let c = r.chunk(ci)?;
         let t = c.times();
-        let i = (ordinal - e.first_item) as usize;
-        if i >= t.len() {
-            return Ok(false);
-        }
-        let g = i / GROUP;
+        let g = (ordinal - e.first_item) as usize / GROUP;
         let b = buf.get_or_insert_with(|| {
             Box::new(GroupBuf {
                 first: 0,
@@ -738,47 +810,21 @@ impl TimesIter<'_, '_> {
             None => b.flags = [0; GROUP],
         }
         b.first = e.first_item + (g * GROUP) as u64;
-        Ok(true)
+        Ok(())
     }
 
-    /// The next ordinal at or after `o` held by a chunk or open item, below `back`.
-    fn next_held(&self, o: u64) -> Option<u64> {
-        let r = self.reads;
-        if o >= r.open_first || r.chunk_of(o).is_some() {
-            return Some(o);
-        }
-        let ci = r.dir.partition_point(|e| e.end_item() <= o);
-        let next = r.dir.get(ci).map_or(r.open_first, |e| e.first_item);
-        Some(next)
-    }
-
-    /// The last ordinal below `o` held by a chunk or open item.
-    fn prev_held(&self, o: u64) -> Option<u64> {
-        let r = self.reads;
-        let o = o.checked_sub(1)?;
-        if o >= r.open_first || r.chunk_of(o).is_some() {
-            return Some(o);
-        }
-        let ci = r.dir.partition_point(|e| e.end_item() <= o);
-        ci.checked_sub(1).and_then(|i| r.dir.get(i)).map(|e| e.end_item() - 1)
-    }
-
-    fn take(&mut self, o: u64, front: bool) -> Option<Result<ItemTimes, StoreError>> {
+    /// The times of `o`, which the reads hold, through the front or back group buffer.
+    fn take(&mut self, o: u64, front: bool) -> Result<ItemTimes, StoreError> {
         let r = self.reads;
         if let Some(at) = r.open_index(o) {
-            return open_times(&r.open, at, o).map(Ok);
+            return Ok(open_times(&r.open, at, o).expect("at is an open item"));
         }
         let mut buf = if front { self.fbuf.take() } else { self.bbuf.take() };
-        let held = buf.as_ref().is_some_and(|b| b.holds(o));
-        let out = if held {
-            Some(Ok(buf.as_ref().expect("held").at(o)))
-        } else {
-            match self.load(o, &mut buf) {
-                Ok(true) => Some(Ok(buf.as_ref().expect("loaded").at(o))),
-                Ok(false) => None,
-                Err(e) => Some(Err(e)),
-            }
-        };
+        let out = match buf.as_ref().is_some_and(|b| b.holds(o)) {
+            true => Ok(()),
+            false => self.load(o, &mut buf),
+        }
+        .map(|()| buf.as_ref().expect("loaded").at(o));
         if front {
             self.fbuf = buf;
         } else {
@@ -802,18 +848,17 @@ impl Iterator for TimesIter<'_, '_> {
             self.front += 1;
             return Some(Ok(t));
         }
-        let o = self.next_held(self.front)?;
-        if o >= self.back {
+        let Some(o) = self.reads.next_held(self.front).filter(|o| *o < self.back) else {
             self.front = self.back;
             return None;
-        }
+        };
         self.front = o + 1;
         let out = self.take(o, true);
-        if matches!(out, Some(Err(_))) {
+        if out.is_err() {
             // a chunk that doesn't read ends the walk
             self.front = self.back;
         }
-        out
+        Some(out)
     }
 }
 
@@ -829,16 +874,210 @@ impl DoubleEndedIterator for TimesIter<'_, '_> {
             self.back -= 1;
             return Some(Ok(b.at(self.back)));
         }
-        let o = self.prev_held(self.back)?;
-        if o < self.front {
+        let Some(o) = self.reads.prev_held(self.back).filter(|o| *o >= self.front) else {
             self.back = self.front;
             return None;
-        }
+        };
         self.back = o;
         let out = self.take(o, false);
-        if matches!(out, Some(Err(_))) {
+        if out.is_err() {
             self.back = self.front;
         }
-        out
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built")]
+mod tests {
+    use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::{DimensionOwned, TrackDefOwned};
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    use super::*;
+    use crate::{ChainReader, PieceFiles, ReadMode, RunOptions, RunWriter};
+
+    fn def() -> TrackDefOwned {
+        TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
+            clock: UNib32(1),
+            dimensions: vec![DimensionOwned { name: "input".into(), value: "a".into() }],
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+            label: "rx".into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+        }
+    }
+
+    /// A finished run of one track: 2 chunks of 100 items, starts 0, 10, ...
+    fn run(root: &std::path::Path) -> ChainReader<PieceFiles> {
+        let rec = RunRecordOwned {
+            producer: ProducerOwned {
+                id: "t".into(),
+                version: FullVersionOwned::new("x".into(), VersionOwned::new(0, 1, 0)),
+                git_sha: "0".into(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+        };
+        let mut o = RunOptions::deterministic();
+        o.chunk_items = 100;
+        o.window = 0;
+        let mut w = RunWriter::create(root, &rec, o).expect("create");
+        let c =
+            Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
+        w.add_clock(&c).expect("clock");
+        let mut ev = w.add_events_track(&def()).expect("track");
+        for i in 0..200i64 {
+            ev.push(Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
+        }
+        drop(ev);
+        let done = w.finish().expect("finish");
+        ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open")
+    }
+
+    /// The reads of `r`'s track with its directory changed by `change`.
+    fn changed<'r>(r: &'r ChainReader<PieceFiles>, change: impl FnOnce(&mut Vec<Entry>)) -> Result<EventReads<'r>, StoreError> {
+        let EventReads {
+            track,
+            mut dir,
+            fetch,
+            given,
+            open,
+            open_first,
+            open_suspect,
+            salvage,
+            ..
+        } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+        change(&mut dir);
+        let fetch: Fetch<'_> = Box::new(move |i| fetch(*given.get(i).expect("a chunk of the directory")));
+        EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage)
+    }
+
+    /// Every query that reaches chunk 0 gives its damage; none hangs, ends early or says None.
+    fn assert_chunk_0_damaged(reads: &EventReads<'_>) {
+        let at = reads.dir.first().expect("chunk 0").at;
+        let damaged = |e: StoreError| matches!(e, StoreError::Damaged(d) if d == at);
+        assert!(damaged(reads.get(20).expect_err("get")));
+        assert!(damaged(reads.times(20).expect_err("times")));
+        assert!(damaged(reads.start(20).expect_err("start")));
+        assert!(damaged(reads.node(10..40).expect_err("node")));
+        assert!(damaged(reads.node(0..reads.end_ordinal()).expect_err("node of all")));
+        let walk: Vec<_> = reads.iter_times(0..reads.end_ordinal()).collect();
+        assert!(matches!(walk.as_slice(), [Err(StoreError::Damaged(d))] if *d == at), "{walk:?}");
+    }
+
+    #[test]
+    fn an_entry_counting_more_items_than_its_chunk_is_damage() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        let reads = changed(&r, |dir| {
+            dir[0].count = 150;
+            dir[1].first_item = 150;
+        })
+        .expect("reads");
+        assert_chunk_0_damaged(&reads);
+        // the next chunk's entry, renumbered, no longer matches its head either
+        let at = reads.dir.get(1).expect("chunk 1").at;
+        assert!(matches!(reads.times(150), Err(StoreError::Damaged(d)) if d == at));
+    }
+
+    #[test]
+    fn an_entry_counting_fewer_items_than_its_chunk_is_damage() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        let reads = changed(&r, |dir| {
+            dir[0].count = 50;
+            dir[0].last_tick = 490;
+            dir[1].first_item = 50;
+        })
+        .expect("reads");
+        assert_chunk_0_damaged(&reads);
+        assert!(matches!(reads.lower_bound(300), Err(StoreError::Damaged(_))));
+    }
+
+    #[test]
+    fn an_entry_with_other_ticks_or_another_first_item_is_damage() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        assert_chunk_0_damaged(&changed(&r, |dir| dir[0].last_tick = 980).expect("reads"));
+        assert_chunk_0_damaged(&changed(&r, |dir| dir[0].first_tick = -10).expect("reads"));
+        assert_chunk_0_damaged(&changed(&r, |dir| dir[0].latest_end = 2000).expect("reads"));
+    }
+
+    #[test]
+    fn an_entry_past_u64_or_with_ticks_backwards_is_refused() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        let at = r.chunks(crate::describe::track_def_id(&def()))[1];
+        let e = changed(&r, |dir| dir[1].first_item = u64::MAX - 5).expect_err("past u64");
+        assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
+        let e = changed(&r, |dir| dir[1].last_tick = dir[1].first_tick - 1).expect_err("backwards");
+        assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
+    }
+
+    /// A copy of a chunk in the directory (damage left two) is passed over; the chunks after it fetch their own bytes.
+    #[test]
+    fn a_copy_of_a_chunk_is_passed_over_and_the_next_chunk_reads() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        let EventReads { track, mut dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+        let copy = *dir.first().expect("chunk 0");
+        dir.insert(1, copy);
+        let fetch: Fetch<'_> = Box::new(move |i| fetch(i.saturating_sub(1)));
+        let open = OpenItems {
+            chunk: Arc::new(OpenChunk::default()),
+            first: 0,
+            suspect: Vec::new(),
+        };
+        let reads = EventReads::new(track, dir, fetch, open, false).expect("reads");
+        assert_eq!(reads.len(), 200);
+        assert_eq!(reads.start(150).expect("start"), Some(1500));
+        let starts: Vec<i64> = reads.iter_times(0..200).map(|t| t.expect("times").start).collect();
+        assert_eq!(starts, (0..200).map(|i| i * 10).collect::<Vec<i64>>());
+    }
+
+    /// An empty open part numbered anywhere, as the live log can give, beside a lost chunk: the reads hold the
+    /// chunks' items alone.
+    #[test]
+    fn an_empty_open_part_starts_where_the_chunks_end() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        for first in [0, 50, 300] {
+            let EventReads { track, mut dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+            // chunk 0 lost: ordinals 0 to 99 are a gap
+            dir.remove(0);
+            let fetch: Fetch<'_> = Box::new(move |i| fetch(i + 1));
+            let open = OpenItems {
+                chunk: Arc::new(OpenChunk::default()),
+                first,
+                suspect: Vec::new(),
+            };
+            let reads = EventReads::new(track, dir, fetch, open, false).expect("reads");
+            assert_eq!(reads.end_ordinal(), 200, "open part at {first}");
+            assert_eq!(reads.first_ordinal(), Some(100), "open part at {first}");
+            assert_eq!(reads.last_at_or_before(5).expect("at or before"), None, "open part at {first}");
+            assert_eq!(reads.last_at_or_before(i64::MAX).expect("at or before"), Some(199), "open part at {first}");
+            assert_eq!(reads.iter_times(0..1000).count(), 100, "open part at {first}");
+            assert_eq!(reads.iter_times(0..1000).rev().count(), 100, "open part at {first}");
+            let mut n = 0;
+            reads
+                .scan(0..1000, false, |b| {
+                    n += b.starts.len();
+                    core::ops::ControlFlow::Continue(())
+                })
+                .expect("scan");
+            assert_eq!(n, 100, "open part at {first}");
+        }
     }
 }

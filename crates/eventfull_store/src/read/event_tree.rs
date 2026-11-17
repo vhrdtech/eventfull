@@ -11,10 +11,10 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use ww_tape::TrackKindOwned;
-use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode, LEVEL_MAX};
+use ww_tape::summary::{EVENT_BASE_SHIFT, LEVEL_MAX};
 
 use super::series_summaries::{Placed, node_shift};
-use super::{ChainReader, Damage};
+use super::{ChainReader, Damage, EventSummary};
 use crate::error::{Refused, StoreError};
 use crate::sources::PieceSources;
 
@@ -27,7 +27,7 @@ pub struct TreeNode {
     pub first_item: u64,
     /// Items it covers, 1 and up.
     pub items: u64,
-    pub node: EventNode,
+    pub node: EventSummary,
 }
 
 impl Placed for TreeNode {
@@ -59,7 +59,7 @@ pub fn tree_node_items(level: u8) -> Option<u64> {
 }
 
 impl<P: PieceSources> ChainReader<P> {
-    fn events_number(&self, track: TrackId) -> Result<u32, StoreError> {
+    pub(super) fn events_number(&self, track: TrackId) -> Result<u32, StoreError> {
         let def = self
             .described
             .track_by_id(track)
@@ -96,7 +96,7 @@ impl<P: PieceSources> ChainReader<P> {
             level,
             range,
             |l| node_shift(EVENT_BASE_SHIFT, l),
-            |s, i, level, first_item, items| Some(TreeNode { level, first_item, items, node: s.event_node(i)? }),
+            |s, i, level, first_item, items| Some(TreeNode { level, first_item, items, node: s.event_node(i)?.into() }),
         )?;
         Ok(TreeRead {
             nodes: r.nodes,

@@ -23,7 +23,7 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
-use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, ordered_prefix, overlaps, read_items};
+use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ordered_prefix, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
@@ -549,7 +549,12 @@ impl TrackSnapshot {
                 None => Fetched::Bad(Damage { source: 0, offset: c.offset, len: u64::from(c.len) }),
             })
         });
-        EventReads::new(self.id, dir, fetch, Arc::clone(&self.open), self.sealed.items(), false)
+        let open = OpenItems {
+            chunk: Arc::clone(&self.open),
+            first: self.sealed.items(),
+            suspect: Vec::new(),
+        };
+        EventReads::new(self.id, dir, fetch, open, false)
     }
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read
