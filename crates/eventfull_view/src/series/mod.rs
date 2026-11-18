@@ -52,6 +52,8 @@ pub const LANE_GAP_PX: f64 = 4.0;
 pub const VALUE_PAD_PX: f64 = 3.0;
 /// A lane this thick or more carries its value ticks, in points.
 pub const LANE_TICKS_MIN_PX: f64 = 36.0;
+/// ... in a vertical row, where the ticks' texts lie side by side across the lane.
+pub const LANE_TICKS_MIN_V_PX: f64 = 120.0;
 
 /// How a row draws its channels (S5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -276,7 +278,7 @@ pub struct Lane {
     pub channels: Range<usize>,
     /// Its name, in lanes: `[0]`.
     pub name: Option<String>,
-    /// Its value ticks, for the range at the row's start; none on a lane under [LANE_TICKS_MIN_PX].
+    /// Its value ticks, for the range at the row's start; none on a lane under [LANE_TICKS_MIN_PX] ([LANE_TICKS_MIN_V_PX] in a vertical row).
     pub ticks: Vec<ValueTick>,
 }
 
@@ -348,8 +350,9 @@ pub struct Pill {
     pub along: f64,
     /// The stretch's number, from 1.
     pub segment: usize,
-    /// Its text: number, rate and value range, the rate with "~" where not exact.
-    pub text: String,
+    /// Its texts, longest first, for a painter to draw the longest that fits: number, rate and value range, the rate
+    /// with "~" where not exact; then shorter, down to the number alone.
+    pub texts: Vec<String>,
 }
 
 /// A series row laid out.
@@ -466,8 +469,12 @@ pub fn layout<P: PieceSources>(
         .and_then(|v| stretches.get(v.stretch))
         .or(stretches.first())
         .map_or(ValueRange::UNIT, |s| track.range_of(s.grid.scale));
+    let ticks_min = match input.orientation {
+        Orientation::Horizontal => LANE_TICKS_MIN_PX,
+        Orientation::Vertical => LANE_TICKS_MIN_V_PX,
+    };
     for l in &mut row.lanes {
-        if l.across1 - l.across0 >= LANE_TICKS_MIN_PX {
+        if l.across1 - l.across0 >= ticks_min {
             l.ticks = ticks(&ValueMap::new(range_at_start, (l.across0, l.across1), VALUE_PAD_PX, input.orientation), input.unit);
         }
     }
@@ -526,7 +533,7 @@ pub fn layout<P: PieceSources>(
             row.pills.push(Pill {
                 along: a,
                 segment: v.stretch + 1,
-                text: format!("segment {} \u{b7} {rate} \u{b7} {range}", v.stretch + 1),
+                texts: pill_texts(v.stretch + 1, &rate, &range),
             });
         }
     }
@@ -632,6 +639,16 @@ fn fold_stretch<P: PieceSources>(
     }
     cols.end_runs();
     Ok(cols.runs)
+}
+
+/// A pill's texts for stretch `n` at `rate` over `range`, longest first.
+fn pill_texts(n: usize, rate: &str, range: &str) -> Vec<String> {
+    vec![
+        format!("segment {n} \u{b7} {rate} \u{b7} {range}"),
+        format!("seg {n} \u{b7} {rate} \u{b7} {range}"),
+        format!("seg {n} \u{b7} {range}"),
+        format!("{n}"),
+    ]
 }
 
 /// The restarts of `timeline` that touch a row `len_px` long, looked for from stretch `from` on, or all.

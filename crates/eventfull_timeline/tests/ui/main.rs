@@ -15,4 +15,5 @@ mod rendering;
 mod rows;
 mod ruler;
 mod segmented;
+mod series;
 mod theme;

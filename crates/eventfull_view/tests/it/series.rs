@@ -137,8 +137,17 @@ fn frame4_rescale_h() {
     let m = mic();
     let a = axis(m.0.clock(), 0.0, 0.09, PANEL_PX);
     let r = row(m, &a, Orientation::Horizontal, Channels::Auto, "");
-    let pills: Vec<&str> = r.pills.iter().map(|p| p.text.as_str()).collect();
+    let pills: Vec<&str> = r.pills.iter().filter_map(|p| p.texts.first().map(String::as_str)).collect();
     assert_eq!(pills, ["segment 1 \u{b7} 48 kHz \u{b7} \u{b1}1", "segment 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3"]);
+    assert_eq!(
+        r.pills.get(1).map(|p| p.texts.clone()),
+        Some(vec![
+            "segment 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3".into(),
+            "seg 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3".into(),
+            "seg 2 \u{b7} \u{b1}0.3".into(),
+            "2".into()
+        ])
+    );
     assert_eq!(r.pills.first().map(|p| p.along), Some(0.0));
     assert!(r.pills.get(1).is_some_and(|p| (p.along - 0.05 / 0.09 * PANEL_PX).abs() < 1e-6));
     assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
@@ -162,7 +171,22 @@ fn frame4_lanes_and_overlay_both_orientations() {
         assert_eq!(names, [Some("[0]"), Some("[1]"), Some("[2]")]);
         assert!(lanes.lanes.iter().all(|l| l.ticks.is_empty()), "lanes of 21 points carry no ticks");
         assert!(lanes.envelopes.iter().all(|e| e.lane == e.channel));
-        let overlay = row(p, &a, o, Channels::Overlay, "A");
+        let thin = row(p, &a, o, Channels::Overlay, "A");
+        let ticks = thin.lanes.first().map_or(0, |l| l.ticks.len());
+        assert_eq!(
+            ticks,
+            if o == Orientation::Horizontal { 3 } else { 0 },
+            "72 points hold ticks across, not side by side"
+        );
+        let input = SeriesRowInput {
+            axis: &a,
+            clock: p.0.clock(),
+            orientation: o,
+            across_px: 150.0,
+            channels: Channels::Overlay,
+            unit: "A",
+        };
+        let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a row");
         assert_eq!(overlay.lanes.len(), 1);
         assert!(overlay.envelopes.iter().all(|e| e.lane == 0));
         let hi = overlay.lanes.first().and_then(|l| l.ticks.first()).expect("the upper tick").across;

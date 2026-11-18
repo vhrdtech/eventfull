@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::series`: a series row's layout: summary envelopes, sample lines with dots, restarts, rescale pills, lanes (TL-45).
 - `eventfull_datagen::series`: frame 4's phase currents and microphone level as stretches; any block of a long run (BUILD-5).
 - `SeriesWriter::restart(tick, scale)`: a new stretch after a gap at another scale, in one step (CORE-36).
+- `eventfull_timeline::series`: the series row's painter and value axis, both orientations; frame 4 snapshots (TL-45).
 
 ## [0.12.27] - 2026-11-19
 

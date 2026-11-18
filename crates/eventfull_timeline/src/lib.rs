@@ -5,6 +5,7 @@
 pub mod colorizer;
 mod frame;
 pub mod ruler;
+pub mod series;
 pub mod theme;
 pub use colorizer::GenericTrackFlags;
 

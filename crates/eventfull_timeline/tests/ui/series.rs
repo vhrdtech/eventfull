@@ -1,0 +1,211 @@
+//! The series row (E4): frame 4 as kittest snapshots, in both themes and both orientations.
+//!
+//! Put each PNG beside the frame's: `frame4_series_h_*` ↔ `04-series-wide-*` (panels Zoomed out, Zoomed in, Change
+//! of rate and of scale, N channels B); the `_v_` ones are the same rows with time running down, as `v05-series-*`.
+//! The texts on them are pinned by eventfull_view's tests; these show the looks.
+
+use std::sync::OnceLock;
+
+use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run};
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::{ruler, series};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+
+/// The header cell, along a horizontal row and above a vertical one.
+const HEAD_H_PX: f32 = 140.0;
+const HEAD_V_PX: f32 = 40.0;
+/// The body's length.
+const BODY_H_PX: f32 = 1320.0;
+const BODY_V_PX: f32 = 600.0;
+/// The row's thickness: frame 4's 72 points across; a column of three lanes down.
+const ROW_H_PX: f32 = 72.0;
+const ROW_V_PX: f32 = 150.0;
+/// A panel's caption, and the gap after a panel.
+const CAPTION_PX: f32 = 18.0;
+const GAP: f32 = 10.0;
+
+type Track = (SeriesRun, SeriesTrack);
+
+fn open(run: SeriesRun) -> Track {
+    let t = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+    (run, t)
+}
+
+fn phase() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| open(frame4_phase_run(4).expect("frame 4's phase run")))
+}
+
+fn mic() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| open(frame4_mic_run().expect("frame 4's microphone run")))
+}
+
+/// One panel of the board: its caption, track, unit, window and channels.
+struct Panel {
+    caption: &'static str,
+    track: fn() -> &'static Track,
+    name: &'static str,
+    unit: &'static str,
+    window_s: (f64, f64),
+    channels: Channels,
+}
+
+const PANELS: [Panel; 4] = [
+    Panel {
+        caption: "Zoomed out: envelope from summaries",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (0.0, FRAME4_SPAN_S),
+        channels: Channels::Overlay,
+    },
+    Panel {
+        caption: "Zoomed in: samples",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (14.4512, 0.003),
+        channels: Channels::Overlay,
+    },
+    Panel {
+        caption: "Change of scale",
+        track: mic,
+        name: "mic.level",
+        unit: "",
+        window_s: (0.0, 0.09),
+        channels: Channels::Auto,
+    },
+    Panel {
+        caption: "N channels: one lane per channel",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (0.0, FRAME4_SPAN_S),
+        channels: Channels::Auto,
+    },
+];
+
+fn len(body: Rect, o: Orientation) -> f64 {
+    f64::from(match o {
+        Orientation::Horizontal => body.width(),
+        Orientation::Vertical => body.height(),
+    })
+}
+
+fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: &Panel) {
+    let thick = ruler::thickness(theme, RulerStyle::Compact, o);
+    let (row_px, head_px) = match o {
+        Orientation::Horizontal => (ROW_H_PX, HEAD_H_PX),
+        Orientation::Vertical => (ROW_V_PX, HEAD_V_PX),
+    };
+    let cell = |across0: f32, across: f32| match o {
+        Orientation::Horizontal => (
+            Rect::from_min_size(origin + vec2(0.0, across0), vec2(head_px, across)),
+            Rect::from_min_size(origin + vec2(head_px, across0), vec2(BODY_H_PX, across)),
+        ),
+        Orientation::Vertical => (
+            Rect::from_min_size(origin + vec2(across0, 0.0), vec2(across, head_px)),
+            Rect::from_min_size(origin + vec2(across0, head_px), vec2(across, BODY_V_PX)),
+        ),
+    };
+    let (rhead, rbody) = cell(0.0, thick);
+    let (head, body) = cell(thick, row_px);
+    let (run, track) = (panel.track)();
+    let clock = run.clock();
+    let (start_s, span_s) = panel.window_s;
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let axis = TimeAxis::new(clock, w, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
+    let tick_w = ruler::tick_width(p, theme);
+    let input = RulerInput {
+        style: RulerStyle::Compact,
+        clock,
+        cursor: None,
+        selection: None,
+        markers: &[],
+        data: NO_SPANS,
+        idle: NO_SPANS,
+        reference: OffsetReference::WindowStart,
+        date: DateStyle::default(),
+    };
+    let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
+    ruler::paint(p, rbody, theme, &rl);
+    ruler::paint_head(p, rhead, theme, &rl, &format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000)));
+    p.rect_filled(head, 0.0, theme.colors.surface);
+    p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, panel.name, theme.label_font(), theme.colors.ink);
+    let input = SeriesRowInput {
+        axis: &axis,
+        clock,
+        orientation: o,
+        across_px: f64::from(row_px),
+        channels: panel.channels,
+        unit: panel.unit,
+    };
+    let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
+    assert!(row.truncated_at.is_none(), "{}: read whole", panel.caption);
+    series::paint_value_axis(p, head, o, theme, &row);
+    series::paint(p, body, o, theme, &row);
+}
+
+/// Each panel's thickness across, with its caption.
+fn panel_across(theme: &Theme, o: Orientation) -> f32 {
+    let row = match o {
+        Orientation::Horizontal => ROW_H_PX,
+        Orientation::Vertical => ROW_V_PX,
+    };
+    CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + row + GAP
+}
+
+fn board(ui: &Ui, theme: &Theme, o: Orientation) {
+    if !theme::install_fonts(ui.ctx()) {
+        return;
+    }
+    let p = ui.ctx().layer_painter(LayerId::background());
+    p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
+    for (k, pl) in PANELS.iter().enumerate() {
+        let at = k as f32 * panel_across(theme, o);
+        let (c, origin) = match o {
+            Orientation::Horizontal => (pos2(4.0, at), pos2(0.0, at + CAPTION_PX)),
+            Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_PX)),
+        };
+        p.text(c, Align2::LEFT_TOP, pl.caption, theme.ui_font(), theme.colors.ink);
+        panel(&p, theme, o, origin, pl);
+    }
+}
+
+fn snapshot(theme: Theme, o: Orientation, name: &str) {
+    let across = PANELS.len() as f32 * panel_across(&theme, o);
+    let size = match o {
+        Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
+        Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
+    };
+    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o));
+    h.run();
+    h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+#[test]
+fn frame4_series_h_light() {
+    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_series_h_light");
+}
+
+#[test]
+fn frame4_series_h_dark() {
+    snapshot(Theme::DARK, Orientation::Horizontal, "frame4_series_h_dark");
+}
+
+#[test]
+fn frame4_series_v_light() {
+    snapshot(Theme::LIGHT, Orientation::Vertical, "frame4_series_v_light");
+}
+
+#[test]
+fn frame4_series_v_dark() {
+    snapshot(Theme::DARK, Orientation::Vertical, "frame4_series_v_dark");
+}
