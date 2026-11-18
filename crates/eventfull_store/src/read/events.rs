@@ -31,7 +31,7 @@ use eventfull_time::TickSpan;
 use ww_tape::BlockKind;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::Payloads;
-use ww_tape::summary::EventNode;
+use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode};
 use ww_tape::times::EventTimes;
 
 use crate::error::{Refused, StoreError};
@@ -66,6 +66,56 @@ impl From<EventNode> for EventSummary {
     }
 }
 
+impl From<EventSummary> for EventNode {
+    fn from(s: EventSummary) -> Self {
+        EventNode {
+            first_tick: s.first_start,
+            last_tick: s.last_start,
+            flags: s.flags,
+            latest_end: s.latest_end,
+        }
+    }
+}
+
+/// The summary of a stretch of a track's sealed items, known without reading their chunk: a level-0 node of the
+/// stored item tree ([LEAF_ITEMS] items), or, as a writer keeps them per sealed chunk, the part of one inside a chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeafNode {
+    pub first_item: u64,
+    /// Items it covers, 1 and up.
+    pub items: u64,
+    pub summary: EventSummary,
+}
+
+/// Items in a level-0 node of an event tree.
+pub const LEAF_ITEMS: u64 = 1 << EVENT_BASE_SHIFT;
+
+impl LeafNode {
+    /// Past its last item; None where that overflows.
+    fn end_item(&self) -> Option<u64> {
+        self.first_item.checked_add(self.items)
+    }
+
+    /// The nodes of items `first_item..` with times `starts`, `ends` and `flags`: split where an ordinal is a multiple
+    /// of [LEAF_ITEMS], as the item tree's level-0 nodes of a track starting at item 0 are.
+    pub(crate) fn split(first_item: u64, starts: &[i64], ends: &[i64], flags: &[u32]) -> Vec<LeafNode> {
+        let mut out: Vec<LeafNode> = Vec::new();
+        for (o, ((s, e), f)) in (first_item..).zip(starts.iter().zip(ends).zip(flags)) {
+            let item = EventNode::item(*s, *e, *f);
+            match out.last_mut() {
+                Some(n) if o % LEAF_ITEMS != 0 => {
+                    let mut node = EventNode::from(n.summary);
+                    node.merge(&item);
+                    n.summary = node.into();
+                    n.items += 1;
+                }
+                _ => out.push(LeafNode { first_item: o, items: 1, summary: item.into() }),
+            }
+        }
+        out
+    }
+}
+
 /// One chunk of the directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -76,8 +126,6 @@ pub(crate) struct Entry {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
-    /// The OR of its items' flags, when the directory knows it without reading the chunk
-    pub flags: Option<u32>,
 }
 
 impl Entry {
@@ -207,13 +255,16 @@ pub(crate) struct Directory {
     last_ticks: Vec<i64>,
     /// Items of the chunks before each chunk, and of all of them last
     held: Vec<u64>,
+    /// Nodes of sealed items known without reading their chunks, by first item, disjoint
+    nodes: Vec<LeafNode>,
 }
 
 impl Directory {
-    /// The directory of `track`'s chunks `entries` (by first item). Refuses chunks that don't follow each other in
-    /// time. A chunk whose items an earlier chunk numbered already (a copy damage left) is passed over; one whose
-    /// ordinals or ticks can't be (past u64, last tick before first) is damage.
-    pub(crate) fn new(track: TrackId, mut entries: Vec<Entry>) -> Result<Self, StoreError> {
+    /// The directory of `track`'s chunks `entries` (by first item) and its `nodes` (by first item). Refuses chunks
+    /// that don't follow each other in time. A chunk whose items an earlier chunk numbered already (a copy damage
+    /// left) is passed over; one whose ordinals or ticks can't be (past u64, last tick before first) is damage. A
+    /// node is kept only where the chunks hold all its items, apart from the nodes before it.
+    pub(crate) fn new(track: TrackId, mut entries: Vec<Entry>, mut nodes: Vec<LeafNode>) -> Result<Self, StoreError> {
         if let Some(e) = entries.iter().find(|e| e.first_item.checked_add(e.count).is_none() || e.last_tick < e.first_tick) {
             return Err(StoreError::Damaged(e.at));
         }
@@ -243,7 +294,29 @@ impl Directory {
                 Some(*n)
             }))
             .collect();
+        // stretches of ordinals the chunks hold, adjacent chunks joined
+        let mut held_runs: Vec<Range<u64>> = Vec::new();
+        for e in &entries {
+            match held_runs.last_mut() {
+                Some(r) if r.end == e.first_item => r.end = e.end_item(),
+                _ => held_runs.push(e.first_item..e.end_item()),
+            }
+        }
+        let mut end = 0u64;
+        let mut runs = held_runs.iter().peekable();
+        nodes.retain(|n| {
+            let Some(n_end) = n.end_item().filter(|_| n.items > 0 && n.first_item >= end) else {
+                return false;
+            };
+            while runs.next_if(|r| r.end <= n.first_item).is_some() {}
+            let held = runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end);
+            if held {
+                end = n_end;
+            }
+            held
+        });
         Ok(Directory {
+            nodes,
             ends: entries.iter().map(Entry::end_item).collect(),
             last_ticks: entries.iter().map(|e| e.last_tick).collect(),
             held,
@@ -782,16 +855,56 @@ impl<'a> EventReads<'a> {
         Ok(self.iter_times(self.span_ordinals(range)?))
     }
 
-    /// The summary of items `ordinals` as one tree node (first and last start, flags OR, latest end), from group
-    /// headers and the group flag ORs where a whole group is inside; None when no item is held there. A whole chunk
-    /// inside is taken from the directory and not read when the directory knows its flags (a writer's chunks, or
-    /// chunks whole level-0 nodes of the item tree cover): its damage shows to the queries that read it.
+    /// The summary of items `ordinals` as one tree node (first and last start, flags OR, latest end); None when no
+    /// item is held there. Stretches the directory's [LeafNode]s cover whole are taken from them, the rest from
+    /// group headers and the group flag ORs where a whole group is inside, then item by item: only chunks holding
+    /// items outside such nodes are read, and a chunk's damage shows only to the queries that read it.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         let mut acc: Option<EventNode> = None;
         let mut merge = |n: EventNode| match acc.as_mut() {
             Some(a) => a.merge(&n),
             None => acc = Some(n),
         };
+        let nodes = &self.dir.nodes;
+        let mut at = ordinals.start;
+        for n in nodes.get(nodes.partition_point(|n| n.first_item < at)..).unwrap_or_default() {
+            // nodes that the directory kept end below u64::MAX
+            let end = n.first_item + n.items;
+            if end > ordinals.end {
+                break;
+            }
+            self.node_items(at..n.first_item, &mut merge)?;
+            merge(n.summary.into());
+            at = end;
+        }
+        self.node_items(at..ordinals.end, &mut merge)?;
+        Ok(acc.map(EventSummary::from))
+    }
+
+    /// The edge of the directory's [LeafNode] holding `ordinal` nearer to it, its first item on a tie; `ordinal`
+    /// itself where no node holds it. Ranges between such edges are read by [Self::node] without touching a chunk:
+    /// what a zoomed-out view takes for its slices' edges.
+    pub fn leaf_edge(&self, ordinal: u64) -> u64 {
+        let nodes = &self.dir.nodes;
+        let Some(n) = nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1).and_then(|i| nodes.get(i)) else {
+            return ordinal;
+        };
+        // nodes that the directory kept end below u64::MAX
+        let end = n.first_item + n.items;
+        if ordinal >= end {
+            ordinal
+        } else if ordinal - n.first_item <= end - ordinal {
+            n.first_item
+        } else {
+            end
+        }
+    }
+
+    /// Merge items `ordinals`, held or open, into a node with `merge`, in order: whole groups from their headers.
+    fn node_items(&self, ordinals: Range<u64>, merge: &mut impl FnMut(EventNode)) -> Result<(), StoreError> {
+        if ordinals.is_empty() {
+            return Ok(());
+        }
         let ci = self.dir.ends.partition_point(|e| *e <= ordinals.start);
         let mut buf = [0i64; GROUP];
         for (ci, e) in self.dir.entries.iter().enumerate().skip(ci) {
@@ -800,24 +913,6 @@ impl<'a> EventReads<'a> {
             }
             let from = (ordinals.start.max(e.first_item) - e.first_item) as usize;
             let to = (ordinals.end.min(e.end_item()) - e.first_item) as usize;
-            if from == 0 && to as u64 == e.count {
-                // flags from the directory, else from the chunk: its groups' ORs
-                let flags = match e.flags {
-                    Some(f) => f,
-                    None => {
-                        let c = self.chunk(ci)?;
-                        let t = c.times();
-                        (0..t.starts().group_count()).fold(0, |f, g| f | t.group_flags(g))
-                    }
-                };
-                merge(EventNode {
-                    first_tick: e.first_tick,
-                    last_tick: e.last_tick,
-                    flags,
-                    latest_end: e.latest_end.max(e.last_tick),
-                });
-                continue;
-            }
             // the head's count equals the entry's: `to` is within the chunk
             let c = self.chunk(ci)?;
             let t = c.times();
@@ -853,7 +948,7 @@ impl<'a> EventReads<'a> {
                 merge(EventNode::item(t.start, t.end, t.flags));
             }
         }
-        Ok(acc.map(EventSummary::from))
+        Ok(())
     }
 }
 
@@ -1191,7 +1286,7 @@ mod tests {
         ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open")
     }
 
-    /// The reads of `r`'s track with its directory changed by `change`.
+    /// The reads of `r`'s track with its directory changed by `change`, without leaf nodes.
     fn changed<'r>(r: &'r ChainReader<PieceFiles>, change: impl FnOnce(&mut Vec<Entry>)) -> Result<EventReads<'r>, StoreError> {
         let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
             r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
@@ -1199,7 +1294,8 @@ mod tests {
         change(&mut entries);
         let given = dir.given.clone();
         let fetch: Fetch<'_> = Box::new(move |i| fetch(*given.get(i).expect("a chunk of the directory")));
-        let dir = Arc::new(Directory::new(track, entries)?);
+        // no nodes: every query reads the chunks, whose damage these tests look at
+        let dir = Arc::new(Directory::new(track, entries, Vec::new())?);
         EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage)
     }
 
@@ -1290,10 +1386,11 @@ mod tests {
         let root = tempfile::tempdir().expect("scratch");
         let r = run(root.path());
         let EventReads { track, dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+        let nodes = dir.nodes.clone();
         let mut dir = dir.entries.clone();
         let copy = *dir.first().expect("chunk 0");
         dir.insert(1, copy);
-        let dir = Arc::new(Directory::new(track, dir).expect("a directory"));
+        let dir = Arc::new(Directory::new(track, dir, nodes).expect("a directory"));
         let fetch: Fetch<'_> = Box::new(move |i| fetch(i.saturating_sub(1)));
         let open = OpenItems {
             chunk: Arc::new(OpenChunk::default()),
@@ -1316,9 +1413,10 @@ mod tests {
         for first in [0, 50, 300] {
             let EventReads { track, dir, fetch, .. } = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
             // chunk 0 lost: ordinals 0 to 99 are a gap
+            let nodes = dir.nodes.clone();
             let mut dir = dir.entries.clone();
             dir.remove(0);
-            let dir = Arc::new(Directory::new(track, dir).expect("a directory"));
+            let dir = Arc::new(Directory::new(track, dir, nodes).expect("a directory"));
             let fetch: Fetch<'_> = Box::new(move |i| fetch(i + 1));
             let open = OpenItems {
                 chunk: Arc::new(OpenChunk::default()),
@@ -1340,6 +1438,8 @@ mod tests {
                 })
                 .expect("scan");
             assert_eq!(n, 100, "open part at {first}");
+            assert!(reads.dir.nodes.is_empty(), "the tree's node over 0..200 holds a lost chunk's items");
+            assert_eq!(reads.node(0..200).expect("node"), Some(naive_node(100..200)), "open part at {first}");
         }
     }
 
@@ -1438,24 +1538,28 @@ mod tests {
         w.finish().expect("finish");
     }
 
-    /// A node over whole chunks takes their flags from the directory: only the chunks at its edges are read, from a
-    /// chain (flags from the item tree's level-0 nodes) and from a snapshot (flags from the writer) (CORE-79).
+    /// A node takes the stretches the directory's level-0 nodes cover whole from them: a chunk is read only for
+    /// items outside such nodes, from a chain (the item tree's nodes, which straddle chunks of 3000 items) and from a
+    /// snapshot (the writer's, split at each chunk's edges) (CORE-79).
     #[test]
-    fn a_wide_node_reads_only_its_edge_chunks() {
+    fn a_node_reads_chunks_only_outside_whole_leaf_nodes() {
         let root = tempfile::tempdir().expect("scratch");
-        let r = run_with(root.path(), 2048, 4 * 2048);
+        let r = run_with(root.path(), 3000, 4 * 2048);
         let id = crate::describe::track_def_id(&def());
         let reads = r.event_reads(id).expect("reads");
-        assert!(reads.dir.entries.iter().all(|e| e.flags.is_some()), "level-0 nodes tile every chunk");
+        assert_eq!(reads.dir.nodes.len(), 4, "a level-0 node per 2048 items");
+        assert_eq!(reads.node(2048..6144).expect("node"), Some(naive_node(2048..6144)));
+        assert_eq!(reads.parses(), 0, "whole nodes only, across a chunk's edge");
         assert_eq!(reads.node(100..8000).expect("node"), Some(naive_node(100..8000)));
-        assert_eq!(reads.parses(), 2, "the edge chunks alone");
-        let reads = r.event_reads(id).expect("reads");
-        assert_eq!(reads.node(0..8192).expect("node"), Some(naive_node(0..8192)));
-        assert_eq!(reads.parses(), 0, "whole chunks only");
+        assert_eq!(reads.parses(), 2, "the chunks holding 100..2048 and 6144..8000, not the one between");
+        assert_eq!([0, 1000, 1025, 3000, 8191, 9000].map(|o| reads.leaf_edge(o)), [0, 0, 2048, 2048, 8192, 9000]);
+        for range in [0..1, 2047..2049, 0..8192, 3000..6000, 1..8191, 4095..4097] {
+            assert_eq!(r.event_reads(id).expect("reads").node(range.clone()).expect("node"), Some(naive_node(range)));
+        }
 
         let live_root = tempfile::tempdir().expect("scratch");
         let mut o = RunOptions::deterministic();
-        o.chunk_items = 2048;
+        o.chunk_items = 3000;
         o.window = 0;
         let rec = r.described().run.clone().expect("a run record");
         let mut w = RunWriter::create(live_root.path(), &rec, o).expect("create");
@@ -1463,14 +1567,20 @@ mod tests {
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
         w.add_clock(&c).expect("clock");
         let mut ev = w.add_events_track(&def()).expect("track");
-        for i in 0..4 * 2048 + 10 {
+        for i in 0..9010 {
             ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[]).expect("push");
         }
         let cache = crate::ChunkCache::new(1 << 20, crate::OpenFiles::new(core::num::NonZeroUsize::MIN));
         let snap = w.live().snapshot();
         let reads = snap.tracks.get(&id).expect("the track").reads(Arc::clone(&cache)).expect("reads");
-        assert_eq!(reads.node(100..8200).expect("node"), Some(naive_node(100..8200)), "into the open items");
+        assert_eq!(reads.dir.entries.len(), 3, "chunks of 3000 sealed, 10 items open");
+        assert_eq!(reads.node(2048..6144).expect("node"), Some(naive_node(2048..6144)));
+        assert_eq!(cache.checks(), 0, "nodes split at the chunks' edges cover it whole");
+        assert_eq!(reads.node(100..9005).expect("node"), Some(naive_node(100..9005)), "into the open items");
         assert_eq!(cache.checks(), 1, "the first chunk alone: the open items are in memory");
+        for range in [0..1, 2999..3001, 0..9010, 1..9009, 6143..6145] {
+            assert_eq!(reads.node(range.clone()).expect("node"), Some(naive_node(range)));
+        }
         drop((reads, snap));
         drop(ev);
         w.finish().expect("finish");

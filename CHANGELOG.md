@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ChunkCache::checks` and `EventReads::parses`: how many chunk blocks were checked (CORE-79).
 - `eventfull_benchmarks read-path`: snapshot reads, parse budgets, snapshot cost and timeline reads, timed (CORE-79).
+- `LeafNode`, `LEAF_ITEMS` and `EventReads::leaf_edge`: level-0 item tree nodes in the chunk directory (CORE-79).
 
 ### Changed
 
@@ -22,9 +23,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `iter_items` past the parse budget takes each chunk once per batch: 4854 -> 32 ns/item (CORE-79).
 - Snapshots copy only changed open items: 256 tracks at 100 items/frame 1856 -> 146 us/frame (CORE-79).
 - `EventReads` share their chunk directory instead of copying it per call (CORE-79).
-- `EventReads::node` takes whole chunks' flags from the directory: 160 nodes over 10 M items 7.5 -> 0.7 ms (CORE-79).
-- `EventReads::node` no longer reports damage of a whole chunk whose flags the directory knows (CORE-79).
-- `ChunkLoc` has a new field `flags`: the OR of the chunk's flags when known (CORE-79).
+- `EventReads::node` takes whole level-0 nodes from the directory: 1600 nodes over 10 M items 11 -> 3.7 ms, at leaf edges 0.11 ms (CORE-79).
+- `EventReads::node` no longer reports damage of chunks under level-0 nodes it covers whole (CORE-79).
+- `ChunkLoc` has a new field `nodes`: the chunk's level-0 nodes, made by the writer at seal (CORE-79).
 
 ### Removed
 

@@ -432,8 +432,9 @@ the note says so.
   time with payloads walked in order. `iter_items`, `iter_times` and `scan` take each chunk once past the parse
   budget. `EventReads` share their chunk directory per chunk list or per chain reader and track; parse slots come a
   page of 64 at a time. A snapshot copies only the open items changed since a copy no snapshot holds (`live.rs`
-  `OpenCopy`). The directory carries each chunk's flags OR where known (from the writer, or from level-0 item tree
-  nodes that cover the chunk exactly), so `EventReads::node` reads only its edge chunks. Left: the directory is made
+  `OpenCopy`). The directory carries level-0 item tree nodes (`LeafNode`, 2048 items: the stored tree's for a chain,
+  the writer's split at chunk edges for a snapshot, 48 B each), so `EventReads::node` reads chunks only for items
+  outside whole nodes; `EventReads::leaf_edge` gives a slice edge on a node edge, where a node reads no chunk. Left: the directory is made
   again after each seal, O(chunks); a short run of payloads in the middle
   of a chunk is looked up item by item, as ww_tape's payloads walk only from the first item. Tested:
   `tests/it/live.rs`, `read/events.rs`, `read/chunk.rs`, `live.rs` (a proptest of snapshot copies); timed by

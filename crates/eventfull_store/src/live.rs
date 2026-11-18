@@ -26,7 +26,8 @@ use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
 use crate::read::{
-    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items,
+    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, LeafNode, OpenItems, ParsedChunk, ordered_prefix, overlaps,
+    read_items,
 };
 use crate::sources::{OpenFiles, PieceFile};
 
@@ -68,8 +69,9 @@ pub struct ChunkLoc {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
-    /// The OR of its items' flags, when known without reading the chunk: a writer knows it, a follower doesn't.
-    pub flags: Option<u32>,
+    /// Its items' summaries split at ordinals that are multiples of [LEAF_ITEMS](crate::LEAF_ITEMS), as the
+    /// writer made them at seal; empty when not known without reading the chunk (a follower's).
+    pub nodes: Arc<[LeafNode]>,
 }
 
 impl ChunkLoc {
@@ -170,10 +172,10 @@ impl ChunkList {
                 first_tick: c.first_tick,
                 last_tick: c.last_tick,
                 latest_end: c.latest_end,
-                flags: c.flags,
             })
             .collect();
-        let d = Arc::new(Directory::new(track, entries)?);
+        let nodes = self.iter().flat_map(|c| c.nodes.iter().copied()).collect();
+        let d = Arc::new(Directory::new(track, entries, nodes)?);
         Ok(Arc::clone(self.directory.get_or_init(|| d)))
     }
 
@@ -991,7 +993,7 @@ mod tests {
             first_tick,
             last_tick: first_tick,
             latest_end,
-            flags: None,
+            nodes: Arc::new([]),
         }
     }
 

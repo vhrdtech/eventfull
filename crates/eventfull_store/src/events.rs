@@ -30,6 +30,7 @@ const EVENTS_HEAD: ChunkHead = ChunkHead {
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
+use crate::read::LeafNode;
 use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
@@ -276,7 +277,7 @@ impl EventTrack {
             first_tick,
             last_tick,
             latest_end,
-            flags: Some(flags.iter().fold(0, |a, f| a | f)),
+            nodes: LeafNode::split(first_item, starts, ends, flags).into(),
         })
     }
 }

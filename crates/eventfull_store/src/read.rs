@@ -47,7 +47,7 @@ use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_op
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Directory, Entry, Fetch, Fetched, OpenItems};
-pub use events::{EventReads, EventSummary, ITEMS_BATCH, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
+pub use events::{EventReads, EventSummary, ITEMS_BATCH, ItemTimes, LEAF_ITEMS, LeafNode, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
 pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
@@ -526,7 +526,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((open, suspect)) = self.state_part(track) {
             let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
             let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
-            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new())?), fetch, open, false);
+            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new(), Vec::new())?), fetch, open, false);
         }
         let chunks = self.chunks(track);
         let dir = self.directory(track)?;
@@ -560,38 +560,26 @@ impl<P: PieceSources> ChainReader<P> {
                 first_tick: c.first_tick,
                 last_tick: c.last_tick,
                 latest_end: c.latest_end,
-                flags: None,
             })
-            .collect();
-        let d = Arc::new(Directory::new(track, self.chunk_flags(track, entries))?);
+            .collect::<Vec<_>>();
+        let d = Arc::new(Directory::new(track, entries, self.leaf_nodes(track))?);
         Ok(Arc::clone(lock().entry(track).or_insert(d)))
     }
 
-    /// `entries` of events track `track` with the OR of each chunk's flags where whole level-0 nodes of the item tree
-    /// cover the chunk exactly; the others left unknown. A tree that doesn't read leaves them all unknown: a query
+    /// The level-0 nodes of events track `track`'s item tree, in order; none when the tree doesn't read: a query
     /// reads the chunks instead.
-    fn chunk_flags(&self, track: TrackId, mut entries: Vec<Entry>) -> Vec<Entry> {
-        let Some(end) = entries.last().map(|e| e.first_item.saturating_add(e.count)) else {
-            return entries;
+    fn leaf_nodes(&self, track: TrackId) -> Vec<LeafNode> {
+        let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
+            return Vec::new();
         };
         let Ok(tree) = self.event_tree(track, 0, 0..end) else {
-            return entries;
+            return Vec::new();
         };
-        let mut nodes = tree.nodes.iter().filter(|n| n.level == 0).peekable();
-        for e in &mut entries {
-            let e_end = e.first_item.saturating_add(e.count);
-            while nodes.next_if(|n| n.first_item < e.first_item).is_some() {}
-            let mut at = e.first_item;
-            let mut flags = 0u32;
-            while at < e_end
-                && let Some(n) = nodes.next_if(|n| n.first_item == at && n.first_item.saturating_add(n.items) <= e_end)
-            {
-                flags |= n.node.flags;
-                at = n.first_item.saturating_add(n.items);
-            }
-            e.flags = (at == e_end).then_some(flags);
-        }
-        entries
+        tree.nodes
+            .iter()
+            .filter(|n| n.level == 0)
+            .map(|n| LeafNode { first_item: n.first_item, items: n.items, summary: n.node })
+            .collect()
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

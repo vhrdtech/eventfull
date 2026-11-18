@@ -301,7 +301,8 @@ fn snapshots(scratch: &str) -> Res<()> {
 }
 
 /// 160 and 1600 nodes over equal slices of 10 M items, as a zoomed-out row of a widget asks them each frame: new
-/// reads per frame, from a finished run and from a snapshot.
+/// reads per frame, from a finished run and from a snapshot; the slices' edges exact, and moved to the nearer edge of a
+/// level-0 node ([EventReads::leaf_edge](eventfull_store::EventReads::leaf_edge)).
 fn nodes(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
     println!("== nodes over equal slices of {n} items, chunk 4096, new reads per frame");
@@ -313,24 +314,26 @@ fn nodes(scratch: &str) -> Res<()> {
         let flags = if i % 9973 == 0 { 1 << (i % 5) } else { 0 };
         h.push(Tick(i * STEP), Tick(i * STEP), flags, &[])?;
     }
-    let frame = |reads: &eventfull_store::EventReads<'_>, slices: u64| -> Res<u64> {
+    let frame = |reads: &eventfull_store::EventReads<'_>, (slices, snap): (u64, bool)| -> Res<u64> {
         let end = reads.end_ordinal();
+        let edge = |o: u64| if snap { reads.leaf_edge(o) } else { o };
         let mut k = 0u64;
         for s in 0..slices {
-            let (a, b) = (end * s / slices, end * (s + 1) / slices);
+            let (a, b) = (edge(end * s / slices), edge(end * (s + 1) / slices));
             k += reads.node(a..b)?.map_or(0, |n| u64::from(n.flags));
         }
         Ok(k)
     };
+    let cases = [(160, false), (1600, false), (160, true), (1600, true)];
     let live = w.live();
     let cache = Arc::clone(store.cache());
     let mut snap_ns = Vec::new();
-    for slices in [160, 1600] {
+    for case in cases {
         snap_ns.push(
             timed(20, || {
                 let snap = live.snapshot();
                 let t = snap.tracks.values().next().ok_or("a track")?;
-                frame(&t.reads(Arc::clone(&cache))?, slices)
+                frame(&t.reads(Arc::clone(&cache))?, case)
             })?
             .0,
         );
@@ -338,10 +341,11 @@ fn nodes(scratch: &str) -> Res<()> {
     drop(hs);
     let done = w.finish()?;
     let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
-    for (slices, snap_ns) in [160, 1600].into_iter().zip(snap_ns) {
-        let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, slices))?;
+    for ((slices, snap), snap_ns) in cases.into_iter().zip(snap_ns) {
+        let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, (slices, snap)))?;
+        let edges = if snap { "leaf edges" } else { "exact" };
         println!(
-            "{slices:>5} nodes: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
+            "{slices:>5} nodes, {edges:>10}: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
             snap_ns / 1e6,
             chain_ns / 1e6
         );
