@@ -181,7 +181,7 @@ fn newest(scratch: &str) -> Res<()> {
 /// A read of 20 sealed items from a new snapshot per frame, by chunk size.
 fn sealed_20(scratch: &str) -> Res<()> {
     println!("== 20 sealed items from a new snapshot per frame, by chunk bytes (chunk 4096 items)");
-    for payload in [6usize, 33, 254] {
+    for payload in [3usize, 33, 254] {
         let dir = tempfile::tempdir_in(scratch)?;
         let store = open(dir.path(), 1)?;
         let (mut w, mut hs) = begin(&store, 1)?;
@@ -254,10 +254,10 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
     Ok(())
 }
 
-/// `LiveRun::snapshot` with `tracks` busy tracks, each taking 1000 items between snapshots: us per track.
+/// `LiveRun::snapshot` with `tracks` busy tracks, each taking `per_frame` items between snapshots: us per track.
 fn snapshots(scratch: &str) -> Res<()> {
-    println!("== snapshots with N busy tracks, 1000 items (payload 8 B) per track between snapshots, chunk 4096");
-    for tracks in [16u32, 64, 256] {
+    println!("== snapshots with N busy tracks taking items (payload 8 B) between snapshots, chunk 4096");
+    for (tracks, per_frame) in [(16u32, 100i64), (16, 1000), (256, 100), (256, 1000)] {
         for hold in [false, true] {
             let dir = tempfile::tempdir_in(scratch)?;
             let store = open(dir.path(), 1)?;
@@ -266,10 +266,10 @@ fn snapshots(scratch: &str) -> Res<()> {
             let mut last = None;
             let mut sum = 0f64;
             let mut max = 0f64;
-            let frames = 60usize;
+            let frames = 240usize;
             for f in 0..frames {
                 for h in &mut hs {
-                    push(h, f as i64 * 1000, (f as i64 + 1) * 1000, 8)?;
+                    push(h, f as i64 * per_frame, (f as i64 + 1) * per_frame, 8)?;
                 }
                 if !hold {
                     drop(last.take());
@@ -284,7 +284,7 @@ fn snapshots(scratch: &str) -> Res<()> {
             }
             drop(last);
             println!(
-                "tracks {tracks:>3}, last snapshot {}: {:6.2} us per track (max {:6.2}), {:7.1} us per frame",
+                "tracks {tracks:>3}, {per_frame:>4} items each, last snapshot {}: {:6.2} us per track (max {:6.2}), {:7.1} us per frame",
                 if hold { "held   " } else { "dropped" },
                 sum / frames as f64 / 1e3,
                 max / 1e3,
