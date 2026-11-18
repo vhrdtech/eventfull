@@ -7,11 +7,13 @@ use std::sync::OnceLock;
 
 use egui::{Align2, Label, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{BOARD_SPAN_S, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run};
+use eventfull_samples::can::{
+    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run,
+};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, ruler};
-use eventfull_view::events::{EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph, ItemLook};
+use eventfull_view::events::{CategoryBits, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, TimeAxis, ViewState, Viewport, Window, WindowError};
 
@@ -25,7 +27,11 @@ const SEED: u64 = 2;
 /// The CAN samples' flag bits by name.
 fn can() -> &'static FlagTable {
     static T: std::sync::OnceLock<FlagTable> = std::sync::OnceLock::new();
-    T.get_or_init(|| FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING }).expect("bits under 32"))
+    T.get_or_init(|| {
+        FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
+            .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))
+            .expect("bits under 32")
+    })
 }
 
 /// The head cell's length along a horizontal row, and its height above a vertical one.
@@ -388,9 +394,7 @@ fn row(
     vo: eventfull_view::Orientation,
 ) -> Result<EventRow, String> {
     let reads = run.reads().map_err(|e| e.to_string())?;
-    let item_look = |ordinal: u64, _: u32| {
-        name_of(&reads, ordinal).map_or_else(|_| ItemLook::default(), |n| ItemLook { labels: n.labels, category: n.category })
-    };
+    let item_look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
     let width = events::label_width(painter, theme);
     let across_px = f64::from(match vo {
         eventfull_view::Orientation::Horizontal => body.height(),

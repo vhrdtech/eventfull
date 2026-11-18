@@ -107,6 +107,16 @@ pub struct FlagBit {
 pub struct FlagTable {
     bits: Vec<FlagBit>,
     masks: FlagMasks,
+    category: Option<CategoryBits>,
+}
+
+/// Where an item's colour category sits in its flags: `width` bits from bit `shift`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CategoryBits {
+    /// The lowest bit.
+    pub shift: u8,
+    /// How many bits, 1 to 8.
+    pub width: u8,
 }
 
 /// A flag bit past bit 31.
@@ -135,7 +145,7 @@ impl FlagTable {
                 Severity::Normal => {}
             }
         }
-        Ok(FlagTable { bits, masks })
+        Ok(FlagTable { bits, masks, category: None })
     }
 
     /// The table of `names`, each bit's severity from `masks`.
@@ -145,6 +155,22 @@ impl FlagTable {
             FlagBit { bit, name: name.to_owned(), severity }
         });
         FlagTable::new(bits)
+    }
+
+    /// The table with colour categories read from `bits` of the flags; refused past bit 31 or wider than 8 bits.
+    pub fn with_category(mut self, bits: CategoryBits) -> Result<FlagTable, FlagBitError> {
+        if bits.width == 0 || bits.width > 8 || u32::from(bits.shift) + u32::from(bits.width) > 32 {
+            return Err(FlagBitError(bits.shift.saturating_add(bits.width)));
+        }
+        self.category = Some(bits);
+        Ok(self)
+    }
+
+    /// The colour category `flags` hold; None without category bits.
+    pub fn category(&self, flags: u32) -> Option<u8> {
+        let c = self.category?;
+        let mask = (1u32 << c.width) - 1;
+        u8::try_from((flags >> c.shift) & mask).ok()
     }
 
     /// The bits of each severity.
@@ -185,15 +211,6 @@ pub enum GroupGlyph {
     Hatched,
 }
 
-/// What a track's decoder says about one item: its labels, longest first, and its colour category.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ItemLook {
-    /// Labels from longest to shortest: full, short, id (TL-43).
-    pub labels: Vec<String>,
-    /// Its colour category.
-    pub category: u8,
-}
-
 /// What an event row is laid out from, besides the track's reads.
 pub struct EventRowInput<'a> {
     /// The view's axis.
@@ -214,9 +231,10 @@ pub struct EventRowInput<'a> {
     pub width: &'a dyn Fn(&str) -> f64,
     /// A label line's height in points.
     pub line_px: f64,
-    /// The decoder: an item's look from its ordinal and flags. Asked only for items drawn alone, so at most a few
-    /// per point of the row.
-    pub look: &'a dyn Fn(u64, u32) -> ItemLook,
+    /// The decoder: an item's labels from its ordinal and flags, longest first: full, short, id (TL-43). Asked only
+    /// for an item drawn alone with room for a three character label by it, and for every error alone, while labels
+    /// are on.
+    pub look: &'a dyn Fn(u64, u32) -> Vec<String>,
 }
 
 /// A merged group's glyph.
@@ -281,7 +299,7 @@ pub struct Mark {
     pub flags: u32,
     /// The worst of them.
     pub severity: Severity,
-    /// The decoder's category, for an item alone.
+    /// The colour category its flags hold ([FlagTable::with_category]), for an item alone.
     pub category: Option<u8>,
     /// What is drawn.
     pub glyph: Glyph,
@@ -416,17 +434,14 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
     let (leaves, stopped) = read::row(reads, range, window, budget)?;
     let (normal, errors) = merge::passes(&leaves, &along, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
-    let mut looks = Vec::with_capacity(marks.capacity());
     for m in normal.iter().chain(&errors) {
-        let look = m.single.map(|o| (input.look)(o, m.flags));
-        marks.push(merge::mark(m, look.as_ref().map(|l| l.category), input));
-        looks.push(look.map(|l| l.labels));
+        marks.push(merge::mark(m, input.flags.category(m.flags), input));
     }
     let errors_from = normal.len();
     read::histograms(&mut marks, &normal, &leaves, input.flags.masks(), &along);
     let band = band(input.across_px);
     let labels = if input.labels {
-        labels::place(&marks, errors_from, &looks, input, band)
+        labels::place(&marks, errors_from, input, band)
     } else {
         Vec::new()
     };

@@ -3,11 +3,11 @@
 
 use std::sync::OnceLock;
 
-use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name};
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, ItemLook, LabelKind, Mark,
+    self, CategoryBits, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, LabelKind, Mark,
     SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -27,7 +27,9 @@ const PANEL_PX: f64 = 1320.0;
 
 /// The CAN samples' flag bits by name.
 fn can() -> FlagTable {
-    FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING }).expect("bits under 32")
+    FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
+        .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))
+        .expect("bits under 32")
 }
 
 fn frame2() -> &'static EventsRun {
@@ -48,17 +50,14 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
     let look = |ordinal: u64, _flags: u32| {
         let p = reads.payload(ordinal).ok().flatten().unwrap_or_default();
         if p.is_empty() {
-            return ItemLook {
-                labels: vec![
-                    format!("item {ordinal} of the row"),
-                    format!("item {ordinal}"),
-                    format!("{ordinal}"),
-                ],
-                category: 0,
-            };
+            return vec![
+                format!("item {ordinal} of the row"),
+                format!("item {ordinal}"),
+                format!("{ordinal}"),
+            ];
         }
         let n = name(&p);
-        ItemLook { labels: n.labels, category: n.category }
+        n.labels
     };
     let input = EventRowInput {
         axis,
@@ -484,4 +483,41 @@ fn a_pan_never_changes_a_mark_in_view() {
             prev = Some(cur);
         }
     }
+}
+
+/// The decoder is asked only for items with room for a label: none on frame 2's whole run, where every item alone is
+/// a diamond among others, and none with labels off; zoomed in, about once per label drawn.
+#[test]
+fn the_decoder_is_asked_only_where_a_label_fits() {
+    let run = frame2();
+    let reads = run.reads().expect("reads");
+    let flags = can();
+    let asks = |start_s: f64, span_s: f64, labels: bool| {
+        let calls = std::cell::Cell::new(0);
+        let look = |ordinal: u64, _: u32| {
+            calls.set(calls.get() + 1);
+            name(&reads.payload(ordinal).ok().flatten().unwrap_or_default()).labels
+        };
+        let a = axis(run.clock(), start_s, span_s, PANEL_PX);
+        let input = EventRowInput {
+            axis: &a,
+            clock: run.clock(),
+            orientation: Orientation::Horizontal,
+            across_px: ROW_PX,
+            flags: &flags,
+            glyph: GroupGlyph::Histogram,
+            labels,
+            width: &width,
+            line_px: LINE_PX,
+            look: &look,
+        };
+        let r = events::layout(&reads, &input).expect("a row");
+        let items = r.labels.iter().filter(|l| l.kind == LabelKind::Item).count();
+        (calls.get(), items)
+    };
+    assert_eq!(asks(0.0, 120.0, true), (0, 0), "zoom 1: diamonds only");
+    let te = crc_s();
+    assert_eq!(asks(te - 0.0006, 0.0014, false).0, 0, "labels off");
+    let (calls, items) = asks(te - 0.0006, 0.0014, true);
+    assert!(calls >= items && calls <= items + 2, "zoom 5: {calls} asks for {items} item labels");
 }

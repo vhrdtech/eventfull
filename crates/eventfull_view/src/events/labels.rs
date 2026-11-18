@@ -4,7 +4,7 @@
 
 use crate::axis::Orientation;
 
-use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, FlagTable, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
+use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
 
 /// The group separator of counts: a narrow no-break space.
 const GROUP_SEP: char = '\u{202F}';
@@ -207,23 +207,24 @@ impl Placed {
     }
 }
 
-/// The texts of mark `i`: its decoder's labels for an item alone, its count for a group.
-fn texts(m: &Mark, look: Option<&Vec<String>>, flags: &FlagTable) -> (Vec<String>, LabelKind) {
+/// The texts of mark `m`: its decoder's labels for an item alone, asked only when `room` says a label as wide as
+/// [CANDIDATE] fits; its count for a group.
+fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<String>, LabelKind) {
     match &m.glyph {
-        Glyph::Group(g) if m.severity == Severity::Error => (error_texts(m.count, g.exact, &flags.error_names(m.flags)), LabelKind::Count),
+        Glyph::Group(g) if m.severity == Severity::Error => {
+            (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
+        }
         Glyph::Group(_) => (count_texts(m.count), LabelKind::Count),
-        _ => (look.cloned().unwrap_or_default(), LabelKind::Item),
+        _ if room() => ((input.look)(m.ordinals.start, m.flags), LabelKind::Item),
+        _ => (Vec::new(), LabelKind::Item),
     }
 }
 
+/// An item alone is asked for its labels only when a label this wide fits by it: an id's width.
+const CANDIDATE: &str = "000";
+
 /// The labels of `marks`: the errors' pass from `errors_from` placed first, normal labels after, avoiding them.
-pub(super) fn place(
-    marks: &[Mark],
-    errors_from: usize,
-    looks: &[Option<Vec<String>>],
-    input: &EventRowInput<'_>,
-    band: (f64, f64),
-) -> Vec<Label> {
+pub(super) fn place(marks: &[Mark], errors_from: usize, input: &EventRowInput<'_>, band: (f64, f64)) -> Vec<Label> {
     let room = Room {
         o: input.orientation,
         len: input.axis.len_px(),
@@ -237,7 +238,6 @@ pub(super) fn place(
     let mut err_placed = Placed::default();
     let mut err_labels = Vec::new();
     for (i, m) in errors.iter().enumerate() {
-        let (texts, kind) = texts(m, looks.get(errors_from + i).and_then(Option::as_ref), input.flags);
         // an error's label passes over the normal glyph under it, up to the next one starting after it
         let at = if matches!(m.glyph, Glyph::Instant { .. }) {
             (m.along0 + m.along1) / 2.0
@@ -250,6 +250,8 @@ pub(super) fn place(
                 && !err_placed.hit(b)
                 && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
         };
+        // an error is always labelled, backed where nothing is free
+        let (texts, kind) = texts(m, input, || true);
         let found = fit(&room, m, &texts, &free).map(|(b, t, spot)| (b, t, spot, false)).or_else(|| {
             let t = texts.last()?;
             let b = room.place(m, t, Spot::After)?;
@@ -263,13 +265,13 @@ pub(super) fn place(
     let mut out = Vec::new();
     let mut last_end = f64::NEG_INFINITY;
     for (i, m) in normal.iter().enumerate() {
-        let (texts, kind) = texts(m, looks.get(i).and_then(Option::as_ref), input.flags);
         let free = |b: &Bx, spot: Spot| {
             room.clear(b)
                 && b.a0 >= last_end
                 && !err_placed.hit(b)
                 && (spot == Spot::Inside || (!n_obs.hit(b.a0, b.a1, Some(i)) && !e_obs.hit(b.a0, b.a1, None)))
         };
+        let (texts, kind) = texts(m, input, || fit(&room, m, &[CANDIDATE.to_owned()], &free).is_some());
         if let Some((b, text, spot)) = fit(&room, m, &texts, &free) {
             last_end = b.a1;
             out.push(label(b, text, (m.severity, kind, spot), false));

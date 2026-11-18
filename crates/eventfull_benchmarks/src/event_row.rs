@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
-use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_view::events::{EventRowInput, FlagMasks, FlagTable, GroupGlyph, ItemLook, layout};
+use eventfull_view::events::{CategoryBits, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -65,9 +65,9 @@ pub fn run(events: Option<usize>) -> Res<()> {
         run.len(),
         start.elapsed().as_secs_f64()
     );
-    let flags = FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })?;
-    let look =
-        |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| ItemLook::default(), |n| ItemLook { labels: n.labels, category: n.category });
+    let flags = FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
+        .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))?;
+    let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
     let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let mut worst: f64 = 0.0;

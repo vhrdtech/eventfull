@@ -20,6 +20,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::events`: an event row's layout from one segments read a frame; error groups named by their flag bits (TL-42, TL-43).
 - `eventfull_samples`: seeded runs written to a store, frame 2's CAN run, its frame names and flag bit names (BUILD-5).
 
+### Changed
+
+- Event row: the decoder gives labels only, asked where a label fits; colour categories come from flag bits (TL-43).
+
 ### Fixed
 
 - The ruler's labelled level no longer flips while panning; it follows from the scale and the room (TL-64).

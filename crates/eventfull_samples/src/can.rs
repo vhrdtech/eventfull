@@ -19,6 +19,10 @@ pub const FLAG_FORM: u32 = 4;
 pub const FLAG_ERROR: u32 = FLAG_CRC | FLAG_FORM;
 /// Each flag's bit and short name, as a decoder names them for a row's labels.
 pub const FLAG_NAMES: [(u8, &str); 3] = [(0, "CRC"), (1, "warning"), (2, "form")];
+/// A frame's colour category, [Named::category], sits in its flags from this bit ...
+pub const CATEGORY_SHIFT: u8 = 8;
+/// ... this many bits wide.
+pub const CATEGORY_WIDTH: u8 = 2;
 
 /// The payload's head before the data bytes: id (2 bytes, little end first), fault, stuff bit.
 const HEAD_BYTES: usize = 4;
@@ -56,11 +60,12 @@ fn flags(f: &Frame) -> u32 {
 
 /// `f` as an item of `can0.frames`, its payload the one [name] reads.
 pub fn item(f: &Frame) -> Item {
+    let p = payload(f);
     Item {
         start: Tick(f.start),
         end: Tick(f.end),
-        flags: flags(f),
-        payload: payload(f),
+        flags: flags(f) | (u32::from(name(&p).category) << CATEGORY_SHIFT),
+        payload: p,
     }
 }
 
