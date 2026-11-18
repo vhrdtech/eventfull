@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `RulerLayout::wall_level`, the rung the wall labels step by (TL-64).
+
+### Fixed
+
+- The ruler's labelled level no longer flips while panning; it follows from the scale and the room (TL-64).
+
 ## [0.12.31] - 2026-11-19
 
 ### Added

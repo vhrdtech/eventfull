@@ -898,9 +898,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   thickness grow together, rounded to whole points. A device comb through a map of many segments keeps one level along the axis, that of its
   most compressed segment, and names only real jumps; `ClockComb::rates` gives each segment's rate in ppm. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
-- 🐛 **TL-64 ruler-level-flip**: on a short ruler the labelled wall level flips between two steps (500 ms and 1 s) while
-  panning, and all labels change at once. The cause is not found yet; fades do not cover it. Seen on the gallery's
-  Ruler page.
+- ✅ **TL-64 ruler-level-flip**: the labelled wall level flipped (500 ms and 1 s) while panning a short ruler. Where the
+  window sat entered three ways: the fit sampled the window's start, no step of the level, whose text can be longer;
+  the scale was the window's end minus its start, whose rounding moves with the pan; and a window across a coarser
+  boundary writes longer labels. The level now follows from the scale and the room only: the scale is the span over
+  the length, and the sample is the longest label of windows across the boundaries of every rung up to
+  `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
+  (`the_labelled_level_holds_while_panning`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

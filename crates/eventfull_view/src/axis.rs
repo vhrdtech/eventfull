@@ -143,6 +143,9 @@ pub struct TimeAxis {
     /// The anchor, exactly.
     anchor_at: Instant,
     len_px: f64,
+    /// Seconds per point of true time: the window's span over the length without folds, so the scale never hangs
+    /// on where the window sits (TL-64).
+    s_per_px: f64,
     mode: IdleMode,
     pieces: Vec<Piece>,
     folds: Vec<Fold>,
@@ -224,6 +227,7 @@ impl TimeAxis {
             grid,
             anchor_at: grid.tick(anchor.tick),
             len_px: len,
+            s_per_px: window.span_s() / len,
             mode,
             pieces: vec![Piece { t0_s: t0, t1_s: t1, along0: 0.0, along1: len }],
             folds: Vec::new(),
@@ -286,6 +290,7 @@ impl TimeAxis {
         }
         axis.pieces = pieces;
         axis.folds = folds;
+        axis.s_per_px = rest_s / room;
         Ok(axis)
     }
 
@@ -330,7 +335,7 @@ impl TimeAxis {
 
     /// Seconds per point of true time, the same on every piece.
     pub fn s_per_px(&self) -> f64 {
-        self.pieces.first().map_or(f64::MAX, |p| (p.t1_s - p.t0_s) / (p.along1 - p.along0))
+        self.s_per_px
     }
 
     /// Points along the axis at `s` seconds from the anchor; `None` outside the axis or inside a fold.

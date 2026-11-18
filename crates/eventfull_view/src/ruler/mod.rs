@@ -42,6 +42,13 @@ pub const LINE_PX: f64 = 12.0;
 pub const LABEL_GAP_V: f64 = 8.0;
 /// The least gap between two placed labels or landmarks, in points.
 pub const SLOT_GAP: f64 = 4.0;
+/// Wall labels are fitted for windows across the boundary of every rung up to this many window spans long, so the
+/// level holds where a window crosses one; a window crosses a longer one in fewer than one place in this many, and
+/// labels grown longer there drop for room while the level holds.
+pub const CROSSING_SPANS_MAX: f64 = 20.0;
+/// Steps of a rung tried to find one of its boundaries that is no longer rung's: every ladder rung nests at most
+/// this many times in the next one that is not its multiple.
+const CROSSING_STEPS_MAX: usize = 64;
 /// The distance over which a label fades out as it nears a ruler end or a taken slot, in points: a label moved
 /// slowly fades slowly, and nothing changes while the view is still.
 pub const LABEL_FADE_PX: f64 = 24.0;
@@ -289,6 +296,8 @@ pub struct RulerLayout {
     pub labels: Vec<RulerLabel>,
     /// The wall-time prefix every wall label leaves out, shown once in the head ("18 Nov 2026 12:03:14.").
     pub prefix: String,
+    /// The rung the wall labels step by; none where no level fits. It follows from the scale and the room alone.
+    pub wall_level: Option<Rung>,
     /// The spine's data and selection stretches (instrument style).
     pub spine: Vec<SpineRun>,
     /// Landmarks: the selection's extent and edges, markers (instrument style; the extent alone in the vernier).
@@ -619,11 +628,48 @@ fn own_split(full: &str) -> (String, String) {
 pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &LabelFit) -> Option<Labelled> {
     let (first, last) = (runs.first()?.lo, runs.last()?.hi);
     let g = st.grid;
+    // the wall sample: windows of this span across the boundary of each rung whose period holds at most
+    // CROSSING_SPANS_MAX spans, the longest label of their steps past the prefix they share; what the fit measures
+    // depends on the scale alone, never on where the window sits (TL-64)
+    let span_s = g.seconds(last, first);
+    let zero = Instant { sec: 0, sub: 0 };
+    let half = g.offset(zero, span_s / 2.0, false);
+    let whole = g.offset(zero, span_s, false);
+    let beyond = st.ladder.iter().find(|r| r.nominal_s() > span_s * CROSSING_SPANS_MAX);
+    let windows: Vec<(Instant, Instant)> = st
+        .ladder
+        .iter()
+        .filter(|r| r.nominal_s() > span_s && r.nominal_s() <= span_s * CROSSING_SPANS_MAX)
+        .map(|r| {
+            // a boundary of this rung that is none of the first rung past the range: a longer one is crossed in
+            // so few places that sampling it would hang on where the window sits
+            let mut b = r.floor(first, st.origin, g);
+            for _ in 0..CROSSING_STEPS_MAX {
+                if beyond.is_none_or(|x| x.floor(b, st.origin, g) != b) {
+                    break;
+                }
+                b = r.next(b, g);
+            }
+            let from = g.sub(b, half);
+            (from, g.add(from, whole))
+        })
+        .collect();
     let sample = |l: &Level| -> Option<String> {
         if let Some(w) = spec.wall {
-            let a = (spec.text)(first, l.rung)?;
-            let (p, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
-            Some(w.style(&p, &a.chars().skip(cut).collect::<String>()))
+            let mut longest: Option<String> = None;
+            for (from, to) in windows.iter().copied().chain([(first, last)].into_iter().filter(|_| windows.is_empty())) {
+                let s0 = st.first(l.rung, from);
+                let s1 = l.rung.floor(to, st.origin, g).max(s0);
+                let ends = [(spec.text)(s0, l.rung)?, (spec.text)(s1, l.rung)?];
+                let (p, cut) = split_prefix(&ends);
+                for e in &ends {
+                    let s = w.style(&p, &e.chars().skip(cut).collect::<String>());
+                    if longest.as_ref().is_none_or(|x| (fit.width)(x, false) < (fit.width)(&s, false)) {
+                        longest = Some(s);
+                    }
+                }
+            }
+            longest
         } else {
             // the longest of nine steps from the origin and the level's first and last steps in view: a device's
             // seconds since boot or an offset far from its reference write longer than the steps near zero
@@ -817,6 +863,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         ticks: Vec::new(),
         labels: Vec::new(),
         prefix: String::new(),
+        wall_level: None,
         spine: Vec::new(),
         landmarks: Vec::new(),
         cursor: None,
@@ -856,6 +903,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let wall = label_level(&runs, &wall_steps, &wall_spec, fit);
     if let Some(w) = &wall {
         out.prefix = w.prefix.clone();
+        out.wall_level = w.level;
     }
 
     let fc = FlagCtx { g, calendar, dmy, style, fit, len };

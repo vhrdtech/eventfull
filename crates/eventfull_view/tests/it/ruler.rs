@@ -233,7 +233,8 @@ fn long_windows_read_dates() {
     let f = fit(Orientation::Horizontal);
     let day = 86_400.0;
     for (span_s, prefix, sample) in [
-        (40.0 * day, "2026-", "11-20"),
+        // every 2 days: a window of 40 days across a new year writes the year, which a day apart cannot hold (TL-64)
+        (40.0 * day, "2026-", "11-21"),
         (365.0 * day, "", "2027-02-16"),
         (100.0 * 365.25 * day, "", "2000"),
     ] {
@@ -303,7 +304,8 @@ fn dates_read_day_month_year_by_default() {
     for (span_s, prefix, sample) in [
         (40.0 * day, "2026", "21 Nov"),
         (0.18, "18 Nov 2026 12:03:", "14.000"),
-        (365.0 * day, "", "16 Feb 2027"),
+        // 15-day labels of two-digit days need more than their 82 pt: months (TL-64)
+        (365.0 * day, "", "Feb 2027"),
         (100.0 * 365.25 * day, "", "2000"),
     ] {
         let l = ruler::layout(&axis(0, span_s, 2000.0), &inp, &f);
@@ -1167,4 +1169,30 @@ fn only_a_real_jump_is_one() {
     assert!(c.rates.len() >= 3, "{:?}", c.rates);
     let ppm: Vec<f64> = c.rates.iter().map(|r| r.ppm).collect();
     assert!(ppm.iter().all(|p| p.abs() < 1e-6 || (p - 100.0).abs() < 0.1), "{ppm:?}");
+}
+
+/// TL-64: the labelled level depends on the scale and the room, never on where the window sits. Rulers of 140 to
+/// 420 points over spans from a millisecond to 40 days, each panned over 40 spans in 3000 steps: one wall level.
+#[test]
+fn the_labelled_level_holds_while_panning() {
+    let clock = utc();
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            for len in [140.0, 180.0, 230.0, 300.0, 420.0] {
+                for span_s in [0.0013, 0.18, 1.3, 2.7, 4.1, 9.0, 21.0, 400.0, 7_200.0, 40.0 * 86_400.0] {
+                    let mut seen: Vec<(Option<Rung>, f64)> = Vec::new();
+                    for k in 0..3000 {
+                        let start = k as f64 * span_s * 0.0137;
+                        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), start, span_s).expect("valid");
+                        let a = TimeAxis::new(&clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                        let l = ruler::layout(&a, &input(&clock, style, None, None, &[]), &fit(o));
+                        if !seen.iter().any(|(r, _)| *r == l.wall_level) {
+                            seen.push((l.wall_level, start));
+                        }
+                    }
+                    assert!(seen.len() <= 1, "{o:?} {style:?} {len} pt, {span_s} s: levels (level, first at start s) {seen:?}");
+                }
+            }
+        }
+    }
 }
