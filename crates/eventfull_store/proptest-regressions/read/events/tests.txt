@@ -8,3 +8,7 @@ cc be81c1ea0c68d535d4b5556957abbd168603331a7a71e1335c87a87fdbe7af0f # shrinks to
 cc 694cfab06c88dedc7f2b72965ef52681bc87eadbb91512d525aca5c7b44417a8 # shrinks to hurt = [(6, Crc)], queries = [Segments(924..925, 32768)], salvage = false
 cc ac89f1f140e9fe5854f423e93dfccf2f168346f5f766ee44619d7c9c39175a8e # shrinks to hurt = [(3, Crc), (3, Crc)], queries = [Node(1139..2101)], salvage = false
 cc 92b8de54ef1a3f24d40700d665ade07f24692cdcddc2af3a9964b5d8a89a68c2 # shrinks to hurt = {}, queries = [Segments(4579..5601, 128)]
+cc 977e4a633fd419e70f9d6069a77d81956042b323b4e57a61f281f2406dca0660 # shrinks to crc = {}, heads = {4}, modes = [false, false, false], steps = [(0, Count(0..3500))], strict = true
+cc d48e9fb9f608d8a35d8ceaccc0b69e95796095f7707bab38840b8505b2c46bcc # shrinks to crc = {3}, before = [Times(2100)], after = [(0, Count(0..2800))], strict = false
+cc 881af6051486048f2a9010b5a6cab9eac67cbae09f5b7e10b9c9137eeb87c2d8 # shrinks to crc = {}, heads = {}, modes = [false, false, false], steps = [(0, Node(0..2048))], strict = false
+cc a3acb1f05cefe4db7e94ac3787a77a11ea3f7ac6b33a365b7b4f384b7ae2b9ba # shrinks to crc = {}, before = [], after = [(0, Node(0..2048))], strict = false

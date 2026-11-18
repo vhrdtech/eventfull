@@ -23,7 +23,7 @@ use std::io::Read;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{ChainRef, TrackId};
+use eventfull_core::{ChainRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::ChainReport;
@@ -37,7 +37,9 @@ use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
 use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
+use crate::verdicts::VerdictTable;
 
+pub(crate) mod check;
 mod chunk;
 mod directory;
 mod event_tree;
@@ -45,11 +47,15 @@ mod events;
 mod segments;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
+pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
-pub use events::{EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
-pub(crate) use events::{Fetch, Fetched, OpenItems};
+pub use events::{
+    ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LeafNode,
+    PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
+};
+pub(crate) use events::{Fetch, OpenItems};
 pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
@@ -171,8 +177,12 @@ pub struct ChainReader<P: PieceSources> {
     unread: Vec<(usize, StoreError)>,
     /// Each series track's timeline, built from its chunk heads once per reader: the chain doesn't change after open
     timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
-    /// Each events track's chunk directory as [EventReads] search it, made once per reader
-    directories: Mutex<BTreeMap<TrackId, Arc<Directory>>>,
+    /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
+    /// failed it, and whether its leaf nodes were added
+    directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
+    /// Where the chunks' verdicts are kept, and the run they are kept as
+    verdicts: Arc<VerdictTable>,
+    run: RunId,
 }
 
 /// A series track's timeline as a reader built it, see [ChainReader::series_timeline].
@@ -283,6 +293,8 @@ impl<P: PieceSources> ChainReader<P> {
             unread: Vec::new(),
             timelines: Mutex::default(),
             directories: Mutex::default(),
+            verdicts: VerdictTable::new(),
+            run: RunId { record: [0; 16], nonce: 0 },
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -448,6 +460,15 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(())
     }
 
+    /// The reader with its chunks' verdicts kept in `table` as run `run`'s, shared with every other reader of the
+    /// table: a reader opened alone keeps them in a table of its own, which no other reader sees.
+    pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId) -> Self {
+        self.verdicts = table;
+        self.run = run;
+        self.directories = Mutex::default();
+        self
+    }
+
     /// How the pieces link up.
     pub fn report(&self) -> &ChainReport {
         &self.report
@@ -526,9 +547,10 @@ impl<P: PieceSources> ChainReader<P> {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
         }
         if let Some((open, suspect)) = self.state_part(track) {
-            let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
+            let fetch: events::Fetch<'_> = Box::new(|_, _, _| unreachable!("a state track has no chunks"));
             let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
-            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new())?), fetch, open, false);
+            let dir = Directory::new(self.verdicts.track(self.run, track));
+            return EventReads::new(track, Arc::new(dir), fetch, open, false);
         }
         let chunks = self.chunks(track);
         let dir = self.directory(track)?;
@@ -536,7 +558,8 @@ impl<P: PieceSources> ChainReader<P> {
             Some((first, open)) => (first, open),
             None => (chunks.last().map_or(0, ChunkRef::end_item), OpenChunk::default()),
         };
-        let fetch: events::Fetch<'_> = Box::new(move |i| {
+        // the bytes read are the backing's own: a fresh copy is another read of them
+        let fetch: events::Fetch<'_> = Box::new(move |i, _copy, _keep| {
             let c = chunks.get(i).expect("the directory is made of these chunks");
             let mut buf = Vec::new();
             self.chunk_bytes(c, &mut buf)?;
@@ -546,26 +569,66 @@ impl<P: PieceSources> ChainReader<P> {
         EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)
     }
 
-    /// The chunk directory of events track `track`, made at its first reads.
+    /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
+    /// failed it. The nodes are read from the item tree the first time; the directory is kept with them.
     fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
         let lock = || self.directories.lock().expect("no panic holds the directories");
-        if let Some(d) = lock().get(&track) {
+        let kept = self.directory_kept(track);
+        kept.checked(track)?;
+        if let Some((d, true)) = lock().get(&track) {
             return Ok(Arc::clone(d));
         }
-        let entries = self
-            .chunks(track)
+        let d = Arc::new(kept.with_nodes(|| self.leaf_nodes(track)));
+        let mut map = lock();
+        Ok(match map.get(&track) {
+            // a race added the nodes first: both are the same, the one kept is taken
+            Some((first, true)) => Arc::clone(first),
+            _ => {
+                map.insert(track, (Arc::clone(&d), true));
+                d
+            }
+        })
+    }
+
+    /// The chunk directory of events track `track`, made at its first reads and kept, also when a chunk failed it:
+    /// it gives each chunk of the track its verdict cell, in order of first item. Reads of items take it as it is,
+    /// with leaf nodes only when a summary added them.
+    pub(crate) fn directory_kept(&self, track: TrackId) -> Arc<Directory> {
+        let lock = || self.directories.lock().expect("no panic holds the directories");
+        if let Some((d, _)) = lock().get(&track) {
+            return Arc::clone(d);
+        }
+        let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
+        let d = Arc::new(Directory::build(self.verdicts.track(self.run, track), entries));
+        Arc::clone(&lock().entry(track).or_insert((d, false)).0)
+    }
+
+    /// Chunk `c` as the directory takes it.
+    fn entry(&self, c: &ChunkRef) -> Entry {
+        Entry {
+            at: self.chunk_damage(c),
+            first_item: c.first_item,
+            count: c.count,
+            first_tick: c.first_tick,
+            last_tick: c.last_tick,
+            latest_end: c.latest_end,
+        }
+    }
+
+    /// The level-0 nodes of events track `track`'s item tree, in order; none when the tree doesn't read: a query
+    /// reads the chunks instead.
+    fn leaf_nodes(&self, track: TrackId) -> Vec<LeafNode> {
+        let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
+            return Vec::new();
+        };
+        let Ok(tree) = self.event_tree(track, 0, 0..end) else {
+            return Vec::new();
+        };
+        tree.nodes
             .iter()
-            .map(|c| Entry {
-                at: self.chunk_damage(c),
-                first_item: c.first_item,
-                count: c.count,
-                first_tick: c.first_tick,
-                last_tick: c.last_tick,
-                latest_end: c.latest_end,
-            })
-            .collect::<Vec<_>>();
-        let d = Arc::new(Directory::new(track, entries)?);
-        Ok(Arc::clone(lock().entry(track).or_insert(d)))
+            .filter(|n| n.level == 0)
+            .map(|n| LeafNode { first_item: n.first_item, items: n.items, summary: n.node })
+            .collect()
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.
@@ -604,7 +667,7 @@ impl<P: PieceSources> ChainReader<P> {
             } else {
                 0
             };
-            match self.parsed_chunk(c)? {
+            match self.parsed_chunk(track, c)? {
                 ChunkParsed::Stop(d) => {
                     if !ordered {
                         ordered_prefix(&mut items, Some(c.first_tick));
@@ -622,16 +685,17 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(ItemsRead { items, stopped: None })
     }
 
-    /// Items of chunk `c` from its item at place `from` on that overlap `range` and whose start `shows`, as columns
+    /// Items of chunk `c` of events track `track` from its item at place `from` on that overlap `range` and whose start `shows`, as columns
     /// ([decode_items]); the damage when a [ReadMode::Prefix] read stops at it.
     pub(crate) fn chunk_columns(
         &self,
+        track: TrackId,
         c: &ChunkRef,
         from: usize,
         range: Option<TickSpan>,
         shows: &dyn Fn(i64) -> bool,
     ) -> Result<Result<ItemColumns, Damage>, StoreError> {
-        let (mut items, block_bytes, lz4_bytes) = match self.parsed_chunk(c)? {
+        let (mut items, block_bytes, lz4_bytes) = match self.parsed_chunk(track, c)? {
             ChunkParsed::Stop(d) => return Ok(Err(d)),
             ChunkParsed::Skip => (ItemColumns::default(), c.len as usize, 0),
             ChunkParsed::Read(parsed) => (decode_items(&parsed, from, range, shows)?, parsed.bytes_len(), parsed.lz4_bytes()),
@@ -830,14 +894,36 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// Chunk `c` read, checked or salvaged in [ReadMode::Salvage], and parsed.
-    fn parsed_chunk(&self, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        let mut buf = Vec::new();
-        self.chunk_bytes(c, &mut buf)?;
-        Ok(match (ParsedChunk::parse(Arc::from(buf), self.mode == ReadMode::Salvage), self.mode) {
-            (Some(p), _) => ChunkParsed::Read(Box::new(p)),
-            (None, ReadMode::Salvage) => ChunkParsed::Skip,
-            (None, ReadMode::Prefix) => ChunkParsed::Stop(self.chunk_damage(c)),
+    /// Whether chunk `c` of events track `track` still reads, asked of its verdict as this reader's mode answers it:
+    /// what a part held by the timeline's merge is asked while it is handed out.
+    pub(crate) fn readable(&self, track: TrackId, c: &ChunkRef) -> crate::merge::Readable {
+        let cell = self.directory_kept(track).verdicts().cell(c.first_item);
+        let salvage = self.mode == ReadMode::Salvage;
+        Box::new(move || crate::verdicts::VerdictCell::get(&cell).answer(salvage) == crate::verdicts::Answer::Read)
+    }
+
+    /// Chunk `c` of events track `track` read and checked ([read_checked](check::read_checked)), salvaged in
+    /// [ReadMode::Salvage]; what was found moves its verdict forward.
+    fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
+        let d = self.directory_kept(track);
+        let i = d.ending_after(c.first_item);
+        let salvage = self.mode == ReadMode::Salvage;
+        // the bytes read are the backing's own: a fresh copy is another read of them
+        let fetch = |_copy| {
+            let mut buf = Vec::new();
+            self.chunk_bytes(c, &mut buf)?;
+            Ok(Fetched::Bytes(Arc::from(buf)))
+        };
+        let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, &self.entry(c), salvage, cell, &fetch);
+        // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
+        let read = match d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+            true => check(&d.cell(i)),
+            false => check(&d.verdicts().cell(c.first_item)),
+        };
+        Ok(match read? {
+            Ok(good) => ChunkParsed::Read(good.chunk),
+            Err(_) if salvage => ChunkParsed::Skip,
+            Err(d) => ChunkParsed::Stop(d),
         })
     }
 }
@@ -855,7 +941,7 @@ enum ChunkBlock<'b> {
 /// A chunk as a read of items takes it.
 enum ChunkParsed {
     /// Checked, or salvaged ([ParsedChunk::is_intact] says which), and parsed.
-    Read(Box<ParsedChunk>),
+    Read(Arc<ParsedChunk>),
     /// Not even salvaged: a salvaging read goes on without it.
     Skip,
     /// Bad: a prefix read stops here.
@@ -1204,19 +1290,33 @@ pub struct RunReader {
 }
 
 impl RunReader {
-    /// Read the chains of the run in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once.
+    /// Read the chains of the run in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once, its
+    /// chunks' verdicts kept as [Self::open_with] keeps them.
     pub fn open(dir: &RunDir, mode: ReadMode) -> Result<Self, StoreError> {
         Self::open_with(dir, mode, default_open_files())
     }
 
-    /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
-    /// files opened through `open`. Fails only when the run's folder can't be listed.
+    /// Read the chains of the run in `dir`, their files opened through `open`. A [ReadMode::Prefix] reader keeps its
+    /// chunks' verdicts in the table of the run root holding `dir`, which the root's stores share; a
+    /// [ReadMode::Salvage] reader, which takes its entries from the blocks, in a table of its own.
     pub fn open_with(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
+        let verdicts = match mode {
+            ReadMode::Prefix => VerdictTable::of_run(dir),
+            ReadMode::Salvage => VerdictTable::new(),
+        };
+        Self::open_in(dir, mode, open, &verdicts)
+    }
+
+    /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
+    /// files opened through `open`, their chunks' verdicts kept in `verdicts`, which only the store's own runs may
+    /// share. Fails only when the run's folder can't be listed.
+    pub(crate) fn open_in(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>, verdicts: &Arc<VerdictTable>) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
-        let empty = || ChainReader::open(PieceFiles::new(Vec::new(), Arc::clone(&open)), mode);
+        let chain = |files: PieceFiles| ChainReader::open(files, mode).map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id()));
+        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(&open)));
         let events_dir = dir.events();
         let opened = if events_dir.is_dir() {
-            PieceFiles::in_dir(&events_dir, Arc::clone(&open)).and_then(|files| ChainReader::open(files, mode))
+            PieceFiles::in_dir(&events_dir, Arc::clone(&open)).and_then(chain)
         } else {
             empty()
         };
@@ -1231,7 +1331,7 @@ impl RunReader {
         };
         let mut series = BTreeMap::new();
         for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
-            match PieceFiles::in_dir(&path, Arc::clone(&open)).and_then(|files| ChainReader::open(files, mode)) {
+            match PieceFiles::in_dir(&path, Arc::clone(&open)).and_then(chain) {
                 Ok(r) => {
                     series.insert(id, r);
                 }

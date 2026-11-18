@@ -65,13 +65,13 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts),
   `write.rs` (`RunWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
   chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk
-  directory, items, samples, salvage; `read/series_summaries.rs`: zoomed-out series reads; `read/events.rs`: event reads on packed chunks; `read/event_tree.rs`: item tree levels; `read/segments.rs`: segments for drawing; `read/chunk.rs`: a chunk parsed once, items decoded into columns; `read/directory.rs`: the chunk directory), `sources.rs` (piece files opened while read, a bounded set of open files),
+  directory, items, samples, salvage; `read/series_summaries.rs`: zoomed-out series reads; `read/events.rs`: event reads on packed chunks; `read/event_tree.rs`: item tree levels; `read/segments.rs`: segments for drawing; `read/chunk.rs`: a chunk parsed once, items decoded into columns; `read/directory.rs`: the chunk directory, leaf nodes, verdict cells; `read/check.rs`: the one chunk check), `sources.rs` (piece files opened while read, a bounded set of open files),
   `chain.rs` (one chain of pieces and its definitions), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
   cache), `follow.rs` (runs another process writes, the watcher), `store.rs` (roots, registration, subscriptions),
   `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc),
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the
   timeline: layers merged on read, track states), `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part
-  streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items). Uses ww_tape's API, never its byte layouts.
+  streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per run root). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_view/` — the view model, no egui: `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.

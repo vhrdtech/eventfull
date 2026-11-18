@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, RunOptions, RunReader, RunSnapshot};
+use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, RunOptions, RunReader, RunSnapshot, StoreError};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -240,10 +240,11 @@ fn the_cache_counts_decoded_payloads() {
     w.finish().expect("finish");
 }
 
-/// A chunk that fails its check is not kept: the next read checks it again, and reads it once the block is whole
-/// again. A chunk dropped past the budget is checked again when read again (CORE-79).
+/// A chunk dropped past the budget is checked again when read again. A chunk whose block fails its check is read
+/// once more from its piece before it is found damaged, and then stays damaged: a later read gives its damage without
+/// a fetch, also once its bytes would read again (CORE-79).
 #[test]
-fn a_failed_or_dropped_chunk_is_checked_again() {
+fn a_dropped_chunk_is_checked_again_and_a_damaged_one_stays_damaged() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 5, options(100, 0));
     for i in 0..300i64 {
@@ -251,6 +252,11 @@ fn a_failed_or_dropped_chunk_is_checked_again() {
     }
     let snap = w.live().snapshot();
     let t = snap.tracks.get(&track_id()).expect("the track");
+    let small = ChunkCache::new(1, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    t.items(None, &small).expect("items");
+    t.items(None, &small).expect("items");
+    assert_eq!(small.checks(), 6, "a budget of 1 byte keeps no chunk: 3 chunks checked at each read");
+
     let c = t.sealed.iter().next().expect("chunk 0").clone();
     let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
     let path = if done.exists() {
@@ -263,20 +269,15 @@ fn a_failed_or_dropped_chunk_is_checked_again() {
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
     std::fs::write(&path, &bad).expect("write");
     let cache = cache();
-    for n in 1..=2 {
-        assert!(t.items(None, &cache).expect("items").stopped.is_some());
-        assert_eq!(cache.checks(), n, "checked again at each read");
-    }
+    assert!(t.items(None, &cache).expect("items").stopped.is_some());
+    assert_eq!(cache.checks(), 2, "the piece read once more before the chunk is found damaged");
+    assert_eq!(cache.bytes(), 0, "a chunk that fails is not kept");
     std::fs::write(&path, &whole).expect("write");
-    assert_eq!(t.items(None, &cache).expect("items").items.len(), 300, "whole again");
-    let checks = cache.checks();
-    t.items(None, &cache).expect("items");
-    assert_eq!(cache.checks(), checks, "kept");
-
-    let small = ChunkCache::new(1, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
-    t.items(None, &small).expect("items");
-    t.items(None, &small).expect("items");
-    assert_eq!(small.checks(), 6, "a budget of 1 byte keeps no chunk: 3 chunks checked at each read");
+    for _ in 0..2 {
+        assert!(t.items(None, &cache).expect("items").stopped.is_some(), "damaged stays damaged");
+        assert!(matches!(t.reads(Arc::clone(&cache)).expect("reads").get(0), Err(StoreError::Damaged(_))));
+    }
+    assert_eq!(cache.checks(), 2, "no fetch for a chunk found damaged");
     drop(snap);
     w.finish().expect("finish");
 }

@@ -35,10 +35,11 @@ use crate::read::{
     Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, state_items, state_part, take_records, take_state,
 };
 use crate::sources::OpenFiles;
+use crate::verdicts::VerdictTable;
 use crate::write::EVENTS_CHAIN;
 
 /// One events track as a follower holds it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Followed {
     number: u32,
     sealed: ChunkList,
@@ -65,6 +66,8 @@ pub struct RunFollower {
     /// Items of the live log not in a chunk
     log: LogReader,
     tracks: BTreeMap<TrackId, Followed>,
+    /// Where its chunks' verdicts are kept
+    verdicts: Arc<VerdictTable>,
     /// The piece read next; None until the folder holds one
     seq: Option<u64>,
     /// Where the next block of piece `seq` starts, while it is walked
@@ -78,11 +81,17 @@ pub struct RunFollower {
 }
 
 impl RunFollower {
-    /// A follower of the run in `dir`, its finished pieces opened through `files`; nothing is read before
-    /// [Self::refresh].
+    /// A follower of the run in `dir`, its finished pieces opened through `files`, its chunks' verdicts in the table
+    /// of the run root holding `dir`, as a store's are; nothing is read before [Self::refresh].
     pub fn new(dir: &RunDir, files: Arc<OpenFiles>) -> Self {
+        Self::new_in(dir, files, VerdictTable::of_run(dir))
+    }
+
+    /// [Self::new], its chunks' verdicts kept in `verdicts`.
+    pub(crate) fn new_in(dir: &RunDir, files: Arc<OpenFiles>, verdicts: Arc<VerdictTable>) -> Self {
         RunFollower {
             run: dir.id(),
+            verdicts,
             dir: dir.events(),
             files,
             described: Described::default(),
@@ -185,7 +194,10 @@ impl RunFollower {
                 lost_states: &mut self.lost_states,
             };
             let tracks = &mut self.tracks;
-            index_piece(&*src, source, info, found, into, |e| take_chunk(tracks, &loc, info.start + e.offset, e))?;
+            let (verdicts, run) = (&self.verdicts, self.run);
+            index_piece(&*src, source, info, found, into, |e| {
+                take_chunk(tracks, (verdicts, run), &loc, info.start + e.offset, e)
+            })?;
         }
         Ok(infos.last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state))))
     }
@@ -230,7 +242,7 @@ impl RunFollower {
                 Ok((n, entry)) => {
                     if let Some(e) = entry {
                         self.log.chunk(e.track_number, e.first_item, e.count);
-                        take_chunk(&mut self.tracks, &loc, at, &e);
+                        take_chunk(&mut self.tracks, (&self.verdicts, self.run), &loc, at, &e);
                     }
                     self.walk = Some(at + n);
                 }
@@ -287,7 +299,7 @@ impl RunFollower {
                 id,
                 number,
                 clock: self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
-                sealed: followed.map(|t| t.sealed.clone()).unwrap_or_default(),
+                sealed: followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone()),
                 open,
                 version: followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
             };
@@ -309,26 +321,37 @@ impl RunFollower {
 }
 
 /// Take the chunk block of index entry `e` at byte `offset` of piece `loc`, unless its track has its items already.
-fn take_chunk(tracks: &mut BTreeMap<TrackId, Followed>, loc: &Arc<PieceLoc>, offset: u64, e: &IndexEntry) {
+fn take_chunk(
+    tracks: &mut BTreeMap<TrackId, Followed>,
+    (verdicts, run): (&Arc<VerdictTable>, RunId),
+    loc: &Arc<PieceLoc>,
+    offset: u64,
+    e: &IndexEntry,
+) {
     if e.kind != BlockKind::Events {
         return;
     }
-    let t = tracks
-        .entry(TrackId(e.track_id))
-        .or_insert_with(|| Followed { number: e.track_number, ..Followed::default() });
+    let t = tracks.entry(TrackId(e.track_id)).or_insert_with(|| Followed {
+        number: e.track_number,
+        sealed: ChunkList::new(verdicts.track(run, TrackId(e.track_id))),
+        version: 0,
+    });
     if e.first_item < t.sealed.items() && !t.sealed.is_empty() {
         return;
     }
-    t.sealed.push(ChunkLoc {
-        piece: Arc::clone(loc),
-        offset,
-        len: e.len,
-        first_item: e.first_item,
-        count: e.count,
-        first_tick: e.first_tick,
-        last_tick: e.last_tick,
-        latest_end: e.latest_end,
-    });
+    t.sealed.push(
+        ChunkLoc {
+            piece: Arc::clone(loc),
+            offset,
+            len: e.len,
+            first_item: e.first_item,
+            count: e.count,
+            first_tick: e.first_tick,
+            last_tick: e.last_tick,
+            latest_end: e.latest_end,
+        },
+        None,
+    );
     t.version += 1;
 }
 
@@ -381,6 +404,7 @@ impl Watcher {
         &mut self,
         root: &Path,
         files: &Arc<OpenFiles>,
+        verdicts: &Arc<VerdictTable>,
         skip: &BTreeSet<RunId>,
         shown: &BTreeSet<RunId>,
     ) -> Result<Vec<(RunId, Seen)>, StoreError> {
@@ -395,7 +419,7 @@ impl Watcher {
             }
             match written(&dir) {
                 Some(true) => {
-                    self.followers.insert(id, RunFollower::new(&dir, Arc::clone(files)));
+                    self.followers.insert(id, RunFollower::new_in(&dir, Arc::clone(files), Arc::clone(verdicts)));
                 }
                 Some(false) => {
                     self.settled.insert(id);

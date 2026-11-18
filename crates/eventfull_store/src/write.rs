@@ -65,6 +65,7 @@ use crate::recover::writer_lock;
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sink::Sinks;
+use crate::verdicts::VerdictTable;
 
 /// Most items in an events chunk (time-storage Q26).
 pub const CHUNK_ITEMS_MAX: u32 = 4096;
@@ -352,7 +353,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`.
+    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`, its chunks' verdicts kept
+    /// in `verdicts`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a part of the writer made before it, by its two makers"
+    )]
     pub(crate) fn new(
         dir: RunDir,
         sinks: Sinks,
@@ -361,9 +367,10 @@ impl Shared {
         unordered: bool,
         core: Core,
         lock: Option<std::fs::File>,
+        verdicts: Arc<VerdictTable>,
     ) -> Self {
         Shared {
-            live: LiveRun::new(dir.id()),
+            live: LiveRun::new(dir.id(), verdicts),
             dir,
             sinks,
             options,
@@ -447,7 +454,8 @@ impl Shared {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), Some(StoreNote::Backfill { of: self.dir.id() }))?;
+        let note = Some(StoreNote::Backfill { of: self.dir.id() });
+        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), note, Arc::clone(self.live.verdicts()))?;
         let ready = (|| {
             for c in &clocks {
                 b.shared.add_clock(c)?;
@@ -665,13 +673,21 @@ pub struct RunWriter {
 impl RunWriter {
     /// Start the run of `run` under `root` (which must exist): its folder, the first piece of its shared chain and
     /// the describe set. Refused when the run's folder is there already.
+    /// Its chunks' verdicts are kept in the table of the run root `root`, which the root's stores and readers share.
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::create_at(&ww_tape::Files, root, run, options, None)
+        Self::create_at(&ww_tape::Files, root, run, options, None, VerdictTable::of_root(root))
     }
 
-    /// [Self::create] with the store's `note` about the run in its files.
-    pub(crate) fn create_noted(root: &Path, run: &RunRecordOwned, options: RunOptions, note: StoreNote) -> Result<Self, StoreError> {
-        Self::create_at(&ww_tape::Files, root, run, options, Some(note))
+    /// [Self::create] with the store's `note` about the run in its files, its chunks' verdicts in the store's
+    /// `verdicts`.
+    pub(crate) fn create_in(
+        root: &Path,
+        run: &RunRecordOwned,
+        options: RunOptions,
+        note: Option<StoreNote>,
+        verdicts: Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
+        Self::create_at(&ww_tape::Files, root, run, options, note, verdicts)
     }
 
     /// The ids of the run of `run` with the store's `note` and of the backfill run it may get: what a store claims
@@ -690,6 +706,7 @@ impl RunWriter {
         run: &RunRecordOwned,
         options: RunOptions,
         note: Option<StoreNote>,
+        verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let dir = RunDir::new(root, id);
@@ -698,7 +715,9 @@ impl RunWriter {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(io("creating the run folder", dir.path())(e)),
         }
-        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, note, lock));
+        // verdicts of a run of this id that was here before, deleted from outside the store, are not of these bytes
+        verdicts.forget(id);
+        let made = writer_lock(&dir).and_then(|lock| Self::start_in(sinks, dir.clone(), run, options, note, lock, verdicts));
         if made.is_err() {
             // the folder is this call's own: a later try makes it again
             std::fs::remove_dir_all(dir.path()).ok();
@@ -714,6 +733,7 @@ impl RunWriter {
         options: RunOptions,
         note: Option<StoreNote>,
         lock: std::fs::File,
+        verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         let id = dir.id();
         let bundles = options.embed_bundles.then_some(options.bundles.as_slice());
@@ -737,7 +757,7 @@ impl RunWriter {
             own_chains: 0,
         };
         core.flush_describe()?;
-        let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock));
+        let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock), verdicts);
         Ok(RunWriter { shared: Arc::new(shared) })
     }
 
@@ -898,7 +918,8 @@ mod tests {
     fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
         let mut o = RunOptions::deterministic();
         o.embed_bundles = false;
-        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of.map(|of| StoreNote::Backfill { of })).expect("create");
+        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of.map(|of| StoreNote::Backfill { of }), VerdictTable::new())
+            .expect("create");
         let clock =
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");
@@ -910,6 +931,41 @@ mod tests {
         let id = w.dir().id();
         w.finish().expect("finish");
         id
+    }
+
+    /// A backfill run's track whose chunks overlap fails its chunk directory once: the failure is kept for the
+    /// reader's later reads, not found again, and each chunk still has its verdict cell (CORE-79).
+    #[test]
+    fn a_failed_directory_is_kept() {
+        let root = tempfile::tempdir().expect("scratch");
+        let main = write(root.path(), &record(), None, &[0]);
+        let mut o = RunOptions::deterministic();
+        o.chunk_items = 1;
+        o.window = 0;
+        let rec = backfill_run(&record(), main);
+        let mut w =
+            RunWriter::create_at(&ww_tape::Files, root.path(), &rec, o, Some(StoreNote::Backfill { of: main }), VerdictTable::new())
+                .expect("create");
+        let clock =
+            Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
+        w.add_clock(&clock).expect("clock");
+        let mut h = w.add_events_track(&track()).expect("track");
+        for s in [100, 0, 50, 10] {
+            h.push(Tick(s), Tick(s), 0, b"x").expect("push");
+        }
+        drop(h);
+        let dir = w.dir().clone();
+        w.finish().expect("finish");
+        let r = crate::RunReader::open(&dir, crate::ReadMode::Prefix).expect("open");
+        let id = crate::describe::track_def_id(&track());
+        for _ in 0..2 {
+            let e = r.events.event_reads(id).expect_err("chunks overlap");
+            assert!(matches!(e, StoreError::Refused(Refused::UnorderedTrack { .. })), "{e:?}");
+        }
+        assert!(Arc::ptr_eq(&r.events.directory_kept(id), &r.events.directory_kept(id)), "made once");
+        assert_eq!(r.events.items(id, None).expect("items").items.len(), 4);
+        let cells = r.events.directory_kept(id).verdicts().cells_of(r.events.chunks(id).iter().map(|c| c.first_item));
+        assert_eq!(cells, (0..4).collect::<Vec<u32>>(), "every chunk has its cell, in order of first item");
     }
 
     /// v0.10.x sent a backfill run's late items to a backfill run of its own, up to 4 deep: such runs still read, in

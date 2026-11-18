@@ -1,17 +1,29 @@
-//! A track's chunk directory as [EventReads](super::EventReads) search it: the chunks' entries, made once and
-//! shared by every reads over the same chunks.
+//! A track's chunk directory as [EventReads](super::EventReads) search it: the chunks' entries, the leaf nodes known
+//! without reading a chunk, and the cell of each chunk's verdict.
 //!
 //! The directory grows by appending: a writer's chunk list pushes each chunk as it is sealed, and a copy of the
 //! directory shares every segment of [SEGMENT] entries, so appending to a copy copies only its last segment and a
 //! seal costs O(1) however many chunks came before. A chunk that can't join (ordinals or ticks that can't be, or a
 //! chunk out of order in time) fails the directory for good: the failure is kept, not found again at each read.
+//!
+//! Each chunk's [Verdict] is a cell of the track's [TrackVerdicts], shared by every copy of the directory, every reads
+//! over it and every other reader of the store's [VerdictTable](crate::verdicts::VerdictTable). A summary that takes a
+//! chunk's items from the leaf nodes without reading it gives a chunk whose verdict answers damage as damage, and
+//! counts those no read checked yet, written here or not. Readers of one track see its chunks in the same order,
+//! so a directory's cells are most often one stretch of the track's: then a range of chunks is judged a segment of
+//! cells at a time, from the segments' counts.
 
+use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
 
 use super::Damage;
+use super::events::LeafNode;
 use crate::error::{Refused, StoreError};
+pub(crate) use crate::verdicts::Verdict;
+use crate::verdicts::{Answer, CELLS, Cells, TrackVerdicts, VerdictCell, by_segment};
 
 /// Entries a segment of a [Directory] holds.
 const SEGMENT: usize = 64;
@@ -32,6 +44,16 @@ impl Entry {
     /// Past its last item; the directory refuses an entry where this overflows.
     pub(crate) fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
+    }
+
+    /// A mark of what a check holds the chunk's head against, its first item aside (the cell's key): two entries of
+    /// one chunk with different marks say different things of it.
+    fn mark(&self) -> NonZeroU32 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for v in [self.count, self.first_tick as u64, self.last_tick as u64, self.latest_end as u64] {
+            h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+        }
+        NonZeroU32::new((h ^ (h >> 32)) as u32 | 1).expect("bit 0 is set")
     }
 }
 
@@ -81,6 +103,22 @@ impl<T: Clone> Segmented<T> {
     }
 }
 
+/// A chunk's verdict cell, reached through its directory.
+pub(crate) struct ChunkCell<'d> {
+    dir: &'d Directory,
+    i: usize,
+}
+
+impl VerdictCell for ChunkCell<'_> {
+    fn get(&self) -> Verdict {
+        self.dir.verdict(self.i)
+    }
+
+    fn advance(&self, v: Verdict) {
+        self.dir.record(self.i, v);
+    }
+}
+
 /// Why a directory failed: the first chunk that couldn't join.
 #[derive(Debug, Clone, Copy)]
 enum Failed {
@@ -88,10 +126,12 @@ enum Failed {
     Damaged(Damage),
     /// A chunk starting before the last start of the chunk before it.
     Unordered,
+    /// A chunk whose entry says other things of it than the entry its shared verdict was first judged by.
+    EntryDiffers { first_item: u64 },
 }
 
 /// A track's chunk directory, see the [module docs](self).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Directory {
     entries: Segmented<Entry>,
     /// Each chunk's place among the chunks pushed, which a fetch takes
@@ -100,26 +140,102 @@ pub(crate) struct Directory {
     held: Segmented<u64>,
     /// Items of all the chunks
     total: u64,
+    /// Nodes of sealed items known without reading their chunks, by first item, disjoint, each inside the chunks
+    nodes: Segmented<LeafNode>,
+    verdicts: Arc<TrackVerdicts>,
+    /// Each chunk's verdict cell in `verdicts`
+    cells: Segmented<u32>,
+    /// The segments of `verdicts` up to the last holding a cell of a chunk here
+    view: Vec<Arc<Cells>>,
+    /// The first chunk's cell, while each chunk's cell follows the one before: a range of chunks is then a range of
+    /// cells
+    base: Option<u32>,
+    stretch: bool,
     /// Chunks pushed, kept or passed over
     pushed: usize,
     failed: Option<Failed>,
 }
 
 impl Directory {
-    /// The directory of `track`'s chunks `entries` (by first item), see [Self::push].
-    pub(crate) fn new(track: TrackId, entries: Vec<Entry>) -> Result<Self, StoreError> {
-        let mut d = Directory::default();
-        for e in entries {
-            d.push(e);
+    /// An empty directory, its chunks' verdicts in `verdicts`.
+    pub(crate) fn new(verdicts: Arc<TrackVerdicts>) -> Self {
+        Directory {
+            entries: Segmented::default(),
+            given: Segmented::default(),
+            held: Segmented::default(),
+            total: 0,
+            nodes: Segmented::default(),
+            verdicts,
+            cells: Segmented::default(),
+            view: Vec::new(),
+            base: None,
+            stretch: true,
+            pushed: 0,
+            failed: None,
         }
-        d.checked(track)?;
-        Ok(d)
     }
 
-    /// Append chunk `e`, sealed after every chunk pushed so far. A chunk whose items an earlier chunk numbered
-    /// already (a copy damage left) is passed over; one whose ordinals or ticks can't be (past u64, last tick before
-    /// first), or that starts before the last start of the chunk before it, fails the directory.
-    pub(crate) fn push(&mut self, e: Entry) {
+    /// The directory of chunks `entries` (by first item), see [Self::push], without leaf nodes: what reads of items
+    /// take, the nodes added by [Self::with_nodes] for summaries.
+    pub(crate) fn build(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
+        let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
+        let mut d = Directory::new(verdicts);
+        for (e, c) in entries.into_iter().zip(cells) {
+            d.push_at(e, c, None);
+        }
+        d
+    }
+
+    /// A copy of this directory, which holds no node, with `nodes` (by first item); a directory a chunk failed asks
+    /// for no node. A node is kept only where the chunks hold all its items, apart from the nodes before it.
+    pub(crate) fn with_nodes(&self, nodes: impl FnOnce() -> Vec<LeafNode>) -> Self {
+        debug_assert!(self.nodes.len == 0, "nodes are added once, to a directory built without them");
+        let mut d = self.clone();
+        if d.failed.is_some() {
+            return d;
+        }
+        // stretches of ordinals the chunks hold, adjacent chunks joined
+        let mut held_runs: Vec<Range<u64>> = Vec::new();
+        for e in d.entries.iter_from(0) {
+            match held_runs.last_mut() {
+                Some(r) if r.end == e.first_item => r.end = e.end_item(),
+                _ => held_runs.push(e.first_item..e.end_item()),
+            }
+        }
+        let mut runs = held_runs.iter().peekable();
+        for n in nodes() {
+            let Some(n_end) = d.node_end(&n) else { continue };
+            while runs.next_if(|r| r.end <= n.first_item).is_some() {}
+            if runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end) {
+                d.nodes.push(n);
+            }
+        }
+        d
+    }
+
+    /// Past the last item of `n` when it may follow the nodes kept: it holds an item, its ordinals can be, and it
+    /// starts at or after the last one's end.
+    fn node_end(&self, n: &LeafNode) -> Option<u64> {
+        let end = n.first_item.checked_add(n.items).filter(|_| n.items > 0)?;
+        let after = self.nodes.last().is_none_or(|l| l.first_item + l.items <= n.first_item);
+        after.then_some(end)
+    }
+
+    /// Append chunk `e`, sealed after every chunk pushed so far, with `written` the leaf nodes of a chunk this process
+    /// wrote (by first item, inside the chunk). Its verdict stays unverified: the writer knows its items, not the
+    /// bytes its backing holds, so an overview counts it unread like any other. A chunk whose items an earlier chunk
+    /// numbered already (a copy damage left) is passed over, and so are its nodes; one whose ordinals or ticks can't
+    /// be (past u64, last tick before first), or that starts before the last start of the chunk before it, fails the
+    /// directory. Every chunk gets its verdict cell, kept or not, so the track's readers see its chunks in one order.
+    pub(crate) fn push(&mut self, e: Entry, written: Option<&[LeafNode]>) {
+        let [c] = self.verdicts.cells_of([e.first_item])[..] else {
+            unreachable!("one cell for one chunk")
+        };
+        self.push_at(e, c, written);
+    }
+
+    /// [Self::push] of chunk `e` whose verdict is cell `c`.
+    fn push_at(&mut self, e: Entry, c: u32, written: Option<&[LeafNode]>) {
         let at = self.pushed;
         self.pushed += 1;
         if self.failed.is_some() {
@@ -137,11 +253,31 @@ impl Directory {
             self.failed = Some(Failed::Unordered);
             return;
         }
+        if !self.verdicts.claim(c, e.mark()) {
+            self.failed = Some(Failed::EntryDiffers { first_item: e.first_item });
+            return;
+        }
+        let i = self.entries.len;
+        self.stretch &= self.base.is_none_or(|b| b as usize + i == c as usize);
+        self.base.get_or_insert(c);
+        if self.view.len() * CELLS <= c as usize {
+            let more = self.verdicts.segments_from(self.view.len());
+            self.view.extend(more);
+        }
+        self.cells.push(c);
         self.entries.push(e);
         self.given.push(at);
         self.held.push(self.total);
         // counts of chunks with disjoint ordinals below u64::MAX: no sum overflows
         self.total += e.count;
+        for n in written.unwrap_or_default() {
+            if let Some(n_end) = self.node_end(n)
+                && n.first_item >= e.first_item
+                && n_end <= e.end_item()
+            {
+                self.nodes.push(*n);
+            }
+        }
     }
 
     /// The directory as reads take it: refused when a chunk failed it.
@@ -150,6 +286,7 @@ impl Directory {
             None => Ok(()),
             Some(Failed::Damaged(d)) => Err(StoreError::Damaged(d)),
             Some(Failed::Unordered) => Err(StoreError::Refused(Refused::UnorderedTrack { id: track })),
+            Some(Failed::EntryDiffers { first_item }) => Err(StoreError::Refused(Refused::EntriesDiffer { id: track, first_item })),
         }
     }
 
@@ -200,15 +337,135 @@ impl Directory {
         self.entries.partition_point(|e| e.last_tick < tick)
     }
 
+    /// The nodes from the first starting at or after `ordinal`, in order.
+    pub(crate) fn nodes_from(&self, ordinal: u64) -> impl Iterator<Item = &LeafNode> {
+        self.nodes.iter_from(self.nodes.partition_point(|n| n.first_item < ordinal))
+    }
+
+    /// The node holding `ordinal`; None when no node does.
+    pub(crate) fn node_holding(&self, ordinal: u64) -> Option<&LeafNode> {
+        let i = self.nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1)?;
+        self.nodes.get(i).filter(|n| ordinal - n.first_item < n.items)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len
+    }
+
     #[cfg(test)]
     pub(crate) fn entries(&self) -> Vec<Entry> {
         self.entries.iter_from(0).copied().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nodes(&self) -> Vec<LeafNode> {
+        self.nodes.iter_from(0).copied().collect()
+    }
+
+    /// Chunk `i`'s verdict cell: its segment and place in it.
+    fn cell_at(&self, i: usize) -> (&Cells, usize) {
+        let c = *self.cells.get(i).expect("i names a chunk of the directory") as usize;
+        (self.view.get(c / CELLS).expect("the view holds every chunk's segment"), c % CELLS)
+    }
+
+    pub(crate) fn verdict(&self, i: usize) -> Verdict {
+        let (cells, off) = self.cell_at(i);
+        cells.get(off)
+    }
+
+    /// Move chunk `i`'s verdict forward to what a read of it found, for every reader of the track.
+    pub(crate) fn record(&self, i: usize, v: Verdict) {
+        let (cells, off) = self.cell_at(i);
+        self.verdicts.advance(cells, off, v);
+    }
+
+    /// What a read in mode `salvage` answers of chunk `i` ([Verdict::answer]).
+    pub(crate) fn answer(&self, i: usize, salvage: bool) -> Answer {
+        self.verdict(i).answer(salvage)
+    }
+
+    /// Chunk `i`'s verdict cell, for a read that records through it.
+    pub(crate) fn cell(&self, i: usize) -> ChunkCell<'_> {
+        ChunkCell { dir: self, i }
+    }
+
+    /// The track's verdicts.
+    pub(crate) fn verdicts(&self) -> &Arc<TrackVerdicts> {
+        &self.verdicts
+    }
+
+    /// The first chunk of `chunks` whose verdict `wanted`, segments that `skip` passed over whole.
+    fn find(&self, chunks: Range<usize>, skip: impl Fn(&Cells) -> bool, wanted: impl Fn(Verdict) -> bool) -> Option<usize> {
+        let chunks = chunks.start..chunks.end.min(self.len());
+        match self.base.filter(|_| self.stretch) {
+            Some(base) => {
+                let base = base as usize;
+                let mut found = None;
+                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, whole| {
+                    if whole && skip(seg) {
+                        return true;
+                    }
+                    found = cells.clone().find(|c| wanted(seg.get(*c)));
+                    found.is_none()
+                });
+                found.map(|c| c - base)
+            }
+            None => chunks.into_iter().find(|i| wanted(self.verdict(*i))),
+        }
+    }
+
+    /// The first chunk of `chunks` whose verdict answers damage to a read in mode `salvage` ([Verdict::answer]).
+    pub(crate) fn first_unreadable(&self, chunks: Range<usize>, salvage: bool) -> Option<usize> {
+        if !self.verdicts.any_bad() {
+            return None;
+        }
+        match salvage {
+            true => self.find(chunks, |seg| seg.damaged() == 0, |v| v.answer(true) == Answer::Damage),
+            false => self.find(chunks, |seg| seg.bad() == 0, |v| v.answer(false) == Answer::Damage),
+        }
+    }
+
+    /// The first chunk of `chunks` no read checked yet, written here or not.
+    pub(crate) fn first_unverified(&self, chunks: Range<usize>) -> Option<usize> {
+        self.find(chunks, |seg| seg.known() as usize == CELLS, |v| v == Verdict::Unverified)
+    }
+
+    /// Chunks of `chunks` no read checked yet: what an overview counts unread, written here or not.
+    pub(crate) fn unverified(&self, chunks: Range<usize>) -> usize {
+        let chunks = chunks.start..chunks.end.min(self.len());
+        match self.base.filter(|_| self.stretch) {
+            Some(base) => {
+                let base = base as usize;
+                let mut n = 0;
+                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, whole| {
+                    n += if whole {
+                        CELLS - seg.known() as usize
+                    } else {
+                        cells.filter(|c| seg.get(*c) == Verdict::Unverified).count()
+                    };
+                    true
+                });
+                n
+            }
+            None => chunks
+                .filter(|i| {
+                    let (cells, off) = self.cell_at(*i);
+                    cells.get(off) == Verdict::Unverified
+                })
+                .count(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verdicts::VerdictTable;
+
+    fn dir() -> Directory {
+        Directory::new(VerdictTable::new().track(eventfull_core::RunId { record: [1; 16], nonce: 0 }, TrackId(1)))
+    }
 
     fn entry(first_item: u64, count: u64) -> Entry {
         Entry {
@@ -221,15 +478,15 @@ mod tests {
         }
     }
 
-    /// Appending to a copy copies only the last segment; the copies share the rest.
+    /// Appending to a copy copies only the last segment; the copies share the rest and every verdict.
     #[test]
-    fn a_copy_shares_segments() {
-        let mut d = Directory::default();
+    fn a_copy_shares_segments_and_verdicts() {
+        let mut d = dir();
         for i in 0..2 * SEGMENT as u64 + 5 {
-            d.push(entry(i * 10, 10));
+            d.push(entry(i * 10, 10), None);
         }
         let copy = d.clone();
-        d.push(entry((2 * SEGMENT as u64 + 5) * 10, 10));
+        d.push(entry((2 * SEGMENT as u64 + 5) * 10, 10), None);
         assert!(Arc::ptr_eq(
             d.entries.segments.first().expect("a segment"),
             copy.entries.segments.first().expect("a segment")
@@ -238,6 +495,8 @@ mod tests {
             d.entries.segments.last().expect("a segment"),
             copy.entries.segments.last().expect("a segment")
         ));
+        copy.record(3, Verdict::Damaged);
+        assert_eq!(d.verdict(3), Verdict::Damaged);
         assert_eq!(d.len(), 2 * SEGMENT + 6);
         assert_eq!(d.ending_after(SEGMENT as u64 * 10 + 15), SEGMENT + 1);
         assert_eq!(d.reaching_start(25), 2);
@@ -245,26 +504,100 @@ mod tests {
         assert_eq!(d.ending_after(u64::MAX), d.len(), "past every chunk, the last segment not full");
     }
 
-    /// What a chunk costs the directory, as FEATURES states it: a 64 B entry, 8 B of place and 8 B of items before it.
+    /// What a chunk costs the directory, as FEATURES states it: a 64 B entry, 8 B of place, 8 B of items before it
+    /// and 4 B of verdict cell, and 48 B per leaf node; the track's verdicts hold 1 B of verdict and 16 B of first
+    /// item and cell per chunk.
     #[test]
     fn a_chunk_costs_what_the_docs_say() {
         assert_eq!(size_of::<Entry>(), 64);
+        assert_eq!(size_of::<LeafNode>(), 48);
+        assert_eq!(size_of::<usize>() + size_of::<u64>() + size_of::<u32>(), 20);
+        assert_eq!(size_of::<(u64, u32)>(), 16);
+    }
+
+    /// A directory whose cells are one stretch judges ranges by segment; one whose chunks were first seen in another
+    /// order judges them chunk by chunk, alike.
+    #[test]
+    fn ranges_judged_alike_by_segment_and_by_chunk() {
+        let n = 3 * CELLS as u64;
+        let table = VerdictTable::new();
+        let run = eventfull_core::RunId { record: [1; 16], nonce: 0 };
+        let mut stretch = Directory::new(table.track(run, TrackId(1)));
+        let scattered_verdicts = table.track(run, TrackId(2));
+        scattered_verdicts.cells_of((0..n).rev().map(|i| i * 10));
+        let mut scattered = Directory::new(scattered_verdicts);
+        for i in 0..n {
+            stretch.push(entry(i * 10, 10), None);
+            scattered.push(entry(i * 10, 10), None);
+        }
+        assert!(stretch.base.is_some() && stretch.stretch);
+        assert!(!scattered.stretch);
+        for d in [&stretch, &scattered] {
+            for i in (0..n as usize).step_by(7) {
+                d.record(i, Verdict::Intact);
+            }
+            d.record(100, Verdict::Damaged);
+            d.record(150, Verdict::Salvaged);
+            d.record(160, Verdict::Failed);
+        }
+        for d in [&stretch, &scattered] {
+            assert_eq!(d.first_unreadable(0..d.len(), false), Some(100));
+            assert_eq!(d.first_unreadable(101..d.len(), false), Some(150));
+            assert_eq!(d.first_unreadable(151..d.len(), false), Some(160));
+            assert_eq!(d.first_unreadable(161..d.len(), false), None);
+            assert_eq!(d.first_unreadable(0..d.len(), true), Some(100));
+            assert_eq!(d.first_unreadable(101..d.len(), true), None, "a salvaging read reads failed and salvaged chunks");
+            assert_eq!(d.first_unverified(0..d.len()), Some(1));
+            assert_eq!(d.first_unverified(2..3), Some(2));
+            assert_eq!(d.first_unverified(CELLS..2 * CELLS), Some(CELLS));
+            let slow = |r: Range<usize>| r.filter(|i| d.verdict(*i) == Verdict::Unverified).count();
+            for r in [0..d.len(), 3..CELLS + 5, CELLS..2 * CELLS, 5..5, 0..3] {
+                assert_eq!(d.unverified(r.clone()), slow(r));
+            }
+        }
     }
 
     /// A chunk out of order fails the directory for good; a copy of a chunk is passed over.
     #[test]
     fn a_failure_is_kept() {
-        let mut d = Directory::default();
-        d.push(entry(0, 10));
-        d.push(entry(0, 10));
-        d.push(entry(10, 10));
+        let mut d = dir();
+        d.push(entry(0, 10), None);
+        d.push(entry(0, 10), None);
+        d.push(entry(10, 10), None);
         assert_eq!(d.len(), 2);
         assert_eq!(d.given(1), 2);
         let mut back = entry(20, 10);
         back.first_tick = 5;
-        d.push(back);
-        d.push(entry(30, 10));
+        d.push(back, None);
+        d.push(entry(30, 10), None);
         assert!(matches!(d.checked(TrackId(1)), Err(StoreError::Refused(Refused::UnorderedTrack { .. }))));
         assert_eq!(d.len(), 2);
+    }
+
+    /// Two directories of one track's verdicts whose entries say different things of a chunk: the second is
+    /// refused, not judged by the first's verdict; the address of a block is no part of what is compared.
+    #[test]
+    fn an_entry_differing_from_the_first_is_refused() {
+        let table = VerdictTable::new();
+        let run = eventfull_core::RunId { record: [1; 16], nonce: 0 };
+        let mut first = Directory::new(table.track(run, TrackId(1)));
+        first.push(entry(0, 10), None);
+        first.push(entry(10, 10), None);
+        let mut moved = Directory::new(table.track(run, TrackId(1)));
+        let mut elsewhere = entry(10, 10);
+        elsewhere.at.offset = 99;
+        moved.push(entry(0, 10), None);
+        moved.push(elsewhere, None);
+        assert!(moved.checked(TrackId(1)).is_ok(), "the same chunk, read from another place");
+        let mut other = Directory::new(table.track(run, TrackId(1)));
+        let mut wrong = entry(10, 10);
+        wrong.latest_end += 1;
+        other.push(entry(0, 10), None);
+        other.push(wrong, None);
+        assert!(matches!(
+            other.checked(TrackId(1)),
+            Err(StoreError::Refused(Refused::EntriesDiffer { first_item: 10, .. }))
+        ));
+        assert!(first.checked(TrackId(1)).is_ok(), "the first reader reads on");
     }
 }

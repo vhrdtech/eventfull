@@ -25,10 +25,13 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
+use crate::read::check::read_checked;
 use crate::read::{
-    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items,
+    Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk, ordered_prefix,
+    overlaps, read_items,
 };
 use crate::sources::{OpenFiles, PieceFile};
+use crate::verdicts::{Cell, TrackVerdicts, VerdictCell, VerdictTable};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
 const SEGMENT_CHUNKS: usize = 1024;
@@ -79,6 +82,18 @@ impl ChunkLoc {
     fn damage(&self) -> Damage {
         Damage { source: 0, offset: self.offset, len: u64::from(self.len) }
     }
+
+    /// The chunk as a directory and a chunk check take it.
+    fn entry(&self) -> Entry {
+        Entry {
+            at: self.damage(),
+            first_item: self.first_item,
+            count: self.count,
+            first_tick: self.first_tick,
+            last_tick: self.last_tick,
+            latest_end: self.latest_end,
+        }
+    }
 }
 
 /// A chunk in a [ChunkList], with how far in time it and every chunk before it reach.
@@ -94,7 +109,7 @@ struct Listed {
 /// A track's sealed chunks in order of sealing, as shared segments: appending copies only the last segment. In a
 /// run's own track that is also order of start; a backfill run's chunks may overlap and come in any order of start,
 /// and a read sorts them by start.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ChunkList {
     segments: Vec<Arc<Vec<Listed>>>,
     /// A chunk starts before the last start of a chunk sealed before it
@@ -111,21 +126,33 @@ pub struct ChunkList {
 }
 
 impl ChunkList {
-    pub(crate) fn push(&mut self, c: ChunkLoc) {
+    /// An empty list, its chunks' verdicts in `verdicts`.
+    pub(crate) fn new(verdicts: Arc<TrackVerdicts>) -> Self {
+        ChunkList {
+            segments: Vec::new(),
+            disordered: false,
+            first: None,
+            last: None,
+            by_start: Arc::default(),
+            dir: Arc::new(Directory::new(verdicts)),
+        }
+    }
+
+    /// The verdict cell of chunk `c` of the list.
+    pub(crate) fn cell(&self, c: &ChunkLoc) -> Cell {
+        self.dir.verdicts().cell(c.first_item)
+    }
+
+    /// Append chunk `c`, unverified: with `written` the leaf nodes of a chunk this process wrote, made at seal, and it
+    /// is marked written ([Directory::push]); a chunk another process wrote (`None`) has no nodes.
+    pub(crate) fn push(&mut self, c: ChunkLoc, written: Option<&[LeafNode]>) {
         if self.last.is_some_and(|l| c.first_tick < l) {
             self.disordered = true;
         }
         self.first = Some(self.first.map_or(c.first_tick, |f| f.min(c.first_tick)));
         self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
         self.by_start = Arc::default();
-        Arc::make_mut(&mut self.dir).push(Entry {
-            at: c.damage(),
-            first_item: c.first_item,
-            count: c.count,
-            first_tick: c.first_tick,
-            last_tick: c.last_tick,
-            latest_end: c.latest_end,
-        });
+        Arc::make_mut(&mut self.dir).push(c.entry(), written);
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -372,7 +399,7 @@ struct OpenCopy {
 }
 
 /// What a track's readers share with its writer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct TrackState {
     sealed: ChunkList,
     open: OpenChunk,
@@ -398,6 +425,22 @@ struct TrackState {
 }
 
 impl TrackState {
+    /// A track with no item yet, its sealed chunks listed in `sealed`.
+    fn new(sealed: ChunkList) -> Self {
+        TrackState {
+            sealed,
+            open: OpenChunk::default(),
+            copies: [None, None],
+            drained: 0,
+            #[cfg(test)]
+            copied: 0,
+            version: 0,
+            logged: false,
+            open_since: None,
+            sealing: 0,
+        }
+    }
+
     /// A copy of the open chunk as it is now: the newest copy when nothing changed since; else a copy no snapshot
     /// holds, refreshed from the first item that changed; else a new copy. A reader that lets go of its snapshots
     /// costs the items that changed since its last one, not the open chunk.
@@ -575,14 +618,14 @@ impl LiveTrack {
 
     /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
     /// (`now`), the open chunk's age starts again when items are left.
-    pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>, now: Option<Duration>) {
+    pub(crate) fn sealed(&self, n: usize, chunks: Vec<(ChunkLoc, Vec<LeafNode>)>, now: Option<Duration>) {
         let mut s = self.lock();
         s.sealing = 0;
         s.open.drain_front(n);
         s.drained += n as u64;
         s.copies = [None, None];
-        for c in chunks {
-            s.sealed.push(c);
+        for (c, nodes) in chunks {
+            s.sealed.push(c, Some(&nodes));
         }
         if now.is_some() {
             s.open_since = now.filter(|_| !s.open.is_empty());
@@ -657,12 +700,9 @@ impl TrackSnapshot {
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
         let dir = self.sealed.directory(self.id)?;
         let sealed = self.sealed.clone();
-        let fetch: crate::read::Fetch<'static> = Box::new(move |i| {
+        let fetch: crate::read::Fetch<'static> = Box::new(move |i, copy, keep| {
             let c = sealed.get(i).expect("the directory is made of these chunks");
-            Ok(match cache.chunk(c)? {
-                Some(parsed) => Fetched::Parsed(parsed),
-                None => Fetched::Bad(c.damage()),
-            })
+            cache.copy(c, copy, keep)
         });
         let open = OpenItems {
             chunk: Arc::clone(&self.open),
@@ -702,8 +742,8 @@ impl TrackSnapshot {
                     continue;
                 }
             }
-            let Some(parsed) = cache.chunk(c)? else {
-                let stopped = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
+            let Ok(parsed) = cache.checked(self.id, c, &self.sealed.cell(c))? else {
+                let stopped = c.damage();
                 if !sorted {
                     self.open.items(self.sealed.items(), range, &mut items);
                     ordered_prefix(&mut items, Some(c.first_tick));
@@ -734,15 +774,19 @@ pub struct RunSnapshot {
 #[derive(Debug)]
 pub struct LiveRun {
     pub run: RunId,
+    /// Where its chunks' verdicts are kept
+    verdicts: Arc<VerdictTable>,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
     backfill: Mutex<Option<Arc<LiveRun>>>,
     notify: Arc<Notify>,
 }
 
 impl LiveRun {
-    pub(crate) fn new(run: RunId) -> Arc<Self> {
+    /// Run `run`, its chunks' verdicts kept in `verdicts`.
+    pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>) -> Arc<Self> {
         Arc::new(LiveRun {
             run,
+            verdicts,
             tracks: Mutex::default(),
             backfill: Mutex::default(),
             notify: Arc::default(),
@@ -756,12 +800,17 @@ impl LiveRun {
             id,
             clock,
             kind,
-            state: Mutex::new(TrackState::default()),
+            state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
             notify: Arc::clone(&self.notify),
         });
         self.tracks.lock().expect("no panic holds the track map").insert(id, Arc::clone(&t));
         self.notify.raise();
         t
+    }
+
+    /// Where its chunks' verdicts are kept.
+    pub(crate) fn verdicts(&self) -> &Arc<VerdictTable> {
+        &self.verdicts
     }
 
     /// `b` takes this run's late items from now on; the store this run is written in journals its start.
@@ -876,6 +925,14 @@ impl CacheInner {
         Some(Arc::clone(bytes))
     }
 
+    /// Let go of chunk `key`.
+    fn remove(&mut self, key: &ChunkKey) {
+        if let Some((c, used)) = self.chunks.remove(key) {
+            self.order.remove(&used);
+            self.bytes -= c.held_bytes();
+        }
+    }
+
     /// Keep `chunk` as chunk `key`, unless another reader did first (its chunk is returned then), and drop the least
     /// recently used past `budget_bytes`.
     fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>, budget_bytes: usize) -> Arc<ParsedChunk> {
@@ -919,25 +976,51 @@ impl ChunkCache {
         self.inner.lock().expect("a reader that panicked holding the cache leaves it in no state to trust")
     }
 
-    /// Blocks the cache checked: one per chunk it read and kept, whatever the reads of it since; a chunk that failed
-    /// its check is read and checked again by the next read.
+    /// Blocks the cache checked: one per copy of a chunk it read and kept, whatever the reads of it since.
     pub fn checks(&self) -> u64 {
         self.checks.load(Ordering::Relaxed)
     }
 
-    /// Chunk `c`, read from its piece, checked and parsed unless cached; None when it is not a good block (one longer
-    /// than a block can be is not read).
-    pub(crate) fn chunk(&self, c: &ChunkLoc) -> Result<Option<Arc<ParsedChunk>>, StoreError> {
-        let key = (c.piece.run, c.piece.chain, c.piece.seq, c.offset);
-        if let Some(chunk) = self.lock().hit(&key) {
-            return Ok(Some(chunk));
+    /// Chunk `c` of events track `track`, checked ([read_checked]) against its entry, its verdict in `cell`; its
+    /// damage when it doesn't read.
+    pub(crate) fn checked(
+        &self,
+        track: TrackId,
+        c: &ChunkLoc,
+        cell: &dyn VerdictCell,
+    ) -> Result<Result<Arc<ParsedChunk>, Damage>, StoreError> {
+        let read = read_checked(track, &c.entry(), false, cell, &|copy| self.copy(c, copy, Keep::Yes))?;
+        if read.is_err() {
+            self.lock().remove(&Self::key(c));
         }
-        let Some(bytes) = self.fetch(c)? else { return Ok(None) };
+        Ok(read.map(|g| g.chunk))
+    }
+
+    /// A copy of chunk `c`'s block, its CRCs checked and parsed: the one kept unless `copy` asks for a fresh one, else
+    /// read from its piece, and kept when `keep` says so. [Fetched::Bad] for bytes that are no block.
+    pub(crate) fn copy(&self, c: &ChunkLoc, copy: Copy, keep: Keep) -> Result<Fetched, StoreError> {
+        let key = Self::key(c);
+        match copy {
+            Copy::Any => {
+                if let Some(chunk) = self.lock().hit(&key) {
+                    return Ok(Fetched::Parsed(chunk));
+                }
+            }
+            Copy::Fresh => self.lock().remove(&key),
+            Copy::Backing => {}
+        }
+        let Some(bytes) = self.fetch(c)? else { return Ok(Fetched::Bad) };
         self.checks.fetch_add(1, Ordering::Relaxed);
-        let Some(parsed) = ParsedChunk::parse(Arc::from(bytes), false) else {
-            return Ok(None);
-        };
-        Ok(Some(self.lock().insert(key, Arc::new(parsed), self.budget_bytes)))
+        Ok(match (ParsedChunk::parse(Arc::from(bytes), false), keep) {
+            (Some(parsed), Keep::Yes) => Fetched::Parsed(self.lock().insert(key, Arc::new(parsed), self.budget_bytes)),
+            (Some(parsed), Keep::No) => Fetched::Parsed(Arc::new(parsed)),
+            (None, _) => Fetched::Bad,
+        })
+    }
+
+    /// Chunk `c`'s place, as the cache keys it.
+    fn key(c: &ChunkLoc) -> ChunkKey {
+        (c.piece.run, c.piece.chain, c.piece.seq, c.offset)
     }
 
     /// The bytes of chunk `c`'s block, read from its piece: where the cache's chunk bytes are fetched. None for one
@@ -1001,7 +1084,7 @@ mod tests {
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         };
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
         (run, t)
     }
@@ -1107,7 +1190,7 @@ mod tests {
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
         };
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
@@ -1161,18 +1244,21 @@ mod tests {
         let cache = ChunkCache::new(1 << 20, OpenFiles::new(core::num::NonZeroUsize::MIN));
         let mut c = chunk(0, 0, 0);
         c.len = u32::MAX;
-        assert!(matches!(cache.chunk(&c), Ok(None)), "nothing is allocated or opened for it");
+        assert!(
+            matches!(cache.copy(&c, Copy::Any, Keep::Yes), Ok(Fetched::Bad)),
+            "nothing is allocated or opened for it"
+        );
     }
 
     #[test]
     fn the_chunks_reaching_a_tick_are_found_by_search() {
-        let mut list = ChunkList::default();
+        let mut list = ChunkList::new(VerdictTable::new().track(RunId { record: [1; 16], nonce: 0 }, TrackId(1)));
         let mut chunks = Vec::new();
         for i in 0..3000i64 {
             // most chunks end soon after they start, some reach far
             let end = if i % 97 == 0 { i * 10 + 5000 } else { i * 10 + 3 };
             let c = chunk(i as u64, i * 10, end);
-            list.push(c.clone());
+            list.push(c.clone(), None);
             chunks.push(c);
         }
         for tick in (-10..31_000).step_by(7) {

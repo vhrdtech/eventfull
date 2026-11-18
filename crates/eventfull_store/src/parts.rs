@@ -19,8 +19,9 @@ use eventfull_time::{Tick, TickSpan};
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
-use crate::merge::{Loaded, Owned, PartStream, keep_owned, owned_parts, owner_at, owns_all, touches};
+use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
+use crate::verdicts::{Answer, Cell, VerdictCell};
 
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
 pub const RUN_READERS_MAX: usize = 256;
@@ -426,19 +427,24 @@ fn open_first(sealed: Option<i64>, open: Option<i64>) -> bool {
 }
 
 /// A sealed chunk of a snapshot read through `cache` as a part, decoded again the same way when let go.
-fn snap_chunk(cache: &Arc<ChunkCache>, c: &ChunkLoc, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
-    let read = |cache: &ChunkCache, c: &ChunkLoc, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
-        let Some(parsed) = cache.chunk(c)? else {
-            let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
-            return Ok(filter.damaged(c.first_tick, c.last_tick, damage));
+fn snap_chunk(cache: &Arc<ChunkCache>, track: &TrackSnapshot, c: &ChunkLoc, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
+    let id = track.id;
+    let read = move |cache: &ChunkCache, cell: &Cell, c: &ChunkLoc, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
+        let parsed = match cache.checked(id, c, cell)? {
+            Ok(parsed) => parsed,
+            Err(damage) => return Ok(filter.damaged(c.first_tick, c.last_tick, damage)),
         };
         let items = decode_items(&parsed, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
         Ok(Loaded::Items { items, open: None, again: None })
     };
-    let mut loaded = read(cache, c, filter, 0)?;
+    let cell = track.sealed.cell(c);
+    let mut loaded = read(cache, &cell, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
-        let (cache, c, filter) = (Arc::clone(cache), c.clone(), Arc::clone(filter));
-        *again = Some(Box::new(move |from| read(&cache, &c, &filter, from)));
+        let (cache, c, filter, held) = (Arc::clone(cache), c.clone(), Arc::clone(filter), cell.clone());
+        *again = Some(Sealed {
+            again: Box::new(move |from| read(&cache, &cell, &c, &filter, from)),
+            readable: Box::new(move || held.get().answer(false) == Answer::Read),
+        });
     }
     Ok(loaded)
 }
@@ -521,7 +527,7 @@ impl PartStream for SnapStream {
             return Ok(Some(self.filter.open(&self.track.open, self.track.sealed.items())));
         }
         let Some(c) = self.chunk() else { return Ok(None) };
-        let loaded = snap_chunk(&self.cache, c, &self.filter)?;
+        let loaded = snap_chunk(&self.cache, &self.track, c, &self.filter)?;
         // stepped past only once loaded: a failed load is tried again
         self.step();
         Ok(Some(loaded))
@@ -532,15 +538,19 @@ impl PartStream for SnapStream {
 fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
     let read = move |index: &RunIndex, c: &ChunkRef, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
         let shows = filter.shows(c.first_tick, c.last_tick);
-        Ok(match index.reader.chain_of(track).chunk_columns(c, from, filter.range, &shows)? {
+        Ok(match index.reader.chain_of(track).chunk_columns(track, c, from, filter.range, &shows)? {
             Err(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
             Ok(items) => Loaded::Items { items, open: None, again: None },
         })
     };
     let mut loaded = read(index, c, filter, 0)?;
     if let Loaded::Items { again, .. } = &mut loaded {
+        let readable = index.reader.chain_of(track).readable(track, c);
         let (index, c, filter) = (Arc::clone(index), *c, Arc::clone(filter));
-        *again = Some(Box::new(move |from| read(&index, &c, &filter, from)));
+        *again = Some(Sealed {
+            again: Box::new(move |from| read(&index, &c, &filter, from)),
+            readable,
+        });
     }
     Ok(loaded)
 }

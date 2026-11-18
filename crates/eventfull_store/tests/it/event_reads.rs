@@ -73,7 +73,7 @@ fn assert_matches(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
         } else {
             naive.count(a, b)
         };
-        assert_eq!(reads.count(span).expect("count"), want, "{label} count {a}..{b}");
+        assert_eq!(reads.count(span).expect("count").items, want, "{label} count {a}..{b}");
     }
     for k in (0..n).step_by(13).chain([0, n - 1]) {
         assert_eq!(reads.get(k).expect("get").as_ref(), Some(&items[k as usize]), "{label} get {k}");
@@ -253,7 +253,7 @@ fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
         // an instant span counts and walks the items starting at its tick
         let instant = TickSpan::new(Tick(t), Tick(t)).expect("instant");
         let want = naive.count(t, t.saturating_add(1)) + u64::from(t == i64::MAX && items.last().is_some_and(|i| i.start == t));
-        assert_eq!(reads.count(instant).expect("count"), want, "{label} count at {t}");
+        assert_eq!(reads.count(instant).expect("count").items, want, "{label} count at {t}");
         assert_eq!(reads.iter_range(instant).expect("range").count() as u64, want, "{label} range at {t}");
     }
     for w in ticks.windows(2) {
@@ -261,7 +261,7 @@ fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
             continue;
         };
         let want = naive.count(w[0], w[1]);
-        assert_eq!(reads.count(span).expect("count"), want, "{label} count {w:?}");
+        assert_eq!(reads.count(span).expect("count").items, want, "{label} count {w:?}");
         let walked: Vec<ItemTimes> = reads.iter_range(span).expect("range").collect::<Result<_, _>>().expect("walk");
         let from = naive.lower_bound(w[0]) as usize;
         assert_eq!(
@@ -546,7 +546,7 @@ fn a_lost_chunk_is_a_gap_the_queries_step_over() {
     assert_eq!(reads.last_at_or_before(gap_tick).expect("at or before"), Some(lo - 1));
     let first = w.items[0].start;
     let span = TickSpan::new(Tick(first), Tick(gap_tick)).expect("span");
-    assert_eq!(reads.count(span).expect("count"), lo);
+    assert_eq!(reads.count(span).expect("count").items, lo);
     assert_eq!(reads.node(lo..hi).expect("node of the gap"), None);
 }
 

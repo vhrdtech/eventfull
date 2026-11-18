@@ -564,7 +564,7 @@ impl Store {
         let Some(c) = events.chunks(map).get(at) else {
             return Err(unreadable);
         };
-        let Ok(items) = events.chunk_columns(c, 0, None, &|_| true)? else {
+        let Ok(items) = events.chunk_columns(map, c, 0, None, &|_| true)? else {
             return Err(unreadable);
         };
         let mut out = Vec::with_capacity(items.len());

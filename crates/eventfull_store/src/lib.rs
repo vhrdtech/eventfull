@@ -40,6 +40,7 @@ pub mod sources;
 pub mod store;
 pub mod straighten;
 pub mod timeline;
+pub mod verdicts;
 pub mod write;
 
 pub use describe::Described;
@@ -58,9 +59,9 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{
-    ChainReader, ChunkRef, Damage, EventItem, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead,
-    PARSED_BYTES_DEFAULT, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, Segment, Segments, StateAt, SummaryNode, SummaryRead,
-    TimesBatch, TimesIter, TreeNode, TreeRead, tree_node_items,
+    ChainReader, ChunkChecks, ChunkRef, Damage, EventCount, EventItem, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes,
+    ItemsRead, LEAF_ITEMS, LeafNode, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, RunReader, SampleRun, SamplesRead, Segment, Segments,
+    StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
@@ -73,4 +74,5 @@ pub use straighten::Straightened;
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
+pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{RunFinished, RunOptions, RunWriter, SeriesChain};

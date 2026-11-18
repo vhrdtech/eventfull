@@ -18,9 +18,8 @@
 //! (the prototype's 3 px) into one drawn group, and draws their counts as the group's density histogram; the
 //! store doesn't merge by gaps, so the histogram keeps its bins.
 //!
-//! Cost zoomed out: [EventReads::node] over whole chunks takes their latest end from the directory but reads each
-//! chunk for its flags, so a window over a whole long track reads every chunk once per [EventReads] (TODO(CORE-4):
-//! whole-chunk summaries without a read, P2555#18nov-1114).
+//! Cost zoomed out: [EventReads::node] takes the stretches of a group that the directory's leaf nodes cover whole
+//! from them, so a group reads only the chunks at its edges ([ChunkChecks](super::ChunkChecks) says what is checked first).
 
 use std::ops::Range;
 
@@ -35,7 +34,7 @@ pub enum Segment {
     /// An item alone.
     Single { ordinal: u64, start: i64, end: i64, flags: u32 },
     /// Items with ordinals in `first..past`, `count` of them held (a chunk lost leaves ordinals out), from the first
-    /// item's start to the latest end, their flags ORed.
+    /// item's start to the latest end, their flags ORed; `unread` as in [EventSummary::unread].
     Group {
         first: u64,
         past: u64,
@@ -43,6 +42,7 @@ pub enum Segment {
         start: i64,
         end: i64,
         flags: u32,
+        unread: u32,
     },
 }
 
@@ -135,7 +135,8 @@ impl Segments<'_, '_> {
         }
         // the items starting less than a window after it; at least item `i`, as the window is wider than 0
         let past = match t.start.checked_add_unsigned(window) {
-            Some(limit) => reads.lower_bound(limit)?.min(self.past),
+            // a chunk past the range is not read: its damage is not this range's
+            Some(limit) => reads.lower_bound_below(limit, self.past)?,
             None => self.past,
         };
         let fits = |node: Option<EventSummary>| node.filter(|n| narrow(n.latest_end));
@@ -167,6 +168,7 @@ impl Segments<'_, '_> {
                 start: t.start,
                 end: n.latest_end,
                 flags: n.flags,
+                unread: n.unread,
             },
             _ => single,
         }))

@@ -30,6 +30,7 @@ const EVENTS_HEAD: ChunkHead = ChunkHead {
 use crate::describe::Scope;
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk};
+use crate::read::LeafNode;
 use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
@@ -188,7 +189,7 @@ impl EventTrack {
     }
 
     /// Encode `batch` and write its chunks to the shared chain; where they are.
-    fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<ChunkLoc>, StoreError> {
+    fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<(ChunkLoc, Vec<LeafNode>)>, StoreError> {
         let mut prepared = Vec::new();
         self.prepare(batch, 0, batch.len(), &mut prepared)?;
         let mut guard = shared.core();
@@ -236,7 +237,7 @@ impl EventTrack {
 
     /// Write chunk `p` of `batch` to the shared chain, its items pushed into the piece's item tree first (everything
     /// that can refuse them passes before the chunk is written); where the chunk is.
-    fn commit(&self, core: &mut Core, batch: &OpenChunk, p: &Prepared) -> Result<ChunkLoc, StoreError> {
+    fn commit(&self, core: &mut Core, batch: &OpenChunk, p: &Prepared) -> Result<(ChunkLoc, Vec<LeafNode>), StoreError> {
         let first_item = self.next_item + p.from as u64;
         let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
         let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
@@ -267,7 +268,7 @@ impl EventTrack {
         } else {
             last_tick
         };
-        Ok(ChunkLoc {
+        let loc = ChunkLoc {
             piece: Arc::clone(&core.piece),
             offset,
             len: u32::try_from(p.len).expect("a chunk block is at most MAX_BLOCK_LEN"),
@@ -276,7 +277,8 @@ impl EventTrack {
             first_tick,
             last_tick,
             latest_end,
-        })
+        };
+        Ok((loc, LeafNode::split(first_item, starts, ends, flags)))
     }
 }
 

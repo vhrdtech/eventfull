@@ -1,0 +1,290 @@
+//! Chunk verdicts as the fourth review round probed them (CORE-79): unread counts, tables kept for the process's
+//! life by run root, readers on a folder alone, a root made again, verify as a check now. Each test is one probe.
+
+use eventfull_core::RunId;
+use eventfull_store::{
+    ChainReader, ChunkChecks, EventCount, EventSummary, ReadMode, RunReader, Store, StoreError, StoreOptions, StoreRoots, StoreWriter,
+    Verdict,
+};
+use eventfull_time::{Tick, TickSpan};
+
+use super::common::{self, HOST};
+use super::live::{options, track_id};
+
+fn store(root: &std::path::Path, session: u64) -> Store {
+    Store::open(StoreRoots::one(root), StoreOptions { session: Some(session), ..StoreOptions::deterministic() }).expect("open")
+}
+
+/// 5000 items written through `store` in chunks of 256, finished; the run's id.
+fn write(store: &Store, seed: u64) -> RunId {
+    let mut w = common::W::<StoreWriter>::new(store.begin_run(&common::run_record(seed), options(256, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    for i in 0..5000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), (i % 3) as u32, b"x").expect("push");
+    }
+    w.finish().expect("finish").dir.id()
+}
+
+/// A byte of chunk `k` of the run's events file flipped: the piece, its good bytes, the chunk's first item.
+fn flip(store: &Store, id: RunId, k: usize) -> (std::path::PathBuf, Vec<u8>, u64) {
+    let r = store.read_run(id).expect("read");
+    let c = r.events.chunks(track_id())[k];
+    let dir = eventfull_store::layout::RunDir::new(&store.roots().runs, id);
+    let piece = eventfull_store::layout::piece_files(&dir.events()).expect("pieces")[c.piece].clone();
+    let whole = std::fs::read(&piece).expect("piece");
+    let mut bad = whole.clone();
+    bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+    std::fs::write(&piece, &bad).expect("write");
+    (piece, whole, c.first_item)
+}
+
+/// What a node answered: its unread count, or damage.
+fn unread(r: Result<Option<EventSummary>, StoreError>) -> Result<u32, ()> {
+    match r {
+        Ok(s) => Ok(s.expect("items").unread),
+        Err(StoreError::Damaged(_)) => Err(()),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+fn node(r: &RunReader, checks: ChunkChecks) -> Result<u32, ()> {
+    unread(r.events.event_reads(track_id()).expect("reads").with_checks(checks).node(0..2048))
+}
+
+fn get(r: &RunReader, ordinal: u64) -> Result<bool, ()> {
+    match r.events.event_reads(track_id()).expect("reads").get(ordinal) {
+        Ok(i) => Ok(i.is_some()),
+        Err(StoreError::Damaged(_)) => Err(()),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+fn all() -> TickSpan {
+    TickSpan::new(Tick(-1), Tick(1_000_000)).expect("span")
+}
+
+/// Probe 1: a chunk this process wrote, flipped on disk after the finish. An overview counts it unread like every
+/// chunk no read checked, a strict node finds it, and the overview gives the damage from then on: complete with 8
+/// chunks unread, damaged, damaged. The count says the same.
+#[test]
+fn a_written_chunk_is_unread_until_checked() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 1);
+    let (_, _, first) = flip(&s, id, 3);
+    let r = s.read_run(id).expect("read");
+    let count = r.events.event_reads(track_id()).expect("reads").count(all()).expect("not found yet");
+    assert_eq!(count, EventCount { items: 5000, unread: 20 }, "every chunk written here is unread");
+    assert_eq!(node(&r, ChunkChecks::Overview), Ok(8));
+    assert_eq!(node(&r, ChunkChecks::Strict), Err(()));
+    assert_eq!(node(&r, ChunkChecks::Overview), Err(()));
+    assert_eq!(get(&r, first + 5), Err(()));
+}
+
+/// Probe 1, the verify way: a verify finds the written chunk, and every read after it says so.
+#[test]
+fn a_verify_finds_a_written_chunk_bad() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 1);
+    let (_, _, first) = flip(&s, id, 3);
+    let r = s.read_run(id).expect("read");
+    let v = r.events.event_reads(track_id()).expect("reads").verify(0..2048).expect("verify");
+    assert_eq!((v.checked, v.damaged.len()), (8, 1));
+    assert_eq!(node(&r, ChunkChecks::Overview), Err(()));
+    assert_eq!(get(&r, first + 5), Err(()));
+}
+
+/// Probe 1, lifetimes: the unread count of a store opened after another of the root was dropped is the same whether
+/// a reader of the first lives on or not.
+#[test]
+fn the_unread_count_does_not_depend_on_who_lives() {
+    let mut counts = Vec::new();
+    for keep in [false, true] {
+        let root = tempfile::tempdir().expect("scratch");
+        let a = store(root.path(), 1);
+        let id = write(&a, 2);
+        flip(&a, id, 3);
+        let held = keep.then(|| a.read_run(id).expect("read"));
+        drop(a);
+        let b = store(root.path(), 2);
+        counts.push(node(&b.read_run(id).expect("read"), ChunkChecks::Overview));
+        drop(held);
+    }
+    assert_eq!(counts, [Ok(8), Ok(8)]);
+}
+
+/// Probe 2: a failed verdict outlives every store of the root and the last reader: bytes that read well again
+/// later are still failed for a store opened again in this process.
+#[test]
+fn a_failed_verdict_outlives_the_stores() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 5);
+    let (piece, whole, first) = flip(&s, id, 3);
+    assert_eq!(get(&s.read_run(id).expect("read"), first + 5), Err(()));
+    drop(s);
+    std::fs::write(&piece, &whole).expect("write");
+    let s = store(root.path(), 2);
+    assert_eq!(get(&s.read_run(id).expect("read"), first + 5), Err(()));
+    let verdicts: Vec<_> = s.verdicts().run(id).into_iter().filter(|v| v.first_item == first).map(|v| v.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Failed]);
+}
+
+/// Probe 3: what a store found, a reader opened on the folder alone, a store opened through a symlink and another
+/// store of the root all answer; a salvaging reader alone keeps its own.
+#[test]
+fn readers_of_one_root_share_its_verdicts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let a = store(root.path(), 1);
+    let id = write(&a, 3);
+    let (_, _, first) = flip(&a, id, 3);
+    assert_eq!(get(&a.read_run(id).expect("read"), first + 5), Err(()));
+    let b = store(root.path(), 2);
+    assert_eq!(node(&b.read_run(id).expect("read"), ChunkChecks::Overview), Err(()));
+    let link = tempfile::tempdir().expect("scratch");
+    let lpath = link.path().join("l");
+    std::os::unix::fs::symlink(root.path(), &lpath).expect("symlink");
+    let c = store(&lpath, 3);
+    assert_eq!(node(&c.read_run(id).expect("read"), ChunkChecks::Overview), Err(()), "a symlink to the root");
+    let dir = eventfull_store::layout::RunDir::new(&a.roots().runs, id);
+    let alone = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    assert_eq!(node(&alone, ChunkChecks::Overview), Err(()), "a reader on the folder alone");
+    let salvage = RunReader::open(&dir, ReadMode::Salvage).expect("open");
+    assert_eq!(node(&salvage, ChunkChecks::Overview), Ok(8), "a salvaging reader keeps a table of its own");
+}
+
+/// Probe 4: a root removed and made again while its table is held, the same run written there again: the new
+/// bytes are read as they are, not by the old run's verdicts.
+#[test]
+fn a_run_written_again_starts_without_verdicts() {
+    let base = tempfile::tempdir().expect("scratch");
+    let root = base.path().join("root");
+    std::fs::create_dir(&root).expect("mk");
+    let s = store(&root, 1);
+    let id = write(&s, 6);
+    let (_, _, first) = flip(&s, id, 3);
+    assert_eq!(get(&s.read_run(id).expect("read"), first + 5), Err(()));
+    let held = std::sync::Arc::clone(s.verdicts());
+    drop(s);
+    std::fs::remove_dir_all(&root).expect("rm");
+    std::fs::create_dir(&root).expect("mk");
+    let s = store(&root, 1);
+    assert_eq!(write(&s, 6), id, "the same run, written again");
+    assert_eq!(get(&s.read_run(id).expect("read"), first + 5), Ok(true));
+    drop(held);
+}
+
+/// Probe 5: a store reopened in this process keeps what a verify found: no chunk unread after it.
+#[test]
+fn a_verify_outlives_its_store() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 4);
+    drop(s);
+    let s = store(root.path(), 2);
+    let r = s.read_run(id).expect("read");
+    assert_eq!(node(&r, ChunkChecks::Overview), Ok(8));
+    assert_eq!(r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify").checked, 20);
+    drop((r, s));
+    let s = store(root.path(), 3);
+    assert_eq!(node(&s.read_run(id).expect("read"), ChunkChecks::Overview), Ok(0));
+}
+
+/// Prefix and salvaging readers of a chain given as bytes keep their own tables: each says the same whichever
+/// read first.
+#[test]
+fn prefix_and_salvage_readers_answer_alike_in_either_order() {
+    let (bytes, id, hit) = super::damage::hurt_chain();
+    let ask = |m: ReadMode| {
+        let r = ChainReader::from_bytes(vec![bytes.clone()], m).expect("open");
+        let reads = r.event_reads(id).expect("reads");
+        let wide = unread(reads.node(0..2048));
+        let got = reads.get(hit + 5).map(|i| i.map(|i| i.suspect)).map_err(|_| ());
+        (wide, got, unread(reads.node(0..2048)), unread(reads.node(0..512)))
+    };
+    let prefix = ask(ReadMode::Prefix);
+    let salvage = ask(ReadMode::Salvage);
+    assert_eq!(prefix, (Ok(8), Err(()), Err(()), Ok(0)), "0..512, inside a leaf node: its chunks read");
+    assert_eq!(salvage.1, Ok(Some(true)), "a salvaging read takes the chunk, suspect");
+    assert_eq!((ask(ReadMode::Salvage), ask(ReadMode::Prefix)), (salvage, prefix));
+}
+
+/// Review point 7: bytes that go bad after a first good read are found by a verify, and every shape says so from
+/// then on; a strict node, which reads only unverified chunks, would not have.
+#[test]
+fn a_verify_finds_bytes_gone_bad_after_a_good_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 8);
+    let r = s.read_run(id).expect("read");
+    let first = r.events.chunks(track_id())[3].first_item;
+    assert_eq!(get(&r, first + 5), Ok(true), "a good read: chunk 3 intact");
+    flip(&s, id, 3);
+    assert_eq!(node(&r, ChunkChecks::Strict).map(|_| ()), Ok(()), "strict reads only unverified chunks");
+    let v = r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify");
+    assert_eq!((v.checked, v.damaged.len()), (20, 1), "{v:?}");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    assert!(matches!(reads.get(first + 5), Err(StoreError::Damaged(_))));
+    assert!(matches!(reads.node(0..5000), Err(StoreError::Damaged(_))));
+    assert!(matches!(reads.count(all()), Err(StoreError::Damaged(_))));
+    assert!(reads.iter_items(0..5000).any(|i| matches!(i, Err(StoreError::Damaged(_)))));
+    let window = 1_000;
+    assert!(reads.segments(all(), window).and_then(|s| s.collect::<Result<Vec<_>, _>>()).is_err());
+    assert!(r.events.items(track_id(), None).expect("items").stopped.is_some());
+    let verdicts: Vec<_> = s.verdicts().run(id).into_iter().filter(|v| v.first_item == first).map(|v| v.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Failed], "intact, then failed: a forward move");
+}
+
+/// Review point 7, a snapshot: a verify reads the file, not the good copy the cache keeps.
+#[test]
+fn a_verify_reads_the_backing_not_the_cache() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = super::live::writer(root.path(), 31, options(256, 0));
+    let live = w.live();
+    for i in 0..5000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), (i % 3) as u32, b"x").expect("push");
+    }
+    let snap = live.snapshot();
+    let t = &snap.tracks[&track_id()];
+    let cache = super::live::cache();
+    let reads = t.reads(cache.clone()).expect("reads");
+    let c = t.sealed.iter().nth(3).expect("chunk 3").clone();
+    assert!(reads.get(c.first_item + 5).expect("a good read").is_some());
+    assert!(cache.bytes() > 0, "the cache keeps a good copy");
+    super::damage::agreement::hurt_file(&c, 8);
+    let v = reads.verify(c.first_item..c.first_item + 1).expect("verify");
+    assert_eq!(v.damaged.len(), 1, "{v:?}");
+    assert!(matches!(t.reads(cache).expect("reads").get(c.first_item + 5), Err(StoreError::Damaged(_))));
+    drop(w);
+}
+
+/// Probe 4, the root kept: a run's folder removed from outside the store and the same run written again under the
+/// same root, its table held all along: the new bytes are read as they are. Fails without the verdicts forgotten
+/// when the run's folder is made.
+#[test]
+fn a_run_folder_made_again_forgets_the_old_verdicts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 256;
+    let (done, written) = common::write(root.path(), 5000, 41, o.clone());
+    let id = eventfull_store::describe::track_def_id(&written[2].def);
+    let reader = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let c = reader.events.chunks(id)[3];
+    let piece = done.events[0].path.clone();
+    let mut bytes = std::fs::read(&piece).expect("piece");
+    bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
+    std::fs::write(&piece, bytes).expect("write");
+    assert!(matches!(
+        reader.events.event_reads(id).expect("reads").get(c.first_item + 5),
+        Err(StoreError::Damaged(_))
+    ));
+    drop(reader);
+    std::fs::remove_dir_all(done.dir.path()).expect("rm");
+    let (again, _) = common::write(root.path(), 5000, 41, o);
+    assert_eq!(again.dir.id(), done.dir.id(), "the same run");
+    let reader = RunReader::open(&again.dir, ReadMode::Prefix).expect("open");
+    assert!(reader.events.event_reads(id).expect("reads").get(c.first_item + 5).expect("good bytes").is_some());
+}

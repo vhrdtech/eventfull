@@ -136,7 +136,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             };
             let want = (starts.partition_point(|s| *s < b) - starts.partition_point(|s| *s < a)) as u64;
-            assert_eq!(reads.count(span)?, want, "{label}: count {a}..{b}");
+            assert_eq!(reads.count(span)?.items, want, "{label}: count {a}..{b}");
         }
         for o in &idx {
             let t = reads.times(*o)?.ok_or("an item")?;
@@ -195,7 +195,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let get_times = ns_per(QUERIES, |i| reads.times(idx[i]).ok().flatten().map_or(0, |t| t.start as u64));
         let count = ns_per(QUERIES / 2, |i| {
             let (a, b) = (ts[2 * i].min(ts[2 * i + 1]), ts[2 * i].max(ts[2 * i + 1]) + 1);
-            TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok()).unwrap_or(0)
+            TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok().map(|c| c.items)).unwrap_or(0)
         });
         // the same queries on the plain sorted starts, in the same conditions: what the ratios are against
         let raw_lower = ns_per(QUERIES, |i| starts.partition_point(|s| *s < ts[i]) as u64);

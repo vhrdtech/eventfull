@@ -148,6 +148,19 @@ pub const READ_ALLOC_BYTES_MAX_DEFAULT: usize = 256 << 20;
 /// Decodes a sealed part again from its item at place `place` on, filtered the same way.
 pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError>>;
 
+/// Whether a sealed part's chunk still reads: false once its verdict answers damage.
+pub(crate) type Readable = Box<dyn Fn() -> bool>;
+
+/// What a sealed part needs to be let go and taken again, and to be checked while held.
+pub(crate) struct Sealed {
+    pub again: Again,
+    pub readable: Readable,
+}
+
+/// Items of a held sealed part handed out between two looks at its verdict: one decode group, so no more than a
+/// group of a chunk found bad comes out after the read that found it.
+pub(crate) const CHECK_ITEMS: usize = ww_tape::bitpack::GROUP;
+
 /// A part as a stream loads it.
 pub(crate) enum Loaded {
     /// Its items, sorted by start then ordinal, those not shown left out; `open` for an open chunk's, whose
@@ -155,7 +168,7 @@ pub(crate) enum Loaded {
     Items {
         items: ItemColumns,
         open: Option<Arc<OpenPart>>,
-        again: Option<Again>,
+        again: Option<Sealed>,
     },
     /// The part doesn't read: the ticks its items would start in that its run owns, cut to the range read, in order,
     /// and where the damage is.
@@ -244,7 +257,7 @@ struct Held {
     at: usize,
     bytes: usize,
     open: Option<Arc<OpenPart>>,
-    again: Option<Again>,
+    again: Option<Sealed>,
 }
 
 impl Held {
@@ -257,13 +270,13 @@ impl Held {
 struct Parked {
     source: usize,
     place: usize,
-    again: Again,
+    again: Sealed,
 }
 
 impl Parked {
     /// The bytes it holds: itself and what `again` captured.
     fn bytes(&self) -> usize {
-        core::mem::size_of::<Parked>() + core::mem::size_of_val(&*self.again)
+        core::mem::size_of::<Parked>() + core::mem::size_of_val(&*self.again.again) + core::mem::size_of_val(&*self.again.readable)
     }
 }
 
@@ -360,7 +373,7 @@ impl<S: PartStream> Engine<S> {
             {
                 let parked = self.parked_slots.get(p).and_then(Option::as_ref).expect("parked names parked parts");
                 // the part stays parked when decoding it fails: the next call tries again
-                let loaded = (parked.again)(parked.place)?;
+                let loaded = (parked.again.again)(parked.place)?;
                 self.parked.pop();
                 let parked = self.parked_slots.get_mut(p).and_then(Option::take).expect("peeked above");
                 self.parked_free.push(p);
@@ -383,6 +396,12 @@ impl<S: PartStream> Engine<S> {
             let Some(Reverse((key, slot))) = self.loaded.pop() else {
                 return Ok(None);
             };
+            let held = self.slots.get(slot).and_then(Option::as_ref).expect("loaded names held parts");
+            if held.at > 0 && held.at.is_multiple_of(CHECK_ITEMS) && held.again.as_ref().is_some_and(|s| !(s.readable)()) {
+                // found bad since it was decoded: let go, its rest decodes again to what its verdict answers now
+                self.park(slot, key);
+                continue;
+            }
             let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
             let item = held.items.item(held.at);
             held.at += 1;
@@ -425,7 +444,7 @@ impl<S: PartStream> Engine<S> {
 
     /// Hold `items` of `source`; past [Self::bytes_max], let go of the sealed parts whose next items come last, never
     /// the one just held.
-    fn hold(&mut self, source: usize, items: ItemColumns, open: Option<Arc<OpenPart>>, again: Option<Again>) {
+    fn hold(&mut self, source: usize, items: ItemColumns, open: Option<Arc<OpenPart>>, again: Option<Sealed>) {
         if again.is_some() {
             self.stats.chunk_decodes += 1;
             self.stats.items_decoded += items.len() as u64;
@@ -465,6 +484,12 @@ impl<S: PartStream> Engine<S> {
             .map(|Reverse((k, s))| (*k, *s));
         let Some((key, slot)) = victim else { return false };
         self.loaded.retain(|Reverse((_, s))| *s != slot);
+        self.park(slot, key);
+        true
+    }
+
+    /// Let go of held sealed part `slot`, out of `loaded` already, whose next item is `key`.
+    fn park(&mut self, slot: usize, key: Key) {
         let held = self.release(slot);
         let parked = Parked {
             source: held.source,
@@ -484,7 +509,6 @@ impl<S: PartStream> Engine<S> {
         };
         self.parked.push(Reverse((key, p)));
         self.stats.parts_parked_max = self.stats.parts_parked_max.max(self.parked.len());
-        true
     }
 }
 
@@ -639,7 +663,7 @@ mod tests {
                 Loaded::Items {
                     items: ItemColumns::from_items(items, 0),
                     open: None,
-                    again: Some(again),
+                    again: Some(Sealed { again, readable: Box::new(|| true) }),
                 }
             }))
         }
@@ -759,10 +783,66 @@ mod tests {
                 Loaded::Items {
                     items: ItemColumns::from_items(items, 0),
                     open: None,
-                    again: Some(again),
+                    again: Some(Sealed { again, readable: Box::new(|| true) }),
                 }
             }))
         }
+    }
+
+    /// One part whose chunk is found bad while held: `bad` set from outside, as a verdict moved by another read.
+    struct FoundBad {
+        part: Option<Vec<EventItem>>,
+        bad: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl PartStream for FoundBad {
+        fn next_first(&mut self) -> Option<i64> {
+            self.part.as_ref().and_then(|p| p.first()).map(|i| i.start)
+        }
+        fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+            Ok(self.part.take().map(|items| {
+                let last = items.last().map_or(0, |i| i.start);
+                let (bad, asked) = (self.bad.clone(), self.bad.clone());
+                let again: Again = Box::new(move |_| {
+                    assert!(bad.load(std::sync::atomic::Ordering::Relaxed), "decoded again only once found bad");
+                    Ok(Loaded::Damaged {
+                        spans: vec![span(0, last + 1)],
+                        damage: Damage { source: 0, offset: 0, len: 1 },
+                    })
+                });
+                Loaded::Items {
+                    items: ItemColumns::from_items(items, 0),
+                    open: None,
+                    again: Some(Sealed {
+                        again,
+                        readable: Box::new(move || !asked.load(std::sync::atomic::Ordering::Relaxed)),
+                    }),
+                }
+            }))
+        }
+    }
+
+    /// Fails without the per-batch look at `readable` in [Engine::next]: every item comes out, no damage.
+    #[test]
+    fn a_held_part_found_bad_gives_its_rest_as_damage() {
+        let bad = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let items: Vec<EventItem> = (0..3000).map(|i| item(i, i as u64)).collect();
+        let mut e = Engine::new(vec![FoundBad { part: Some(items), bad: bad.clone() }], READ_ALLOC_BYTES_MAX_DEFAULT);
+        let mut starts = Vec::new();
+        let damaged = loop {
+            match e.next().expect("in memory") {
+                Some(Out::Item { item, .. }) => starts.push(item.start),
+                Some(Out::Damaged { spans, .. }) => break spans,
+                None => panic!("damage before the end, after {} items", starts.len()),
+            }
+            if starts.len() == 500 {
+                bad.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let seen = 500usize.next_multiple_of(CHECK_ITEMS) as i64;
+        assert_eq!(starts, (0..seen).collect::<Vec<_>>(), "the group in hand ends, then the look");
+        assert_eq!(damaged, [span(seen, 3000)], "the rest is a hole");
+        assert!(e.next().expect("in memory").is_none(), "nothing after");
     }
 
     #[test]

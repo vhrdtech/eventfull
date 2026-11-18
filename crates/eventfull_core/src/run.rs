@@ -119,6 +119,32 @@ pub enum StoreNote {
     OriginBySource { map: TrackId, of: TrackId },
 }
 
+/// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an
+/// application that wants them kept appends this record to a track of its own.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct ChunkVerdictRecord {
+    pub run: RunId,
+    pub track: TrackId,
+    /// Ordinal of the chunk's first item.
+    pub first_item: u64,
+    /// Which stored copy of the bytes: 0 for the chunk's piece.
+    pub backing: u8,
+    pub verdict: ChunkVerdictKind,
+}
+
+/// What a check found of a chunk's stored bytes.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum ChunkVerdictKind {
+    /// They passed their check.
+    Intact,
+    /// They failed it, and no salvaging read tried them yet.
+    Failed,
+    /// They failed it and a salvaging read took what it could.
+    Salvaged,
+    /// They failed it and a salvaging read found nothing to take.
+    Damaged,
+}
+
 /// Consecutive items of a straightened run that came, in the same order, from consecutive items of one run: an item
 /// of a [StoreNote::OriginMap] track, from the start of the stretch's first item to that of its last.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]

@@ -207,7 +207,16 @@ fn shared_chain(
     }
     // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
-    let shared = Arc::new(Shared::new(dir.clone(), *sinks, options, run, unordered, core, Some(lock)));
+    let shared = Arc::new(Shared::new(
+        dir.clone(),
+        *sinks,
+        options,
+        run,
+        unordered,
+        core,
+        Some(lock),
+        crate::VerdictTable::new(),
+    ));
     for (def, kind, (first, items)) in open {
         let track = track_def_id(&def);
         let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);

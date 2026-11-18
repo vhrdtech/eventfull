@@ -134,6 +134,9 @@ pub enum Refused {
     /// Reads on packed chunks need a track whose chunks follow each other in time; a backfill run's track is read
     /// with the timeline's [Cursor](crate::Cursor).
     UnorderedTrack { id: eventfull_core::TrackId },
+    /// The run's index says other things of the chunk starting at `first_item` than another reader's of the same
+    /// run did (a damaged index read after a good one, or a snapshot's): its verdicts would not be of one chunk.
+    EntriesDiffer { id: eventfull_core::TrackId, first_item: u64 },
     /// A search for repeats refused ([repeating](crate::repeating)).
     Repeat(RepeatRefused),
 }

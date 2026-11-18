@@ -329,3 +329,53 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
         ]
     );
 }
+
+/// The store's verdicts outlive each reader: damage a snapshot's read found while the run was written shows in the
+/// reads of its files after it is done, in each reader opened again and in one opened on the folder alone, and
+/// stays when the bytes read again; a salvaging reader, with a table of its own, sees none of it (CORE-79).
+#[test]
+fn damage_found_while_written_stays_after_the_run_is_done() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(11)).expect("open");
+    let mut w = begin(&store, 11, 50);
+    for i in 0..200i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
+    }
+    let snap = store.snapshot().expect("snapshot");
+    let (run, live) = snap.runs.iter().next().expect("the run written");
+    let t = live.tracks.get(&track_id()).expect("the track");
+    let c = t.sealed.iter().next().expect("chunk 0").clone();
+    let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
+    let path = if done.exists() {
+        done
+    } else {
+        ww_tape::writer::partial_name(&done)
+    };
+    let whole = std::fs::read(&path).expect("the piece");
+    let mut bad = whole.clone();
+    bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+    std::fs::write(&path, &bad).expect("write");
+    assert!(t.items(None, store.cache()).expect("items").stopped.is_some());
+    std::fs::write(&path, &whole).expect("write");
+    let run = *run;
+    drop(snap);
+    let done = w.finish().expect("finish");
+    let damaged =
+        |r: &eventfull_store::RunReader| matches!(r.events.event_reads(track_id()).expect("reads").get(5), Err(StoreError::Damaged(_)));
+    for _ in 0..2 {
+        let r = store.read_run(run).expect("open");
+        assert!(damaged(&r), "the store's verdict, found before the hand-over");
+        assert!(r.events.items(track_id(), None).expect("items").stopped.is_some());
+    }
+    let verdicts = store.verdicts().run(run);
+    assert!(
+        verdicts
+            .iter()
+            .any(|v| v.track == track_id() && v.first_item == 0 && v.verdict == eventfull_store::Verdict::Failed),
+        "a read that doesn't salvage finds the chunk failed: {verdicts:?}"
+    );
+    let alone = eventfull_store::RunReader::open(&done.dir, eventfull_store::ReadMode::Prefix).expect("open");
+    assert!(damaged(&alone), "a reader opened on the folder alone uses the root's table");
+    let salvage = eventfull_store::RunReader::open(&done.dir, eventfull_store::ReadMode::Salvage).expect("open");
+    assert!(!damaged(&salvage), "a salvaging reader, with a table of its own, reads the bytes as they are");
+}

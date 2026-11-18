@@ -46,6 +46,7 @@ use crate::parts::Readers;
 use crate::read::{ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::timeline::Timeline;
+use crate::verdicts::VerdictTable;
 use crate::write::{RunFinished, RunOptions, RunWriter, unique_nonce};
 
 /// A watcher thread's usual interval ([FollowOthers::Every]): the run root is polled every 50 ms.
@@ -214,6 +215,8 @@ pub(crate) struct Inner {
     pub(crate) session: u64,
     files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
+    /// What checks found of every chunk read, for every reader, snapshot and opened run
+    pub(crate) verdicts: Arc<VerdictTable>,
     hub: Arc<Hub>,
     /// The merged journal; taken before `journal` when both are
     pub(crate) state: Mutex<JournalState>,
@@ -273,6 +276,7 @@ impl Store {
         let files = OpenFiles::new(options.open_files_max);
         let inner = Arc::new(Inner {
             cache: ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files)),
+            verdicts: VerdictTable::of_root(&roots.runs),
             files,
             roots,
             session,
@@ -317,6 +321,11 @@ impl Store {
     /// The chunk cache readers of this store share.
     pub fn cache(&self) -> &Arc<ChunkCache> {
         &self.inner.cache
+    }
+
+    /// What checks found of the chunks this store's readers read ([VerdictTable::run]).
+    pub fn verdicts(&self) -> &Arc<VerdictTable> {
+        &self.inner.verdicts
     }
 
     /// The bounded set of files reads open.
@@ -396,11 +405,7 @@ impl Store {
             }
             e
         };
-        let writer = match note {
-            Some(n) => RunWriter::create_noted(&self.inner.roots.runs, run, options, n),
-            None => RunWriter::create(&self.inner.roots.runs, run, options),
-        }
-        .map_err(unclaim)?;
+        let writer = RunWriter::create_in(&self.inner.roots.runs, run, options, note, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
         let id = writer.dir().id();
         let started = self.inner.holds.take(id).and_then(|h| {
             self.inner.lock_writing().insert(id, h);
@@ -526,7 +531,12 @@ impl Store {
     /// Read the run `id` from its files, held while the reader lives.
     pub fn read_run(&self, id: RunId) -> Result<HeldRun, StoreError> {
         let hold = self.inner.holds.take(id)?;
-        let reader = RunReader::open_with(&RunDir::new(&self.inner.roots.runs, id), ReadMode::Prefix, Arc::clone(&self.inner.files))?;
+        let reader = RunReader::open_in(
+            &RunDir::new(&self.inner.roots.runs, id),
+            ReadMode::Prefix,
+            Arc::clone(&self.inner.files),
+            &self.inner.verdicts,
+        )?;
         Ok(HeldRun { reader, _hold: hold })
     }
 
@@ -816,7 +826,7 @@ impl Inner {
                 skip.insert(*id)
             };
         }
-        let seen = self.lock_watch().poll(&self.roots.runs, &self.files, &skip, &shown)?;
+        let seen = self.lock_watch().poll(&self.roots.runs, &self.files, &self.verdicts, &skip, &shown)?;
         let mut changed = apply(&mut self.lock_runs(), seen, |id| self.holds.take(id).ok());
         changed |= self.refresh_journal(&mut self.lock_state())?;
         if changed {
@@ -1018,7 +1028,7 @@ impl Inner {
     /// every track's chunks. None, so readers take every tick, when the extent may be too small: the files don't
     /// read whole (damage, a chain failed or missing or not finished) or the run has more clocks than an extent holds.
     fn extent_of(&self, id: RunId) -> Option<JournalKindOwned> {
-        let r = RunReader::open_with(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, Arc::clone(self.files())).ok()?;
+        let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, Arc::clone(self.files()), &self.verdicts).ok()?;
         let chains = || std::iter::once(&r.events).chain(r.series.values());
         let whole = r.failed.is_empty() && r.missing.is_empty() && chains().all(|c| c.damage().is_empty() && c.finish_state().is_some());
         if !whole {
@@ -1161,7 +1171,7 @@ mod tests {
         let holds = Holds::new(root.path(), &lock);
         std::fs::create_dir(RunDir::new(root.path(), id(4)).path()).expect("folder");
         let mut runs = BTreeMap::new();
-        runs.insert(id(1), Entry::Live(LiveRun::new(id(1))));
+        runs.insert(id(1), Entry::Live(LiveRun::new(id(1), VerdictTable::new())));
         runs.insert(id(2), Entry::Claimed);
         runs.insert(id(3), Entry::Finished);
         let empty = |n| Arc::new(RunSnapshot { run: id(n), tracks: BTreeMap::new(), backfill: None });

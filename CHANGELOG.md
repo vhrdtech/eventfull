@@ -10,6 +10,40 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `VerdictTable`, `Verdict`, `ChunkVerdict`, `Backing` and `Store::verdicts`: chunk verdicts, one table per run root and process (CORE-79).
+- `eventfull_core::ChunkVerdictRecord` and `ChunkVerdictKind`: a verdict as a record for an application's own track (CORE-79).
+- `Verdict::Failed`: a chunk failed its check and no salvaging read tried it yet (CORE-79).
+- `EventCount`: what `EventReads::count` found, its items and the chunks counted unread (CORE-79).
+- `LeafNode`, `LEAF_ITEMS` and `EventReads::leaf_edge`: level-0 item tree nodes in the chunk directory (CORE-79).
+- `ChunkChecks` (`Overview` default, `Strict`) and `EventReads::with_checks`: what `node` checks before using leaf nodes (CORE-79).
+- `EventReads::verify` and `Verified`: read a range of chunks again now, intact ones too, keeping nothing parsed (CORE-79).
+- `Refused::EntriesDiffer`: a reader whose index says other things of a chunk than another reader's (CORE-79).
+- `EventSummary::unread` and `Segment::Group::unread`: chunks taken from leaf nodes unchecked; breaks struct literals (CORE-79).
+
+### Changed
+
+- Every chunk read goes through one check, head against index entry included, recording into the store's table (CORE-79).
+- A query says of a chunk only what reads found; found damage shows at every zoom and reader (CORE-79).
+- A damaged chunk stays damaged; its bytes stay as they are: never repaired, rewritten, truncated or dropped (CORE-79).
+- A copy failing its check is dropped and its piece read again; an unmade read is no damage (CORE-79).
+- `EventReads::node` takes whole leaf nodes from the directory, reading chunks only outside them (CORE-79).
+- `EventReads::segments` asks each run's node once and reads no chunk past its range (CORE-79).
+- Reads answer from a chunk's verdict and their mode alone, whatever order reads came in (CORE-79).
+- An overview counts unread every chunk no read checked, a chunk this process wrote too (CORE-79).
+- Stores and Prefix readers of one run root share its verdict table, kept for the process's life (CORE-79).
+- `RunReader::open` in Prefix and `RunFollower::new` use their run root's verdicts; salvaging readers keep their own (CORE-79).
+- Deleting, collecting or straightening a run, or making its folder again, drops its verdicts (CORE-79).
+- `EventReads::count` returns `EventCount` and gives known damage like `node`; breaks callers using its `u64` (CORE-79).
+- Iterators and `scan` look at a held chunk's verdict at each batch, the timeline cursor every 128 items (CORE-79).
+- `EventReads::verify` over a snapshot leaves the chunk cache as it was (CORE-79).
+- `items()` and column reads no longer build the chunk directory's leaf nodes (CORE-79).
+
+### Fixed
+
+- A chain reader keeps a chunk directory that failed, not making it again at each read (CORE-79).
+
 ## [0.12.9] - 2026-11-18
 
 ### Added

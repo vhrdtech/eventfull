@@ -411,6 +411,10 @@ impl Inner {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => done.push(*id),
                     Err(e) => failed = Some(io("removing a run", dir.path())(e)),
                 }
+                if done.last() == Some(id) {
+                    // the bytes the verdicts were of are gone; a run made again under the id starts unverified
+                    self.verdicts.forget(*id);
+                }
             }
             self.holds.unclaim(*id);
         }
@@ -515,7 +519,8 @@ impl Inner {
             let inputs = match known {
                 Some(i) => Inputs::Read(i),
                 None => {
-                    let read = RunReader::open_with(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()));
+                    let read =
+                        RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()), &self.verdicts);
                     if let Err(StoreError::Runs(RunRefused::OtherFormat { version, .. })) = read {
                         graph.insert(id, Inputs::OtherFormat(version));
                         continue;

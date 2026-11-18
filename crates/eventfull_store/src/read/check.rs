@@ -1,0 +1,125 @@
+//! The one check of a chunk, used by every read that takes a chunk's items: the block's CRCs (or a salvage), its head
+//! against the chunk's entry, its columns. What it finds moves the chunk's verdict forward
+//! ([verdicts](crate::verdicts)), and the verdict decides what the read answers ([Verdict::answer]).
+//!
+//! A chunk whose verdict answers damage gives it without a fetch. A copy that fails (a cached one, or bytes just read)
+//! is let go and the backing fetched once more; only when that copy fails too is the chunk found bad: failed by a read
+//! that doesn't salvage, damaged by a salvaging read that finds nothing to take. A salvaging read of a chunk found bad
+//! before takes the salvage of the first copy it fetches: the backing was read again when the chunk was found bad. A
+//! fetch that could not be made is the caller's error and records nothing.
+
+use std::sync::Arc;
+
+use eventfull_core::TrackId;
+use ww_tape::BlockKind;
+
+use crate::error::StoreError;
+use crate::read::directory::Entry;
+use crate::read::{Damage, ParsedChunk};
+use crate::verdicts::{Answer, Verdict, VerdictCell};
+
+/// Which copy of a chunk's bytes a fetch gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copy {
+    /// One kept already when there is one, else the backing's.
+    Any,
+    /// The backing's own bytes, read now: a kept copy is let go first.
+    Fresh,
+    /// The backing's own bytes, read now, every kept copy left as it is: what a verify reads.
+    Backing,
+}
+
+/// Whether a fetch keeps the copy it reads from the backing, for the reads after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Kept, as a read of items does.
+    Yes,
+    /// Read for the check only, as a verify does: a pass over a run leaves no copies behind.
+    No,
+}
+
+/// What a fetch of a chunk's bytes gives.
+pub(crate) enum Fetched {
+    /// The block's bytes, not checked yet.
+    Bytes(Arc<[u8]>),
+    /// The block, its CRCs checked and parsed already.
+    Parsed(Arc<ParsedChunk>),
+    /// Bytes that are no block (longer than a block can be, or failing their CRCs).
+    Bad,
+}
+
+/// A chunk that passed its check.
+pub(crate) struct Good {
+    pub chunk: Arc<ParsedChunk>,
+    /// Blocks this check parsed itself, not those a cache gave
+    pub parses: usize,
+}
+
+/// Whether parsed chunk `p` is chunk `e` of events track `track`: its head says what the entry says and its columns
+/// read.
+pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
+    let Some(h) = p.head() else { return false };
+    let same = h.kind == BlockKind::Events
+        && h.track_id == track.0
+        && h.first_item == e.first_item
+        && u64::from(h.count) == e.count
+        && h.first_tick == e.first_tick
+        && h.last_tick == e.last_tick
+        && h.latest_end == e.latest_end;
+    let readable =
+        || p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok());
+    same && readable()
+}
+
+/// Chunk `e` of events track `track`, fetched by `fetch`, checked, a salvage taken in a `salvage` read; its damage
+/// when it doesn't read or its verdict answers damage. What was found moves `verdict` forward.
+pub(crate) fn read_checked(
+    track: TrackId,
+    e: &Entry,
+    salvage: bool,
+    verdict: &dyn VerdictCell,
+    fetch: &dyn Fn(Copy) -> Result<Fetched, StoreError>,
+) -> Result<Result<Good, Damage>, StoreError> {
+    let before = verdict.get();
+    if before.answer(salvage) == Answer::Damage {
+        return Ok(Err(e.at));
+    }
+    let mut parses = 0;
+    let mut salvaged = None;
+    for copy in [Copy::Any, Copy::Fresh] {
+        let p = match fetch(copy)? {
+            Fetched::Bytes(bytes) => {
+                parses += 1;
+                ParsedChunk::parse(bytes, salvage).map(Arc::new)
+            }
+            Fetched::Parsed(p) => Some(p),
+            Fetched::Bad => None,
+        };
+        match p.filter(|p| matches(p, track, e)) {
+            Some(p) if p.is_intact() => return Ok(found(verdict, Verdict::Intact, salvage, e, Good { chunk: p, parses })),
+            // a read that doesn't salvage takes no salvaged copy, whoever salvaged it
+            Some(p) if salvage => salvaged = Some(p),
+            _ => {}
+        }
+        if salvaged.is_some() && before.is_bad() {
+            break;
+        }
+    }
+    Ok(match salvaged {
+        Some(p) => found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p, parses }),
+        None => {
+            verdict.advance(if salvage { Verdict::Damaged } else { Verdict::Failed });
+            Err(e.at)
+        }
+    })
+}
+
+/// `good`, read as `v`, after `verdict` moved forward to `v`: the chunk's damage instead when the verdict another read
+/// moved it to answers damage.
+fn found(verdict: &dyn VerdictCell, v: Verdict, salvage: bool, e: &Entry, good: Good) -> Result<Good, Damage> {
+    verdict.advance(v);
+    match verdict.get().answer(salvage) {
+        Answer::Read => Ok(good),
+        Answer::Damage => Err(e.at),
+    }
+}

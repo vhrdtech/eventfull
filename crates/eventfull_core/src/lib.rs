@@ -34,8 +34,8 @@ pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, RunExtent, RunState, RunStatus, RunTimes};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{
-    Abort, ChainEntry, ChainRef, InputRead, LiveLogMark, OriginStretch, Producer, RepeatedSequence, RunManifest, RunRecord, StoreNote,
-    TrackRead,
+    Abort, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, InputRead, LiveLogMark, OriginStretch, Producer, RepeatedSequence,
+    RunManifest, RunRecord, StoreNote, TrackRead,
 };
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
 
