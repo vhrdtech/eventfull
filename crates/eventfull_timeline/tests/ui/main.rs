@@ -14,3 +14,4 @@ mod pan_zoom;
 mod rendering;
 mod rows;
 mod segmented;
+mod theme;

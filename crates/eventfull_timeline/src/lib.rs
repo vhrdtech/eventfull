@@ -1,6 +1,7 @@
 //! Inspired by: https://github.com/EmbarkStudios/puffin.git
 
 pub mod colorizer;
+pub mod theme;
 pub use colorizer::GenericTrackFlags;
 
 use std::any::Any;

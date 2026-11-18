@@ -1,0 +1,369 @@
+//! The timeline's look as code: colour tokens in a light and a dark value, the sizes, and the two bundled fonts.
+//!
+//! One [Theme] holds what every element paints with: [Colors] (the tokens), [Sizes] (points, on a 4 px grid where
+//! the design allows) and the font ids of [Theme::label_font] and its siblings. Numbers, labels, track names and
+//! times are JetBrains Mono (the NL cut, without ligatures, so `->` in a payload stays two characters); group names,
+//! captions and UI text are IBM Plex Sans. Both are under the SIL Open Font License 1.1, their licence files beside
+//! the fonts in `fonts/`.
+//!
+//! [install_fonts] adds the fonts to an egui context under their own family names; egui's `Proportional` and
+//! `Monospace` families stay as they are, so a host's other widgets and the legacy
+//! [TimelineView](crate::TimelineView) look the same with or without it.
+
+mod fonts;
+
+pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
+
+use egui::{Color32, FontFamily, FontId};
+
+/// Light or dark: which value of each token a [Theme] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// White ground, black ink.
+    Light,
+    /// Near-black ground, light ink.
+    Dark,
+}
+
+/// The colour tokens.
+///
+/// Further tokens may come (a colour map per theme for waterfalls), so the struct is not built by hand outside this
+/// crate: start from [Colors::LIGHT] or [Colors::DARK] and change fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Colors {
+    /// The canvas behind rows.
+    pub bg: Color32,
+    /// The header column, ruler, toolbar and readout bar.
+    pub surface: Color32,
+    /// Alternate rows and idle fills.
+    pub stripe: Color32,
+    /// Tooltips, menus and popovers, drawn with a soft shadow.
+    pub raised: Color32,
+    /// The time grid and row separators.
+    pub grid: Color32,
+    /// Panel and column dividers.
+    pub line: Color32,
+    /// Main text and the selected item's outline.
+    pub ink: Color32,
+    /// Values and secondary text.
+    pub ink2: Color32,
+    /// Tick labels, hints and kind glyphs.
+    pub ink3: Color32,
+    /// Idle strokes and faint hatches.
+    pub ink4: Color32,
+    /// The cursor, selection edges, focus ring, Live and search hits.
+    pub accent: Color32,
+    /// The time selection's fill and a hovered menu row. Translucent: egui keeps colours premultiplied, so its
+    /// colour channels read back rounded.
+    pub accent_wash: Color32,
+    /// Text on accent fills.
+    pub on_accent: Color32,
+    /// Error items and damaged chunks.
+    pub error: Color32,
+    /// The fill under errors.
+    pub error_bg: Color32,
+    /// Warnings and producer drops.
+    pub warn: Color32,
+    /// The fill under warnings.
+    pub warn_bg: Color32,
+    /// Unsaved runs, always with a dashed outline so they read apart from warnings.
+    pub unsaved: Color32,
+    /// Item stroke and label per category.
+    pub cat: [Color32; CATEGORIES],
+    /// Item fill per category.
+    pub cat_bg: [Color32; CATEGORIES],
+    /// Opacity of items outside a highlight or a search.
+    pub dim: f32,
+}
+
+/// How many item categories the palette has.
+pub const CATEGORIES: usize = 6;
+
+/// `0xRRGGBB` as an opaque colour.
+const fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// `0xRRGGBBAA` as a colour with straight alpha.
+const fn rgba(c: u32) -> Color32 {
+    Color32::from_rgba_unmultiplied_const((c >> 24) as u8, (c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+impl Colors {
+    /// The light values.
+    pub const LIGHT: Colors = Colors {
+        bg: rgb(0xffffff),
+        surface: rgb(0xf6f6f6),
+        stripe: rgb(0xfafafa),
+        raised: rgb(0xffffff),
+        grid: rgb(0xededee),
+        line: rgb(0xdcdcde),
+        ink: rgb(0x1a1a1a),
+        ink2: rgb(0x4a4a4c),
+        ink3: rgb(0x6e6e72),
+        ink4: rgb(0xb4b4b8),
+        accent: rgb(0xc8141c),
+        accent_wash: rgba(0xc8141c14),
+        on_accent: rgb(0xffffff),
+        error: rgb(0xc8141c),
+        error_bg: rgb(0xfbe3e4),
+        warn: rgb(0x96570a),
+        warn_bg: rgb(0xfbecd2),
+        unsaved: rgb(0x96570a),
+        cat: [
+            rgb(0x2f5f9e),
+            rgb(0x7a3fa0),
+            rgb(0x2e7d43),
+            rgb(0x1f7070),
+            rgb(0x8a5a1a),
+            rgb(0x5a5a5e),
+        ],
+        cat_bg: [
+            rgb(0xdbe7f6),
+            rgb(0xece0f5),
+            rgb(0xdcefe0),
+            rgb(0xd7efef),
+            rgb(0xf3e6d3),
+            rgb(0xe8e8ea),
+        ],
+        dim: 0.28,
+    };
+
+    /// The dark values.
+    pub const DARK: Colors = Colors {
+        bg: rgb(0x0f0f10),
+        surface: rgb(0x161617),
+        stripe: rgb(0x131314),
+        raised: rgb(0x1e1e20),
+        grid: rgb(0x1f1f21),
+        line: rgb(0x2c2c2f),
+        ink: rgb(0xececec),
+        ink2: rgb(0xc4c4c6),
+        ink3: rgb(0x8e8e92),
+        ink4: rgb(0x505054),
+        accent: rgb(0xf24c44),
+        accent_wash: rgba(0xf24c4412),
+        on_accent: rgb(0x0f0f10),
+        error: rgb(0xf24c44),
+        error_bg: rgb(0x3a1614),
+        warn: rgb(0xe8b46a),
+        warn_bg: rgb(0x33260f),
+        unsaved: rgb(0xe8b46a),
+        cat: [
+            rgb(0x9cc0ee),
+            rgb(0xcdaeea),
+            rgb(0x8fd6a1),
+            rgb(0x7fd0d0),
+            rgb(0xe0bc8a),
+            rgb(0xb0b0b4),
+        ],
+        cat_bg: [
+            rgb(0x1c2a3d),
+            rgb(0x2d2238),
+            rgb(0x1b2e21),
+            rgb(0x142c2c),
+            rgb(0x33281a),
+            rgb(0x262628),
+        ],
+        dim: 0.30,
+    };
+
+    /// Every colour token by name, the categories as `cat[0]` to `cat_bg[5]`, in the order of the design's table.
+    pub fn named(&self) -> Vec<(String, Color32)> {
+        let mut out: Vec<(String, Color32)> = [
+            ("bg", self.bg),
+            ("surface", self.surface),
+            ("stripe", self.stripe),
+            ("raised", self.raised),
+            ("grid", self.grid),
+            ("line", self.line),
+            ("ink", self.ink),
+            ("ink2", self.ink2),
+            ("ink3", self.ink3),
+            ("ink4", self.ink4),
+            ("accent", self.accent),
+            ("accent_wash", self.accent_wash),
+            ("on_accent", self.on_accent),
+            ("error", self.error),
+            ("error_bg", self.error_bg),
+            ("warn", self.warn),
+            ("warn_bg", self.warn_bg),
+            ("unsaved", self.unsaved),
+        ]
+        .into_iter()
+        .map(|(n, c)| (n.to_owned(), c))
+        .collect();
+        out.extend(self.cat.iter().enumerate().map(|(i, c)| (format!("cat[{i}]"), *c)));
+        out.extend(self.cat_bg.iter().enumerate().map(|(i, c)| (format!("cat_bg[{i}]"), *c)));
+        out
+    }
+}
+
+/// The thickness of the time ruler across its axis, per style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RulerThickness {
+    /// Style A, the instrument scale: wall-time labels, one comb, the spine, offsets and landmarks.
+    pub instrument_px: f32,
+    /// Style B, the vernier: a wall-time comb and an offset comb facing across a hairline.
+    pub vernier_px: f32,
+    /// Style C, compact: wall-time labels over one comb of offsets.
+    pub compact_px: f32,
+}
+
+/// The sizes, in points.
+///
+/// Like [Colors], start from [Sizes::DEFAULT] and change fields; more may come.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Sizes {
+    /// The toolbar.
+    pub toolbar_px: f32,
+    /// The overview strip over the whole run.
+    pub overview_px: f32,
+    /// A marker lane grows from the first value to the second with its content.
+    pub marker_lane_px: (f32, f32),
+    /// The ruler with time running across: its height.
+    pub ruler_across: RulerThickness,
+    /// The ruler with time running down: its width. The vertical mode's design fixes the final values.
+    pub ruler_down: RulerThickness,
+    /// A second clock's comb, under the ruler or on its lane group.
+    pub clock_comb_px: f32,
+    /// The readout bar.
+    pub readout_px: f32,
+    /// The header column on a wide view.
+    pub header_px: f32,
+    /// The header column on a narrow view, from the first value to the second.
+    pub header_narrow_px: (f32, f32),
+    /// A micro row, from the first value to the second (TRK-5).
+    pub row_micro_px: (f32, f32),
+    /// A small row.
+    pub row_small_px: f32,
+    /// A medium row.
+    pub row_medium_px: f32,
+    /// A large row starts here and grows.
+    pub row_large_px: f32,
+    /// One lane of nested items under a parent.
+    pub lane_nested_px: f32,
+    /// A hairline: grid, separators, outlines.
+    pub hairline_px: f32,
+    /// An emphasised line.
+    pub emphasis_px: f32,
+    /// The selection outline and the focus ring.
+    pub selection_px: f32,
+    /// An item's corner radius.
+    pub corner_px: f32,
+    /// Labels on items and rows, mono.
+    pub text_label_px: f32,
+    /// Tick labels, mono.
+    pub text_tick_px: f32,
+    /// UI text, sans.
+    pub text_ui_px: f32,
+    /// Captions and group names, sans semibold.
+    pub text_caption_px: f32,
+    /// Half the size of an instant's diamond; never drawn smaller (TL-44).
+    pub instant_half_px: f32,
+    /// Half the size of an error instant's diamond.
+    pub instant_error_half_px: f32,
+}
+
+impl Sizes {
+    /// The sizes of the design.
+    pub const DEFAULT: Sizes = Sizes {
+        toolbar_px: 36.0,
+        overview_px: 28.0,
+        marker_lane_px: (20.0, 24.0),
+        ruler_across: RulerThickness { instrument_px: 52.0, vernier_px: 48.0, compact_px: 36.0 },
+        ruler_down: RulerThickness { instrument_px: 136.0, vernier_px: 124.0, compact_px: 72.0 },
+        clock_comb_px: 26.0,
+        readout_px: 28.0,
+        header_px: 232.0,
+        header_narrow_px: (128.0, 170.0),
+        row_micro_px: (6.0, 8.0),
+        row_small_px: 20.0,
+        row_medium_px: 32.0,
+        row_large_px: 72.0,
+        lane_nested_px: 18.0,
+        hairline_px: 1.0,
+        emphasis_px: 1.5,
+        selection_px: 2.0,
+        corner_px: 2.0,
+        text_label_px: 11.0,
+        text_tick_px: 10.0,
+        text_ui_px: 12.0,
+        text_caption_px: 13.0,
+        instant_half_px: 4.0,
+        instant_error_half_px: 5.0,
+    };
+}
+
+impl Default for Sizes {
+    fn default() -> Sizes {
+        Sizes::DEFAULT
+    }
+}
+
+/// What every timeline element paints with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    /// Which value of each token [Theme::colors] holds.
+    pub mode: Mode,
+    /// The colour tokens.
+    pub colors: Colors,
+    /// The sizes.
+    pub sizes: Sizes,
+}
+
+impl Theme {
+    /// The light theme.
+    pub const LIGHT: Theme = Theme { mode: Mode::Light, colors: Colors::LIGHT, sizes: Sizes::DEFAULT };
+
+    /// The dark theme.
+    pub const DARK: Theme = Theme { mode: Mode::Dark, colors: Colors::DARK, sizes: Sizes::DEFAULT };
+
+    /// The theme of `mode`.
+    pub fn of(mode: Mode) -> Theme {
+        match mode {
+            Mode::Light => Theme::LIGHT,
+            Mode::Dark => Theme::DARK,
+        }
+    }
+
+    /// The theme matching egui's, so the timeline follows the host's light or dark switch.
+    pub fn for_egui(theme: egui::Theme) -> Theme {
+        match theme {
+            egui::Theme::Light => Theme::LIGHT,
+            egui::Theme::Dark => Theme::DARK,
+        }
+    }
+
+    /// Labels on items and rows: 11 px mono.
+    pub fn label_font(&self) -> FontId {
+        FontId::new(self.sizes.text_label_px, FontFamily::Name(FAMILY_MONO.into()))
+    }
+
+    /// Bold labels: 11 px mono bold.
+    pub fn label_bold_font(&self) -> FontId {
+        FontId::new(self.sizes.text_label_px, FontFamily::Name(FAMILY_MONO_BOLD.into()))
+    }
+
+    /// Tick labels: 10 px mono.
+    pub fn tick_font(&self) -> FontId {
+        FontId::new(self.sizes.text_tick_px, FontFamily::Name(FAMILY_MONO.into()))
+    }
+
+    /// Bold tick labels, at the coarser ruler level: 10 px mono bold.
+    pub fn tick_bold_font(&self) -> FontId {
+        FontId::new(self.sizes.text_tick_px, FontFamily::Name(FAMILY_MONO_BOLD.into()))
+    }
+
+    /// UI text: 12 px sans.
+    pub fn ui_font(&self) -> FontId {
+        FontId::new(self.sizes.text_ui_px, FontFamily::Name(FAMILY_SANS.into()))
+    }
+
+    /// Captions and group names: 13 px sans semibold.
+    pub fn caption_font(&self) -> FontId {
+        FontId::new(self.sizes.text_caption_px, FontFamily::Name(FAMILY_SANS_SEMIBOLD.into()))
+    }
+}

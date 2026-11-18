@@ -682,9 +682,12 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-55 tooltip-rules**: a delay, flipping at the screen edges, pin a tooltip to keep it open and copy from
   it, duration and delta to the previous event of the kind always present (vis-timeline, Trace Compass, Ellisys).
   With TL-35 and TL-14. *expected*
-- 📋 **TL-59 themes-and-accessibility**: palettes for colour-blind users, UI scale, a black-and-white mode for
+- 🚧 **TL-59 themes-and-accessibility**: palettes for colour-blind users, UI scale, a black-and-white mode for
   print, the overview window and selection readable in both themes, high-DPI (Surfer's Petroff themes, GTKWave;
-  the Pro Tools overview is unreadable in dark mode). *expected*
+  the Pro Tools overview is unreadable in dark mode). *expected* Started: `eventfull_timeline::theme` holds one
+  `Theme` with a light and a dark value per colour token, the sizes, and JetBrains Mono NL and IBM Plex Sans
+  bundled (`src/theme/`); text inks reach 4.5:1 on bg and surface (`tests/ui/theme.rs`). Colour-blind and print
+  palettes are not yet in it.
 - 📋 **TL-60 smooth-feel**: animated zoom and reveal so the eye keeps its place; while new data is computed the
   last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
   starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's

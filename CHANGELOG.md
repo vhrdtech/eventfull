@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_timeline::theme`: light and dark colour tokens, sizes, bundled JetBrains Mono NL and IBM Plex Sans (TL-59).
+
 ## [0.12.7] - 2026-11-18
 
 ### Added

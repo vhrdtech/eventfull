@@ -4,7 +4,8 @@ authors.workspace = true
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
-include.workspace = true
+# the workspace list plus the bundled fonts and their licences
+include = ["**/*.rs", "Cargo.toml", "fonts/*"]
 
 [dependencies]
 egui = { workspace = true }
