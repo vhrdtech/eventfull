@@ -446,7 +446,7 @@ impl<'a> EventReads<'a> {
     }
 
     /// The first ordinal at or after `o` an item has; None when none is.
-    fn next_held(&self, o: u64) -> Option<u64> {
+    pub(super) fn next_held(&self, o: u64) -> Option<u64> {
         if self.holds(o) {
             return Some(o);
         }
@@ -496,7 +496,7 @@ impl<'a> EventReads<'a> {
 
     /// The ordinals of the items starting in `range` (an instant range: those starting at its tick), by two lower
     /// bounds.
-    fn span_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
+    pub(super) fn span_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
         let from = self.lower_bound(range.start().0)?;
         let to = match range.is_instant() {
             true => match range.start().0.checked_add(1) {
@@ -515,7 +515,7 @@ impl<'a> EventReads<'a> {
     }
 
     /// Items held with ordinals in `from..to`: what no chunk holds is not counted.
-    fn held_between(&self, from: u64, to: u64) -> u64 {
+    pub(super) fn held_between(&self, from: u64, to: u64) -> u64 {
         self.held_below(to) - self.held_below(from)
     }
 

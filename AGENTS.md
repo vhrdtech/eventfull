@@ -65,7 +65,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts),
   `write.rs` (`RunWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
   chunk and summaries over its element's type), `series_writer.rs` (`SeriesWriter`: shared or own chain), `read.rs` (`ChainReader`, `RunReader`: pieces, chain check, chunk
-  directory, items, samples, salvage; `read/series_summaries.rs`: zoomed-out series reads; `read/events.rs`: event reads on packed chunks; `read/event_tree.rs`: item tree levels), `sources.rs` (piece files opened while read, a bounded set of open files),
+  directory, items, samples, salvage; `read/series_summaries.rs`: zoomed-out series reads; `read/events.rs`: event reads on packed chunks; `read/event_tree.rs`: item tree levels; `read/segments.rs`: segments for drawing), `sources.rs` (piece files opened while read, a bounded set of open files),
   `chain.rs` (one chain of pieces and its definitions), `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk
   cache), `follow.rs` (runs another process writes, the watcher), `store.rs` (roots, registration, subscriptions),
   `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc),

@@ -17,6 +17,7 @@ mod repeating;
 mod round_trip;
 mod runs;
 mod salvage;
+mod segments;
 mod series;
 mod store;
 mod straighten;

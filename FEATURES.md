@@ -60,7 +60,9 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
 - ✅ **CORE-4 Segmentation**: `enable_segmentation` with a set of window sizes; `segmented_iter` groups nearby
   events so a zoomed-out view iterates a bounded number of segments instead of every raw event
   (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
-  bypass it when rendering (see AGENTS.md).
+  bypass it when rendering (see AGENTS.md). Ported onto the store as `EventReads::segments` (`eventfull_store/src/read/segments.rs`,
+  P2555#17nov-2314b): any window, no levels kept, the same live and finished; the legacy defects S1 to S13 (tpm
+  P2555 design/ram-store.md) are fixed there. The widget moves to it with widget-on-store (P2555#14nov-2105d).
 - ✅ **CORE-7 Repeating sequence detection**: `RepeatFinder` is fed a track's items one by one (batch and live are
   one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
   cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
@@ -192,7 +194,8 @@ the note says so.
 - 📋 **CORE-25 sql-query**: SQL query support (EF sub-tracker).
 - 📋 **CORE-26 dynamic-segmentation**: when an iteration visits more than k × the view width in pixels, add a
   segmentation step at the nearest round window size, instead of only the windows given to
-  `enable_segmentation` (N#36 "Performance"). Related: CORE-4.
+  `enable_segmentation` (N#36 "Performance"). Related: CORE-4. The store port takes any window, so this goes
+  away with widget-on-store.
 - 🚧 **CORE-27 sub-ns-timebase**: a picosecond time base and an initial offset for FPGA captures and RF samples,
   or processing that doesn't depend on the time base at all; several time bases per piece (IOWeaver TL-14, N#116,
   N#36; RockFace TL-13, RF N#199). Time types done in CORE-62 (any exact rate, epochs for long captures); tracks

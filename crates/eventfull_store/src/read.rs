@@ -42,11 +42,13 @@ use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 
 mod event_tree;
 mod events;
+mod segments;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Entry, Fetch, Fetched, OpenItems};
 pub use events::{EventReads, EventSummary, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
+pub use segments::Segment;
 pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
