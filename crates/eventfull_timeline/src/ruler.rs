@@ -9,6 +9,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, S
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind};
 
+use crate::frame::Frame;
 use crate::theme::Theme;
 
 /// The spine's thickness across the ruler, in points.
@@ -133,62 +134,6 @@ pub fn tick_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str, b
     move |text: &str, bold: bool| {
         let font = if bold { theme.tick_bold_font() } else { theme.tick_font() };
         f64::from(painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size().x)
-    }
-}
-
-/// Turns along and across into screen points inside `rect`.
-#[derive(Clone, Copy)]
-struct Frame {
-    rect: Rect,
-    o: Orientation,
-    /// The ruler's size, [RulerLayout::scale].
-    k: f32,
-}
-
-impl Frame {
-    /// `x` design points across at the ruler's size, rounded to a whole point.
-    fn u(&self, x: f32) -> f32 {
-        (x * self.k).round()
-    }
-
-    fn pt(&self, along: f64, across: f32) -> Pos2 {
-        let along = along as f32;
-        match self.o {
-            Orientation::Horizontal => pos2(self.rect.left() + along, self.rect.top() + across),
-            Orientation::Vertical => pos2(self.rect.left() + across, self.rect.top() + along),
-        }
-    }
-
-    /// A pixel-sharp point for a 1 point line at `along`.
-    fn sharp(&self, along: f64, across: f32) -> Pos2 {
-        self.pt(along.round() + 0.5, across)
-    }
-
-    fn rect(&self, along0: f64, along1: f64, across0: f32, across1: f32) -> Rect {
-        Rect::from_two_pos(self.pt(along0, across0), self.pt(along1, across1))
-    }
-
-    fn thick(&self) -> f32 {
-        match self.o {
-            Orientation::Horizontal => self.rect.height(),
-            Orientation::Vertical => self.rect.width(),
-        }
-    }
-
-    fn len(&self) -> f64 {
-        f64::from(match self.o {
-            Orientation::Horizontal => self.rect.width(),
-            Orientation::Vertical => self.rect.height(),
-        })
-    }
-
-    /// Text anchored at along and across: centred horizontally; right- or left-aligned against the comb vertically.
-    fn text_align(&self, right_of_comb: bool) -> Align2 {
-        match (self.o, right_of_comb) {
-            (Orientation::Horizontal, _) => Align2::CENTER_CENTER,
-            (Orientation::Vertical, false) => Align2::RIGHT_CENTER,
-            (Orientation::Vertical, true) => Align2::LEFT_CENTER,
-        }
     }
 }
 
