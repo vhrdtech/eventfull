@@ -3,6 +3,7 @@
 use egui::{CentralPanel, Context, Frame, Panel, RichText, Ui};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use serde::{Deserialize, Serialize};
+use ve_basics::{build_info, build_info_label};
 
 use crate::frames::{FRAMES_MAX, FrameTimes, READOUT_PERIOD_S};
 use crate::registry::{Page, PageEntry, entries};
@@ -227,6 +228,8 @@ impl Gallery {
 
     fn switches(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            build_info_label(ui, &build_info!());
+            ui.separator();
             let s = &mut self.settings;
             for t in ThemeChoice::ALL {
                 ui.selectable_value(&mut s.theme, t, t.label());

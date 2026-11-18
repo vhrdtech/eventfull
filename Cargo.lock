@@ -935,6 +935,7 @@ dependencies = [
  "exact_units",
  "inventory",
  "serde",
+ "ve_basics",
 ]
 
 [[package]]
@@ -3217,6 +3218,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "ve_basics"
+version = "0.34.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#74b2ea0a096d565d43fef52cfe0ec9920bc3450e"
+dependencies = [
+ "egui",
+ "image",
+ "web-time",
 ]
 
 [[package]]

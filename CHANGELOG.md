@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Gallery top bar: the build badge, version, SHA and debug or release, from `ve_basics` (TL-63).
+
 ### Changed
 
 - Gallery frame-time readout keeps its width: fixed-width fields, refreshed every 0.5 s, each number named (TL-63).

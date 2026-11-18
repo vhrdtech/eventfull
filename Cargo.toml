@@ -38,6 +38,8 @@ egui = "0.36"
 # persistence (ron) for the gallery's switches and window size; no glow, no accesskit, no web
 eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "persistence", "default_fonts"] }
 inventory = "0.3"
+# The gallery's build badge (build_info); egui 0.36 like eventfull's, so one egui
+ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui" }
 egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"

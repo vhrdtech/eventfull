@@ -23,6 +23,7 @@ eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
+ve_basics = { workspace = true }
 
 [dev-dependencies]
 # Headless runs of every page (tests/it)

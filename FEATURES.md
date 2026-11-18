@@ -596,9 +596,11 @@ the storage.
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
-  vertical time, UI scale (native, 1, 1.25, 1.5, 2 pixels per point), and frame times (last, median, worst of
-  240) with a switch to repaint continuously. Pages: Theme (the swatch board, every font at its sizes, a 1 px grid)
-  and View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks).
+  vertical time, UI scale (native, 1, 1.25, 1.5, 2 pixels per point), the build badge (version, SHA, debug or
+  release; `ve_basics::build_info_label`), and frame times (last, median, worst of the last 240 frame intervals and
+  CPU times, fixed-width, refreshed every 0.5 s: `frames.rs`) with a switch to repaint continuously. Pages: Theme
+  (the swatch board, every font at its sizes, a 1 px grid and a 1 px checkerboard, checked by pixels read back at
+  1, 1.25, 1.5 and 2 pixels per point: `pages/theme.rs` tests) and View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks).
   Switches, page and window size are kept between runs.
 - 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
   groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
