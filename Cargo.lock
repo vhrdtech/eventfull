@@ -3955,7 +3955,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_core"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#63edaba0b62fb395dd2fedc3a6bb2b7cb7367b29"
+source = "git+https://github.com/vhrdtech/wire_weaver#a7783d427e6a7df693d057e365d6a66811bd99d3"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -3983,7 +3983,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_evolution"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#63edaba0b62fb395dd2fedc3a6bb2b7cb7367b29"
+source = "git+https://github.com/vhrdtech/wire_weaver#a7783d427e6a7df693d057e365d6a66811bd99d3"
 dependencies = [
  "exact_units",
  "ron",
@@ -4024,7 +4024,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#63edaba0b62fb395dd2fedc3a6bb2b7cb7367b29"
+source = "git+https://github.com/vhrdtech/wire_weaver#a7783d427e6a7df693d057e365d6a66811bd99d3"
 dependencies = [
  "lz4_flex",
 ]
@@ -4041,7 +4041,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#63edaba0b62fb395dd2fedc3a6bb2b7cb7367b29"
+source = "git+https://github.com/vhrdtech/wire_weaver#a7783d427e6a7df693d057e365d6a66811bd99d3"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -4067,7 +4067,7 @@ dependencies = [
 [[package]]
 name = "ww_snapshots"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#63edaba0b62fb395dd2fedc3a6bb2b7cb7367b29"
+source = "git+https://github.com/vhrdtech/wire_weaver#a7783d427e6a7df693d057e365d6a66811bd99d3"
 dependencies = [
  "anyhow",
  "elsa",
