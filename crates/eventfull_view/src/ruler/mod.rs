@@ -12,12 +12,11 @@
 //! seconds; a time zone is a later setting). Texts of rounded values start with [APPROX].
 
 mod clock;
-pub(crate) mod exact;
 mod ladder;
 mod text;
 
+pub use crate::exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
 pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, mapped_comb, own_comb};
-pub use exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
 pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };

@@ -5,7 +5,7 @@
 
 use eventfull_time::{AxisAnchor, Clock, Rounding, Tick, TickSpan};
 
-use crate::ruler::exact::{Grid, Instant};
+use crate::exact::{Grid, Instant};
 use crate::spans::{Spans, gallop, within};
 use crate::window::{Viewport, Window, WindowError};
 

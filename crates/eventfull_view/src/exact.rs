@@ -1,4 +1,4 @@
-//! Exact time for the ruler.
+//! Exact time for the ruler and the axis.
 //!
 //! An [Instant] is whole seconds from the clock's origin and a fraction in units of `1 / U` of a second. The [Grid]
 //! of a clock picks `U = lcm(n, 10^K)`, with the clock's rate `n / d` ticks per second and `K` the fraction digits

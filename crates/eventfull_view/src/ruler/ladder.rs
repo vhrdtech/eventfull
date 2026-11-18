@@ -10,7 +10,7 @@
 //! count divides the other (2 in 10, 5 in 10 and 15): [nests] tells, and [chain] keeps the levels drawn together
 //! nested.
 
-use super::exact::{Grid, Instant, civil_from_days, days_from_civil, pow10};
+use crate::exact::{Grid, Instant, civil_from_days, days_from_civil, pow10};
 
 /// Spacing in points under which a level is not drawn.
 pub const APPEAR_PX: f64 = 3.0;
@@ -69,7 +69,7 @@ impl Rung {
     /// Fraction digits a label of this step shows, a multiple of three.
     pub fn digits(self) -> u32 {
         match self {
-            Rung::Sub { k, .. } => super::exact::group3(k),
+            Rung::Sub { k, .. } => crate::exact::group3(k),
             _ => 0,
         }
     }

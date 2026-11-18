@@ -3,8 +3,8 @@
 //! Every value is exact: a time is an [Instant] on a [Grid], a duration `units / per_s` seconds. A text that had to
 //! round its value starts with [APPROX] ("~11 ms", "~42.6 Hz"); one without it is the value itself.
 
-use super::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
 use super::ladder::{DAY_S, Rung};
+use crate::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
 
 /// Groups fraction digits by three.
 pub const THIN_SPACE: char = '\u{2009}';
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(w(t, WallShape::Year, true), "2026");
         assert_eq!(w(3 * 86_400 * NS + 43_380 * NS, WallShape::Minutes, false), "84:03");
         assert_eq!(w(-NS, WallShape::Seconds, false), "\u{2212}00:00:01");
-        let bc = crate::ruler::exact::days_from_civil(-44, 3, 15) * 86_400 * NS;
+        let bc = crate::exact::days_from_civil(-44, 3, 15) * 86_400 * NS;
         assert_eq!(w(bc, WallShape::Day, true), "\u{2212}0044-03-15");
         // a tick of a 32 768 Hz clock is no whole microsecond: rounded, and marked
         let x = Grid::of_rate(32_768, 1).expect("grid");
@@ -642,7 +642,7 @@ mod tests {
     fn long_years_and_hours_group_digits() {
         let slow = Grid::of_rate(1, 3_600).expect("grid");
         let far = Instant {
-            sec: crate::ruler::exact::days_from_civil(292_277_026, 1, 1) * DAY_S,
+            sec: crate::exact::days_from_civil(292_277_026, 1, 1) * DAY_S,
             sub: 0,
         };
         assert_eq!(fmt_wall(far, &slow, WallShape::Year, true), "292\u{202F}277\u{202F}026");

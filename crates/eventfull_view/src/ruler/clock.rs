@@ -8,7 +8,7 @@ use super::{
     fmt_seconds, label_level, ladder, levels, place,
 };
 use crate::axis::TimeAxis;
-use crate::ruler::exact::Grid;
+use crate::exact::Grid;
 
 /// A device comb's ticks are this share of the host's.
 pub const DEVICE_TICK_SCALE: f64 = 0.7;
