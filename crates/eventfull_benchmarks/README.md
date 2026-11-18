@@ -54,12 +54,13 @@ Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and 
 
 | Run | Window | Read | Row | Store |
 |---|---|---|---|---|
-| 10 h | 36 000 s | level 3, 6 646 nodes | 13.7 | 11.1 |
-| 10 h | 360 s | level 1, 16 876 nodes | 34.0 | 28.9 |
-| 10 h | 3.6 s | level 0, 2 701 nodes | 5.0 | 4.1 |
-| 10 h | 36 ms | 1 730 samples | 0.37 | 0.23 |
+| 10 h | 36 000 s | level 3, 6 646 nodes | 13.1 | 11.1 |
+| 10 h | 360 s | level 1, 16 885 nodes | 31.4 | 21.7 |
+| 10 h | 3.6 s | level 0, 2 702 nodes | 5.1 | 4.0 |
+| 10 h | 36 ms | 1 730 samples | 0.30 | 0.20 |
 | 1 h | 36 s | level 0, 27 001 nodes | 36.6 | 31.4 |
 | 1 h | 0.36 s | 17 282 samples | 0.68 | 0.16 |
 
 Zoomed out the store's summary read takes about 1.1 to 1.7 µs a node, which keeps the row over budget
-(P2555#19nov-0130). The 10 h rows ran before the view stopped boxing each node; writing the 10 h run took 18 min.
+(P2555#19nov-0130). The 10 h rows ran again on 18 Nov 2026 with columns as fixed sample sets;
+writing the run took 14 min.
