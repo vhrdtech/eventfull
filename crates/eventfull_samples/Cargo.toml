@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_samples"
+description = "Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true }
+eventfull_datagen = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true }
+tempfile = { workspace = true }
+ww_tape = { workspace = true }
+ww_version = { workspace = true }
+
+[lints]
+workspace = true

@@ -44,6 +44,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, rows, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
+| `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
@@ -1291,7 +1292,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **BUILD-5 synthetic-workloads**: `eventfull_datagen`, seeded generators of event and span tracks: bursty
   traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
   small tracks (`crates/eventfull_datagen/src/lib.rs`), and CAN traffic with ids, data, warnings and errors, frame 2's
-  run among it (`can.rs`). Taken from the P2555 time-storage bench.
+  run among it (`can.rs`); `eventfull_samples` writes them to a finished store run. Taken from the P2555 time-storage
+  bench.
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
   delta-of-delta bit-packing and varints, Elias-Fano) with every operation timed, live append, SIMD bit layouts,

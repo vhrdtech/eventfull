@@ -16,6 +16,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
+eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_store = { path = "crates/eventfull_store" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
