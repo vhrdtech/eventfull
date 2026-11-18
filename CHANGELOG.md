@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventReads::node` takes whole level-0 nodes from the directory: 1600 nodes over 10 M items 11 -> 3.7 ms, at leaf edges 0.11 ms (CORE-79).
 - `EventReads::node` no longer reports damage of chunks under level-0 nodes it covers whole (CORE-79).
 - `ChunkLoc` has a new field `nodes`: the chunk's level-0 nodes, made by the writer at seal (CORE-79).
+- `EventReads::segments`: 1600 segments over 10 M items 16-22 -> 2.4 ms from a snapshot, 6.3 ms from a finished run (CORE-79).
 
 ### Removed
 
