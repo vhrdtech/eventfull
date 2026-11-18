@@ -252,6 +252,8 @@ pub(crate) struct Cells {
     bad: AtomicU32,
     /// Verdicts damaged
     damaged: AtomicU32,
+    /// By cell, the mark of the index entry its chunk was first judged by; 0 before any
+    marks: [AtomicU32; CELLS],
 }
 
 impl Default for Cells {
@@ -261,6 +263,7 @@ impl Default for Cells {
             known: AtomicU32::new(0),
             bad: AtomicU32::new(0),
             damaged: AtomicU32::new(0),
+            marks: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
 }
@@ -292,6 +295,16 @@ impl Cells {
             self.damaged.fetch_add(1, Ordering::AcqRel);
         }
         Some(prev)
+    }
+
+    /// Take entry mark `mark` for cell `off`: the first reader's entry becomes the cell's; false when the cell was
+    /// judged by another entry, which a verdict of it would not be of.
+    pub(crate) fn claim(&self, off: usize, mark: NonZeroU32) -> bool {
+        let held = self.marks.get(off % CELLS).expect("a place in a segment is below CELLS");
+        match held.compare_exchange(0, mark.get(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(m) => m == mark.get(),
+        }
     }
 
     /// Cells checked by some read.
@@ -326,8 +339,6 @@ struct Arena {
     len: usize,
     /// Each chunk's first item and its cell, by first item
     by_first: Vec<(u64, u32)>,
-    /// By cell, the mark of the index entry its chunk was first judged by; 0 before any
-    marks: Vec<u32>,
 }
 
 impl Arena {
@@ -345,7 +356,6 @@ impl Arena {
         }
         self.len += 1;
         self.by_first.insert(at, (first_item, c));
-        self.marks.push(0);
         c
     }
 
@@ -397,17 +407,6 @@ impl TrackVerdicts {
         {
             self.bad.fetch_add(1, Ordering::AcqRel);
         }
-    }
-
-    /// Take entry mark `mark` for cell `c`: the first reader's entry becomes the cell's; false when the cell was
-    /// judged by another entry, which a verdict of it would not be of.
-    pub(crate) fn claim(&self, c: u32, mark: NonZeroU32) -> bool {
-        let mut a = self.write();
-        let held = a.marks.get_mut(c as usize).expect("c is a cell given");
-        if *held == 0 {
-            *held = mark.get();
-        }
-        *held == mark.get()
     }
 
     /// Whether some chunk of the track may be bad: false only when none is.

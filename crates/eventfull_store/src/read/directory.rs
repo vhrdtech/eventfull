@@ -253,17 +253,18 @@ impl Directory {
             self.failed = Some(Failed::Unordered);
             return;
         }
-        if !self.verdicts.claim(c, e.mark()) {
+        if self.view.len() * CELLS <= c as usize {
+            let more = self.verdicts.segments_from(self.view.len());
+            self.view.extend(more);
+        }
+        let seg = self.view.get(c as usize / CELLS).expect("the view holds every cell's segment");
+        if !seg.claim(c as usize % CELLS, e.mark()) {
             self.failed = Some(Failed::EntryDiffers { first_item: e.first_item });
             return;
         }
         let i = self.entries.len;
         self.stretch &= self.base.is_none_or(|b| b as usize + i == c as usize);
         self.base.get_or_insert(c);
-        if self.view.len() * CELLS <= c as usize {
-            let more = self.verdicts.segments_from(self.view.len());
-            self.view.extend(more);
-        }
         self.cells.push(c);
         self.entries.push(e);
         self.given.push(at);
