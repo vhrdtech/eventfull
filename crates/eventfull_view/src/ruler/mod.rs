@@ -829,16 +829,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
 
     let mut wall_slots = Slots::default();
     let mut off_slots = Slots::default();
-    for f in axis.folds() {
-        out.folds.push(FoldMark {
-            along0: f.along0,
-            along1: f.along1,
-            text: span_text(g, f.span),
-            alpha: f.closed,
-        });
-        wall_slots.take(f.along0 - 1.0, f.along1 + 1.0);
-        off_slots.take(f.along0 - 1.0, f.along1 + 1.0);
-    }
+    fold_marks(axis, &mut wall_slots, &mut off_slots, &mut out.folds);
 
     // the wall scale: labels first, so the cursor flag knows the prefix
     let wall_text = move |t: Instant, r: Rung| Some(fmt_wall(t, g, WallShape::of(r, calendar), calendar));
@@ -942,18 +933,46 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         }
     }
 
+    offset_side(axis, input, sel, &off, &runs, &off_steps, fit, &mut off_slots, &mut out);
+
+    if axis.mode() == IdleMode::TrueTime {
+        skip_pills(axis, clock, input.idle, fit, &mut out.skips);
+    }
+    if dmy {
+        out.prefix = dmy_prefix(&out.prefix);
+    }
+    fade_landmarks(fit, len, &mut out.landmarks);
+    out
+}
+
+/// The offsets' side of the ruler: the spine and landmarks its style draws, then the offset labels clear of them.
+#[expect(clippy::too_many_arguments, reason = "the parts of one scale")]
+fn offset_side(
+    axis: &TimeAxis,
+    input: &RulerInput,
+    sel: Option<Sel>,
+    off: &dyn Fn(Instant) -> Option<String>,
+    runs: &[Run],
+    off_steps: &Steps,
+    fit: &LabelFit,
+    off_slots: &mut Slots,
+    out: &mut RulerLayout,
+) {
+    let style = out.style;
+    let len = axis.len_px().min(RULER_LEN_PX_MAX);
+    let compact_v = style == RulerStyle::Compact && fit.orientation == Orientation::Vertical;
     let off_room_v = fit.px(style.label_room_v(Scale::Offset));
     let lm = Lm { fit, len, room_v: off_room_v };
     match style {
         RulerStyle::Instrument | RulerStyle::Unknown(_) => {
-            spine(axis, clock, input.data, sel, &mut out.spine);
+            spine(axis, input.clock, input.data, sel, &mut out.spine);
             if let Some(s) = sel {
-                selection_landmarks(&lm, s, &off, &mut off_slots, &mut out.landmarks);
+                selection_landmarks(&lm, s, off, off_slots, &mut out.landmarks);
             }
         }
         RulerStyle::Vernier => {
             if let Some(s) = sel {
-                span_landmark(&lm, s, 8.0, &mut off_slots, &mut out.landmarks);
+                span_landmark(&lm, s, 8.0, off_slots, &mut out.landmarks);
             }
         }
         RulerStyle::Compact => {}
@@ -964,36 +983,46 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         }
     }
     if matches!(style, RulerStyle::Instrument | RulerStyle::Unknown(_)) {
-        marker_landmarks(&lm, axis, input, &off, &mut off_slots, &mut out.landmarks);
+        marker_landmarks(&lm, axis, input, off, off_slots, &mut out.landmarks);
     }
     if !compact_v {
         let off_text = move |t: Instant, _: Rung| off(t);
         let off_spec = LabelSpec { text: &off_text, wall: None, lines: 1, room_v: off_room_v };
-        if let Some(o) = label_level(&runs, &off_steps, &off_spec, fit) {
+        if let Some(o) = label_level(runs, off_steps, &off_spec, fit) {
             let hard = off_slots.len();
             let mut room = Room {
                 len,
                 room_v: off_room_v,
                 lines: 1,
-                slots: &mut off_slots,
+                slots: off_slots,
                 hard,
                 fade_px: fit.fade_px,
             };
             place(&o, Scale::Offset, fit, &mut room, &mut out.labels);
         }
     }
+}
 
-    if axis.mode() == IdleMode::TrueTime {
-        skip_pills(axis, clock, input.idle, fit, &mut out.skips);
+/// The folds' bands, each taking its room from both scales' labels.
+fn fold_marks(axis: &TimeAxis, wall_slots: &mut Slots, off_slots: &mut Slots, out: &mut Vec<FoldMark>) {
+    for f in axis.folds() {
+        out.push(FoldMark {
+            along0: f.along0,
+            along1: f.along1,
+            text: span_text(axis.grid(), f.span),
+            alpha: f.closed,
+        });
+        wall_slots.take(f.along0 - 1.0, f.along1 + 1.0);
+        off_slots.take(f.along0 - 1.0, f.along1 + 1.0);
     }
-    if dmy {
-        out.prefix = dmy_prefix(&out.prefix);
-    }
-    for l in &mut out.landmarks {
+}
+
+/// Each landmark as opaque as its distance from the ruler's ends allows ([label_alpha]).
+fn fade_landmarks(fit: &LabelFit, len: f64, landmarks: &mut [Landmark]) {
+    for l in landmarks {
         let h = fit.size(&l.text, false) / 2.0;
         l.alpha = label_alpha((l.along - h - 1.0).min(len - 1.0 - l.along - h), fit.fade_px);
     }
-    out
 }
 
 /// Where the cursor, the offsets' reference and the selection sit on the axis.
