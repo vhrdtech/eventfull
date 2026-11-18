@@ -105,20 +105,23 @@ fn push(h: &mut EventsWriter, from: i64, to: i64, payload: usize) -> Res<()> {
     Ok(())
 }
 
-/// Mean and best of `frames` timings of `f`, ns.
+/// Median and best of `frames` timings, ns: the median, as other work on the machine stretches some frames.
+fn median_best(mut ns: Vec<f64>) -> (f64, f64) {
+    ns.sort_by(f64::total_cmp);
+    (ns.get(ns.len() / 2).copied().unwrap_or(0.0), ns.first().copied().unwrap_or(0.0))
+}
+
+/// Median and best of `frames` timings of `f`, ns.
 fn timed(frames: usize, mut f: impl FnMut() -> Res<u64>) -> Res<(f64, f64)> {
-    let mut sum = 0f64;
-    let mut best = f64::MAX;
+    let mut ns = Vec::with_capacity(frames);
     let mut acc = 0u64;
     for _ in 0..frames {
         let t = Instant::now();
         acc = acc.wrapping_add(f()?);
-        let ns = t.elapsed().as_nanos() as f64;
-        sum += ns;
-        best = best.min(ns);
+        ns.push(t.elapsed().as_nanos() as f64);
     }
     std::hint::black_box(acc);
-    Ok((sum / frames as f64, best))
+    Ok(median_best(ns))
 }
 
 fn span(from: u64, to: u64) -> Res<TickSpan> {
@@ -235,7 +238,7 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
     let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
     let span = 20_000u64;
     let walk = |budget: Option<usize>| -> Res<f64> {
-        let (mean, _) = timed(3, || {
+        let (median, _) = timed(5, || {
             let reads = r.event_reads(id(1))?;
             let reads = match budget {
                 Some(b) => reads.with_budget(b),
@@ -247,7 +250,7 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
             }
             Ok(k)
         })?;
-        Ok(mean / span as f64)
+        Ok(median / span as f64)
     };
     let (kept, none) = (walk(None)?, walk(Some(0))?);
     println!("== iter_items over {span} items of a finished run: default budget {kept:.1} ns/item, budget 0 {none:.1} ns/item");
@@ -264,9 +267,8 @@ fn snapshots(scratch: &str) -> Res<()> {
             let (mut w, mut hs) = begin(&store, tracks)?;
             let live = w.live();
             let mut last = None;
-            let mut sum = 0f64;
-            let mut max = 0f64;
             let frames = 240usize;
+            let mut per_track = Vec::with_capacity(frames);
             for f in 0..frames {
                 for h in &mut hs {
                     push(h, f as i64 * per_frame, (f as i64 + 1) * per_frame, 8)?;
@@ -279,16 +281,16 @@ fn snapshots(scratch: &str) -> Res<()> {
                 let ns = t.elapsed().as_nanos() as f64 / f64::from(tracks);
                 std::hint::black_box(&s);
                 last = Some(s);
-                sum += ns;
-                max = max.max(ns);
+                per_track.push(ns);
             }
+            let (median, best) = median_best(per_track);
             drop(last);
             println!(
-                "tracks {tracks:>3}, {per_frame:>4} items each, last snapshot {}: {:6.2} us per track (max {:6.2}), {:7.1} us per frame",
+                "tracks {tracks:>3}, {per_frame:>4} items each, last snapshot {}: {:6.2} us per track (best {:6.2}), {:7.1} us per frame",
                 if hold { "held   " } else { "dropped" },
-                sum / frames as f64 / 1e3,
-                max / 1e3,
-                sum / frames as f64 * f64::from(tracks) / 1e3
+                median / 1e3,
+                best / 1e3,
+                median * f64::from(tracks) / 1e3
             );
             drop(hs);
             w.finish()?;
@@ -331,14 +333,14 @@ fn timeline(scratch: &str) -> Res<()> {
     let t = snap.tracks.values().next().ok_or("a track")?;
     let reads = t.reads(Arc::clone(store.cache()))?;
     let end = reads.end_ordinal();
-    let (iter, _) = timed(3, || {
+    let (iter, _) = timed(5, || {
         let mut k = 0u64;
         for i in reads.iter_items(0..end) {
             k += i?.payload.len() as u64;
         }
         Ok(k)
     })?;
-    let (scan, _) = timed(3, || {
+    let (scan, _) = timed(5, || {
         let mut k = 0u64;
         reads.scan(0..end, false, |b| {
             k += b.starts.len() as u64;
