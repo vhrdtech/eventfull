@@ -312,6 +312,22 @@ fn group_glyph_settings() {
     }
 }
 
+/// 10 000 items each 0.66 points long over 260 points keep their histogram: its read groups items by the bar's
+/// 2 points, where a quarter-point read would leave every item alone and run out of the row's budget.
+#[test]
+fn a_dense_group_of_short_spans_keeps_its_histogram() {
+    let items: Vec<(i64, i64, u32)> = (0..10_000).map(|i| (px(500.0) + i * i / 3846, px(500.0) + i * i / 3846 + 660, 0)).collect();
+    let r = khz_row(&items, GroupGlyph::Histogram);
+    let g = r
+        .marks
+        .iter()
+        .find_map(|m| if let Glyph::Group(g) = &m.glyph { Some(g) } else { None })
+        .expect("a group");
+    assert_eq!(g.shape, GroupShape::Histogram, "{}", show(&r));
+    let (lo, hi) = g.bins.iter().fold((f64::MAX, 0.0f64), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
+    assert!(hi > lo, "denser at its start: {:?}", g.bins);
+}
+
 /// A row reads at most SEGMENTS_PER_PX_MAX segments per point however dense its track: 200 000 overlapping spans,
 /// each too long to group, stop the row with a mark where; 1 M instants read whole within the bound.
 #[test]

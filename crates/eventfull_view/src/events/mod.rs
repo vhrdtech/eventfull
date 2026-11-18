@@ -6,7 +6,8 @@
 //! (TL-42): a store group holding an error is read again at finer windows until its errors stand apart, and the
 //! errors merge only with errors. A lone item never disappears: an instant is a diamond of a fixed size (TL-44).
 //! A group carries its count, its flags ORed and its true extent; one wide enough gets a density histogram from a
-//! second read at a quarter of a pixel. Labels are the longest text that fits (TL-43); error labels win.
+//! second read at the width of a bar, [BIN_PX]: a finer read would leave alone every item longer than its window.
+//! Labels are the longest text that fits (TL-43); error labels win.
 //!
 //! Every read counts against [SEGMENTS_PER_PX_MAX] segments per point of the row, so the cost follows the pixels,
 //! never the track's length; past it the row says where it stopped ([EventRow::truncated_at]).
@@ -43,8 +44,6 @@ pub const GROUP_MIN_PX: f64 = 2.0;
 pub const HISTOGRAM_MIN_PX: f64 = 4.0;
 /// One bar of a group's density histogram, in points.
 pub const BIN_PX: f64 = 2.0;
-/// The histogram's read takes this many windows per point: a quarter of a pixel.
-pub const HISTOGRAM_WINDOWS_PER_PX: u64 = 4;
 /// A group of this many items draws at full height; fewer draw lower by the log of the count.
 pub const LEVEL_FULL_COUNT: f64 = 10_000.0;
 /// The lowest a group or a histogram bar with items draws, as a share of the band.
@@ -347,7 +346,13 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         looks.push(look.map(|l| l.labels));
     }
     let errors_from = normal.len();
-    read::histograms(&mut r, &mut marks, &along, window / HISTOGRAM_WINDOWS_PER_PX)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a window of ticks from a drawn scale, at least 1"
+    )]
+    let bin_window = (axis.s_per_px() * BIN_PX / aff.per_tick).floor().max(1.0) as u64;
+    read::histograms(&mut r, &mut marks, &along, bin_window)?;
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, &looks, input, band)

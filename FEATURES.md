@@ -847,7 +847,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   TL-3. *expected*
   Event rows (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
   4 px, reads groups holding errors again until the errors stand apart, draws errors in their own pass, and gives
-  wide groups a density histogram from a quarter-pixel read, a block or a hatch (OQ1, a setting); reads are bounded
+  wide groups a density histogram from a read at its bars' 2 px, a block or a hatch (OQ1, a setting); reads are bounded
   by `SEGMENTS_PER_PX_MAX`. Holds and double-click to fit are not done.
 - 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
   zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
