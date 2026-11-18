@@ -293,6 +293,10 @@ pub struct Column {
     pub max: f64,
     /// The mean of its samples.
     pub mean: f64,
+    /// Its first sample's index in the track.
+    pub first: u64,
+    /// Its last sample's.
+    pub last: u64,
 }
 
 /// A channel's envelope over a run of columns without a gap.
@@ -498,7 +502,7 @@ pub fn layout<P: PieceSources>(
             .collect();
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
         if envelope {
-            let runs = fold_stretch(chain, track, (s, v.range.clone()), level, &at, axis.len_px(), &mut reads)?;
+            let runs = fold_stretch(chain, track, (s, v.range.clone(), row.samples_per_px), level, &at, axis.len_px(), &mut reads)?;
             for (c, runs) in runs.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
                 let lane = lane_of(c);
@@ -541,10 +545,6 @@ pub fn layout<P: PieceSources>(
     Ok(row)
 }
 
-/// Raw samples folded as one block: their places along are exact at its ends and spaced evenly between, as on a
-/// stretch's grid.
-const RAW_BLOCK_SAMPLES: usize = 1024;
-
 /// What a frame may still read and what it read.
 #[derive(Debug, Default)]
 struct Reads {
@@ -583,19 +583,24 @@ impl Reads {
     }
 }
 
-/// Folds samples `range` of stretch `s` into columns a point wide per channel: from summary level `track.levels[at]`
-/// down, or raw where no level is given, within what `reads` has left.
+/// Folds samples `range` of stretch `s` into columns of `per` samples per channel, on the stretch's own column grid
+/// and read whole: from summary level `track.levels[at]` down, or raw where no level is given, within what `reads`
+/// has left. A node falls in the column of its middle sample.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
-    (s, range): (&ww_tape::SeriesStretch, Range<u64>),
+    (s, range, per): (&ww_tape::SeriesStretch, Range<u64>, f64),
     level: Option<usize>,
     at: &dyn Fn(u64) -> Option<(f64, i64)>,
     len_px: f64,
     reads: &mut Reads,
 ) -> Result<Vec<Vec<Vec<Column>>>, StoreError> {
     let channels = track.channels.max(1);
-    let mut cols = read::Columns::new(len_px, track.channels);
+    let grid = read::Grid { origin: s.first_item, per };
+    let along = |i: u64| at(i).map(|(a, _)| a);
+    let mut cols = read::Columns::new(grid, len_px, track.channels, &along);
+    let whole = grid.whole(range);
+    let range = whole.start..whole.end.min(s.end_item);
     let mut pieces = read::Pieces::default();
     match level {
         Some(i) => {
@@ -611,16 +616,13 @@ fn fold_stretch<P: PieceSources>(
     for p in pieces.in_order() {
         match p {
             read::Piece::Node(n) => {
-                let (Some((a0, _)), Some((a1, _))) = (at(n.first_item), at(n.first_item + n.items - 1)) else {
-                    continue;
-                };
                 let k = n.node.scale.to_f64();
                 #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
                 let items = n.items as f64;
                 for (c, st) in n.node.channels.iter().enumerate() {
                     let (mn, mx) = (st.min[0].as_f64() * k, st.max[0].as_f64() * k);
                     if mn <= mx {
-                        cols.add((a0, a1), c, (mn, mx, st.sum[0] * k, items));
+                        cols.add((n.first_item, n.first_item + n.items - 1), c, (mn, mx, st.sum[0] * k, items));
                     }
                 }
             }
@@ -629,15 +631,7 @@ fn fold_stretch<P: PieceSources>(
                 let runs = read::samples(chain, track.track, track.element, r)?;
                 for (first, values) in &runs {
                     reads.took_raw(values.len() / channels);
-                    for (j, block) in (0u64..).step_by(RAW_BLOCK_SAMPLES).zip(values.chunks(RAW_BLOCK_SAMPLES * channels)) {
-                        let last = (block.len() / channels).saturating_sub(1) as u64;
-                        let (Some((a0, _)), Some((a1, _))) = (at(first + j), at(first + j + last)) else {
-                            continue;
-                        };
-                        #[expect(clippy::cast_precision_loss, reason = "an index in a block")]
-                        let step = if last > 0 { (a1 - a0) / last as f64 } else { 0.0 };
-                        cols.add_samples((a0, step), block, channels, scale);
-                    }
+                    cols.add_samples(*first, values, channels, scale);
                 }
             }
         }

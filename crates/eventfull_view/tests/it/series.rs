@@ -53,6 +53,38 @@ fn row(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels
     series::layout(run.0.chain(), &run.1, &input).expect("a row")
 }
 
+/// Three stretches of two channels with a restart and a rescale, written on four clocks: 1 GHz, 1 MHz, 32 768 Hz
+/// and 1 kHz.
+fn clock_runs() -> &'static [(SeriesRun, SeriesTrack)] {
+    static RUNS: OnceLock<Vec<(SeriesRun, SeriesTrack)>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        let mut rng = eventfull_datagen::Rng::new(4);
+        let mut stretch = |start_s: f64, n: usize, per_count: (u32, u32)| {
+            let counts = (0..n * 2).map(|_| (rng.unit() * 2000.0 - 1000.0) as i16).collect();
+            Stretch { start_s, per_count, counts }
+        };
+        let stretches = [
+            stretch(0.0, 4000, (1, 1000)),
+            stretch(45.0, 3500, (1, 1000)),
+            stretch(85.0, 3500, (1, 100)),
+        ];
+        [
+            Magnitude::pow10(9),
+            Magnitude::pow10(6),
+            Magnitude::ratio(32_768, 1),
+            Magnitude::pow10(3),
+        ]
+        .into_iter()
+        .map(|rate| {
+            let clock = eventfull_samples::clock(ClockKey(0x4057), rate, "dev").expect("a clock");
+            let run = stretches_run(clock, "v", 2, 100, &stretches).expect("a run");
+            let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
+            (run, track)
+        })
+        .collect()
+    })
+}
+
 fn tick_texts(r: &SeriesRow) -> Vec<Vec<&str>> {
     r.lanes.iter().map(|l| l.ticks.iter().map(|t| t.text.as_str()).collect()).collect()
 }
@@ -202,30 +234,8 @@ fn frame4_lanes_and_overlay_both_orientations() {
 /// nothing drawn inside a restart, columns and points in order inside the row, every value inside its range.
 #[test]
 fn rows_hold_their_rules_over_random_windows() {
-    let mut rng = eventfull_datagen::Rng::new(4);
-    let mut stretch = |start_s: f64, n: usize, per_count: (u32, u32)| {
-        let counts = (0..n * 2).map(|_| (rng.unit() * 2000.0 - 1000.0) as i16).collect();
-        Stretch { start_s, per_count, counts }
-    };
-    let stretches = [
-        stretch(0.0, 4000, (1, 1000)),
-        stretch(45.0, 3500, (1, 1000)),
-        stretch(85.0, 3500, (1, 100)),
-    ];
     let mut rng = eventfull_datagen::Rng::new(5);
-    for (k, rate) in [
-        Magnitude::pow10(9),
-        Magnitude::pow10(6),
-        Magnitude::ratio(32_768, 1),
-        Magnitude::pow10(3),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let clock = eventfull_samples::clock(ClockKey(0x4057), rate, "dev").expect("a clock");
-        let run = stretches_run(clock, "v", 2, 100, &stretches).expect("a run");
-        let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
-        let p = (run, track);
+    for (k, p) in clock_runs().iter().enumerate() {
         for i in 0..150 {
             let span = 120.0 * 10f64.powf(-4.0 * rng.unit());
             let start = rng.unit() * 130.0 - span / 2.0;
@@ -278,6 +288,47 @@ fn rows_hold_their_rules_over_random_windows() {
                 r.pills.iter().map(|p| p.segment).collect::<std::collections::BTreeSet<_>>().len(),
                 "{at}"
             );
+        }
+    }
+}
+
+/// Each channel's columns of `r` with their middles from `lo` to `hi` along: (channel, along, min, max, mean).
+fn columns_between(r: &SeriesRow, lo: f64, hi: f64) -> Vec<(usize, f64, f64, f64, f64)> {
+    r.envelopes
+        .iter()
+        .flat_map(|e| e.columns.iter().map(move |c| (e.channel, c)))
+        .filter(|(_, c)| c.along >= lo && c.along <= hi)
+        .map(|(ch, c)| (ch, c.along, c.min, c.max, c.mean))
+        .collect()
+}
+
+/// Panning never changes what is shown: at a fixed scale, a window moved by any amount draws every column in view
+/// of both with the same values, moved by the same amount. Over random windows and shifts on five runs and clocks.
+#[test]
+fn a_pan_never_changes_an_envelope_in_view() {
+    let mut rng = eventfull_datagen::Rng::new(41);
+    let runs: Vec<_> = std::iter::once((phase(), (0.03_f64, 20.0_f64)))
+        .chain(clock_runs().iter().map(|r| (r, (15.0, 120.0))))
+        .collect();
+    for (k, (run, (span_lo, span_hi))) in runs.iter().enumerate() {
+        for _ in 0..60 {
+            let span = span_lo * (span_hi / span_lo).powf(rng.unit());
+            let len = 300.0 + 1500.0 * rng.unit();
+            let start = rng.unit() * (span_hi - span / 2.0);
+            let shift = span * 0.4 * rng.unit();
+            let shift_px = shift / span * len;
+            let a = row(run, &axis(run.0.clock(), start, span, len), Orientation::Horizontal, Channels::Overlay, "");
+            let b = row(run, &axis(run.0.clock(), start + shift, span, len), Orientation::Horizontal, Channels::Overlay, "");
+            assert_eq!(a.level, b.level);
+            let end = |r: &SeriesRow| r.truncated_at.unwrap_or(len) - 3.0;
+            let before = columns_between(&a, 3.0 + shift_px, end(&a).min(end(&b) + shift_px));
+            let after = columns_between(&b, 3.0, end(&a).min(end(&b) + shift_px) - shift_px);
+            let at = format!("run {k}: {start} s + {span} s over {len:.0}, moved {shift} s");
+            assert_eq!(before.len(), after.len(), "{at}");
+            for (x, y) in before.iter().zip(&after) {
+                assert!((x.1 - shift_px - y.1).abs() < 1e-6, "{at}: {x:?} moved to {y:?}");
+                assert_eq!((x.0, x.2, x.3, x.4), (y.0, y.2, y.3, y.4), "{at}: at {}", y.1);
+            }
         }
     }
 }

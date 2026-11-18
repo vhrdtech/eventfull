@@ -69,24 +69,12 @@ struct Acc {
     max: f64,
     sum: f64,
     n: f64,
-    /// Where its first and last sample lie along.
-    from: f64,
-    to: f64,
 }
 
 impl Acc {
-    const EMPTY: Acc = Acc {
-        min: f64::INFINITY,
-        max: f64::NEG_INFINITY,
-        sum: 0.0,
-        n: 0.0,
-        from: f64::INFINITY,
-        to: f64::NEG_INFINITY,
-    };
+    const EMPTY: Acc = Acc { min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0, n: 0.0 };
 
-    fn add(&mut self, (from, to): (f64, f64), (min, max, sum, n): (f64, f64, f64, f64)) {
-        self.from = self.from.min(from);
-        self.to = self.to.max(to);
+    fn add(&mut self, (min, max, sum, n): (f64, f64, f64, f64)) {
         self.min = self.min.min(min);
         self.max = self.max.max(max);
         self.sum += sum;
@@ -94,88 +82,113 @@ impl Acc {
     }
 }
 
-/// Folds values into columns a point wide, one run of columns per channel; a column left empty ends a run.
-pub(super) struct Columns {
-    cols: usize,
-    at: Option<usize>,
+/// A stretch's samples in columns of `per` samples each, numbered from its sample `origin`: column `j` holds the
+/// samples from `origin + ceil(j * per)` up to the next column's first. The grid hangs only on the stretch and the
+/// scale, so a pan moves whole columns and never moves a sample from one column to another.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Grid {
+    /// The stretch's first sample.
+    pub origin: u64,
+    /// Samples per column, more than one.
+    pub per: f64,
+}
+
+impl Grid {
+    /// The first sample of column `j`.
+    fn start(self, j: u64) -> u64 {
+        #[expect(clippy::cast_precision_loss, reason = "a column number of a drawn row")]
+        let x = (j as f64 * self.per).ceil();
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a sample offset, not negative")]
+        let k = x as u64;
+        self.origin.saturating_add(k)
+    }
+
+    /// The column holding sample `i`, at or after the origin.
+    fn of(self, i: u64) -> u64 {
+        #[expect(clippy::cast_precision_loss, reason = "a sample offset in a stretch")]
+        let x = (i.saturating_sub(self.origin) as f64 / self.per).floor();
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a column number, not negative")]
+        let mut j = x as u64;
+        while j > 0 && self.start(j) > i {
+            j -= 1;
+        }
+        while self.start(j + 1) <= i {
+            j += 1;
+        }
+        j
+    }
+
+    /// The samples of the columns holding samples `r`, whole.
+    pub fn whole(self, r: Range<u64>) -> Range<u64> {
+        if r.is_empty() {
+            return r;
+        }
+        self.start(self.of(r.start))..self.start(self.of(r.end - 1) + 1)
+    }
+}
+
+/// Folds values into the columns of a [Grid], one run of columns per channel; a column left empty ends a run. A
+/// column is drawn at the middle of its samples along, and only within the row.
+pub(super) struct Columns<'a> {
+    grid: Grid,
+    len_px: f64,
+    along: &'a dyn Fn(u64) -> Option<f64>,
+    /// The column being folded, with its first and last sample.
+    at: Option<(u64, u64, u64)>,
     acc: Vec<Acc>,
     /// Per channel, its runs of columns.
     pub runs: Vec<Vec<Vec<Column>>>,
 }
 
-impl Columns {
-    /// Columns over `len_px` points for `channels` channels.
-    pub fn new(len_px: f64, channels: usize) -> Columns {
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "points of a drawn row")]
-        let cols = len_px.max(0.0).ceil() as usize;
+impl<'a> Columns<'a> {
+    /// Columns of `grid` for `channels` channels in a row `len_px` long; `along` places a sample.
+    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>) -> Columns<'a> {
         Columns {
-            cols,
+            grid,
+            len_px,
+            along,
             at: None,
             acc: vec![Acc::EMPTY; channels],
             runs: vec![vec![Vec::new()]; channels],
         }
     }
 
-    /// Adds statistics of channel `c` over samples from `span.0` to `span.1` along: their minimum, maximum, sum and
-    /// count. They fall in the column of their middle, and the column is drawn within them, so none lies in a gap.
-    /// Calls come in along order; one outside the row is left out.
-    pub fn add(&mut self, span: (f64, f64), c: usize, stats: (f64, f64, f64, f64)) {
-        let along = (span.0 + span.1) / 2.0;
-        if !(along >= 0.0 && along.is_finite()) {
-            return;
-        }
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a column of the row, checked")]
-        let k = along.floor() as usize;
-        if k >= self.cols {
-            return;
-        }
-        if self.at != Some(k) {
-            self.flush();
-            if let Some(prev) = self.at
-                && k > prev + 1
-            {
-                self.end_runs();
-            }
-            self.at = Some(k);
-        }
+    /// Adds statistics of channel `c` over samples `first` to `last`: their minimum, maximum, sum and count. They
+    /// fall in the column of their middle sample. Calls come in sample order.
+    pub fn add(&mut self, (first, last): (u64, u64), c: usize, stats: (f64, f64, f64, f64)) {
+        let j = self.grid.of(first + (last - first) / 2);
+        self.enter(j, (first, last));
         if let Some(a) = self.acc.get_mut(c) {
-            a.add(span, stats);
+            a.add(stats);
         }
     }
 
-    /// Adds a block of raw samples, `channels` values each, times `scale`: sample `i` lies at `a0 + i * step` along.
-    /// Each column's samples are folded at once.
-    pub fn add_samples(&mut self, (a0, step): (f64, f64), block: &[f64], channels: usize, scale: f64) {
+    /// Makes column `j` the one folded, holding samples `first` to `last` too.
+    fn enter(&mut self, j: u64, (first, last): (u64, u64)) {
+        match self.at {
+            Some((k, a, b)) if k == j => self.at = Some((j, a.min(first), b.max(last))),
+            prev => {
+                self.flush();
+                if prev.is_some_and(|(k, ..)| j > k + 1) {
+                    self.end_runs();
+                }
+                self.at = Some((j, first, last));
+            }
+        }
+    }
+
+    /// Adds raw samples from sample `first` on, `channels` values each, times `scale`. Each column's samples are
+    /// folded at once.
+    pub fn add_samples(&mut self, first: u64, block: &[f64], channels: usize, scale: f64) {
         let ch = channels.max(1);
         let m = block.len() / ch;
-        let at = |i: usize| {
-            #[expect(clippy::cast_precision_loss, reason = "an index in a block")]
-            let x = a0 + i as f64 * step;
-            x
-        };
         let mut acc = vec![(f64::INFINITY, f64::NEG_INFINITY, 0.0); ch];
         let mut i = 0;
         while i < m {
-            let a = at(i);
-            let next = a.floor() + 1.0;
-            // the first sample past this column
-            let mut e = if step > 0.0 {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "an index in the block, held to it"
-                )]
-                let e = ((next - a0) / step).ceil().clamp(0.0, m as f64) as usize;
-                e.max(i + 1)
-            } else {
-                m
-            };
-            while e > i + 1 && at(e - 1) >= next {
-                e -= 1;
-            }
-            while e < m && at(e) < next {
-                e += 1;
-            }
+            let index = first + i as u64;
+            let j = self.grid.of(index);
+            let next = self.grid.start(j + 1);
+            let e = usize::try_from(next - first).map_or(m, |e| e.min(m)).max(i + 1);
             acc.fill((f64::INFINITY, f64::NEG_INFINITY, 0.0));
             for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
                 for (s, &x) in acc.iter_mut().zip(sample) {
@@ -184,8 +197,9 @@ impl Columns {
             }
             #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
             let n = (e - i) as f64;
-            for (c, (mn, mx, sum)) in acc.iter().enumerate() {
-                self.add((a, at(e - 1)), c, (mn * scale, mx * scale, sum * scale, n));
+            self.enter(j, (index, first + e as u64 - 1));
+            for ((mn, mx, sum), a) in acc.iter().zip(&mut self.acc) {
+                a.add((mn * scale, mx * scale, sum * scale, n));
             }
             i = e;
         }
@@ -203,19 +217,17 @@ impl Columns {
     }
 
     fn flush(&mut self) {
-        let Some(k) = self.at else { return };
-        #[expect(clippy::cast_precision_loss, reason = "a column of a drawn row")]
-        let middle = k as f64 + 0.5;
+        let Some((_, first, last)) = self.at else { return };
+        let place = match ((self.along)(first), (self.along)(last)) {
+            (Some(a), Some(b)) => Some((a + b) / 2.0).filter(|x| *x >= 0.0 && *x <= self.len_px),
+            _ => None,
+        };
         for (a, runs) in self.acc.iter_mut().zip(&mut self.runs) {
-            if a.n > 0.0
+            if let Some(along) = place
+                && a.n > 0.0
                 && let Some(r) = runs.last_mut()
             {
-                r.push(Column {
-                    along: middle.clamp(a.from, a.to.max(a.from)),
-                    min: a.min,
-                    max: a.max,
-                    mean: a.sum / a.n,
-                });
+                r.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
             }
             *a = Acc::EMPTY;
         }
@@ -369,7 +381,7 @@ pub(super) fn pieces<P: PieceSources>(
 
 #[cfg(test)]
 mod tests {
-    use super::Columns;
+    use super::{Columns, Grid};
 
     /// Folding a block column by column gives the columns of folding its samples one by one.
     #[test]
@@ -378,20 +390,41 @@ mod tests {
         for _ in 0..500 {
             let channels = 1 + (rng.next_u64() % 3) as usize;
             let m = 1 + (rng.next_u64() % 400) as usize;
+            let grid = Grid { origin: rng.next_u64() % 50, per: 1.0 + rng.unit() * 30.0 };
+            let first = grid.origin + rng.next_u64() % 100;
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
+            let along = move |i: u64| Some(a0 + (i - grid.origin) as f64 * step);
             let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
-            let mut whole = Columns::new(300.0, channels);
-            whole.add_samples((a0, step), &block, channels, 0.5);
+            let mut whole = Columns::new(grid, 300.0, channels, &along);
+            whole.add_samples(first, &block, channels, 0.5);
             whole.end_runs();
-            let mut one = Columns::new(300.0, channels);
-            for (i, sample) in block.chunks_exact(channels).enumerate() {
-                let a = a0 + i as f64 * step;
+            let mut one = Columns::new(grid, 300.0, channels, &along);
+            for (i, sample) in (first..).zip(block.chunks_exact(channels)) {
                 for (c, x) in sample.iter().enumerate() {
-                    one.add((a, a), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));
+                    one.add((i, i), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));
                 }
             }
             one.end_runs();
-            assert_eq!(whole.runs, one.runs, "{channels} channels, {m} samples from {a0} by {step}");
+            assert_eq!(whole.runs, one.runs, "{channels} channels, {m} samples from {first} on {grid:?}");
+        }
+    }
+
+    /// A column is the samples from its start to the next one's; whole columns cover what they are asked to.
+    #[test]
+    fn the_grid_numbers_each_sample_once() {
+        let mut rng = eventfull_datagen::Rng::new(12);
+        for _ in 0..200 {
+            let grid = Grid { origin: rng.next_u64() % 1000, per: 1.0 + rng.unit() * 500.0 };
+            for j in 0..300 {
+                let (a, b) = (grid.start(j), grid.start(j + 1));
+                assert!(a < b, "{grid:?} column {j}");
+                assert_eq!((grid.of(a), grid.of(b - 1), grid.of(b)), (j, j, j + 1), "{grid:?} column {j}");
+            }
+            let lo = grid.origin + rng.next_u64() % 10_000;
+            let r = lo..lo + 1 + rng.next_u64() % 10_000;
+            let w = grid.whole(r.clone());
+            assert!(w.start <= r.start && w.end >= r.end, "{grid:?} {r:?} {w:?}");
+            assert_eq!((grid.start(grid.of(w.start)), grid.start(grid.of(w.end))), (w.start, w.end), "{grid:?} {r:?}");
         }
     }
 }

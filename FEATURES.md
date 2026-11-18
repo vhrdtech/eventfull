@@ -849,7 +849,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   Series rows (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
   min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
   cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
-  `RAW_SAMPLES_PER_PX_MAX`. Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
+  `RAW_SAMPLES_PER_PX_MAX`. A column is a fixed set of samples counted from its stretch's first, so a pan never
+  changes it. Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
   orientations; the gallery's Series row page shows frame 4 live. Hover, the header axis as a control and
   the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
