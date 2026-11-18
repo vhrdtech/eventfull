@@ -82,6 +82,8 @@ fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
         })?);
     }
     Ok((w, handles))

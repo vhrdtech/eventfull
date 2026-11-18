@@ -136,3 +136,71 @@ fn bad_blocks_of_puts_lose_nothing_the_chain_defines_elsewhere() {
         assert_eq!((read.items, read.stopped), (w.items.clone(), None), "track {}", w.def.label);
     }
 }
+
+/// A good chunk block of another run's chunk, its session set to this run's (bytes 24..28) and its CRCs made
+/// again, written over a later chunk of another track: of the same session and seq as one of this run's chunks with
+/// other items (a stale copy, or a rewrite in damage). A salvaging read can't tell which of the two is the chunk, so
+/// it takes neither (ww_tape's `FileError::Conflict`): both are damage, the chunk it took first is let go, the rest
+/// reads.
+#[test]
+fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
+    let (_root, mut bytes, written) = written();
+    let other = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 256;
+    let (done, _) = common::write(other.path(), 2000, 42, o);
+    let theirs = std::fs::read(&done.events[0].path).expect("read");
+    let w = &written[2];
+    let id = eventfull_store::describe::track_def_id(&w.def);
+    let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
+    let hit = full.chunks(id)[3];
+    let copy = ChainReader::from_bytes(vec![theirs.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    let ours = ww_tape::Block::read(&bytes[hit.offset as usize..]).expect("a block");
+    let mut block = theirs[copy.offset as usize..(copy.offset + u64::from(copy.len)) as usize].to_vec();
+    block[24..28].copy_from_slice(&ours.session.get().to_le_bytes());
+    let payload = u32::from_le_bytes(block[32..36].try_into().expect("4 bytes")) as usize;
+    let head = common::crc32c(&[&block[..28], &block[32..payload]].concat());
+    block[28..32].copy_from_slice(&head.to_le_bytes());
+    let n = block.len();
+    let crc = common::crc32c(&block[..n - 4]);
+    block[n - 4..].copy_from_slice(&crc.to_le_bytes());
+    let b = ww_tape::Block::read(&block).expect("a block");
+    assert_eq!((b.session, b.seq), (ours.session, ours.seq), "of our chunk's id");
+    assert_ne!(b.bytes(), ours.bytes(), "with other items");
+    // over a later chunk of the first track, long enough to hold it
+    let victim_track = eventfull_store::describe::track_def_id(&written[0].def);
+    let victim = *full
+        .chunks(victim_track)
+        .iter()
+        .find(|c| c.offset > hit.offset && c.len >= copy.len)
+        .expect("a later chunk as long");
+    let at = victim.offset;
+    bytes[at as usize..at as usize + n].copy_from_slice(&block);
+
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("a conflict is no failed read");
+    assert!(
+        r.damage().contains(&Damage { source: 0, offset: hit.offset, len: u64::from(hit.len) }),
+        "{:?}",
+        r.damage()
+    );
+    assert!(r.damage().contains(&Damage { source: 0, offset: at, len: u64::from(copy.len) }), "{:?}", r.damage());
+    assert!(r.chunks(id).iter().all(|c| c.offset != hit.offset && c.offset != at), "neither chunk is taken");
+    let outside = |c: eventfull_store::ChunkRef| {
+        move |it: &&eventfull_store::EventItem| it.ordinal < c.first_item || it.ordinal >= c.first_item + c.count
+    };
+    let items = r.items(id, None).expect("items").items;
+    assert_eq!(
+        items.iter().collect::<Vec<_>>(),
+        w.items.iter().filter(outside(hit)).collect::<Vec<_>>(),
+        "the rest of the track reads"
+    );
+    let items = r.items(victim_track, None).expect("items").items;
+    let want: Vec<_> = written[0].items.iter().filter(outside(victim)).collect();
+    assert_eq!(items.iter().collect::<Vec<_>>(), want, "the overwritten chunk is lost, the rest reads");
+    let w = &written[1];
+    assert_eq!(
+        r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items").items,
+        w.items,
+        "another track reads whole"
+    );
+}

@@ -66,8 +66,8 @@ pub(crate) enum Inputs {
     Read(Vec<RunId>),
     /// The run record doesn't read: what it read is not known.
     Unreadable,
-    /// The run's files are of ww_tape format `version`, which this build doesn't read.
-    OtherFormat(u8),
+    /// The run's files are of a ww_tape format or layout this build doesn't read: the refusal.
+    OtherFormat(RunRefused),
 }
 
 /// The inputs of every run folder of the root.
@@ -173,7 +173,7 @@ impl Store {
                     }
                 }
                 Some(Inputs::Unreadable) => return Err(StoreError::Runs(RunRefused::Unreadable { run: r })),
-                Some(Inputs::OtherFormat(version)) => return Err(StoreError::Runs(RunRefused::OtherFormat { run: r, version: *version })),
+                Some(Inputs::OtherFormat(refused)) => return Err(StoreError::Runs(refused.clone())),
                 None => {}
             }
         }
@@ -212,7 +212,7 @@ fn closure(
                 }
             }
             Some(Inputs::Unreadable) => return Err(StoreError::Runs(RunRefused::Unreadable { run: r })),
-            Some(Inputs::OtherFormat(version)) => return Err(StoreError::Runs(RunRefused::OtherFormat { run: r, version: *version })),
+            Some(Inputs::OtherFormat(refused)) => return Err(StoreError::Runs(refused.clone())),
             // an input this root doesn't hold: nothing here to follow
             None => {}
         }
@@ -521,8 +521,10 @@ impl Inner {
                 None => {
                     let read =
                         RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()), &self.verdicts);
-                    if let Err(StoreError::Runs(RunRefused::OtherFormat { version, .. })) = read {
-                        graph.insert(id, Inputs::OtherFormat(version));
+                    if let Err(StoreError::Runs(refused)) = &read
+                        && refused.is_other_format()
+                    {
+                        graph.insert(id, Inputs::OtherFormat(refused.clone()));
                         continue;
                     }
                     let read = read.ok();

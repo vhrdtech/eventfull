@@ -52,6 +52,8 @@ fn track() -> TrackDefOwned {
         label: "rx".into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+        owner: [0; 32],
+        relations: Vec::new(),
     }
 }
 

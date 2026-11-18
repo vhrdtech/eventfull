@@ -1136,6 +1136,8 @@ mod tests {
             label: "t".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
@@ -1242,6 +1244,8 @@ mod tests {
             label: "t".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);

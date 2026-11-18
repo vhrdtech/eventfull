@@ -54,6 +54,8 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
             ..WriterOptions::default()
         },
         cut: options.cut,
+        // a run's chain folder holds a file per piece
+        files: ww_tape::PieceFiles::Each,
     }
 }
 

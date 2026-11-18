@@ -40,6 +40,8 @@ fn def(number: u32, label: &str, kind: EventsDef) -> TrackDefOwned {
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Events(kind),
+        owner: [0; 32],
+        relations: Vec::new(),
     }
 }
 

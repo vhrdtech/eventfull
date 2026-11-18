@@ -911,6 +911,8 @@ mod tests {
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
         }
     }
 

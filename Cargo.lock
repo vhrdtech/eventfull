@@ -2997,7 +2997,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.52.0",
@@ -4088,7 +4088,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#1171e08e5c957fa74e2bc8517a59863fb62d9010"
+source = "git+https://github.com/vhrdtech/ww_tape#046e724de44e4ef328857da9b0e3291c1b9efc6a"
 dependencies = [
  "blake3",
  "crc",

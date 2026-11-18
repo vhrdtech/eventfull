@@ -131,6 +131,10 @@ pub enum Refused {
     PartChanged { at: i64 },
     /// A piece of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]).
     OtherFormat { version: u8 },
+    /// A piece whose head or finish is a good block (its CRC holds) this build doesn't read as one (`error`): of
+    /// ww_tape's layout before its format change (head rows of 96 bytes, finish rows of 136, index entries of 120;
+    /// eventfull v0.12.17 and earlier wrote it), or damage the CRC missed. Never read in part.
+    OtherLayout { error: ww_tape::IndexError },
     /// Reads on packed chunks need a track whose chunks follow each other in time; a backfill run's track is read
     /// with the timeline's [Cursor](crate::Cursor).
     UnorderedTrack { id: eventfull_core::TrackId },
@@ -204,6 +208,27 @@ pub enum RunRefused {
     /// The run's files are of ww_tape format `version`, not the one this build reads ([ww_tape::VERSION]): it is
     /// not read at all.
     OtherFormat { run: RunId, version: u8 },
+    /// The run's files are of ww_tape's layout before its format change (eventfull v0.12.17 and earlier wrote them):
+    /// a piece head or finish whose CRC holds doesn't read (`error`, [Refused::OtherLayout]). It is not read at all;
+    /// such data is written again, not converted.
+    OtherLayout { run: RunId, error: ww_tape::IndexError },
+}
+
+impl RunRefused {
+    /// The refusal of run `run` for a chain that `refused` refuses as a whole: a format or layout this build doesn't
+    /// read.
+    pub(crate) fn of_chain(run: RunId, refused: Refused) -> Option<RunRefused> {
+        match refused {
+            Refused::OtherFormat { version } => Some(RunRefused::OtherFormat { run, version }),
+            Refused::OtherLayout { error } => Some(RunRefused::OtherLayout { run, error }),
+            _ => None,
+        }
+    }
+
+    /// Whether the run's files are of a format or layout this build doesn't read: its data is there, never a hole.
+    pub(crate) fn is_other_format(&self) -> bool {
+        matches!(self, RunRefused::OtherFormat { .. } | RunRefused::OtherLayout { .. })
+    }
 }
 
 /// The rule of its track an item or a batch of samples breaks.

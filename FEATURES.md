@@ -400,6 +400,30 @@ the note says so.
   empty, and a straighten numbers the clocks its files define anew, by key. Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks
   across cuts and recovery), the whole store suite. Live in-process reads take a chunk's offset from what ww_tape's
   `write_chunk` placed (ww_tape TAPE-2).
+- ✅ **CORE-81 tape-layout-change**: eventfull_store on ww_tape 046e724, the format change of TAPE-7, TAPE-8 and
+  TAPE-9 (still format 1: piece head rows of 96 bytes, finish rows of 136, index entries of 120, track owners and
+  hashes, relations). Tracks are written with the piece's owner (zeros) and no relations yet (relations: CORE R2 of
+  the relations design). A run v0.12.17 or earlier wrote reads as a piece head or finish whose CRC holds but that
+  doesn't read: refused by name (`RunRefused::OtherLayout`, `Refused::OtherLayout`) by reads in either mode,
+  pointers, timelines and gc, never read in part; before, a prefix read showed no tracks and a salvage read the old
+  bytes as data. Such data is written again, not converted. Where ww_tape now does what the store did weaker: a
+  salvage read takes neither of two good blocks of one seq with other bytes (ww_tape's Resync `FileError::Conflict`):
+  both are damage, the chunk taken first is let go (`read.rs`); before, the open failed. A straighten verifies every
+  finished piece (`ChainReader::verify_pieces`, ww_tape's `TapeReader::verify`: content hash, index against the
+  walk, relation order) before it copies, where it looked only at damage and the chain's ends. The journal's lock is
+  ww_tape's writer lock (one writer per file); the store's own `try_lock` beside it now collided with it. Tested:
+  `runs.rs` (`a_run_of_the_layout_before_the_format_change_is_refused_by_name`, fixture `tests/fixtures/v0_12_17`),
+  `salvage.rs` (`a_salvage_takes_neither_of_two_chunks_of_one_seq`), `straighten.rs`
+  (`a_run_whose_piece_does_not_verify_is_not_straightened`). Open: two chunks of the same items found twice are
+  deduplicated by first item, the first kept, where ww_tape's range hash tells a copy from another chunk by its unit
+  hash; a salvaged chunk's unit hash is not its intact copy's, so that check needs the chunk's intactness first.
+- 🐛 **CORE-82 open-chunk-reparse-check**: on ww_tape 046e724, `eventfull_benchmarks read-path` "newest 2000 items
+  from a new snapshot per frame", `reads().iter_items` over the open chunk costs 33 to 39 ns/item against 14.5 to
+  17.7 on v0.12.17 (A/B binaries run alternately, load 6 to 9, 18 Nov 2026); every other case is within noise.
+  Cause: ww_tape 3def4a7 decodes and checks every start group whenever a chunk's times are read, and a snapshot's
+  open chunk is encoded and read anew per snapshot (sealed chunks are parsed once and cached). Ways out: read the
+  open chunk the store just encoded without the check (a trusted read in ww_tape), or keep its parse across
+  snapshots until it grows.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

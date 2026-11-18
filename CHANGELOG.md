@@ -10,6 +10,23 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- eventfull_store takes ww_tape 046e724 (its format change, still format 1); `TrackDefOwned` gains `owner` and
+  `relations`, written as zeros and none: callers (IOWeaver, RockFace) that build one add `owner: [0; 32],
+  relations: Vec::new()` (CORE-81).
+- A straighten verifies every finished piece first (content hash, index against the walk): one that doesn't is
+  `RunRefused::NotWhole` (CORE-81).
+- Runs written by v0.12.17 and earlier no longer read: refused as `RunRefused::OtherLayout`; regenerate them (CORE-81).
+- A salvage read of two good blocks of one seq with other bytes takes neither and marks both as damage (CORE-81).
+- The journal is locked by ww_tape's per-file writer lock, no longer by a lock of the store's own (CORE-81).
+
+### Added
+
+- `ChainReader::verify_pieces`: the first source with a finished piece that doesn't verify (CORE-81).
+- `RunRefused::OtherLayout` and `Refused::OtherLayout`: a run or piece of ww_tape's layout before its format change
+  (CORE-81).
+
 ## [0.12.17] - 2026-11-18
 
 ### Changed

@@ -165,6 +165,42 @@ fn a_run_or_backfill_run_with_a_lost_piece_is_not_straightened() {
     }
 }
 
+/// The last piece of a run whose finish and tail state another content hash than its blocks give, both blocks' CRCs
+/// made again: every block reads, the chain links, nothing is damaged, but the piece doesn't verify. A straighten
+/// verifies every finished piece first, so it copies nothing (ww_tape's `TapeReader::verify`).
+#[test]
+fn a_run_whose_piece_does_not_verify_is_not_straightened() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path(), 1);
+    let (main, _) = many_pieces(&store);
+    store.close().expect("close");
+    let dir = RunDir::new(root.path(), main).events();
+    let piece = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).max().expect("a piece");
+    let mut bytes = std::fs::read(&piece).expect("read");
+    let (finish, finish_len, tail, tail_len) = {
+        let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
+        let p = &t.pieces()[0];
+        let finish = (p.start + p.finish_offset.expect("finished")) as usize;
+        let finish_len = ww_tape::Block::read(&bytes[finish..]).expect("finish").len();
+        let tail = finish + finish_len;
+        (finish, finish_len, tail, ww_tape::Block::read(&bytes[tail..]).expect("tail").len())
+    };
+    // the content hash: finish bytes 40..72, tail bytes 56..88
+    bytes[finish + 40] ^= 0x55;
+    common::reseal(&mut bytes[finish..finish + finish_len]);
+    bytes[tail + 56] ^= 0x55;
+    common::reseal(&mut bytes[tail..tail + tail_len]);
+    let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
+    assert!(t.pieces()[0].finish_error.is_none() && t.pieces()[0].tail.is_some(), "finish and tail read");
+    assert!(!t.verify(0).expect("verify"), "the piece does not verify");
+    std::fs::write(&piece, &bytes).expect("forged");
+    let store = open(root.path(), 2);
+    match refused(store.straighten(main).expect_err("not verified")) {
+        RunRefused::NotWhole { run, path } => assert_eq!((run, path), (main, piece)),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Every file of run `run`'s folder under `root`, by path inside it, with its bytes.
 fn files_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let top = RunDir::new(root, run).path().to_path_buf();

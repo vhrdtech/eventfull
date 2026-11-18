@@ -318,8 +318,8 @@ fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<Strin
 pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 
 /// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
-/// first to a finished end, nothing damaged. A prefix read passes over a piece whose index doesn't read, so a read
-/// of the run's items alone would not see it gone.
+/// first to a finished end, nothing damaged, every finished piece verified ([ChainReader::verify_pieces](crate::ChainReader::verify_pieces)). A prefix
+/// read passes over a piece whose index doesn't read, so a read of the run's items alone would not see it gone.
 pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
     let run = dir.id();
     let folder = |c: &ChainRef| match c {
@@ -341,6 +341,9 @@ pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError>
         }
         if !ends_whole(c.report()) || c.finish_state().is_none() {
             return not_whole(folder(&chain));
+        }
+        if let Some(source) = c.verify_pieces()? {
+            return not_whole(piece(source));
         }
     }
     Ok(())

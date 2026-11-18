@@ -324,6 +324,10 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(version) = r.infos.iter().flatten().find_map(|p| p.version) {
             return Err(StoreError::Refused(Refused::OtherFormat { version }));
         }
+        // nor a piece whose good head or finish block doesn't read: ww_tape's layout before its format change
+        if let Some(error) = r.infos.iter().flatten().find_map(|p| p.head_error.or(p.finish_error)) {
+            return Err(StoreError::Refused(Refused::OtherLayout { error }));
+        }
         let mut all: Vec<PieceAt> = Vec::new();
         let mut summaries = Vec::new();
         let mut headless = Vec::new();
@@ -436,6 +440,31 @@ impl<P: PieceSources> ChainReader<P> {
                         }
                         continue;
                     }
+                    Err(FileError::Conflict { first, offset: o, block, .. }) => {
+                        // two good blocks of one run and seq with other bytes: a salvage can't tell which is the
+                        // block, so neither is taken. The first was taken already: its chunk or summary is let go,
+                        // both are damage. Records it held stay taken; state reads say they may be unsure.
+                        let first = info.start + first;
+                        let mut first_len = 0;
+                        for refs in self.chunks.values_mut().chain(self.summaries.values_mut()) {
+                            refs.retain(|c| {
+                                let other = c.offset != first;
+                                if !other {
+                                    first_len = u64::from(c.len);
+                                }
+                                other
+                            });
+                        }
+                        self.damage.push(Damage { source: at.source, offset: first, len: first_len });
+                        self.damage.push(Damage {
+                            source: at.source,
+                            offset: info.start + o,
+                            len: block.len() as u64,
+                        });
+                        self.lost_states.unknown = true;
+                        last_chunk = None;
+                        continue;
+                    }
                     Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
                     Err(FileError::Cut { .. }) => break,
                     Err(e) => return Err(StoreError::Read(Box::new(e))),
@@ -537,6 +566,32 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chain's sources.
     pub fn sources(&self) -> &P {
         &self.sources
+    }
+
+    /// The first source holding a finished piece that doesn't hold up, None when each does: ww_tape's
+    /// [TapeReader::verify], its content hash over the blocks walked against its finish's, its final index the same
+    /// set as the blocks walked, its monotone relations in order. Stronger than the chunk checks a read makes (a CRC
+    /// per chunk): it finds a block a CRC can't, one swapped or left out. Reads every finished piece whole, a source
+    /// at a time.
+    pub fn verify_pieces(&self) -> Result<Option<usize>, StoreError> {
+        for (source, infos) in self.infos.iter().enumerate() {
+            if infos.iter().all(|p| p.finish.is_none()) {
+                continue;
+            }
+            let src = self.sources.open(source)?;
+            let t = TapeReader::open(&*src).map_err(read_err)?;
+            for (i, p) in t.pieces().iter().enumerate() {
+                if p.finish.is_none() {
+                    continue;
+                }
+                match t.verify(i) {
+                    Ok(true) => {}
+                    Ok(false) | Err(ww_tape::ReadError::RelationOrder { .. }) => return Ok(Some(source)),
+                    Err(e) => return Err(read_err(e)),
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The chunks of track `track`, by first item.
@@ -1411,10 +1466,10 @@ impl RunReader {
         } else {
             empty()
         };
-        let other = |version| StoreError::Runs(crate::RunRefused::OtherFormat { run: dir.id(), version });
+        let other = |refused| crate::RunRefused::of_chain(dir.id(), refused).map(StoreError::Runs);
         let events = match opened {
             Ok(r) => r,
-            Err(StoreError::Refused(Refused::OtherFormat { version })) => return Err(other(version)),
+            Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
             Err(e) => {
                 failed.push((ChainRef::Events, e));
                 empty()?
@@ -1426,7 +1481,7 @@ impl RunReader {
                 Ok(r) => {
                     series.insert(id, r);
                 }
-                Err(StoreError::Refused(Refused::OtherFormat { version })) => return Err(other(version)),
+                Err(StoreError::Refused(refused)) if let Some(e) = other(refused) => return Err(e),
                 Err(e) => failed.push((ChainRef::Series(id), e)),
             }
         }

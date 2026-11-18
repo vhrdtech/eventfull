@@ -526,6 +526,8 @@ mod tests {
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),
+            owner: [0; 32],
+            relations: Vec::new(),
         };
         let mut o = RunOptions::deterministic();
         o.chunk_items = 1000;

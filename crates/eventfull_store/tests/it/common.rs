@@ -47,6 +47,8 @@ pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef)
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(kind),
+        owner: [0; 32],
+        relations: Vec::new(),
     }
 }
 
@@ -297,4 +299,23 @@ pub fn state_id() -> eventfull_core::TrackId {
 /// (start, payload) of each item.
 pub fn starts_payloads<'a>(items: impl IntoIterator<Item = &'a eventfull_store::EventItem>) -> Vec<(i64, Vec<u8>)> {
     items.into_iter().map(|i| (i.start, i.payload.clone())).collect()
+}
+
+/// CRC-32C, bitwise: what ww_tape checks a block and a chunk head with.
+pub fn crc32c(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for b in bytes {
+        crc ^= u32::from(*b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x82f6_3b78 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Block `block` with its CRC (the last 4 bytes) made again after an edit.
+pub fn reseal(block: &mut [u8]) {
+    let n = block.len();
+    let crc = crc32c(&block[..n - 4]);
+    block[n - 4..].copy_from_slice(&crc.to_le_bytes());
 }

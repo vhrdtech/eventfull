@@ -479,7 +479,9 @@ fn a_run_record_that_does_not_read_stops_delete_and_gc() {
     };
     let piece = root.path().join(eventfull_store::layout::run_dir_name(&b)).join("events").join("00000000.wwt");
     let mut bytes = std::fs::read(&piece).expect("read");
-    for byte in bytes.iter_mut().take(64) {
+    // every byte: a piece whose head alone is lost still gives its run record (ww_tape keeps it in the chain and
+    // reads its definitions by the index)
+    for byte in bytes.iter_mut() {
         *byte ^= 0xff;
     }
     std::fs::write(&piece, bytes).expect("damage");
@@ -684,7 +686,12 @@ fn a_journal_file_that_does_not_open_stops_gc() {
 
 /// A run v0.12.1 wrote (ww_tape format 2), copied into `root`: one events track `rx`, eight instants.
 fn old_format_run(root: &std::path::Path) -> eventfull_core::RunId {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0_12_1");
+    fixture_run(root, "v0_12_1")
+}
+
+/// The run of fixture folder `version` copied into `root`.
+fn fixture_run(root: &std::path::Path, version: &str) -> eventfull_core::RunId {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(version);
     let name = "84b97220239445fd364ac24cd69b0ca50000000000000000";
     let events = root.join(name).join("events");
     std::fs::create_dir_all(&events).expect("folder");
@@ -715,4 +722,38 @@ fn a_run_of_another_format_is_refused_by_name_never_read_as_holes() {
     let items = store.timeline().and_then(|t| t.track(track_id()).and_then(|t| t.items(None)).map(|_| ()));
     assert!(items.is_err_and(refused), "a timeline");
     assert!(store.gc().map(|_| ()).is_err_and(refused), "gc");
+}
+
+/// A run v0.12.17 wrote (ww_tape format 1 in the layout before TAPE-7 and TAPE-8: head rows, finish rows and index
+/// entries of other lengths), the three tracks of `common::write` with eight items each: its piece head is a good
+/// block this build doesn't read. Refused by name like a run of another format, in either read mode, never read in
+/// part: the old layout's tracks read as no tracks (prefix) or as data (salvage) before.
+#[test]
+fn a_run_of_the_layout_before_the_format_change_is_refused_by_name() {
+    let root = tempfile::tempdir().expect("scratch");
+    let old = fixture_run(root.path(), "v0_12_17");
+    let refused = |e: StoreError| matches!(e, StoreError::Runs(RunRefused::OtherLayout { run, .. }) if run == old);
+    for mode in [eventfull_store::ReadMode::Prefix, eventfull_store::ReadMode::Salvage] {
+        let read = eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), old), mode).map(|_| ());
+        assert!(read.is_err_and(refused), "a direct read, {mode:?}");
+    }
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
+    assert!(store.set_current(old).is_err_and(refused), "a pointer");
+    drop(store);
+    let pointer = JournalKindOwned::SetPointer {
+        tracks: vec![first_track()],
+        layers: vec![eventfull_core::Layer { run: old, range: None }],
+    };
+    write_journal(root.path(), 7, vec![(FAR, pointer)]);
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(8), ..StoreOptions::deterministic() }).expect("open");
+    let items = store.timeline().and_then(|t| t.track(first_track()).and_then(|t| t.items(None)).map(|_| ()));
+    assert!(items.is_err_and(refused), "a timeline");
+    assert!(store.gc().map(|_| ()).is_err_and(refused), "gc");
+}
+
+/// The id of the first track of `common::write`.
+fn first_track() -> eventfull_core::TrackId {
+    eventfull_store::describe::track_def_id(&common::workloads(1, 1)[0].0)
 }

@@ -166,15 +166,14 @@ pub(crate) struct JournalWriter {
     tape: TapeWriter,
     /// The journal's clock and track, given with every entry
     defs: Definitions,
-    /// Locked while this session appends, so two opens of one session number never write the file at once; none for
-    /// a file not yet in place
-    _lock: Option<std::fs::File>,
     entries: u64,
 }
 
 impl JournalWriter {
-    /// The writer of `tape`, which names the journal as its producer, holding `lock`; `entries` written before.
-    fn new(mut tape: TapeWriter, lock: Option<std::fs::File>, entries: u64) -> Result<Self, StoreError> {
+    /// The writer of `tape`, which names the journal as its producer; `entries` written before. A file writer holds
+    /// its file locked while it lives (ww_tape's one writer per file), so two opens of one session number never write
+    /// the file at once.
+    fn new(mut tape: TapeWriter, entries: u64) -> Result<Self, StoreError> {
         tape.set_producer(JOURNAL_PRODUCER);
         let clock = Clock::with_tick_resolution(
             ClockKey(ww_tape::UNIX_CLOCK_KEY),
@@ -188,12 +187,12 @@ impl JournalWriter {
             DescribeOwned::Clock(crate::describe::clock_to_tape(JOURNAL_CLOCK, &clock)),
             DescribeOwned::Track(track),
         ])?;
-        Ok(JournalWriter { tape, defs, _lock: lock, entries })
+        Ok(JournalWriter { tape, defs, entries })
     }
 
     /// A writer of a new file that is not in place yet.
     pub(crate) fn detached(tape: TapeWriter) -> Result<Self, StoreError> {
-        Self::new(tape, None, 0)
+        Self::new(tape, 0)
     }
 
     pub(crate) fn finish(self) -> Result<(), StoreError> {
@@ -768,24 +767,19 @@ impl Inner {
     fn start_journal(&self, state: &mut JournalState) -> Result<JournalWriter, StoreError> {
         let dir = self.roots.runs.join(JOURNAL_DIR);
         let path = dir.join(journal_name(self.session));
-        let lock = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(io("opening the journal", &path))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::Refused(Refused::Exists)),
-            Err(std::fs::TryLockError::Error(e)) => return Err(io("locking the journal", &path)(e)),
-        }
+        // the writer locks the file as it opens it, before anything is read
+        let mut tape = match TapeWriter::append(&path, self.options.journal_sync) {
+            Ok(tape) => tape,
+            Err(ww_tape::WriteError::Locked(_)) => return Err(StoreError::Refused(Refused::Exists)),
+            Err(e) => return Err(e.into()),
+        };
         state.refresh(&dir)?;
-        let start = lock.metadata().map_err(io("reading the journal's length", &path))?.len();
-        let mut tape = TapeWriter::append(&path, self.options.journal_sync)?;
+        let start = std::fs::metadata(&path).map_err(io("reading the journal's length", &path))?.len();
         // named by the session and where the run starts, so a deterministic store journals the same bytes
         let mut seed = self.session.to_le_bytes().to_vec();
         seed.extend_from_slice(&start.to_le_bytes());
         tape.set_session(SessionTag::from_seed(&seed))?;
-        JournalWriter::new(tape, Some(lock), state.entries_of(self.session))
+        JournalWriter::new(tape, state.entries_of(self.session))
     }
 
     /// Finish this session's journal file; the next entry opens it again.
