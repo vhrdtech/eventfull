@@ -18,7 +18,9 @@ mod text;
 
 pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, mapped_comb, own_comb};
 pub use exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
-pub use ladder::{APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, ladder, levels, tick_len};
+pub use ladder::{
+    APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
+};
 pub use text::{
     APPROX, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, delta, fmt_dur, fmt_hz, fmt_off, fmt_seconds, fmt_wall, split_prefix,
 };
@@ -497,6 +499,8 @@ pub(crate) struct Labelled {
     pub ticks: Vec<LabelAt>,
     pub edge: Option<LabelAt>,
     pub prefix: String,
+    /// The labelled level's rung.
+    pub level: Option<Rung>,
 }
 
 /// Chooses the finest level whose labels fit and writes them: a wall label's sample is the window start past the
@@ -520,7 +524,9 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     };
     let fits =
         |l: &Level| sample(l).is_some_and(|s| l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, false, spec.room_v));
-    let Some(&level) = st.levels.iter().find(|l| fits(l)) else {
+    // only levels drawn with the finest can be labelled
+    let finest = st.levels.first().map(|l| l.rung);
+    let Some(&level) = st.levels.iter().filter(|l| finest.is_none_or(|f| nests(f, l.rung))).find(|l| fits(l)) else {
         if !(spec.prefix && st.levels.is_empty()) {
             return None;
         }
@@ -535,9 +541,9 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
             text: full.chars().skip(cut).collect(),
             bold: false,
         };
-        return Some(Labelled { ticks: Vec::new(), edge: Some(edge), prefix });
+        return Some(Labelled { ticks: Vec::new(), edge: Some(edge), prefix, level: None });
     };
-    let bold = st.ladder.get(level.index + 2).copied();
+    let bold = st.ladder.iter().skip(level.index + 1).filter(|r| nests(level.rung, **r)).nth(1).copied();
     let mut ticks = Vec::new();
     for r in runs {
         let mut t = st.first(level.rung, r.lo);
@@ -565,7 +571,7 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
         edge = edge.and_then(|e| Some(LabelAt { text: e.text.strip_prefix(p.as_str())?.to_owned(), ..e }));
         prefix = p;
     }
-    Some(Labelled { ticks, edge, prefix })
+    Some(Labelled { ticks, edge, prefix, level: Some(level.rung) })
 }
 
 /// Where labels may go: inside `0..len`, clear of `slots`, within `room_v` across a vertical ruler.
@@ -731,7 +737,8 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     };
     let off_steps = Steps { grid: g, ladder: &off_ladder, levels: &off_lv, origin: ref_at };
     if let Some(k) = wall_k {
-        comb(&runs, &wall_steps, k, Scale::Wall, &mut out.ticks);
+        let drawn = chain(&wall_lv, wall.as_ref().and_then(|w| w.level));
+        comb(&runs, &Steps { levels: &drawn, ..wall_steps }, k, Scale::Wall, &mut out.ticks);
     }
     comb(&runs, &off_steps, off_k, Scale::Offset, &mut out.ticks);
 

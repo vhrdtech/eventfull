@@ -739,7 +739,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   once, the cursor flag, the selection's Δ and rate, markers, and a second clock's comb through its map. Offsets
   count from the cursor else the window start, the window start, or a pinned tick (S26, `ViewState`). Time is
   exact: each clock's `Grid` holds its ticks and every ladder step down to its tick (attoseconds at most), and a
-  rounded text starts with "~"; above a day, clocks on the Unix epoch read UTC dates (no leap seconds). Layout
+  rounded text starts with "~"; above a day, clocks on the Unix epoch read UTC dates (no leap seconds), stepping 2,
+  5, 10 and 15 days from each month's first, then months and years. Layout
   cost: `eventfull_benchmarks ruler`. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a

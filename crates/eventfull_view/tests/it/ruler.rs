@@ -5,7 +5,7 @@ use std::cell::Cell;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
     self, APPROX, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput, RulerLabel,
-    RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, tick_len,
+    RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, nests, tick_len,
 };
 use eventfull_view::{FOLD_ALONG_PX, FOLD_STRETCH_MAX, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -138,7 +138,7 @@ fn the_ladder_nests() {
         // every coarser step is a step of every finer one
         let t = Instant { sec: 20_775 * 86_400, sub: 0 };
         for (i, a) in lad.iter().enumerate().take(lad.len().min(40)) {
-            for b in lad.iter().skip(i + 1).take(4) {
+            for b in lad.iter().skip(i + 1).take(4).filter(|b| nests(*a, **b)) {
                 let f = b.floor(t, Instant { sec: 0, sub: 0 }, &g);
                 assert!(a.holds(f, Instant { sec: 0, sub: 0 }, &g), "{a:?} does not hold {b:?}'s {f:?}");
             }
@@ -222,7 +222,7 @@ fn ticks_land_on_exact_steps() {
     }
 }
 
-/// Above a day the wall scale is a calendar: 40 days read dates, a year months, a century years (UTC).
+/// Above a day the wall scale is a calendar: 40 days read dates, a year every 15 days, a century years (UTC).
 #[test]
 fn long_windows_read_dates() {
     let clock = utc();
@@ -230,7 +230,7 @@ fn long_windows_read_dates() {
     let day = 86_400.0;
     for (span_s, prefix, sample) in [
         (40.0 * day, "2026-", "11-20"),
-        (365.0 * day, "", "2027-02"),
+        (365.0 * day, "", "2027-02-16"),
         (100.0 * 365.25 * day, "", "2000"),
     ] {
         let ax = axis(0, span_s, 2000.0);
@@ -250,6 +250,41 @@ fn long_windows_read_dates() {
 
 fn clock_free() -> Clock {
     clock(ClockOrigin::Free, 1_000_000_000, 1)
+}
+
+/// N3: between a day and a month the calendar steps 2, 5, 10 and 15 days from each month's first; 120 days over
+/// 2000 points are labelled every 5 days, each label on a drawn tick.
+#[test]
+fn day_rungs_fill_the_gap_to_a_month() {
+    let g = Grid::of_rate(1_000_000_000, 1).expect("grid");
+    let lad = ladder(&g, true);
+    let days: Vec<Rung> = lad.iter().copied().filter(|r| matches!(r, Rung::Days(_))).collect();
+    assert_eq!(days, [Rung::Days(2), Rung::Days(5), Rung::Days(10), Rung::Days(15)]);
+    let zero = Instant { sec: 0, sub: 0 };
+    let day = |y, m, d| Instant { sec: days_from_civil(y, m, d) * 86_400, sub: 0 };
+    // 15 days: the 1st and the 16th; February's 16th stays (13 days left), January's 31st is no step
+    assert_eq!(Rung::Days(15).next(day(2026, 1, 16), &g), day(2026, 2, 1));
+    assert_eq!(Rung::Days(15).next(day(2026, 2, 1), &g), day(2026, 2, 16));
+    assert_eq!(Rung::Days(15).floor(day(2026, 1, 31), zero, &g), day(2026, 1, 16));
+    assert_eq!(Rung::Days(2).next(day(2026, 1, 29), &g), day(2026, 1, 31));
+    assert_eq!(Rung::Days(2).next(day(2026, 1, 31), &g), day(2026, 2, 1));
+    assert!(nests(Rung::Days(5), Rung::Days(15)) && !nests(Rung::Days(10), Rung::Days(15)));
+
+    let clock = utc();
+    let a = axis(0, 120.0 * 86_400.0, 2000.0);
+    let l = ruler::layout(&a, &plain(&clock), &fit(Orientation::Horizontal));
+    let w = walls(&l);
+    assert!(w.len() >= 15, "{:?}", texts(&w));
+    for x in &w {
+        let t = parse_wall(&format!("{}{}", l.prefix, x.text), &g, true);
+        let (_, _, d) = ruler::civil_from_days(t.sec / 86_400);
+        assert!([1, 6, 11, 16, 21, 26].contains(&d), "{} is no 5-day step", x.text);
+        assert!(
+            l.ticks.iter().any(|k| k.scale == Scale::Wall && (k.along - x.along).abs() < 1e-6),
+            "{} has no tick",
+            x.text
+        );
+    }
 }
 
 /// A window inside one tick of a 32 768 Hz clock: one edge label names the tick, the flag tells it from the next.

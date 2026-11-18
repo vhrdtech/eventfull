@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- The ruler's calendar steps 2, 5, 10 and 15 days between a day and a month (TL-47).
 - Folds never draw the true time left more than 8 times as wide (`FOLD_STRETCH_MAX`) (TL-50).
 - `theme::Sizes::ruler_down`: 160, 150 and 76 points, the vertical design's widths (TL-59).
 

@@ -37,6 +37,7 @@ impl WallShape {
         match rung {
             Rung::Years(_) => WallShape::Year,
             Rung::Months(_) => WallShape::Month,
+            Rung::Days(_) => WallShape::Day,
             Rung::Secs(n) if calendar && n % DAY_S == 0 => WallShape::Day,
             Rung::Secs(n) if n % 60 == 0 => WallShape::Minutes,
             Rung::Secs(_) => WallShape::Seconds,

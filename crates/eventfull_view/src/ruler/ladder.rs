@@ -1,9 +1,14 @@
 //! The tick ladder and tick life of frame 12, after the dB ruler of the exact_units book.
 //!
 //! Steps run 1, 5, 10 per decade from the clock's finest step (at most 1 as) to 10 s, then 30 s, 1, 5, 10, 30 min,
-//! 1, 6, 12 and 24 h. Above a day, a clock on the Unix epoch counts the calendar: 1 and 3 months, then 1, 5, 10, 50
-//! ... years; other clocks count days: 5, 10, 50, 100 ... days. Offsets always count days. The calendar is UTC with
-//! days of 86 400 s and no leap seconds; a time zone is a later setting.
+//! 1, 6, 12 and 24 h. Above a day, a clock on the Unix epoch counts the calendar: 2, 5, 10 and 15 days from each
+//! month's first, 1 and 3 months, then 1, 5, 10, 50 ... years; other clocks count days: 5, 10, 50, 100 ... days.
+//! Offsets always count days. The calendar is UTC with days of 86 400 s and no leap seconds; a time zone is a later
+//! setting.
+//!
+//! Every rung's steps are steps of each finer rung, except among the calendar's day rungs, which nest only where one
+//! count divides the other (2 in 10, 5 in 10 and 15): [nests] tells, and [chain] keeps the levels drawn together
+//! nested.
 
 use super::exact::{Grid, Instant, civil_from_days, days_from_civil, pow10};
 
@@ -22,6 +27,8 @@ pub const SPACING_MAX_PX: f64 = 1e7;
 pub const DAY_S: i128 = 86_400;
 /// The whole-second steps up to a day.
 const SECS: [i128; 12] = [1, 5, 10, 30, 60, 300, 600, 1_800, 3_600, 21_600, 43_200, DAY_S];
+/// The calendar's day rungs between a day and a month.
+const CALENDAR_DAYS: [i128; 4] = [2, 5, 10, 15];
 /// A month and a year in seconds, for spacing only: the Gregorian means.
 const MONTH_MEAN_S: f64 = 30.436_875 * 86_400.0;
 const YEAR_MEAN_S: f64 = 365.242_5 * 86_400.0;
@@ -38,6 +45,9 @@ pub enum Rung {
     },
     /// `n` seconds: 1 s to a day, and multiples of days on clocks without a calendar.
     Secs(i128),
+    /// Every `n`th day of a calendar month from its first, UTC; a step is left out where fewer than `n / 2` days of
+    /// the month remain.
+    Days(i128),
     /// `n` calendar months, UTC.
     Months(i128),
     /// `n` calendar years, UTC.
@@ -50,6 +60,7 @@ impl Rung {
         match self {
             Rung::Sub { n, k } => n as f64 * 10f64.powi(-(k as i32)),
             Rung::Secs(n) => n as f64,
+            Rung::Days(n) => (n * DAY_S) as f64,
             Rung::Months(n) => n as f64 * MONTH_MEAN_S,
             Rung::Years(n) => n as f64 * YEAR_MEAN_S,
         }
@@ -68,7 +79,7 @@ impl Rung {
         match self {
             Rung::Sub { n, k } => Some(n * (g.per_s() / pow10(k))),
             Rung::Secs(n) => n.checked_mul(g.per_s()),
-            Rung::Months(_) | Rung::Years(_) => None,
+            Rung::Days(_) | Rung::Months(_) | Rung::Years(_) => None,
         }
     }
 
@@ -83,6 +94,15 @@ impl Rung {
             Rung::Secs(n) => {
                 let d = g.sub(t, origin);
                 g.add(origin, Instant { sec: d.sec - d.sec.rem_euclid(n), sub: 0 })
+            }
+            Rung::Days(n) => {
+                let (y, m, d) = civil_from_days(t.sec.div_euclid(DAY_S));
+                let len = month_len(y, m);
+                let mut d0 = d - (d - 1).rem_euclid(n);
+                while d0 > 1 && 2 * (len - d0 + 1) < n {
+                    d0 -= n;
+                }
+                Instant { sec: days_from_civil(y, m, d0) * DAY_S, sub: 0 }
             }
             Rung::Months(n) => {
                 let (y, m, _) = civil_from_days(t.sec.div_euclid(DAY_S));
@@ -101,6 +121,15 @@ impl Rung {
         match self {
             Rung::Sub { .. } => g.add(t, g.from_units(self.step_units(g).unwrap_or(1))),
             Rung::Secs(n) => Instant { sec: t.sec + n, sub: t.sub },
+            Rung::Days(n) => {
+                let (y, m, d) = civil_from_days(t.sec.div_euclid(DAY_S));
+                let d1 = d + n;
+                if 2 * (month_len(y, m) - d1 + 1) < n {
+                    month_start(y * 12 + m)
+                } else {
+                    Instant { sec: days_from_civil(y, m, d1) * DAY_S, sub: 0 }
+                }
+            }
             Rung::Months(n) => {
                 let (y, m, _) = civil_from_days(t.sec.div_euclid(DAY_S));
                 month_start(y * 12 + (m - 1) + n)
@@ -116,6 +145,33 @@ impl Rung {
     pub fn holds(self, t: Instant, origin: Instant, g: &Grid) -> bool {
         self.floor(t, origin, g) == t
     }
+}
+
+/// Whether every step of `coarse` is a step of `fine`, `coarse` being the coarser rung of one ladder: always, except
+/// for calendar day rungs whose counts do not divide.
+pub fn nests(fine: Rung, coarse: Rung) -> bool {
+    match (fine, coarse) {
+        (Rung::Days(a), Rung::Days(b)) => b % a == 0,
+        _ => true,
+    }
+}
+
+/// The levels of `levels` (fine to coarse) drawn together: the finest, then each that nests in the last one kept. A
+/// `keep` level (the labelled one) stays: a finer one is kept only if `keep` nests in it.
+pub fn chain(levels: &[Level], keep: Option<Rung>) -> Vec<Level> {
+    let mut out: Vec<Level> = Vec::with_capacity(levels.len());
+    for l in levels {
+        let fits_keep = keep.is_none_or(|k| l.rung.nominal_s() >= k.nominal_s() || nests(l.rung, k));
+        if out.last().is_none_or(|last| nests(last.rung, l.rung)) && (out.is_empty() || fits_keep) {
+            out.push(*l);
+        }
+    }
+    out
+}
+
+/// Days in month `m` of year `y`.
+fn month_len(y: i128, m: i128) -> i128 {
+    days_from_civil(y + i128::from(m == 12), m % 12 + 1, 1) - days_from_civil(y, m, 1)
 }
 
 /// The start of month `i` (months since year 0, January 0), as an instant.
@@ -137,6 +193,7 @@ pub fn ladder(g: &Grid, calendar: bool) -> Vec<Rung> {
     }
     out.extend(SECS.iter().filter(|&&s| fine_k > 0 || s >= fine_n).map(|&s| Rung::Secs(s)));
     if calendar {
+        out.extend(CALENDAR_DAYS.map(Rung::Days));
         out.extend([Rung::Months(1), Rung::Months(3)]);
         for e in 0..18 {
             out.extend([Rung::Years(pow10(e)), Rung::Years(5 * pow10(e))]);
