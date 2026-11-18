@@ -2,6 +2,7 @@
 //!
 //! - [events_run]: one events track of any items on a clock of choice.
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
+//! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read.
@@ -15,6 +16,7 @@ use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 pub mod can;
+pub mod series;
 
 /// The key of the clock [ns_clock] makes.
 pub const HOST: ClockKey = ClockKey(0x4057);
@@ -28,6 +30,13 @@ pub enum SampleError {
     Clock(ClockError),
     /// The store refused a write or a read.
     Store(StoreError),
+    /// A series of more channels than a track holds.
+    Shape {
+        /// The channels asked for.
+        channels: usize,
+    },
+    /// A series run without a stretch to start it.
+    Empty,
 }
 
 impl std::fmt::Display for SampleError {
@@ -36,6 +45,8 @@ impl std::fmt::Display for SampleError {
             SampleError::Io(e) => write!(f, "scratch folder: {e}"),
             SampleError::Clock(e) => write!(f, "clock: {e}"),
             SampleError::Store(e) => write!(f, "store: {e}"),
+            SampleError::Shape { channels } => write!(f, "{channels} channels: a series track holds at most 65 535"),
+            SampleError::Empty => write!(f, "a series run needs a stretch to start"),
         }
     }
 }
@@ -46,6 +57,7 @@ impl std::error::Error for SampleError {
             SampleError::Io(e) => Some(e),
             SampleError::Clock(e) => Some(e),
             SampleError::Store(e) => Some(e),
+            SampleError::Shape { .. } | SampleError::Empty => None,
         }
     }
 }
@@ -127,7 +139,7 @@ pub fn ns_clock() -> Result<Clock, SampleError> {
     clock(HOST, Magnitude::pow10(9), "host")
 }
 
-fn record() -> RunRecordOwned {
+pub(crate) fn record() -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "samples".into(),
