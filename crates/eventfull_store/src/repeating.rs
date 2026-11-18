@@ -930,8 +930,6 @@ mod tests {
         assert_eq!(spans(&found(&it, &RepeatOptions::new(8))), vec![(0, 3)], "the same repeat without the limit");
     }
 
-    /// B6: what the finder holds counts buffers, and a long payload's buffer is not kept for short ones.
-    #[test]
     /// A spare buffer from one large payload is not reused for small ones: it would be counted at its capacity.
     #[test]
     fn repeat_large_spare_is_not_reused_for_small_payloads() {
@@ -970,6 +968,7 @@ mod tests {
         assert!(held_max <= REPEAT_HISTORY_BYTES_MAX_DEFAULT / 2, "{held_max} bytes");
     }
 
+    /// B6: what the finder holds counts buffers, and a long payload's buffer is not kept for short ones.
     #[test]
     fn repeat_held_bytes_count_buffers() {
         let mut f = RepeatFinder::new(RepeatOptions::new(2)).expect("depth above 0");
