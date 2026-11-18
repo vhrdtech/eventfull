@@ -1,6 +1,6 @@
 //! The shared view context (API-1): what linked views, the host and agents read and write together.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eventfull_core::ItemRef;
 use eventfull_time::{ClockKey, Tick};
@@ -40,7 +40,8 @@ pub struct Shared {
 ///
 /// It is `Send` and `Sync`: views on several threads, the host and agents may share clones. Every call takes one
 /// lock for its own duration only; [ViewContext::update] runs the caller's closure under that lock, so the closure
-/// must not call this context (or a clone of it), or the thread deadlocks.
+/// must not call this context (or a clone of it), or the thread deadlocks. A closure that panics changes nothing:
+/// the state is replaced only after it returns, and the context goes on working for every view.
 #[derive(Debug, Clone)]
 pub struct ViewContext {
     clock: ClockKey,
@@ -80,7 +81,8 @@ impl ViewContext {
     /// Changes the state by `f`, as the host or an agent does; refuses a window on another clock, changing nothing.
     /// Returns the version after.
     ///
-    /// `f` runs under the context's lock: it must not call this context or a clone of it, which would deadlock.
+    /// `f` runs under the context's lock on a copy of the state: it must not call this context or a clone of it, which
+    /// would deadlock. When `f` panics, the state stays as it was.
     pub fn update(&self, f: impl FnOnce(&mut Shared)) -> Result<u64, WindowError> {
         let mut g = self.lock();
         let mut next = g.shared.clone();
@@ -120,17 +122,28 @@ impl ViewContext {
     pub(crate) fn push(&self, seen: u64, f: impl FnOnce(&mut Shared)) -> (u64, bool) {
         let mut g = self.lock();
         let current = g.version == seen;
-        let before = g.shared.clone();
-        f(&mut g.shared);
-        if g.shared != before {
+        let mut next = g.shared.clone();
+        f(&mut next);
+        if next != g.shared {
+            g.shared = next;
             g.version += 1;
         }
         (g.version, current)
     }
 
+    /// Drops the hover view `id` set, as the view unlinks or goes away.
+    pub(crate) fn leave(&self, id: ViewId) {
+        let mut g = self.lock();
+        if g.shared.hover.is_some_and(|h| h.by == Some(id)) {
+            g.shared.hover = None;
+            g.version += 1;
+        }
+    }
+
+    /// The lock, poisoned or not: every change is made on a copy and stored after the closure returns, so a panic
+    /// under the lock leaves the state whole.
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // spirit-level: allow(lock-unwrap) the context's only lock, taken here alone; a poisoned lock panics by policy
-        self.inner.lock().expect("a view context's lock is never held across a panic")
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

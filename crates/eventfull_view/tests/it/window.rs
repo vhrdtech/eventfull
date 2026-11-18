@@ -131,3 +131,34 @@ fn fits_reach_the_clock_range() {
     v.fit(span(i64::MIN, i64::MAX)).expect("fits everything");
     assert!(close(v.window().span_s(), v.span_max_s()));
 }
+
+/// A shortest span longer than the clock's whole range is refused when set, not a panic later.
+#[test]
+fn a_shortest_span_past_the_clock_is_refused() {
+    use eventfull_view::ViewSettings;
+    let mut v = view(0.0, 1.0);
+    let before = *v.settings();
+    let s = ViewSettings::new(1e12, None, 2.0, 0.05).expect("valid alone");
+    assert_eq!(v.set_settings(s), Err(WindowError::SpanMinPastClock));
+    assert_eq!(*v.settings(), before, "nothing changed");
+    assert!(close(v.window().span_s(), 1.0));
+}
+
+/// Panning past the clock's last tick stops there: the window keeps showing ticks of the clock.
+#[test]
+fn pans_stop_at_the_clock_ends() {
+    let vp = Viewport::new(1000.0).expect("positive");
+    let mut v = view(0.0, 1.0);
+    v.go_to(Tick(i64::MAX - 1_000_000_000)).expect("goes");
+    for _ in 0..100 {
+        v.pan_px(1e6, vp).expect("pans");
+    }
+    let vis = v.visible().expect("visible");
+    assert_eq!(vis.end(), Tick(i64::MAX));
+    assert!(vis.start() < vis.end(), "{vis:?}");
+    assert!(v.tick_at_px(0.0, vp, Rounding::Floor).is_ok());
+    for _ in 0..100 {
+        v.pan_px(-1e12, vp).expect("pans");
+    }
+    assert_eq!(v.visible().expect("visible").start(), Tick(i64::MIN));
+}

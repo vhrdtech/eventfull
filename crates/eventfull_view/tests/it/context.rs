@@ -158,3 +158,51 @@ fn a_sync_without_change_allocates_nothing() {
     assert!(b.sync());
     assert_eq!(crate::alloc::count(), before, "a change copies the selection by reference");
 }
+
+/// A view that unlinks, goes away or is copied: its hover leaves with it, and a copy owns none of the original's.
+#[test]
+fn hover_leaves_with_its_view() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    a.set_hover(Some(item(1, 1)));
+    b.set_hover(None);
+    assert_eq!(b.hover(), Some(item(1, 1)), "b shows a's hover at once");
+
+    a.unlink();
+    assert_eq!(ctx.get().1.hover, None, "unlink");
+    a.link(&ctx).expect("same clock");
+    a.set_hover(Some(item(1, 2)));
+    drop(a);
+    assert_eq!(ctx.get().1.hover, None, "drop");
+
+    b.set_hover(Some(item(2, 2)));
+    let mut c = b.clone();
+    c.set_hover(None);
+    assert_eq!(ctx.get().1.hover.map(|h| h.item), Some(item(2, 2)), "a copy leaves the original's hover");
+    drop(c);
+    assert_eq!(ctx.get().1.hover.map(|h| h.item), Some(item(2, 2)), "nor does dropping the copy");
+}
+
+/// A host closure that panics changes nothing, and every view goes on working.
+#[test]
+fn a_panicking_update_changes_nothing() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    a.set_cursor(Some(Tick(5)));
+    let (version, before) = ctx.get();
+    let c = ctx.clone();
+    let r = std::panic::catch_unwind(move || {
+        let _ = c.update(|s| {
+            s.cursor = Some(Tick(9));
+            panic!("host bug");
+        });
+    });
+    assert!(r.is_err());
+    assert_eq!(ctx.get(), (version, before));
+    a.set_cursor(Some(Tick(6)));
+    assert_eq!(ctx.get().1.cursor, Some(Tick(6)));
+}

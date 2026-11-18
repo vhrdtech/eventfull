@@ -143,6 +143,10 @@ pub enum WindowError {
     Overflow,
     /// A span too short for f64 to tell the window's end from its start, so far from the anchor.
     Unresolved,
+    /// A shortest span of the settings above the reference clock's whole `i64` range.
+    SpanMinPastClock,
+    /// A saved window without the reference clock it counts.
+    NoReference,
 }
 
 impl fmt::Display for WindowError {
@@ -153,6 +157,8 @@ impl fmt::Display for WindowError {
             WindowError::ClockMismatch { expected, got } => write!(f, "clock {} where the view counts clock {}", got.0, expected.0),
             WindowError::Overflow => write!(f, "a tick past i64"),
             WindowError::Unresolved => write!(f, "a span too short to tell its end from its start this far from the anchor"),
+            WindowError::SpanMinPastClock => write!(f, "the shortest span is longer than the clock's whole range"),
+            WindowError::NoReference => write!(f, "a saved window without its reference clock"),
         }
     }
 }
@@ -244,7 +250,6 @@ impl Window {
         self.anchor.tick_at(clock, s, r).ok_or(WindowError::Overflow)
     }
 
-    /// The ticks of `clock` the window covers, rounded outward.
     /// The ticks the window covers, rounded outward and cut to the clock's `i64` range.
     pub fn visible(&self, clock: &Clock) -> Result<TickSpan, WindowError> {
         let start = self.tick_at_saturating(clock, self.start_s, Rounding::Floor)?;
@@ -292,6 +297,16 @@ impl Window {
         Window::new(self.anchor, self.center_s() - span_s / 2.0, span_s)
     }
 
+    /// The window moved, keeping its span, so it lies between `first_s` and `last_s` seconds from the anchor: when
+    /// it is longer, it starts at `first_s`.
+    pub(crate) fn kept_within(&self, first_s: f64, last_s: f64) -> Result<Window, WindowError> {
+        let start = self.start_s.min(last_s - self.span_s).max(first_s);
+        if start == self.start_s {
+            return Ok(*self);
+        }
+        Window::new(self.anchor, start, self.span_s)
+    }
+
     /// The window centred on `center_s` with the same span.
     pub fn centred(&self, center_s: f64) -> Result<Window, WindowError> {
         Window::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
@@ -299,6 +314,9 @@ impl Window {
 
     /// The window with its span held inside the settings' limits, about its middle.
     pub(crate) fn limited(&self, span_min_s: f64, span_max_s: f64) -> Result<Window, WindowError> {
+        if span_min_s > span_max_s {
+            return Err(WindowError::SpanMinPastClock);
+        }
         let span = self.span_s.clamp(span_min_s, span_max_s);
         if span == self.span_s {
             return Ok(*self);

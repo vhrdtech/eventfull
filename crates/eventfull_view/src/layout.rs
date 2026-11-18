@@ -28,7 +28,8 @@ pub struct Layout<'i> {
 }
 
 /// A view's window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.
-#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+/// On the wire, a window whose values are not finite or whose span is not above zero does not decode.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq), validate = SavedWindow::validate)]
 pub struct SavedWindow {
     /// The tick of the reference clock the offsets count from.
     pub anchor: Tick,
@@ -36,6 +37,16 @@ pub struct SavedWindow {
     pub start_s: f64,
     /// The visible span in seconds.
     pub span_s: f64,
+}
+
+impl SavedWindow {
+    fn validate(&self) -> Result<(), shrink_wrap::Error> {
+        let finite = self.start_s.is_finite() && self.span_s.is_finite() && (self.start_s + self.span_s).is_finite();
+        match finite && self.span_s > 0.0 {
+            true => Ok(()),
+            false => Err(shrink_wrap::Error::SubtypeOutOfRange),
+        }
+    }
 }
 
 /// One row's settings, by the identity of its track.

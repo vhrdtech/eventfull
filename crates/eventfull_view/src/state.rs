@@ -94,13 +94,27 @@ pub struct ViewState {
     link: Option<Link>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Link {
     ctx: ViewContext,
     /// The context version this view has taken in.
     seen: u64,
     /// This view's number in the context.
     id: ViewId,
+}
+
+impl Clone for Link {
+    /// A copy is another view: it gets its own number, so it never clears the hover of the view it was copied from.
+    fn clone(&self) -> Link {
+        Link { ctx: self.ctx.clone(), seen: self.seen, id: self.ctx.join() }
+    }
+}
+
+impl Drop for Link {
+    /// A view that unlinks or goes away takes its hover with it.
+    fn drop(&mut self) {
+        self.ctx.leave(self.id);
+    }
 }
 
 impl ViewState {
@@ -160,18 +174,23 @@ impl ViewState {
         self.link.as_ref().map(|l| &l.ctx)
     }
 
-    /// Changes the navigation settings; the window keeps inside the new limits.
+    /// Changes the navigation settings; the window keeps inside the new limits. Refused, changing nothing, when the
+    /// shortest span is longer than the reference clock's whole range.
     pub fn set_settings(&mut self, settings: ViewSettings) -> Result<(), WindowError> {
+        if settings.span_min_s() > self.clock_span_s() {
+            return Err(WindowError::SpanMinPastClock);
+        }
+        let before = self.settings;
         self.settings = settings;
-        self.set_window(self.window)
+        self.set_window(self.window).inspect_err(|_| self.settings = before)
     }
 
-    /// Shows `window`, its span held inside the limits.
+    /// Shows `window`, its span held inside the limits and the window moved onto the reference clock's range.
     pub fn set_window(&mut self, window: Window) -> Result<(), WindowError> {
         if window.clock() != self.clock.key() {
             return Err(WindowError::ClockMismatch { expected: self.clock.key(), got: window.clock() });
         }
-        let w = window.limited(self.settings.span_min_s(), self.span_max_s())?.rebased(&self.clock)?;
+        let w = self.bounded(window)?;
         self.window = w;
         if !self.pinned {
             self.push(|s| s.window = Some(w));
@@ -179,7 +198,15 @@ impl ViewState {
         Ok(())
     }
 
-    /// Moves the window by `d_along_px` points along the axis: a positive move shows later time.
+    /// `w` inside the limits and the clock's range, its anchor moved close when it sits too far.
+    fn bounded(&self, w: Window) -> Result<Window, WindowError> {
+        let w = w.limited(self.settings.span_min_s(), self.span_max_s())?;
+        let (first_s, last_s) = self.clock_range_s(w.anchor());
+        w.kept_within(first_s, last_s)?.rebased(&self.clock)
+    }
+
+    /// Moves the window by `d_along_px` points along the axis, stopping at the clock's ends: a positive move shows
+    /// later time.
     pub fn pan_px(&mut self, d_along_px: f64, vp: Viewport) -> Result<(), WindowError> {
         self.set_window(self.window.panned(d_along_px / vp.len_px() * self.window.span_s())?)
     }
@@ -222,9 +249,14 @@ impl ViewState {
 
     /// The longest span the view shows: the settings' limit, at most the reference clock's whole `i64` range.
     pub fn span_max_s(&self) -> f64 {
-        let (first_s, last_s) = self.clock_range_s(AxisAnchor::new(self.clock.key(), Tick(0)));
-        let range = last_s - first_s;
+        let range = self.clock_span_s();
         self.settings.span_max_s().map_or(range, |m| m.min(range))
+    }
+
+    /// Seconds from the reference clock's first tick to its last.
+    fn clock_span_s(&self) -> f64 {
+        let (first_s, last_s) = self.clock_range_s(AxisAnchor::new(self.clock.key(), Tick(0)));
+        last_s - first_s
     }
 
     /// Seconds from `anchor` to the reference clock's first and last tick.
@@ -244,16 +276,13 @@ impl ViewState {
     }
 
     /// Shows the window `layout` saved, exactly, with no fit margin; a layout without one leaves the window as it is.
-    /// Refused when the layout counts another reference clock.
+    /// Refused when the layout counts another reference clock, or saves a window without naming its clock.
     pub fn apply_layout(&mut self, layout: &LayoutOwned) -> Result<(), WindowError> {
-        if let Some(r) = layout.reference
-            && r != self.clock.key()
-        {
-            return Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r });
-        }
-        match layout.window {
-            Some(w) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
-            None => Ok(()),
+        let Some(w) = layout.window else { return Ok(()) };
+        match layout.reference {
+            None => Err(WindowError::NoReference),
+            Some(r) if r != self.clock.key() => Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r }),
+            Some(_) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
         }
     }
 
@@ -308,18 +337,23 @@ impl ViewState {
     /// Sets the hovered item.
     ///
     /// Linked, the context keeps who hovers: `None` clears the shared hover only when this view set it, so a view
-    /// the pointer is not over never clears another's.
+    /// the pointer is not over never clears another's, and shows it after.
     pub fn set_hover(&mut self, hover: Option<ItemRef>) {
         self.hover = hover;
         let Some(id) = self.link.as_ref().map(|l| l.id) else { return };
-        self.push(|s| match hover {
-            Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
-            None => {
-                if s.hover.is_some_and(|h| h.by == Some(id)) {
-                    s.hover = None;
+        let mut shared = hover;
+        self.push(|s| {
+            match hover {
+                Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
+                None => {
+                    if s.hover.is_some_and(|h| h.by == Some(id)) {
+                        s.hover = None;
+                    }
                 }
             }
+            shared = s.hover.map(|h| h.item);
         });
+        self.hover = shared;
     }
 
     /// Sets the selection.
@@ -369,7 +403,7 @@ impl ViewState {
         Ok(())
     }
 
-    /// Ends the link; the view keeps what it shows.
+    /// Ends the link; the view keeps what it shows, and the context drops the hover this view set.
     pub fn unlink(&mut self) {
         self.link = None;
     }
@@ -402,7 +436,7 @@ impl ViewState {
     /// Shows a window another view or the host set, inside this view's limits, without pushing it back: views with
     /// other limits then each keep their own fit of it. A window this view cannot show leaves its own as it was.
     fn take_window(&mut self, w: Window) {
-        if let Ok(w) = w.limited(self.settings.span_min_s(), self.span_max_s()).and_then(|w| w.rebased(&self.clock)) {
+        if let Ok(w) = self.bounded(w) {
             self.window = w;
         }
     }

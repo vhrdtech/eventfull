@@ -81,3 +81,20 @@ fn view_layout_view_round_trips() {
     other.reference = Some(ClockKey(9));
     assert!(matches!(b.apply_layout(&other), Err(WindowError::ClockMismatch { .. })));
 }
+
+/// A saved window must name its clock, and one with values no window has does not decode.
+#[test]
+fn saved_windows_are_checked() {
+    let mut l = LayoutOwned::new("no clock");
+    l.window = Some(SavedWindow { anchor: Tick(0), start_s: 0.0, span_s: 1.0 });
+    let mut v = view(0.0, 1.0);
+    assert_eq!(v.apply_layout(&l), Err(WindowError::NoReference));
+
+    for (start_s, span_s) in [(f64::NAN, 1.0), (0.0, f64::INFINITY), (0.0, -1.0), (0.0, 0.0), (f64::MAX, f64::MAX)] {
+        let mut l = LayoutOwned::new("bad");
+        l.reference = Some(ClockKey(1));
+        l.window = Some(SavedWindow { anchor: Tick(0), start_s, span_s });
+        let bytes = l.to_ww_bytes_owned().expect("encodes");
+        assert!(LayoutOwned::from_ww_bytes_owned(&bytes).is_err(), "start {start_s} span {span_s}");
+    }
+}
