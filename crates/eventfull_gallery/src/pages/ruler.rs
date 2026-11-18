@@ -4,7 +4,7 @@
 use egui::{Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
 use eventfull_timeline::ruler;
-use eventfull_view::ruler::{LabelFit, OffsetReference, RulerInput, RulerStyle};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::{IdleMode, Selection, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
 use exact_units::Magnitude;
 
@@ -45,6 +45,8 @@ enum Drag {
 struct RulerPage {
     view: ViewState,
     style: RulerStyle,
+    /// How dates read (S29, an app setting; the page holds it until the app has its settings).
+    date: DateStyle,
     comb: bool,
     host: Clock,
     device: Clock,
@@ -100,6 +102,7 @@ impl RulerPage {
         RulerPage {
             view,
             style: RulerStyle::Instrument,
+            date: DateStyle::default(),
             comb: true,
             host,
             device,
@@ -147,6 +150,10 @@ impl RulerPage {
             }
             self.view.set_offset_reference(r);
             ui.separator();
+            ui.label("Dates");
+            ui.selectable_value(&mut self.date, DateStyle::DayMonthYear, "18 Nov 2026");
+            ui.selectable_value(&mut self.date, DateStyle::Iso, "2026-11-18");
+            ui.separator();
             ui.checkbox(&mut self.comb, "device comb");
         });
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
@@ -167,6 +174,10 @@ impl RulerPage {
             OffsetReference::WindowStart => "start".to_owned(),
             OffsetReference::Pinned(t) => format!("pinned {}", t.0 - BASE),
         };
+        let date = match self.date {
+            DateStyle::DayMonthYear => "day month year",
+            DateStyle::Iso => "ISO",
+        };
         let cursor = self.view.cursor().map_or_else(|| "none".to_owned(), |t| (t.0 - BASE).to_string());
         let sel = self
             .view
@@ -174,7 +185,7 @@ impl RulerPage {
             .range()
             .map_or_else(|| "none".to_owned(), |r| format!("{} ns", r.end().0 - r.start().0));
         format!(
-            "ruler · style {} · idle {idle} · offsets from {reference} · window {:.6} s + {:.6} s · cursor {cursor} · selection {sel}",
+            "ruler · style {} · idle {idle} · offsets from {reference} · dates {date} · window {:.6} s + {:.6} s · cursor {cursor} · selection {sel}",
             self.style.letter(),
             w.start_s() + (w.anchor().tick.0 - BASE) as f64 * 1e-9,
             w.span_s()
@@ -331,6 +342,7 @@ impl Page for RulerPage {
             data: &self.data,
             idle: &self.idle,
             reference: self.view.offset_reference(),
+            date: self.date,
         };
         let painter = ui.painter();
         let width = ruler::tick_width(painter, theme);

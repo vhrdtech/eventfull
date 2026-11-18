@@ -22,8 +22,8 @@ pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
 pub use text::{
-    APPROX, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta, exact_digits, fmt_dur,
-    fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
+    APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta, dmy_label,
+    dmy_prefix, exact_digits, fmt_dur, fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
 use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
@@ -264,7 +264,7 @@ pub struct RulerLayout {
     pub ticks: Vec<RulerTick>,
     /// Labels of both scales.
     pub labels: Vec<RulerLabel>,
-    /// The wall-time prefix every wall label leaves out, shown once in the head ("12:03:14.").
+    /// The wall-time prefix every wall label leaves out, shown once in the head ("18 Nov 2026 12:03:14.").
     pub prefix: String,
     /// The spine's data and selection stretches (instrument style).
     pub spine: Vec<SpineRun>,
@@ -303,6 +303,8 @@ pub struct RulerInput<'a> {
     pub idle: &'a Spans,
     /// What offsets count from (S26).
     pub reference: OffsetReference,
+    /// How dates read (S29).
+    pub date: DateStyle,
 }
 
 /// How labels fit: the painter's text width, and the orientation that decides their extent along the axis.
@@ -496,6 +498,18 @@ pub(crate) struct WallSpec<'a> {
     pub exact: &'a dyn Fn(Instant) -> String,
     /// The window's start, rounded down to the grid's unit.
     pub start: Instant,
+    /// Labels and texts are ISO; each label is written day, month, year past its prefix ([dmy_label]).
+    pub dmy: bool,
+}
+
+impl WallSpec<'_> {
+    /// `label`, ISO past the ISO `prefix`, as the scale writes it.
+    fn style(&self, prefix: &str, label: &str) -> String {
+        match self.dmy {
+            true => dmy_label(prefix, label),
+            false => label.to_owned(),
+        }
+    }
 }
 
 /// A label before placement.
@@ -537,10 +551,10 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let (first, last) = (runs.first()?.lo, runs.last()?.hi);
     let g = st.grid;
     let sample = |l: &Level| -> Option<String> {
-        if spec.wall.is_some() {
+        if let Some(w) = spec.wall {
             let a = (spec.text)(first, l.rung)?;
-            let (_, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
-            Some(a.chars().skip(cut).collect())
+            let (p, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
+            Some(w.style(&p, &a.chars().skip(cut).collect::<String>()))
         } else {
             let mut t = st.origin;
             for _ in 0..9 {
@@ -578,6 +592,7 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let edge_full = edge_at.map(|at| (at, (wall.exact)(at)));
     let own = |at: Instant, full: &str| {
         let (prefix, text) = own_split(full);
+        let text = wall.style(&prefix, &text);
         Edge { label: LabelAt { at, along: 0.0, text, bold: false }, prefix }
     };
     if ticks.is_empty() {
@@ -588,11 +603,11 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let full: Vec<String> = ticks.iter().map(|t| t.text.clone()).collect();
     let (prefix, cut) = split_prefix(&full);
     for t in &mut ticks {
-        t.text = t.text.chars().skip(cut).collect();
+        t.text = wall.style(&prefix, &t.text.chars().skip(cut).collect::<String>());
     }
-    let edge = edge_full.map(|(at, full)| match full.strip_prefix(prefix.as_str()) {
-        Some(rest) if !prefix.is_empty() && fit.fits_across(rest, false, spec.room_v) => Edge {
-            label: LabelAt { at, along: 0.0, text: rest.to_owned(), bold: false },
+    let edge = edge_full.map(|(at, full)| match full.strip_prefix(prefix.as_str()).map(|r| wall.style(&prefix, r)) {
+        Some(rest) if !prefix.is_empty() && fit.fits_across(&rest, false, spec.room_v) => Edge {
+            label: LabelAt { at, along: 0.0, text: rest, bold: false },
             prefix: prefix.clone(),
         },
         _ => own(at, &full),
@@ -750,9 +765,14 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let compact_v = style == RulerStyle::Compact && vertical;
     let wall_lines = if compact_v { 2 } else { 1 };
     let wall_exact = move |t: Instant| fmt_wall_exact(t, g, calendar);
+    let dmy = calendar && input.date == DateStyle::DayMonthYear;
     let wall_spec = LabelSpec {
         text: &wall_text,
-        wall: Some(WallSpec { exact: &wall_exact, start: axis.instant_floor(axis.start_s()) }),
+        wall: Some(WallSpec {
+            exact: &wall_exact,
+            start: axis.instant_floor(axis.start_s()),
+            dmy,
+        }),
         lines: wall_lines,
         room_v: style.label_room_v(Scale::Wall),
     };
@@ -767,7 +787,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.prefix = w.prefix.clone();
     }
 
-    let fc = FlagCtx { g, calendar, style, fit, len };
+    let fc = FlagCtx { g, calendar, dmy, style, fit, len };
     let flag_at = cursor.and_then(|(t, s)| Some((t, axis.along_at(s).filter(|x| *x <= len)?)));
     if let Some((t, x)) = flag_at {
         let flag = cursor_flag(x, t, &fc, &out.prefix);
@@ -857,6 +877,9 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     if axis.mode() == IdleMode::TrueTime {
         skip_pills(axis, clock, input.idle, fit, &mut out.skips);
     }
+    if dmy {
+        out.prefix = dmy_prefix(&out.prefix);
+    }
     out
 }
 
@@ -874,6 +897,7 @@ fn span_text(g: &Grid, span: TickSpan) -> String {
 struct FlagCtx<'a> {
     g: &'a Grid,
     calendar: bool,
+    dmy: bool,
     style: RulerStyle,
     fit: &'a LabelFit<'a>,
     len: f64,
@@ -936,15 +960,16 @@ fn wrap(text: &str, fits: &dyn Fn(&str) -> bool, points: bool) -> String {
 /// one is too wide.
 fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
     let full = fmt_wall_exact(t, c.g, c.calendar);
+    let dmy = |p: &str, l: &str| if c.dmy { dmy_label(p, l) } else { l.to_owned() };
     if c.fit.orientation == Orientation::Vertical {
-        let text = past_lead(&full, prefix).unwrap_or(full);
+        let text = past_lead(&full, prefix).map_or_else(|| dmy("", &full), |rest| dmy(prefix, &rest));
         let room = c.style.flag_room_v() - FLAG_PAD;
         return wrap(&text, &|l| (c.fit.width)(l, true) <= room, true);
     }
     let date = format!("{} ", fmt_wall(t, c.g, WallShape::Day, c.calendar));
     match prefix.trim_start_matches(APPROX).starts_with(&date) && c.calendar {
         true => past_lead(&full, &date).unwrap_or(full),
-        false => full,
+        false => dmy("", &full),
     }
 }
 

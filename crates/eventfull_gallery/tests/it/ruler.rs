@@ -50,17 +50,23 @@ fn drag(h: &mut H, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers) {
 }
 
 #[test]
-fn switches_change_style_idle_and_reference() {
+fn switches_change_style_idle_reference_and_dates() {
     let mut h = page(Orientation::Horizontal);
-    assert!(readout(&h).contains("style A · idle folded · offsets from cursor"), "{}", readout(&h));
+    assert!(
+        readout(&h).contains("style A · idle folded · offsets from cursor · dates day month year"),
+        "{}",
+        readout(&h)
+    );
     h.get_by_label("C").click();
     h.run_steps(2);
     h.get_by_label("true time").click();
     h.run_steps(2);
     h.get_by_label("pin at cursor").click();
     h.run_steps(2);
+    h.get_by_label("2026-11-18").click();
+    h.run_steps(2);
     let r = readout(&h);
-    assert!(r.contains("style C · idle true time · offsets from pinned 5452837400"), "{r}");
+    assert!(r.contains("style C · idle true time · offsets from pinned 5452837400 · dates ISO"), "{r}");
 }
 
 #[test]

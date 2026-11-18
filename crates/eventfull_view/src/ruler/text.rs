@@ -413,6 +413,99 @@ pub fn delta(units: i128, per_s: i128) -> (String, Option<String>) {
     (format!("Δ {}", fmt_dur_exact(units, per_s)), rate)
 }
 
+/// How a calendar date reads (S29, an app setting): "18 Nov 2026", the default, or ISO 8601, "2026-11-18".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DateStyle {
+    /// "18 Nov 2026"; a label past a prefix holding the year reads "18 Nov", one holding the month "18".
+    #[default]
+    DayMonthYear,
+    /// "2026-11-18".
+    Iso,
+}
+
+/// Month names of [DateStyle::DayMonthYear].
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// How much of the date an ISO prefix holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Nothing,
+    Year,
+    YearMonth,
+    Date,
+}
+
+fn holds(prefix: &str) -> Holds {
+    let p = prefix.trim_start_matches(APPROX);
+    if p.contains(' ') {
+        return Holds::Date;
+    }
+    match p.matches('-').count() {
+        1 => Holds::Year,
+        2 => Holds::YearMonth,
+        _ => Holds::Nothing,
+    }
+}
+
+fn month(mm: &str) -> Option<&'static str> {
+    MONTHS.get(mm.parse::<usize>().ok()?.checked_sub(1)?).copied()
+}
+
+fn day(dd: &str) -> &str {
+    dd.strip_prefix('0').unwrap_or(dd)
+}
+
+/// An ISO date with [APPROX] before it ("~2026-11-18", "2026-11", "2026") as day, month and year.
+fn dmy_date(iso: &str) -> String {
+    let (lead, d) = match iso.strip_prefix(APPROX) {
+        Some(r) => ("~", r),
+        None => ("", iso),
+    };
+    let parts: Vec<&str> = d.split('-').collect();
+    match parts.as_slice() {
+        [y, m, dd] => month(m).map_or_else(|| iso.to_owned(), |m| format!("{lead}{} {m} {y}", day(dd))),
+        [y, m] => month(m).map_or_else(|| iso.to_owned(), |m| format!("{lead}{m} {y}")),
+        _ => iso.to_owned(),
+    }
+}
+
+/// An ISO wall-time prefix (see [split_prefix]) in [DateStyle::DayMonthYear]: "2026-" reads "2026", "2026-11-"
+/// "Nov 2026", "2026-11-18 12:03:" "18 Nov 2026 12:03:".
+pub fn dmy_prefix(prefix: &str) -> String {
+    match holds(prefix) {
+        Holds::Nothing => prefix.to_owned(),
+        Holds::Year => prefix.trim_end_matches('-').to_owned(),
+        Holds::YearMonth => dmy_date(prefix.trim_end_matches('-')),
+        Holds::Date => match prefix.split_once(' ') {
+            Some((date, rest)) => format!("{} {rest}", dmy_date(date)),
+            None => prefix.to_owned(),
+        },
+    }
+}
+
+/// An ISO wall-time label past `prefix` in [DateStyle::DayMonthYear]: past "2026-", "11-18 12:00" reads "18 Nov
+/// 12:00"; past "2026-11-", "08 12:00" reads "8 12:00"; past no prefix, "2026-11-18 12:00" reads "18 Nov 2026
+/// 12:00"; past a prefix holding the date, the label is unchanged.
+pub fn dmy_label(prefix: &str, label: &str) -> String {
+    let (date, rest) = match label.split_once(' ') {
+        Some((d, r)) => (d, Some(r)),
+        None => (label, None),
+    };
+    let tail = rest.map_or(String::new(), |r| format!(" {r}"));
+    match holds(prefix) {
+        Holds::Date => label.to_owned(),
+        Holds::Nothing => format!("{}{tail}", dmy_date(date)),
+        Holds::YearMonth => format!("{}{tail}", day(date)),
+        Holds::Year => {
+            let text = match date.split_once('-') {
+                Some((m, dd)) => month(m).map(|m| format!("{} {m}", day(dd))),
+                None => month(date).map(str::to_owned),
+            };
+            text.map_or_else(|| label.to_owned(), |t| format!("{t}{tail}"))
+        }
+    }
+}
+
 /// Characters every label keeps past the shared prefix.
 pub const SUFFIX_MIN_CHARS: usize = 5;
 
@@ -568,6 +661,27 @@ mod tests {
         );
         let third = Grid::of_rate(3, 1).expect("grid");
         assert_eq!(fmt_wall_exact(third.tick(eventfull_time::Tick(1)), &third, false), "~00:00:00.333");
+    }
+
+    /// O1: day, month and year, the label's part of the date by what the prefix holds.
+    #[test]
+    fn dates_read_day_month_year() {
+        assert_eq!(dmy_prefix("2026-"), "2026");
+        assert_eq!(dmy_prefix("2026-11-"), "Nov 2026");
+        assert_eq!(dmy_prefix("2026-11-18 12:03:"), "18 Nov 2026 12:03:");
+        assert_eq!(dmy_prefix("~2026-11-18 12:03:14.452\u{2009}"), "~18 Nov 2026 12:03:14.452\u{2009}");
+        assert_eq!(dmy_prefix(""), "");
+        assert_eq!(dmy_label("", "2026-11-18 12:00"), "18 Nov 2026 12:00");
+        assert_eq!(dmy_label("", "2026-11-08"), "8 Nov 2026");
+        assert_eq!(dmy_label("", "2026-11"), "Nov 2026");
+        assert_eq!(dmy_label("", "2026"), "2026");
+        assert_eq!(dmy_label("", "\u{2212}0044-03-15"), "15 Mar \u{2212}0044");
+        assert_eq!(dmy_label("", "~2026-11-18 12:03:14.333"), "~18 Nov 2026 12:03:14.333");
+        assert_eq!(dmy_label("2026-", "11-18"), "18 Nov");
+        assert_eq!(dmy_label("2026-", "11-18 12:00"), "18 Nov 12:00");
+        assert_eq!(dmy_label("2026-", "11"), "Nov");
+        assert_eq!(dmy_label("2026-11-", "08 12:00"), "8 12:00");
+        assert_eq!(dmy_label("2026-11-18 12:03:", "14.360"), "14.360");
     }
 
     #[test]

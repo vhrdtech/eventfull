@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
-use eventfull_view::ruler::{self, LabelFit, OffsetReference, RulerInput, RulerStyle};
+use eventfull_view::ruler::{self, DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
@@ -69,6 +69,7 @@ pub fn run() -> Res<()> {
                     data: NO_SPANS,
                     idle: NO_SPANS,
                     reference: OffsetReference::CursorElseStart,
+                    date: DateStyle::default(),
                 };
                 let (median, slowest) = time(&axis, &input, &fit);
                 worst = worst.max(median);
@@ -95,6 +96,7 @@ pub fn run() -> Res<()> {
         data: &data,
         idle: &idle,
         reference: OffsetReference::CursorElseStart,
+        date: DateStyle::default(),
     };
     let (median, slowest) = time(&axis, &input, &LabelFit { orientation: Orientation::Horizontal, width: &width });
     println!("true time, 100 000 idle and data stretches: {median:.3}/{slowest:.3}");

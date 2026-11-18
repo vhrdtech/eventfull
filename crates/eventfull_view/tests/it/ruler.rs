@@ -4,8 +4,8 @@ use std::cell::Cell;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
-    self, APPROX, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput, RulerLabel,
-    RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, nests, tick_len,
+    self, APPROX, DateStyle, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput,
+    RulerLabel, RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, nests, tick_len,
 };
 use eventfull_view::{FOLD_ALONG_PX, FOLD_STRETCH_MAX, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -65,6 +65,7 @@ fn input<'a>(
         data: NO_SPANS,
         idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
+        date: DateStyle::Iso,
     }
 }
 
@@ -82,7 +83,7 @@ fn texts(l: &[RulerLabel]) -> Vec<&str> {
 
 /// A wall text read back: "2026-11-18 12:03:14.452 820", or "84:03" on a clock without a calendar.
 fn parse_wall(text: &str, g: &Grid, calendar: bool) -> Instant {
-    let text = text.trim_start_matches(APPROX).replace(THIN_SPACE, "");
+    let text = text.trim_start_matches(APPROX).replace([THIN_SPACE, '\u{202F}'], "");
     let (neg, text) = match text.strip_prefix(MINUS) {
         Some(t) => (true, t.to_owned()),
         None => (false, text),
@@ -250,6 +251,90 @@ fn long_windows_read_dates() {
 
 fn clock_free() -> Clock {
     clock(ClockOrigin::Free, 1_000_000_000, 1)
+}
+
+/// A day-month-year wall text read back as ISO: the prefix and the label joined, then "18 Nov 2026 12:03" as
+/// "2026-11-18 12:03".
+fn dmy_to_iso(prefix: &str, label: &str) -> String {
+    let joined = match prefix.chars().last() {
+        None => label.to_owned(),
+        Some(':' | '.' | ' ' | THIN_SPACE) => format!("{prefix}{label}"),
+        Some(_) => format!("{prefix} {label}"),
+    };
+    let lead = if joined.starts_with(APPROX) { "~" } else { "" };
+    let (mut y, mut m, mut d, mut time) = (None, None, None, None);
+    for tok in joined.trim_start_matches(APPROX).split(' ') {
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        if let Some(i) = months.iter().position(|x| *x == tok) {
+            m = Some(i + 1);
+        } else if tok.contains(':') {
+            time = Some(tok.to_owned());
+        } else if tok.starts_with(MINUS) || tok.chars().count() > 2 {
+            y = Some(tok.to_owned());
+        } else {
+            d = Some(tok.parse::<u32>().expect("a day"));
+        }
+    }
+    let mut out = format!("{lead}{}", y.expect("a year"));
+    if let Some(m) = m {
+        out.push_str(&format!("-{m:02}"));
+    }
+    if let Some(d) = d {
+        out.push_str(&format!("-{d:02}"));
+    }
+    if let Some(t) = time {
+        out.push_str(&format!(" {t}"));
+    }
+    out
+}
+
+/// O1: dates read "18 Nov 2026" by default, in the head and in day, month and year labels; ISO is the setting's
+/// other value. Over random windows each label read back names its tick.
+#[test]
+fn dates_read_day_month_year_by_default() {
+    let clock = utc();
+    let f = fit(Orientation::Horizontal);
+    let mut inp = plain(&clock);
+    inp.date = DateStyle::default();
+    let day = 86_400.0;
+    for (span_s, prefix, sample) in [
+        (40.0 * day, "2026", "21 Nov"),
+        (0.18, "18 Nov 2026 12:03:", "14.000"),
+        (365.0 * day, "", "16 Feb 2027"),
+        (100.0 * 365.25 * day, "", "2000"),
+    ] {
+        let l = ruler::layout(&axis(0, span_s, 2000.0), &inp, &f);
+        assert_eq!(l.prefix, prefix, "{span_s} s");
+        assert!(texts(&walls(&l)).contains(&sample), "{span_s} s: {:?}", texts(&walls(&l)));
+    }
+    let mut cur = inp;
+    cur.cursor = Some(Tick(BASE + 452_837_400));
+    let l = ruler::layout(&axis(0, 40.0 * day, 2000.0), &cur, &f);
+    assert_eq!(l.cursor.map(|c| c.text).as_deref(), Some("18 Nov 2026 12:03:14.452\u{2009}837\u{2009}400"));
+    let mut rng = 0x2545_f491_u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for i in 0..4000 {
+        let span_s = 10f64.powf(-6.0 + 15.0 * next());
+        let a = axis((next() * 86_400e9) as i64, span_s, 200.0 + 2000.0 * next());
+        let o = if i % 2 == 0 {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        };
+        let l = ruler::layout(&a, &inp, &fit(o));
+        let w = walls(&l);
+        assert!(!w.is_empty());
+        for x in w.iter().filter(|x| !x.edge) {
+            let t = parse_wall(&dmy_to_iso(&l.prefix, &x.text), a.grid(), true);
+            let at = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            assert!((at - x.along).abs() < 1e-3, "{:?} + {:?} reads {at}, drawn at {}", l.prefix, x.text, x.along);
+        }
+    }
 }
 
 /// N3: between a day and a month the calendar steps 2, 5, 10 and 15 days from each month's first; 120 days over

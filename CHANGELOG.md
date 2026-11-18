@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ViewState::offset_reference`: offsets from the cursor else the window start, always the window start, or a pinned tick (S26, TL-47).
 - `eventfull_timeline::ruler`: the ruler's painter in both orientations, the A B C switch, the second clock's comb (TL-47).
 - `eventfull_view::Spans`: idle and data stretches sorted and apart, found by bisection each frame (TL-50).
+- `ruler::DateStyle` (S29): dates read "18 Nov 2026" by default, ISO 8601 as the other value (TL-47).
 - Gallery page Ruler: the ruler live with its switches, pan, zoom, cursor, selection, idle and device comb (TL-47).
 
 ### Changed
