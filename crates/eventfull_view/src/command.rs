@@ -41,76 +41,96 @@ pub struct CommandSpec {
     pub args: &'static [(&'static str, ArgKind)],
 }
 
-/// Every view command, in palette order.
-pub const COMMANDS: &[CommandSpec] = &[
-    CommandSpec { id: "view.fit_all", title: "Fit all", args: &[] },
-    CommandSpec {
-        id: "view.zoom_to_selection",
-        title: "Zoom to selection",
-        args: &[],
-    },
-    CommandSpec { id: "view.zoom_in", title: "Zoom in", args: &[] },
-    CommandSpec { id: "view.zoom_out", title: "Zoom out", args: &[] },
-    CommandSpec {
-        id: "view.go_to",
-        title: "Go to tick",
-        args: &[("tick", ArgKind::Tick)],
-    },
-    CommandSpec {
-        id: "view.pin",
-        title: "Pin view to its own range",
-        args: &[("pinned", ArgKind::Bool)],
-    },
-    CommandSpec { id: "nav.next_item", title: "Next item", args: &[] },
-    CommandSpec { id: "nav.previous_item", title: "Previous item", args: &[] },
-    CommandSpec { id: "select.clear", title: "Clear selection", args: &[] },
-    CommandSpec {
-        id: "rows.pin_matching",
-        title: "Pin rows matching",
-        args: &[("pattern", ArgKind::Text)],
-    },
-    CommandSpec { id: "rows.unpin_all", title: "Unpin all rows", args: &[] },
-    CommandSpec {
-        id: "rows.hide",
-        title: "Hide row",
-        args: &[("track", ArgKind::Track)],
-    },
-    CommandSpec {
-        id: "rows.show",
-        title: "Show row",
-        args: &[("track", ArgKind::Track)],
-    },
-    CommandSpec {
-        id: "rows.fold",
-        title: "Fold group",
-        args: &[("group", ArgKind::Group)],
-    },
-    CommandSpec {
-        id: "rows.unfold",
-        title: "Unfold group",
-        args: &[("group", ArgKind::Group)],
-    },
-];
+/// The one table of view commands: each line gives the variant, its argument, its stable id and its title, and
+/// [Command], [COMMANDS], [Command::id], [Command::args] and [Command::from_id] are all made from it.
+macro_rules! commands {
+    ($(
+        $(#[doc = $doc:literal])*
+        $variant:ident $( ( $kind:ident : $ty:ty, $arg:literal ) )? => $id:literal, $title:literal;
+    )*) => {
+        /// One view command with its arguments.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum Command {
+            $( $(#[doc = $doc])* $variant $( ($ty) )?, )*
+        }
 
-/// One view command with its arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Command {
-    FitAll,
-    ZoomToSelection,
-    ZoomIn,
-    ZoomOut,
-    GoTo(Tick),
-    PinView(bool),
-    NextItem,
-    PreviousItem,
-    ClearSelection,
+        /// Every view command, in palette order.
+        pub const COMMANDS: &[CommandSpec] = &[
+            $( CommandSpec { id: $id, title: $title, args: &[ $( ($arg, ArgKind::$kind) )? ] }, )*
+        ];
+
+        impl Command {
+            /// The stable id.
+            pub fn id(&self) -> &'static str {
+                match self {
+                    $( Command::$variant { .. } => $id, )*
+                }
+            }
+
+            /// The arguments, in the order of the command's [CommandSpec].
+            pub fn args(&self) -> Vec<CommandArg> {
+                match self {
+                    $( $( Command::$variant(v) => vec![CommandArg::$kind(v.clone())], )? )*
+                    _ => Vec::new(),
+                }
+            }
+
+            /// The command `id` with `args`.
+            pub fn from_id(id: &str, args: Vec<CommandArg>) -> Result<Command, CommandError> {
+                let mut args = args.into_iter();
+                let cmd = match id {
+                    $( $id => commands!(@build $variant, args $(, $kind)?).ok_or(CommandError::Arguments { id: $id })?, )*
+                    _ => return Err(CommandError::UnknownId(id.to_owned())),
+                };
+                Ok(cmd)
+            }
+        }
+    };
+    (@build $variant:ident, $args:ident) => {
+        match $args.next() {
+            None => Some(Command::$variant),
+            Some(_) => None,
+        }
+    };
+    (@build $variant:ident, $args:ident, $kind:ident) => {
+        match ($args.next(), $args.next()) {
+            (Some(CommandArg::$kind(v)), None) => Some(Command::$variant(v)),
+            _ => None,
+        }
+    };
+}
+
+commands! {
+    /// Fits everything the view's tracks cover.
+    FitAll => "view.fit_all", "Fit all";
+    /// Fits the selected range and items.
+    ZoomToSelection => "view.zoom_to_selection", "Zoom to selection";
+    /// Zooms in by one step about the middle.
+    ZoomIn => "view.zoom_in", "Zoom in";
+    /// Zooms out by one step about the middle.
+    ZoomOut => "view.zoom_out", "Zoom out";
+    /// Puts the cursor on a tick and centres the window there.
+    GoTo(Tick: Tick, "tick") => "view.go_to", "Go to tick";
+    /// Pins the view to its own range, or unpins it.
+    PinView(Bool: bool, "pinned") => "view.pin", "Pin view to its own range";
+    /// Selects the next item from the cursor.
+    NextItem => "nav.next_item", "Next item";
+    /// Selects the previous item from the cursor.
+    PreviousItem => "nav.previous_item", "Previous item";
+    /// Clears the selection.
+    ClearSelection => "select.clear", "Clear selection";
     /// Pins every row whose readable path, joined by `.`, contains the pattern.
-    PinRowsMatching(String),
-    UnpinAllRows,
-    HideRow(TrackId),
-    ShowRow(TrackId),
-    Fold(GroupKeyOwned),
-    Unfold(GroupKeyOwned),
+    PinRowsMatching(Text: String, "pattern") => "rows.pin_matching", "Pin rows matching";
+    /// Unpins every row.
+    UnpinAllRows => "rows.unpin_all", "Unpin all rows";
+    /// Hides a track's row.
+    HideRow(Track: TrackId, "track") => "rows.hide", "Hide row";
+    /// Shows a hidden track's row again.
+    ShowRow(Track: TrackId, "track") => "rows.show", "Show row";
+    /// Folds a group.
+    Fold(Group: GroupKeyOwned, "group") => "rows.fold", "Fold group";
+    /// Unfolds a group.
+    Unfold(Group: GroupKeyOwned, "group") => "rows.unfold", "Unfold group";
 }
 
 /// Which way to step.
@@ -175,70 +195,6 @@ impl core::error::Error for CommandError {
 impl From<WindowError> for CommandError {
     fn from(e: WindowError) -> CommandError {
         CommandError::Window(e)
-    }
-}
-
-impl Command {
-    /// The stable id.
-    pub fn id(&self) -> &'static str {
-        match self {
-            Command::FitAll => "view.fit_all",
-            Command::ZoomToSelection => "view.zoom_to_selection",
-            Command::ZoomIn => "view.zoom_in",
-            Command::ZoomOut => "view.zoom_out",
-            Command::GoTo(_) => "view.go_to",
-            Command::PinView(_) => "view.pin",
-            Command::NextItem => "nav.next_item",
-            Command::PreviousItem => "nav.previous_item",
-            Command::ClearSelection => "select.clear",
-            Command::PinRowsMatching(_) => "rows.pin_matching",
-            Command::UnpinAllRows => "rows.unpin_all",
-            Command::HideRow(_) => "rows.hide",
-            Command::ShowRow(_) => "rows.show",
-            Command::Fold(_) => "rows.fold",
-            Command::Unfold(_) => "rows.unfold",
-        }
-    }
-
-    /// The arguments, in the order of the command's [CommandSpec].
-    pub fn args(&self) -> Vec<CommandArg> {
-        match self {
-            Command::GoTo(t) => vec![CommandArg::Tick(*t)],
-            Command::PinView(b) => vec![CommandArg::Bool(*b)],
-            Command::PinRowsMatching(p) => vec![CommandArg::Text(p.clone())],
-            Command::HideRow(t) | Command::ShowRow(t) => vec![CommandArg::Track(*t)],
-            Command::Fold(g) | Command::Unfold(g) => vec![CommandArg::Group(g.clone())],
-            _ => Vec::new(),
-        }
-    }
-
-    /// The command `id` with `args`.
-    pub fn from_id(id: &str, args: Vec<CommandArg>) -> Result<Command, CommandError> {
-        let spec = COMMANDS.iter().find(|s| s.id == id).ok_or_else(|| CommandError::UnknownId(id.to_owned()))?;
-        let bad = || CommandError::Arguments { id: spec.id };
-        let mut args = args.into_iter();
-        let cmd = match (spec.id, args.next()) {
-            ("view.fit_all", None) => Command::FitAll,
-            ("view.zoom_to_selection", None) => Command::ZoomToSelection,
-            ("view.zoom_in", None) => Command::ZoomIn,
-            ("view.zoom_out", None) => Command::ZoomOut,
-            ("view.go_to", Some(CommandArg::Tick(t))) => Command::GoTo(t),
-            ("view.pin", Some(CommandArg::Bool(b))) => Command::PinView(b),
-            ("nav.next_item", None) => Command::NextItem,
-            ("nav.previous_item", None) => Command::PreviousItem,
-            ("select.clear", None) => Command::ClearSelection,
-            ("rows.pin_matching", Some(CommandArg::Text(p))) => Command::PinRowsMatching(p),
-            ("rows.unpin_all", None) => Command::UnpinAllRows,
-            ("rows.hide", Some(CommandArg::Track(t))) => Command::HideRow(t),
-            ("rows.show", Some(CommandArg::Track(t))) => Command::ShowRow(t),
-            ("rows.fold", Some(CommandArg::Group(g))) => Command::Fold(g),
-            ("rows.unfold", Some(CommandArg::Group(g))) => Command::Unfold(g),
-            _ => return Err(bad()),
-        };
-        match args.next() {
-            None => Ok(cmd),
-            Some(_) => Err(bad()),
-        }
     }
 }
 
