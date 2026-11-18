@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `RulerLayout::wall_level`, the rung the wall labels step by (TL-64).
 - `eventfull_view::events`: an event row's layout from store segments, merge rule, errors' pass, labels (TL-42, TL-43, TL-44).
+- `eventfull_timeline::events`: the event row's painter, both orientations; frame 2 snapshots (TL-42, TL-44).
 
 ### Fixed
 

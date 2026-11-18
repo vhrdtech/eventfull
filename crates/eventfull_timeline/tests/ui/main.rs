@@ -9,6 +9,7 @@
 
 mod app;
 mod bugs;
+mod events;
 mod hooks;
 mod pan_zoom;
 mod rendering;

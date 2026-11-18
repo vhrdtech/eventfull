@@ -1,0 +1,209 @@
+//! The event row's painter (E3, frame 2): draws an [EventRow] with time across or down.
+//!
+//! The layout answers along the axis and across the row; this module turns both into screen points by
+//! [Orientation], so one painter serves both. Glyphs turn with the axis: a diamond stays a diamond, a bar runs along
+//! time. Text never turns.
+
+use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use eventfull_view::Orientation;
+use eventfull_view::events::{BIN_PX, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
+
+use crate::frame::Frame;
+use crate::theme::{CATEGORIES, Colors, Theme};
+
+/// Between a label line's text and the next line, in points.
+const LINE_GAP_PX: f32 = 3.0;
+/// The gap between two histogram bars, in points.
+const BIN_GAP_PX: f64 = 0.4;
+/// Opacity of a histogram group's fill behind its bars.
+const HISTOGRAM_FILL_ALPHA: f32 = 0.7;
+/// Opacity of a normal group's bars.
+const BAR_ALPHA: f32 = 0.55;
+/// Opacity of an error group's bars.
+const ERROR_BAR_ALPHA: f32 = 0.95;
+/// A histogram's end ticks reach this share of the band from its foot.
+const END_TICK_SHARE: f32 = 0.65;
+/// The most a block's shade reaches, at full level.
+const BLOCK_ALPHA_MAX: f32 = 0.55;
+/// The spacing of a hatch's lines, in points.
+const HATCH_STEP_PX: f32 = 4.0;
+/// The warning strip on a glyph's top edge, in points.
+const WARN_STRIP_PX: f32 = 2.0;
+/// Opacity of the backing under a count inside a group.
+const BACKING_ALPHA: f32 = 0.85;
+/// The backing reaches this far past its text, in points.
+const BACKING_PAD_PX: f32 = 2.0;
+/// The stroke of a histogram's foot and ends, in points.
+const HISTOGRAM_LINE_PX: f32 = 1.0;
+
+/// The height of a label line, for the layout's `line_px`.
+pub fn line_px(theme: &Theme) -> f64 {
+    f64::from(theme.sizes.text_label_px + LINE_GAP_PX)
+}
+
+/// The width of a label in the theme's label font, for the layout's `width`.
+pub fn label_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str) -> f64 + 'a {
+    move |text: &str| f64::from(painter.layout_no_wrap(text.to_owned(), theme.label_font(), Color32::PLACEHOLDER).size().x)
+}
+
+/// The stroke and fill of `m`.
+fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
+    match (m.severity, m.category) {
+        (Severity::Error, _) => (c.error, c.error_bg),
+        (_, None) => (c.ink2, c.stripe),
+        (Severity::Warning, Some(_)) => (c.warn, c.warn_bg),
+        (Severity::Normal, Some(k)) => {
+            let k = usize::from(k) % CATEGORIES;
+            (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
+        }
+    }
+}
+
+/// Paints `row` over `body`, whose length along the axis and thickness across are the layout's.
+pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &EventRow) {
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    let f = Frame { rect: body, o, k: 1.0 };
+    let band = (row.band.0 as f32, row.band.1 as f32);
+    for m in &row.marks {
+        match &m.glyph {
+            Glyph::Instant { half_px } => diamond(&painter, &f, theme, m, *half_px as f32, band),
+            Glyph::Span => span(&painter, &f, theme, m, band),
+            Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
+        }
+    }
+    if let Some(at) = row.truncated_at {
+        let r = f.rect(at, f.len(), band.0, band.1);
+        painter.rect_filled(r, CornerRadius::ZERO, theme.colors.stripe);
+        hatch(&painter, r, theme.colors.ink4);
+    }
+    for l in &row.labels {
+        label(&painter, &f, theme, l);
+    }
+}
+
+fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
+    let (fg, _) = colours(&theme.colors, m);
+    let c = f.pt((m.along0 + m.along1) / 2.0, (band.0 + band.1) / 2.0);
+    let pts = vec![
+        c + egui::vec2(0.0, -half),
+        c + egui::vec2(half, 0.0),
+        c + egui::vec2(0.0, half),
+        c + egui::vec2(-half, 0.0),
+    ];
+    painter.add(Shape::convex_polygon(pts, fg, Stroke::new(theme.sizes.hairline_px, fg)));
+}
+
+fn span(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, band: (f32, f32)) {
+    let (fg, bg) = colours(&theme.colors, m);
+    let fill = if m.severity == Severity::Error { fg } else { bg };
+    let r = f.rect(m.along0, m.along1, band.0, band.1);
+    let radius = CornerRadius::same(theme.sizes.corner_px as u8);
+    painter.rect(r, radius, fill, Stroke::new(theme.sizes.hairline_px, fg), StrokeKind::Inside);
+    if m.severity == Severity::Warning {
+        painter.rect_filled(f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), CornerRadius::ZERO, theme.colors.warn);
+    }
+}
+
+/// The part of the band from its foot reaching `share` of it: the bottom with time across, the left with time down.
+fn from_foot(f: &Frame, along0: f64, along1: f64, band: (f32, f32), share: f32) -> Rect {
+    let h = (band.1 - band.0) * share;
+    match f.o {
+        Orientation::Horizontal => f.rect(along0, along1, band.1 - h, band.1),
+        Orientation::Vertical => f.rect(along0, along1, band.0, band.0 + h),
+    }
+}
+
+fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, band: (f32, f32)) {
+    let (fg, bg) = colours(&theme.colors, m);
+    let r = f.rect(m.along0, m.along1, band.0, band.1);
+    let line = Stroke::new(theme.sizes.hairline_px, fg);
+    match g.shape {
+        GroupShape::Solid => {
+            painter.rect_filled(from_foot(f, m.along0, m.along1, band, g.level as f32), CornerRadius::ZERO, fg);
+        }
+        GroupShape::Histogram => histogram(painter, f, (fg, bg), m, g, band),
+        GroupShape::Block => {
+            painter.rect_filled(r, CornerRadius::same(1), fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
+            painter.rect_stroke(r, CornerRadius::same(1), line, StrokeKind::Inside);
+        }
+        GroupShape::Hatched => {
+            painter.rect_filled(r, CornerRadius::same(1), bg);
+            hatch(painter, r, fg);
+            painter.rect_stroke(r, CornerRadius::same(1), line, StrokeKind::Inside);
+        }
+    }
+    if m.severity == Severity::Warning {
+        painter.rect_filled(f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), CornerRadius::ZERO, theme.colors.warn);
+    }
+}
+
+/// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a
+/// faint fill, with the group's extent marked on its foot and at both ends.
+fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, g: &GroupMark, band: (f32, f32)) {
+    painter.rect_filled(
+        f.rect(m.along0, m.along1, band.0, band.1),
+        CornerRadius::ZERO,
+        bg.gamma_multiply(HISTOGRAM_FILL_ALPHA),
+    );
+    let alpha = if m.severity == Severity::Error {
+        ERROR_BAR_ALPHA
+    } else {
+        BAR_ALPHA
+    };
+    let bar = fg.gamma_multiply(alpha);
+    let mut at = m.along0;
+    for share in &g.bins {
+        if *share > 0.0 {
+            let end = (at + BIN_PX - BIN_GAP_PX).min(m.along1);
+            painter.rect_filled(from_foot(f, at, end, band, *share as f32), CornerRadius::ZERO, bar);
+        }
+        at += BIN_PX;
+    }
+    let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
+    let foot = from_foot(f, m.along0, m.along1, band, 1.0);
+    let ends = from_foot(f, m.along0, m.along1, band, END_TICK_SHARE);
+    let (a, b) = match f.o {
+        Orientation::Horizontal => (
+            (foot.left_bottom(), foot.right_bottom()),
+            [(ends.left_top(), ends.left_bottom()), (ends.right_top(), ends.right_bottom())],
+        ),
+        Orientation::Vertical => (
+            (foot.left_top(), foot.left_bottom()),
+            [(ends.left_top(), ends.right_top()), (ends.left_bottom(), ends.right_bottom())],
+        ),
+    };
+    painter.line_segment([a.0, a.1], stroke);
+    for (p, q) in b {
+        painter.line_segment([p, q], stroke);
+    }
+}
+
+/// Lines at 45 degrees every [HATCH_STEP_PX] across `r`.
+fn hatch(painter: &Painter, r: Rect, colour: Color32) {
+    let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+    let stroke = Stroke::new(1.0, colour);
+    let mut t = -r.height();
+    while t < r.width() {
+        let a = Pos2::new(r.left() + t, r.bottom());
+        p.line_segment([a, a + egui::vec2(r.height(), -r.height())], stroke);
+        t += HATCH_STEP_PX;
+    }
+}
+
+fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) {
+    let c = &theme.colors;
+    let colour = match (l.severity, l.kind, l.inside) {
+        (Severity::Error, LabelKind::Item, true) => c.on_accent,
+        (Severity::Error, ..) => c.error,
+        (_, LabelKind::Count, _) => c.ink,
+        (_, LabelKind::Item, true) => c.ink,
+        (_, LabelKind::Item, false) => c.ink2,
+    };
+    let r = f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32);
+    // a count over its bars, and an error's label over the glyphs it passes, read on a backing
+    let over = (l.inside && l.kind == LabelKind::Count) || (l.severity == Severity::Error && !l.inside);
+    if l.backed || over {
+        painter.rect_filled(r.expand(BACKING_PAD_PX), CornerRadius::same(2), c.bg.gamma_multiply(BACKING_ALPHA));
+    }
+    painter.text(r.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
+}

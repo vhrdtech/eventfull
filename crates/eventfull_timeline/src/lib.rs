@@ -3,6 +3,7 @@
 //! Inspired by: <https://github.com/EmbarkStudios/puffin.git>
 
 pub mod colorizer;
+pub mod events;
 mod frame;
 pub mod ruler;
 pub mod series;
