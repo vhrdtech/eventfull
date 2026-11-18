@@ -10,6 +10,7 @@
 //! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
 //! - nodes: 1600 `EventReads::node` over 10 M items per frame, as a zoomed-out row asks them.
 //! - segments: `EventReads::segments` of 10 M items at windows that give 160 and 1600 segments per frame.
+//! - zoom: `EventReads::segments` of a 10 M item busy bus at 1, 1/100 and 1/10 000 of the run, 1600 columns.
 //! - residency: `EventReads::residency` of 10 M items in 160 and 1600 columns, and `residency_version`.
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
@@ -82,13 +83,18 @@ fn open(root: &std::path::Path, session: u64) -> Res<Store> {
 
 /// A run of `tracks` events tracks in `store`, chunk 4096.
 fn begin(store: &Store, tracks: u32) -> Res<(StoreWriter, Vec<EventsWriter>)> {
+    begin_defs(store, (1..=tracks).map(def).collect())
+}
+
+/// A run of the events tracks `defs` in `store`, chunk 4096.
+fn begin_defs(store: &Store, defs: Vec<TrackDefOwned>) -> Res<(StoreWriter, Vec<EventsWriter>)> {
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     o.chunk_bytes = 4 << 20;
     let mut w = store.begin_run(&record(), o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
-    let handles = (1..=tracks).map(|n| w.add_events_track(&def(n))).collect::<Result<_, _>>()?;
+    let handles = defs.iter().map(|d| w.add_events_track(d)).collect::<Result<_, _>>()?;
     Ok((w, handles))
 }
 
@@ -461,6 +467,88 @@ fn segments(scratch: &str) -> Res<()> {
     Ok(())
 }
 
+/// Items of the zoom case.
+const ZOOM_ITEMS: i64 = 10_000_000;
+/// Columns of the zoom case: a row's width in pixels.
+const ZOOM_COLUMNS: u64 = 1600;
+
+/// A busy CAN bus as spans of 1 ns ticks: bursts of 5 to 19 frames of 260 us, back to back with short gaps, a burst
+/// every 2 ms on average (exponential gaps); one frame in 20 000 flagged.
+fn can_bursts(h: &mut EventsWriter, n: i64) -> Res<()> {
+    let mut rng = crate::data::Rng::new(11);
+    let frame = 260_000i64;
+    let mut t = 0i64;
+    let mut i = 0i64;
+    while i < n {
+        let burst = 5 + (rng.unit() * 15.0) as i64;
+        for _ in 0..burst.min(n - i) {
+            let flags = u32::from(i % 20_000 == 0);
+            h.push(Tick(t), Tick(t + frame), flags, &[])?;
+            t += frame + (frame as f64 * (0.05 + 0.75 * rng.unit())) as i64;
+            i += 1;
+        }
+        t += rng.exponential(2e6);
+    }
+    Ok(())
+}
+
+/// The segments of a 10 M item busy bus over the whole run, a hundredth and a ten-thousandth of it, at [ZOOM_COLUMNS]
+/// columns: reads kept across frames, as a view keeps them, and new reads per frame, with overview and strict checks.
+fn zoom(scratch: &str) -> Res<()> {
+    let n = ZOOM_ITEMS;
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let mut spans = def(1);
+    spans.kind = TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
+    let id = eventfull_store::describe::track_def_id(&spans);
+    let (mut w, mut hs) = begin_defs(&store, vec![spans])?;
+    can_bursts(hs.first_mut().ok_or("a track")?, n)?;
+    drop(hs);
+    let done = w.finish()?;
+    let path = done.dir.events();
+    let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        zoom_frames(&r, id, n, checks)?;
+    }
+    Ok(())
+}
+
+/// The frames of [zoom] with `checks`.
+fn zoom_frames(r: &ChainReader<eventfull_store::PieceFiles>, id: eventfull_core::TrackId, n: i64, checks: ChunkChecks) -> Res<()> {
+    let kept = r.event_reads(id)?.with_checks(checks);
+    let (first, last) = kept.extent().ok_or("an empty track")?;
+    println!(
+        "== segments of {n} bus frames over {:.0} s, {ZOOM_COLUMNS} columns, {checks:?} checks",
+        (last - first) as f64 / 1e9
+    );
+    for zoom in [1i64, 100, 10_000] {
+        let len = (last - first) / zoom;
+        // a window a third of the way in, so its edges fall inside chunks
+        let from = if zoom == 1 { first } else { first + (last - first) / 3 };
+        let range = TickSpan::new(Tick(from), Tick(from + len)).ok_or("a span")?;
+        let window = (len as u64).div_ceil(ZOOM_COLUMNS);
+        let frame = |reads: &eventfull_store::EventReads<'_>| -> Res<u64> {
+            let mut k = 0u64;
+            for s in reads.segments(range, window)? {
+                k += s?.count();
+            }
+            Ok(k)
+        };
+        let items = frame(&kept)?;
+        let segments = kept.segments(range, window)?.count();
+        let (kept_ns, kept_best) = timed(FRAMES, || frame(&kept))?;
+        let (new_ns, new_best) = timed(20, || frame(&r.event_reads(id)?.with_checks(checks)))?;
+        println!(
+            " 1/{zoom:<6} {items:>9} items, {segments:>5} segments: reads kept {:7.3} ms (best {:6.3}), new reads {:7.3} ms (best {:6.3}) per frame",
+            kept_ns / 1e6,
+            kept_best / 1e6,
+            new_ns / 1e6,
+            new_best / 1e6
+        );
+    }
+    Ok(())
+}
+
 /// The residency of 10 M items in 160 and 1600 columns, as a row's thin strip asks it each frame: new reads per frame
 /// from a snapshot whose cache holds 64 chunks, and from a finished run whose reads hold 64 and verified half; then the
 /// version a view compares each frame.
@@ -590,7 +678,7 @@ fn timeline(scratch: &str) -> Res<()> {
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let only = std::env::var("CASE").ok();
     type Case = fn(&str) -> Res<()>;
-    let cases: [(&str, Case); 8] = [
+    let cases: [(&str, Case); 9] = [
         ("newest", newest),
         ("sealed20", sealed_20),
         ("iter", iter_past_budget),
@@ -598,6 +686,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         ("timeline", timeline),
         ("nodes", nodes),
         ("segments", segments),
+        ("zoom", zoom),
         ("residency", residency),
     ];
     for (name, f) in cases {
