@@ -328,6 +328,7 @@ fn take_chunk(tracks: &mut BTreeMap<TrackId, Followed>, loc: &Arc<PieceLoc>, off
         first_tick: e.first_tick,
         last_tick: e.last_tick,
         latest_end: e.latest_end,
+        flags: None,
     });
     t.version += 1;
 }

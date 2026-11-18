@@ -276,6 +276,7 @@ impl EventTrack {
             first_tick,
             last_tick,
             latest_end,
+            flags: Some(flags.iter().fold(0, |a, f| a | f)),
         })
     }
 }

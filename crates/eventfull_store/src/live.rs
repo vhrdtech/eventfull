@@ -68,6 +68,8 @@ pub struct ChunkLoc {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
+    /// The OR of its items' flags, when known without reading the chunk: a writer knows it, a follower doesn't.
+    pub flags: Option<u32>,
 }
 
 impl ChunkLoc {
@@ -168,6 +170,7 @@ impl ChunkList {
                 first_tick: c.first_tick,
                 last_tick: c.last_tick,
                 latest_end: c.latest_end,
+                flags: c.flags,
             })
             .collect();
         let d = Arc::new(Directory::new(track, entries)?);
@@ -988,6 +991,7 @@ mod tests {
             first_tick,
             last_tick: first_tick,
             latest_end,
+            flags: None,
         }
     }
 

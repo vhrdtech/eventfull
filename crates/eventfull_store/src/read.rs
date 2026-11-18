@@ -560,10 +560,38 @@ impl<P: PieceSources> ChainReader<P> {
                 first_tick: c.first_tick,
                 last_tick: c.last_tick,
                 latest_end: c.latest_end,
+                flags: None,
             })
             .collect();
-        let d = Arc::new(Directory::new(track, entries)?);
+        let d = Arc::new(Directory::new(track, self.chunk_flags(track, entries))?);
         Ok(Arc::clone(lock().entry(track).or_insert(d)))
+    }
+
+    /// `entries` of events track `track` with the OR of each chunk's flags where whole level-0 nodes of the item tree
+    /// cover the chunk exactly; the others left unknown. A tree that doesn't read leaves them all unknown: a query
+    /// reads the chunks instead.
+    fn chunk_flags(&self, track: TrackId, mut entries: Vec<Entry>) -> Vec<Entry> {
+        let Some(end) = entries.last().map(|e| e.first_item.saturating_add(e.count)) else {
+            return entries;
+        };
+        let Ok(tree) = self.event_tree(track, 0, 0..end) else {
+            return entries;
+        };
+        let mut nodes = tree.nodes.iter().filter(|n| n.level == 0).peekable();
+        for e in &mut entries {
+            let e_end = e.first_item.saturating_add(e.count);
+            while nodes.next_if(|n| n.first_item < e.first_item).is_some() {}
+            let mut at = e.first_item;
+            let mut flags = 0u32;
+            while at < e_end
+                && let Some(n) = nodes.next_if(|n| n.first_item == at && n.first_item.saturating_add(n.items) <= e_end)
+            {
+                flags |= n.node.flags;
+                at = n.first_item.saturating_add(n.items);
+            }
+            e.flags = (at == e_end).then_some(flags);
+        }
+        entries
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

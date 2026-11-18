@@ -76,6 +76,8 @@ pub(crate) struct Entry {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
+    /// The OR of its items' flags, when the directory knows it without reading the chunk
+    pub flags: Option<u32>,
 }
 
 impl Entry {
@@ -781,7 +783,9 @@ impl<'a> EventReads<'a> {
     }
 
     /// The summary of items `ordinals` as one tree node (first and last start, flags OR, latest end), from group
-    /// headers and the group flag ORs where a whole group is inside; None when no item is held there.
+    /// headers and the group flag ORs where a whole group is inside; None when no item is held there. A whole chunk
+    /// inside is taken from the directory and not read when the directory knows its flags (a writer's chunks, or
+    /// chunks whole level-0 nodes of the item tree cover): its damage shows to the queries that read it.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         let mut acc: Option<EventNode> = None;
         let mut merge = |n: EventNode| match acc.as_mut() {
@@ -796,12 +800,16 @@ impl<'a> EventReads<'a> {
             }
             let from = (ordinals.start.max(e.first_item) - e.first_item) as usize;
             let to = (ordinals.end.min(e.end_item()) - e.first_item) as usize;
-            // the head's count equals the entry's: `to` is within the chunk
-            let c = self.chunk(ci)?;
-            let t = c.times();
             if from == 0 && to as u64 == e.count {
-                // flags need the chunk: its groups' ORs
-                let flags = (0..t.starts().group_count()).fold(0, |f, g| f | t.group_flags(g));
+                // flags from the directory, else from the chunk: its groups' ORs
+                let flags = match e.flags {
+                    Some(f) => f,
+                    None => {
+                        let c = self.chunk(ci)?;
+                        let t = c.times();
+                        (0..t.starts().group_count()).fold(0, |f, g| f | t.group_flags(g))
+                    }
+                };
                 merge(EventNode {
                     first_tick: e.first_tick,
                     last_tick: e.last_tick,
@@ -810,6 +818,9 @@ impl<'a> EventReads<'a> {
                 });
                 continue;
             }
+            // the head's count equals the entry's: `to` is within the chunk
+            let c = self.chunk(ci)?;
+            let t = c.times();
             let mut i = from;
             while i < to {
                 let g = i / GROUP;
@@ -1127,8 +1138,23 @@ mod tests {
             item: None,
             label: "rx".into(),
             repeat: ww_tape::TrackRepeat::Stream,
-            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
         }
+    }
+
+    /// The flags of item `i` of [run_with]'s track.
+    fn flag_of(i: i64) -> u32 {
+        if i % 97 == 0 { 1 << (i % 5) } else { 0 }
+    }
+
+    /// The summary of items `range` of [run_with]'s track, item by item.
+    fn naive_node(range: Range<u64>) -> EventSummary {
+        let item = |i: u64| EventNode::item(i as i64 * 10, i as i64 * 10, flag_of(i as i64));
+        let mut n = item(range.start);
+        for i in range.start + 1..range.end {
+            n.merge(&item(i));
+        }
+        n.into()
     }
 
     /// A finished run of one track: 2 chunks of 100 items, starts 0, 10, ...
@@ -1158,7 +1184,7 @@ mod tests {
         w.add_clock(&c).expect("clock");
         let mut ev = w.add_events_track(&def()).expect("track");
         for i in 0..items {
-            ev.push(Tick(i * 10), Tick(i * 10), 0, &[i as u8]).expect("push");
+            ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[i as u8]).expect("push");
         }
         drop(ev);
         let done = w.finish().expect("finish");
@@ -1408,6 +1434,44 @@ mod tests {
         let c = snap(&live).reads(Arc::clone(&cache)).expect("reads");
         assert!(!Arc::ptr_eq(a.directory(), c.directory()), "a chunk sealed since");
         assert_eq!(c.directory().entries.len(), 3);
+        drop(ev);
+        w.finish().expect("finish");
+    }
+
+    /// A node over whole chunks takes their flags from the directory: only the chunks at its edges are read, from a
+    /// chain (flags from the item tree's level-0 nodes) and from a snapshot (flags from the writer) (CORE-79).
+    #[test]
+    fn a_wide_node_reads_only_its_edge_chunks() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run_with(root.path(), 2048, 4 * 2048);
+        let id = crate::describe::track_def_id(&def());
+        let reads = r.event_reads(id).expect("reads");
+        assert!(reads.dir.entries.iter().all(|e| e.flags.is_some()), "level-0 nodes tile every chunk");
+        assert_eq!(reads.node(100..8000).expect("node"), Some(naive_node(100..8000)));
+        assert_eq!(reads.parses(), 2, "the edge chunks alone");
+        let reads = r.event_reads(id).expect("reads");
+        assert_eq!(reads.node(0..8192).expect("node"), Some(naive_node(0..8192)));
+        assert_eq!(reads.parses(), 0, "whole chunks only");
+
+        let live_root = tempfile::tempdir().expect("scratch");
+        let mut o = RunOptions::deterministic();
+        o.chunk_items = 2048;
+        o.window = 0;
+        let rec = r.described().run.clone().expect("a run record");
+        let mut w = RunWriter::create(live_root.path(), &rec, o).expect("create");
+        let c =
+            Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
+        w.add_clock(&c).expect("clock");
+        let mut ev = w.add_events_track(&def()).expect("track");
+        for i in 0..4 * 2048 + 10 {
+            ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[]).expect("push");
+        }
+        let cache = crate::ChunkCache::new(1 << 20, crate::OpenFiles::new(core::num::NonZeroUsize::MIN));
+        let snap = w.live().snapshot();
+        let reads = snap.tracks.get(&id).expect("the track").reads(Arc::clone(&cache)).expect("reads");
+        assert_eq!(reads.node(100..8200).expect("node"), Some(naive_node(100..8200)), "into the open items");
+        assert_eq!(cache.checks(), 1, "the first chunk alone: the open items are in memory");
+        drop((reads, snap));
         drop(ev);
         w.finish().expect("finish");
     }
