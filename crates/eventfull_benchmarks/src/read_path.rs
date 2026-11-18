@@ -1,0 +1,380 @@
+//! The store's read path, timed: what a widget pays per frame to read a live run, and what a timeline read pays per
+//! item.
+//!
+//! - newest: reads of the newest 2000 items of a track from a new snapshot per frame, through
+//!   `TrackSnapshot::items` and through `TrackSnapshot::reads`, split into the open chunk's items and sealed ones.
+//! - sealed 20: a read of 20 sealed items from a new snapshot per frame at 16 KiB, 140 KiB and 1 MiB chunks.
+//! - iter past budget: `EventReads::iter_items` with a parse budget of 0, per item.
+//! - snapshots: `LiveRun::snapshot` after each track took 1000 items, with N busy tracks, as a widget at 60 Hz
+//!   would take it; dropping the last snapshot first, or holding it.
+//! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
+//!
+//! Chunk caches are warm: a frame after the first reads no file.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Instant;
+
+use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
+use eventfull_store::{ChainReader, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use exact_units::Magnitude;
+use shrink_wrap::prelude::UNib32;
+use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
+use ww_version::{FullVersionOwned, VersionOwned};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Ticks between items.
+const STEP: i64 = 100;
+/// Items a frame reads, the newest.
+const NEWEST: u64 = 2000;
+/// Frames each timed case runs.
+const FRAMES: usize = 200;
+
+fn record() -> RunRecordOwned {
+    RunRecordOwned {
+        producer: ProducerOwned {
+            id: "bench".into(),
+            version: FullVersionOwned::new("eventfull_benchmarks".into(), VersionOwned::new(0, 1, 0)),
+            git_sha: "0".into(),
+        },
+        settings: None,
+        inputs: vec![],
+        covers: None,
+        application: None,
+    }
+}
+
+fn def(n: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        number: UNib32(n),
+        key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),
+        clock: UNib32(1),
+        dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
+        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
+        bundle: vec![],
+        path: vec![UNib32(1)],
+        keys: vec![],
+        item: None,
+        label: "rx".into(),
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+    }
+}
+
+fn id(n: u32) -> TrackId {
+    eventfull_store::describe::track_def_id(&def(n))
+}
+
+fn open(root: &std::path::Path, session: u64) -> Res<Store> {
+    Ok(Store::open(
+        StoreRoots::one(root),
+        StoreOptions { session: Some(session), ..StoreOptions::deterministic() },
+    )?)
+}
+
+/// A run of `tracks` events tracks in `store`, chunk 4096.
+fn begin(store: &Store, tracks: u32) -> Res<(StoreWriter, Vec<EventsWriter>)> {
+    let mut o = RunOptions::deterministic();
+    o.chunk_items = 4096;
+    o.chunk_bytes = 4 << 20;
+    let mut w = store.begin_run(&record(), o)?;
+    let rate = Rate::new(Magnitude::pow10(9));
+    w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
+    let handles = (1..=tracks).map(|n| w.add_events_track(&def(n))).collect::<Result<_, _>>()?;
+    Ok((w, handles))
+}
+
+/// Random bytes payloads are cut from, so chunks hold as many bytes as their payloads (lz4 finds nothing).
+fn noise() -> &'static [u8] {
+    static NOISE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    NOISE.get_or_init(|| {
+        let mut rng = crate::data::Rng::new(5);
+        (0..1 << 20).map(|_| rng.next_u64() as u8).collect()
+    })
+}
+
+/// Items `from..to`, each with `payload` random bytes.
+fn push(h: &mut EventsWriter, from: i64, to: i64, payload: usize) -> Res<()> {
+    let noise = noise();
+    for i in from..to {
+        let at = (i as usize * 7919) % (noise.len() - payload);
+        h.push(Tick(i * STEP), Tick(i * STEP), 0, &noise[at..at + payload])?;
+    }
+    Ok(())
+}
+
+/// Mean and best of `frames` timings of `f`, ns.
+fn timed(frames: usize, mut f: impl FnMut() -> Res<u64>) -> Res<(f64, f64)> {
+    let mut sum = 0f64;
+    let mut best = f64::MAX;
+    let mut acc = 0u64;
+    for _ in 0..frames {
+        let t = Instant::now();
+        acc = acc.wrapping_add(f()?);
+        let ns = t.elapsed().as_nanos() as f64;
+        sum += ns;
+        best = best.min(ns);
+    }
+    std::hint::black_box(acc);
+    Ok((sum / frames as f64, best))
+}
+
+fn span(from: u64, to: u64) -> Res<TickSpan> {
+    TickSpan::new(Tick(from as i64 * STEP), Tick(to as i64 * STEP)).ok_or_else(|| "a span".into())
+}
+
+/// Newest 2000 items from a new snapshot per frame, ns per item: through `items` and `reads`, from the open chunk
+/// and from sealed chunks.
+fn newest(scratch: &str) -> Res<()> {
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let (mut w, mut hs) = begin(&store, 1)?;
+    let h = hs.first_mut().ok_or("a track")?;
+    // 97 chunks sealed, the rest open
+    let n: u64 = 97 * 4096 + 2500;
+    push(h, 0, n as i64, 8)?;
+    let live = w.live();
+    let cache = Arc::clone(store.cache());
+    let snap = live.snapshot();
+    let t = snap.tracks.values().next().ok_or("a track")?;
+    let (sealed, open) = (t.sealed_items(), t.open.len() as u64);
+    println!("== newest {NEWEST} items from a new snapshot per frame: {sealed} sealed, {open} open, payload 8 B, chunk 4096");
+    let parts = [
+        ("open", n - open, n - open + NEWEST.min(open)),
+        ("sealed", sealed - NEWEST, sealed),
+        ("newest", n - NEWEST, n),
+    ];
+    for (name, from, to) in parts {
+        let range = span(from, to)?;
+        let items = timed(FRAMES, || {
+            let snap = live.snapshot();
+            let t = snap.tracks.values().next().ok_or("a track")?;
+            Ok(t.items(Some(range), &cache)?.items.len() as u64)
+        })?;
+        let reads = timed(FRAMES, || {
+            let snap = live.snapshot();
+            let t = snap.tracks.values().next().ok_or("a track")?;
+            let r = t.reads(Arc::clone(&cache))?;
+            let mut k = 0u64;
+            for i in r.iter_items(from..to) {
+                k += i?.payload.len() as u64;
+            }
+            Ok(k)
+        })?;
+        let per = (to - from) as f64;
+        println!(
+            "{name:<7} {:>5} items: items() {:7.1} ns/item (best {:6.1}), reads().iter_items {:7.1} ns/item (best {:6.1})",
+            to - from,
+            items.0 / per,
+            items.1 / per,
+            reads.0 / per,
+            reads.1 / per
+        );
+    }
+    drop(hs);
+    w.finish()?;
+    Ok(())
+}
+
+/// A read of 20 sealed items from a new snapshot per frame, by chunk size.
+fn sealed_20(scratch: &str) -> Res<()> {
+    println!("== 20 sealed items from a new snapshot per frame, by chunk bytes (chunk 4096 items)");
+    for payload in [6usize, 33, 254] {
+        let dir = tempfile::tempdir_in(scratch)?;
+        let store = open(dir.path(), 1)?;
+        let (mut w, mut hs) = begin(&store, 1)?;
+        let h = hs.first_mut().ok_or("a track")?;
+        push(h, 0, 8 * 4096 + 100, payload)?;
+        let live = w.live();
+        let cache = Arc::clone(store.cache());
+        let snap = live.snapshot();
+        let t = snap.tracks.values().next().ok_or("a track")?;
+        let len = t.sealed.iter().nth(3).ok_or("chunk 3")?.len;
+        let from = 3 * 4096 + 2000;
+        let range = span(from, from + 20)?;
+        let items = timed(FRAMES, || {
+            let snap = live.snapshot();
+            let t = snap.tracks.values().next().ok_or("a track")?;
+            Ok(t.items(Some(range), &cache)?.items.len() as u64)
+        })?;
+        let reads = timed(FRAMES, || {
+            let snap = live.snapshot();
+            let t = snap.tracks.values().next().ok_or("a track")?;
+            let r = t.reads(Arc::clone(&cache))?;
+            let mut k = 0u64;
+            for o in from..from + 20 {
+                k += r.get(o)?.map_or(0, |i| i.payload.len() as u64 + 1);
+            }
+            Ok(k)
+        })?;
+        println!(
+            "chunk {:>7} B: items() {:8.2} us (best {:8.2}), reads().get x20 {:8.2} us (best {:8.2})",
+            len,
+            items.0 / 1e3,
+            items.1 / 1e3,
+            reads.0 / 1e3,
+            reads.1 / 1e3
+        );
+        drop(hs);
+        w.finish()?;
+    }
+    Ok(())
+}
+
+/// `iter_items` on a finished run with a parse budget of 0 against the default, ns per item.
+fn iter_past_budget(scratch: &str) -> Res<()> {
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let (mut w, mut hs) = begin(&store, 1)?;
+    let n = 40 * 4096;
+    push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
+    drop(hs);
+    let done = w.finish()?;
+    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let span = 20_000u64;
+    let walk = |budget: Option<usize>| -> Res<f64> {
+        let (mean, _) = timed(3, || {
+            let reads = r.event_reads(id(1))?;
+            let reads = match budget {
+                Some(b) => reads.with_budget(b),
+                None => reads,
+            };
+            let mut k = 0u64;
+            for i in reads.iter_items(0..span) {
+                k += i?.start as u64;
+            }
+            Ok(k)
+        })?;
+        Ok(mean / span as f64)
+    };
+    let (kept, none) = (walk(None)?, walk(Some(0))?);
+    println!("== iter_items over {span} items of a finished run: default budget {kept:.1} ns/item, budget 0 {none:.1} ns/item");
+    Ok(())
+}
+
+/// `LiveRun::snapshot` with `tracks` busy tracks, each taking 1000 items between snapshots: us per track.
+fn snapshots(scratch: &str) -> Res<()> {
+    println!("== snapshots with N busy tracks, 1000 items (payload 8 B) per track between snapshots, chunk 4096");
+    for tracks in [16u32, 64, 256] {
+        for hold in [false, true] {
+            let dir = tempfile::tempdir_in(scratch)?;
+            let store = open(dir.path(), 1)?;
+            let (mut w, mut hs) = begin(&store, tracks)?;
+            let live = w.live();
+            let mut last = None;
+            let mut sum = 0f64;
+            let mut max = 0f64;
+            let frames = 60usize;
+            for f in 0..frames {
+                for h in &mut hs {
+                    push(h, f as i64 * 1000, (f as i64 + 1) * 1000, 8)?;
+                }
+                if !hold {
+                    drop(last.take());
+                }
+                let t = Instant::now();
+                let s = live.snapshot();
+                let ns = t.elapsed().as_nanos() as f64 / f64::from(tracks);
+                std::hint::black_box(&s);
+                last = Some(s);
+                sum += ns;
+                max = max.max(ns);
+            }
+            drop(last);
+            println!(
+                "tracks {tracks:>3}, last snapshot {}: {:6.2} us per track (max {:6.2}), {:7.1} us per frame",
+                if hold { "held   " } else { "dropped" },
+                sum / frames as f64 / 1e3,
+                max / 1e3,
+                sum / frames as f64 * f64::from(tracks) / 1e3
+            );
+            drop(hs);
+            w.finish()?;
+        }
+    }
+    Ok(())
+}
+
+/// Read `cursor` to its end: items and ns per item.
+fn drain(mut cursor: Cursor) -> Res<(u64, f64)> {
+    let t0 = Instant::now();
+    let step = NonZeroUsize::new(4096).ok_or("4096")?;
+    let mut n = 0u64;
+    while let Some(b) = cursor.next_batch(step)? {
+        n += b.items.len() as u64;
+        std::hint::black_box(&b);
+    }
+    Ok((n, t0.elapsed().as_nanos() as f64 / n.max(1) as f64))
+}
+
+/// A timeline cursor per item, on a live run and a finished one, against `EventReads`.
+fn timeline(scratch: &str) -> Res<()> {
+    let n = 250 * 4096i64;
+    println!("== timeline read of {n} items, payload 8 B, chunk 4096");
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let (mut w, mut hs) = begin(&store, 1)?;
+    push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
+    let row = |name: &str, store: &Store| -> Res<()> {
+        let track = store.timeline()?.track(id(1))?;
+        let best = (0..3).map(|_| drain(track.cursor(None)?)).collect::<Res<Vec<_>>>()?;
+        let (items, ns) = best.iter().copied().fold((0, f64::MAX), |a, b| (b.0, a.1.min(b.1)));
+        println!("{name:<9} cursor: {items} items, {ns:6.1} ns/item");
+        Ok(())
+    };
+    store.set_current(w.dir().id())?;
+    row("live", &store)?;
+    let live = w.live();
+    let snap = live.snapshot();
+    let t = snap.tracks.values().next().ok_or("a track")?;
+    let reads = t.reads(Arc::clone(store.cache()))?;
+    let end = reads.end_ordinal();
+    let (iter, _) = timed(3, || {
+        let mut k = 0u64;
+        for i in reads.iter_items(0..end) {
+            k += i?.payload.len() as u64;
+        }
+        Ok(k)
+    })?;
+    let (scan, _) = timed(3, || {
+        let mut k = 0u64;
+        reads.scan(0..end, false, |b| {
+            k += b.starts.len() as u64;
+            core::ops::ControlFlow::Continue(())
+        })?;
+        Ok(k)
+    })?;
+    println!(
+        "live      EventReads: iter_items {:6.1} ns/item, scan {:6.2} ns/item",
+        iter / end as f64,
+        scan / end as f64
+    );
+    drop(reads);
+    drop(snap);
+    drop(hs);
+    let run = w.dir().id();
+    w.finish()?;
+    store.set_current(run)?;
+    row("finished", &store)?;
+    Ok(())
+}
+
+pub(crate) fn run(scratch: &str) -> Res<()> {
+    let only = std::env::var("CASE").ok();
+    type Case = fn(&str) -> Res<()>;
+    let cases: [(&str, Case); 5] = [
+        ("newest", newest),
+        ("sealed20", sealed_20),
+        ("iter", iter_past_budget),
+        ("snapshots", snapshots),
+        ("timeline", timeline),
+    ];
+    for (name, f) in cases {
+        if only.as_deref().is_none_or(|o| o == name) {
+            f(scratch)?;
+        }
+    }
+    Ok(())
+}

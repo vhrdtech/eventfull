@@ -22,6 +22,7 @@ mod codec;
 mod data;
 mod event_reads;
 mod live;
+mod read_path;
 mod render;
 mod series_ingest;
 mod simd;
@@ -376,6 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
+        Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {
