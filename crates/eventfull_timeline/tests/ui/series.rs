@@ -10,12 +10,12 @@ use std::sync::OnceLock;
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, non_finite_run};
+use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, RangeRule, SeriesRowInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 /// The header cell, along a horizontal row and above a vertical one.
@@ -46,6 +46,24 @@ fn phase() -> &'static Track {
 fn mic() -> &'static Track {
     static RUN: OnceLock<Track> = OnceLock::new();
     RUN.get_or_init(|| open(frame4_mic_run().expect("frame 4's microphone run")))
+}
+
+/// The growing track opened on its first half by `rule` and refreshed on the whole run.
+fn grown(rule: RangeRule) -> Track {
+    let [first, whole] = growing_runs().expect("the growing runs");
+    let mut t = SeriesTrack::open_with(first.chain(), first.track(), rule).expect("a series track");
+    t.refresh(whole.chain()).expect("a refresh");
+    (whole, t)
+}
+
+fn grown_fixed() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| grown(RangeRule::Fixed))
+}
+
+fn grown_widened() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| grown(RangeRule::Widen))
 }
 
 fn non_finite() -> &'static Track {
@@ -98,8 +116,8 @@ const PANELS: [Panel; 4] = [
     },
 ];
 
-/// Panels past frame 4: samples that are not finite numbers, zoomed out and in.
-const OFF_RANGE_PANELS: [Panel; 2] = [
+/// Panels past frame 4: samples that are not finite numbers, zoomed out and in; a growing track past its range.
+const OFF_RANGE_PANELS: [Panel; 4] = [
     Panel {
         caption: "NaN and infinities: counted, marked at the lane's edge",
         track: non_finite,
@@ -114,6 +132,22 @@ const OFF_RANGE_PANELS: [Panel; 2] = [
         name: "v",
         unit: "V",
         window_s: (4.99, 0.02),
+        channels: Channels::Overlay,
+    },
+    Panel {
+        caption: "Growing past its range, fixed: clipped and marked",
+        track: grown_fixed,
+        name: "v",
+        unit: "V",
+        window_s: (0.0, 20.0),
+        channels: Channels::Overlay,
+    },
+    Panel {
+        caption: "Growing past its range, widen: marked where it widened",
+        track: grown_widened,
+        name: "v",
+        unit: "V",
+        window_s: (0.0, 20.0),
         channels: Channels::Overlay,
     },
 ];

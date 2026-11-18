@@ -20,11 +20,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesWriter::restart(tick, scale)`: a new stretch after a gap at another scale, in one step (CORE-36).
 - `eventfull_timeline::series`: the series row's painter and value axis, both orientations; frame 4 snapshots (TL-45).
 - `eventfull_benchmarks series-row`: a series row over 10 h of three 48 kHz channels at five zooms (TL-45).
+- `SeriesTrack::refresh` and `RangeRule`: a growing track's range widens with a mark, or stays fixed (TL-45).
 
 ### Fixed
 
 - A series row's columns are fixed sets of samples, so a pan never changes an envelope (TL-45).
 - Series rows leave NaN and infinite samples out of envelopes, lines and ranges; they are counted and marked (TL-45).
+- A series lane clips what it draws; samples past its range are marked at its edge, never drawn in another lane (TL-45).
 
 ## [0.12.27] - 2026-11-19
 

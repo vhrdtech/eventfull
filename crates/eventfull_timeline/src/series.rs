@@ -3,8 +3,8 @@
 //! The layout answers along the axis and across the row; [Frame] turns both into screen points by [Orientation]. An
 //! envelope is a band of min-max strokes a point wide with its mean as a line; zoomed in, a line through the samples
 //! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; a
-//! rescaled stretch is named by a pill. Samples a lane cannot draw (NaN, infinities) are a bar inside its edge with
-//! their count. The value axis is painted in the row's head ([paint_value_axis]).
+//! rescaled stretch is named by a pill, and so is a growing track's range where it widened. Each lane clips what it
+//! draws; samples it cannot draw (NaN, infinities, values past its range) are a bar inside its edge with their count. The value axis is painted in the row's head ([paint_value_axis]).
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 use eventfull_view::Orientation;
@@ -54,11 +54,22 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
             dashed(&painter, f.pt(0.0, zero.across as f32), f.pt(f.len(), zero.across as f32), theme.colors.grid);
         }
     }
+    // values past a lane's range are drawn up to its edge, never into the next lane
+    let lane = |k: usize| {
+        let clip = row.lanes.get(k).map_or(body, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32));
+        painter.with_clip_rect(clip.intersect(painter.clip_rect()))
+    };
     for e in &row.envelopes {
-        envelope(&painter, &f, colour(theme, e.channel), e, if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA });
+        envelope(
+            &lane(e.lane),
+            &f,
+            colour(theme, e.channel),
+            e,
+            if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA },
+        );
     }
     for t in &row.traces {
-        trace(&painter, &f, theme, t, row.dots);
+        trace(&lane(t.lane), &f, theme, t, row.dots);
     }
     for (i, m) in row.marks.iter().enumerate() {
         // its text reaches to the next mark on the same edge, or the row's end
@@ -91,6 +102,14 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
             Orientation::Vertical => thick,
         } - 2.0 * PILL_INSET_PX;
         pill(&painter, &f, theme, p.along, &p.texts, room);
+    }
+    for (i, w) in row.widenings.iter().enumerate() {
+        dashed(&painter, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
+        let room = match o {
+            Orientation::Horizontal => (row.widenings.get(i + 1).map_or(f.len(), |q| q.along) - w.along) as f32,
+            Orientation::Vertical => thick,
+        } - 2.0 * PILL_INSET_PX;
+        pill(&painter, &f, theme, w.along, &w.texts, room);
     }
     if let Some(at) = row.truncated_at {
         painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);

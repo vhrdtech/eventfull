@@ -1,11 +1,12 @@
-//! The series row page (frame 4, its Zoomed out, Zoomed in, Change of scale and N channels panels): the channels
-//! switch changes every row, the pointer pans and zooms one panel alone, and every row is read whole.
+//! The series row page (frame 4, its Zoomed out, Zoomed in, Change of scale and N channels panels, then panels of
+//! NaN and of a track grown past its range): the channels switch changes every row, the range switch the grown
+//! track, the pointer pans and zooms one panel alone, and every row is read whole.
 
 use egui::{Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_gallery::{Orientation, Settings};
 
-use crate::panel::{H, drag_back, label, span_s, window};
+use crate::panel::{H, drag_back, label, scroll_on, span_s, window};
 use crate::{WINDOW, gallery};
 
 /// The panels' names in their status lines, in order.
@@ -48,7 +49,7 @@ fn the_channels_switch_applies_to_every_row() {
     for o in Orientation::ALL {
         let mut h = page(o);
         assert!(
-            readout(&h).starts_with("series row · channels as drawn · laid out 4 of 4 · "),
+            readout(&h).starts_with("series row · channels as drawn · range widen · laid out "),
             "{o:?}: {}",
             readout(&h)
         );
@@ -104,5 +105,28 @@ fn ctrl_wheel_zooms_one_panel_alone() {
         let after = (status(&h, "out"), status(&h, "lanes"));
         assert!(span_s(&after.0) < span_s(&before.0), "{o:?}: zoomed in: {} to {}", before.0, after.0);
         assert_eq!(window(&after.1), window(&before.1), "{o:?}: the lanes panel stayed");
+    }
+}
+
+/// The last two panels, scrolled to: NaN and infinities marked, and the grown track widened or marked past its range
+/// as the range switch says.
+#[test]
+fn the_range_switch_decides_the_grown_track() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        let over = on_panel(&h, "Zoomed out: envelope from summaries", o);
+        scroll_on(&mut h, over, o);
+        let nan = status(&h, "nan");
+        assert!(nan.contains(" · marked 1 over, 1 under, 2 NaN"), "{o:?}: {nan}");
+        let grown = status(&h, "grown");
+        assert!(grown.ends_with(" · marked 1 widened"), "{o:?}: {grown}");
+        h.get_by_label("fixed").click();
+        h.run_steps(2);
+        assert!(readout(&h).starts_with("series row · channels as drawn · range fixed · "), "{o:?}: {}", readout(&h));
+        let grown = status(&h, "grown");
+        assert!(
+            grown.contains(" over, ") && grown.contains(" under") && !grown.contains("widened"),
+            "{o:?}: {grown}"
+        );
     }
 }

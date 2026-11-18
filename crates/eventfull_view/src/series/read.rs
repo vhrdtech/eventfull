@@ -69,8 +69,10 @@ struct Acc {
     max: f64,
     sum: f64,
     n: f64,
-    /// Samples left out, by [Off] as an index.
+    /// Samples marked, by [Off] as an index: left out, or past the range.
     off: [u64; 3],
+    /// Whether nodes past the range were folded in, by [Off] as an index: their samples past it are not counted.
+    unsure: [bool; 3],
 }
 
 impl Acc {
@@ -80,6 +82,7 @@ impl Acc {
         sum: 0.0,
         n: 0.0,
         off: [0; 3],
+        unsure: [false; 3],
     };
 
     fn add(&mut self, (min, max, sum, n): (f64, f64, f64, f64)) {
@@ -89,15 +92,36 @@ impl Acc {
         self.n += n;
     }
 
-    /// Adds a sample as read: a number to the statistics, anything else to the samples left out.
-    fn sample(&mut self, x: f64) {
+    /// Adds a sample as read, `x` times `scale`: a number to the statistics, and counted where it lies past
+    /// `range`; anything else to the samples left out.
+    fn sample(&mut self, x: f64, (scale, (lo, hi)): (f64, (f64, f64))) {
         if x.is_finite() {
             self.min = self.min.min(x);
             self.max = self.max.max(x);
             self.sum += x;
             self.n += 1.0;
+            let v = x * scale;
+            if v > hi {
+                self.count(Off::Above, 1);
+            } else if v < lo {
+                self.count(Off::Below, 1);
+            }
         } else {
-            *self.off.get_mut(off_of(x) as usize).expect("an index of Off") += 1;
+            self.count(off_of(x), 1);
+        }
+    }
+
+    fn count(&mut self, off: Off, n: u64) {
+        *self.off.get_mut(off as usize).expect("an index of Off") += n;
+    }
+
+    /// The samples of kind `off` folded in: none, a count, or some not counted.
+    fn marked(&self, off: Off) -> Option<Option<u64>> {
+        let (n, unsure) = (self.off.get(off as usize).copied()?, self.unsure.get(off as usize).copied()?);
+        match (n, unsure) {
+            (_, true) => Some(None),
+            (0, false) => None,
+            (n, false) => Some(Some(n)),
         }
     }
 }
@@ -186,10 +210,13 @@ impl Grid {
 }
 
 /// Folds values into the columns of a [Grid], one run of columns per channel; a column left empty ends a run. A
-/// column is drawn at the middle of its samples along, and only within the row.
+/// column is drawn at the middle of its samples along, and only within the row. Samples past the lane's range are
+/// marked too: counted where read one by one.
 pub(super) struct Columns<'a> {
     grid: Grid,
     len_px: f64,
+    /// The lane's range, in the unit.
+    range: (f64, f64),
     along: &'a dyn Fn(u64) -> Option<f64>,
     /// The column being folded, with its first and last sample.
     at: Option<(u64, u64, u64)>,
@@ -202,10 +229,11 @@ pub(super) struct Columns<'a> {
 
 impl<'a> Columns<'a> {
     /// Columns of `grid` for `channels` channels in a row `len_px` long; `along` places a sample.
-    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>) -> Columns<'a> {
+    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>, range: (f64, f64)) -> Columns<'a> {
         Columns {
             grid,
             len_px,
+            range,
             along,
             at: None,
             acc: vec![Acc::EMPTY; channels],
@@ -219,8 +247,14 @@ impl<'a> Columns<'a> {
     pub fn add(&mut self, (first, last): (u64, u64), c: usize, stats: (f64, f64, f64, f64)) {
         let j = self.grid.of(first + (last - first) / 2);
         self.enter(j, (first, last));
+        let (lo, hi) = self.range;
         if let Some(a) = self.acc.get_mut(c) {
             a.add(stats);
+            const { assert!(Off::Above as usize == 0, "the order of Off") };
+            const { assert!(Off::Below as usize == 1, "the order of Off") };
+            let [above, below, _] = &mut a.unsure;
+            *above |= stats.1 > hi;
+            *below |= stats.0 < lo;
         }
     }
 
@@ -253,7 +287,7 @@ impl<'a> Columns<'a> {
             acc.fill(Acc::EMPTY);
             for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
                 for (s, &x) in acc.iter_mut().zip(sample) {
-                    s.sample(x);
+                    s.sample(x, (scale, self.range));
                 }
             }
             self.enter(j, (index, first + e as u64 - 1));
@@ -296,9 +330,9 @@ impl<'a> Columns<'a> {
                     // a column of no number breaks the channel's line
                     runs.push(Vec::new());
                 }
-                for (off, n) in Off::ALL.into_iter().zip(a.off) {
-                    if n > 0 {
-                        mark(marks, (off, Some(n)), along, j);
+                for off in Off::ALL {
+                    if let Some(count) = a.marked(off) {
+                        mark(marks, (off, count), along, j);
                     }
                 }
             }
@@ -341,12 +375,14 @@ pub(super) fn samples<P: PieceSources>(
 
 /// Raw sample runs as points per channel, `scale` making a count a value, `along` placing a sample by its index; a
 /// run that does not follow the one before starts a new trace. A sample that is not a finite number breaks its
-/// channel's trace and is marked instead.
+/// channel's trace and is marked instead; one past `range` is marked too. Marks are made only for samples within a
+/// row `len_px` long.
 pub(super) fn points(
     runs: &[(u64, Vec<f64>)],
     channels: usize,
-    scale: f64,
+    (scale, (lo, hi)): (f64, (f64, f64)),
     along: &dyn Fn(u64) -> Option<(f64, i64)>,
+    len_px: f64,
 ) -> (Vec<Vec<Vec<TracePoint>>>, Vec<Vec<OffRun>>) {
     let mut out: Vec<Vec<Vec<TracePoint>>> = vec![Vec::new(); channels];
     let mut marks: Vec<Vec<OffRun>> = vec![Vec::new(); channels];
@@ -360,14 +396,23 @@ pub(super) fn points(
         let mut index = *first;
         for sample in values.chunks_exact(channels.max(1)) {
             if let Some((a, tick)) = along(index) {
+                let inside = (0.0..=len_px).contains(&a);
                 for ((&v, o), m) in sample.iter().zip(&mut out).zip(&mut marks) {
                     if !v.is_finite() {
-                        mark(m, (off_of(v), Some(1)), a, index);
+                        if inside {
+                            mark(m, (off_of(v), Some(1)), a, index);
+                        }
                         if o.last().is_some_and(|t| !t.is_empty()) {
                             o.push(Vec::new());
                         }
                     } else if let Some(t) = o.last_mut() {
-                        t.push(TracePoint { along: a, value: v * scale, index, tick });
+                        let value = v * scale;
+                        if inside && value > hi {
+                            mark(m, (Off::Above, Some(1)), a, index);
+                        } else if inside && value < lo {
+                            mark(m, (Off::Below, Some(1)), a, index);
+                        }
+                        t.push(TracePoint { along: a, value, index, tick });
                     }
                 }
             }
@@ -491,10 +536,10 @@ mod tests {
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
             let along = move |i: u64| Some(a0 + (i - grid.origin) as f64 * step);
             let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
-            let mut whole = Columns::new(grid, 300.0, channels, &along);
+            let mut whole = Columns::new(grid, 300.0, channels, &along, (-1e9, 1e9));
             whole.add_samples(first, &block, channels, 0.5);
             whole.end_runs();
-            let mut one = Columns::new(grid, 300.0, channels, &along);
+            let mut one = Columns::new(grid, 300.0, channels, &along, (-1e9, 1e9));
             for (i, sample) in (first..).zip(block.chunks_exact(channels)) {
                 for (c, x) in sample.iter().enumerate() {
                     one.add((i, i), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));

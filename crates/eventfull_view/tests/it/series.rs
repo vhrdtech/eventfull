@@ -4,10 +4,11 @@
 use std::sync::OnceLock;
 
 use eventfull_datagen::series::Stretch;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, stretches_run};
+use eventfull_samples::series::{GROWING_HALF, SeriesRun, frame4_mic_run, frame4_phase_run, growing_count, stretches_run};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::series::{
-    self, Channels, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange, round_up,
+    self, Channels, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange,
+    round_up,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -185,6 +186,7 @@ fn frame4_rescale_h() {
     assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
     let ranges: Vec<String> = r.envelopes.iter().map(|e| e.map.range.text("")).collect();
     assert_eq!(ranges, ["\u{b1}1", "\u{b1}0.3"]);
+    assert!(r.marks.is_empty(), "peaks a few ulps past a round bound fit in it: {:?}", r.marks);
     // both stretches fill the lane: the tone's peaks reach the top in each
     for e in &r.envelopes {
         let top = e.columns.iter().map(|k| e.map.across(k.max)).fold(f64::INFINITY, f64::min);
@@ -259,6 +261,7 @@ fn rows_hold_their_rules_over_random_windows() {
             let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
             assert!(r.nodes_read as f64 <= (len * NODES_PER_PX_MAX).ceil() * 3.0, "{at}: {}", r.nodes_read);
             assert!(r.samples_read as f64 <= (len * RAW_SAMPLES_PER_PX_MAX).ceil() + 6.0, "{at}: {}", r.samples_read);
+            assert!(r.marks.is_empty(), "{at}: a finished run's range holds all its samples: {:?}", r.marks);
             let inside_cut = |x: f64| r.cuts.iter().any(|c| x > c.along0 + 1e-6 && x < c.along1 - 1e-6);
             for e in &r.envelopes {
                 assert!(e.columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
@@ -393,4 +396,61 @@ fn non_finite_samples_are_counted_and_marked() {
         let edge = if m.off == Off::Above { lane.across0 } else { lane.across1 };
         assert_eq!(m.across, edge, "over at the top edge, under and NaN at the bottom: {m:?}");
     }
+}
+
+/// The growing track opened on its first half by `rule`, its whole run, and the track refreshed on it.
+fn grown(rule: RangeRule) -> (SeriesRun, SeriesTrack, bool) {
+    let [first, whole] = eventfull_samples::series::growing_runs().expect("the runs");
+    let mut track = SeriesTrack::open_with(first.chain(), first.track(), rule).expect("a track");
+    assert_eq!(track.range_of(Magnitude::ratio(1, 1000)).text("V"), "\u{b1}1 V", "the first half's range");
+    let widened = track.refresh(whole.chain()).expect("a refresh");
+    (whole, track, widened)
+}
+
+/// Widen: the range takes the samples past it at the first of them, a mark there names both ranges, and nothing is
+/// marked past the range; a refresh without new samples changes nothing.
+#[test]
+fn a_growing_track_widens_its_range_where_it_grew() {
+    let (run, mut track, widened) = grown(RangeRule::Widen);
+    assert!(widened);
+    let first_past = (GROWING_HALF..).find(|&i| growing_count(i).abs() > 1000).expect("a sample past 1 V") as u64;
+    let w = track.widened().first().expect("a widening");
+    assert_eq!((w.index, w.from.text("V"), w.to.text("V")), (first_past, "\u{b1}1 V".into(), "\u{b1}3 V".into()));
+    let p = (run, track.clone());
+    let r = row(&p, &axis(p.0.clock(), 0.0, 20.0, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(tick_texts(&r), [["3 V", "0", "\u{2212}3"]]);
+    let texts: Vec<_> = r.widenings.iter().map(|m| m.texts.clone()).collect();
+    assert_eq!(texts, [["range \u{b1}1 V \u{2192} \u{b1}3 V", "\u{2192} \u{b1}3 V"]]);
+    let at = r.widenings.first().expect("a mark").along;
+    assert!((at - first_past as f64 / 20_000.0 * 1000.0).abs() < 1e-6, "{at}");
+    assert!(r.marks.is_empty(), "{:?}", r.marks);
+    assert!(!track.refresh(p.0.chain()).expect("a refresh"), "nothing new");
+    assert_eq!(track.widened().len(), 1);
+}
+
+/// Fixed: the range stays; samples past it are drawn clipped and marked at the lane's edge, counted where read one
+/// by one, not counted from summaries.
+#[test]
+fn a_fixed_range_marks_samples_past_it() {
+    let (run, track, widened) = grown(RangeRule::Fixed);
+    assert!(!widened);
+    assert!(track.widened().is_empty());
+    let p = (run, track);
+    let out = row(&p, &axis(p.0.clock(), 0.0, 20.0, 200.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert!(out.level.is_some());
+    assert_eq!(tick_texts(&out), [["1 V", "0", "\u{2212}1"]]);
+    let above: Vec<_> = out.marks.iter().filter(|m| m.off == Off::Above).collect();
+    assert!(!above.is_empty() && above.iter().all(|m| m.along0 >= 100.0 - 1.0), "{above:?}");
+    assert!(above.iter().any(|m| m.count.is_none() && m.texts == ["over"]), "from summaries: {above:?}");
+    let lane = out.lanes.first().expect("a lane");
+    assert!(out.marks.iter().all(|m| m.across == if m.off == Off::Above { lane.across0 } else { lane.across1 }));
+    let zoomed = row(&p, &axis(p.0.clock(), 11.0, 0.4, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(zoomed.level, None);
+    let window = 11_000..=11_400;
+    let want = |f: fn(i16) -> bool| window.clone().filter(|&i| f(growing_count(i))).count() as u64;
+    let count = |off: Off| zoomed.marks.iter().filter(|m| m.off == off).map(|m| m.count).sum::<Option<u64>>();
+    assert!(want(|c| c > 1000) > 0 && want(|c| c < -1000) > 0, "the window holds samples past both bounds");
+    assert_eq!(count(Off::Above), Some(want(|c| c > 1000)));
+    assert_eq!(count(Off::Below), Some(want(|c| c < -1000)));
+    assert!(zoomed.traces.iter().flat_map(|t| &t.points).any(|q| q.value > 1.0), "drawn, clipped by the painter");
 }

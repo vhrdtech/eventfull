@@ -851,7 +851,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
   `RAW_SAMPLES_PER_PX_MAX`. A column is a fixed set of samples counted from its stretch's first, so a pan never
   changes it. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
-  lane's edge (`EdgeMark`). Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
+  lane's edge (`EdgeMark`). Each lane clips what it draws and marks samples past its range. A growing track's range
+  follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
   orientations; the gallery's Series row page shows frame 4 live. Hover, the header axis as a control and
   the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,

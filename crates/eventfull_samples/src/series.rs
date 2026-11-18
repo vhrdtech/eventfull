@@ -187,6 +187,31 @@ pub fn non_finite_run() -> Result<SeriesRun, SampleError> {
     floats_run(ns_clock()?, "v", 1, 1000, &v)
 }
 
+/// Samples in each of [growing_runs]' halves.
+pub const GROWING_HALF: usize = 10_000;
+
+/// Sample `i` of [growing_runs] in counts of a millivolt: a sine of 0.9 V for [GROWING_HALF] samples, then of 2.6 V.
+pub fn growing_count(i: usize) -> i16 {
+    let amplitude = if i < GROWING_HALF { 900.0 } else { 2600.0 };
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "a sample index; counts in i16"
+    )]
+    let c = (amplitude * (i as f64 * 0.01).sin()).round() as i16;
+    c
+}
+
+/// A track `v` that grows past its range, one channel at 1 kHz in millivolts on the nanosecond clock: the run of its
+/// first [GROWING_HALF] samples, as a live track holds at first, and of all of them, as it holds later.
+pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
+    let run = |n: usize| {
+        let counts = (0..n).map(growing_count).collect();
+        stretches_run(ns_clock()?, "v", 1, 1000, &[Stretch { start_s: 0.0, per_count: (1, 1000), counts }])
+    };
+    Ok([run(GROWING_HALF)?, run(2 * GROWING_HALF)?])
+}
+
 /// Frame 4's phase currents of `seed` as `phase.current`, three channels at 48 kHz with a restart.
 pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
     stretches_run(ns_clock()?, "phase.current", PHASE_CHANNELS, PHASE_RATE_HZ, &frame4_phase(seed))

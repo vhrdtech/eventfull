@@ -149,6 +149,13 @@ impl ValueRange {
         }
     }
 
+    /// The lowest and highest values that fit in the range: its bounds, widened by [ROUND_SLACK] as rounding them
+    /// up allows.
+    pub fn fit_bounds(&self) -> (f64, f64) {
+        let (lo, hi) = (self.lo.value(), self.hi.value());
+        (lo - lo.abs() * ROUND_SLACK, hi + hi.abs() * ROUND_SLACK)
+    }
+
     /// Whether the bounds are a value and its negation.
     pub fn symmetric(&self) -> bool {
         self.lo == self.hi.negated()

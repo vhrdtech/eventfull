@@ -1,6 +1,6 @@
 //! What the element pages' tests share: labels by their start, panel windows from status lines, drags and the wheel.
 
-use egui::{Pos2, pos2};
+use egui::{Modifiers, Pos2, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_gallery::Orientation;
 
@@ -40,4 +40,21 @@ pub fn drag_back(h: &mut H, from: Pos2, o: Orientation) {
     }
     h.drop_at(to);
     h.run_steps(3);
+}
+
+/// The wheel over `at`, scrolling the panels towards their end.
+pub fn scroll_on(h: &mut H, at: Pos2, o: Orientation) {
+    let delta = match o {
+        Orientation::Horizontal => vec2(0.0, -4000.0),
+        Orientation::Vertical => vec2(-6000.0, 0.0),
+    };
+    h.hover_at(at);
+    h.run();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(6);
 }

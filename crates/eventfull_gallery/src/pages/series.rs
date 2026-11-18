@@ -1,16 +1,17 @@
 //! The series row page (E4, frame 4): the phase currents zoomed out and zoomed in, the microphone's change of scale
 //! after a restart, and the phase currents in lanes, each a compact ruler over a series row read from a real store
-//! run. The page's switch: how channels are drawn (S5), each panel as frame 4 draws it by default. Each panel pans
-//! and zooms alone; only the panels in view are laid out.
+//! run; then two panels past frame 4: samples that are not finite numbers, and a track that grew past its range.
+//! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and how a growing
+//! track's range follows its samples. Each panel pans and zooms alone; only the panels in view are laid out.
 
 use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run};
+use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
-use eventfull_view::series::{Channels, SeriesRow, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, caption_ui, ruler_band, scroll, secs};
@@ -28,10 +29,14 @@ const ROW_V_PT: f32 = 150.0;
 /// A run and its track, opened once.
 type Track = (SeriesRun, SeriesTrack);
 
-/// Frame 4's two runs, written once per process: every page of every test gallery reads the same immutable data.
+/// The page's runs, written once per process: every page of every test gallery reads the same immutable data.
 struct Samples {
     phase: Track,
     mic: Track,
+    non_finite: Track,
+    /// The growing track opened on its first half and refreshed on the whole run, by each rule.
+    grown_widen: Track,
+    grown_fixed: Track,
 }
 
 fn samples() -> &'static Result<Samples, String> {
@@ -40,7 +45,20 @@ fn samples() -> &'static Result<Samples, String> {
         let open = |run: SeriesRun| SeriesTrack::open(run.chain(), run.track()).map(|t| (run, t)).map_err(|e| e.to_string());
         let phase = frame4_phase_run(SEED).map_err(|e| format!("frame 4's phase run: {e}"))?;
         let mic = frame4_mic_run().map_err(|e| format!("frame 4's microphone run: {e}"))?;
-        Ok(Samples { phase: open(phase)?, mic: open(mic)? })
+        let non_finite = non_finite_run().map_err(|e| format!("the run with NaN: {e}"))?;
+        let grown = |rule: RangeRule| -> Result<Track, String> {
+            let [first, whole] = growing_runs().map_err(|e| format!("the growing runs: {e}"))?;
+            let mut t = SeriesTrack::open_with(first.chain(), first.track(), rule).map_err(|e| e.to_string())?;
+            t.refresh(whole.chain()).map_err(|e| e.to_string())?;
+            Ok((whole, t))
+        };
+        Ok(Samples {
+            phase: open(phase)?,
+            mic: open(mic)?,
+            non_finite: open(non_finite)?,
+            grown_widen: grown(RangeRule::Widen)?,
+            grown_fixed: grown(RangeRule::Fixed)?,
+        })
     })
 }
 
@@ -49,13 +67,19 @@ fn samples() -> &'static Result<Samples, String> {
 enum Data {
     Phase,
     Mic,
+    NonFinite,
+    Grown,
 }
 
 impl Data {
-    fn track(self, s: &Samples) -> &Track {
-        match self {
-            Data::Phase => &s.phase,
-            Data::Mic => &s.mic,
+    /// Its track, the growing one as `rule` follows it.
+    fn track(self, s: &Samples, rule: RangeRule) -> &Track {
+        match (self, rule) {
+            (Data::Phase, _) => &s.phase,
+            (Data::Mic, _) => &s.mic,
+            (Data::NonFinite, _) => &s.non_finite,
+            (Data::Grown, RangeRule::Widen) => &s.grown_widen,
+            (Data::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
     }
 
@@ -64,6 +88,7 @@ impl Data {
         match self {
             Data::Phase => ("phase.current", "A"),
             Data::Mic => ("mic.level", ""),
+            Data::NonFinite | Data::Grown => ("v", "V"),
         }
     }
 }
@@ -71,13 +96,35 @@ impl Data {
 /// A panel of frame 4: its name, caption, run, window start and span in seconds, and channels as the frame draws them.
 type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
-/// Frame 4's panels.
-const PANELS: [PanelDef; 4] = [
+/// Frame 4's panels, then two past it.
+const PANELS: [PanelDef; 6] = [
     ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
     ("lanes", "N channels: one lane per channel", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Auto),
+    (
+        "nan",
+        "NaN and infinities: counted, marked at the lane's edge",
+        Data::NonFinite,
+        (0.0, 20.0),
+        Channels::Overlay,
+    ),
+    ("grown", "Grown past its range: the range rule decides", Data::Grown, (0.0, 20.0), Channels::Overlay),
 ];
+
+/// The page's range switch: how the growing track's range follows samples past it.
+const RANGES: [(RangeRule, &str, &str); 2] = [
+    (RangeRule::Widen, "widen", "The range widens to take them, marked where it widened (the pick)"),
+    (
+        RangeRule::Fixed,
+        "fixed",
+        "The range stays; samples past it are clipped and marked at the lane's edge",
+    ),
+];
+
+fn range_name(r: RangeRule) -> &'static str {
+    RANGES.iter().find(|x| x.0 == r).map_or("?", |x| x.1)
+}
 
 /// The page's channels switch: each panel as frame 4 draws it, or one choice for every row.
 const CHANNELS: [(Option<Channels>, &str, &str); 4] = [
@@ -124,10 +171,30 @@ impl Panel {
                 };
                 let level = r.level.map_or_else(|| "samples".to_owned(), |l| format!("level {l}"));
                 let stop = r.truncated_at.map_or_else(String::new, |a| format!(" · stopped at {a:.0} pt"));
-                format!("{lanes} · {level} · {} nodes · {} samples read{stop}", r.nodes_read, r.samples_read)
+                let marks = marks(r);
+                format!("{lanes} · {level} · {} nodes · {} samples read{marks}{stop}", r.nodes_read, r.samples_read)
             }
         };
         format!("{} · {window} · {row}", self.name)
+    }
+}
+
+/// The marks of `r` in words: " · marked 3 over, 1 NaN, 1 widened"; empty without marks.
+fn marks(r: &SeriesRow) -> String {
+    let mut parts = Vec::new();
+    for (off, word) in [(Off::Above, "over"), (Off::Below, "under"), (Off::NotANumber, "NaN")] {
+        let n = r.marks.iter().filter(|m| m.off == off).count();
+        if n > 0 {
+            parts.push(format!("{n} {word}"));
+        }
+    }
+    if !r.widenings.is_empty() {
+        parts.push(format!("{} widened", r.widenings.len()));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · marked {}", parts.join(", "))
     }
 }
 
@@ -135,6 +202,7 @@ struct SeriesPage {
     panels: Result<Vec<Panel>, String>,
     /// None: each panel as frame 4 draws it.
     channels: Option<Channels>,
+    range: RangeRule,
     /// The last pan or zoom the view refused, shown until the next succeeds.
     error: Option<WindowError>,
 }
@@ -145,14 +213,14 @@ impl SeriesPage {
             PANELS
                 .into_iter()
                 .map(|(name, caption, data, (start_s, span_s), channels)| {
-                    let clock = data.track(s).0.clock();
+                    let clock = data.track(s, RangeRule::default()).0.clock();
                     let view =
                         Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
                     Panel { name, caption, data, channels, view, row: None }
                 })
                 .collect()
         });
-        SeriesPage { panels, channels: None, error: None }
+        SeriesPage { panels, channels: None, range: RangeRule::default(), error: None }
     }
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
@@ -168,13 +236,20 @@ impl SeriesPage {
                 ui.selectable_value(&mut self.channels, c, name).on_hover_text(text);
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Range")
+                .on_hover_text("How a growing track's range follows samples past it: the last panel");
+            for (r, name, text) in RANGES {
+                ui.selectable_value(&mut self.range, r, name).on_hover_text(text);
+            }
+        });
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
         let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// The page's state in one line: "series row · channels as drawn · laid out 3 of 4 · 2 600 nodes · 144 samples
-    /// read".
+    /// The page's state in one line: "series row · channels as drawn · range widen · laid out 3 of 6 · 2 600 nodes ·
+    /// 144 samples read".
     fn readout(&self) -> String {
         let (laid, nodes, read, total) = match &self.panels {
             Ok(p) => {
@@ -185,8 +260,9 @@ impl SeriesPage {
             Err(_) => (0, 0, 0, 0),
         };
         format!(
-            "series row · channels {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read",
-            channels_name(self.channels)
+            "series row · channels {} · range {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read",
+            channels_name(self.channels),
+            range_name(self.range)
         )
     }
 
@@ -197,7 +273,7 @@ impl SeriesPage {
             Orientation::Vertical => ROW_V_PT,
         };
         let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_pt);
-        let channels = self.channels;
+        let (channels, range) = (self.channels, self.range);
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;
@@ -210,7 +286,7 @@ impl SeriesPage {
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("series-panel", k)).max_rect(ui.max_rect()));
             let channels = channels.unwrap_or(panel.channels);
-            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, samples, channels) {
+            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, samples, (channels, range)) {
                 error = Some(e);
             }
             caption_ui(ui, slot.caption, &g.theme, panel.caption, &panel.status(), g.orientation);
@@ -221,8 +297,8 @@ impl SeriesPage {
     }
 }
 
-/// Lays out and paints `panel` from `origin`: its ruler, then its row with `channels`; pans and zooms it by the
-/// pointer.
+/// Lays out and paints `panel` from `origin`: its ruler, then its row with `channels`, the growing track by `range`;
+/// pans and zooms it by the pointer.
 fn show_panel(
     ui: &Ui,
     g: &Globals,
@@ -230,7 +306,7 @@ fn show_panel(
     bands: &Bands,
     panel: &mut Panel,
     samples: &Samples,
-    channels: Channels,
+    (channels, range): (Channels, RangeRule),
 ) -> Result<(), WindowError> {
     let Ok(view) = panel.view.as_mut() else {
         return Ok(());
@@ -240,7 +316,7 @@ fn show_panel(
         return Ok(());
     };
     let (o, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
-    let (run, track) = panel.data.track(samples);
+    let (run, track) = panel.data.track(samples, range);
     let input = SeriesRowInput {
         axis: &band.axis,
         clock: &band.clock,

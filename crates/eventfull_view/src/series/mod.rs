@@ -18,6 +18,7 @@
 //! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the row, higher values
 //! up a horizontal row and to the right in a vertical one; a painter maps both by [Orientation].
 
+mod range;
 mod read;
 mod scale;
 
@@ -32,6 +33,7 @@ use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
 use crate::axis::{Orientation, TimeAxis};
 use crate::ruler::fmt_hz;
 
+pub use range::{RangeRule, Widening};
 pub use scale::{ROUND_SLACK, ROUND_TENTHS, Round, ValueMap, ValueRange, round_up};
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
@@ -126,12 +128,22 @@ pub struct SeriesTrack {
     channels: usize,
     levels: Vec<(u8, u64)>,
     ranges: Vec<(Magnitude, ValueRange)>,
+    rule: RangeRule,
+    /// Samples before this one are in [Self::ranges].
+    seen: u64,
+    widened: Vec<Widening>,
 }
 
 impl SeriesTrack {
     /// Opens series track `track` of `chain`: its stretches, levels, and a value range per scale from its top
-    /// summary level, or the element's whole range where it keeps no summaries.
+    /// summary level, or the element's whole range where it keeps no summaries; the range follows new samples by
+    /// [RangeRule::default].
     pub fn open<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<SeriesTrack, SeriesRowError> {
+        SeriesTrack::open_with(chain, track, RangeRule::default())
+    }
+
+    /// [Self::open], the range following new samples by `rule`.
+    pub fn open_with<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule) -> Result<SeriesTrack, SeriesRowError> {
         let def = chain.described().track_by_id(track).ok_or(SeriesRowError::NotSeries)?;
         let TrackKindOwned::Series(s) = &def.kind else {
             return Err(SeriesRowError::NotSeries);
@@ -147,7 +159,7 @@ impl SeriesTrack {
         let mut extents: Vec<(Magnitude, f64, f64)> = Vec::new();
         for st in timeline.stretches() {
             let (lo, hi) = match levels.len().checked_sub(1) {
-                Some(top) => stretch_extent(chain, (track, element), st, (&levels, top))?,
+                Some(top) => stretch_extent(chain, (track, element), st, st.first_item..st.end_item, (&levels, top))?,
                 None => element_extent(element, st.grid.scale.to_f64()),
             };
             match extents.iter_mut().find(|(m, ..)| *m == st.grid.scale) {
@@ -159,7 +171,18 @@ impl SeriesTrack {
             }
         }
         let ranges = extents.into_iter().map(|(m, lo, hi)| (m, ValueRange::around(lo, hi))).collect();
-        Ok(SeriesTrack { track, timeline, element, channels, levels, ranges })
+        let seen = timeline.stretches().last().map_or(0, |s| s.end_item);
+        Ok(SeriesTrack {
+            track,
+            timeline,
+            element,
+            channels,
+            levels,
+            ranges,
+            rule,
+            seen,
+            widened: Vec::new(),
+        })
     }
 
     /// The track.
@@ -189,17 +212,18 @@ impl SeriesTrack {
     }
 }
 
-/// The lowest minimum and highest maximum over every channel of stretch `s`, in the unit, finite samples only: from its nodes at summary
-/// level `levels[top]`, the level below at its ends, and its samples under level 0.
+/// The lowest minimum and highest maximum over every channel of samples `part` of stretch `s`, in the unit, finite
+/// samples only: from its nodes at summary level `levels[top]`, the level below at its ends, and its samples under
+/// level 0.
 fn stretch_extent<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, element): (TrackId, Element),
     s: &ww_tape::SeriesStretch,
+    part: Range<u64>,
     (levels, top): (&[(u8, u64)], usize),
 ) -> Result<(f64, f64), StoreError> {
-    let all = s.first_item..s.end_item;
     let mut pieces = read::Pieces::default();
-    read::pieces(chain, track, (levels, top), all.clone(), &all, &mut pieces)?;
+    read::pieces(chain, track, (levels, top), part, &(s.first_item..s.end_item), &mut pieces)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |a: f64, b: f64| {
         if a <= b {
@@ -343,9 +367,9 @@ pub struct Trace {
 /// What a mark at a lane's edge stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Off {
-    /// Samples above the lane's range: positive infinity.
+    /// Samples above the lane's range, positive infinity among them.
     Above,
-    /// Samples below it: negative infinity.
+    /// Samples below it, negative infinity among them.
     Below,
     /// Samples that are not a number.
     NotANumber,
@@ -394,6 +418,15 @@ pub fn edge_texts(off: Off, count: Option<u64>) -> Vec<String> {
     }
 }
 
+/// Where a growing track's range widened: at its first sample past the range before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeMark {
+    /// Along the axis.
+    pub along: f64,
+    /// Its texts, longest first: "range ±1 V → ±3 V", "→ ±3 V".
+    pub texts: Vec<String>,
+}
+
 /// A restart: no samples between its last sample before and its first after, along the axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cut {
@@ -426,8 +459,11 @@ pub struct SeriesRow {
     pub traces: Vec<Trace>,
     /// Whether each sample of a trace gets a dot.
     pub dots: bool,
-    /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line.
+    /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line, and
+    /// values past the lane's range, drawn clipped.
     pub marks: Vec<EdgeMark>,
+    /// Where a growing track's range widened ([RangeRule::Widen]).
+    pub widenings: Vec<RangeMark>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
     /// Stretches named.
@@ -577,7 +613,8 @@ pub fn layout<P: PieceSources>(
             let r = reads.clip_raw(v.range.clone(), &at);
             let runs = read::samples(chain, track.track, track.element, r)?;
             reads.took_raw(runs.iter().map(|(_, v)| v.len() / track.channels.max(1)).sum());
-            let (traces, marks) = read::points(&runs, track.channels, s.grid.scale.to_f64(), &at);
+            let range = track.range_of(s.grid.scale);
+            let (traces, marks) = read::points(&runs, track.channels, (s.grid.scale.to_f64(), range.fit_bounds()), &at, axis.len_px());
             row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
             for (c, traces) in traces.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
@@ -590,6 +627,21 @@ pub fn layout<P: PieceSources>(
     row.samples_read = reads.samples;
     let stop = reads.stop;
     row.cuts = cuts(&track.timeline, &along, axis.len_px(), visible.first().map(|v| v.stretch));
+    for w in &track.widened {
+        let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
+            continue;
+        };
+        let Some(a) = read::tick(s, period, w.index).map(along) else {
+            continue;
+        };
+        if (0.0..=axis.len_px()).contains(&a) {
+            let to = w.to.text(input.unit);
+            row.widenings.push(RangeMark {
+                along: a,
+                texts: vec![format!("range {} \u{2192} {to}", w.from.text(input.unit)), format!("\u{2192} {to}")],
+            });
+        }
+    }
     if track.ranges.len() > 1 {
         let (tn, td) = input.clock.ticks_per_second().parts();
         let rate = fmt_hz(i128::from(pn) * i128::from(td), i128::from(pd) * i128::from(tn));
@@ -703,7 +755,8 @@ fn fold_stretch<P: PieceSources>(
     let channels = track.channels.max(1);
     let grid = read::Grid { origin: s.first_item, per };
     let along = |i: u64| at(i).map(|(a, _)| a);
-    let mut cols = read::Columns::new(grid, len_px, track.channels, &along);
+    let values = track.range_of(s.grid.scale);
+    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, values.fit_bounds());
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
     let mut pieces = read::Pieces::default();
