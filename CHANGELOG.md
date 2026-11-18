@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.10] - 2026-11-18
+
 ### Added
 
 - `VerdictTable`, `Verdict`, `ChunkVerdict`, `Backing` and `Store::verdicts`: chunk verdicts, one table per run root and process (CORE-79).
