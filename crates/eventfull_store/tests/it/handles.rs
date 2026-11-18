@@ -299,10 +299,16 @@ fn fast(number: u32) -> TrackDefOwned {
     }
 }
 
-/// Files this process holds open now.
+/// Files this process holds open now under `dir`: the test's own, whatever other tests of the binary hold open at
+/// the same time.
 #[cfg(target_os = "linux")]
-fn open_files() -> usize {
-    std::fs::read_dir("/proc/self/fd").expect("fd list").count()
+fn open_files(dir: &std::path::Path) -> usize {
+    let dir = dir.canonicalize().expect("the scratch folder");
+    std::fs::read_dir("/proc/self/fd")
+        .expect("fd list")
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter(|target| target.starts_with(&dir))
+        .count()
 }
 
 #[test]
@@ -312,8 +318,6 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.cut.bytes = 4 << 20;
-    #[cfg(target_os = "linux")]
-    let before = open_files();
     let mut w = RunWriter::create(root.path(), &common::run_record(54), o).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut slow_handles = Vec::new();
@@ -331,6 +335,11 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
         );
     }
     assert!(slow_handles.iter().all(|h| !h.has_own_chain()) && fast_handles.iter().all(|h| h.has_own_chain()));
+    // files another test of the binary holds open meanwhile, which are not the writer's
+    let elsewhere = tempfile::tempdir().expect("scratch");
+    let _held: Vec<std::fs::File> = (0..8)
+        .map(|i| std::fs::File::create(elsewhere.path().join(i.to_string())).expect("a file elsewhere"))
+        .collect();
     for round in 0..3i16 {
         for (i, h) in slow_handles.iter_mut().enumerate() {
             h.push_samples(&[i as i16, round]).expect("slow samples");
@@ -340,7 +349,10 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
         }
     }
     #[cfg(target_os = "linux")]
-    assert!(open_files() - before <= 1 + FAST as usize + 2, "{} files open", open_files() - before);
+    {
+        let open = open_files(root.path());
+        assert!(open <= 1 + FAST as usize + 2, "{open} files open");
+    }
     drop((slow_handles, fast_handles));
     let done = w.finish().expect("finish");
     assert_eq!(done.series.len(), FAST as usize);
