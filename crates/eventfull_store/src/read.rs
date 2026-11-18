@@ -39,15 +39,20 @@ use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 
 mod chunk;
+mod directory;
 mod event_tree;
 mod events;
 mod segments;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
+pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
-pub(crate) use events::{Directory, Entry, Fetch, Fetched, OpenItems};
-pub use events::{EventReads, EventSummary, ITEMS_BATCH, ItemTimes, LEAF_ITEMS, LeafNode, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
+pub use events::{
+    ChunkChecks, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LeafNode, PARSED_BYTES_DEFAULT,
+    TimesBatch, TimesIter, Verified,
+};
+pub(crate) use events::{Fetch, Fetched, OpenItems};
 pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
@@ -645,12 +650,13 @@ impl<P: PieceSources> ChainReader<P> {
         range: Option<TickSpan>,
         shows: &dyn Fn(i64) -> bool,
     ) -> Result<Result<ItemColumns, Damage>, StoreError> {
-        let (mut items, block_bytes) = match self.parsed_chunk(c)? {
+        let (mut items, block_bytes, lz4_bytes) = match self.parsed_chunk(c)? {
             ChunkParsed::Stop(d) => return Ok(Err(d)),
-            ChunkParsed::Skip => (ItemColumns::default(), c.len as usize),
-            ChunkParsed::Read(parsed) => (decode_items(&parsed, from, range, shows)?, parsed.bytes_len()),
+            ChunkParsed::Skip => (ItemColumns::default(), c.len as usize, 0),
+            ChunkParsed::Read(parsed) => (decode_items(&parsed, from, range, shows)?, parsed.bytes_len(), parsed.lz4_bytes()),
         };
         items.block_bytes = block_bytes;
+        items.lz4_bytes = lz4_bytes;
         Ok(Ok(items))
     }
 

@@ -69,9 +69,6 @@ pub struct ChunkLoc {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
-    /// Its items' summaries split at ordinals that are multiples of [LEAF_ITEMS](crate::LEAF_ITEMS), as the
-    /// writer made them at seal; empty when not known without reading the chunk (a follower's).
-    pub nodes: Arc<[LeafNode]>,
 }
 
 impl ChunkLoc {
@@ -109,19 +106,32 @@ pub struct ChunkList {
     last: Option<i64>,
     /// The chunks by first tick, made at the first read that needs it since the last push
     by_start: Arc<OnceLock<Arc<ChunkOrder<ChunkLoc>>>>,
-    /// The chunks as [EventReads] search them, made at the first reads since the last push
-    directory: Arc<OnceLock<Arc<Directory>>>,
+    /// The chunks as [EventReads] search them, shared with the reads and appended to at each push: a push copies it
+    /// (O(chunks / 64)) only when reads hold it
+    dir: Arc<Directory>,
 }
 
 impl ChunkList {
-    pub(crate) fn push(&mut self, c: ChunkLoc) {
+    /// Append chunk `c`: with `written` the leaf nodes of a chunk this process wrote, made at seal, which starts
+    /// verified; a chunk another process wrote (`None`) starts unverified.
+    pub(crate) fn push(&mut self, c: ChunkLoc, written: Option<&[LeafNode]>) {
         if self.last.is_some_and(|l| c.first_tick < l) {
             self.disordered = true;
         }
         self.first = Some(self.first.map_or(c.first_tick, |f| f.min(c.first_tick)));
         self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
         self.by_start = Arc::default();
-        self.directory = Arc::default();
+        Arc::make_mut(&mut self.dir).push(
+            Entry {
+                at: c.damage(),
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+            },
+            written,
+        );
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -157,26 +167,11 @@ impl ChunkList {
         self.segments.get(i / SEGMENT_CHUNKS)?.get(i % SEGMENT_CHUNKS).map(|l| &l.loc)
     }
 
-    /// The chunks of track `track` as [EventReads] search them: made once per list, shared by its copies; O(n) in
-    /// the chunks.
+    /// The chunks of track `track` as [EventReads] search them, shared by the list's copies. Refused when a chunk
+    /// failed it.
     pub(crate) fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
-        if let Some(d) = self.directory.get() {
-            return Ok(Arc::clone(d));
-        }
-        let entries = self
-            .iter()
-            .map(|c| Entry {
-                at: c.damage(),
-                first_item: c.first_item,
-                count: c.count,
-                first_tick: c.first_tick,
-                last_tick: c.last_tick,
-                latest_end: c.latest_end,
-            })
-            .collect();
-        let nodes = self.iter().flat_map(|c| c.nodes.iter().copied()).collect();
-        let d = Arc::new(Directory::new(track, entries, nodes)?);
-        Ok(Arc::clone(self.directory.get_or_init(|| d)))
+        self.dir.checked(track)?;
+        Ok(Arc::clone(&self.dir))
     }
 
     /// The chunks sorted by first tick: made once per list, shared by its copies; O(n log n) in the chunks.
@@ -378,8 +373,6 @@ struct OpenCopy {
     chunk: Arc<OpenChunk>,
     /// The track's version it copies
     version: u64,
-    /// The track's drained items when it was made or last refreshed
-    drained: u64,
     /// The first place, among every item ever open, where the open chunk changed since; u64::MAX for none
     dirty_from: u64,
 }
@@ -389,7 +382,9 @@ struct OpenCopy {
 struct TrackState {
     sealed: ChunkList,
     open: OpenChunk,
-    /// Copies of the open chunk made for snapshots, the newest first: one a reader may still hold, one to refresh
+    /// Copies of the open chunk made for snapshots, the newest first: one a reader may still hold, one to refresh.
+    /// A seal drops both: the open chunk then holds only the items after the sealed ones, cheap to copy anew, and a
+    /// track no reader takes snapshots of keeps no copy past its next seal
     copies: [Option<OpenCopy>; 2],
     /// Items that left the open chunk to be sealed, over the track's life: an open item's place plus this is its
     /// place among every item that was ever open
@@ -424,9 +419,8 @@ impl TrackState {
             .find(|c| c.as_ref().is_some_and(|c| Arc::strong_count(&c.chunk) == 1 && Arc::weak_count(&c.chunk) == 0));
         let copy = match free.and_then(Option::take) {
             Some(mut c) => {
+                // a seal drops the copies: this one holds the open chunk's items as they were, from the same first
                 let chunk = Arc::get_mut(&mut c.chunk).expect("no snapshot holds it");
-                let shift = usize::try_from(self.drained - c.drained).unwrap_or(usize::MAX).min(chunk.len());
-                chunk.drain_front(shift);
                 // items from the first that changed on are copied again
                 let keep = usize::try_from(c.dirty_from.saturating_sub(self.drained)).unwrap_or(usize::MAX);
                 let keep = keep.min(self.open.len()).min(chunk.len());
@@ -443,7 +437,6 @@ impl TrackState {
         let newest = OpenCopy {
             chunk: Arc::clone(&copy),
             version: self.version,
-            drained: self.drained,
             dirty_from: u64::MAX,
         };
         // the newest first, then the newest left of the others: a copy dropped here lives on in its snapshots
@@ -588,13 +581,14 @@ impl LiveTrack {
 
     /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
     /// (`now`), the open chunk's age starts again when items are left.
-    pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>, now: Option<Duration>) {
+    pub(crate) fn sealed(&self, n: usize, chunks: Vec<(ChunkLoc, Vec<LeafNode>)>, now: Option<Duration>) {
         let mut s = self.lock();
         s.sealing = 0;
         s.open.drain_front(n);
         s.drained += n as u64;
-        for c in chunks {
-            s.sealed.push(c);
+        s.copies = [None, None];
+        for (c, nodes) in chunks {
+            s.sealed.push(c, Some(&nodes));
         }
         if now.is_some() {
             s.open_since = now.filter(|_| !s.open.is_empty());
@@ -894,14 +888,14 @@ impl CacheInner {
         if let Some(c) = self.hit(&key) {
             return c;
         }
-        self.bytes += chunk.bytes_len();
+        self.bytes += chunk.held_bytes();
         self.chunks.insert(key, (Arc::clone(&chunk), self.uses));
         self.order.insert(self.uses, key);
         while self.bytes > budget_bytes
             && let Some((_, old)) = self.order.pop_first()
         {
             let (c, _) = self.chunks.remove(&old).expect("order and chunks hold the same keys");
-            self.bytes -= c.bytes_len();
+            self.bytes -= c.held_bytes();
         }
         chunk
     }
@@ -993,7 +987,6 @@ mod tests {
             first_tick,
             last_tick: first_tick,
             latest_end,
-            nodes: Arc::new([]),
         }
     }
 
@@ -1051,14 +1044,15 @@ mod tests {
         let snap = t.snapshot();
         assert_eq!(copied(&t), 2050 + 530, "from its place, 501, on");
         assert_eq!(*snap.open, t.with_open(OpenChunk::clone));
-        // a seal moves every item; the copy follows without copying them again
+        // a seal drops the copies: the next snapshot copies the 431 items left and the one pushed
         drop(snap);
         let n = 600;
         drop(t.take_front(n));
         t.sealed(n, Vec::new(), None);
+        assert!(t.lock().copies.iter().all(Option::is_none), "no copy kept past a seal");
         push(1030, 1031);
         let snap = t.snapshot();
-        assert_eq!(copied(&t), 2050 + 530 + 1);
+        assert_eq!(copied(&t), 2050 + 530 + 432);
         assert_eq!(*snap.open, t.with_open(OpenChunk::clone));
     }
 
@@ -1184,7 +1178,7 @@ mod tests {
             // most chunks end soon after they start, some reach far
             let end = if i % 97 == 0 { i * 10 + 5000 } else { i * 10 + 3 };
             let c = chunk(i as u64, i * 10, end);
-            list.push(c.clone());
+            list.push(c.clone(), None);
             chunks.push(c);
         }
         for tick in (-10..31_000).step_by(7) {

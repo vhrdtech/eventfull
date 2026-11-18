@@ -3,7 +3,7 @@
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{EventReads, RunOptions, Segment};
+use eventfull_store::{ChunkChecks, EventReads, RunOptions, Segment};
 use eventfull_time::{Tick, TickSpan};
 use proptest::prelude::*;
 
@@ -56,6 +56,7 @@ fn naive(items: &Items, range: TickSpan, window: u64) -> Vec<Segment> {
                 start: s,
                 end,
                 flags,
+                unread: 0,
             },
         });
         i = k;
@@ -90,9 +91,11 @@ fn segments(items: &Items, chunk: u32, reorder: u32, range: TickSpan, window: u6
     };
     let done = w.finish().expect("finish");
     let r = common::read_dir(&done.dir.events());
+    // strict checks: no group takes a chunk unread, as none of a writer's does
     let finished = r
         .event_reads(id)
         .expect("reads")
+        .with_checks(ChunkChecks::Strict)
         .segments(range, window)
         .expect("segments")
         .collect::<Result<_, _>>()
@@ -116,7 +119,7 @@ fn single(ordinal: u64, start: i64, end: i64, flags: u32) -> Segment {
 }
 
 fn group(first: u64, past: u64, start: i64, end: i64, flags: u32) -> Segment {
-    Segment::Group { first, past, count: past - first, start, end, flags }
+    Segment::Group { first, past, count: past - first, start, end, flags, unread: 0 }
 }
 
 proptest! {

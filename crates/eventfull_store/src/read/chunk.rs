@@ -80,6 +80,16 @@ impl ParsedChunk {
         self.0.backing_cart().len()
     }
 
+    /// Bytes an lz4 payloads column decoded to, held beside the block; 0 for a raw one or none.
+    pub(crate) fn lz4_bytes(&self) -> usize {
+        self.views().columns.as_ref().map_or(0, |c| c.lz4_bytes)
+    }
+
+    /// Bytes it holds: the block's and its decoded payloads'. What a cache or a parse budget counts.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.bytes_len() + self.lz4_bytes()
+    }
+
     /// False for a block a salvage took.
     pub(crate) fn is_intact(&self) -> bool {
         self.views().intact
@@ -225,7 +235,8 @@ pub(crate) struct ItemColumns {
     payload: Vec<u8>,
     /// Bytes of the block its decode read, let go after it; 0 for one shared through a cache
     pub(crate) block_bytes: usize,
-    /// Bytes its decode decompressed, an lz4 payloads column, let go after it
+    /// Bytes its decode decompressed, an lz4 payloads column, let go after it; 0 for a chunk shared through a cache,
+    /// which counts them as held
     pub(crate) lz4_bytes: usize,
 }
 
@@ -373,7 +384,6 @@ pub(crate) fn decode_items(
     if out.bytes() > 2 * out.used_bytes() {
         out.shrink();
     }
-    out.lz4_bytes = parsed.views().columns.as_ref().map_or(0, |c| c.lz4_bytes);
     Ok(out)
 }
 

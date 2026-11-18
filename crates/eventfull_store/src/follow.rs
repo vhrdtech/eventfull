@@ -319,17 +319,19 @@ fn take_chunk(tracks: &mut BTreeMap<TrackId, Followed>, loc: &Arc<PieceLoc>, off
     if e.first_item < t.sealed.items() && !t.sealed.is_empty() {
         return;
     }
-    t.sealed.push(ChunkLoc {
-        piece: Arc::clone(loc),
-        offset,
-        len: e.len,
-        first_item: e.first_item,
-        count: e.count,
-        first_tick: e.first_tick,
-        last_tick: e.last_tick,
-        latest_end: e.latest_end,
-        nodes: Arc::new([]),
-    });
+    t.sealed.push(
+        ChunkLoc {
+            piece: Arc::clone(loc),
+            offset,
+            len: e.len,
+            first_item: e.first_item,
+            count: e.count,
+            first_tick: e.first_tick,
+            last_tick: e.last_tick,
+            latest_end: e.latest_end,
+        },
+        None,
+    );
     t.version += 1;
 }
 

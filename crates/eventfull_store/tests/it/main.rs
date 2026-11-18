@@ -4,6 +4,7 @@
 mod chains;
 mod common;
 mod cut;
+mod damage;
 mod determinism;
 mod event_reads;
 mod fixed_rate;

@@ -220,6 +220,67 @@ fn a_cached_chunk_is_checked_once_across_snapshots() {
     w.finish().expect("finish");
 }
 
+/// The cache counts what a chunk holds: its block and the payloads an lz4 column decoded to, not the block alone
+/// (CORE-79).
+#[test]
+fn the_cache_counts_decoded_payloads() {
+    let root = tempfile::tempdir().expect("scratch");
+    let cache = cache();
+    let mut w = writer(root.path(), 5, options(100, 0));
+    for i in 0..300i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[0u8; 512]).expect("push");
+    }
+    let snap = w.live().snapshot();
+    let t = snap.tracks.get(&track_id()).expect("the track");
+    assert_eq!(t.items(None, &cache).expect("items").items.len(), 300);
+    let on_disk: u64 = t.sealed.iter().map(|c| u64::from(c.len)).sum();
+    assert!(on_disk < 300 * 512 / 4, "payloads compressed: {on_disk} bytes");
+    assert!(cache.bytes() >= 300 * 512, "decoded payloads counted: {} bytes", cache.bytes());
+    drop(snap);
+    w.finish().expect("finish");
+}
+
+/// A chunk that fails its check is not kept: the next read checks it again, and reads it once the block is whole
+/// again. A chunk dropped past the budget is checked again when read again (CORE-79).
+#[test]
+fn a_failed_or_dropped_chunk_is_checked_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 5, options(100, 0));
+    for i in 0..300i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8; 64]).expect("push");
+    }
+    let snap = w.live().snapshot();
+    let t = snap.tracks.get(&track_id()).expect("the track");
+    let c = t.sealed.iter().next().expect("chunk 0").clone();
+    let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
+    let path = if done.exists() {
+        done
+    } else {
+        ww_tape::writer::partial_name(&done)
+    };
+    let whole = std::fs::read(&path).expect("the piece");
+    let mut bad = whole.clone();
+    bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+    std::fs::write(&path, &bad).expect("write");
+    let cache = cache();
+    for n in 1..=2 {
+        assert!(t.items(None, &cache).expect("items").stopped.is_some());
+        assert_eq!(cache.checks(), n, "checked again at each read");
+    }
+    std::fs::write(&path, &whole).expect("write");
+    assert_eq!(t.items(None, &cache).expect("items").items.len(), 300, "whole again");
+    let checks = cache.checks();
+    t.items(None, &cache).expect("items");
+    assert_eq!(cache.checks(), checks, "kept");
+
+    let small = ChunkCache::new(1, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    t.items(None, &small).expect("items");
+    t.items(None, &small).expect("items");
+    assert_eq!(small.checks(), 6, "a budget of 1 byte keeps no chunk: 3 chunks checked at each read");
+    drop(snap);
+    w.finish().expect("finish");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
