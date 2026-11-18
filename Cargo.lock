@@ -894,6 +894,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_store",
  "eventfull_time",
+ "eventfull_view",
  "exact_units",
  "shrink_wrap",
  "tempfile",

@@ -9,6 +9,7 @@ timeline row. Workloads come from `eventfull_datagen`; real captures are read fr
 cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- summary-kernel
+cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -37,3 +38,7 @@ single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant
 bytes almost for free, so `dd` of zeros is no measure of it; the plain-write rows use random bytes for that reason.
 With one piece and no sync until the finish, the pushes take 2.1 s for 2 GiB and the final sync takes 10 s.
+
+`ruler` times the time ruler's layout (eventfull_view, frame 12) per frame: each style in both orientations at the
+five zooms of frame 12 on a 2000 point ruler, and a true-time window over 100 000 idle and data stretches, against a
+budget of 0.2 ms.
