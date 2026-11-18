@@ -346,13 +346,20 @@ impl<'a> EventReads<'a> {
         let parsed = yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| parse(b, self.salvage, self.track, e).ok_or(()))
             .map(Parsed)
             .map_err(|()| StoreError::Damaged(e.at))?;
-        if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) <= self.budget {
-            // a race parsed it twice at most: either copy is the same
-            let _ = slot.set(parsed);
-            return Ok(Held::Kept(slot.get().expect("set above, or by the race")));
+        Ok(self.hold(slot, parsed, len))
+    }
+
+    /// Keep `parsed`, `len` bytes, in `slot` while within the budget; else it is the caller's for the call.
+    fn hold<'r>(&'r self, slot: &'r OnceLock<Parsed>, parsed: Parsed, len: usize) -> Held<'r> {
+        if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) > self.budget {
+            self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
+            return Held::Own(Box::new(parsed));
         }
-        self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
-        Ok(Held::Own(Box::new(parsed)))
+        if slot.set(parsed).is_err() {
+            // a race kept another copy first: either is the same, and only that one is held
+            self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
+        }
+        Held::Kept(slot.get().expect("set above, or by the race"))
     }
 
     /// The directory index of the chunk holding `ordinal`; None when no chunk does.
@@ -1024,6 +1031,25 @@ mod tests {
         assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
         let e = changed(&r, |dir| dir[1].last_tick = dir[1].first_tick - 1).expect_err("backwards");
         assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
+    }
+
+    /// A copy parsed by a thread that lost the race to keep it leaves the budget as it was.
+    #[test]
+    fn a_lost_parse_race_counts_one_copy() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run(root.path());
+        let reads = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+        drop(reads.chunk(0).expect("chunk 0"));
+        let kept = reads.parsed_bytes.load(Ordering::Relaxed);
+        assert!(kept > 0, "chunk 0 kept");
+        // the loser's copy: parsed apart, then offered for the slot the winner filled
+        let reads2 = r.event_reads(crate::describe::track_def_id(&def())).expect("reads").with_budget(0);
+        let Held::Own(copy) = reads2.chunk(0).expect("chunk 0") else {
+            panic!("past a budget of 0")
+        };
+        let slot = reads.parsed.first().expect("chunk 0");
+        assert!(matches!(reads.hold(slot, *copy, kept), Held::Kept(_)));
+        assert_eq!(reads.parsed_bytes.load(Ordering::Relaxed), kept);
     }
 
     /// A copy of a chunk in the directory (damage left two) is passed over; the chunks after it fetch their own bytes.
