@@ -10,6 +10,7 @@
 //! `Monospace` families stay as they are, so a host's other widgets and the legacy
 //! [TimelineView](crate::TimelineView) look the same with or without it.
 
+pub mod board;
 mod fonts;
 
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
