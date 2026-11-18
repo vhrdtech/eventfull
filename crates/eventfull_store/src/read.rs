@@ -46,7 +46,7 @@ mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
-pub(crate) use events::{Entry, Fetch, Fetched, OpenItems};
+pub(crate) use events::{Directory, Entry, Fetch, Fetched, OpenItems};
 pub use events::{EventReads, EventSummary, ITEMS_BATCH, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
 pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
@@ -169,6 +169,8 @@ pub struct ChainReader<P: PieceSources> {
     unread: Vec<(usize, StoreError)>,
     /// Each series track's timeline, built from its chunk heads once per reader: the chain doesn't change after open
     timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
+    /// Each events track's chunk directory as [EventReads] search it, made once per reader
+    directories: Mutex<BTreeMap<TrackId, Arc<Directory>>>,
 }
 
 /// A series track's timeline as a reader built it, see [ChainReader::series_timeline].
@@ -278,6 +280,7 @@ impl<P: PieceSources> ChainReader<P> {
             lost_states: LostStates::default(),
             unread: Vec::new(),
             timelines: Mutex::default(),
+            directories: Mutex::default(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -523,24 +526,10 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((open, suspect)) = self.state_part(track) {
             let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
             let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
-            return EventReads::new(track, Vec::new(), fetch, open, false);
+            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new())?), fetch, open, false);
         }
         let chunks = self.chunks(track);
-        let dir = chunks
-            .iter()
-            .map(|c| Entry {
-                at: Damage {
-                    source: self.pieces.get(c.piece).map_or(0, |p| p.source),
-                    offset: c.offset,
-                    len: u64::from(c.len),
-                },
-                first_item: c.first_item,
-                count: c.count,
-                first_tick: c.first_tick,
-                last_tick: c.last_tick,
-                latest_end: c.latest_end,
-            })
-            .collect::<Vec<_>>();
+        let dir = self.directory(track)?;
         let (open_first, open) = match self.unsealed(track) {
             Some((first, open)) => (first, open),
             None => (chunks.last().map_or(0, ChunkRef::end_item), OpenChunk::default()),
@@ -553,6 +542,28 @@ impl<P: PieceSources> ChainReader<P> {
         });
         let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
         EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)
+    }
+
+    /// The chunk directory of events track `track`, made at its first reads.
+    fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
+        let lock = || self.directories.lock().expect("no panic holds the directories");
+        if let Some(d) = lock().get(&track) {
+            return Ok(Arc::clone(d));
+        }
+        let entries = self
+            .chunks(track)
+            .iter()
+            .map(|c| Entry {
+                at: self.chunk_damage(c),
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+            })
+            .collect();
+        let d = Arc::new(Directory::new(track, entries)?);
+        Ok(Arc::clone(lock().entry(track).or_insert(d)))
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

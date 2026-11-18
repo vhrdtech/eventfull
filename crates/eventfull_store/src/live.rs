@@ -25,7 +25,9 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
-use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items};
+use crate::read::{
+    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items,
+};
 use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
@@ -72,6 +74,11 @@ impl ChunkLoc {
     fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
     }
+
+    /// Where the chunk lies, as damage names it.
+    fn damage(&self) -> Damage {
+        Damage { source: 0, offset: self.offset, len: u64::from(self.len) }
+    }
 }
 
 /// A chunk in a [ChunkList], with how far in time it and every chunk before it reach.
@@ -98,6 +105,8 @@ pub struct ChunkList {
     last: Option<i64>,
     /// The chunks by first tick, made at the first read that needs it since the last push
     by_start: Arc<OnceLock<Arc<ChunkOrder<ChunkLoc>>>>,
+    /// The chunks as [EventReads] search them, made at the first reads since the last push
+    directory: Arc<OnceLock<Arc<Directory>>>,
 }
 
 impl ChunkList {
@@ -108,6 +117,7 @@ impl ChunkList {
         self.first = Some(self.first.map_or(c.first_tick, |f| f.min(c.first_tick)));
         self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
         self.by_start = Arc::default();
+        self.directory = Arc::default();
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -136,6 +146,32 @@ impl ChunkList {
     /// The largest last tick of any chunk.
     pub fn last_tick(&self) -> Option<i64> {
         self.last
+    }
+
+    /// Chunk `i` in order of sealing; None past the last.
+    pub(crate) fn get(&self, i: usize) -> Option<&ChunkLoc> {
+        self.segments.get(i / SEGMENT_CHUNKS)?.get(i % SEGMENT_CHUNKS).map(|l| &l.loc)
+    }
+
+    /// The chunks of track `track` as [EventReads] search them: made once per list, shared by its copies; O(n) in
+    /// the chunks.
+    pub(crate) fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
+        if let Some(d) = self.directory.get() {
+            return Ok(Arc::clone(d));
+        }
+        let entries = self
+            .iter()
+            .map(|c| Entry {
+                at: c.damage(),
+                first_item: c.first_item,
+                count: c.count,
+                first_tick: c.first_tick,
+                last_tick: c.last_tick,
+                latest_end: c.latest_end,
+            })
+            .collect();
+        let d = Arc::new(Directory::new(track, entries)?);
+        Ok(Arc::clone(self.directory.get_or_init(|| d)))
     }
 
     /// The chunks sorted by first tick: made once per list, shared by its copies; O(n log n) in the chunks.
@@ -532,23 +568,13 @@ impl TrackSnapshot {
     /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a
     /// track whose chunks overlap in time (a backfill run's).
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
-        let locs: Vec<ChunkLoc> = self.sealed.iter().cloned().collect();
-        let dir = locs
-            .iter()
-            .map(|c| Entry {
-                at: Damage { source: 0, offset: c.offset, len: u64::from(c.len) },
-                first_item: c.first_item,
-                count: c.count,
-                first_tick: c.first_tick,
-                last_tick: c.last_tick,
-                latest_end: c.latest_end,
-            })
-            .collect();
+        let dir = self.sealed.directory(self.id)?;
+        let sealed = self.sealed.clone();
         let fetch: crate::read::Fetch<'static> = Box::new(move |i| {
-            let c = locs.get(i).expect("the directory is made of these chunks");
+            let c = sealed.get(i).expect("the directory is made of these chunks");
             Ok(match cache.chunk(c)? {
                 Some(parsed) => Fetched::Parsed(parsed),
-                None => Fetched::Bad(Damage { source: 0, offset: c.offset, len: u64::from(c.len) }),
+                None => Fetched::Bad(c.damage()),
             })
         });
         let open = OpenItems {
