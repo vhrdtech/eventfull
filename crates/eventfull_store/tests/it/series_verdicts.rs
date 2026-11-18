@@ -547,16 +547,16 @@ fn an_overview_reads_no_chunk() {
 }
 
 /// The chunks whose reads are counted: (source, bytes).
-type Watched = Arc<Mutex<Vec<(usize, Range<u64>)>>>;
+pub(crate) type Watched = Arc<Mutex<Vec<(usize, Range<u64>)>>>;
 
 /// Piece files read into memory, counting the reads that touch a chunk's bytes.
-struct Counted {
-    pieces: Vec<Arc<[u8]>>,
-    chunks: Watched,
-    reads: Arc<AtomicUsize>,
+pub(crate) struct Counted {
+    pub(crate) pieces: Vec<Arc<[u8]>>,
+    pub(crate) chunks: Watched,
+    pub(crate) reads: Arc<AtomicUsize>,
 }
 
-struct CountedSource {
+pub(crate) struct CountedSource {
     bytes: Arc<[u8]>,
     source: usize,
     chunks: Watched,
@@ -708,6 +708,43 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     let reads = chain(&r, &def).series_reads(id(&def)).expect("a series");
     assert_eq!(reads.summaries(0, 0..2000).expect("summaries").stopped, Some(bad));
     assert_eq!(reads.verify(0..2000).expect("verify").damaged, vec![bad]);
+}
+
+/// P2555#18nov-2042: a series' residency, one column per chunk: unread until a read, on disk and checked after one
+/// (no cache keeps series chunks), damaged once found, for every reader; all in RAM when the pieces are in memory.
+/// Each change of verdicts moves the version.
+#[test]
+fn series_residency_shows_what_reads_found() {
+    use eventfull_store::Residency::{self, *};
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 32);
+    let (_, bad) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Prefix);
+    let refs = chain(&r).chunks(id(&volts())).to_vec();
+    // a column over each chunk's own samples
+    let states = |reads: &eventfull_store::SeriesReads<'_, _>| -> Vec<Residency> {
+        refs.iter()
+            .map(|c| reads.residency(c.first_item..c.first_item + c.count, 1).columns[0].state())
+            .collect()
+    };
+    let reads = chain(&r).series_reads(id(&volts())).expect("a series");
+    let before = reads.residency(0..SAMPLES as u64, 7);
+    assert!(before.columns.iter().all(|c| c.state() == Unread), "{:?}", before.columns);
+    let end = refs[1].first_item + refs[1].count;
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(0..end)).expect("samples").stopped, None);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    let after = reads.residency(0..SAMPLES as u64, 7);
+    assert_ne!(after.version, before.version);
+    let got = states(&reads);
+    assert_eq!(&got[..4], &[Disk, Disk, Disk, Damaged], "read good, then the bad chunk: {got:?}");
+    assert!(got[4..].iter().all(|s| *s == Unread), "{got:?}");
+    let other = open(&done, ReadMode::Prefix);
+    assert_eq!(states(&chain(&other).series_reads(id(&volts())).expect("a series")), got, "a second reader");
+    let bytes: Vec<Vec<u8>> = done.series[&id(&volts())].iter().map(|f| std::fs::read(&f.path).expect("piece")).collect();
+    let mem = ChainReader::from_bytes(bytes, ReadMode::Prefix).expect("open");
+    let in_mem = mem.series_reads(id(&volts())).expect("a series");
+    let all: Vec<Residency> = in_mem.residency(0..SAMPLES as u64, 9).columns.iter().map(|c| c.state()).collect();
+    assert_eq!(all, vec![Ram; 9], "pieces in memory");
 }
 
 mod every_shape {

@@ -10,6 +10,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventReads::residency` and `SeriesReads::residency`: per column, chunks in RAM, on disk, unread or damaged (CORE-80).
+- `ResidencyVersion`, `ChunkCache::changes`: a view asks again only when what residency depends on changed (CORE-80).
+- `PieceSources::in_memory`, provided, false: pieces whose bytes are in memory read as in RAM (CORE-80).
+
 ## [0.12.15] - 2026-11-18
 
 ### Added

@@ -354,6 +354,17 @@ impl Directory {
         self.entries.partition_point(|e| e.last_tick < tick)
     }
 
+    /// The index of the first chunk whose first start is at or after `tick`.
+    pub(crate) fn starting_from(&self, tick: i64) -> usize {
+        self.entries.partition_point(|e| e.first_tick < tick)
+    }
+
+    /// The index of the chunk the directory took as chunk `given` of those pushed; None for one passed over.
+    pub(crate) fn index_of(&self, given: usize) -> Option<usize> {
+        let i = self.given.partition_point(|g| *g < given);
+        (self.given.get(i) == Some(&given)).then_some(i)
+    }
+
     /// The nodes from the first starting at or after `ordinal`, in order.
     pub(crate) fn nodes_from(&self, ordinal: u64) -> impl Iterator<Item = &LeafNode> {
         self.nodes.iter_from(self.nodes.partition_point(|n| n.first_item < ordinal))
@@ -472,6 +483,50 @@ impl Directory {
                 })
                 .count(),
         }
+    }
+}
+
+/// The chunks of a range by what reads found of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub unverified: usize,
+    pub intact: usize,
+    /// Failed, salvaged or damaged
+    pub bad: usize,
+}
+
+impl Directory {
+    /// The chunks of `chunks` by verdict: from the segments' counts, cell by cell only at a range's ends, so a range of
+    /// n chunks costs n / 64 segments.
+    pub(crate) fn tally(&self, chunks: Range<usize>) -> Tally {
+        let chunks = chunks.start..chunks.end.min(self.len());
+        let mut t = Tally::default();
+        let mut one = |v: Verdict| match v {
+            Verdict::Unverified => t.unverified += 1,
+            Verdict::Intact => t.intact += 1,
+            _ => t.bad += 1,
+        };
+        match self.base.filter(|_| self.stretch) {
+            Some(base) => {
+                let base = base as usize;
+                let mut whole = Tally::default();
+                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, all| {
+                    if all {
+                        whole.unverified += CELLS - seg.known() as usize;
+                        whole.bad += seg.bad() as usize;
+                        whole.intact += seg.known() as usize - seg.bad() as usize;
+                    } else {
+                        cells.for_each(|c| one(seg.get(c)));
+                    }
+                    true
+                });
+                t.unverified += whole.unverified;
+                t.intact += whole.intact;
+                t.bad += whole.bad;
+            }
+            None => chunks.for_each(|i| one(self.verdict(i))),
+        }
+        t
     }
 }
 
@@ -616,5 +671,32 @@ mod tests {
             Err(StoreError::Refused(Refused::EntriesDiffer { first_item: 10, .. }))
         ));
         assert!(first.checked(TrackId(1)).is_ok(), "the first reader reads on");
+    }
+
+    /// A tally from the segments' counts is the count cell by cell, over whole segments, their ends and none.
+    #[test]
+    fn a_tally_counts_as_the_cells_do() {
+        let mut d = dir();
+        for i in 0..300 {
+            d.push(entry(i * 10, 10), None);
+        }
+        for i in (0..300).step_by(7) {
+            d.record(i, Verdict::Intact);
+        }
+        for i in [3, 64, 65, 127, 128, 200, 299] {
+            d.record(i, Verdict::Failed);
+        }
+        d.record(150, Verdict::Damaged);
+        for r in [0..300, 0..64, 1..63, 60..130, 64..128, 128..300, 5..5, 290..400] {
+            let mut want = Tally::default();
+            for i in r.start..r.end.min(300) {
+                match d.verdict(i) {
+                    Verdict::Unverified => want.unverified += 1,
+                    Verdict::Intact => want.intact += 1,
+                    _ => want.bad += 1,
+                }
+            }
+            assert_eq!(d.tally(r.clone()), want, "{r:?}");
+        }
     }
 }

@@ -301,7 +301,7 @@ fn a_lost_parse_race_counts_one_copy() {
         panic!("past a budget of 0")
     };
     let slot = reads.parsed.slot(0);
-    assert!(matches!(reads.hold(slot, copy, kept), Held::Kept(_)));
+    assert!(matches!(reads.hold(0, slot, copy, kept), Held::Kept(_)));
     assert_eq!(reads.parsed_bytes.load(Ordering::Relaxed), kept);
 }
 

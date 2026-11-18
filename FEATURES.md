@@ -497,6 +497,16 @@ the note says so.
   chunk while another reader finds it bad; prefix and salvage reads in either order; transient failures; damage final),
   `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`, `read/chunk.rs`, `write.rs`, `live.rs`; timed
   by `eventfull_benchmarks read-path` and `series-read`.
+- ✅ **CORE-80 residency-read**: what of a track is where, for the thin strip along a row (tpm P2555#18nov-2042, the
+  store half): `EventReads::residency(ticks, columns)` and `SeriesReads::residency(samples, columns)` give per column
+  the chunks in RAM (a chunk cache, the reads' own parsed chunks, pieces in memory, the open items), on disk and
+  checked, on disk and unread, and found bad (`ResidencyColumn`, worst first by `state()`), in `read/residency.rs`.
+  Reads nothing: the chunk directory, the verdict table every read records in and what is held; O(log chunks) a
+  column, a sixty-fourth of the range's chunks (`Directory::tally` from per-segment counts) and the chunks held there.
+  A view compares `residency_version()` (the track's verdict changes, the cache's and the reads' kept chunks) and asks
+  again when it differs; a new snapshot's reads, again. Tested: `tests/it/residency.rs` (a finished run, a live run
+  through the cache and its open items, pieces in memory, no piece read, a proptest against a model of reads, rot,
+  verify and new reads), `series_verdicts.rs` (`series_residency_shows_what_reads_found`), `read/directory.rs`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

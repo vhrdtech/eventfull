@@ -18,6 +18,7 @@ use eventfull_core::TrackId;
 use ww_tape::Sample;
 
 use super::directory::Directory;
+use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use super::series_summaries::SummaryRead;
 use super::{ChainReader, ChunkChecks, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
@@ -139,6 +140,32 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             .map(|ci| self.dir.entry(ci).expect("ci names a chunk").at)
             .collect();
         Ok(Verified { checked, damaged })
+    }
+
+    /// What [Self::residency] depends on: the track's verdicts alone, series chunks being held by no cache.
+    pub fn residency_version(&self) -> ResidencyVersion {
+        ResidencyVersion { verdicts: self.dir.verdicts().changes(), held: 0 }
+    }
+
+    /// Where the samples `range` are, in `columns` columns of equal samples ([residency](super::residency)): a chunk
+    /// counts in the columns its samples reach. Series chunks are read and let go, no cache keeps them: on disk
+    /// checked, unread or damaged, all in RAM when the pieces are in memory. Reads nothing: O(log chunks) a column
+    /// and a sixty-fourth of the chunks of the range.
+    pub fn residency(&self, range: Range<u64>, columns: usize) -> ResidencyRead {
+        let version = self.residency_version();
+        let all = self.chain.sources.in_memory();
+        let span = i128::from(range.start)..i128::from(range.end);
+        let columns = column_spans(span, columns)
+            .map(|s| {
+                let at = |x: i128| u64::try_from(x.max(0)).unwrap_or(u64::MAX);
+                let chunks = self.chunks_in(&(at(s.start)..at(s.end)));
+                match all {
+                    true => column_all(&self.dir, chunks),
+                    false => column(&self.dir, chunks, std::iter::empty()),
+                }
+            })
+            .collect();
+        ResidencyRead { columns, version }
     }
 
     /// Whether chunks `under` of the directory hold every sample of `span`, end to end.

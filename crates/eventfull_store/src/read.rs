@@ -44,6 +44,7 @@ mod chunk;
 mod directory;
 mod event_tree;
 mod events;
+mod residency;
 mod segments;
 mod series_reads;
 mod series_summaries;
@@ -56,7 +57,8 @@ pub use events::{
     ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LeafNode,
     PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
 };
-pub(crate) use events::{Fetch, OpenItems};
+pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
+pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
 pub use series_reads::SeriesReads;
 pub use series_summaries::{SummaryNode, SummaryRead};
@@ -576,7 +578,12 @@ impl<P: PieceSources> ChainReader<P> {
             Ok(Fetched::Bytes(Arc::from(buf)))
         });
         let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
-        EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)
+        let ram = if self.sources.in_memory() {
+            events::Ram::All
+        } else {
+            events::Ram::Own
+        };
+        Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?.with_ram(ram))
     }
 
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk

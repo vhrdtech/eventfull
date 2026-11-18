@@ -32,6 +32,12 @@ pub trait PieceSources {
 
     /// Source `i`, below [Self::count]; the reader drops it before it asks for another.
     fn open(&self, i: usize) -> Result<Arc<Self::Source>, StoreError>;
+
+    /// Whether the sources' bytes are all in memory, each the only copy: a residency read gives their chunks as in
+    /// RAM. Files are not.
+    fn in_memory(&self) -> bool {
+        false
+    }
 }
 
 /// Pieces already in memory, one byte string per source.
@@ -54,6 +60,10 @@ impl PieceSources for PieceBytes {
 
     fn open(&self, i: usize) -> Result<Arc<[u8]>, StoreError> {
         Ok(Arc::clone(self.0.get(i).expect("the reader asks only for sources below the count")))
+    }
+
+    fn in_memory(&self) -> bool {
+        true
     }
 }
 

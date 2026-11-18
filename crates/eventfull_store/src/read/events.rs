@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
@@ -38,6 +38,7 @@ use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
 use crate::read::chunk::PayloadRun;
 use crate::read::directory::{Directory, Entry};
+use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict};
 
@@ -237,13 +238,41 @@ const SLOTS_PAGE: usize = 64;
 /// over many chunks that touch a few allocate a little.
 struct Slots {
     pages: Vec<OnceLock<Box<[OnceLock<Parsed>]>>>,
+    /// Slots of each page holding a chunk
+    held: Box<[AtomicU32]>,
+    /// Chunks kept so far
+    kept: AtomicU64,
 }
 
 impl Slots {
     fn new(chunks: usize) -> Self {
+        let pages = chunks.div_ceil(SLOTS_PAGE);
         Slots {
-            pages: (0..chunks.div_ceil(SLOTS_PAGE)).map(|_| OnceLock::new()).collect(),
+            pages: (0..pages).map(|_| OnceLock::new()).collect(),
+            held: (0..pages).map(|_| AtomicU32::new(0)).collect(),
+            kept: AtomicU64::new(0),
         }
+    }
+
+    /// Chunk `i` was kept in its slot.
+    fn kept(&self, i: usize) {
+        if let Some(n) = self.held.get(i / SLOTS_PAGE) {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
+        self.kept.fetch_add(1, Ordering::Release);
+    }
+
+    /// The chunks of `chunks` kept, ascending: pages holding none are passed over whole.
+    fn held_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        let pages = chunks.start / SLOTS_PAGE..chunks.end.div_ceil(SLOTS_PAGE);
+        pages
+            .filter(|p| self.held.get(*p).is_some_and(|n| n.load(Ordering::Relaxed) > 0))
+            .flat_map(move |p| {
+                let page = self.pages.get(p).and_then(OnceLock::get);
+                let from = (p * SLOTS_PAGE).max(chunks.start);
+                let to = ((p + 1) * SLOTS_PAGE).min(chunks.end);
+                (from..to).filter(move |i| page.and_then(|s| s.get(i % SLOTS_PAGE)).is_some_and(|s| s.get().is_some()))
+            })
     }
 
     /// Chunk `i`'s slot.
@@ -278,7 +307,23 @@ pub struct EventReads<'a> {
     open_suspect: Vec<u64>,
     /// Whether a block that fails its check is salvaged instead of refused
     salvage: bool,
+    /// What holds the chunks in memory besides these reads
+    ram: Ram<'a>,
 }
+
+/// What holds the chunks of an [EventReads] in memory besides the reads' own parsed chunks, for
+/// [EventReads::residency].
+pub(crate) enum Ram<'a> {
+    /// Nothing: the pieces are files, read with no cache
+    Own,
+    /// Every chunk: the pieces are in memory, the only copy
+    All,
+    /// A chunk cache: `held` calls back with each chunk of a range of the directory the cache holds, ascending
+    Cache { cache: Arc<crate::ChunkCache>, held: HeldBy<'a> },
+}
+
+/// The chunks of a range of a directory something holds, called back with ascending, once each.
+pub(crate) type HeldBy<'a> = Box<dyn Fn(Range<usize>, &mut dyn FnMut(usize)) + Send + Sync + 'a>;
 
 impl core::fmt::Debug for EventReads<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -337,6 +382,7 @@ impl<'a> EventReads<'a> {
             open_payload_ends,
             open_suspect,
             salvage,
+            ram: Ram::Own,
         })
     }
 
@@ -344,6 +390,62 @@ impl<'a> EventReads<'a> {
     pub fn with_budget(mut self, bytes: usize) -> Self {
         self.budget = bytes;
         self
+    }
+
+    /// These reads, their chunks held in memory also by `ram`.
+    pub(crate) fn with_ram(mut self, ram: Ram<'a>) -> Self {
+        self.ram = ram;
+        self
+    }
+
+    /// What [Self::residency] depends on: a few atomic loads, for a view to compare each frame and ask again only
+    /// when it differs. Of these reads alone: a new snapshot's reads hold other chunks and open items, ask them
+    /// again.
+    pub fn residency_version(&self) -> ResidencyVersion {
+        let cache = match &self.ram {
+            Ram::Cache { cache, .. } => cache.changes(),
+            Ram::Own | Ram::All => 0,
+        };
+        ResidencyVersion {
+            verdicts: self.dir.verdicts().changes(),
+            held: self.parsed.kept.load(Ordering::Acquire).wrapping_add(cache),
+        }
+    }
+
+    /// Where the items of ticks `range` are, in `columns` columns of equal ticks ([residency](super::residency)): each
+    /// sealed chunk counts in the columns its items' starts reach, the open items, in memory, as one chunk in those
+    /// from their first start to past their latest end. Reads nothing: O(log chunks) a column, a sixty-fourth of the
+    /// chunks of the range, and the chunks held in memory there.
+    pub fn residency(&self, range: TickSpan, columns: usize) -> ResidencyRead {
+        let version = self.residency_version();
+        let open = self.open.starts.first().map(|s| {
+            let end = self.open.ends.iter().chain(self.open.starts.last()).copied().max().unwrap_or(*s);
+            i128::from(*s)..i128::from(end) + 1
+        });
+        let tick = |t: i128| i64::try_from(t).unwrap_or(if t < 0 { i64::MIN } else { i64::MAX });
+        let span = i128::from(range.start().0)..i128::from(range.end().0);
+        let columns = column_spans(span, columns)
+            .map(|span| {
+                let a = self.dir.reaching_start(tick(span.start));
+                let b = self.dir.starting_from(tick(span.end)).max(a);
+                let mut col = match &self.ram {
+                    Ram::All => column_all(&self.dir, a..b),
+                    Ram::Own => column(&self.dir, a..b, self.parsed.held_in(a..b)),
+                    Ram::Cache { held, .. } => {
+                        let mut all: Vec<usize> = self.parsed.held_in(a..b).collect();
+                        held(a..b, &mut |i| all.push(i));
+                        all.sort_unstable();
+                        all.dedup();
+                        column(&self.dir, a..b, all.into_iter())
+                    }
+                };
+                if open.as_ref().is_some_and(|o| o.start < span.end && span.start < o.end) {
+                    col.ram += 1;
+                }
+                col
+            })
+            .collect();
+        ResidencyRead { columns, version }
     }
 
     /// These reads with `checks` before [Self::node] takes chunks from the directory.
@@ -416,7 +518,7 @@ impl<'a> EventReads<'a> {
             .map_err(StoreError::Damaged)?;
         self.parses.fetch_add(good.parses, Ordering::Relaxed);
         let len = good.chunk.held_bytes();
-        Ok(self.hold(slot, Parsed(good.chunk), len))
+        Ok(self.hold(i, slot, Parsed(good.chunk), len))
     }
 
     /// Chunk `i`'s damage when its verdict answers damage to these reads
@@ -443,14 +545,17 @@ impl<'a> EventReads<'a> {
     }
 
     /// Keep `parsed`, `len` bytes, in `slot` while within the budget; else it is the caller's for the call.
-    fn hold<'r>(&'r self, slot: &'r OnceLock<Parsed>, parsed: Parsed, len: usize) -> Held<'r> {
+    fn hold<'r>(&'r self, i: usize, slot: &'r OnceLock<Parsed>, parsed: Parsed, len: usize) -> Held<'r> {
         if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) > self.budget {
             self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
             return Held::Own(parsed);
         }
-        if slot.set(parsed).is_err() {
+        match slot.set(parsed) {
+            Ok(()) => self.parsed.kept(i),
             // a race kept another copy first: either is the same, and only that one is held
-            self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
+            Err(_) => {
+                self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
+            }
         }
         Held::Kept(slot.get().expect("set above, or by the race"))
     }

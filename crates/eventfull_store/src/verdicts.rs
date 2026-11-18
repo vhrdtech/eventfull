@@ -58,7 +58,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use eventfull_core::{ChunkVerdictKind, ChunkVerdictRecord, RunId, TrackId};
@@ -325,10 +325,14 @@ impl VerdictTable {
     pub(crate) fn track_in(&self, run: RunId, generation: u64, track: TrackId) -> Arc<TrackVerdicts> {
         let key = TrackKey { run, track, backing: Backing::PRIMARY, generation };
         let mut t = self.lock();
-        Arc::clone(
-            t.entry(key)
-                .or_insert_with(|| Arc::new(TrackVerdicts { key, arena: RwLock::default(), bad: AtomicU32::new(0) })),
-        )
+        Arc::clone(t.entry(key).or_insert_with(|| {
+            Arc::new(TrackVerdicts {
+                key,
+                arena: RwLock::default(),
+                bad: AtomicU32::new(0),
+                changes: AtomicU64::new(0),
+            })
+        }))
     }
 
     /// The verdicts known of run `run`'s chunks, of the files last opened, unverified ones left out, by track, first
@@ -466,6 +470,8 @@ pub(crate) struct TrackVerdicts {
     arena: RwLock<Arena>,
     /// Chunks found bad: a track with none needs no range of its verdicts looked at
     bad: AtomicU32,
+    /// Verdicts moved: what a view compares to learn that one did
+    changes: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -536,12 +542,16 @@ impl TrackVerdicts {
 
     /// Move the verdict in cell `off` of `cells` forward to `v`.
     pub(crate) fn advance(&self, cells: &Cells, off: usize, v: Verdict) {
-        if let Some(prev) = cells.advance(off, v)
-            && !prev.is_bad()
-            && v.is_bad()
-        {
+        let Some(prev) = cells.advance(off, v) else { return };
+        if !prev.is_bad() && v.is_bad() {
             self.bad.fetch_add(1, Ordering::AcqRel);
         }
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// Verdicts of the track moved so far: it changes when one does, and only then.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
     }
 
     /// Whether some chunk of the track may be bad: false only when none is.

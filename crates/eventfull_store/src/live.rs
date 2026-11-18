@@ -235,6 +235,16 @@ impl ChunkList {
         }
     }
 
+    /// The place in sealing order of the chunk at `offset` of piece `seq`: found by binary search, the chunks being in
+    /// order of place as sealed.
+    pub(crate) fn position(&self, seq: u64, offset: u64) -> Option<usize> {
+        let key = |l: &Listed| (l.loc.piece.seq, l.loc.offset);
+        let seg = self.segments.partition_point(|s| s.last().is_some_and(|l| key(l) < (seq, offset)));
+        let at = self.segments.get(seg)?.partition_point(|l| key(l) < (seq, offset));
+        let l = self.segments.get(seg)?.get(at)?;
+        (key(l) == (seq, offset)).then_some(seg * SEGMENT_CHUNKS + at)
+    }
+
     /// Items in the sealed chunks.
     pub fn items(&self) -> u64 {
         self.segments.last().and_then(|s| s.last()).map_or(0, |l| l.loc.end_item())
@@ -700,6 +710,7 @@ impl TrackSnapshot {
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
         let dir = self.sealed.directory(self.id)?;
         let sealed = self.sealed.clone();
+        let cache_for_held = Arc::clone(&cache);
         let fetch: crate::read::Fetch<'static> = Box::new(move |i, copy, keep| {
             let c = sealed.get(i).expect("the directory is made of these chunks");
             cache.copy(c, copy, keep)
@@ -709,7 +720,24 @@ impl TrackSnapshot {
             first: self.sealed.items(),
             suspect: Vec::new(),
         };
-        EventReads::new(self.id, dir, fetch, open, false)
+        let (list, d, held_cache) = (self.sealed.clone(), Arc::clone(&dir), Arc::clone(&cache_for_held));
+        let held: crate::read::HeldBy<'static> = Box::new(move |chunks, f| {
+            let (Some(first), Some(last)) = (chunks.clone().next(), chunks.clone().last()) else {
+                return;
+            };
+            let (Some(from), Some(to)) = (list.get(d.given(first)), list.get(d.given(last))) else {
+                return;
+            };
+            held_cache.held_between(from, to, |seq, offset| {
+                if let Some(i) = list.position(seq, offset).and_then(|g| d.index_of(g))
+                    && chunks.contains(&i)
+                {
+                    f(i);
+                }
+            });
+        });
+        let ram = crate::read::Ram::Cache { cache: cache_for_held, held };
+        Ok(EventReads::new(self.id, dir, fetch, open, false)?.with_ram(ram))
     }
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read
@@ -898,6 +926,8 @@ pub struct ChunkCache {
     inner: Mutex<CacheInner>,
     /// Blocks checked
     checks: AtomicU64,
+    /// Chunks kept or let go: what a view compares to learn that what the cache holds changed
+    changes: AtomicU64,
 }
 
 /// A chunk's place, as the cache keys it.
@@ -960,6 +990,7 @@ impl ChunkCache {
             files,
             inner: Mutex::default(),
             checks: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
     }
 
@@ -981,6 +1012,20 @@ impl ChunkCache {
         self.checks.load(Ordering::Relaxed)
     }
 
+    /// Changes to what the cache holds so far: a chunk kept, let go or dropped past the budget moves it.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    /// Call `f` with each chunk the cache holds from `from` to `to`, both chunks of one run and chain, in order of
+    /// place: O(log + those held).
+    pub(crate) fn held_between(&self, from: &ChunkLoc, to: &ChunkLoc, mut f: impl FnMut(u64, u64)) {
+        let inner = self.lock();
+        for (_, _, seq, offset) in inner.chunks.range(Self::key(from)..=Self::key(to)).map(|(k, _)| *k) {
+            f(seq, offset);
+        }
+    }
+
     /// Chunk `c` of events track `track`, checked ([read_checked]) against its entry, its verdict in `cell`; its
     /// damage when it doesn't read.
     pub(crate) fn checked(
@@ -992,6 +1037,7 @@ impl ChunkCache {
         let read = read_checked(track, &c.entry(), false, cell, &|copy| self.copy(c, copy, Keep::Yes))?;
         if read.is_err() {
             self.lock().remove(&Self::key(c));
+            self.changes.fetch_add(1, Ordering::Release);
         }
         Ok(read.map(|g| g.chunk))
     }
@@ -1006,13 +1052,20 @@ impl ChunkCache {
                     return Ok(Fetched::Parsed(chunk));
                 }
             }
-            Copy::Fresh => self.lock().remove(&key),
+            Copy::Fresh => {
+                self.lock().remove(&key);
+                self.changes.fetch_add(1, Ordering::Release);
+            }
             Copy::Backing => {}
         }
         let Some(bytes) = self.fetch(c)? else { return Ok(Fetched::Bad) };
         self.checks.fetch_add(1, Ordering::Relaxed);
         Ok(match (ParsedChunk::parse(Arc::from(bytes), false), keep) {
-            (Some(parsed), Keep::Yes) => Fetched::Parsed(self.lock().insert(key, Arc::new(parsed), self.budget_bytes)),
+            (Some(parsed), Keep::Yes) => {
+                let kept = self.lock().insert(key, Arc::new(parsed), self.budget_bytes);
+                self.changes.fetch_add(1, Ordering::Release);
+                Fetched::Parsed(kept)
+            }
             (Some(parsed), Keep::No) => Fetched::Parsed(Arc::new(parsed)),
             (None, _) => Fetched::Bad,
         })
