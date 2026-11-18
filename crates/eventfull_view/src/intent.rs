@@ -24,7 +24,7 @@ pub enum EditIntent {
         anchor: AnchorOwned,
         label: LabelOwned,
     },
-    /// `item` moved to `to`, a place of the same kind on its anchor's clock. It no longer sits on an exact derived
+    /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock. It no longer sits on an exact derived
     /// item, so the anchor's `item` and `field` are dropped; its track stays.
     Move {
         item: UserItemOwned,
@@ -55,6 +55,10 @@ pub enum IntentError {
     PlaceKind,
     /// A resize of an item placed at a tick.
     NotASpan,
+    /// A move of a span to a span of another length; a length changes by [EditIntent::Resize].
+    LengthChanged,
+    /// A resize to an instant; an item at one tick is placed with [Place::At].
+    Instant,
     /// The payload did not encode.
     Encode(ShrinkWrapError),
 }
@@ -64,6 +68,8 @@ impl fmt::Display for IntentError {
         match self {
             IntentError::PlaceKind => write!(f, "a move keeps a tick a tick and a span a span"),
             IntentError::NotASpan => write!(f, "only a span item resizes"),
+            IntentError::LengthChanged => write!(f, "a move keeps a span's length"),
+            IntentError::Instant => write!(f, "a span item resizes to a span longer than an instant"),
             IntentError::Encode(e) => write!(f, "encoding the payload: {e}"),
         }
     }
@@ -93,6 +99,11 @@ impl EditIntent {
                 if !same_kind {
                     return Err(IntentError::PlaceKind);
                 }
+                if let (Place::Span(from), Place::Span(to)) = (item.anchor.place, to)
+                    && from.len() != to.len()
+                {
+                    return Err(IntentError::LengthChanged);
+                }
                 let mut moved = item.clone();
                 moved.anchor.place = *to;
                 moved.anchor.item = None;
@@ -102,6 +113,9 @@ impl EditIntent {
             EditIntent::Resize { item, span } => {
                 if !matches!(item.anchor.place, Place::Span(_)) {
                     return Err(IntentError::NotASpan);
+                }
+                if span.is_instant() {
+                    return Err(IntentError::Instant);
                 }
                 let mut resized = item.clone();
                 resized.anchor.place = Place::Span(*span);

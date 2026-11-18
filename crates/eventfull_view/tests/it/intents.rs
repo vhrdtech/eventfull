@@ -101,6 +101,14 @@ fn move_resize_and_delete_carry_their_inverse() {
         EditIntent::Move { item: span_item.clone(), to: Place::At(Tick(1)) }.into_op(stamp(4)),
         Err(IntentError::PlaceKind)
     );
+    assert_eq!(
+        EditIntent::Move { item: span_item.clone(), to: Place::Span(span(20, 35)) }.into_op(stamp(6)),
+        Err(IntentError::LengthChanged)
+    );
+    assert_eq!(
+        EditIntent::Resize { item: span_item.clone(), span: span(7, 7) }.into_op(stamp(7)),
+        Err(IntentError::Instant)
+    );
     let mut at_item = span_item;
     at_item.anchor.place = Place::At(Tick(1));
     assert_eq!(EditIntent::Resize { item: at_item, span: span(0, 1) }.into_op(stamp(5)), Err(IntentError::NotASpan));
