@@ -2453,6 +2453,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 
 [[package]]
+name = "rustc-stable-hash"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "781442f29170c5c93b7185ad559492601acdc71d5bb0706f5868094f45cfcd08"
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3720,7 +3726,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_core"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#9cf9e0bba537acf71583ea2a402a0879d833aec7"
+source = "git+https://github.com/vhrdtech/wire_weaver#daace0e82229342fd4e779f589150ffd78633b13"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -3748,7 +3754,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_evolution"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#9cf9e0bba537acf71583ea2a402a0879d833aec7"
+source = "git+https://github.com/vhrdtech/wire_weaver#daace0e82229342fd4e779f589150ffd78633b13"
 dependencies = [
  "exact_units",
  "ron",
@@ -3770,7 +3776,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 [[package]]
 name = "ww_error"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_base#87b98b03a904a6be9697827f210f8a2b7846e9bb"
+source = "git+https://github.com/vhrdtech/ww_base#4325878d93165b0db11a22eb1dbcd6de56891298"
 dependencies = [
  "shrink_wrap",
  "ww_si",
@@ -3779,7 +3785,7 @@ dependencies = [
 [[package]]
 name = "ww_global"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#87b98b03a904a6be9697827f210f8a2b7846e9bb"
+source = "git+https://github.com/vhrdtech/ww_base#4325878d93165b0db11a22eb1dbcd6de56891298"
 dependencies = [
  "convert_case",
  "serde_json",
@@ -3789,7 +3795,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#9cf9e0bba537acf71583ea2a402a0879d833aec7"
+source = "git+https://github.com/vhrdtech/wire_weaver#daace0e82229342fd4e779f589150ffd78633b13"
 dependencies = [
  "lz4_flex",
 ]
@@ -3797,7 +3803,7 @@ dependencies = [
 [[package]]
 name = "ww_numeric"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/ww_base#87b98b03a904a6be9697827f210f8a2b7846e9bb"
+source = "git+https://github.com/vhrdtech/ww_base#4325878d93165b0db11a22eb1dbcd6de56891298"
 dependencies = [
  "serde",
  "shrink_wrap",
@@ -3806,7 +3812,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#9cf9e0bba537acf71583ea2a402a0879d833aec7"
+source = "git+https://github.com/vhrdtech/wire_weaver#daace0e82229342fd4e779f589150ffd78633b13"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -3822,7 +3828,7 @@ dependencies = [
 [[package]]
 name = "ww_si"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/ww_base#87b98b03a904a6be9697827f210f8a2b7846e9bb"
+source = "git+https://github.com/vhrdtech/ww_base#4325878d93165b0db11a22eb1dbcd6de56891298"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -3832,11 +3838,12 @@ dependencies = [
 [[package]]
 name = "ww_snapshots"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#9cf9e0bba537acf71583ea2a402a0879d833aec7"
+source = "git+https://github.com/vhrdtech/wire_weaver#daace0e82229342fd4e779f589150ffd78633b13"
 dependencies = [
  "anyhow",
  "elsa",
  "ron",
+ "rustc-stable-hash",
  "semver",
  "serde",
  "toml",
@@ -3848,7 +3855,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#577cd82a66a1b4a64fc9545cadb85be3d08c6f82"
+source = "git+https://github.com/vhrdtech/ww_tape#d2e47f7fc5835c4f8888230f5148f35843a54a10"
 dependencies = [
  "blake3",
  "crc",
@@ -3861,7 +3868,7 @@ dependencies = [
 [[package]]
 name = "ww_version"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#87b98b03a904a6be9697827f210f8a2b7846e9bb"
+source = "git+https://github.com/vhrdtech/ww_base#4325878d93165b0db11a22eb1dbcd6de56891298"
 dependencies = [
  "hex",
  "semver",
