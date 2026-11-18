@@ -119,7 +119,7 @@ commands! {
     PreviousItem => "nav.previous_item", "Previous item";
     /// Clears the selection.
     ClearSelection => "select.clear", "Clear selection";
-    /// Pins every row whose readable path, joined by `.`, contains the pattern.
+    /// Pins every row whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
     PinRowsMatching(Text: String, "pattern") => "rows.pin_matching", "Pin rows matching";
     /// Unpins every row.
     UnpinAllRows => "rows.unpin_all", "Unpin all rows";
@@ -167,6 +167,8 @@ pub enum CommandError {
     NoSelection,
     /// No item that way.
     NoItem,
+    /// An empty pattern, which every row would match.
+    EmptyPattern,
     Window(WindowError),
 }
 
@@ -178,6 +180,7 @@ impl fmt::Display for CommandError {
             CommandError::NoExtent => write!(f, "no data to fit"),
             CommandError::NoSelection => write!(f, "nothing selected"),
             CommandError::NoItem => write!(f, "no item that way"),
+            CommandError::EmptyPattern => write!(f, "an empty pattern matches every row"),
             CommandError::Window(e) => write!(f, "{e}"),
         }
     }
@@ -226,6 +229,9 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
         }
         Command::ClearSelection => view.select(Selection::default()),
         Command::PinRowsMatching(pattern) => {
+            if pattern.is_empty() {
+                return Err(CommandError::EmptyPattern);
+            }
             for t in env.tracks().iter().filter(|t| t.path.join(".").contains(pattern.as_str())) {
                 layout.row_mut(t.id).pinned = true;
             }

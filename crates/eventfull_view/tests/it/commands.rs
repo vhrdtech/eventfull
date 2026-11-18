@@ -129,6 +129,11 @@ fn row_commands_change_the_layout() {
     let pinned: Vec<TrackId> = layout.rows.iter().filter(|r| r.pinned).map(|r| r.track).collect();
     assert_eq!(pinned, [TrackId(1), TrackId(2)]);
     apply(&Command::UnpinAllRows, &mut v, &mut layout, &env).expect("unpins");
+    assert_eq!(
+        apply(&Command::PinRowsMatching(String::new()), &mut v, &mut layout, &env),
+        Err(CommandError::EmptyPattern)
+    );
+    assert!(layout.rows.iter().all(|r| !r.pinned), "an empty pattern pins nothing");
     assert!(layout.rows.iter().all(|r| !r.pinned));
     apply(&Command::HideRow(TrackId(3)), &mut v, &mut layout, &env).expect("hides");
     assert!(layout.row(TrackId(3)).is_some_and(|r| r.hidden));
