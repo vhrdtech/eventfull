@@ -59,7 +59,7 @@ pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{
     ChainReader, ChunkRef, Damage, EventItem, EventReads, EventSummary, ItemTimes, ItemsRead, PARSED_BYTES_DEFAULT, PieceAt, ReadMode,
-    RunReader, SampleRun, SamplesRead, Segment, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead,
+    RunReader, SampleRun, SamplesRead, Segment, Segments, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead,
     tree_node_items,
 };
 pub use repeating::{

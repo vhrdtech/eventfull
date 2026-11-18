@@ -12,7 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `EventReads::segments` and `Segment`: segmentation for drawing on store reads, any window, legacy defects fixed (CORE-4).
+- `EventReads::segments` (iterator `Segments`) and `Segment`: segments for drawing a window, any window size (CORE-4).
 
 ## [0.12.5] - 2026-11-18
 

@@ -25,7 +25,16 @@ fn naive(items: &Items, range: TickSpan, window: u64) -> Vec<Segment> {
         items.iter().position(|i| inside(i.0)).unwrap_or(items.len()),
         items.iter().rposition(|i| inside(i.0)).map_or(0, |p| p + 1),
     );
-    let mut out = Vec::new();
+    // items starting before the range that reach into it, each alone
+    let mut out: Vec<Segment> = (0..lo)
+        .filter(|&i| items[i].0 < a && items[i].1 > a)
+        .map(|i| Segment::Single {
+            ordinal: i as u64,
+            start: items[i].0,
+            end: items[i].1,
+            flags: items[i].2,
+        })
+        .collect();
     let mut i = lo;
     while i < hi {
         let (s, e, f) = items[i];
@@ -70,12 +79,24 @@ fn segments(items: &Items, chunk: u32, reorder: u32, range: TickSpan, window: u6
     let id = track_def_id(&def());
     let snap = w.live().snapshot();
     let live = match snap.tracks.get(&id) {
-        Some(t) => t.reads(cache()).expect("snapshot reads").segments(range, window).expect("live segments"),
+        Some(t) => t
+            .reads(cache())
+            .expect("snapshot reads")
+            .segments(range, window)
+            .expect("live segments")
+            .collect::<Result<_, _>>()
+            .expect("live segments"),
         None => Vec::new(),
     };
     let done = w.finish().expect("finish");
     let r = common::read_dir(&done.dir.events());
-    let finished = r.event_reads(id).expect("reads").segments(range, window).expect("segments");
+    let finished = r
+        .event_reads(id)
+        .expect("reads")
+        .segments(range, window)
+        .expect("segments")
+        .collect::<Result<_, _>>()
+        .expect("segments");
     (live, finished)
 }
 
@@ -120,7 +141,9 @@ proptest! {
         prop_assert_eq!(&finished, &want);
         prop_assert_eq!(&live, &want);
         let covered: Vec<u64> = finished.iter().flat_map(|s| s.ordinals()).collect();
-        let inside: Vec<u64> = (0..items.len() as u64).filter(|&o| range.overlaps(span(items[o as usize].0, items[o as usize].0))).collect();
+        let (a, b) = (range.start().0, range.end().0);
+        let shown = |i: &(i64, i64, u32)| (i.0 < a && i.1 > a) || range.overlaps(span(i.0, i.0)) && (a != b || i.0 == a);
+        let inside: Vec<u64> = (0..items.len() as u64).filter(|&o| shown(&items[o as usize])).collect();
         prop_assert_eq!(covered, inside);
     }
 }
@@ -227,7 +250,11 @@ fn s12_a_narrow_range_reads_only_its_chunks() {
     let t = snap.tracks.get(&id).expect("the track");
     let c = cache();
     let reads: EventReads<'_> = t.reads(c.clone()).expect("reads");
-    let got = reads.segments(span(100_000_000, 100_010_000), 5000).expect("segments");
+    let got: Vec<Segment> = reads
+        .segments(span(100_000_000, 100_010_000), 5000)
+        .expect("segments")
+        .collect::<Result<_, _>>()
+        .expect("segments");
     assert_eq!(got.iter().map(Segment::count).sum::<u64>(), 10);
     let chunk_bytes = t.sealed.iter().map(|c| u64::from(c.len)).max().expect("sealed chunks");
     assert!((c.bytes() as u64) <= 2 * chunk_bytes, "read {} bytes, a chunk is about {chunk_bytes}", c.bytes());
@@ -243,4 +270,19 @@ fn edges() {
     assert_eq!(all(&at_one_tick, 64, 0).len(), 300);
     let (live, finished) = segments(&at_one_tick, 64, 0, span(7, 7), 1);
     assert_eq!((live.len(), finished), (1, vec![group(0, 300, 7, 7, 0)]), "an instant range: the items at its tick");
+}
+
+#[test]
+fn a_long_span_crossing_the_left_edge_is_drawn() {
+    // a span from 0 to 1000, then dense instants; the view starts at 500
+    let mut items = vec![(0, 1000, 1), (10, 20, 2), (400, 500, 4)];
+    items.extend((0..50).map(|i| (600 + i, 600 + i, 8)));
+    let (live, finished) = segments(&items, 4, 0, span(500, 2000), 100);
+    let want = vec![single(0, 0, 1000, 1), group(3, 53, 600, 649, 8)];
+    assert_eq!(finished, want, "the span reaching in comes first; one ending at the edge doesn't");
+    assert_eq!(live, want);
+    let (_, at) = segments(&items, 4, 0, span(700, 700), 100);
+    assert_eq!(at, vec![single(0, 0, 1000, 1)], "an instant range inside the span");
+    let w0 = segments(&items, 4, 0, span(i64::MIN, i64::MAX), 0).1;
+    assert_eq!(w0.len(), items.len(), "window 0: every item alone");
 }

@@ -48,7 +48,7 @@ use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_op
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Entry, Fetch, Fetched, OpenItems};
 pub use events::{EventReads, EventSummary, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
-pub use segments::Segment;
+pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.

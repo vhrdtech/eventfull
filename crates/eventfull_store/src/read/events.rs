@@ -514,6 +514,37 @@ impl<'a> EventReads<'a> {
         Ok(self.held_between(r.start, r.end))
     }
 
+    /// The times of the items numbered below `below` that end after tick `t`, in order. A chunk whose latest end is
+    /// at or before `t` is passed over by its directory entry, unread.
+    pub(super) fn reaching(&self, t: i64, below: u64) -> Result<Vec<ItemTimes>, StoreError> {
+        let mut out = Vec::new();
+        for e in &self.dir {
+            if e.first_item >= below {
+                break;
+            }
+            if e.latest_end.max(e.last_tick) <= t {
+                continue;
+            }
+            self.scan(e.first_item..below.min(e.end_item()), false, |b| {
+                for (i, (s, end)) in b.starts.iter().zip(b.ends).enumerate() {
+                    if *end > t {
+                        let flags = b.flags.get(i).copied().unwrap_or(0);
+                        out.push(ItemTimes { ordinal: b.first + i as u64, start: *s, end: *end, flags });
+                    }
+                }
+                core::ops::ControlFlow::Continue(())
+            })?;
+        }
+        for o in self.open_first..below.min(self.open_end) {
+            if let Some(i) = open_times(&self.open, (o - self.open_first) as usize, o)
+                && i.end > t
+            {
+                out.push(i);
+            }
+        }
+        Ok(out)
+    }
+
     /// Items held with ordinals in `from..to`: what no chunk holds is not counted.
     pub(super) fn held_between(&self, from: u64, to: u64) -> u64 {
         self.held_below(to) - self.held_below(from)
