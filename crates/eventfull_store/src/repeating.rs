@@ -13,8 +13,10 @@
 //! the same code, at a cost of O(depth) per item. A repeat comes out once the item that ends it is in, at a gap
 //! ([RepeatFinder::push_gap]) or at [RepeatFinder::finish]; [Repeat::ended] says which.
 //!
-//! The finder holds each distinct payload of its window once, and a record per item not yet known to be in the
-//! coming repeat: a long repeat is kept as its first sequence and the start, end and flags of the rest. What it holds
+//! The finder holds each distinct payload of its window once, a record per item not yet known to be in the coming
+//! repeat, and for each sequence length the items of the window that break it: O(depth squared) at worst, about
+//! 212 KB at [REPEAT_DEPTH_MAX]. A long repeat is kept as its first sequence and the start, end and flags of the
+//! rest. What it holds
 //! is at most [RepeatOptions::history_bytes_max] ([RepeatFinder::held_bytes]). When an item takes it past the limit,
 //! the finder decides at once with the items it holds, as if the input ended there: the repeat with the most items
 //! so far is taken ([RepeatEnd::Limit]), or the first item passed over, until it is within the limit again. A repeat
@@ -42,8 +44,10 @@ use crate::read::EventItem;
 
 /// The default of [RepeatOptions::history_bytes_max]: 1 MiB.
 pub const REPEAT_HISTORY_BYTES_MAX_DEFAULT: usize = 1 << 20;
-/// The deepest search taken: the finder keeps state per sequence length.
-pub const REPEAT_DEPTH_MAX: usize = 1024;
+/// The deepest search taken. The finder keeps the misses of each sequence length in its window, O(depth squared) at
+/// worst: about 212 KB on random input at this depth, within [REPEAT_HISTORY_BYTES_MAX_DEFAULT], so the default
+/// limit never cuts a repeat for them.
+pub const REPEAT_DEPTH_MAX: usize = 256;
 /// A freed payload buffer with more capacity than this is dropped, not kept for the next payload.
 const SPARE_CAPACITY_MAX: usize = 4096;
 /// Freed payload buffers kept for reuse at most.
@@ -921,6 +925,26 @@ mod tests {
     }
 
     /// B6: what the finder holds counts buffers, and a long payload's buffer is not kept for short ones.
+    #[test]
+    /// At the deepest search, random input stays within the default limit: no repeat is cut for memory.
+    #[test]
+    fn repeat_deepest_search_on_random_input_stays_in_the_default_limit() {
+        let mut f = RepeatFinder::new(RepeatOptions::new(REPEAT_DEPTH_MAX)).expect("depth above 0");
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let (mut held_max, mut repeats) = (0, 0);
+        for i in 0..50_000u64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            f.push(&item(i, vec![(x % 4) as u8])).expect("in order");
+            repeats += f.drain().count();
+            held_max = held_max.max(f.held_bytes());
+        }
+        assert_eq!(f.limit_decisions(), 0, "held at most {held_max} bytes");
+        assert!(repeats > 0, "random input over 4 symbols holds repeats");
+        assert!(held_max <= REPEAT_HISTORY_BYTES_MAX_DEFAULT / 2, "{held_max} bytes");
+    }
+
     #[test]
     fn repeat_held_bytes_count_buffers() {
         let mut f = RepeatFinder::new(RepeatOptions::new(2)).expect("depth above 0");
