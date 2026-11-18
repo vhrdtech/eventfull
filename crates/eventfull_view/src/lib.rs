@@ -27,4 +27,7 @@ pub use context::{Shared, ViewContext};
 pub use intent::{EditIntent, IntentError, OpStamp};
 pub use layout::{DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef};
 pub use state::{LinkError, Selection, ViewState};
-pub use window::{ViewSettings, Viewport, Window, WindowError};
+pub use window::{
+    FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, SPAN_MAX_S_DEFAULT, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError,
+    ZOOM_STEP_DEFAULT,
+};

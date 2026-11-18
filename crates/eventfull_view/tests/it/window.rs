@@ -33,9 +33,9 @@ fn zoom_about_a_point_keeps_it_under_the_pointer() {
 fn span_limits_hold() {
     let mut v = view(0.0, 1.0);
     v.zoom(1e30).expect("zooms");
-    assert!(close(v.window().span_s(), v.settings().span_min_s));
+    assert!(close(v.window().span_s(), v.settings().span_min_s()));
     v.zoom(1e-40).expect("zooms");
-    assert!(close(v.window().span_s(), v.settings().span_max_s));
+    assert!(close(v.window().span_s(), v.settings().span_max_s()));
 }
 
 #[test]
@@ -96,4 +96,19 @@ fn a_window_narrower_than_f64_resolves_at_its_start_is_refused() {
     let anchor = AxisAnchor::new(ClockKey(1), Tick(0));
     assert_eq!(Window::new(anchor, 1e6, 1e-12), Err(WindowError::Unresolved));
     assert!(Window::new(anchor, 1e6, 1e-9).is_ok());
+}
+
+#[test]
+fn settings_are_checked_when_made() {
+    use eventfull_view::{SettingsError, ViewSettings};
+    assert_eq!(ViewSettings::new(10.0, 1.0, 2.0, 0.05), Err(SettingsError::SpanOrder));
+    assert_eq!(ViewSettings::new(f64::NAN, 1.0, 2.0, 0.05), Err(SettingsError::NotFinite));
+    assert_eq!(ViewSettings::new(0.0, 1.0, 2.0, 0.05), Err(SettingsError::SpanMin));
+    assert_eq!(ViewSettings::new(1e-9, 1.0, 1.0, 0.05), Err(SettingsError::ZoomStep));
+    assert_eq!(ViewSettings::new(1e-9, 1.0, 2.0, -0.6), Err(SettingsError::FitMargin));
+    assert_eq!(ViewSettings::new(1e-9, 1.0, 2.0, 0.5), Err(SettingsError::FitMargin));
+    let ok = ViewSettings::new(1e-9, 10.0, 2.0, 0.0).expect("valid");
+    let mut v = view(0.0, 100.0);
+    v.set_settings(ok).expect("applies");
+    assert!(close(v.window().span_s(), 10.0));
 }

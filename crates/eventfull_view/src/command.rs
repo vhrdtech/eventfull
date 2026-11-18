@@ -247,8 +247,8 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
     match cmd {
         Command::FitAll => view.fit(env.extent().ok_or(CommandError::NoExtent)?)?,
         Command::ZoomToSelection => view.fit(selection_span(view.selection(), env).ok_or(CommandError::NoSelection)?)?,
-        Command::ZoomIn => view.zoom(view.settings().zoom_step)?,
-        Command::ZoomOut => view.zoom(1.0 / view.settings().zoom_step)?,
+        Command::ZoomIn => view.zoom(view.settings().zoom_step())?,
+        Command::ZoomOut => view.zoom(1.0 / view.settings().zoom_step())?,
         Command::GoTo(t) => view.go_to(*t)?,
         Command::PinView(p) => view.set_pinned(*p),
         Command::NextItem | Command::PreviousItem => {

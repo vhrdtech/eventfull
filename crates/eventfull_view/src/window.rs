@@ -4,26 +4,104 @@ use core::fmt;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
-/// Limits and steps of navigation, with defaults a host may change.
+/// The shortest visible span of the default settings, in seconds.
+pub const SPAN_MIN_S_DEFAULT: f64 = 1e-12;
+/// The longest visible span of the default settings, in seconds.
+pub const SPAN_MAX_S_DEFAULT: f64 = 1e9;
+/// How much one zoom step of the default settings scales the span.
+pub const ZOOM_STEP_DEFAULT: f64 = 2.0;
+/// The room a fit of the default settings leaves on each side, as a fraction of the range.
+pub const FIT_MARGIN_DEFAULT: f64 = 0.05;
+/// The largest fit margin: half the range on each side would leave no room for the range itself.
+pub const FIT_MARGIN_MAX: f64 = 0.5;
+
+/// Limits and steps of navigation, checked when made: [ViewSettings::default] or [ViewSettings::new].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewSettings {
+    span_min_s: f64,
+    span_max_s: f64,
+    zoom_step: f64,
+    fit_margin: f64,
+}
+
+/// Why settings were refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsError {
+    /// A value that is not finite.
+    NotFinite,
+    /// A shortest span that is not above zero.
+    SpanMin,
+    /// A longest span below the shortest.
+    SpanOrder,
+    /// A zoom step that is not above 1.
+    ZoomStep,
+    /// A fit margin below zero or from [FIT_MARGIN_MAX] up.
+    FitMargin,
+}
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SettingsError::NotFinite => write!(f, "a view setting is not finite"),
+            SettingsError::SpanMin => write!(f, "the shortest span is not above zero"),
+            SettingsError::SpanOrder => write!(f, "the longest span is below the shortest"),
+            SettingsError::ZoomStep => write!(f, "the zoom step is not above 1"),
+            SettingsError::FitMargin => write!(f, "the fit margin is outside 0 to {FIT_MARGIN_MAX}"),
+        }
+    }
+}
+
+impl core::error::Error for SettingsError {}
+
+impl ViewSettings {
+    /// Spans from `span_min_s` to `span_max_s` seconds, a zoom step of `zoom_step` and a fit margin of `fit_margin`.
+    pub fn new(span_min_s: f64, span_max_s: f64, zoom_step: f64, fit_margin: f64) -> Result<ViewSettings, SettingsError> {
+        if ![span_min_s, span_max_s, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
+            return Err(SettingsError::NotFinite);
+        }
+        if span_min_s <= 0.0 {
+            return Err(SettingsError::SpanMin);
+        }
+        if span_max_s < span_min_s {
+            return Err(SettingsError::SpanOrder);
+        }
+        if zoom_step <= 1.0 {
+            return Err(SettingsError::ZoomStep);
+        }
+        if !(0.0..FIT_MARGIN_MAX).contains(&fit_margin) {
+            return Err(SettingsError::FitMargin);
+        }
+        Ok(ViewSettings { span_min_s, span_max_s, zoom_step, fit_margin })
+    }
+
     /// The shortest visible span, in seconds.
-    pub span_min_s: f64,
+    pub fn span_min_s(&self) -> f64 {
+        self.span_min_s
+    }
+
     /// The longest visible span, in seconds.
-    pub span_max_s: f64,
-    /// How much one zoom step scales the span.
-    pub zoom_step: f64,
+    pub fn span_max_s(&self) -> f64 {
+        self.span_max_s
+    }
+
+    /// How much one zoom step scales the span, above 1.
+    pub fn zoom_step(&self) -> f64 {
+        self.zoom_step
+    }
+
     /// Room left on each side when a view fits a range, as a fraction of the range.
-    pub fit_margin: f64,
+    pub fn fit_margin(&self) -> f64 {
+        self.fit_margin
+    }
 }
 
 impl Default for ViewSettings {
     fn default() -> ViewSettings {
         ViewSettings {
-            span_min_s: 1e-12,
-            span_max_s: 1e9,
-            zoom_step: 2.0,
-            fit_margin: 0.05,
+            span_min_s: SPAN_MIN_S_DEFAULT,
+            span_max_s: SPAN_MAX_S_DEFAULT,
+            zoom_step: ZOOM_STEP_DEFAULT,
+            fit_margin: FIT_MARGIN_DEFAULT,
         }
     }
 }
@@ -206,7 +284,7 @@ impl Window {
 
     /// The window with its span held inside the settings' limits, about its middle.
     pub(crate) fn limited(&self, settings: &ViewSettings) -> Result<Window, WindowError> {
-        let span = self.span_s.clamp(settings.span_min_s, settings.span_max_s);
+        let span = self.span_s.clamp(settings.span_min_s(), settings.span_max_s());
         if span == self.span_s {
             return Ok(*self);
         }

@@ -192,7 +192,7 @@ impl ViewState {
         if factor <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s, self.settings.span_max_s);
+        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s(), self.settings.span_max_s());
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
     }
 
@@ -202,7 +202,7 @@ impl ViewState {
             return self.centre_on(span.start());
         }
         let w = Window::of_ticks(&self.clock, span)?;
-        let margin = w.span_s() * self.settings.fit_margin;
+        let margin = w.span_s() * self.settings.fit_margin();
         self.set_window(Window::new(w.anchor(), -margin, w.span_s() + 2.0 * margin)?)
     }
 
@@ -224,7 +224,7 @@ impl ViewState {
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
         let at_item = Window::of_ticks(&self.clock, span).ok();
         match at_item {
-            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin) => self.fit(span)?,
+            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span)?,
             Some(w) => self.set_window(w.with_span(self.window.span_s())?)?,
             None => self.centre_on(span.start())?,
         }
