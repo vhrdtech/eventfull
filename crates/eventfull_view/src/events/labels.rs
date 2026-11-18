@@ -233,14 +233,14 @@ pub(super) fn place(
                 && !err_placed.hit(b)
                 && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
         };
-        let found = fit(&room, m, &texts, &free).map(|(b, t)| (b, t, false)).or_else(|| {
+        let found = fit(&room, m, &texts, &free).map(|(b, t, spot)| (b, t, spot, false)).or_else(|| {
             let t = texts.last()?;
             let b = room.place(m, t, Spot::After)?;
-            (room.clear(&b) && !err_placed.hit(&b)).then(|| (b, t.clone(), true))
+            (room.clear(&b) && !err_placed.hit(&b)).then(|| (b, t.clone(), Spot::After, true))
         });
-        if let Some((b, text, backed)) = found {
+        if let Some((b, text, spot, backed)) = found {
             err_placed.boxes.push(b);
-            err_labels.push(label(b, text, m.severity, kind, backed));
+            err_labels.push(label(b, text, (m.severity, kind, spot), backed));
         }
     }
     let mut out = Vec::new();
@@ -253,9 +253,9 @@ pub(super) fn place(
                 && !err_placed.hit(b)
                 && (spot == Spot::Inside || (!n_obs.hit(b.a0, b.a1, Some(i)) && !e_obs.hit(b.a0, b.a1, None)))
         };
-        if let Some((b, text)) = fit(&room, m, &texts, &free) {
+        if let Some((b, text, spot)) = fit(&room, m, &texts, &free) {
             last_end = b.a1;
-            out.push(label(b, text, m.severity, kind, false));
+            out.push(label(b, text, (m.severity, kind, spot), false));
         }
     }
     out.extend(err_labels);
@@ -263,7 +263,7 @@ pub(super) fn place(
 }
 
 /// The first text of `texts` that fits inside `m`, else the first that fits after it, with its box.
-fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, String)> {
+fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, String, Spot)> {
     let spots: &[Spot] = if matches!(m.glyph, Glyph::Span) {
         &[Spot::Inside]
     } else {
@@ -272,14 +272,14 @@ fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> 
     for &spot in spots {
         for t in texts {
             if let Some(b) = room.place(m, t, spot).filter(|b| free(b, spot)) {
-                return Some((b, t.clone()));
+                return Some((b, t.clone(), spot));
             }
         }
     }
     None
 }
 
-fn label(b: Bx, text: String, severity: Severity, kind: LabelKind, backed: bool) -> Label {
+fn label(b: Bx, text: String, (severity, kind, spot): (Severity, LabelKind, Spot), backed: bool) -> Label {
     Label {
         along0: b.a0,
         along1: b.a1,
@@ -288,6 +288,7 @@ fn label(b: Bx, text: String, severity: Severity, kind: LabelKind, backed: bool)
         text,
         severity,
         kind,
+        inside: spot == Spot::Inside,
         backed,
     }
 }

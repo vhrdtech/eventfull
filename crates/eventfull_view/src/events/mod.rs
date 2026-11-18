@@ -237,6 +237,8 @@ pub struct Label {
     pub severity: Severity,
     /// What it names.
     pub kind: LabelKind,
+    /// Inside its glyph: on a span's bar or over a group's bars.
+    pub inside: bool,
     /// Drawn on a backing over what is under it: an error's label that found no free room.
     pub backed: bool,
 }
