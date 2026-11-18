@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.9] - 2026-11-18
+
 ### Added
 
 - `eventfull_view`: view state, shared `ViewContext`, saved `Layout`, rows, command ids and edit intents, no egui (API-1, API-2, IX-12).
