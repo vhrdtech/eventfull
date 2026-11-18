@@ -291,7 +291,7 @@ impl ViewState {
             && let Some(l) = &self.link
         {
             match l.ctx.get().1.window {
-                Some(w) => self.window = w,
+                Some(w) => self.take_window(w),
                 None => {
                     let w = self.window;
                     self.push(|s| s.window = Some(w));
@@ -349,6 +349,14 @@ impl ViewState {
         if !self.pinned
             && let Some(w) = s.window
         {
+            self.take_window(w);
+        }
+    }
+
+    /// Shows a window another view or the host set, inside this view's limits, without pushing it back: views with
+    /// other limits then each keep their own fit of it. A window this view cannot show leaves its own as it was.
+    fn take_window(&mut self, w: Window) {
+        if let Ok(w) = w.limited(self.settings.span_min_s(), self.span_max_s()).and_then(|w| w.rebased(&self.clock)) {
             self.window = w;
         }
     }

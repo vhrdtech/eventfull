@@ -94,3 +94,26 @@ fn another_clock_does_not_link() {
     let w = eventfull_view::Window::new(eventfull_time::AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 1.0).expect("valid");
     assert!(ctx.update(|s| s.window = Some(w)).is_err(), "a window on another clock is refused");
 }
+
+/// A window from the context goes through the view's own limits, and the view does not push its fit back.
+#[test]
+fn adopted_windows_keep_the_view_limits() {
+    use eventfull_view::ViewSettings;
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1e8);
+    a.link(&ctx).expect("same clock");
+    let mut b = view(0.0, 1.0);
+    b.set_settings(ViewSettings::new(1e-12, Some(10.0), 2.0, 0.05).expect("valid")).expect("applies");
+    b.link(&ctx).expect("same clock");
+    assert!(b.window().span_s() <= 10.0, "link: {}", b.window().span_s());
+    let before = ctx.version();
+    a.zoom(0.5).expect("zooms out");
+    assert!(b.sync());
+    assert!(b.window().span_s() <= 10.0, "sync: {}", b.window().span_s());
+    assert_eq!(ctx.version(), before + 1, "b pushed nothing back");
+    assert!(ctx.get().1.window.is_some_and(|w| close(w.span_s(), 2e8)));
+
+    b.set_pinned(true);
+    b.set_pinned(false);
+    assert!(b.window().span_s() <= 10.0, "unpin: {}", b.window().span_s());
+}
