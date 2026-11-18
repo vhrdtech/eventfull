@@ -1051,7 +1051,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
   *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): rows by
   track id, heights, hidden and pinned rows, groups, depth limit, reference clock, zoom; round-trips in
-  `tests/it/layout.rs`. Formats, colour rules, markers and picking a layout by content are not yet in it.
+  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. Formats,
+  colour rules, markers and picking a layout by content are not yet in it.
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
   index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
   into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
