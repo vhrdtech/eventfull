@@ -10,6 +10,23 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChunkCache::checks` and `EventReads::parses`: how many chunk blocks were checked (CORE-79).
+- `eventfull_benchmarks read-path`: snapshot reads, parse budgets, snapshot cost and timeline reads, timed (CORE-79).
+
+### Changed
+
+- Cached chunks are checked once: 20 sealed items from a snapshot 4.4-34 us -> 1.2-1.7 us (CORE-79).
+- Chunk items decode by group: newest 2000 sealed items 104 -> 26 ns/item, timeline cursor 127 -> 57 (CORE-79).
+- `iter_items` past the parse budget takes each chunk once per batch: 4854 -> 32 ns/item (CORE-79).
+- Snapshots copy only changed open items: 256 tracks at 100 items/frame 1856 -> 146 us/frame (CORE-79).
+- `EventReads` share their chunk directory instead of copying it per call (CORE-79).
+
+### Removed
+
+- `ChunkCache::chunk` is no longer public; reads go through snapshots and `EventReads` (CORE-79).
+
 ## [0.12.6] - 2026-11-18
 
 ### Added

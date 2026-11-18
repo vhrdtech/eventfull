@@ -425,6 +425,17 @@ the note says so.
   Tested against a naive model: `tests/it/event_reads.rs` (equal starts, long spans, negative and extreme ticks,
   chunks of 128 to 4096, reorder window, live snapshots, damage, gaps, a stopped writer's log, a state track),
   `read/events.rs` (entry and head that differ); on 10 M events by `eventfull_benchmarks event-reads`.
+- ✅ **CORE-79 store-read-path**: the store's read path without repeated work (tpm P2555#18nov-0015b, RS7). A
+  `ChunkCache` holds each chunk as a `ParsedChunk`, checked once and its columns parsed over its bytes
+  (`read/chunk.rs`); `TrackSnapshot::items`, a snapshot's `EventReads` and the timeline's snapshot parts read it
+  without checking again (`ChunkCache::checks`, `EventReads::parses` count). Chunk items decode a group of 128 at a
+  time with payloads walked in order. `iter_items`, `iter_times` and `scan` take each chunk once past the parse
+  budget. `EventReads` share their chunk directory per chunk list or per chain reader and track; parse slots come a
+  page of 64 at a time. A snapshot copies only the open items changed since a copy no snapshot holds (`live.rs`
+  `OpenCopy`). Left: the directory is made again after each seal, O(chunks); a short run of payloads in the middle
+  of a chunk is looked up item by item, as ww_tape's payloads walk only from the first item. Tested:
+  `tests/it/live.rs`, `read/events.rs`, `read/chunk.rs`, `live.rs` (a proptest of snapshot copies); timed by
+  `eventfull_benchmarks read-path`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.
