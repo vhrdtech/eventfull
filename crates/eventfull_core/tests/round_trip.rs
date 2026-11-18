@@ -169,6 +169,7 @@ fn run_record() -> RunRecordOwned {
         ],
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
+        aliases: Vec::new(),
     }
 }
 
@@ -177,6 +178,57 @@ fn runs() {
     let record = run_record();
     rt(&record);
     rt(&AbortOwned { reason: "killed".into() });
+}
+
+/// [RunRecord] as it was before [RunRecord::aliases]: what records written before it hold.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+struct RecordBefore<'i> {
+    producer: Producer<'i>,
+    settings: Option<TypedItem<'i>>,
+    inputs: RefVec<'i, InputRead<'i>>,
+    covers: Option<ClockSpan>,
+    application: Option<TypedItem<'i>>,
+}
+
+/// A record written before [RunRecord::aliases] reads with none, and one with aliases reads where they were not known
+/// yet: the same record otherwise. A record with no aliases encodes to the bytes it had before when the empty list's
+/// count fits the padding bits of its last byte, as here, else to other bytes: then a deterministic rerun's id changes
+/// once at this version (the store's test record does, `84b97220..` to `55ebbd7a..`).
+#[test]
+fn a_run_record_reads_across_its_aliases() {
+    let record = run_record();
+    let before = RecordBeforeOwned {
+        producer: record.producer.clone(),
+        settings: record.settings.clone(),
+        inputs: record.inputs.clone(),
+        covers: record.covers,
+        application: record.application.clone(),
+    };
+    let old = before.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(RunRecordOwned::from_ww_bytes_owned(&old).expect("reads"), record, "no aliases");
+    let copied = RunRecordOwned { aliases: vec![run(3), run(4)], ..record.clone() };
+    let bytes = rt(&copied);
+    assert_eq!(RecordBeforeOwned::from_ww_bytes_owned(&bytes).expect("reads"), before, "aliases left out");
+    assert_eq!(rt(&record), old, "this record's empty list fits its last byte's padding");
+    assert_ne!(copied.run_id(0), record.run_id(0), "a copy's id differs from the original's");
+}
+
+/// A checkpoint of an input round-trips, read past its hashed range or not.
+#[test]
+fn input_checkpoints() {
+    let mut c = InputCheckpoint {
+        run: run(2),
+        track: TrackId(9),
+        first: 4096,
+        end: 12288,
+        range_hash: [7; 32],
+        open: None,
+        late: 0,
+    };
+    rt(&c);
+    c.open = Some(OpenRead { count: 64, last_start: -5 });
+    c.late = 3;
+    rt(&c);
 }
 
 #[test]
@@ -200,6 +252,7 @@ fn run_id_is_the_record_hash_plus_nonce() {
         inputs: vec![],
         covers: None,
         application: None,
+        aliases: Vec::new(),
     };
     let a = record.run_id(0).expect("encodes");
     assert_eq!(a, record.clone().run_id(0).expect("encodes"), "deterministic mode: same record, same id");

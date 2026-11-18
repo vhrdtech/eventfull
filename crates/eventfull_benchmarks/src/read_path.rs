@@ -46,6 +46,7 @@ fn record() -> RunRecordOwned {
         inputs: vec![],
         covers: None,
         application: None,
+        aliases: Vec::new(),
     }
 }
 

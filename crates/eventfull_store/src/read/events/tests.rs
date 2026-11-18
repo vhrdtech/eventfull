@@ -60,6 +60,7 @@ fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader
         inputs: vec![],
         covers: None,
         application: None,
+        aliases: Vec::new(),
     };
     let mut o = RunOptions::deterministic();
     o.chunk_items = chunk_items;

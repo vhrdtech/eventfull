@@ -32,6 +32,12 @@ pub struct RunRecord<'i> {
     /// What the application wants kept with the run and eventfull doesn't interpret (R7): model hashes, runtime
     /// builds, a "not deterministic" flag.
     pub application: Option<TypedItem<'i>>,
+    /// The ids the run had before it was copied under a new one (a project import that renames runs): a relation
+    /// target, an input or a checkpoint naming one of them resolves to this run. Two runs claiming one id make a
+    /// reference to it ambiguous, shown as such, never picked. Empty for a run written where it is. Part of the
+    /// record, so a copy's id differs from the original's.
+    #[default = Default::default()]
+    pub aliases: RefVec<'i, RunId>,
 }
 
 /// Who wrote a run.
@@ -61,6 +67,44 @@ pub struct TrackRead<'i> {
     pub identity: TrackIdentity<'i>,
     /// The range read, on a named clock; none for all of the track.
     pub range: Option<ClockSpan>,
+}
+
+/// One input of a run read up to a point: an item of the run's lineage track, written as the run goes, so a run that
+/// never finishes, or whose old pieces are removed, still says what it read. The checkpoints of one input follow
+/// each other without gaps or overlaps; a gap is a range the run skipped, named as such by the next checkpoint's
+/// [Self::first].
+///
+/// It names the source track by run and track id, as a relation target does (ww_tape `RelationTarget`): exact for
+/// runs eventfull writes, whose tracks have their piece's owner (zeros). In a ww_tape file whose tracks carry owners
+/// of their own a track id alone may name several tracks, so such a reference is absent: resolving it gives a typed
+/// error, never a guess by id alone.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct InputCheckpoint {
+    pub run: RunId,
+    pub track: TrackId,
+    /// The first source item read whole since the input's last checkpoint: the first item of a whole chunk.
+    pub first: u64,
+    /// The end of the items read whole: the end of the last whole chunk read; [Self::first] when none was.
+    pub end: u64,
+    /// The source track's range hash over the chunks of `first..end`: ww_tape's `TapeReader::range_hash` from
+    /// `TrackHash::START`, folded from the unit hashes the source's index entries state. It is the same in any file
+    /// holding the same chunks, and is checked alone, without the checkpoints before it.
+    pub range_hash: [u8; 32],
+    /// Items read past `end`, before they were sealed in the source, by a reader allowed to read past the final
+    /// items; None for a reader that reads only final items.
+    pub open: Option<OpenRead>,
+    /// Late items found in the source among those the checkpoint before read past its hashed range ([OpenRead]): the
+    /// items read were read before them.
+    pub late: u64,
+}
+
+/// What a reader read of a source past the items it hashed: how many, and the start of the last one. When a later
+/// checkpoint hashes that stretch, more source items starting at or before `last_start` than `count` means late
+/// items went in among those read.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct OpenRead {
+    pub count: u64,
+    pub last_start: i64,
 }
 
 /// Why a producer stopped a run early: a typed describe item written just before ww_tape's finish block in state

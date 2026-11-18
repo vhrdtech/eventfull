@@ -424,6 +424,16 @@ the note says so.
   open chunk is encoded and read anew per snapshot (sealed chunks are parsed once and cached). Ways out: read the
   open chunk the store just encoded without the check (a trusted read in ww_tape), or keep its parse across
   snapshots until it grows.
+- 🚧 **CORE-83 relation-contract**: eventfull_core's part (R2) of the relations design (tpm
+  `prj/P2555-eventfull/design/relations-format.md`, rev 3). `InputCheckpoint` (with `OpenRead`): one input of a run
+  read up to a point, an item of the run's lineage track: the source run and track id, the whole chunks read
+  (`first..end`), their range hash (ww_tape `TapeReader::range_hash` from `TrackHash::START`), what a reader read past
+  them and the late items found there. `RunRecord::aliases`: the ids a copied run had, a `#[default]` trailing field,
+  so older records read with none. A checkpoint or relation target names `(run, track id)`: exact for runs eventfull
+  writes (owner zeros), absent for a ww_tape file whose tracks carry owners (a typed error when resolved, R3). Late
+  notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/round_trip.rs`
+  (`input_checkpoints`, `a_run_record_reads_across_its_aliases`). Next: R3 in eventfull_store (W per track,
+  `stable_items`, relation values and breaks, range-index search, lineage track and checkpoints, late notices).
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

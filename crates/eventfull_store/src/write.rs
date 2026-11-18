@@ -894,6 +894,7 @@ mod tests {
             inputs: vec![],
             covers: None,
             application: None,
+            aliases: Vec::new(),
         }
     }
 

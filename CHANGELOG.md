@@ -10,6 +10,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `InputCheckpoint` and `OpenRead`: an input of a run read up to a point, with the range hash of the chunks read (CORE-83).
+- `RunRecord::aliases`: the ids a copied run had; older records read with none (CORE-83).
+
+### Changed
+
+- `RunRecordOwned` gains `aliases`: callers that build one add `aliases: Vec::new()` (CORE-83).
+- The run id of a deterministic rerun may change once at this version: a record with no aliases encodes to other
+  bytes where the empty list doesn't fit its last byte's padding (the store's test record: `84b97220..` to
+  `55ebbd7a..`). Runs of the old ww_tape layout don't read anyway (CORE-83).
+
 ## [0.12.18] - 2026-11-19
 
 ### Added

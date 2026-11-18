@@ -512,6 +512,7 @@ mod tests {
             inputs: vec![],
             covers: None,
             application: None,
+            aliases: Vec::new(),
         };
         let def = TrackDefOwned {
             number: UNib32(1),

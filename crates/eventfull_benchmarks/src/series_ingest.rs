@@ -36,6 +36,7 @@ pub(crate) fn record(seed: u64) -> RunRecordOwned {
         inputs: vec![],
         covers: None,
         application: None,
+        aliases: Vec::new(),
     }
 }
 

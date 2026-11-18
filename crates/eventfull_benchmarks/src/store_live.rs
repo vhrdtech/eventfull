@@ -61,6 +61,7 @@ fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter
         inputs: vec![],
         covers: None,
         application: None,
+        aliases: Vec::new(),
     };
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
