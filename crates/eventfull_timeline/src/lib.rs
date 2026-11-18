@@ -1,4 +1,6 @@
-//! Inspired by: https://github.com/EmbarkStudios/puffin.git
+//! The egui timeline widget of eventfull: the legacy `TimelineView` and the new UI's [theme].
+//!
+//! Inspired by: <https://github.com/EmbarkStudios/puffin.git>
 
 pub mod colorizer;
 pub mod theme;

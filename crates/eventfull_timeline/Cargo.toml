@@ -1,5 +1,6 @@
 [package]
 name = "eventfull_timeline"
+description = "egui timeline widget for eventfull tracks, and the theme of its new UI"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
