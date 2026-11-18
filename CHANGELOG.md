@@ -22,6 +22,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- The ruler's cursor flag shows the tick exactly, two lines vertically; "~" only where the decimal does not end (TL-47).
+- The selection's Δ is exact (`fmt_dur_exact`), its rate four significant digits (TL-47).
+- The edge label names the tick the window starts in, marked by a bracket; every ruler gets a wall label (TL-47).
+- Long years and hours group their digits by three (TL-47).
 - The ruler's calendar steps 2, 5, 10 and 15 days between a day and a month (TL-47).
 - Folds never draw the true time left more than 8 times as wide (`FOLD_STRETCH_MAX`) (TL-50).
 - `theme::Sizes::ruler_down`: 160, 150 and 76 points, the vertical design's widths (TL-59).

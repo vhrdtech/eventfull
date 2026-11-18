@@ -40,7 +40,8 @@ pub fn pow10(e: u32) -> i128 {
     10i128.pow(e)
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
+/// The greatest common divisor, never negative.
+pub(crate) fn gcd(mut a: i128, mut b: i128) -> i128 {
     while b != 0 {
         (a, b) = (b, a % b);
     }

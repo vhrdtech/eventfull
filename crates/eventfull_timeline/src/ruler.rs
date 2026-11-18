@@ -211,7 +211,10 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
             (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => 6.0,
             _ => 0.0,
         };
-        painter.text(f.pt(l.along + shift, across), f.text_align(right), &l.text, font, colour);
+        let r = painter.text(f.pt(l.along + shift, across), f.text_align(right), &l.text, font, colour);
+        if l.edge {
+            paint_edge_mark(painter, &f, theme, r);
+        }
     }
     paint_landmarks(painter, &f, theme, ruler, &g);
     if let (Some(along), Some((a, b))) = (ruler.reference_along, g.reference) {
@@ -331,6 +334,24 @@ fn pill(painter: &Painter, theme: &Theme, at: Pos2, text: &str, colour: Color32)
     painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
 }
 
+/// Marks an edge label, which names the tick the window starts in rather than a tick on the ruler: a bracket on the
+/// start edge spanning the label, and a leader from it to the label.
+fn paint_edge_mark(painter: &Painter, f: &Frame, theme: &Theme, label: Rect) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2);
+    let (a0, a1, across) = match f.o {
+        Orientation::Horizontal => (label.top() - f.rect.top(), label.bottom() - f.rect.top(), label.center().y - f.rect.top()),
+        Orientation::Vertical => (label.left() - f.rect.left(), label.right() - f.rect.left(), label.center().x - f.rect.left()),
+    };
+    let start = match f.o {
+        Orientation::Horizontal => f64::from(label.left() - f.rect.left()),
+        Orientation::Vertical => f64::from(label.top() - f.rect.top()),
+    };
+    painter.line_segment([f.sharp(0.0, a0), f.sharp(0.0, a1)], stroke);
+    if start > 2.0 {
+        painter.line_segment([f.pt(0.5, across), f.pt(start - 1.0, across)], stroke);
+    }
+}
+
 /// The cursor: its line down to the spine (instrument) or across the ruler, and its flag.
 fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout, g: &Geometry) {
     let c = &theme.colors;
@@ -344,7 +365,8 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
             (f.rect(mid - half, mid + half, 2.0, 2.0 + FLAG_PX), 2.0 + FLAG_PX)
         }
         Orientation::Vertical => {
-            let h = f64::from(FLAG_PX) / 2.0;
+            // one line per row of the flag's text
+            let h = f64::from(FLAG_PX.max(galley.size().y + 4.0)) / 2.0;
             (f.rect(flag.along - h, flag.along + h, 2.0, 2.0 + w), 2.0 + w)
         }
     };

@@ -47,12 +47,7 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     };
     comb(runs, &st, DEVICE_TICK_SCALE, Scale::Wall, &mut out.ticks);
     let text = |t: Instant, r: Rung| Some(fmt_seconds(t, g, r.digits()));
-    let spec = LabelSpec {
-        text: &text,
-        prefix: false,
-        lines: 1,
-        room_v: DEVICE_LABEL_ROOM_V,
-    };
+    let spec = LabelSpec { text: &text, wall: None, lines: 1, room_v: DEVICE_LABEL_ROOM_V };
     if let Some(l) = label_level(runs, &st, &spec, fit) {
         let mut room = Room { len, room_v: DEVICE_LABEL_ROOM_V, lines: 1, slots };
         place(&l, Scale::Wall, fit, &mut room, &mut out.labels);

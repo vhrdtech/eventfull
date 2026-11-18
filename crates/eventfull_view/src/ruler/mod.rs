@@ -22,7 +22,8 @@ pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
 pub use text::{
-    APPROX, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, delta, fmt_dur, fmt_hz, fmt_off, fmt_seconds, fmt_wall, split_prefix,
+    APPROX, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta, exact_digits, fmt_dur,
+    fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
 use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
@@ -43,6 +44,8 @@ pub const SLOT_GAP: f64 = 4.0;
 pub const FLAG_HALF_V: f64 = 9.0;
 /// Padding the cursor flag adds to its text width, in points.
 pub const FLAG_PAD: f64 = 10.0;
+/// Room a vertical cursor flag of several lines keeps beyond them each way, in points.
+pub const FLAG_PAD_V: f64 = 3.0;
 /// Room each label keeps from a selection edge, each way, in points.
 pub const SEL_EDGE_PX: f64 = 2.0;
 /// The longest ruler laid out, in points: ticks and labels past it are not made, whatever the viewport.
@@ -211,8 +214,9 @@ pub struct Landmark {
 pub struct CursorFlag {
     /// Points along the axis of the cursor.
     pub along: f64,
-    /// The wall time with the digits that tell the clock's ticks apart: horizontally in full, without the date when
-    /// the prefix holds it; vertically past the prefix, with fewer digits (and [APPROX]) only where the room asks.
+    /// The cursor tick's wall time in full, down to the clock's tick where its decimal terminates ([APPROX] where it
+    /// does not): horizontally without the date when the prefix holds it; vertically past the prefix, on more lines
+    /// where one is too wide.
     pub text: String,
 }
 
@@ -477,12 +481,21 @@ pub(crate) fn comb(runs: &[Run], st: &Steps, k: f64, scale: Scale, out: &mut Vec
 pub(crate) struct LabelSpec<'a> {
     /// The label of instant `t` at a level of `rung`; `None` where it cannot be written.
     pub text: &'a dyn Fn(Instant, Rung) -> Option<String>,
-    /// Leave out the prefix all labels share; a window with no labelled tick gets an edge label.
-    pub prefix: bool,
+    /// The wall scale: labels leave out the prefix they share, and an edge label names the tick the window starts in.
+    pub wall: Option<WallSpec<'a>>,
     /// Lines of a label, for the vertical fit.
     pub lines: usize,
     /// Room across a vertical ruler.
     pub room_v: f64,
+}
+
+/// What the wall scale adds to its labels.
+#[derive(Clone, Copy)]
+pub(crate) struct WallSpec<'a> {
+    /// The full text of an instant, exact where its decimal terminates: the edge label's.
+    pub exact: &'a dyn Fn(Instant) -> String,
+    /// The window's start, rounded down to the grid's unit.
+    pub start: Instant,
 }
 
 /// A label before placement.
@@ -494,23 +507,37 @@ pub(crate) struct LabelAt {
     pub bold: bool,
 }
 
+/// The edge label: the tick the window starts in, past `prefix`, the ticks' prefix or one of its own.
+#[derive(Debug, Clone)]
+pub(crate) struct Edge {
+    pub label: LabelAt,
+    pub prefix: String,
+}
+
 /// Labels of the chosen level, before placement, and the edge label for when none of them is placed.
 pub(crate) struct Labelled {
     pub ticks: Vec<LabelAt>,
-    pub edge: Option<LabelAt>,
+    pub edge: Option<Edge>,
     pub prefix: String,
     /// The labelled level's rung.
     pub level: Option<Rung>,
 }
 
+/// `full` past the prefix it shares with nothing else, which keeps [SUFFIX_MIN_CHARS] characters.
+fn own_split(full: &str) -> (String, String) {
+    let (prefix, cut) = split_prefix(std::slice::from_ref(&full.to_owned()));
+    (prefix, full.chars().skip(cut).collect())
+}
+
 /// Chooses the finest level whose labels fit and writes them: a wall label's sample is the window start past the
-/// prefix it shares with the window end; an offset's is nine steps. Below the finest level, a wall scale gets one
-/// edge label naming the clock tick the window lies in.
+/// prefix it shares with the window end; an offset's is nine steps. A wall scale also gets an edge label naming the
+/// clock tick the window starts in, in full, for when no labelled tick is placed: below the finest level, where no
+/// level's labels fit across a vertical ruler, or where none of them finds room.
 pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &LabelFit) -> Option<Labelled> {
     let (first, last) = (runs.first()?.lo, runs.last()?.hi);
     let g = st.grid;
     let sample = |l: &Level| -> Option<String> {
-        if spec.prefix {
+        if spec.wall.is_some() {
             let a = (spec.text)(first, l.rung)?;
             let (_, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
             Some(a.chars().skip(cut).collect())
@@ -526,52 +553,51 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
         |l: &Level| sample(l).is_some_and(|s| l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, false, spec.room_v));
     // only levels drawn with the finest can be labelled
     let finest = st.levels.first().map(|l| l.rung);
-    let Some(&level) = st.levels.iter().filter(|l| finest.is_none_or(|f| nests(f, l.rung))).find(|l| fits(l)) else {
-        if !(spec.prefix && st.levels.is_empty()) {
-            return None;
-        }
-        // the window lies inside one step of the finest rung: name the clock tick it starts in
-        let rung = *st.ladder.first()?;
-        let at = g.tick(g.tick_at(first)?);
-        let full = (spec.text)(at, rung)?;
-        let (prefix, cut) = split_prefix(std::slice::from_ref(&full));
-        let edge = LabelAt {
-            at,
-            along: 0.0,
-            text: full.chars().skip(cut).collect(),
-            bold: false,
-        };
-        return Some(Labelled { ticks: Vec::new(), edge: Some(edge), prefix, level: None });
-    };
-    let bold = st.ladder.iter().skip(level.index + 1).filter(|r| nests(level.rung, **r)).nth(1).copied();
+    let level = st.levels.iter().filter(|l| finest.is_none_or(|f| nests(f, l.rung))).find(|l| fits(l)).copied();
     let mut ticks = Vec::new();
-    for r in runs {
-        let mut t = st.first(level.rung, r.lo);
-        while t <= r.hi {
-            if let Some(text) = (spec.text)(t, level.rung) {
-                let bold = bold.is_some_and(|b| b.holds(t, st.origin, g));
-                ticks.push(LabelAt { at: t, along: r.along(g, t), text, bold });
+    if let Some(level) = level {
+        let bold = st.ladder.iter().skip(level.index + 1).filter(|r| nests(level.rung, **r)).nth(1).copied();
+        for r in runs {
+            let mut t = st.first(level.rung, r.lo);
+            while t <= r.hi {
+                if let Some(text) = (spec.text)(t, level.rung) {
+                    let bold = bold.is_some_and(|b| b.holds(t, st.origin, g));
+                    ticks.push(LabelAt { at: t, along: r.along(g, t), text, bold });
+                }
+                t = level.rung.next(t, g);
             }
-            t = level.rung.next(t, g);
         }
     }
-    let edge_at = level.rung.floor(first, st.origin, g);
-    let mut edge = (spec.text)(edge_at, level.rung).map(|text| LabelAt { at: edge_at, along: 0.0, text, bold: false });
-    let mut prefix = String::new();
-    if spec.prefix {
-        let full: Vec<String> = if ticks.is_empty() {
-            edge.iter().map(|e| e.text.clone()).collect()
-        } else {
-            ticks.iter().map(|t| t.text.clone()).collect()
-        };
-        let (p, cut) = split_prefix(&full);
-        for t in &mut ticks {
-            t.text = t.text.chars().skip(cut).collect();
-        }
-        edge = edge.and_then(|e| Some(LabelAt { text: e.text.strip_prefix(p.as_str())?.to_owned(), ..e }));
-        prefix = p;
+    let rung = level.map(|l| l.rung);
+    let Some(wall) = spec.wall else {
+        return level.map(|_| Labelled { ticks, edge: None, prefix: String::new(), level: rung });
+    };
+    // a window starting outside the clock's ticks names its first or last tick
+    let start = wall.start.clamp(g.tick(Tick(i64::MIN)), g.tick(Tick(i64::MAX)));
+    let edge_at = g.tick_at(start).map(|k| g.tick(k));
+    let edge_full = edge_at.map(|at| (at, (wall.exact)(at)));
+    let own = |at: Instant, full: &str| {
+        let (prefix, text) = own_split(full);
+        Edge { label: LabelAt { at, along: 0.0, text, bold: false }, prefix }
+    };
+    if ticks.is_empty() {
+        let edge = edge_full.map(|(at, full)| own(at, &full));
+        let prefix = edge.as_ref().map(|e| e.prefix.clone()).unwrap_or_default();
+        return edge.is_some().then_some(Labelled { ticks, edge, prefix, level: rung });
     }
-    Some(Labelled { ticks, edge, prefix, level: Some(level.rung) })
+    let full: Vec<String> = ticks.iter().map(|t| t.text.clone()).collect();
+    let (prefix, cut) = split_prefix(&full);
+    for t in &mut ticks {
+        t.text = t.text.chars().skip(cut).collect();
+    }
+    let edge = edge_full.map(|(at, full)| match full.strip_prefix(prefix.as_str()) {
+        Some(rest) if !prefix.is_empty() && fit.fits_across(rest, false, spec.room_v) => Edge {
+            label: LabelAt { at, along: 0.0, text: rest.to_owned(), bold: false },
+            prefix: prefix.clone(),
+        },
+        _ => own(at, &full),
+    });
+    Some(Labelled { ticks, edge, prefix, level: rung })
 }
 
 /// Where labels may go: inside `0..len`, clear of `slots`, within `room_v` across a vertical ruler.
@@ -582,20 +608,44 @@ pub(crate) struct Room<'a> {
     pub slots: &'a mut Slots,
 }
 
-/// Places labels where they fit, taking their room; when none fits, the edge label at the start edge. Returns the
-/// instants and places of those placed.
+/// Places labels where they fit, taking their room. Returns the instants and places of those placed.
 pub(crate) fn place(labelled: &Labelled, scale: Scale, fit: &LabelFit, room: &mut Room, out: &mut Vec<RulerLabel>) -> Vec<(Instant, f64)> {
     let mut placed = Vec::new();
     for l in &labelled.ticks {
         put(l, l.along, false, scale, fit, room, out, &mut placed);
     }
-    if placed.is_empty()
-        && let Some(e) = &labelled.edge
-    {
-        let along = 1.0 + half_along(&e.text, e.bold, fit, room.lines);
-        put(e, along, true, scale, fit, room, out, &mut placed);
-    }
     placed
+}
+
+/// Places the edge label at the start edge if it fits; the prefix it reads past when placed.
+fn place_edge(e: &Edge, fit: &LabelFit, room: &mut Room, out: &mut Vec<RulerLabel>, placed: &mut Vec<(Instant, f64)>) -> Option<String> {
+    let along = 1.0 + half_along(&e.label.text, false, fit, room.lines);
+    let before = placed.len();
+    put(&e.label, along, true, Scale::Wall, fit, room, out, placed);
+    (placed.len() > before).then(|| e.prefix.clone())
+}
+
+/// No labelled tick placed: the edge label at the start edge. Where it reads past a prefix of its own, the head
+/// shows that prefix and the cursor flag is written again past it; the edge label then keeps clear of the new flag.
+fn edge_label(
+    e: &Edge,
+    flag_at: Option<(Instant, f64)>,
+    fc: &FlagCtx,
+    room: &mut Room,
+    out: &mut RulerLayout,
+    placed: &mut Vec<(Instant, f64)>,
+) {
+    let flag = flag_at.filter(|_| e.prefix != out.prefix).map(|(t, x)| cursor_flag(x, t, fc, &e.prefix));
+    let end = 1.0 + 2.0 * half_along(&e.label.text, false, fc.fit, room.lines);
+    if flag.as_ref().is_some_and(|f| end + SLOT_GAP > f.1) {
+        return;
+    }
+    if place_edge(e, fc.fit, room, &mut out.labels, placed).is_some() && e.prefix != out.prefix {
+        out.prefix.clone_from(&e.prefix);
+        if let Some(f) = flag {
+            out.cursor = Some(f.0);
+        }
+    }
 }
 
 /// Half a label's extent along the axis.
@@ -699,9 +749,10 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let wall_text = move |t: Instant, r: Rung| Some(fmt_wall(t, g, WallShape::of(r, calendar), calendar));
     let compact_v = style == RulerStyle::Compact && vertical;
     let wall_lines = if compact_v { 2 } else { 1 };
+    let wall_exact = move |t: Instant| fmt_wall_exact(t, g, calendar);
     let wall_spec = LabelSpec {
         text: &wall_text,
-        prefix: true,
+        wall: Some(WallSpec { exact: &wall_exact, start: axis.instant_floor(axis.start_s()) }),
         lines: wall_lines,
         room_v: style.label_room_v(Scale::Wall),
     };
@@ -716,12 +767,15 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.prefix = w.prefix.clone();
     }
 
-    if let Some((t, s)) = cursor
-        && let Some(x) = axis.along_at(s)
-        && x <= len
-    {
-        let flag = cursor_flag(x, t, g, calendar, style, &out.prefix, fit, len);
+    let fc = FlagCtx { g, calendar, style, fit, len };
+    let flag_at = cursor.and_then(|(t, s)| Some((t, axis.along_at(s).filter(|x| *x <= len)?)));
+    if let Some((t, x)) = flag_at {
+        let flag = cursor_flag(x, t, &fc, &out.prefix);
         wall_slots.take(flag.1, flag.2);
+        if vertical {
+            // a vertical flag reaches across into the landmarks' column
+            off_slots.take(flag.1, flag.2);
+        }
         out.cursor = Some(flag.0);
     }
     if let Some(s) = sel {
@@ -748,10 +802,15 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         lines: wall_lines,
         slots: &mut wall_slots,
     };
-    let placed = wall
+    let mut placed = wall
         .as_ref()
         .map(|w| place(w, Scale::Wall, fit, &mut wall_room, &mut out.labels))
         .unwrap_or_default();
+    if placed.is_empty()
+        && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref())
+    {
+        edge_label(e, flag_at, &fc, &mut wall_room, &mut out, &mut placed);
+    }
     if compact_v {
         // two lines per label: under each wall time, that tick's offset from the reference
         for (t, along) in placed {
@@ -788,7 +847,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     if !compact_v {
         let off_text = move |t: Instant, _: Rung| off(t);
-        let off_spec = LabelSpec { text: &off_text, prefix: false, lines: 1, room_v: off_room_v };
+        let off_spec = LabelSpec { text: &off_text, wall: None, lines: 1, room_v: off_room_v };
         if let Some(o) = label_level(&runs, &off_steps, &off_spec, fit) {
             let mut room = Room { len, room_v: off_room_v, lines: 1, slots: &mut off_slots };
             place(&o, Scale::Offset, fit, &mut room, &mut out.labels);
@@ -811,51 +870,94 @@ fn span_text(g: &Grid, span: TickSpan) -> String {
     }
 }
 
-/// `text` without `lead`, keeping a leading [APPROX].
-fn strip_lead(text: &str, lead: &str) -> String {
+/// What the cursor flag is laid out with.
+struct FlagCtx<'a> {
+    g: &'a Grid,
+    calendar: bool,
+    style: RulerStyle,
+    fit: &'a LabelFit<'a>,
+    len: f64,
+}
+
+/// `text` without the prefix `lead` (its own [APPROX] aside), keeping a leading [APPROX]; `None` where it does not
+/// start with it.
+fn past_lead(text: &str, lead: &str) -> Option<String> {
+    let lead = lead.strip_prefix(APPROX).unwrap_or(lead);
     let (mark, rest) = match text.strip_prefix(APPROX) {
         Some(r) => ("~", r),
         None => ("", text),
     };
-    format!("{mark}{}", rest.strip_prefix(lead).unwrap_or(rest))
+    Some(format!("{mark}{}", rest.strip_prefix(lead)?))
 }
 
-/// The cursor's flag at `x`, instant `t`, and the span along it the wall labels keep clear of. Its digits tell the
-/// clock's ticks apart (at least the labels'): horizontally the full wall time, without the date when the prefix
-/// holds it; vertically past the prefix, with fewer digits only where the room asks.
-#[expect(clippy::too_many_arguments, reason = "the parts of one layout pass")]
-fn cursor_flag(
-    x: f64,
-    t: Instant,
-    g: &Grid,
-    calendar: bool,
-    style: RulerStyle,
-    prefix: &str,
-    fit: &LabelFit,
-    len: f64,
-) -> (CursorFlag, f64, f64) {
-    let shape = WallShape::Fraction;
-    if fit.orientation == Orientation::Vertical {
-        let mut d = g.digits();
-        let text = loop {
-            let text = strip_lead(&fmt_wall(t, g, shape(d), calendar), prefix);
-            if (fit.width)(&text, true) + FLAG_PAD <= style.flag_room_v() || d == 0 {
-                break text;
+/// Joins a number and its unit where [wrap] must not break.
+const NBSP: char = '\u{a0}';
+
+/// `text` on lines each of which `fits`, broken at spaces and thin spaces (dropped there) and, with `points`, after
+/// a point; a piece too wide for any line stands on its own.
+fn wrap(text: &str, fits: &dyn Fn(&str) -> bool, points: bool) -> String {
+    let mut pieces: Vec<(String, Option<char>)> = Vec::new();
+    let mut word = String::new();
+    for c in text.chars() {
+        match c {
+            ' ' | THIN_SPACE => pieces.push((std::mem::take(&mut word), Some(c))),
+            '.' if points => {
+                word.push(c);
+                pieces.push((std::mem::take(&mut word), None));
             }
-            d -= 3;
-        };
-        return (CursorFlag { along: x, text }, x - FLAG_HALF_V, x + FLAG_HALF_V);
+            _ => word.push(c),
+        }
     }
-    let full = fmt_wall(t, g, shape(g.digits()), calendar);
-    let date = format!("{} ", fmt_wall(t, g, WallShape::Day, calendar));
-    let text = if calendar && prefix.starts_with(&date) {
-        strip_lead(&full, &date)
-    } else {
-        full
-    };
-    let half = ((fit.width)(&text, true) + FLAG_PAD) / 2.0;
-    let c = x.clamp(half, (len - half).max(half));
-    (CursorFlag { along: x, text }, c - half, c + half)
+    if !word.is_empty() {
+        pieces.push((word, None));
+    }
+    let (mut lines, mut line, mut sep): (Vec<String>, String, Option<char>) = (Vec::new(), String::new(), None);
+    for (w, after) in pieces {
+        let mut joined = line.clone();
+        if let (false, Some(c)) = (joined.is_empty(), sep) {
+            joined.push(c);
+        }
+        joined.push_str(&w);
+        if line.is_empty() || fits(&joined) {
+            line = joined;
+        } else {
+            lines.push(std::mem::replace(&mut line, w));
+        }
+        sep = after;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// The flag's text for instant `t`: its full wall time, exact where the decimal terminates. Horizontally without the
+/// date where the prefix holds it; vertically past the prefix, on two lines (more only where two do not fit) where
+/// one is too wide.
+fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
+    let full = fmt_wall_exact(t, c.g, c.calendar);
+    if c.fit.orientation == Orientation::Vertical {
+        let text = past_lead(&full, prefix).unwrap_or(full);
+        let room = c.style.flag_room_v() - FLAG_PAD;
+        return wrap(&text, &|l| (c.fit.width)(l, true) <= room, true);
+    }
+    let date = format!("{} ", fmt_wall(t, c.g, WallShape::Day, c.calendar));
+    match prefix.trim_start_matches(APPROX).starts_with(&date) && c.calendar {
+        true => past_lead(&full, &date).unwrap_or(full),
+        false => full,
+    }
+}
+
+/// The cursor's flag at `x`, instant `t`, and the span along it the wall labels keep clear of.
+fn cursor_flag(x: f64, t: Instant, c: &FlagCtx, prefix: &str) -> (CursorFlag, f64, f64) {
+    let text = flag_text(t, c, prefix);
+    if c.fit.orientation == Orientation::Vertical {
+        let half = FLAG_HALF_V.max(c.fit.size(&text, true) / 2.0 + FLAG_PAD_V);
+        return (CursorFlag { along: x, text }, x - half, x + half);
+    }
+    let half = (c.fit.size(&text, true) + FLAG_PAD) / 2.0;
+    let m = x.clamp(half, (c.len - half).max(half));
+    (CursorFlag { along: x, text }, m - half, m + half)
 }
 
 /// The stretches of `spans` that reach into the axis, found by bisection on ticks.
@@ -958,6 +1060,14 @@ struct Lm<'a> {
 fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &mut Vec<Landmark>) -> bool {
     let Some((short, rate)) = extent(s) else { return false };
     let vertical = lm.fit.orientation == Orientation::Vertical;
+    // vertically the extent breaks where it is too wide across, never between a number and its unit
+    let short = match (vertical, short.rsplit_once(' ')) {
+        (true, Some((num, unit))) => {
+            let fits = |l: &str| (lm.fit.width)(l, true) <= lm.room_v;
+            wrap(&format!("{num}{NBSP}{unit}"), &fits, false).replace(NBSP, " ")
+        }
+        _ => short,
+    };
     let long = rate.map(|r| {
         if vertical {
             format!("{short}\n{r}")
@@ -967,8 +1077,12 @@ fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &mut Vec<Lan
     });
     for text in long.into_iter().chain([short]) {
         let w = lm.fit.size(&text, true);
-        if w + pad < s.along1 - s.along0 && lm.fit.fits_across(&text, true, lm.room_v) {
-            let c = (s.along0 + s.along1) / 2.0;
+        if w + pad >= s.along1 - s.along0 || !lm.fit.fits_across(&text, true, lm.room_v) {
+            continue;
+        }
+        // the middle, else as near either end as the room taken allows
+        let (lo, hi) = (s.along0 + pad / 2.0 + w / 2.0, s.along1 - pad / 2.0 - w / 2.0);
+        if let Some(c) = [(s.along0 + s.along1) / 2.0, lo, hi].into_iter().find(|c| taken.free(c - w / 2.0, c + w / 2.0)) {
             taken.take(c - w / 2.0, c + w / 2.0);
             out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span });
             return true;

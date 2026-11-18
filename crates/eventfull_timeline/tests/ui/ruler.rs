@@ -375,17 +375,80 @@ fn ruler_zooms_texts_v() {
 
 /// Frame 12's texts, horizontal, 1350 points: 540 s, 24 s, 180 ms, 2.6 ms, 34 µs.
 const ZOOMS_H: [&str; 5] = [
-    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s −30 s +60 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.45 s −42.66 s +20.79 s M1 ~−2:58 min | 12:03:14.452_837_400",
-    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:13 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.82 s ~−1.9 s +924 ms M1 −7.92 s | 12:03:14.452_837_400",
-    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +20 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.15 ms · ~47.3 Hz −14.22 ms +6.93 ms M1 −59.4 ms | 12:03:14.452_837_400",
-    "2026-11-18 12:03:14. | 451_500 452_000 452_500 453_500 | −1 ms −500 µs +500 µs +1 ms | Δ 305.5 µs · ~3.3 kHz −205.4 µs +100.1 µs M1 −858 µs | 12:03:14.452_837_400",
-    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −5 µs +5 µs +10 µs | Δ ~4 µs · ~250.3 kHz ~−2.69 µs ~+1.31 µs M1 −11.22 µs | 12:03:14.452_837_400",
+    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s +60 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.450 s −42.66 s +20.79 s M1 ~−2:58 min | 12:03:14.452_837_400",
+    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:13 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.820 s ~−1.9 s +924 ms M1 −7.92 s | 12:03:14.452_837_400",
+    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +20 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.150 ms · ~47.28 Hz −14.22 ms +6.93 ms M1 −59.4 ms | 12:03:14.452_837_400",
+    "2026-11-18 12:03:14. | 451_500 452_000 452_500 453_500 | −1 ms −500 µs +500 µs +1 ms | Δ 305.500 µs −205.4 µs +100.1 µs M1 −858 µs | 12:03:14.452_837_400",
+    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −5 µs +5 µs +10 µs | Δ 3.995 µs · ~250.3 kHz ~−2.69 µs ~+1.31 µs M1 −11.22 µs | 12:03:14.452_837_400",
 ];
 /// Frame 12's texts, vertical, 600 points.
 const ZOOMS_V: [&str; 5] = [
-    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s −30 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.45 s −42.66 s +20.79 s M1 M2 +32.4 s | ~12:03:14.453",
-    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s −3 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.82 s ~−1.9 s +924 ms M1 −7.92 s M2 +1.44 s | ~03:14.452_837",
-    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.15 ms/~47.3 Hz −14.22 ms +6.93 ms M1 M2 | 14.452_837_400",
-    "2026-11-18 12:03:14. | 451_500 451_600 451_700 451_800 451_900 452_000 452_100 452_200 452_300 452_400 452_500 452_700 453_000 453_100 453_200 453_300 453_400 453_500 453_600 453_700 453_800 453_900 | −1.3 ms −1.2 ms −1.1 ms −1 ms −700 µs −600 µs −500 µs −400 µs +400 µs +500 µs +600 µs +700 µs +800 µs +900 µs +1 ms +1.1 ms | Δ 305.5 µs/~3.3 kHz −205.4 µs +100.1 µs M1 −858 µs M2 +156 µs | 452_837_400",
-    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −10 µs −5 µs +5 µs +10 µs | Δ ~4 µs/~250.3 kHz ~−2.69 µs ~+1.31 µs M1 M2 | 452_837_400",
+    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.450 s −42.66 s +20.79 s M1 M2 +32.4 s | 12:03:14.452_837\n400",
+    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s −3 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.820 s ~−1.9 s +924 ms M1 −7.92 s M2 +1.44 s | 03:14.452_837\n400",
+    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ/21.150 ms −14.22 ms +6.93 ms M1 M2 | 14.452_837_400",
+    "2026-11-18 12:03:14. | 451_500 451_600 451_700 451_800 451_900 452_000 452_100 452_200 452_300 452_400 452_500 452_700 453_000 453_100 453_200 453_300 453_400 453_500 453_600 453_700 453_800 453_900 | −1.3 ms −1.2 ms −1.1 ms −1 ms −700 µs −600 µs −500 µs −400 µs +400 µs +500 µs +600 µs +700 µs +800 µs +900 µs +1 ms +1.1 ms | Δ/305.500 µs −205.4 µs +100.1 µs M1 −858 µs M2 +156 µs | 452_837_400",
+    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −10 µs −5 µs +5 µs +10 µs | Δ 3.995 µs/~250.3 kHz ~−2.69 µs ~+1.31 µs M1 M2 | 452_837_400",
 ];
+
+/// N1: an edge label, naming the tick a window inside one tick starts in, is drawn with a bracket on the start edge;
+/// a ruler with labelled ticks has none there.
+#[test]
+fn an_edge_label_is_marked() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let mut cols = Vec::new();
+        for span_s in [3e-9, 0.18] {
+            let body = match o {
+                Orientation::Horizontal => Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 52.0)),
+                Orientation::Vertical => Rect::from_min_size(pos2(0.0, 0.0), vec2(150.0, 400.0)),
+            };
+            let edge = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = edge.clone();
+            let mut h = Harness::builder().with_size(body.size()).build_ui(move |ui| {
+                if !theme::install_fonts(ui.ctx()) {
+                    return;
+                }
+                let theme = Theme::LIGHT;
+                let p = ui.ctx().layer_painter(LayerId::background());
+                let rf =
+                    Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(32_768, 1)), "rf".to_owned())
+                        .expect("valid");
+                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), 1e-6, span_s).expect("valid");
+                let len = match o {
+                    Orientation::Horizontal => body.width(),
+                    Orientation::Vertical => body.height(),
+                };
+                let axis =
+                    TimeAxis::new(&rf, w, Viewport::new(f64::from(len)).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                let input = RulerInput {
+                    style: RulerStyle::Instrument,
+                    clock: &rf,
+                    cursor: None,
+                    selection: None,
+                    markers: &[],
+                    data: NO_SPANS,
+                    idle: NO_SPANS,
+                    reference: OffsetReference::WindowStart,
+                };
+                let width = ruler::tick_width(&p, &theme);
+                let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit { orientation: o, width: &width });
+                seen.set(layout.labels.iter().any(|l| l.edge));
+                ruler::paint(&p, body, &theme, &layout);
+            });
+            h.run();
+            h.run();
+            let img = h.render().expect("render with wgpu (software renderer is fine)");
+            // the start edge's first pixel line, across the ruler
+            let ink = Theme::LIGHT.colors.ink2;
+            let dark = |px: &[u8; 4]| px.iter().take(3).zip(ink.to_array()).all(|(a, b)| a.abs_diff(b) < 40);
+            let n = match o {
+                Orientation::Horizontal => (0..img.height()).filter(|y| dark(&img.get_pixel(0, *y).0)).count(),
+                Orientation::Vertical => (0..img.width()).filter(|x| dark(&img.get_pixel(*x, 0).0)).count(),
+            };
+            cols.push((edge.get(), n));
+        }
+        let [(true, marked), (false, plain)] = cols.as_slice() else {
+            panic!("{o:?}: an edge label only in the first: {cols:?}")
+        };
+        assert!(*marked >= 6 && *plain < *marked, "{o:?}: {cols:?}");
+    }
+}

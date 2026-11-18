@@ -736,7 +736,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   cure for TL-7. *expected* Started (E2, frame 12): `eventfull_view::ruler` lays out the ruler along a `TimeAxis`
   in three styles (A instrument scale, the default; B vernier; C compact; S2 in `Layout`): wall time and offsets
   from the cursor as two scales on one ladder, tick life, labels fitted per orientation with the prefix shown
-  once, the cursor flag, the selection's Δ and rate, markers, and a second clock's comb through its map. Offsets
+  once, the cursor flag (the tick in full, exact where its decimal ends), the selection's exact Δ and rate, markers, and a second clock's comb through its map. Offsets
   count from the cursor else the window start, the window start, or a pinned tick (S26, `ViewState`). Time is
   exact: each clock's `Grid` holds its ticks and every ladder step down to its tick (attoseconds at most), and a
   rounded text starts with "~"; above a day, clocks on the Unix epoch read UTC dates (no leap seconds), stepping 2,

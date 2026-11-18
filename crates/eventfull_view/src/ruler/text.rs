@@ -3,7 +3,7 @@
 //! Every value is exact: a time is an [Instant] on a [Grid], a duration `units / per_s` seconds. A text that had to
 //! round its value starts with [APPROX] ("~11 ms", "~42.6 Hz"); one without it is the value itself.
 
-use super::exact::{Grid, Instant, civil_from_days, div_round, pow10};
+use super::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
 use super::ladder::{DAY_S, Rung};
 
 /// Groups fraction digits by three.
@@ -12,6 +12,12 @@ pub const THIN_SPACE: char = '\u{2009}';
 pub const MINUS: char = '\u{2212}';
 /// Marks a text whose value was rounded.
 pub const APPROX: char = '~';
+/// Groups the digits of long years by three; no place to split a label.
+pub const YEAR_GROUP: char = '\u{202F}';
+/// Whole numbers of this many digits and more are grouped by three: years by [YEAR_GROUP], hours by [THIN_SPACE].
+pub const GROUP_FROM_DIGITS: usize = 5;
+/// The most fraction digits an exact text shows: past them a value reads rounded, with [APPROX].
+pub const EXACT_DIGITS_MAX: u32 = 36;
 
 /// How much of a wall time a text shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,30 +63,68 @@ fn push_fraction(out: &mut String, frac: i128, digits: u32) {
     }
 }
 
-/// `t` as whole seconds and a fraction of `digits` digits, rounded half up; whether that was exact. `digits` is at
-/// most the grid's.
-fn split_digits(t: Instant, g: &Grid, digits: u32) -> (i128, i128, bool) {
-    let digits = digits.min(g.digits());
-    let (frac, exact) = div_round(t.sub, g.per_s() / pow10(digits));
+/// `t` as whole seconds and a fraction of `digits` digits, rounded half up; whether that was exact. `None` where
+/// the digits pass `i128`.
+fn split_digits(t: Instant, g: &Grid, digits: u32) -> Option<(i128, i128, bool)> {
+    let (frac, exact) = scaled_round(t.sub, g.per_s(), pow10(digits))?;
     let ten = pow10(digits);
-    (t.sec + frac.div_euclid(ten), frac.rem_euclid(ten), exact)
+    Some((t.sec + frac.div_euclid(ten), frac.rem_euclid(ten), exact))
 }
 
-/// A year: four digits at least, a minus before year 0.
+/// The fraction digits, a multiple of three, that write `sub / per_s` exactly; `None` where its decimal does not
+/// terminate within [EXACT_DIGITS_MAX] digits.
+pub fn exact_digits(sub: i128, per_s: i128) -> Option<u32> {
+    let mut d = per_s / gcd(sub, per_s).max(1);
+    let (mut twos, mut fives) = (0, 0);
+    while d % 2 == 0 {
+        d /= 2;
+        twos += 1;
+    }
+    while d % 5 == 0 {
+        d /= 5;
+        fives += 1;
+    }
+    let k = group3(u32::max(twos, fives));
+    (d == 1 && k <= EXACT_DIGITS_MAX).then_some(k)
+}
+
+/// `n` in decimal, grouped by three with `sep` from [GROUP_FROM_DIGITS] digits on.
+fn grouped(n: u128, sep: char) -> String {
+    let digits = n.to_string();
+    if digits.len() < GROUP_FROM_DIGITS {
+        return digits;
+    }
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A year: four digits at least, grouped from five on, a minus before year 0.
 fn push_year(out: &mut String, y: i128) {
     if y < 0 {
         out.push(MINUS);
     }
-    out.push_str(&format!("{:04}", y.unsigned_abs()));
+    let a = y.unsigned_abs();
+    if a < 10_000 {
+        out.push_str(&format!("{a:04}"));
+    } else {
+        out.push_str(&grouped(a, YEAR_GROUP));
+    }
 }
 
 /// The wall time `t` in `shape`. `calendar`: the clock counts from the Unix epoch, so the text is a UTC date and
 /// time of day (days of 86 400 s, no leap seconds); otherwise hours count on from the origin, with a minus before
-/// it. [WallShape::Fraction] rounds to its digits and then starts with [APPROX]; the other shapes name the year,
-/// month, day, minute or second the instant lies in.
+/// it. [WallShape::Fraction] rounds to its digits (at most [EXACT_DIGITS_MAX]) and then starts with [APPROX]; the
+/// other shapes name the year, month, day, minute or second the instant lies in. Years and hours of
+/// [GROUP_FROM_DIGITS] digits and more are grouped by three.
 pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> String {
     let digits = match shape {
-        WallShape::Fraction(d) => d.min(g.digits()),
+        WallShape::Fraction(d) => d.min(EXACT_DIGITS_MAX),
         _ => 0,
     };
     let mut out = String::new();
@@ -89,9 +133,17 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
     } else {
         (false, t)
     };
-    let (secs, frac, exact) = match shape {
-        WallShape::Fraction(_) => split_digits(t, g, digits),
-        _ => (t.sec, 0, true),
+    let (secs, frac, exact, digits) = match shape {
+        WallShape::Fraction(_) => match split_digits(t, g, digits) {
+            Some((s, f, e)) => (s, f, e, digits),
+            None => {
+                // the grid's digits always fit
+                let d = digits.min(g.digits());
+                let (s, f, e) = split_digits(t, g, d).unwrap_or((t.sec, 0, t.sub == 0));
+                (s, f, e, d)
+            }
+        },
+        _ => (t.sec, 0, true, 0),
     };
     if !exact {
         out.push(APPROX);
@@ -121,7 +173,12 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
     } else {
         (secs / 3600, secs / 60 % 60, secs % 60)
     };
-    out.push_str(&format!("{h:02}:{mi:02}"));
+    if h >= 10_000 {
+        out.push_str(&grouped(h.unsigned_abs(), THIN_SPACE));
+    } else {
+        out.push_str(&format!("{h:02}"));
+    }
+    out.push_str(&format!(":{mi:02}"));
     if matches!(shape, WallShape::Seconds | WallShape::Fraction(_)) {
         out.push_str(&format!(":{s:02}"));
     }
@@ -130,6 +187,14 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
         push_fraction(&mut out, frac, digits);
     }
     out
+}
+
+/// The wall time of `t` in full: as many fraction digits as write it exactly, at least the grid's, so a tick's time
+/// shows down to the tick ("12:03:14.452 837 400"); [APPROX] with the grid's digits only where its decimal does not
+/// terminate.
+pub fn fmt_wall_exact(t: Instant, g: &Grid, calendar: bool) -> String {
+    let d = exact_digits(t.sub, g.per_s()).map_or(g.digits(), |d| d.max(g.digits()));
+    fmt_wall(t, g, WallShape::Fraction(d), calendar)
 }
 
 /// Seconds `t` from the clock's origin with `digits` fraction digits: "1234.560 s".
@@ -141,24 +206,18 @@ pub fn fmt_seconds(t: Instant, g: &Grid, digits: u32) -> String {
     } else {
         t
     };
-    let (secs, frac, exact) = split_digits(t, g, digits);
+    let digits = digits.min(g.digits());
+    let (secs, frac, exact) = split_digits(t, g, digits).unwrap_or((t.sec, 0, t.sub == 0));
     if !exact {
         out.insert(0, APPROX);
     }
     out.push_str(&secs.to_string());
     if digits > 0 {
         out.push('.');
-        push_fraction(&mut out, frac, digits.min(g.digits()));
+        push_fraction(&mut out, frac, digits);
     }
     out.push_str(" s");
     out
-}
-
-fn gcd(mut a: i128, mut b: i128) -> i128 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a.abs()
 }
 
 /// `a · m / b` rounded half up and whether it was exact, for `a >= 0`, `b > 0`, `m > 0`; `None` past `i128`.
@@ -263,27 +322,95 @@ pub fn fmt_off(units: i128, per_s: i128) -> String {
 
 /// Rate prefixes, by thousands.
 const HZ_UNITS: [&str; 5] = ["Hz", "kHz", "MHz", "GHz", "THz"];
+/// Significant digits of a rate.
+const HZ_DIGITS: u32 = 4;
 
-/// The rate of one event per `units / per_s` seconds, one decimal: "42.6 Hz", "1.2 kHz", "10.0 GHz".
+/// The rate of one event per `units / per_s` seconds (`units > 0`) to four significant digits, trailing zeros of an
+/// exact value left out: "~42.55 Hz", "4 kHz", "~250.6 kHz".
 pub fn fmt_hz(units: i128, per_s: i128) -> String {
-    let mut last = (0, false, "Hz");
+    let rough = || format!("{APPROX}{:.3e} Hz", per_s as f64 / units as f64);
+    let mut pick = None;
     for (j, name) in HZ_UNITS.iter().enumerate() {
         let Some(b) = units.checked_mul(pow10(3 * j as u32)) else { break };
-        let Some((r, exact)) = scaled_round(per_s, b, 10) else { continue };
-        last = (r, exact, name);
-        if r < 10_000 {
+        let whole = per_s / b.max(1);
+        pick = Some((b, whole, *name));
+        if whole < 1000 {
             break;
         }
     }
-    let (r, exact, name) = last;
+    let Some((b, whole, name)) = pick else { return rough() };
+    let mut dec = HZ_DIGITS.saturating_sub(whole.max(1).ilog10() + 1);
+    let Some((mut r, exact)) = scaled_round(per_s, b, pow10(dec)) else {
+        return rough();
+    };
+    while exact && dec > 0 && r % 10 == 0 {
+        r /= 10;
+        dec -= 1;
+    }
+    let ten = pow10(dec);
     let approx = if exact { "" } else { "~" };
-    format!("{approx}{}.{} {name}", r / 10, r % 10)
+    match dec {
+        0 => format!("{approx}{r} {name}"),
+        _ => format!("{approx}{}.{:0w$} {name}", r / ten, r % ten, w = dec as usize),
+    }
 }
 
-/// A selection's extent, "Δ 23.5 ms", and its rate, "~42.6 Hz", for spans of a second and shorter.
+/// Fraction digits a duration shows where its decimal does not terminate.
+const DUR_APPROX_DIGITS: u32 = 3;
+/// SI units of a duration in full: decimal exponents below a second.
+const DUR_EXPONENTS: [u32; 6] = [0, 3, 6, 9, 12, 15];
+
+/// A duration of `units / per_s` seconds in full: fraction digits in groups of three, as many as write it exactly
+/// ("3.990 µs", "23.500 ms", "30.517 578 125 µs"); [DUR_APPROX_DIGITS] and [APPROX] where its decimal does not
+/// terminate ("~333.333 ms"). From 2 min on it reads as a clock: "m:ss min", "h:mm:ss h", "d d hh:mm:ss", with the
+/// same fraction.
+pub fn fmt_dur_exact(units: i128, per_s: i128) -> String {
+    if units == 0 {
+        return "0 s".into();
+    }
+    let a = units.checked_abs().unwrap_or(i128::MAX);
+    let sign = if units < 0 { MINUS.to_string() } else { String::new() };
+    let whole = a / per_s;
+    let exact_s = exact_digits(a % per_s, per_s);
+    let si = whole < SECONDS_HUNDREDTHS_MAX / 100;
+    // the largest unit in which the value is 1 or more, seconds at most
+    let e = match si {
+        true => DUR_EXPONENTS
+            .into_iter()
+            .find(|e| a.checked_mul(pow10(*e)).is_none_or(|x| x >= per_s))
+            .unwrap_or(15),
+        false => 0,
+    };
+    let d = exact_s.map_or(DUR_APPROX_DIGITS, |k| group3(k.saturating_sub(e)));
+    let Some((n, _)) = (e + d <= EXACT_DIGITS_MAX).then(|| scaled_round(a, per_s, pow10(e + d))).flatten() else {
+        return fmt_dur(units, per_s);
+    };
+    let lead = if exact_s.is_some() { "" } else { "~" };
+    let (int, frac) = (n / pow10(d), n % pow10(d));
+    let mut fr = String::new();
+    if d > 0 {
+        fr.push('.');
+        push_fraction(&mut fr, frac, d);
+    }
+    if si {
+        let name = DUR_UNITS.iter().find(|(_, x)| *x == e).map_or("s", |(n, _)| n);
+        return format!("{lead}{sign}{int}{fr} {name}");
+    }
+    let (m, sec) = (int / 60, int % 60);
+    if int < MINUTES_S_MAX {
+        return format!("{lead}{sign}{m}:{sec:02}{fr} min");
+    }
+    let (h, mi) = (m / 60, m % 60);
+    if h < HOURS_TENTHS_MAX / 10 {
+        return format!("{lead}{sign}{h}:{mi:02}:{sec:02}{fr} h");
+    }
+    format!("{lead}{sign}{} d {:02}:{mi:02}:{sec:02}{fr}", h / 24, h % 24)
+}
+
+/// A selection's extent in full, "Δ 23.500 ms", and its rate, "~42.55 Hz", for spans of a second and shorter.
 pub fn delta(units: i128, per_s: i128) -> (String, Option<String>) {
     let rate = (units > 0 && units <= per_s).then(|| fmt_hz(units, per_s));
-    (format!("Δ {}", fmt_dur(units, per_s)), rate)
+    (format!("Δ {}", fmt_dur_exact(units, per_s)), rate)
 }
 
 /// Characters every label keeps past the shared prefix.
@@ -384,14 +511,63 @@ mod tests {
 
     #[test]
     fn rates() {
-        assert_eq!(fmt_hz(1, 10 * NS), "10.0 GHz");
-        assert_eq!(fmt_hz(23_500_000, NS), "~42.6 Hz");
-        assert_eq!(fmt_hz(1, 4_000), "4.0 kHz");
-        assert_eq!(fmt_hz(1, 1_000_000 * NS), "1000.0 THz");
-        assert_eq!(delta(23_500_000, NS), ("Δ 23.5 ms".into(), Some("~42.6 Hz".into())));
+        assert_eq!(fmt_hz(1, 10 * NS), "10 GHz");
+        assert_eq!(fmt_hz(23_500_000, NS), "~42.55 Hz");
+        assert_eq!(fmt_hz(1, 4_000), "4 kHz");
+        assert_eq!(fmt_hz(1, 1_000_000 * NS), "1000 THz");
+        assert_eq!(fmt_hz(3_990, NS), "~250.6 kHz");
+        assert_eq!(fmt_hz(8, 1_000), "125 Hz");
+        assert_eq!(fmt_hz(64, 1_000), "~15.63 Hz");
+        assert_eq!(delta(23_500_000, NS), ("Δ 23.500 ms".into(), Some("~42.55 Hz".into())));
         assert_eq!(delta(2 * NS, NS).1, None);
-        assert_eq!(delta(NS, NS).1, Some("1.0 Hz".into()));
+        assert_eq!(delta(NS, NS).1, Some("1 Hz".into()));
         assert_eq!(fmt_seconds(at(1_234_560_000_000), &ns(), 3), "1234.560 s");
+    }
+
+    /// O3: a selection's extent in full where it terminates, "~" with three fraction digits where it does not.
+    #[test]
+    fn exact_durations() {
+        let cases: [(i128, i128, &str); 11] = [
+            (3_990, NS, "3.990 µs"),
+            (3_990_123, NS, "3.990\u{2009}123 ms"),
+            (999, NS, "999 ns"),
+            (NS, NS, "1 s"),
+            (1, 32_768, "30.517\u{2009}578\u{2009}125 µs"),
+            (1, 3, "~333.333 ms"),
+            (-1_500, NS, "\u{2212}1.500 µs"),
+            (200 * NS + 1, NS, "3:20.000\u{2009}000\u{2009}001 min"),
+            (7_200 * NS, NS, "2:00:00 h"),
+            (49 * 3_600 * NS, NS, "2 d 01:00:00"),
+            (0, NS, "0 s"),
+        ];
+        for (units, per_s, text) in cases {
+            assert_eq!(fmt_dur_exact(units, per_s), text, "{units} / {per_s}");
+        }
+    }
+
+    #[test]
+    fn long_years_and_hours_group_digits() {
+        let slow = Grid::of_rate(1, 3_600).expect("grid");
+        let far = Instant {
+            sec: crate::ruler::exact::days_from_civil(292_277_026, 1, 1) * DAY_S,
+            sub: 0,
+        };
+        assert_eq!(fmt_wall(far, &slow, WallShape::Year, true), "292\u{202F}277\u{202F}026");
+        assert_eq!(
+            fmt_wall(Instant { sec: 2_562_047 * 3_600, sub: 0 }, &ns(), WallShape::Minutes, false),
+            "2\u{2009}562\u{2009}047:00"
+        );
+        assert_eq!(fmt_wall(Instant { sec: 9_999 * 3_600, sub: 0 }, &ns(), WallShape::Minutes, false), "9999:00");
+        assert_eq!(exact_digits(1_000, 32_768 * 1_000), Some(15));
+        assert_eq!(exact_digits(1, 3_000), None);
+        assert_eq!(exact_digits(0, NS), Some(0));
+        let x = Grid::of_rate(32_768, 1).expect("grid");
+        assert_eq!(
+            fmt_wall_exact(x.tick(eventfull_time::Tick(1)), &x, false),
+            "00:00:00.000\u{2009}030\u{2009}517\u{2009}578\u{2009}125"
+        );
+        let third = Grid::of_rate(3, 1).expect("grid");
+        assert_eq!(fmt_wall_exact(third.tick(eventfull_time::Tick(1)), &third, false), "~00:00:00.333");
     }
 
     #[test]
