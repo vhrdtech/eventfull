@@ -10,6 +10,7 @@
 //! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
 //! - nodes: 1600 `EventReads::node` over 10 M items per frame, as a zoomed-out row asks them.
 //! - segments: `EventReads::segments` of 10 M items at windows that give 160 and 1600 segments per frame.
+//! - residency: `EventReads::residency` of 10 M items in 160 and 1600 columns, and `residency_version`.
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
 
@@ -457,6 +458,68 @@ fn segments(scratch: &str) -> Res<()> {
     Ok(())
 }
 
+/// The residency of 10 M items in 160 and 1600 columns, as a row's thin strip asks it each frame: new reads per frame
+/// from a snapshot whose cache holds 64 chunks, and from a finished run whose reads hold 64 and verified half; then the
+/// version a view compares each frame.
+fn residency(scratch: &str) -> Res<()> {
+    let n = 2442 * 4096i64;
+    println!("== residency of {n} items, chunk 4096, new reads per frame");
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let (mut w, mut hs) = begin(&store, 1)?;
+    let h = hs.first_mut().ok_or("a track")?;
+    for i in 0..n {
+        h.push(Tick(i * STEP), Tick(i * STEP), 0, &[])?;
+    }
+    let range = TickSpan::new(Tick(0), Tick(n * STEP)).ok_or("a span")?;
+    let held = |reads: &eventfull_store::EventReads<'_>| -> Res<()> {
+        for c in 0..64u64 {
+            reads.get(c * 37 * 4096)?;
+        }
+        Ok(())
+    };
+    let frame = |reads: &eventfull_store::EventReads<'_>, columns: usize| -> Res<u64> {
+        Ok(reads.residency(range, columns).columns.iter().map(|c| u64::from(c.ram)).sum())
+    };
+    let live = w.live();
+    let cache = Arc::clone(store.cache());
+    {
+        let s = live.snapshot();
+        held(&s.tracks.values().next().ok_or("a track")?.reads(Arc::clone(&cache))?)?;
+    }
+    let mut snap = Vec::new();
+    for columns in [160, 1600] {
+        snap.push(timed(20, || {
+            let s = live.snapshot();
+            let t = s.tracks.values().next().ok_or("a track")?;
+            frame(&t.reads(Arc::clone(&cache))?, columns)
+        })?);
+    }
+    drop(hs);
+    let done = w.finish()?;
+    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let reads = r.event_reads(id(1))?;
+    reads.verify(0..(n / 2) as u64)?;
+    held(&reads)?;
+    for (columns, (snap_ns, _)) in [160, 1600].into_iter().zip(snap) {
+        let (chain_ns, _) = timed(20, || frame(&reads, columns))?;
+        println!(
+            "{columns:>5} columns: snapshot {:8.3} ms per frame, finished run {:8.3} ms per frame",
+            snap_ns / 1e6,
+            chain_ns / 1e6
+        );
+    }
+    let (version_ns, _) = timed(20, || {
+        let mut k = 0u64;
+        for _ in 0..1000 {
+            k += std::hint::black_box(reads.residency_version()).held;
+        }
+        Ok(k)
+    })?;
+    println!(" residency_version: {:8.1} ns", version_ns / 1000.0);
+    Ok(())
+}
+
 /// Read `cursor` to its end: items and ns per item.
 fn drain(mut cursor: Cursor) -> Res<(u64, f64)> {
     let t0 = Instant::now();
@@ -524,7 +587,7 @@ fn timeline(scratch: &str) -> Res<()> {
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let only = std::env::var("CASE").ok();
     type Case = fn(&str) -> Res<()>;
-    let cases: [(&str, Case); 7] = [
+    let cases: [(&str, Case); 8] = [
         ("newest", newest),
         ("sealed20", sealed_20),
         ("iter", iter_past_budget),
@@ -532,6 +595,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         ("timeline", timeline),
         ("nodes", nodes),
         ("segments", segments),
+        ("residency", residency),
     ];
     for (name, f) in cases {
         if only.as_deref().is_none_or(|o| o == name) {
