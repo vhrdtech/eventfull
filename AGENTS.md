@@ -72,6 +72,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the
   timeline: layers merged on read, track states), `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part
   streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items). Uses ww_tape's API, never its byte layouts.
+- `crates/eventfull_view/` — the view model, no egui: `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
@@ -136,7 +137,7 @@ when the bug can be reproduced in one.
 ## Commits
 
 Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `build: ...`, scopes `core`,
-`time`, `timeline`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
+`time`, `timeline`, `view`, `build`. Short imperative summary, blank line, body with what and why; reference feature IDs
 (`feat(core): channel-based TrackSink for non-blocking submission (CORE-3)`).
 
 ## Versions

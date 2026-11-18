@@ -42,6 +42,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_legacy` | The in-memory engine the widget runs on until the store replaces it: tracks, timeline (a synced set of tracks), segmentation, repeating-sequence detection, a channel-based non-blocking sink, `Ty`. Nothing new depends on it. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
+| `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, rows, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
@@ -573,14 +574,16 @@ the note says so.
 - 📋 **TL-17 track-side-panel**: a side panel listing the tracks next to their rows (IOWeaver TL-1, N#36).
 - 📋 **TL-18 reorder-tracks**: reorder rows by drag and drop (IOWeaver TL-1, N#36). Needs a stable order first,
   TL-13.
-- 📋 **TL-19 track-groups**: collapsible groups of tracks (IOWeaver TL-1, N#36).
+- 🚧 **TL-19 track-groups**: collapsible groups of tracks (IOWeaver TL-1, N#36). Groups by path prefix and from
+  the layout, folded or open, in `eventfull_view::rows` (`tests/it/rows.rs`); drawing them waits for the widget.
 - 📋 **TL-21 overview-track**: a small track with handles over a longer time span, to see and move the visible
   window (IOWeaver TL-5, N#164).
 - 📋 **TL-22 time-modes-indicator**: time shown as human-readable time, ms or ns; an indicator with T+hh:mm:ss.zzz
   since the capture start, M+ since a marker, and the clock since the last reboot (IOWeaver TL-1, N#36).
-- 📋 **TL-23 clock-domain-ui**: a horizontal separator with drag handles between clock domains, no dragging a
+- 🚧 **TL-23 clock-domain-ui**: a horizontal separator with drag handles between clock domains, no dragging a
   track out of its domain, show the time base of a track and highlight the tracks on the same clock (N#36). The
-  storage side is CORE-28.
+  storage side is CORE-28. Started: `eventfull_view::rows` puts each clock with no map path to the view's
+  reference clock in a lane group of its own; the separator and handles wait for the widget.
 - 📋 **TL-24 comments-annotations**: a comment pinned to an instant or a range, colours on events, jump between
   comments, measurements, text boxes and arrows; overlays pick a position that doesn't collide with others
   (IOWeaver TL-7 and TL-8, N#78, N#127, N#66).
@@ -802,11 +805,13 @@ that model; the new viewer starts here.
   arriving from Saleae, Perfetto, Wireshark or a DAW; pinch and two-finger pan always work (Reaper's mouse
   modifiers, Chrome's classic and modern navigation). The tools disagree on every convention, so it has to be a
   setting. *differentiator*
-- 📋 **IX-12 command-registry**: everything the widget can do is a named command with an id and arguments ("zoom
+- 🚧 **IX-12 command-registry**: everything the widget can do is a named command with an id and arguments ("zoom
   to selection", "next error", "go to 100 ns", "pin tracks matching ..."). The host lists them in a palette,
   binds keys, chains macros, runs a set at start-up, and drives the view from a script or another tool; the
   kittest suite (TL-11) drives commands, not pixels (Perfetto commands and macros, Reaper's action list, Surfer's
-  command prompt and remote control; an automation API was Saleae's top request). *differentiator*
+  command prompt and remote control; an automation API was Saleae's top request). *differentiator* View commands
+  by stable id with typed arguments, listed in `COMMANDS` (`eventfull_view/src/command.rs`, tests
+  `tests/it/commands.rs`); the palette, key bindings and macros come with the widget.
 - 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
   anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
   band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
@@ -1026,23 +1031,27 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 
 ## Widget API (`API`)
 
-- 📋 **API-1 view-context**: a small shared object (cursor time, hovered event, selection, visible window) that
+- 🚧 **API-1 view-context**: a small shared object (cursor time, hovered event, selection, visible window) that
   several timeline views, the table, plots and the app's own widgets read and write. Views sharing it are
   linked both ways; a view can be pinned to stay on its own range, which gives a zoomed-out context over a
   zoomed-in detail or two captures side by side; stacked views align their time axes to the pixel (CANoe,
   Ellisys "all views are linked", Trace Compass, Grafana shared crosshair, uPlot sync keys, Praat's Group
-  button, Surfer viewports). Today the view state is private to `TimelineView`. *expected*
+  button, Surfer viewports). Today the view state is private to `TimelineView`. *expected* The model is built:
+  `eventfull_view::ViewContext` (`context.rs`) and `ViewState` (`state.rs`), pinned views sharing cursor, hover
+  and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
 - 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
   time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
   items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
   and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). Today the
   host gets three function pointers. *expected*
-- 📋 **API-2 view-state**: one serialisable value holds the layout: rows and their order, heights, groups,
+- 🚧 **API-2 view-state**: one serialisable value holds the layout: rows and their order, heights, groups,
   pinned and hidden rows, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
   a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one
   automatically from what a capture contains (PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles,
   rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
-  *expected*
+  *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): rows by
+  track id, heights, hidden and pinned rows, groups, depth limit, reference clock, zoom; round-trips in
+  `tests/it/layout.rs`. Formats, colour rules, markers and picking a layout by content are not yet in it.
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
   index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
   into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
