@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.12] - 2026-11-18
+
 ### Added
 
 - Gallery top bar: the build badge, version, SHA and debug or release, from `ve_basics` (TL-63).
