@@ -143,6 +143,54 @@ impl Columns {
         }
     }
 
+    /// Adds a block of raw samples, `channels` values each, times `scale`: sample `i` lies at `a0 + i * step` along.
+    /// Each column's samples are folded at once.
+    pub fn add_samples(&mut self, (a0, step): (f64, f64), block: &[f64], channels: usize, scale: f64) {
+        let ch = channels.max(1);
+        let m = block.len() / ch;
+        let at = |i: usize| {
+            #[expect(clippy::cast_precision_loss, reason = "an index in a block")]
+            let x = a0 + i as f64 * step;
+            x
+        };
+        let mut acc = vec![(f64::INFINITY, f64::NEG_INFINITY, 0.0); ch];
+        let mut i = 0;
+        while i < m {
+            let a = at(i);
+            let next = a.floor() + 1.0;
+            // the first sample past this column
+            let mut e = if step > 0.0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "an index in the block, held to it"
+                )]
+                let e = ((next - a0) / step).ceil().clamp(0.0, m as f64) as usize;
+                e.max(i + 1)
+            } else {
+                m
+            };
+            while e > i + 1 && at(e - 1) >= next {
+                e -= 1;
+            }
+            while e < m && at(e) < next {
+                e += 1;
+            }
+            acc.fill((f64::INFINITY, f64::NEG_INFINITY, 0.0));
+            for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
+                for (s, &x) in acc.iter_mut().zip(sample) {
+                    *s = (s.0.min(x), s.1.max(x), s.2 + x);
+                }
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
+            let n = (e - i) as f64;
+            for (c, (mn, mx, sum)) in acc.iter().enumerate() {
+                self.add((a, at(e - 1)), c, (mn * scale, mx * scale, sum * scale, n));
+            }
+            i = e;
+        }
+    }
+
     /// Ends every channel's run: a gap or a stretch's end comes next.
     pub fn end_runs(&mut self) {
         self.flush();
@@ -299,4 +347,33 @@ pub(super) fn pieces<P: PieceSources>(
         }
     }
     Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Columns;
+
+    /// Folding a block column by column gives the columns of folding its samples one by one.
+    #[test]
+    fn a_block_folds_as_its_samples_do() {
+        let mut rng = eventfull_datagen::Rng::new(11);
+        for _ in 0..500 {
+            let channels = 1 + (rng.next_u64() % 3) as usize;
+            let m = 1 + (rng.next_u64() % 400) as usize;
+            let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
+            let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
+            let mut whole = Columns::new(300.0, channels);
+            whole.add_samples((a0, step), &block, channels, 0.5);
+            whole.end_runs();
+            let mut one = Columns::new(300.0, channels);
+            for (i, sample) in block.chunks_exact(channels).enumerate() {
+                let a = a0 + i as f64 * step;
+                for (c, x) in sample.iter().enumerate() {
+                    one.add((a, a), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));
+                }
+            }
+            one.end_runs();
+            assert_eq!(whole.runs, one.runs, "{channels} channels, {m} samples from {a0} by {step}");
+        }
+    }
 }

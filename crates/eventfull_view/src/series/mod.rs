@@ -541,6 +541,10 @@ pub fn layout<P: PieceSources>(
     Ok(row)
 }
 
+/// Raw samples folded as one block: their places along are exact at its ends and spaced evenly between, as on a
+/// stretch's grid.
+const RAW_BLOCK_SAMPLES: usize = 1024;
+
 /// What a frame may still read and what it read.
 #[derive(Debug, Default)]
 struct Reads {
@@ -626,12 +630,14 @@ fn fold_stretch<P: PieceSources>(
                 let runs = read::samples(chain, track.track, track.element, r)?;
                 for (first, values) in &runs {
                     reads.took_raw(values.len() / channels);
-                    for (j, sample) in (0u64..).zip(values.chunks_exact(channels)) {
-                        let Some((a, _)) = at(first + j) else { continue };
-                        for (c, x) in sample.iter().enumerate() {
-                            let x = x * scale;
-                            cols.add((a, a), c, (x, x, x, 1.0));
-                        }
+                    for (j, block) in (0u64..).step_by(RAW_BLOCK_SAMPLES).zip(values.chunks(RAW_BLOCK_SAMPLES * channels)) {
+                        let last = (block.len() / channels).saturating_sub(1) as u64;
+                        let (Some((a0, _)), Some((a1, _))) = (at(first + j), at(first + j + last)) else {
+                            continue;
+                        };
+                        #[expect(clippy::cast_precision_loss, reason = "an index in a block")]
+                        let step = if last > 0 { (a1 - a0) / last as f64 } else { 0.0 };
+                        cols.add_samples((a0, step), block, channels, scale);
                     }
                 }
             }
