@@ -92,3 +92,23 @@ fn can_traffic_of_frame_2() {
     assert!(idle.iter().all(|f| f.id == HEARTBEAT_ID));
     assert_eq!(v.len(), 83_671);
 }
+
+/// Frame 4's phase currents: two stretches around the restart, any block of a long run equal to the same samples made whole.
+#[test]
+fn phase_currents_stream_and_restart() {
+    use eventfull_datagen::series::{PHASE_CHANNELS, frame4_phase, phase_currents};
+    let s = frame4_phase(4);
+    assert_eq!(s.len(), 2);
+    assert_eq!(s.iter().map(|x| x.counts.len() / PHASE_CHANNELS).collect::<Vec<_>>(), [513_600, 388_800]);
+    let peak = |v: &[i16]| v.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
+    let first = &s.first().expect("a stretch").counts;
+    let rest = first.get(..48_000 * PHASE_CHANNELS).expect("1 s");
+    let step = first.get(48_000 * 3 * PHASE_CHANNELS..48_000 * 33 / 10 * PHASE_CHANNELS).expect("a load step");
+    assert!((4_500..5_000).contains(&peak(rest)), "{}", peak(rest));
+    assert!((11_000..11_500).contains(&peak(step)), "{}", peak(step));
+    let (mut whole, mut parts) = (Vec::new(), Vec::new());
+    phase_currents(4, 1_000, 3_000, &mut whole);
+    phase_currents(4, 1_000, 1_234, &mut parts);
+    phase_currents(4, 2_234, 1_766, &mut parts);
+    assert_eq!(whole, parts);
+}

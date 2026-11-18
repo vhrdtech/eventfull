@@ -50,6 +50,8 @@ serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 yoke = { version = "0.8", features = ["derive"] }
 bitfield-struct = "0.13"
+# Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
+libm = { version = "0.2", default-features = false }
 
 [profile.dev]
 opt-level = 1 # Make debug builds run faster

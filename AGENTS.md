@@ -73,7 +73,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   timeline: layers merged on read, track states), `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part
   streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per run root). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_view/` — the view model, no egui: `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops), `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches), `ruler/` (the ruler's layout: ladder, texts, the second clock's comb).
-- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), no dependencies;
+- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only;
   `crates/eventfull_samples/` writes them to a finished store run for the gallery, tests and benches.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the
   parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).

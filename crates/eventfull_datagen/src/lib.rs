@@ -1,4 +1,4 @@
-//! Seeded synthetic event workloads for tests, UI demos and benches.
+//! Seeded synthetic event workloads for tests, UI demos and benches; sampled signals in [series].
 //!
 //! Each generator returns a [Workload]: non-decreasing start ticks and, for spans, end ticks. The same arguments
 //! always give the same ticks. Ticks are on a 1 ns clock unless a generator says otherwise.
@@ -10,6 +10,7 @@
 //! ```
 
 pub mod can;
+pub mod series;
 
 /// A small seeded pseudo-random generator (splitmix64), so workloads need no dependency and never change
 /// between versions of one.
