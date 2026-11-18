@@ -45,6 +45,7 @@ by IOWeaver" rather than "verified here".
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, rows, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
+| `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
 | `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
 
 ## Core storage (`CORE`)
@@ -592,6 +593,13 @@ the storage.
 - ✅ **TL-13 random-row-order**: fixed. `TimelineView::ui` takes the tracks as `&Track`s the host owns and draws
   one row each in the host's order, the same on every run; reordering them reorders the rows on the next frame.
   Tests: `rows.rs` `row_order_is_the_same_on_every_run`, `rows_follow_the_hosts_order`.
+- ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
+  `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
+  itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
+  vertical time, UI scale (native, 1, 1.25, 1.5, 2 pixels per point), and frame times (last, median, worst of
+  240) with a switch to repaint continuously. Pages: Theme (the swatch board, every font at its sizes, a 1 px grid)
+  and View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks).
+  Switches, page and window size are kept between runs.
 - 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
   groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
   anchor): they stack. Test: `segmented.rs` `one_tooltip_while_hovering_narrow_groups` (ignored).

@@ -77,6 +77,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   and benches; no dependencies.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
   eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
+- `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page).
 - `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
   pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`, `theme/` (the new UI's colour
   tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
@@ -99,8 +100,9 @@ build is a breaking change: say so in the CHANGELOG and, if practical, open the 
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
 just lint        # cargo fmt --check and cargo clippy -D warnings; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
+just gallery     # the gallery of the new UI elements in a native window
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNGs
-just install     # no binary crate, nothing to put on PATH: a build check with the deploy profile
+just install     # nothing put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test
 ```
 

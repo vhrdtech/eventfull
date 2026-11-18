@@ -1,0 +1,32 @@
+[package]
+name = "eventfull_gallery"
+description = "A native gallery of eventfull's new UI elements, each live on its own page under global switches"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-gallery"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { workspace = true }
+egui = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_datagen = { workspace = true }
+eventfull_time = { workspace = true }
+eventfull_timeline = { workspace = true }
+eventfull_view = { workspace = true }
+exact_units = { workspace = true }
+inventory = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+# Headless runs of every page (tests/it)
+egui_kittest = { workspace = true }
+
+[lints]
+workspace = true

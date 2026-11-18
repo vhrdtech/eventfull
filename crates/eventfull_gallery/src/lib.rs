@@ -1,0 +1,17 @@
+//! A native gallery of eventfull's new UI elements: one page per element, live, under global switches.
+//!
+//! The [Gallery] is plain egui: the `eventfull-gallery` binary runs it in an eframe window, the tests in egui_kittest.
+//! A left list holds the pages, a top bar the switches every page honours ([Globals]): light or dark theme,
+//! horizontal or vertical time axis, the UI scale, and a frame-time readout with a switch to repaint continuously.
+//!
+//! Pages register themselves with [inventory]: a page is a struct implementing [Page] and one
+//! `inventory::submit!` of a [PageEntry] beside it, so adding a page edits no list here. The switches and the
+//! chosen page are [Settings], which the binary keeps between runs.
+
+mod frames;
+mod gallery;
+pub mod pages;
+mod registry;
+
+pub use gallery::{Gallery, Globals, Orientation, Scale, Settings, ThemeChoice};
+pub use registry::{Page, PageEntry, entries};

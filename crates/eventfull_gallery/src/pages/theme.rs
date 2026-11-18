@@ -1,0 +1,205 @@
+//! The theme page (E1): the swatch board live, every font at its sizes, and a pixel grid to judge crispness.
+
+use egui::epaint::PathStroke;
+use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX};
+use eventfull_timeline::theme::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, Theme};
+
+use crate::{Globals, Orientation, Page, PageEntry};
+
+inventory::submit! { PageEntry { name: "Theme", group: "Foundations", make: || Box::new(ThemePage) } }
+
+/// The theme page; it holds no state.
+struct ThemePage;
+
+impl Page for ThemePage {
+    fn ui(&mut self, ui: &mut Ui, g: &Globals) {
+        ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            heading(ui, g, "Swatch board, both themes");
+            swatch_board(ui, g);
+            ui.add_space(16.0);
+            heading(ui, g, "Fonts at their sizes");
+            fonts(ui, g);
+            ui.add_space(16.0);
+            heading(ui, g, "Pixel grid");
+            pixel_grid(ui, g);
+        });
+    }
+}
+
+fn heading(ui: &mut Ui, g: &Globals, text: &str) {
+    ui.label(RichText::new(text).font(g.theme.caption_font()).color(g.theme.colors.ink));
+}
+
+/// The board of the theme's kittest, the columns side by side or one above the other.
+fn swatch_board(ui: &mut Ui, g: &Globals) {
+    let column = vec2(COLUMN_PX, BOARD_PX);
+    let step = match g.orientation {
+        Orientation::Horizontal => vec2(COLUMN_PX, 0.0),
+        Orientation::Vertical => vec2(0.0, BOARD_PX),
+    };
+    let (rect, _) = ui.allocate_exact_size(column + step, Sense::hover());
+    let p = ui.painter();
+    board::column(p, &Theme::LIGHT, Rect::from_min_size(rect.min, column));
+    board::column(p, &Theme::DARK, Rect::from_min_size(rect.min + step, column));
+}
+
+/// The text sizes of the timeline.
+const SIZES_PX: [f32; 9] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 20.0, 24.0];
+
+/// Each role at its own size, then each family over [SIZES_PX].
+fn fonts(ui: &mut Ui, g: &Globals) {
+    let t = &g.theme;
+    let c = &t.colors;
+    let roles = [
+        ("label", t.label_font()),
+        ("label bold", t.label_bold_font()),
+        ("tick", t.tick_font()),
+        ("tick bold", t.tick_bold_font()),
+        ("ui", t.ui_font()),
+        ("caption", t.caption_font()),
+    ];
+    egui::Grid::new("theme-font-roles").num_columns(3).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
+        for (name, font) in roles {
+            ui.label(RichText::new(name).font(t.ui_font()).color(c.ink2));
+            ui.label(RichText::new(format!("{} px", font.size)).font(t.tick_font()).color(c.ink3));
+            ui.label(RichText::new("12:03:14.452 820 can0.frames -> Skip 34.7 s idle").font(font).color(c.ink));
+            ui.end_row();
+        }
+    });
+    ui.add_space(10.0);
+    let families = [FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD];
+    let one = |ui: &mut Ui, family: &str| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(family).font(t.ui_font()).color(c.ink2));
+            for size in SIZES_PX {
+                let font = FontId::new(size, FontFamily::Name(family.into()));
+                ui.label(RichText::new(format!("{size:>2} 0123456789 Hamburgefonts")).font(font).color(c.ink));
+            }
+        });
+    };
+    match g.orientation {
+        Orientation::Horizontal => {
+            ui.horizontal_top(|ui| families.iter().for_each(|f| one(ui, f)));
+        }
+        Orientation::Vertical => families.iter().for_each(|f| one(ui, f)),
+    }
+}
+
+/// Distance between the grid's lines, in physical pixels.
+const PITCH_PX: f32 = 4.0;
+/// Lines per sample.
+const LINES: usize = 12;
+/// Length of each line.
+const LINE_PT: f32 = 20.0;
+/// Room for a sample's name.
+const NAME_PT: f32 = 300.0;
+/// Edge of the 1 px checkerboard, in physical pixels.
+const CHECKER_PX: usize = 24;
+
+/// 1 px lines at pixel centres and at pixel edges, as egui segments (rounded to pixel centres by egui), as paths
+/// (where they are put), as 1 pt strokes and as 1 px rects; then a 1 px checkerboard. Crisp lines show one pixel
+/// of full ink, blurred ones two of half ink.
+fn pixel_grid(ui: &mut Ui, g: &Globals) {
+    let c = &g.theme.colors;
+    let ppp = ui.ctx().pixels_per_point();
+    let px = 1.0 / ppp;
+    ui.label(
+        RichText::new(format!("{ppp:.2} pixels per point: 1 px = {px:.3} pt. Lines every {PITCH_PX} px."))
+            .font(g.theme.ui_font())
+            .color(c.ink2),
+    );
+    let ink = Stroke::new(px, c.ink);
+    let samples: [(&str, Sample); 6] = [
+        ("segment, 1 px, at pixel centres", Sample::Segment { stroke: ink, offset_px: 0.5 }),
+        ("segment, 1 px, at pixel edges (egui rounds)", Sample::Segment { stroke: ink, offset_px: 0.0 }),
+        ("path, 1 px, at pixel centres", Sample::Path { stroke: ink, offset_px: 0.5 }),
+        ("path, 1 px, at pixel edges", Sample::Path { stroke: ink, offset_px: 0.0 }),
+        ("path, 1 pt, at whole points", Sample::PointPath { stroke: Stroke::new(1.0, c.ink) }),
+        ("rect, 1 px wide, on whole pixels", Sample::Rect { fill: c.ink }),
+    ];
+    // room for the 1 pt sample, the widest at 1 pixel per point and above
+    let span_pt = LINES as f32 * PITCH_PX * px.max(1.0);
+    let (along, across) = match g.orientation {
+        Orientation::Horizontal => (vec2(1.0, 0.0), vec2(0.0, 1.0)),
+        Orientation::Vertical => (vec2(0.0, 1.0), vec2(1.0, 0.0)),
+    };
+    for (name, sample) in samples {
+        ui.horizontal(|ui| {
+            let (name_rect, _) = ui.allocate_exact_size(vec2(NAME_PT, 28.0), Sense::hover());
+            ui.painter().text(name_rect.left_center(), Align2::LEFT_CENTER, name, g.theme.ui_font(), c.ink2);
+            // lines across the time axis, then lines along it
+            for (dir, cross) in [(along, across), (across, along)] {
+                let (rect, _) = ui.allocate_exact_size(dir * span_pt + cross * LINE_PT, Sense::hover());
+                let origin = snap(rect.min, ppp);
+                for i in 0..LINES {
+                    sample.paint(ui, origin, (dir, cross), i as f32 * PITCH_PX);
+                }
+                ui.add_space(12.0);
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let (name_rect, _) = ui.allocate_exact_size(vec2(NAME_PT, 28.0), Sense::hover());
+        ui.painter()
+            .text(name_rect.left_center(), Align2::LEFT_CENTER, "checkerboard, 1 px cells", g.theme.ui_font(), c.ink2);
+        let edge = CHECKER_PX as f32 * px;
+        let (rect, _) = ui.allocate_exact_size(vec2(edge, edge), Sense::hover());
+        let o = snap(rect.min, ppp);
+        let p = ui.painter();
+        p.rect_filled(Rect::from_min_size(o, vec2(edge, edge)), 0.0, c.bg);
+        for y in 0..CHECKER_PX {
+            for x in (y % 2..CHECKER_PX).step_by(2) {
+                p.rect_filled(Rect::from_min_size(o + vec2(x as f32, y as f32) * px, vec2(px, px)), 0.0, c.ink);
+            }
+        }
+    });
+}
+
+/// `p` moved down to a whole physical pixel.
+fn snap(p: Pos2, ppp: f32) -> Pos2 {
+    pos2((p.x * ppp).floor() / ppp, (p.y * ppp).floor() / ppp)
+}
+
+/// One way of drawing a thin line.
+#[derive(Clone, Copy)]
+enum Sample {
+    /// `Shape::LineSegment`, which egui rounds to pixel centres when axis-aligned.
+    Segment { stroke: Stroke, offset_px: f32 },
+    /// `Shape::Path`, drawn where it is put.
+    Path { stroke: Stroke, offset_px: f32 },
+    /// A path on whole points, `stroke` 1 pt wide.
+    PointPath { stroke: Stroke },
+    /// A filled rect one pixel wide.
+    Rect { fill: Color32 },
+}
+
+impl Sample {
+    /// Paints line `at_px`, in physical pixels from `origin` along `dir`, [LINE_PT] long along `cross`.
+    fn paint(self, ui: &Ui, origin: Pos2, (dir, cross): (Vec2, Vec2), at_px: f32) {
+        let px = 1.0 / ui.ctx().pixels_per_point();
+        let len_pt = LINE_PT;
+        let p = ui.painter();
+        let ends = |offset_px: f32| {
+            let a = origin + dir * (at_px + offset_px) * px;
+            [a, a + cross * len_pt]
+        };
+        match self {
+            Sample::Segment { stroke, offset_px } => {
+                p.line_segment(ends(offset_px), stroke);
+            }
+            Sample::Path { stroke, offset_px } => {
+                p.add(Shape::line(ends(offset_px).to_vec(), PathStroke::from(stroke)));
+            }
+            Sample::PointPath { stroke } => {
+                // the same pitch in points as the others have in pixels, so lines land on whole points
+                let a = origin + dir * at_px;
+                p.add(Shape::line(vec![a, a + cross * len_pt], PathStroke::from(stroke)));
+            }
+            Sample::Rect { fill } => {
+                let a = origin + dir * at_px * px;
+                p.rect_filled(Rect::from_two_pos(a, a + cross * len_pt + dir * px), 0.0, fill);
+            }
+        }
+    }
+}

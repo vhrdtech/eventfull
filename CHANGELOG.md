@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull-gallery` (`just gallery`): the new UI elements live in a native window, under theme, orientation and scale switches (TL-63).
+- `eventfull_timeline::theme::board`: the theme's swatch board as a function, for the gallery and the theme test (TL-59).
+
 ## [0.12.10] - 2026-11-18
 
 ### Added

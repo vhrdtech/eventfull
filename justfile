@@ -32,8 +32,12 @@ api-save:
 snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
 
-# No binary crate here (eventfull_core, eventfull_timeline are libraries; apps depend on them by git), so there is
-# nothing to put on PATH: install is a build check in the deploy profile.
+# The gallery: the new UI elements live in a native window, under theme, orientation and scale switches
+gallery:
+    cargo run -p eventfull_gallery --profile deploy
+
+# The libraries are taken by apps through git; the binaries (eventfull-gallery, eventfull_benchmarks) are run with
+# cargo, not put on PATH: install is a build check in the deploy profile.
 install:
     cargo build --workspace --profile deploy
 

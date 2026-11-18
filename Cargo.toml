@@ -18,6 +18,7 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_store = { path = "crates/eventfull_store" }
 eventfull_time = { path = "crates/eventfull_time" }
+eventfull_timeline = { path = "crates/eventfull_timeline" }
 eventfull_view = { path = "crates/eventfull_view" }
 # Sibling repos by git, as wire_weaver takes them: shrink_wrap and exact_units from romixlab, ww_version from
 # ww_base, ww_tape from its own repo, the framework crates from wire_weaver. Cargo.lock pins each commit.
@@ -33,6 +34,10 @@ exact_units = { git = "https://github.com/romixlab/exact_units", default-feature
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = { version = "3", default-features = false }
 egui = "0.36"
+# The gallery's window: wgpu (the renderer egui_kittest already builds), Wayland and X11 through winit, eframe's
+# persistence (ron) for the gallery's switches and window size; no glow, no accesskit, no web
+eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "persistence", "default_fonts"] }
+inventory = "0.3"
 egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
