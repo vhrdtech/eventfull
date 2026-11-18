@@ -1289,9 +1289,9 @@ mod every_shape {
         }
 
         /// A walk holding a chunk (an iterator either way, the timeline's cursor) while another reader finds the
-        /// chunk's bytes bad gives the damage at its next look: no more of the chunk's items come out than its batch
-        /// in hand holds (the iterator's, a decode group for the cursor). Fails with the held chunk's verdict not
-        /// asked again (`readable` always reading).
+        /// chunk's bytes bad gives the damage at its next look: an iterator gives none of the chunk's items after,
+        /// queued or not; the cursor at most a decode group, 128 items. Fails with the held chunk's verdict not asked
+        /// again (`readable` always reading), with queued items not asked, and with the cursor's look back at 1024.
         #[test]
         fn a_held_walk_gives_the_damage_found_while_held(
             walk in prop_oneof![Just(Walk::Items), Just(Walk::ItemsBack), Just(Walk::Cursor)],
@@ -1323,18 +1323,10 @@ mod every_shape {
             let other = store.read_run(run.id()).expect("read");
             let found = other.events.event_reads(id).expect("reads").verify(c.first_item..c.end_item()).expect("verify");
             prop_assert_eq!(found.damaged.len(), 1, "found bad: {:?}", found);
-            // a batch in hand: the iterator's doubling from its first, or the cursor's decode group
+            // in hand: nothing for an iterator, which asks before each item; a decode group for the cursor
             let in_hand = match walk {
-                Walk::Cursor => crate::merge::CHECK_ITEMS,
-                _ => {
-                    let mut end = 0;
-                    let mut batch = ITEMS_BATCH_FIRST as usize;
-                    while end < taken {
-                        end += batch;
-                        batch = (batch * 2).min(ITEMS_BATCH as usize);
-                    }
-                    end - taken
-                }
+                Walk::Cursor => 128,
+                _ => 0,
             };
             let mut after = 0;
             let mut damage = false;

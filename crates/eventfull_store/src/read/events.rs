@@ -1089,6 +1089,12 @@ struct ItemsIter<'r, 'a> {
 }
 
 impl ItemsIter<'_, '_> {
+    /// Whether the items `chunk` gave and a queue holds still read: a chunk found bad while its items wait gives
+    /// its damage, not them.
+    fn ask(&self, chunk: Option<&(usize, Held<'_>)>) -> Result<(), StoreError> {
+        chunk.map_or(Ok(()), |(ci, _)| self.reads.readable(*ci))
+    }
+
     /// A chunk that doesn't read ends the walk both ways.
     fn fail(&mut self, e: StoreError) -> Option<Result<EventItem, StoreError>> {
         self.front = self.back;
@@ -1102,12 +1108,20 @@ impl Iterator for ItemsIter<'_, '_> {
     type Item = Result<EventItem, StoreError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(i) = self.fq.pop_front() {
-            return Some(Ok(i));
+        if !self.fq.is_empty() {
+            if let Err(e) = self.ask(self.fchunk.as_ref()) {
+                return self.fail(e);
+            }
+            return self.fq.pop_front().map(Ok);
         }
         let r = self.reads;
         let Some(o) = r.next_held(self.front).filter(|o| *o < self.back) else {
             self.front = self.back;
+            if !self.bq.is_empty()
+                && let Err(e) = self.ask(self.bchunk.as_ref())
+            {
+                return self.fail(e);
+            }
             return self.bq.pop_front().map(Ok);
         };
         if let Some(at) = r.open_index(o) {
@@ -1136,12 +1150,20 @@ impl Iterator for ItemsIter<'_, '_> {
 
 impl DoubleEndedIterator for ItemsIter<'_, '_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        if let Some(i) = self.bq.pop_back() {
-            return Some(Ok(i));
+        if !self.bq.is_empty() {
+            if let Err(e) = self.ask(self.bchunk.as_ref()) {
+                return self.fail(e);
+            }
+            return self.bq.pop_back().map(Ok);
         }
         let r = self.reads;
         let Some(o) = r.prev_held(self.back).filter(|o| *o >= self.front) else {
             self.back = self.front;
+            if !self.fq.is_empty()
+                && let Err(e) = self.ask(self.fchunk.as_ref())
+            {
+                return self.fail(e);
+            }
             return self.fq.pop_back().map(Ok);
         };
         if let Some(at) = r.open_index(o) {

@@ -36,7 +36,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunReader::open` in Prefix and `RunFollower::new` use their run root's verdicts; salvaging readers keep their own (CORE-79).
 - Deleting, collecting or straightening a run, or making its folder again, drops its verdicts (CORE-79).
 - `EventReads::count` returns `EventCount` and gives known damage like `node`; breaks callers using its `u64` (CORE-79).
-- Iterators and `scan` look at a held chunk's verdict at each batch, the timeline cursor every 128 items (CORE-79).
+- Iterators look at a held chunk's verdict before each item, `scan` each batch, the cursor every 128 items (CORE-79).
 - `EventReads::verify` over a snapshot leaves the chunk cache as it was (CORE-79).
 - `items()` and column reads no longer build the chunk directory's leaf nodes (CORE-79).
 
