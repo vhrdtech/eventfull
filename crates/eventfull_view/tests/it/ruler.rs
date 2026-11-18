@@ -4,10 +4,13 @@ use std::cell::Cell;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
-    self, APPROX, DateStyle, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput,
-    RulerLabel, RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, nests, tick_len,
+    self, APPROX, DateStyle, Grid, Instant, LABEL_FADE_PX, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference,
+    RulerInput, RulerLabel, RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, label_alpha, ladder,
+    levels, nests, tick_len,
 };
-use eventfull_view::{FOLD_ALONG_PX, FOLD_STRETCH_MAX, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
+use eventfull_view::{
+    FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_STRETCH_MAX, FoldOptions, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window,
+};
 use exact_units::Magnitude;
 
 use crate::span;
@@ -35,7 +38,7 @@ fn width(text: &str, bold: bool) -> f64 {
 }
 
 fn fit(o: Orientation) -> LabelFit<'static> {
-    LabelFit { orientation: o, width: &width }
+    LabelFit::new(o, &width)
 }
 
 /// The axis of `span_s` seconds of `c` around tick `centre` over `len` points: 55 % before it, 45 % after.
@@ -541,7 +544,11 @@ fn idle_folds_or_gets_a_skip_pill() {
     assert_eq!(f.along1 - f.along0, FOLD_ALONG_PX);
     assert!((p1.along1 - 1000.0).abs() < 1e-9);
     assert!(folded.along_at(20.0).is_none(), "inside the fold");
-    assert!((folded.along_clamped(20.0) - (f.along0 + f.along1) / 2.0).abs() < 1e-9);
+    assert!(
+        (folded.along_clamped(20.0) - (f.along0 + 10.0 / 34.7 * FOLD_ALONG_PX)).abs() < 1e-9,
+        "in proportion"
+    );
+    assert_eq!(f.closed, 1.0);
     let scale = |p: &eventfull_view::Piece| (p.along1 - p.along0) / (p.t1_s - p.t0_s);
     assert!((scale(p0) - scale(p1)).abs() < 1e-9);
     let mut inp = plain(&clock);
@@ -586,7 +593,7 @@ fn folds_keep_their_length_and_never_take_the_window() {
 }
 
 /// N4: a fold never draws the true time left more than [FOLD_STRETCH_MAX] times as wide as the unfolded window, so
-/// idle covering all but 1 ms of a 2 s window does not fold; 70 % idle still does.
+/// idle covering all but 1 ms of a 2 s window stays mostly open; 70 % idle closes.
 #[test]
 fn a_fold_never_blows_up_a_sliver() {
     let clock = utc();
@@ -594,10 +601,13 @@ fn a_fold_never_blows_up_a_sliver() {
     let vp = Viewport::new(1000.0).expect("positive");
     let sliver = Spans::new([span(BASE - 10_000_000_000, BASE + 1_999_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &sliver, IdleMode::Folded).expect("axis");
-    assert!(a.folds().is_empty(), "{:?}", a.pieces());
+    let k = (1.0 / a.s_per_px()) / (1000.0 / 2.0);
+    assert!((k - FOLD_STRETCH_MAX).abs() < 1e-6, "held at the limit: {k}");
+    assert!(a.folds().iter().all(|f| f.closed < 0.01), "{:?}", a.folds());
     let most = Spans::new([span(BASE + 300_000_000, BASE + 1_700_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &most, IdleMode::Folded).expect("axis");
-    assert_eq!(a.folds().len(), 1);
+    let [f] = a.folds() else { panic!("one fold") };
+    assert_eq!(f.closed, 1.0);
     // over random idle stretches, the scale of true time stays within the factor
     let mut rng = 0x9e37_79b9_u64;
     let mut next = || {
@@ -795,10 +805,24 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
         Orientation::Horizontal => f.size(text, bold) / 2.0,
         Orientation::Vertical => lines * 6.0,
     };
+    // the edge label cross-fades over a tick label fading out: together never more than opaque
+    let edge = l.labels.iter().find(|x| x.edge);
+    if let Some(e) = edge {
+        let (e0, e1) = (e.along - half(&e.text, false), e.along + half(&e.text, false));
+        for x in l.labels.iter().filter(|x| x.scale == Scale::Wall && !x.edge) {
+            let (a0, a1) = (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold));
+            if a1 > e0 && a0 < e1 {
+                assert!(e.alpha + x.alpha <= 1.0 + 1e-9, "edge label {} over a label {}", e.alpha, x.alpha);
+            }
+        }
+    }
+    for x in &l.labels {
+        assert!((0.0..=1.0).contains(&x.alpha), "alpha {}", x.alpha);
+    }
     let mut wall: Vec<(f64, f64)> = l
         .labels
         .iter()
-        .filter(|x| x.scale == Scale::Wall)
+        .filter(|x| x.scale == Scale::Wall && (!x.edge || l.labels.iter().filter(|y| y.scale == Scale::Wall).count() == 1))
         .map(|x| (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold)))
         .collect();
     let mut lower: Vec<(f64, f64)> = Vec::new();
@@ -945,4 +969,88 @@ fn offsets_reference_is_a_setting() {
     assert_eq!(v.offset_reference(), OffsetReference::CursorElseStart);
     v.set_offset_reference(OffsetReference::Pinned(pin));
     assert_eq!(v.offset_reference(), OffsetReference::Pinned(pin));
+}
+
+/// Owner, 18 Nov: labels fade with their position, never pop. A label's alpha is its clearance from the ruler's ends
+/// over [LABEL_FADE_PX], and falls monotonically as a pan carries it out; nothing depends on time.
+#[test]
+fn labels_fade_as_they_slide_out() {
+    assert_eq!(label_alpha(30.0, LABEL_FADE_PX), 1.0);
+    assert_eq!(label_alpha(12.0, LABEL_FADE_PX), 0.5);
+    assert_eq!(label_alpha(-3.0, LABEL_FADE_PX), 0.0);
+    assert_eq!(label_alpha(0.0, 0.0), 1.0, "a fade of 0 never fades");
+    let c = utc();
+    let f = fit(Orientation::Horizontal);
+    // a 10 s window panned right in 0.5 point steps: the label of +10 s slides out at the left end
+    let mut last: Option<f64> = None;
+    for step in 0..400 {
+        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 4.0 + step as f64 * 0.005, 10.0).expect("valid");
+        let a = TimeAxis::new(&c, w, Viewport::new(1000.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+        let l = ruler::layout(&a, &plain(&c), &f);
+        for x in &l.labels {
+            let h = f.size(&x.text, x.bold) / 2.0;
+            let clear = (x.along - h - 1.0).min(1000.0 - 1.0 - x.along - h);
+            if !x.edge {
+                assert!(x.alpha <= label_alpha(clear, LABEL_FADE_PX) + 1e-9, "{x:?}");
+            }
+        }
+        let first = l.labels.iter().filter(|x| !x.edge).min_by(|x, y| x.along.total_cmp(&y.along));
+        let Some(first) = first.filter(|x| x.along < 60.0) else { continue };
+        if let Some(prev) = last.filter(|_| first.along < 60.0) {
+            assert!(first.alpha <= prev + 1e-9 || first.alpha == 1.0, "alpha rose from {prev} to {}", first.alpha);
+        }
+        last = Some(first.alpha);
+    }
+    assert!(last.is_some(), "a label reached the left end");
+    // on a short ruler with room for one label, the edge label fades in as that label fades out
+    let mut crossfades = 0;
+    for step in 0..2000 {
+        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), step as f64 * 0.001, 1.0).expect("valid");
+        let a = TimeAxis::new(&c, w, Viewport::new(160.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+        let l = ruler::layout(&a, &plain(&c), &f);
+        let shown = l.labels.iter().filter(|x| !x.edge && x.scale == Scale::Wall).map(|x| x.alpha).fold(0.0, f64::max);
+        if let Some(edge) = l.labels.iter().find(|x| x.edge) {
+            assert!((edge.alpha - (1.0 - shown)).abs() < 1e-9, "edge {} beside {shown}", edge.alpha);
+            crossfades += usize::from(edge.alpha > 0.0 && edge.alpha < 1.0);
+        }
+    }
+    assert!(crossfades > 0, "the pan crossed a fade");
+}
+
+/// Owner, 18 Nov: the spring beside a fold is the scale of true time widening as an idle stretch comes into view.
+/// The fold closes in proportion to how much of its stretch is in view, so the scale moves with the pan and never
+/// jumps, and stays put while the view does.
+#[test]
+fn a_fold_closes_as_its_stretch_slides_in() {
+    let c = utc();
+    let idle = Spans::new([span(BASE + 30_000_000_000, BASE + 60_000_000_000)]);
+    let o = FoldOptions::default();
+    let mut prev: Option<(f64, f64)> = None;
+    // a 60 s window over 1000 points panned right 10 ms (a sixth of a point) at a time
+    for step in 0..3000 {
+        let start = step as f64 * 0.01;
+        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), start, 60.0).expect("valid");
+        let a = TimeAxis::with_folds(&c, w, Viewport::new(1000.0).expect("positive"), &idle, IdleMode::Folded, &o).expect("axis");
+        let closed = a.folds().first().map_or(0.0, |f| f.closed);
+        assert!((0.0..=1.0).contains(&closed));
+        let in_view_px = ((start + 60.0).min(60.0) - 30.0f64.max(start)) * 1000.0 / 60.0;
+        assert!((closed - o.closed(in_view_px)).abs() < 1e-9, "closed {closed} with {in_view_px} pt in view");
+        // where 20 s past the window start is drawn moves by little per step
+        let x = a.along_clamped(start + 20.0);
+        if let Some((pc, px)) = prev {
+            assert!(closed >= pc - 1e-12, "the fold opened again while more came into view");
+            assert!((x - px).abs() < 2.0, "the scale jumped: {px} to {x} at step {step}");
+        }
+        prev = Some((closed, x));
+        // the bands and pieces tile the axis
+        let mut edges: Vec<(f64, f64)> = a.pieces().iter().map(|p| (p.along0, p.along1)).collect();
+        edges.extend(a.folds().iter().map(|f| (f.along0, f.along1)));
+        edges.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let ends: f64 = edges.iter().map(|e| e.1 - e.0).sum();
+        assert!((ends - 1000.0).abs() < 1e-6, "tiles {ends} of 1000");
+    }
+    // with the ramp at 0 the fold snaps, as before the owner's look
+    let snap = FoldOptions { ramp_px: 0.0, ..o };
+    assert_eq!(snap.closed(FOLD_MIN_PX - 0.1), 0.0);
+    assert_eq!(snap.closed(FOLD_MIN_PX), 1.0);
 }

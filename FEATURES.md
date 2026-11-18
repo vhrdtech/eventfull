@@ -752,7 +752,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   rounded text starts with "~"; above a day, clocks on the Unix epoch read UTC dates (no leap seconds; "18 Nov 2026" by default, ISO as
   the S29 setting's other value, `RulerInput::date`), stepping 2,
   5, 10 and 15 days from each month's first, then months and years. Layout
-  cost: `eventfull_benchmarks ruler`. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
+  cost: `eventfull_benchmarks ruler`. Labels and landmarks fade with their position over `LABEL_FADE_PX` (24 pt) toward the ends and
+  toward what takes their room, and the edge label cross-fades with the last tick label: panning never pops a label. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
@@ -790,7 +791,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   breaks, R&S history). Related: TL-26, TL-31. *differentiator* Started: `eventfull_view::TimeAxis` folds idle
   stretches into 22 point bands (`IdleMode::Folded`, the default, S4, in `ViewState`) and the ruler marks folds
   and skip pills. A fold never draws the true time left more than `FOLD_STRETCH_MAX` (8) times as wide, and the
-  axis takes idle stretches as `Spans` (sorted, apart), found by bisection; finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
+  axis takes idle stretches as `Spans` (sorted, apart), found by bisection. A fold closes over `FOLD_RAMP_PX` as its stretch comes into view
+  and the limits leave the last fold partly open (`Fold::closed`, `FoldOptions`), so the scale beside a fold moves with the pan and never
+  jumps; a partly open fold keeps its ticks, faded. Finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
 - 💡 **TL-52 event-link-arrows**: arrows between linked events (CORE-52) across tracks, drawn only for the hovered
   or selected event so the view doesn't fill with lines; follow a link forward or backward by key; "show chain"
   highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be panned; the

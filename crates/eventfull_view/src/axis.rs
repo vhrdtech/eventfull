@@ -18,6 +18,50 @@ pub const FOLD_MIN_PX: f64 = 2.0 * FOLD_ALONG_PX;
 pub const FOLD_SHARE_MAX: f64 = 0.5;
 /// Folds draw the true time left at most this many times as wide as the window would without folds.
 pub const FOLD_STRETCH_MAX: f64 = 8.0;
+/// Past [FOLD_MIN_PX], a fold closes over this many more points of its idle stretch in view: its band shrinks
+/// from the stretch's true length to [FOLD_ALONG_PX] as the stretch slides in, so panning never snaps the scale.
+pub const FOLD_RAMP_PX: f64 = 44.0;
+
+/// How idle stretches fold (S4 folded): the knobs of [TimeAxis::with_folds], [FoldOptions::default] the design's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoldOptions {
+    /// Points a folded stretch takes, [FOLD_ALONG_PX].
+    pub along_px: f64,
+    /// Points of true time an idle stretch needs in view to start folding, [FOLD_MIN_PX].
+    pub min_px: f64,
+    /// Points more over which a fold closes, [FOLD_RAMP_PX]; 0 snaps.
+    pub ramp_px: f64,
+    /// The most of the axis folds take, [FOLD_SHARE_MAX].
+    pub share_max: f64,
+    /// How many times as wide folds may draw the true time left, [FOLD_STRETCH_MAX].
+    pub stretch_max: f64,
+}
+
+impl Default for FoldOptions {
+    fn default() -> FoldOptions {
+        FoldOptions {
+            along_px: FOLD_ALONG_PX,
+            min_px: FOLD_MIN_PX,
+            ramp_px: FOLD_RAMP_PX,
+            share_max: FOLD_SHARE_MAX,
+            stretch_max: FOLD_STRETCH_MAX,
+        }
+    }
+}
+
+impl FoldOptions {
+    /// How closed a fold is whose idle stretch true time draws `px` long: 0 under `min_px`, rising linearly to 1
+    /// over `ramp_px`.
+    pub fn closed(&self, px: f64) -> f64 {
+        if px < self.min_px {
+            0.0
+        } else if self.ramp_px <= 0.0 {
+            1.0
+        } else {
+            ((px - self.min_px) / self.ramp_px).clamp(0.0, 1.0)
+        }
+    }
+}
 
 /// Which way time runs on screen. The view model never uses it; painters and the widget map along and across by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -82,6 +126,9 @@ pub struct Fold {
     pub along0: f64,
     /// Points along the axis at its end.
     pub along1: f64,
+    /// How closed it is, 0 to 1: its band shrinks from the stretch's length in true time without folds at 0 to the
+    /// fold's size at 1, and its pill fades in with it.
+    pub closed: f64,
 }
 
 /// A view's time axis: pieces of true time and folds, built from a [Window], the [Viewport]'s length and the idle
@@ -101,9 +148,9 @@ pub struct TimeAxis {
     folds: Vec<Fold>,
 }
 
-/// The idle stretches of `window` drawn at least [FOLD_MIN_PX] long at `per_s` points per second, held to the
+/// The idle stretches of `window` drawn at least `min_px` long at `per_s` points per second, held to the
 /// window, with their whole span; not one covering the whole window.
-fn foldable(clock: &Clock, window: &Window, per_s: f64, idle: &Spans) -> Vec<(f64, f64, TickSpan)> {
+fn foldable(clock: &Clock, window: &Window, per_s: f64, min_px: f64, idle: &Spans) -> Vec<(f64, f64, TickSpan)> {
     let (t0, t1) = (window.start_s(), window.end_s());
     let anchor = window.anchor();
     let (Some(lo), Some(hi)) = (anchor.tick_at(clock, t0, Rounding::Floor), anchor.tick_at(clock, t1, Rounding::Ceil)) else {
@@ -119,12 +166,12 @@ fn foldable(clock: &Clock, window: &Window, per_s: f64, idle: &Spans) -> Vec<(f6
             return;
         }
         let (a, b) = (a.max(t0), b.min(t1));
-        if (b - a) * per_s >= FOLD_MIN_PX {
+        if (b - a) * per_s >= min_px {
             out.push((a, b, *s));
         }
     };
-    // a stretch FOLD_MIN_PX long holds one of the points every half of it
-    let step_s = FOLD_MIN_PX / 2.0 / per_s;
+    // a stretch min_px long holds one of the points every half of it
+    let step_s = min_px.max(1.0) / 2.0 / per_s;
     let samples = (t1 - t0) / step_s + 1.0;
     if (spans.len() as f64) <= samples {
         spans.iter().for_each(take);
@@ -144,15 +191,31 @@ fn foldable(clock: &Clock, window: &Window, per_s: f64, idle: &Spans) -> Vec<(f6
 }
 
 impl TimeAxis {
-    /// The axis showing `window` of `clock` over `vp`. In [IdleMode::Folded], the `idle` stretches drawn at least
-    /// [FOLD_MIN_PX] long fold, the longest first, up to [FOLD_SHARE_MAX] of the axis. A fold is left out where it
-    /// would draw the true time left more than [FOLD_STRETCH_MAX] times as wide as without folds, so a sliver of
-    /// true time never fills the axis; a stretch covering the whole window never folds. Refused for a clock whose
-    /// exact unit passes `i128`.
+    /// The axis showing `window` of `clock` over `vp`, idle stretches folded as [FoldOptions::default] says. Refused
+    /// for a clock whose exact unit passes `i128`.
+    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<TimeAxis, WindowError> {
+        TimeAxis::with_folds(clock, window, vp, idle, mode, &FoldOptions::default())
+    }
+
+    /// The axis showing `window` of `clock` over `vp`. In [IdleMode::Folded], each `idle` stretch true time draws
+    /// at least `o.min_px` long folds, the longest first. A fold closes as more of its stretch comes into view
+    /// ([FoldOptions::closed]), so its band shrinks from the stretch's true length to `o.along_px` while the rest
+    /// of the window stretches to fill the room it frees: the scale beside a fold moves with the pan, it never
+    /// jumps. Folds take at most `o.share_max` of the axis and draw the true time left at most `o.stretch_max`
+    /// times as wide as without folds: at either limit the last fold stays partly open, so a sliver of true time
+    /// never fills the axis. A stretch covering the whole window never folds. Everything is a function of the
+    /// window and the options: nothing eases by itself over time.
     ///
     /// The work does not grow with the number of idle stretches: the window's are found by bisection, and only
-    /// those under points sampled every half [FOLD_MIN_PX] are looked at.
-    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<TimeAxis, WindowError> {
+    /// those under points sampled every half `o.min_px` are looked at.
+    pub fn with_folds(
+        clock: &Clock,
+        window: Window,
+        vp: Viewport,
+        idle: &Spans,
+        mode: IdleMode,
+        o: &FoldOptions,
+    ) -> Result<TimeAxis, WindowError> {
         let anchor = window.anchor();
         let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
         let (t0, t1, len) = (window.start_s(), window.end_s(), vp.len_px());
@@ -169,28 +232,39 @@ impl TimeAxis {
             return Ok(axis);
         }
         let per_s = len / window.span_s();
-        let mut kept = foldable(clock, &window, per_s, idle);
+        let mut kept = foldable(clock, &window, per_s, o.min_px, idle);
         kept.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
-        let most = ((len * FOLD_SHARE_MAX) / FOLD_ALONG_PX).floor() as usize;
-        let (mut n, mut folded_s) = (0usize, 0.0);
-        kept.retain(|k| {
-            let rest_s = window.span_s() - folded_s - (k.1 - k.0);
-            let scale = (len - (n + 1) as f64 * FOLD_ALONG_PX) / rest_s;
-            let ok = n < most && rest_s > 0.0 && scale > 0.0 && scale <= FOLD_STRETCH_MAX * per_s;
-            if ok {
-                n += 1;
-                folded_s += k.1 - k.0;
+        // the room and the true time left beside the folds so far, each band as long as it is closed
+        let (mut room, mut rest_s, mut taken) = (len, window.span_s(), 0.0);
+        let (budget, most) = (len * o.share_max, o.stretch_max * per_s);
+        let mut closed: Vec<(f64, f64, TickSpan, f64, f64)> = Vec::new();
+        for (a, b, span) in kept {
+            let (d, true_px) = (b - a, (b - a) * per_s);
+            // a band shrinks from `true_px` at 0 to `along_px` at 1; one no shorter saves nothing
+            let gain = true_px - o.along_px;
+            if gain <= 0.0 || rest_s - d <= 0.0 {
+                continue;
             }
-            ok
-        });
-        if kept.is_empty() {
+            let mut k = o.closed(true_px).min((budget - taken) / o.along_px.max(f64::MIN_POSITIVE));
+            // the true time left, (room - band) over (rest - d), stays within the stretch limit
+            k = k.min((most * (rest_s - d) - room + true_px) / gain);
+            if k <= 0.0 {
+                continue;
+            }
+            let band = true_px - k * gain;
+            room -= band;
+            rest_s -= d;
+            taken += k * o.along_px;
+            closed.push((a, b, span, k, band));
+        }
+        if closed.is_empty() {
             return Ok(axis);
         }
-        kept.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let scale = (len - kept.len() as f64 * FOLD_ALONG_PX) / (window.span_s() - folded_s);
+        closed.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let scale = room / rest_s;
         let (mut pieces, mut folds) = (Vec::new(), Vec::new());
         let (mut t, mut along) = (t0, 0.0);
-        for (a, b, span) in kept {
+        for (a, b, span, k, band) in closed {
             if a > t {
                 let end = along + (a - t) * scale;
                 pieces.push(Piece { t0_s: t, t1_s: a, along0: along, along1: end });
@@ -201,9 +275,10 @@ impl TimeAxis {
                 t0_s: a,
                 t1_s: b,
                 along0: along,
-                along1: along + FOLD_ALONG_PX,
+                along1: along + band,
+                closed: k,
             });
-            along += FOLD_ALONG_PX;
+            along += band;
             t = b;
         }
         if t1 > t {
@@ -263,13 +338,13 @@ impl TimeAxis {
         self.pieces.iter().find(|p| p.holds(s)).map(|p| p.along(s))
     }
 
-    /// Points along the axis at `s`, held to the axis: a time inside a fold is drawn at the fold's middle.
+    /// Points along the axis at `s`, held to the axis: a time inside a fold is drawn across its band in proportion.
     pub fn along_clamped(&self, s: f64) -> f64 {
         if let Some(a) = self.along_at(s) {
             return a;
         }
         if let Some(f) = self.folds.iter().find(|f| s >= f.t0_s && s <= f.t1_s) {
-            return (f.along0 + f.along1) / 2.0;
+            return f.along0 + (s - f.t0_s) / (f.t1_s - f.t0_s) * (f.along1 - f.along0);
         }
         if s < self.start_s() { 0.0 } else { self.len_px }
     }

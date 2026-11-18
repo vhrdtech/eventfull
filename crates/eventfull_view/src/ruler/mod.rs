@@ -28,7 +28,7 @@ pub use text::{
 use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
-use crate::axis::{IdleMode, Orientation, TimeAxis};
+use crate::axis::{IdleMode, Orientation, Piece, TimeAxis};
 use crate::spans::{Spans, gallop, within};
 
 /// Room a horizontal label needs beyond its width, in points.
@@ -39,6 +39,15 @@ pub const LINE_PX: f64 = 12.0;
 pub const LABEL_GAP_V: f64 = 8.0;
 /// The least gap between two placed labels or landmarks, in points.
 pub const SLOT_GAP: f64 = 4.0;
+/// The distance over which a label fades out as it nears a ruler end or a taken slot, in points: a label moved
+/// slowly fades slowly, and nothing changes while the view is still.
+pub const LABEL_FADE_PX: f64 = 24.0;
+
+/// A label's opacity at `clear` points from the nearest ruler end or taken slot: 1 from `fade_px` on, falling
+/// linearly to 0 at 0; 1 when `fade_px` is 0.
+pub fn label_alpha(clear: f64, fade_px: f64) -> f64 {
+    if fade_px <= 0.0 { 1.0 } else { (clear / fade_px).clamp(0.0, 1.0) }
+}
 /// Room around the cursor flag a vertical ruler's wall labels keep clear of, each way, in points.
 pub const FLAG_HALF_V: f64 = 9.0;
 /// Padding the cursor flag adds to its text width, in points.
@@ -146,6 +155,8 @@ pub struct RulerTick {
     pub major: bool,
     /// The comb it belongs to.
     pub scale: Scale,
+    /// Its opacity, 0 to 1: below 1 inside a fold that is closing ([Fold::closed](crate::Fold::closed)).
+    pub alpha: f64,
 }
 
 /// A label on one scale, centred on its tick along the axis.
@@ -162,6 +173,10 @@ pub struct RulerLabel {
     /// No labelled tick fits in the window: this label names the tick containing the window's start and sits at the
     /// start edge, `along` being its middle.
     pub edge: bool,
+    /// Its opacity, 0 to 1, from where it is ([label_alpha]): it fades out as it nears the ruler's ends or what
+    /// takes its room (the cursor flag, a selection edge, a fold, a landmark), so panning never pops it. The edge
+    /// label fades in as the last tick label fades out.
+    pub alpha: f64,
 }
 
 /// What a stretch of the spine shows.
@@ -206,6 +221,8 @@ pub struct Landmark {
     pub text: String,
     /// What it marks.
     pub kind: LandmarkKind,
+    /// Its opacity, 0 to 1: it fades out as it nears the ruler's ends ([label_alpha]).
+    pub alpha: f64,
 }
 
 /// The cursor's flag on the ruler.
@@ -228,6 +245,8 @@ pub struct FoldMark {
     pub along1: f64,
     /// The whole idle stretch's length, "34.7 s", also where it runs past the window.
     pub text: String,
+    /// The pill's opacity, 0 to 1: how closed the fold is ([Fold::closed](crate::Fold::closed)).
+    pub alpha: f64,
 }
 
 /// The pill over an idle stretch shown in true time, which skips it.
@@ -313,9 +332,16 @@ pub struct LabelFit<'a> {
     pub orientation: Orientation,
     /// The width of `text` in points, bold or not, in the ruler's tick font.
     pub width: &'a dyn Fn(&str, bool) -> f64,
+    /// The distance over which labels fade near a ruler end or a taken slot, [LABEL_FADE_PX]; 0 never fades.
+    pub fade_px: f64,
 }
 
-impl LabelFit<'_> {
+impl<'a> LabelFit<'a> {
+    /// The fit of labels measured by `width`, fading over [LABEL_FADE_PX].
+    pub fn new(orientation: Orientation, width: &'a dyn Fn(&str, bool) -> f64) -> LabelFit<'a> {
+        LabelFit { orientation, width, fade_px: LABEL_FADE_PX }
+    }
+
     /// The label's extent along the axis without its gap: its width, or its lines' height.
     pub fn size(&self, text: &str, bold: bool) -> f64 {
         match self.orientation {
@@ -351,6 +377,25 @@ impl Slots {
     fn take(&mut self, a: f64, b: f64) {
         self.0.push((a, b));
     }
+
+    /// How many are taken.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether `a..b` keeps clear of the first `hard` slots.
+    fn free_of(&self, a: f64, b: f64, hard: usize) -> bool {
+        self.0.iter().take(hard).all(|(x, y)| b + SLOT_GAP <= *x || a >= *y + SLOT_GAP)
+    }
+
+    /// Points from `a..b` to the nearest of the first `hard` slots, past the gap kept from them.
+    fn clearance(&self, a: f64, b: f64, hard: usize) -> f64 {
+        self.0
+            .iter()
+            .take(hard)
+            .map(|(x, y)| if b <= *x { *x - b - SLOT_GAP } else { a - *y - SLOT_GAP })
+            .fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// A stretch of the axis on which instants of one clock map linearly to points.
@@ -363,6 +408,8 @@ pub(crate) struct Run {
     pub base: Instant,
     pub base_along: f64,
     pub px_per_s: f64,
+    /// The opacity of its ticks and labels: 1 on true time, `1 - closed` across a fold that is closing.
+    pub fade: f64,
 }
 
 impl Run {
@@ -371,14 +418,19 @@ impl Run {
     }
 }
 
-/// The axis' pieces as runs of its clock's instants, up to [RULER_LEN_PX_MAX].
+/// The axis' pieces as runs of its clock's instants, up to [RULER_LEN_PX_MAX], and the folds still partly open as
+/// runs on their own scale that fade as they close.
 fn runs(axis: &TimeAxis) -> Vec<Run> {
-    let px_per_s = 1.0 / axis.s_per_px();
     let max = axis.len_px().min(RULER_LEN_PX_MAX);
-    axis.pieces()
-        .iter()
-        .filter(|p| p.along0 < max)
-        .map(|p| {
+    let pieces = axis.pieces().iter().map(|p| (*p, 1.0));
+    let open = axis.folds().iter().filter(|f| f.closed < 1.0).map(|f| {
+        let p = Piece { t0_s: f.t0_s, t1_s: f.t1_s, along0: f.along0, along1: f.along1 };
+        (p, 1.0 - f.closed)
+    });
+    let mut all: Vec<(Piece, f64)> = pieces.chain(open).filter(|(p, _)| p.along0 < max && p.t1_s > p.t0_s).collect();
+    all.sort_by(|x, y| x.0.along0.total_cmp(&y.0.along0));
+    all.into_iter()
+        .map(|(p, fade)| {
             let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
             let lo = axis.instant_ceil(p.t0_s);
             Run {
@@ -386,7 +438,8 @@ fn runs(axis: &TimeAxis) -> Vec<Run> {
                 hi: axis.instant_floor(t1),
                 base: lo,
                 base_along: p.along(axis.seconds_of_instant(lo)),
-                px_per_s,
+                px_per_s: (p.along1 - p.along0) / (p.t1_s - p.t0_s),
+                fade,
             }
         })
         .collect()
@@ -454,6 +507,7 @@ pub(crate) fn comb(runs: &[Run], st: &Steps, k: f64, scale: Scale, out: &mut Vec
                     len: len * k,
                     major: len >= MAJOR_LEN,
                     scale,
+                    alpha: r.fade,
                 });
             }
             continue;
@@ -472,6 +526,7 @@ pub(crate) fn comb(runs: &[Run], st: &Steps, k: f64, scale: Scale, out: &mut Vec
                 len: len * k,
                 major: len >= MAJOR_LEN,
                 scale,
+                alpha: r.fade,
             });
             t = fine.rung.next(t, st.grid);
         }
@@ -518,6 +573,8 @@ pub(crate) struct LabelAt {
     pub along: f64,
     pub text: String,
     pub bold: bool,
+    /// Its run's fade.
+    pub fade: f64,
 }
 
 /// The edge label: the tick the window starts in, past `prefix`, the ticks' prefix or one of its own.
@@ -575,7 +632,7 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
             while t <= r.hi {
                 if let Some(text) = (spec.text)(t, level.rung) {
                     let bold = bold.is_some_and(|b| b.holds(t, st.origin, g));
-                    ticks.push(LabelAt { at: t, along: r.along(g, t), text, bold });
+                    ticks.push(LabelAt { at: t, along: r.along(g, t), text, bold, fade: r.fade });
                 }
                 t = level.rung.next(t, g);
             }
@@ -592,7 +649,10 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let own = |at: Instant, full: &str| {
         let (prefix, text) = own_split(full);
         let text = wall.style(&prefix, &text);
-        Edge { label: LabelAt { at, along: 0.0, text, bold: false }, prefix }
+        Edge {
+            label: LabelAt { at, along: 0.0, text, bold: false, fade: 1.0 },
+            prefix,
+        }
     };
     if ticks.is_empty() {
         let edge = edge_full.map(|(at, full)| own(at, &full));
@@ -606,7 +666,7 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     }
     let edge = edge_full.map(|(at, full)| match full.strip_prefix(prefix.as_str()).map(|r| wall.style(&prefix, r)) {
         Some(rest) if !prefix.is_empty() && fit.fits_across(&rest, false, spec.room_v) => Edge {
-            label: LabelAt { at, along: 0.0, text: rest, bold: false },
+            label: LabelAt { at, along: 0.0, text: rest, bold: false, fade: 1.0 },
             prefix: prefix.clone(),
         },
         _ => own(at, &full),
@@ -620,6 +680,10 @@ pub(crate) struct Room<'a> {
     pub room_v: f64,
     pub lines: usize,
     pub slots: &'a mut Slots,
+    /// The slots taken before any label of this line: labels fade as they near them.
+    pub hard: usize,
+    /// [LABEL_FADE_PX] or the input's.
+    pub fade_px: f64,
 }
 
 /// Places labels where they fit, taking their room. Returns the instants and places of those placed.
@@ -684,11 +748,19 @@ fn put(
 ) {
     let h = half_along(&l.text, l.bold, fit, room.lines);
     let (a, b) = (along - h, along + h);
-    if a < 1.0 || b > room.len - 1.0 || !room.slots.free(a, b) || !fit.fits_across(&l.text, l.bold, room.room_v) {
+    // the edge label shares its room with tick labels fading out there
+    let free = if edge {
+        room.slots.free_of(a, b, room.hard)
+    } else {
+        room.slots.free(a, b)
+    };
+    if a < 1.0 || b > room.len - 1.0 || !free || !fit.fits_across(&l.text, l.bold, room.room_v) {
         return;
     }
     room.slots.take(a, b);
-    out.push(RulerLabel { along, text: l.text.clone(), bold: l.bold, scale, edge });
+    let clear = (a - 1.0).min(room.len - 1.0 - b).min(room.slots.clearance(a, b, room.hard));
+    let alpha = l.fade * if edge { 1.0 } else { label_alpha(clear, room.fade_px) };
+    out.push(RulerLabel { along, text: l.text.clone(), bold: l.bold, scale, edge, alpha });
     placed.push((l.at, along));
 }
 
@@ -738,7 +810,12 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let mut wall_slots = Slots::default();
     let mut off_slots = Slots::default();
     for f in axis.folds() {
-        out.folds.push(FoldMark { along0: f.along0, along1: f.along1, text: span_text(g, f.span) });
+        out.folds.push(FoldMark {
+            along0: f.along0,
+            along1: f.along1,
+            text: span_text(g, f.span),
+            alpha: f.closed,
+        });
         wall_slots.take(f.along0 - 1.0, f.along1 + 1.0);
         off_slots.take(f.along0 - 1.0, f.along1 + 1.0);
     }
@@ -799,27 +876,45 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     comb(&runs, &off_steps, off_k, Scale::Offset, &mut out.ticks);
 
+    let hard = wall_slots.len();
     let mut wall_room = Room {
         len,
         room_v: style.label_room_v(Scale::Wall),
         lines: wall_lines,
         slots: &mut wall_slots,
+        hard,
+        fade_px: fit.fade_px,
     };
     let mut placed = wall
         .as_ref()
         .map(|w| place(w, Scale::Wall, fit, &mut wall_room, &mut out.labels))
         .unwrap_or_default();
-    if placed.is_empty()
+    // the edge label fades in as the tick labels fade out, reading past their prefix while any is shown
+    let shown = out.labels.iter().map(|l| l.alpha).fold(0.0, f64::max);
+    if shown < 1.0
         && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref())
+        && (placed.is_empty() || e.prefix == out.prefix)
     {
+        let n = out.labels.len();
         edge_label(e, flag_at, &fc, &mut wall_room, &mut out, &mut placed);
+        if let Some(l) = out.labels.get_mut(n) {
+            l.alpha = 1.0 - shown;
+        }
     }
     if compact_v {
-        // two lines per label: under each wall time, that tick's offset from the reference
-        for (t, along) in placed {
+        // two lines per label: under each wall time, that tick's offset from the reference, as opaque as it
+        let walls: Vec<f64> = out.labels.iter().map(|l| l.alpha).collect();
+        for ((t, along), alpha) in placed.into_iter().zip(walls) {
             let Some(text) = off(t) else { continue };
             if fit.fits_across(&text, false, style.label_room_v(Scale::Offset)) {
-                out.labels.push(RulerLabel { along, text, bold: false, scale: Scale::Offset, edge: false });
+                out.labels.push(RulerLabel {
+                    along,
+                    text,
+                    bold: false,
+                    scale: Scale::Offset,
+                    edge: false,
+                    alpha,
+                });
             }
         }
     }
@@ -852,7 +947,15 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         let off_text = move |t: Instant, _: Rung| off(t);
         let off_spec = LabelSpec { text: &off_text, wall: None, lines: 1, room_v: off_room_v };
         if let Some(o) = label_level(&runs, &off_steps, &off_spec, fit) {
-            let mut room = Room { len, room_v: off_room_v, lines: 1, slots: &mut off_slots };
+            let hard = off_slots.len();
+            let mut room = Room {
+                len,
+                room_v: off_room_v,
+                lines: 1,
+                slots: &mut off_slots,
+                hard,
+                fade_px: fit.fade_px,
+            };
             place(&o, Scale::Offset, fit, &mut room, &mut out.labels);
         }
     }
@@ -862,6 +965,10 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     if dmy {
         out.prefix = dmy_prefix(&out.prefix);
+    }
+    for l in &mut out.landmarks {
+        let h = fit.size(&l.text, false) / 2.0;
+        l.alpha = label_alpha((l.along - h - 1.0).min(len - 1.0 - l.along - h), fit.fade_px);
     }
     out
 }
@@ -1126,7 +1233,7 @@ fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &mut Vec<Lan
         let (lo, hi) = (s.along0 + pad / 2.0 + w / 2.0, s.along1 - pad / 2.0 - w / 2.0);
         if let Some(c) = [(s.along0 + s.along1) / 2.0, lo, hi].into_iter().find(|c| taken.free(c - w / 2.0, c + w / 2.0)) {
             taken.take(c - w / 2.0, c + w / 2.0);
-            out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span });
+            out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span, alpha: 1.0 });
             return true;
         }
     }
@@ -1167,6 +1274,7 @@ fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Option<String>,
             at: s.along0,
             text: left,
             kind: LandmarkKind::Edge,
+            alpha: 1.0,
         });
     }
     let wr = fit.size(&right, false);
@@ -1178,6 +1286,7 @@ fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Option<String>,
             at: s.along1,
             text: right,
             kind: LandmarkKind::Edge,
+            alpha: 1.0,
         });
     }
 }
@@ -1207,7 +1316,7 @@ fn marker_landmarks(
             .find(|c| c - w / 2.0 >= 1.0 && c + w / 2.0 <= lm.len - 1.0 && taken.free(c - w / 2.0, c + w / 2.0));
         if let Some(c) = spot {
             taken.take(c - w / 2.0, c + w / 2.0);
-            out.push(Landmark { along: c, at: x, text, kind: LandmarkKind::Marker });
+            out.push(Landmark { along: c, at: x, text, kind: LandmarkKind::Marker, alpha: 1.0 });
         }
     }
 }

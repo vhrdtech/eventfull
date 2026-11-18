@@ -81,7 +81,7 @@ thread_local! {
 /// One ruler with its head cell.
 fn draw(p: &Painter, theme: &Theme, at: &Slot, axis: &TimeAxis, input: &RulerInput, clock: &str) {
     let width = ruler::tick_width(p, theme);
-    let layout = eventfull_view::ruler::layout(axis, input, &LabelFit { orientation: at.o, width: &width });
+    let layout = eventfull_view::ruler::layout(axis, input, &LabelFit::new(at.o, &width));
     ruler::paint(p, at.body, theme, &layout);
     ruler::paint_head(p, at.head, theme, &layout, clock);
     DRAWN.with(|d| d.borrow_mut().push(layout));
@@ -213,7 +213,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     let s2 = MapSegment::offset(Tick(cut + 1_800_000), Tick(h0 + 62_500_000));
     let map = ClockMap::new(ClockKey(2), ClockKey(1), vec![s1, s2]).expect("map");
     let width = ruler::tick_width(&p, theme);
-    let fit = LabelFit { orientation: o, width: &width };
+    let fit = LabelFit::new(o, &width);
     let (head, body) = place(o, at, comb_thick);
     ruler::paint_clock_comb(&p, body, o, theme, &eventfull_view::ruler::mapped_comb(&axis, &host, &dev, &map, &fit));
     ruler::paint_clock_head(&p, head, theme, "dev0 · boot 7", "through map v3");
@@ -322,7 +322,7 @@ fn the_head_switch_picks_a_style() {
             date: DateStyle::default(),
         };
         let width = ruler::tick_width(ui.painter(), &theme);
-        let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit { orientation: Orientation::Horizontal, width: &width });
+        let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
         if let Some(s) = ruler::show_head(ui, head, &theme, &layout, "host") {
             out.set(Some(s));
         }
@@ -435,7 +435,7 @@ fn an_edge_label_is_marked() {
                     date: DateStyle::default(),
                 };
                 let width = ruler::tick_width(&p, &theme);
-                let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit { orientation: o, width: &width });
+                let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
                 seen.set(layout.labels.iter().any(|l| l.edge));
                 ruler::paint(&p, body, &theme, &layout);
             });

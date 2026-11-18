@@ -10,6 +10,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Ruler labels and landmarks fade with their distance from the ends and from taken room; nothing pops while panning (TL-47).
+- Folds close in proportion to their idle stretch in view, so the scale beside a fold never jumps (TL-50).
+- `TimeAxis::with_folds` takes `FoldOptions`; `LabelFit::new` adds `fade_px`; ruler outputs carry an `alpha` (TL-47, TL-50).
+
 ## [0.12.16] - 2026-11-18
 
 ### Added

@@ -345,7 +345,7 @@ impl Page for RulerPage {
         };
         let painter = ui.painter();
         let width = ruler::tick_width(painter, theme);
-        let fit = LabelFit { orientation: o, width: &width };
+        let fit = LabelFit::new(o, &width);
         let layout = eventfull_view::ruler::layout(&axis, &input, &fit);
         ruler::paint(painter, p.body, theme, &layout);
         if let Some(s) = ruler::show_head(ui, p.head, theme, &layout, "host · wall UTC") {

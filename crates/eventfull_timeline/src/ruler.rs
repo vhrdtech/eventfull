@@ -7,7 +7,7 @@
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use eventfull_view::Orientation;
-use eventfull_view::ruler::{ClockComb, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind};
+use eventfull_view::ruler::{ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind};
 
 use crate::theme::Theme;
 
@@ -211,9 +211,13 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
             (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => 6.0,
             _ => 0.0,
         };
+        if l.alpha <= 0.0 {
+            continue;
+        }
+        let colour = colour.gamma_multiply(l.alpha as f32);
         let r = painter.text(f.pt(l.along + shift, across), f.text_align(right), &l.text, font, colour);
         if l.edge {
-            paint_edge_mark(painter, &f, theme, r);
+            paint_edge_mark(painter, &f, theme, r, l.alpha as f32);
         }
     }
     paint_landmarks(painter, &f, theme, ruler, &g);
@@ -227,7 +231,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         }
     }
     for fold in &ruler.folds {
-        paint_fold(painter, &f, theme, fold.along0, fold.along1, &fold.text);
+        paint_fold(painter, &f, theme, fold);
     }
     for s in &ruler.skips {
         let mid = (s.along0 + s.along1) / 2.0;
@@ -235,7 +239,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
             Orientation::Horizontal => f.pt(mid, 3.0 + PILL_PX / 2.0),
             Orientation::Vertical => f.pt(mid, f.thick() / 2.0),
         };
-        pill(painter, theme, at, &s.text, c.ink2);
+        pill(painter, theme, at, &s.text, c.ink2, 1.0);
     }
     paint_cursor(painter, &f, theme, ruler, &g);
     let edge = match f.o {
@@ -257,7 +261,7 @@ fn paint_ticks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout,
             Scale::Offset => Some(g.offset_comb),
         };
         let Some(at) = at else { continue };
-        let colour = if t.major { c.ink3 } else { c.ink4 };
+        let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
         let end = at.base + at.dir * t.len as f32;
         painter.line_segment([f.sharp(t.along, at.base), f.sharp(t.along, end)], Stroke::new(theme.sizes.hairline_px, colour));
     }
@@ -286,11 +290,16 @@ fn paint_landmarks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLay
             (LandmarkKind::Span, _) => (theme.tick_bold_font(), c.ink),
             _ => (theme.tick_font(), c.ink2),
         };
+        if m.alpha <= 0.0 {
+            continue;
+        }
+        let fade = m.alpha as f32;
+        let colour = colour.gamma_multiply(fade);
         let at = f.pt(m.along, g.offset_label);
         let galley = painter.layout_no_wrap(m.text.clone(), font, colour);
         let rect = f.text_align(true).anchor_size(at, galley.size());
         if m.kind == LandmarkKind::Span {
-            painter.rect_filled(rect.expand2(vec2(3.0, 1.0)), 0.0, c.surface);
+            painter.rect_filled(rect.expand2(vec2(3.0, 1.0)), 0.0, c.surface.gamma_multiply(fade));
         }
         if m.kind == LandmarkKind::Marker
             && let Some(top) = g.spine.map(|s| s + SPINE_PX)
@@ -300,16 +309,21 @@ fn paint_landmarks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLay
                 Orientation::Vertical => g.offset_label - 1.0,
             };
             let leader = vec![f.sharp(m.at, top), f.sharp(m.at, top + 2.0), f.pt(m.along, near_text)];
-            painter.add(Shape::line(leader, Stroke::new(theme.sizes.hairline_px, c.ink3)));
+            painter.add(Shape::line(leader, Stroke::new(theme.sizes.hairline_px, c.ink3.gamma_multiply(fade))));
         }
         painter.galley(rect.min, galley, colour);
     }
 }
 
-fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, along0: f64, along1: f64, text: &str) {
+/// A fold's band, its torn edges and its pill, as opaque as the fold is closed.
+fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, fold: &FoldMark) {
     let c = &theme.colors;
+    let (along0, along1, fade) = (fold.along0, fold.along1, fold.alpha as f32);
+    if fade <= 0.0 {
+        return;
+    }
     let band = f.rect(along0, along1, 0.0, f.thick());
-    painter.rect_filled(band, 0.0, c.stripe);
+    painter.rect_filled(band, 0.0, c.stripe.gamma_multiply(fade));
     // torn edges: a zigzag down each side of the band
     for edge in [along0 + 1.0, along1 - 3.0] {
         let n = (f.thick() / 6.0).floor().max(1.0) as usize;
@@ -319,25 +333,31 @@ fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, along0: f64, along1: 
                 f.pt(edge + if k % 2 == 0 { 0.0 } else { 2.5 }, across)
             })
             .collect();
-        painter.add(Shape::line(pts, Stroke::new(theme.sizes.hairline_px, c.ink3)));
+        painter.add(Shape::line(pts, Stroke::new(theme.sizes.hairline_px, c.ink3.gamma_multiply(fade))));
     }
-    pill(painter, theme, f.pt((along0 + along1) / 2.0, f.thick() / 2.0), text, c.ink2);
+    pill(painter, theme, f.pt((along0 + along1) / 2.0, f.thick() / 2.0), &fold.text, c.ink2, fade);
 }
 
-/// A pill with `text`, centred on `at`.
-fn pill(painter: &Painter, theme: &Theme, at: Pos2, text: &str, colour: Color32) {
+/// A pill with `text`, centred on `at`, `fade` opaque.
+fn pill(painter: &Painter, theme: &Theme, at: Pos2, text: &str, colour: Color32, fade: f32) {
     let c = &theme.colors;
+    let colour = colour.gamma_multiply(fade);
     let galley = painter.layout_no_wrap(text.to_owned(), theme.tick_bold_font(), colour);
     let rect = Rect::from_center_size(at, vec2(galley.size().x + 8.0, PILL_PX));
-    painter.rect_filled(rect, PILL_PX / 2.0, c.raised);
-    painter.rect_stroke(rect, PILL_PX / 2.0, Stroke::new(theme.sizes.hairline_px, c.ink4), StrokeKind::Inside);
+    painter.rect_filled(rect, PILL_PX / 2.0, c.raised.gamma_multiply(fade));
+    painter.rect_stroke(
+        rect,
+        PILL_PX / 2.0,
+        Stroke::new(theme.sizes.hairline_px, c.ink4.gamma_multiply(fade)),
+        StrokeKind::Inside,
+    );
     painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
 }
 
 /// Marks an edge label, which names the tick the window starts in rather than a tick on the ruler: a bracket on the
 /// start edge spanning the label, and a leader from it to the label.
-fn paint_edge_mark(painter: &Painter, f: &Frame, theme: &Theme, label: Rect) {
-    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2);
+fn paint_edge_mark(painter: &Painter, f: &Frame, theme: &Theme, label: Rect, fade: f32) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2.gamma_multiply(fade));
     let (a0, a1, across) = match f.o {
         Orientation::Horizontal => (label.top() - f.rect.top(), label.bottom() - f.rect.top(), label.center().y - f.rect.top()),
         Orientation::Vertical => (label.left() - f.rect.left(), label.right() - f.rect.left(), label.center().x - f.rect.left()),
@@ -479,7 +499,7 @@ pub fn layout_and_paint(
     input: &eventfull_view::ruler::RulerInput,
 ) -> RulerLayout {
     let width = tick_width(painter, theme);
-    let layout = eventfull_view::ruler::layout(axis, input, &LabelFit { orientation: o, width: &width });
+    let layout = eventfull_view::ruler::layout(axis, input, &LabelFit::new(o, &width));
     paint(painter, body, theme, &layout);
     layout
 }
@@ -490,7 +510,7 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
     let f = Frame { rect: body, o };
     painter.rect_filled(body, 0.0, c.surface);
     for t in &comb.ticks {
-        let colour = if t.major { c.ink3 } else { c.ink4 };
+        let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
         painter.line_segment(
             [f.sharp(t.along, 1.0), f.sharp(t.along, 1.0 + t.len as f32)],
             Stroke::new(theme.sizes.hairline_px, colour),
@@ -500,8 +520,9 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
         Orientation::Horizontal => f.thick() - 8.0,
         Orientation::Vertical => 14.0,
     };
-    for l in &comb.labels {
-        painter.text(f.pt(l.along, label_at), f.text_align(true), &l.text, theme.tick_font(), c.ink3);
+    for l in comb.labels.iter().filter(|l| l.alpha > 0.0) {
+        let colour = c.ink3.gamma_multiply(l.alpha as f32);
+        painter.text(f.pt(l.along, label_at), f.text_align(true), &l.text, theme.tick_font(), colour);
     }
     for j in &comb.jumps {
         let line = [f.sharp(j.along, 0.0), f.sharp(j.along, f.thick())];
@@ -512,7 +533,7 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
             Orientation::Horizontal => f.pt(j.along + 4.0 + f64::from(w) / 2.0, PILL_PX / 2.0 + 4.0),
             Orientation::Vertical => f.pt(j.along + f64::from(PILL_PX) / 2.0 + 3.0, f.thick() / 2.0),
         };
-        pill(painter, theme, at, &j.text, c.ink2);
+        pill(painter, theme, at, &j.text, c.ink2, 1.0);
     }
     let edge = match o {
         Orientation::Horizontal => [body.left_bottom() - vec2(0.0, 0.5), body.right_bottom() - vec2(0.0, 0.5)],

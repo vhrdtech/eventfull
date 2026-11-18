@@ -49,7 +49,15 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     let text = |t: Instant, r: Rung| Some(fmt_seconds(t, g, r.digits()));
     let spec = LabelSpec { text: &text, wall: None, lines: 1, room_v: DEVICE_LABEL_ROOM_V };
     if let Some(l) = label_level(runs, &st, &spec, fit) {
-        let mut room = Room { len, room_v: DEVICE_LABEL_ROOM_V, lines: 1, slots };
+        let hard = slots.len();
+        let mut room = Room {
+            len,
+            room_v: DEVICE_LABEL_ROOM_V,
+            lines: 1,
+            slots,
+            hard,
+            fade_px: fit.fade_px,
+        };
         place(&l, Scale::Wall, fit, &mut room, &mut out.labels);
     }
 }
@@ -99,6 +107,7 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
                 base: lo,
                 base_along: p.along(s_at(lo)),
                 px_per_s: 1.0 / dev_s_per_px,
+                fade: 1.0,
             });
         }
         comb_on(&runs, &gd, dev_s_per_px, max, fit, &mut slots, &mut out);

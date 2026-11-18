@@ -52,7 +52,7 @@ pub fn run() -> Res<()> {
     let mut worst: f64 = 0.0;
     println!("== ruler layout, 2000 points, median / slowest of {FRAMES} (ms)");
     for o in [Orientation::Horizontal, Orientation::Vertical] {
-        let fit = LabelFit { orientation: o, width: &width };
+        let fit = LabelFit::new(o, &width);
         for style in RulerStyle::ALL {
             let mut line = format!("{:<10} {}", format!("{o:?}"), style.letter());
             for span_s in SPANS {
@@ -98,7 +98,7 @@ pub fn run() -> Res<()> {
         reference: OffsetReference::CursorElseStart,
         date: DateStyle::default(),
     };
-    let (median, slowest) = time(&axis, &input, &LabelFit { orientation: Orientation::Horizontal, width: &width });
+    let (median, slowest) = time(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
     println!("true time, 100 000 idle and data stretches: {median:.3}/{slowest:.3}");
     let vp = Viewport::new(2000.0).ok_or("an empty viewport")?;
     let mut t: Vec<f64> = (0..FRAMES)
