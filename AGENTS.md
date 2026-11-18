@@ -75,6 +75,8 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_view/` — the view model, no egui: `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops), `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches), `ruler/` (the ruler's layout: ladder, texts, the second clock's comb).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans) for tests, demos
   and benches; no dependencies.
+- `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the
+  parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
   eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page: theme, view model, ruler).

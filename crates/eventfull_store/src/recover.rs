@@ -13,7 +13,9 @@
 //! ends aborted, [RECOVERED_REASON] in its describe records: the open chunks of tracks the log did not hold are lost.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, TryLockError};
+use std::fs::File;
+#[cfg(not(unix))]
+use std::fs::TryLockError;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,8 +43,82 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Bytes read at once when checking a piece's tail for zeros.
 const TAIL_READ_BYTES: usize = 64 << 10;
 
+/// A run's writer lock, held while a writer, a recovery or a straighten's removal of the run lives; let go when
+/// dropped, or by the operating system when the process dies.
+///
+/// On unix it is a POSIX record lock (`fcntl` `F_SETLK`), which belongs to the process: a child forked at any moment
+/// (an application spawning a process, a test harness running a test binary) doesn't hold it, so a writer dropped
+/// while such a child has not yet exec'd lets the run go at once. A `flock` belongs to the open file description,
+/// which the child shares until its exec closes it: a recovery right after the drop was refused as
+/// [RunRefused::Writing]. A record lock doesn't keep two holders of one process apart, and closing any descriptor of
+/// the file lets the process's lock go, so the locks this process holds are also kept in a table, by file, and the
+/// file is never opened while it is listed there. The table holds one entry per lock held, removed when it is dropped:
+/// as many as the process's live writers, recoveries and straightens.
+///
+/// Elsewhere (Windows) it is std's file lock (`LockFileEx`): there is no fork, and std opens files with handles a
+/// child process doesn't inherit, so a child never holds it; two holders in one process exclude each other by their
+/// handles.
+#[derive(Debug)]
+pub(crate) struct WriterLock {
+    /// The locked file; closed before the table lets the file go
+    file: Option<File>,
+    #[cfg(unix)]
+    key: (u64, u64),
+}
+
+/// The writer locks this process holds, by device and inode of the lock file.
+#[cfg(unix)]
+static HELD: std::sync::Mutex<BTreeSet<(u64, u64)>> = std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(unix)]
+fn held() -> std::sync::MutexGuard<'static, BTreeSet<(u64, u64)>> {
+    // the table is only inserted into and removed from: a panic elsewhere leaves it whole
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(unix)]
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let mut held = held();
+        // closed first: the lock goes with the descriptor, then the file may be opened again
+        drop(self.file.take());
+        held.remove(&self.key);
+    }
+}
+
+/// Take the writer lock of the run in `dir`; refused while a writer holds it, in this process or another.
+#[cfg(unix)]
+pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let path = dir.path().join(WRITER_LOCK);
+    let writing = || StoreError::Runs(RunRefused::Writing { run: dir.id() });
+    let mut held = held();
+    // held here: opening and closing the file again would let the process's lock go
+    if let Ok(m) = std::fs::metadata(&path)
+        && held.contains(&(m.dev(), m.ino()))
+    {
+        return Err(writing());
+    }
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(io("opening the writer lock", &path))?;
+    let m = file.metadata().map_err(io("reading the writer lock", &path))?;
+    let key = (m.dev(), m.ino());
+    match rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        // the file was not listed, so closing it lets no lock of this process go
+        Err(rustix::io::Errno::AGAIN | rustix::io::Errno::ACCESS) => return Err(writing()),
+        Err(e) => return Err(io("locking the run", &path)(e.into())),
+    }
+    held.insert(key);
+    Ok(WriterLock { file: Some(file), key })
+}
+
 /// Take the writer lock of the run in `dir`; refused while a writer holds it.
-pub(crate) fn writer_lock(dir: &RunDir) -> Result<File, StoreError> {
+#[cfg(not(unix))]
+pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
     let path = dir.path().join(WRITER_LOCK);
     let file = File::options()
         .create(true)
@@ -50,7 +126,7 @@ pub(crate) fn writer_lock(dir: &RunDir) -> Result<File, StoreError> {
         .open(&path)
         .map_err(io("opening the writer lock", &path))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(WriterLock { file: Some(file) }),
         Err(TryLockError::WouldBlock) => Err(StoreError::Runs(RunRefused::Writing { run: dir.id() })),
         Err(TryLockError::Error(e)) => Err(io("locking the run", &path)(e)),
     }
@@ -170,7 +246,7 @@ fn shared_chain(
     describe: DescribeState,
     chain: Chain,
     (options, run): (RunOptions, RunRecordOwned),
-    lock: File,
+    lock: WriterLock,
 ) -> Result<Arc<Shared>, StoreError> {
     let id = dir.id();
     let d = events.described();
@@ -315,4 +391,33 @@ fn zeros(file: &File, from: u64, to: u64) -> std::io::Result<bool> {
         at += n as u64;
     }
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A child forked while the writer lock is held keeps copies of its descriptor until it execs: the lock is the
+    /// process's, so it goes when its holder drops it, and is taken again at once (P2555#18nov-2253). Held, it is
+    /// refused in this process too, and a refusal leaves it held.
+    #[test]
+    fn the_writer_lock_goes_with_its_holder_not_with_a_forked_childs_descriptors() {
+        let root = tempfile::tempdir().expect("scratch");
+        let dir = RunDir::new(root.path(), RunId { record: [7; 16], nonce: 0 });
+        std::fs::create_dir(dir.path()).expect("run folder");
+        let lock = writer_lock(&dir).expect("taken");
+        for _ in 0..2 {
+            assert!(
+                matches!(writer_lock(&dir), Err(StoreError::Runs(RunRefused::Writing { .. }))),
+                "held in this process"
+            );
+        }
+        let child = eventfull_testfork::HeldChild::fork();
+        drop(lock);
+        let again = writer_lock(&dir);
+        drop(child);
+        let again = again.expect("taken again while the child holds the old descriptor");
+        drop(again);
+        writer_lock(&dir).expect("and again");
+    }
 }

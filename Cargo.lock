@@ -954,14 +954,23 @@ version = "0.12.20"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_testfork",
  "eventfull_time",
  "exact_units",
  "proptest",
+ "rustix 1.1.5",
  "shrink_wrap",
  "tempfile",
  "ww_tape",
  "ww_version",
  "yoke",
+]
+
+[[package]]
+name = "eventfull_testfork"
+version = "0.12.20"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

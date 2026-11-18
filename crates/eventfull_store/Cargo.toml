@@ -15,6 +15,14 @@ shrink_wrap = { workspace = true, features = ["std"] }
 yoke = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
 
+[target.'cfg(unix)'.dependencies]
+# the writer lock: a POSIX record lock (fcntl F_SETLK), which a forked child doesn't hold (recover.rs); pure Rust on
+# Linux (linux_raw backend), libc elsewhere
+rustix = { version = "1", default-features = false, features = ["fs"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+eventfull_testfork = { workspace = true }
+
 [dev-dependencies]
 eventfull_datagen = { workspace = true }
 exact_units = { workspace = true }

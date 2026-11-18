@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's writer lock is the process's, not a descriptor's: a child forked while a writer lived no longer keeps a
+  recovery or a straighten from taking the run after the writer is dropped (CORE-84).
+
 ## [0.12.20] - 2026-11-19
 
 ### Added

@@ -1,0 +1,16 @@
+[package]
+name = "eventfull_testfork"
+description = "Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix)"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+# fork, pipe, read, _exit and waitpid: no safe binding forks a child that runs nothing of the parent
+libc = "0.2"
+
+[lints]
+workspace = true

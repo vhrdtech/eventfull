@@ -435,6 +435,18 @@ the note says so.
   notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/round_trip.rs`
   (`input_checkpoints`, `a_run_record_reads_across_its_aliases`). Next: R3 in eventfull_store (W per track,
   `stable_items`, relation values and breaks, range-index search, lineage track and checkpoints, late notices).
+- 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
+  test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
+  (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix
+  `fcntl_lock`, `F_SETLK`: pure Rust on Linux, libc on macOS, no `unsafe` in the store), with an in-process
+  table so two holders in one process still exclude and the lock file is never opened while held (`recover.rs`
+  `WriterLock`; `recover::tests::the_writer_lock_goes_with_its_holder_not_with_a_forked_childs_descriptors` forks a
+  child holding the descriptor with the test crate `eventfull_testfork`, fails on the old flock). Open: ww_tape's per-file writer lock on a piece (TAPE-8) is
+  a flock too, so `RunWriter::recover` right after a writer is dropped still meets `WriteError::Locked` while such a
+  child lives: ww_tape gets a sink that writes without its own file lock for a caller holding a named outer lock
+  (with its core split, S1), then the store's end-to-end test comes (P2555#18nov-2321); the store lock
+  (`holds.rs`) and the journal (ww_tape's writer lock) have the same exposure: a forked child makes a gc refuse
+  (`InUse`) or a journal open wait for its exec.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

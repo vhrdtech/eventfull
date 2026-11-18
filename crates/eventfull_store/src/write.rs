@@ -349,7 +349,7 @@ pub(crate) struct Shared {
     /// The run was finished or aborted: a handle still out refuses every call
     pub ended: AtomicBool,
     /// The run's writer lock ([writer_lock]), held while this writer lives; None in memory
-    lock: Option<std::fs::File>,
+    lock: Option<crate::recover::WriterLock>,
 }
 
 impl Shared {
@@ -366,7 +366,7 @@ impl Shared {
         run: RunRecordOwned,
         unordered: bool,
         core: Core,
-        lock: Option<std::fs::File>,
+        lock: Option<crate::recover::WriterLock>,
         verdicts: Arc<VerdictTable>,
     ) -> Self {
         Shared {
@@ -732,7 +732,7 @@ impl RunWriter {
         run: &RunRecordOwned,
         options: RunOptions,
         note: Option<StoreNote>,
-        lock: std::fs::File,
+        lock: crate::recover::WriterLock,
         verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         let id = dir.id();

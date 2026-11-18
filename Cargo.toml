@@ -17,6 +17,7 @@ members = ["crates/*"]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_store = { path = "crates/eventfull_store" }
+eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
 eventfull_timeline = { path = "crates/eventfull_timeline" }
 eventfull_view = { path = "crates/eventfull_view" }
