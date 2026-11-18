@@ -2,11 +2,13 @@
 //!
 //! [ParsedChunk::parse] checks a block (every CRC: [Block::read]) or salvages it, and parses its times and payload
 //! columns in place over its bytes. A [ChunkCache](crate::ChunkCache) keeps chunks in this form, so a chunk it holds
-//! is checked once however many snapshots read it.
+//! is checked once however many snapshots read it. Items are decoded a group of 128 at a time; payloads are walked
+//! in order where a read takes a run of them, each group of lengths unpacked once.
 
 use std::sync::Arc;
 
 use eventfull_time::TickSpan;
+use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::{Payloads, PayloadsError};
 use ww_tape::times::{EventTimes, TimesError};
 use ww_tape::{Block, ChunkHead};
@@ -135,6 +137,50 @@ fn lz4_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
         // a length that doesn't read decodes nothing: the read refuses the column, a salvage marks it suspect
         .and_then(|c| ww_tape::lz4::lz4_decoded_len(c.bytes).ok())
         .unwrap_or(0)
+}
+
+/// Items a read takes from a run of payloads before walking them in order beats a lookup per item: a lookup unpacks
+/// the item's group of lengths, a walk unpacks each group once but steps over every item before the first.
+const WALK_PER_ITEM: usize = 32;
+
+/// The payloads of items `at..to` of a chunk, asked in order: walked where the run is long, looked up one by one
+/// where it is short.
+pub(crate) struct PayloadRun<'p, 'b> {
+    payloads: Option<&'p Payloads<'b>>,
+    /// The walk and the index of the item it gives next
+    walk: Option<(ww_tape::payloads::Iter<'p, 'b>, usize)>,
+    /// Payloads may be suspect: the chunk was salvaged
+    salvaged: bool,
+}
+
+impl<'p, 'b> PayloadRun<'p, 'b> {
+    /// The payloads of items `at..to` of `payloads` (None: the chunk has none), of a chunk salvaged or not.
+    pub(crate) fn new(payloads: Option<&'p Payloads<'b>>, at: usize, to: usize, salvaged: bool) -> Self {
+        let walk = payloads
+            .filter(|_| to.saturating_sub(at).saturating_mul(WALK_PER_ITEM) >= at)
+            .map(|p| (p.iter(), 0));
+        PayloadRun { payloads, walk, salvaged }
+    }
+
+    /// Item `i`'s payload and whether it may be wrong; `i` rises from call to call.
+    pub(crate) fn get(&mut self, i: usize) -> (&'p [u8], bool) {
+        let Some(p) = self.payloads else { return (&[], false) };
+        if let Some((walk, next)) = &mut self.walk {
+            debug_assert!(i >= *next, "payloads are asked in order: {i} after {next}");
+            let item = walk.nth(i - *next);
+            *next = i + 1;
+            return match item {
+                Some(item) => (item.bytes, item.suspect),
+                // a salvaged chunk whose payload columns hold fewer items than its times
+                None => (&[], true),
+            };
+        }
+        match p.get(i) {
+            // an intact chunk's payloads are never suspect
+            Some(bytes) => (bytes, self.salvaged && p.is_suspect(i)),
+            None => (&[], true),
+        }
+    }
 }
 
 /// Where decoded items go.
@@ -310,8 +356,8 @@ impl ItemSink for ItemColumns {
 
 /// The items of chunk `parsed` from its item `from` on that overlap `range` and whose start `shows`, as columns.
 /// Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`, found by
-/// binary search where its ends allow, and left at the first starting past it; a payload is read only for an item
-/// kept. An lz4 payloads column was decoded whole when the chunk was parsed:
+/// binary search where its ends allow, and left at the first starting past it; times are decoded a group at a time
+/// and a payload is read only for an item kept. An lz4 payloads column was decoded whole when the chunk was parsed:
 /// its bytes count in [ItemColumns::decode_bytes]. Each column is allocated once, for every item up to the first past
 /// the range; most of it unused, it is shrunk.
 pub(crate) fn decode_items(
@@ -386,26 +432,135 @@ fn decode_into(
     let span = to - at;
     let payload_share = c.payload_bytes.checked_mul(span).map_or(0, |b| b.checked_div(n).unwrap_or(0));
     out.reserve(span, payload_share);
-    for i in at..to {
-        let (start, end) = (times.start(i), times.end(i));
-        if !overlaps(start, end, range) || !shows(start) {
-            continue;
+    let mut run = payloads.map(|p| PayloadRun::new(p, at, to, !intact));
+    let (mut starts, mut ends, mut flags) = ([0i64; GROUP], [0i64; GROUP], [0u32; GROUP]);
+    let mut i = at;
+    while i < to {
+        let g = i / GROUP;
+        let g_from = g * GROUP;
+        times.decode_group_ends(g, &mut ends);
+        times.starts().decode_group(g, &mut starts);
+        match times.flags() {
+            Some(f) => {
+                f.decode_group(g, &mut flags);
+            }
+            None => flags = [0; GROUP],
         }
-        let (payload, payload_suspect) = match payloads {
-            Some(Some(p)) => match p.get(i) {
-                Some(bytes) => (bytes, p.is_suspect(i)),
-                // a chunk whose payload columns hold fewer items than its times
-                None => (&[][..], true),
-            },
-            Some(None) => (&[][..], false),
-            None => (&[][..], true),
-        };
-        out.push(
-            i,
-            (first_item + i as u64, start, end, times.flag(i)),
-            times.is_suspect(i) || payload_suspect,
-            payload,
-        );
+        let times_suspect = !intact && times.is_suspect_group(g);
+        let end = (g_from + GROUP).min(to);
+        let (lo, hi) = (i - g_from, end - g_from);
+        let group_starts = starts.get(lo..hi).expect("a group holds at most GROUP items");
+        let group_ends = ends.get(lo..hi).expect("a group holds at most GROUP items");
+        let group_flags = flags.get(lo..hi).expect("a group holds at most GROUP items");
+        for (j, ((&start, &item_end), &flag)) in (i..end).zip(group_starts.iter().zip(group_ends).zip(group_flags)) {
+            if !overlaps(start, item_end, range) || !shows(start) {
+                continue;
+            }
+            let (payload, payload_suspect) = run.as_mut().map_or((&[][..], true), |r| r.get(j));
+            out.push(j, (first_item + j as u64, start, item_end, flag), times_suspect || payload_suspect, payload);
+        }
+        i = end;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::{TrackDefOwned, TrackKindOwned};
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    use super::*;
+    use crate::{ChainReader, ReadMode, RunOptions, RunWriter};
+
+    /// One chunk of 1000 spans with payloads of 0 to 6 bytes and flags, read back from a finished run.
+    fn chunk() -> ParsedChunk {
+        let root = tempfile::tempdir().expect("scratch");
+        let rec = RunRecordOwned {
+            producer: ProducerOwned {
+                id: "t".into(),
+                version: FullVersionOwned::new("x".into(), VersionOwned::new(0, 1, 0)),
+                git_sha: "0".into(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+        };
+        let def = TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
+            clock: UNib32(1),
+            dimensions: vec![],
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+            label: "rx".into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),
+        };
+        let mut o = RunOptions::deterministic();
+        o.chunk_items = 1000;
+        o.window = 0;
+        let mut w = RunWriter::create(root.path(), &rec, o).expect("create");
+        let c =
+            Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
+        w.add_clock(&c).expect("clock");
+        let mut ev = w.add_events_track(&def).expect("track");
+        for i in 0..1000i64 {
+            let payload: Vec<u8> = (0..i % 7).map(|k| (i + k) as u8).collect();
+            ev.push(Tick(i * 10), Tick(i * 10 + (i % 5) * 15), (i % 3) as u32, &payload).expect("push");
+        }
+        drop(ev);
+        let done = w.finish().expect("finish");
+        let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open");
+        let c = *r.chunks(crate::describe::track_def_id(&def)).first().expect("a chunk");
+        let mut buf = Vec::new();
+        r.chunk_bytes(&c, &mut buf).expect("bytes");
+        ParsedChunk::parse(Arc::from(buf), false).expect("a good chunk")
+    }
+
+    /// The items from `from` on that overlap `range`, decoded one by one.
+    fn naive(p: &ParsedChunk, from: usize, range: Option<TickSpan>) -> Vec<EventItem> {
+        let times = p.times().expect("a chunk").expect("times");
+        let payloads = p.payloads().expect("a chunk").expect("payloads").expect("payload columns");
+        (from..times.len())
+            .filter(|i| overlaps(times.start(*i), times.end(*i), range))
+            .map(|i| EventItem {
+                ordinal: i as u64,
+                start: times.start(i),
+                end: times.end(i),
+                flags: times.flag(i),
+                payload: payloads.get(i).expect("a payload").to_vec(),
+                suspect: false,
+            })
+            .collect()
+    }
+
+    /// Decoding by group, payloads walked or looked up, gives what an item-by-item decode gives.
+    #[test]
+    fn a_decode_by_group_gives_the_items_one_by_one() {
+        let p = chunk();
+        let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b));
+        let ranges = [
+            None,
+            span(1275, 1300),
+            span(1280, 1280),
+            span(0, 9000),
+            span(5000, 20_000),
+            span(-5, 3),
+        ];
+        for from in [0usize, 1, 127, 128, 129, 500, 999, 1000] {
+            for range in ranges {
+                let got = decode_items(&p, from, range, &|_| true).expect("decode");
+                let got: Vec<EventItem> = (0..got.len()).map(|i| got.item(i)).collect();
+                assert_eq!(got, naive(&p, from, range), "from {from}, range {range:?}");
+            }
+        }
+    }
 }
