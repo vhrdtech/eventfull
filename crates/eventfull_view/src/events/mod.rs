@@ -1,0 +1,365 @@
+//! The event row's layout (E3, frame 2): an events track's items along the axis as diamonds, bars and merged
+//! groups, errors in a pass of their own on top, labels by fitting.
+//!
+//! The store gives segments of about a pixel ([EventReads::segments]); the layout merges neighbours whose gap is
+//! under [MERGE_GAP_PX] when one of them is under [MERGE_NARROW_PX] wide. Errors never merge into normal items
+//! (TL-42): a store group holding an error is read again at finer windows until its errors stand apart, and the
+//! errors merge only with errors. A lone item never disappears: an instant is a diamond of a fixed size (TL-44).
+//! A group carries its count, its flags ORed and its true extent; one wide enough gets a density histogram from a
+//! second read at a quarter of a pixel. Labels are the longest text that fits (TL-43); error labels win.
+//!
+//! Every read counts against [SEGMENTS_PER_PX_MAX] segments per point of the row, so the cost follows the pixels,
+//! never the track's length; past it the row says where it stopped ([EventRow::truncated_at]).
+//!
+//! The layout answers along the axis and across the row, as the ruler does: a painter maps both by
+//! [Orientation]. Glyphs turn with the axis, text never does.
+
+mod labels;
+mod merge;
+mod read;
+
+use std::ops::Range;
+
+use eventfull_store::{EventReads, StoreError};
+use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+
+use crate::axis::{Orientation, TimeAxis};
+
+pub use labels::{count_texts, group_digits};
+
+/// Neighbours merge when the gap between them is under this, in points.
+pub const MERGE_GAP_PX: f64 = 3.0;
+/// ... and one of them is under this wide, in points.
+pub const MERGE_NARROW_PX: f64 = 4.0;
+/// An item alone drawn narrower than this is an instant's diamond, in points.
+pub const INSTANT_BELOW_PX: f64 = 3.0;
+/// Half the size of an instant's diamond, in points; never smaller (TL-44).
+pub const INSTANT_HALF_PX: f64 = 4.0;
+/// Half the size of an error instant's diamond, in points.
+pub const INSTANT_ERROR_HALF_PX: f64 = 5.0;
+/// A group is drawn at least this wide, in points.
+pub const GROUP_MIN_PX: f64 = 2.0;
+/// A group narrower than this is a solid bar whose height is the log of its count, in points.
+pub const HISTOGRAM_MIN_PX: f64 = 4.0;
+/// One bar of a group's density histogram, in points.
+pub const BIN_PX: f64 = 2.0;
+/// The histogram's read takes this many windows per point: a quarter of a pixel.
+pub const HISTOGRAM_WINDOWS_PER_PX: u64 = 4;
+/// A group of this many items draws at full height; fewer draw lower by the log of the count.
+pub const LEVEL_FULL_COUNT: f64 = 10_000.0;
+/// The lowest a group or a histogram bar with items draws, as a share of the band.
+pub const LEVEL_MIN: f64 = 0.3;
+/// The most segments a row reads per point of its length: the row's cost bound.
+pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
+/// A store group holding an error is read again at windows this many times finer, until its errors stand apart.
+pub const REFINE_FACTOR: u64 = 16;
+/// Between a glyph and its label, and between a label and the next glyph, in points.
+pub const LABEL_GAP_PX: f64 = 4.0;
+/// Labels keep this clear of the row's edges, along and across, in points.
+pub const EDGE_PAD_PX: f64 = 2.0;
+/// A count goes inside its group only when this many points of the group stay clear of it.
+pub const COUNT_INSIDE_KEEP_PX: f64 = 24.0;
+/// Items keep this clear of a row's edges across, in points.
+pub const BAND_PAD_PX: f64 = 5.0;
+/// ... on a row under [BAND_THIN_BELOW_PX] thick.
+pub const BAND_PAD_THIN_PX: f64 = 2.0;
+/// Rows thinner than this get the thin pad.
+pub const BAND_THIN_BELOW_PX: f64 = 24.0;
+
+/// Which flag bits mean an error and a warning on this track. The store's flags are plain bits; the track's
+/// decoder knows their meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FlagMasks {
+    /// Bits of an error.
+    pub error: u32,
+    /// Bits of a warning.
+    pub warning: u32,
+}
+
+impl FlagMasks {
+    /// The severity flags `flags` say.
+    pub fn severity(&self, flags: u32) -> Severity {
+        if flags & self.error != 0 {
+            Severity::Error
+        } else if flags & self.warning != 0 {
+            Severity::Warning
+        } else {
+            Severity::Normal
+        }
+    }
+}
+
+/// How bad an item or a group is: the worst of its flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// Nothing wrong.
+    Normal,
+    /// A warning, ORed in.
+    Warning,
+    /// An error: drawn in the errors' pass on top.
+    Error,
+}
+
+/// How a group is drawn (OQ1); a group narrower than [HISTOGRAM_MIN_PX] is a solid bar in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GroupGlyph {
+    /// A density histogram over the group's extent, a bar per [BIN_PX] (the design's pick).
+    #[default]
+    Histogram,
+    /// A block shaded by the log of its count.
+    Block,
+    /// A hatched block.
+    Hatched,
+}
+
+/// What a track's decoder says about one item: its labels, longest first, and its colour category.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItemLook {
+    /// Labels from longest to shortest: full, short, id (TL-43).
+    pub labels: Vec<String>,
+    /// Its colour category.
+    pub category: u8,
+}
+
+/// What an event row is laid out from, besides the track's reads.
+pub struct EventRowInput<'a> {
+    /// The view's axis.
+    pub axis: &'a TimeAxis,
+    /// The track's clock, the axis' clock.
+    pub clock: &'a Clock,
+    /// Which way time runs.
+    pub orientation: Orientation,
+    /// The row's thickness across the axis, in points.
+    pub across_px: f64,
+    /// What the track's flags mean.
+    pub masks: FlagMasks,
+    /// How groups are drawn.
+    pub glyph: GroupGlyph,
+    /// Whether to lay out labels.
+    pub labels: bool,
+    /// A label's width in points, in the label font.
+    pub width: &'a dyn Fn(&str) -> f64,
+    /// A label line's height in points.
+    pub line_px: f64,
+    /// The decoder: an item's look from its ordinal and flags. Asked only for items drawn alone, so at most a few
+    /// per point of the row.
+    pub look: &'a dyn Fn(u64, u32) -> ItemLook,
+}
+
+/// A merged group's glyph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupMark {
+    /// How it is drawn.
+    pub shape: GroupShape,
+    /// Its height as a share of the band, the log of its count: [LEVEL_MIN] to 1.
+    pub level: f64,
+    /// The histogram's bars, one per [BIN_PX] from its start, each a share of the band (0 for an empty bin); empty
+    /// unless the shape is [GroupShape::Histogram].
+    pub bins: Vec<f64>,
+    /// Whether the count is known: an error group the row's budget left unresolved also holds normal items.
+    pub exact: bool,
+}
+
+/// How a merged group is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GroupShape {
+    /// Too narrow for a histogram: a bar from the band's foot, [GroupMark::level] high.
+    Solid,
+    /// A density histogram.
+    Histogram,
+    /// A block shaded by [GroupMark::level].
+    Block,
+    /// A hatched block.
+    Hatched,
+}
+
+/// A glyph.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Glyph {
+    /// An item alone, drawn narrower than [INSTANT_BELOW_PX]: a diamond this half size around the mark's middle.
+    Instant {
+        /// Half its size, in points.
+        half_px: f64,
+    },
+    /// An item alone: a bar over its extent.
+    Span,
+    /// Items merged.
+    Group(GroupMark),
+}
+
+/// One glyph of the row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    /// Where it is drawn along the axis, from.
+    pub along0: f64,
+    /// ... to.
+    pub along1: f64,
+    /// Its first item's start.
+    pub start: Tick,
+    /// Its items' latest end.
+    pub end: Tick,
+    /// The ordinals of its items.
+    pub ordinals: Range<u64>,
+    /// Items it stands for.
+    pub count: u64,
+    /// Its items' flags, ORed.
+    pub flags: u32,
+    /// The worst of them.
+    pub severity: Severity,
+    /// The decoder's category, for an item alone.
+    pub category: Option<u8>,
+    /// What is drawn.
+    pub glyph: Glyph,
+}
+
+/// What a label names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelKind {
+    /// An item alone, in the decoder's words.
+    Item,
+    /// A group's count.
+    Count,
+}
+
+/// A label, in a box along and across the row; text never turns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Label {
+    /// Its box along the axis, from.
+    pub along0: f64,
+    /// ... to.
+    pub along1: f64,
+    /// Its box across the row, from.
+    pub across0: f64,
+    /// ... to.
+    pub across1: f64,
+    /// The text.
+    pub text: String,
+    /// The mark's severity.
+    pub severity: Severity,
+    /// What it names.
+    pub kind: LabelKind,
+    /// Drawn on a backing over what is under it: an error's label that found no free room.
+    pub backed: bool,
+}
+
+/// An event row laid out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EventRow {
+    /// The band items are drawn in across the row, from and to.
+    pub band: (f64, f64),
+    /// The glyphs: the normal pass in along order, then the errors' pass.
+    pub marks: Vec<Mark>,
+    /// Where the errors' pass starts in `marks`.
+    pub errors_from: usize,
+    /// The labels, drawn after every glyph: normal ones, then the errors' labels.
+    pub labels: Vec<Label>,
+    /// Where along the axis the row stopped reading, having read [SEGMENTS_PER_PX_MAX] per point: nothing past it is
+    /// drawn.
+    pub truncated_at: Option<f64>,
+    /// Segments read, all reads counted.
+    pub segments_read: usize,
+}
+
+/// Why a row could not be laid out.
+#[derive(Debug)]
+pub enum EventRowError {
+    /// The store failed a read.
+    Store(StoreError),
+    /// The track's clock is not the axis' clock.
+    OtherClock,
+}
+
+impl std::fmt::Display for EventRowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EventRowError::Store(e) => write!(f, "store: {e}"),
+            EventRowError::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+        }
+    }
+}
+
+impl std::error::Error for EventRowError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            EventRowError::Store(e) => Some(e),
+            EventRowError::OtherClock => None,
+        }
+    }
+}
+
+impl From<StoreError> for EventRowError {
+    fn from(e: StoreError) -> EventRowError {
+        EventRowError::Store(e)
+    }
+}
+
+/// The band across a row `across_px` thick.
+pub fn band(across_px: f64) -> (f64, f64) {
+    let pad = if across_px < BAND_THIN_BELOW_PX {
+        BAND_PAD_THIN_PX
+    } else {
+        BAND_PAD_PX
+    };
+    (pad, (across_px - pad).max(pad))
+}
+
+/// The height share of a group of `count` items: the log of the count, [LEVEL_MIN] to 1.
+#[expect(clippy::cast_precision_loss, reason = "a drawn height")]
+pub fn level(count: u64) -> f64 {
+    ((count as f64).log10() / LEVEL_FULL_COUNT.log10()).clamp(LEVEL_MIN, 1.0)
+}
+
+/// Lays out the row of the events track `reads` over `input.axis`.
+pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
+    let axis = input.axis;
+    let aff = axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
+    let anchor = axis.anchor();
+    let (Some(lo), Some(hi)) = (
+        anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
+        anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
+    ) else {
+        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
+    };
+    let Some(range) = TickSpan::new(lo, hi) else {
+        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
+    };
+    let along = |t: i64| axis.along_clamped(aff.x(Tick(t)));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a window of ticks from a drawn scale, at least 1"
+    )]
+    let window = (axis.s_per_px() / aff.per_tick).floor().max(1.0) as u64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the budget from the row's length"
+    )]
+    let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
+    let mut r = read::Reader::new(reads, input.masks, budget);
+    let (leaves, stopped) = r.row(range, window)?;
+    let (normal, errors) = merge::passes(&leaves, &along, input.masks);
+    let mut marks = Vec::with_capacity(normal.len() + errors.len());
+    let mut looks = Vec::with_capacity(marks.capacity());
+    for m in normal.iter().chain(&errors) {
+        let look = m.single.map(|o| (input.look)(o, m.flags));
+        marks.push(merge::mark(m, look.as_ref().map(|l| l.category), input));
+        looks.push(look.map(|l| l.labels));
+    }
+    let errors_from = normal.len();
+    read::histograms(&mut r, &mut marks, &along, window / HISTOGRAM_WINDOWS_PER_PX)?;
+    let band = band(input.across_px);
+    let labels = if input.labels {
+        labels::place(&marks, errors_from, &looks, input, band)
+    } else {
+        Vec::new()
+    };
+    Ok(EventRow {
+        band,
+        marks,
+        errors_from,
+        labels,
+        truncated_at: stopped.map(along),
+        segments_read: r.read(),
+    })
+}

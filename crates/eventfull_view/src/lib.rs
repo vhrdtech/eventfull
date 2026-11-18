@@ -12,6 +12,8 @@
 //! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
 //!   direction: painters map along and across by [Orientation].
 //! - [ruler]: the time ruler's layout (frame 12) in its three styles, and a second clock's comb.
+//! - [events]: an event row's layout (frame 2) from a store track's segments: the merge rule, errors in their own
+//!   pass, instant diamonds, group glyphs and labels by fitting, its reads bounded by the row's length.
 //! - [series]: a series row's layout (frame 4) from a store track's summaries and samples: min-max envelopes with a
 //!   mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
@@ -25,6 +27,7 @@ mod axis;
 mod command;
 mod context;
 mod digits;
+pub mod events;
 mod exact;
 mod intent;
 mod layout;

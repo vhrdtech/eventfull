@@ -839,19 +839,26 @@ the note says so.
 
 From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawing.
 
-- 📋 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
+- 🚧 **TL-42 aggregation-glyphs**: one visual language for "this is several events, zoom in": a minimum width, a
   pattern, and the count printed in place of the name; a merged bubble lists the first values and the count. The
   representative is the longest or most severe (CORE-54); errors never merge into normal events; a lone event
   never disappears (1 px minimum); the collapse decision doesn't flicker at the screen edges; double-click a
   group zooms to fit it (Tracy, Perfetto, Saleae, Vampir, vis-timeline). Supersedes the ad-hoc part of TL-30 and
   TL-3. *expected*
-- 📋 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
+  Event rows (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
+  4 px, reads groups holding errors again until the errors stand apart, draws errors in their own pass, and gives
+  wide groups a density histogram from a quarter-pixel read, a block or a hatch (OQ1, a setting); reads are bounded
+  by `SEGMENTS_PER_PX_MAX`. Holds and double-click to fit are not done.
+- 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
   zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
   Godot, Tracy messages). Settles the minimum-width question of TL-35 and TL-9. *expected*
-- 📋 **TL-43 label-fitting**: the decoder offers several label lengths ("0x123 [8] 01 02..", "0x123", "123") and
+  Instants are diamonds of 4 px half size, 5 px for errors (`eventfull_view::events`); hold bars are not done.
+- 🚧 **TL-43 label-fitting**: the decoder offers several label lengths ("0x123 [8] 01 02..", "0x123", "123") and
   the widget draws the longest that fits, more detail as the event gets wider; the full text is always on hover;
   one key cycles the amount of text on the canvas: none, labels, labels and values (Tracy name shortening, Sonic
   Visualiser; Perfetto #142 is the complaint). Needs CORE-59. *expected*
+  Event rows fit the decoder's longest label clear of the edges, the next glyph and error labels, which win
+  (`eventfull_view::events`, `ItemLook`); the key cycling text amounts is not done.
 - 🚧 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
   with a dot per sample once samples are about 4 px apart (the dots say "these are real samples"); hover reads
   min / mean / max of the bucket when zoomed out. Step or linear interpolation, a gap policy (connect never,

@@ -3,6 +3,7 @@
 mod alloc;
 mod commands;
 mod context;
+mod events;
 mod evolution;
 mod intents;
 mod layout;
