@@ -10,10 +10,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-### Fixed
-
-- A vertical cursor flag rewritten past the edge label's prefix no longer covers a landmark (TL-47).
-- Device comb and offset labels pick their level from their longest text, not one near zero (TL-47).
+## [0.12.17] - 2026-11-18
 
 ### Changed
 
@@ -23,6 +20,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A device comb keeps one tick level across map segments and shows only real jumps; `ClockComb::rates` (TL-47).
 - The ruler has its own size, `RulerSize` 85 to 150 %, apart from the app zoom (S30, TL-47).
 - `TimeAxis::with_folds` takes `FoldOptions`; `LabelFit::new` adds `fade_px`; ruler outputs carry an `alpha` (TL-47, TL-50).
+
+### Fixed
+
+- A vertical cursor flag rewritten past the edge label's prefix no longer covers a landmark (TL-47).
+- Device comb and offset labels pick their level from their longest text, not one near zero (TL-47).
 
 ## [0.12.16] - 2026-11-18
 
