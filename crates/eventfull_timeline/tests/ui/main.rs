@@ -13,5 +13,6 @@ mod hooks;
 mod pan_zoom;
 mod rendering;
 mod rows;
+mod ruler;
 mod segmented;
 mod theme;

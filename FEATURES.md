@@ -735,8 +735,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   cure for TL-7. *expected* Started (E2, frame 12): `eventfull_view::ruler` lays out the ruler along a `TimeAxis`
   in three styles (A instrument scale, the default; B vernier; C compact; S2 in `Layout`): wall time and offsets
   from the cursor as two scales on one ladder, tick life, labels fitted per orientation with the prefix shown
-  once, the cursor flag, the selection's Δ and rate, markers, and a second clock's comb through its map. Hover
-  readout, stacked rulers and zoom presets are not yet in it.
+  once, the cursor flag, the selection's Δ and rate, markers, and a second clock's comb through its map. Offsets
+  count from the cursor else the window start, the window start, or a pinned tick (S26, `ViewState`).
+  `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
+  (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

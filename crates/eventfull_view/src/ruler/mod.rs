@@ -94,13 +94,27 @@ pub enum Scale {
     Offset,
 }
 
-/// What offsets count from (OQ14 (a)).
+/// What a view's offsets count from (S26, OQ14): the setting, kept in `ViewState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OffsetReference {
+    /// The cursor when one is set, else the window start.
+    #[default]
+    CursorElseStart,
+    /// Always the window start.
+    WindowStart,
+    /// A tick the user pinned.
+    Pinned(Tick),
+}
+
+/// What the laid-out offsets count from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reference {
     /// The cursor.
     Cursor,
-    /// The window's start, when there is no cursor.
+    /// The window's start.
     WindowStart,
+    /// The pinned reference.
+    Pinned,
 }
 
 /// A tick of one comb.
@@ -261,6 +275,8 @@ pub struct RulerInput<'a> {
     pub data: &'a [TickSpan],
     /// Idle stretches: in [IdleMode::TrueTime] each gets a skip pill.
     pub idle: &'a [TickSpan],
+    /// What offsets count from (S26).
+    pub reference: OffsetReference,
 }
 
 /// How labels fit: the painter's text width, and the orientation that decides their extent along the axis.
@@ -467,9 +483,14 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let style = input.style.known();
 
     let cursor = input.cursor.and_then(|t| Some((t, axis.seconds_of(clock, t)?, tick_ns(clock, t)?.0)));
-    let (reference, ref_ns, reference_along) = match cursor {
-        Some((_, s, n)) => (Reference::Cursor, n, axis.along_at(s)),
-        None => (Reference::WindowStart, axis.ns_ceil(axis.start_s()), Some(0.0)),
+    let pinned = match input.reference {
+        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).zip(tick_ns(clock, t)),
+        _ => None,
+    };
+    let (reference, ref_ns, reference_along) = match (input.reference, cursor, pinned) {
+        (OffsetReference::Pinned(_), _, Some((s, (n, _)))) => (Reference::Pinned, n, axis.along_at(s)),
+        (OffsetReference::CursorElseStart, Some((_, s, n)), _) => (Reference::Cursor, n, axis.along_at(s)),
+        _ => (Reference::WindowStart, axis.ns_ceil(axis.start_s()), Some(0.0)),
     };
     let sel = input.selection.and_then(|s| {
         let (a, b) = (axis.seconds_of(clock, s.start())?, axis.seconds_of(clock, s.end())?);
@@ -566,13 +587,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         }
         RulerStyle::Vernier => {
             if let Some((xa, xb, _, _, d)) = sel {
-                let (text, _) = delta(d);
-                let w = fit.size(&text, true);
-                if w + 8.0 < xb - xa {
-                    let c = (xa + xb) / 2.0;
-                    off_slots.take(c - w / 2.0, c + w / 2.0);
-                    out.landmarks.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span });
-                }
+                span_landmark(xa, xb, d, fit, 8.0, &mut off_slots, &mut out.landmarks);
             }
         }
         RulerStyle::Compact => {}
@@ -674,6 +689,30 @@ fn spine(axis: &TimeAxis, clock: &Clock, data: &[TickSpan], sel: Option<(f64, f6
     }
 }
 
+/// The selection's extent inside it, with its rate when that fits too (on a second line vertically), keeping
+/// `pad` points spare; false when neither fits.
+fn span_landmark(xa: f64, xb: f64, d: f64, fit: &LabelFit, pad: f64, taken: &mut Slots, out: &mut Vec<Landmark>) -> bool {
+    let (short, rate) = delta(d);
+    let vertical = fit.orientation == Orientation::Vertical;
+    let long = rate.map(|r| {
+        if vertical {
+            format!("{short}\n{r}")
+        } else {
+            format!("{short} · {r}")
+        }
+    });
+    for text in long.into_iter().chain([short]) {
+        let w = fit.size(&text, true);
+        if w + pad < xb - xa {
+            let c = (xa + xb) / 2.0;
+            taken.take(c - w / 2.0, c + w / 2.0);
+            out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span });
+            return true;
+        }
+    }
+    false
+}
+
 /// Points a pushed-aside marker label may move from its tick, in steps of this many points each way.
 const MARKER_STEP_PX: f64 = 6.0;
 /// Steps a marker label may move each way.
@@ -691,29 +730,11 @@ fn landmarks(
     out: &mut Vec<Landmark>,
 ) {
     let len = axis.len_px();
-    let vertical = fit.orientation == Orientation::Vertical;
     if let Some((xa, xb, na, nb, d)) = sel {
-        let (short, rate) = delta(d);
-        let long = rate.map(|r| {
-            if vertical {
-                format!("{short}\n{r}")
-            } else {
-                format!("{short} · {r}")
-            }
-        });
+        let (short, _) = delta(d);
         let left = fmt_off(na - ref_ns);
         let right = fmt_off(nb - ref_ns);
-        let mut placed = false;
-        for text in long.iter().chain([&short]) {
-            let w = fit.size(text, true);
-            if w + 10.0 < xb - xa {
-                let c = (xa + xb) / 2.0;
-                taken.take(c - w / 2.0, c + w / 2.0);
-                out.push(Landmark { along: c, at: c, text: text.clone(), kind: LandmarkKind::Span });
-                placed = true;
-                break;
-            }
-        }
+        let placed = span_landmark(xa, xb, d, fit, 10.0, taken, out);
         // too narrow for the extent: it follows the right edge's offset
         let right = if placed { right } else { format!("{right}  {short}") };
         let wl = fit.size(&left, false);

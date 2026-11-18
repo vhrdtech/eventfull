@@ -3,6 +3,7 @@
 //! Inspired by: <https://github.com/EmbarkStudios/puffin.git>
 
 pub mod colorizer;
+pub mod ruler;
 pub mod theme;
 pub use colorizer::GenericTrackFlags;
 

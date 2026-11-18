@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
-    self, LADDER_NS, LabelFit, LandmarkKind, Reference, RulerInput, RulerLayout, RulerStyle, Scale, SpineKind, levels, tick_len,
+    self, LADDER_NS, LabelFit, LandmarkKind, OffsetReference, Reference, RulerInput, RulerLayout, RulerStyle, Scale, SpineKind, levels,
+    tick_len,
 };
 use eventfull_view::{FOLD_ALONG_PX, IdleMode, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -40,7 +41,16 @@ fn input<'a>(
     selection: Option<TickSpan>,
     markers: &'a [(Tick, u32)],
 ) -> RulerInput<'a> {
-    RulerInput { style, clock, cursor, selection, markers, data: &[], idle: &[] }
+    RulerInput {
+        style,
+        clock,
+        cursor,
+        selection,
+        markers,
+        data: &[],
+        idle: &[],
+        reference: OffsetReference::CursorElseStart,
+    }
 }
 
 #[test]
@@ -349,4 +359,28 @@ fn layout_fits_the_frame_budget() {
     times.sort_by(f64::total_cmp);
     let median = times.get(times.len() / 2).copied().expect("timed");
     assert!(median < 0.2e-3, "median layout {:.3} ms", median * 1e3);
+}
+
+/// S26: the cursor else the window start by default; always the window start; a pinned reference.
+#[test]
+fn offsets_reference_is_a_setting() {
+    let clock = utc();
+    let a = axis(0, 0.18, 1000.0);
+    let mut inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), None, &[]);
+    let f = fit(Orientation::Horizontal);
+    assert_eq!(ruler::layout(&a, &inp, &f).reference, Reference::Cursor);
+    inp.reference = OffsetReference::WindowStart;
+    let l = ruler::layout(&a, &inp, &f);
+    assert_eq!((l.reference, l.reference_along), (Reference::WindowStart, Some(0.0)));
+    let pin = Tick(BASE + 50_000_000);
+    inp.reference = OffsetReference::Pinned(pin);
+    let l = ruler::layout(&a, &inp, &f);
+    assert_eq!(l.reference, Reference::Pinned);
+    let at = l.reference_along.expect("on the axis");
+    assert!((at - (550.0 + 0.05 / 0.18 * 1000.0)).abs() < 1e-6, "{at}");
+    assert!(l.labels.iter().any(|x| x.scale == Scale::Offset && x.text == "0" && (x.along - at).abs() < 1e-6));
+    let mut v = crate::view(0.0, 1.0);
+    assert_eq!(v.offset_reference(), OffsetReference::CursorElseStart);
+    v.set_offset_reference(OffsetReference::Pinned(pin));
+    assert_eq!(v.offset_reference(), OffsetReference::Pinned(pin));
 }

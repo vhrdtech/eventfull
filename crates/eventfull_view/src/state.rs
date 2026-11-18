@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::axis::IdleMode;
 use crate::context::{Hover, Shared, ViewContext, ViewId};
 use crate::layout::{LayoutOwned, SavedWindow};
+use crate::ruler::OffsetReference;
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 /// Selected items and a selected range on the reference clock.
@@ -93,6 +94,7 @@ pub struct ViewState {
     selection: Selection,
     pinned: bool,
     idle: IdleMode,
+    offsets: OffsetReference,
     link: Option<Link>,
 }
 
@@ -131,6 +133,7 @@ impl ViewState {
             selection: Selection::default(),
             pinned: false,
             idle: IdleMode::Folded,
+            offsets: OffsetReference::CursorElseStart,
             link: None,
         };
         v.set_window(window)?;
@@ -180,6 +183,16 @@ impl ViewState {
     /// Folds idle stretches or shows them in true time.
     pub fn set_idle(&mut self, idle: IdleMode) {
         self.idle = idle;
+    }
+
+    /// What the ruler's offsets count from (S26): the cursor, else the window start, by default.
+    pub fn offset_reference(&self) -> OffsetReference {
+        self.offsets
+    }
+
+    /// Sets what the ruler's offsets count from.
+    pub fn set_offset_reference(&mut self, reference: OffsetReference) {
+        self.offsets = reference;
     }
 
     /// The context this view is linked to.

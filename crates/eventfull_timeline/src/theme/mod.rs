@@ -226,7 +226,7 @@ pub struct Sizes {
     pub marker_lane_px: (f32, f32),
     /// The ruler with time running across: its height.
     pub ruler_across: RulerThickness,
-    /// The ruler with time running down: its width. The vertical mode's design fixes the final values.
+    /// The ruler with time running down: its width.
     pub ruler_down: RulerThickness,
     /// A second clock's comb, under the ruler or on its lane group.
     pub clock_comb_px: f32,
@@ -275,7 +275,7 @@ impl Sizes {
         overview_px: 28.0,
         marker_lane_px: (20.0, 24.0),
         ruler_across: RulerThickness { instrument_px: 52.0, vernier_px: 48.0, compact_px: 36.0 },
-        ruler_down: RulerThickness { instrument_px: 136.0, vernier_px: 124.0, compact_px: 72.0 },
+        ruler_down: RulerThickness { instrument_px: 160.0, vernier_px: 150.0, compact_px: 76.0 },
         clock_comb_px: 26.0,
         readout_px: 28.0,
         header_px: 232.0,

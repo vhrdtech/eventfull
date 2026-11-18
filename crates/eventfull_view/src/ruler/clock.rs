@@ -1,7 +1,7 @@
 //! A second clock's comb (frame 12): round device times placed through its map under the host ruler, a segment
 //! boundary as a jump; or, for a clock without a map, its own comb on its lane group (TL-23).
 
-use eventfull_time::{Clock, ClockMap, Tick};
+use eventfull_time::{Clock, ClockMap, MapSegment, Tick};
 
 use super::{LabelFit, LabelSpec, RulerLabel, RulerTick, Run, Scale, Slots, comb, fmt_off, fmt_seconds, label_level, levels, place};
 use crate::axis::{TimeAxis, tick_ns};
@@ -52,7 +52,12 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
     let dev_ns_per_tick = den as f64 * 1e9 / num as f64;
     let mut slots = Slots::default();
     let segs = map.segments();
-    for (i, seg) in segs.iter().enumerate() {
+    out.jumps = jumps(axis, host, segs, dev_ns_per_tick);
+    // labels keep clear of each jump's line and its pill after it
+    for j in &out.jumps {
+        slots.take(j.along - 2.0, j.along + 4.0 + fit.size(&j.text, true) + 8.0);
+    }
+    for seg in segs {
         let Some(aff) = axis.anchor().affine(host, seg) else { return out };
         let Some((n0, frac0)) = tick_ns(device, seg.a0()) else { continue };
         // device nanoseconds from n0 to host seconds from the anchor, and back
@@ -80,18 +85,25 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
         if let Some(l) = label_level(&runs, &lv, &label_spec(), fit) {
             place(&l, Scale::Wall, axis.len_px(), fit, &mut slots, 1, &mut out.labels);
         }
-        if let Some(next) = segs.get(i + 1)
-            && let Some(next_aff) = axis.anchor().affine(host, next)
-        {
-            let x = next_aff.x(next.a0());
-            if let Some(along) = axis.along_at(x) {
-                let before = seg.a0().0 as f64 + (x - aff.x0) / aff.per_tick;
-                let jump_ns = (next.a0().0 as f64 - before) * dev_ns_per_tick;
-                out.jumps.push(Jump {
-                    along,
-                    text: format!("{} jump", fmt_off(jump_ns.round() as i128)),
-                });
-            }
+    }
+    out
+}
+
+/// The map's segment boundaries on the axis, each with how far the device clock reads on there.
+fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], dev_ns_per_tick: f64) -> Vec<Jump> {
+    let mut out = Vec::new();
+    for (seg, next) in segs.iter().zip(segs.iter().skip(1)) {
+        let (Some(aff), Some(next_aff)) = (axis.anchor().affine(host, seg), axis.anchor().affine(host, next)) else {
+            continue;
+        };
+        let x = next_aff.x(next.a0());
+        if let Some(along) = axis.along_at(x) {
+            let before = seg.a0().0 as f64 + (x - aff.x0) / aff.per_tick;
+            let jump_ns = (next.a0().0 as f64 - before) * dev_ns_per_tick;
+            out.push(Jump {
+                along,
+                text: format!("{} jump", fmt_off(jump_ns.round() as i128)),
+            });
         }
     }
     out
