@@ -1101,7 +1101,7 @@ fn a_drifting_map_squeezes_the_comb_without_crowding() {
     let patterns: [&[f64]; 3] = [&[0.0, 2e-4, -2e-4, 1e-4], &[0.02, -0.02, 0.01], &[0.4, -0.3, 0.1, 0.0]];
     let mut squeezed = 0;
     for i in 0..3000 {
-        let devs = patterns.iter().nth(i % 3).copied().unwrap_or_default();
+        let devs = patterns.get(i % 3).copied().unwrap_or_default();
         let (dev, map) = drifting(devs);
         let span_s = 10f64.powf(-4.0 + 6.0 * next());
         let len = 300.0 + 1700.0 * next();
