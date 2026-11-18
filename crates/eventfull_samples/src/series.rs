@@ -222,9 +222,15 @@ pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     stretches_run(ns_clock()?, "mic.level", 1, MIC_RATE_HZ, &frame4_mic())
 }
 
+/// The longest run [long_phase_run] writes, in hours: about 24 GB on disk.
+pub const LONG_RUN_HOURS_MAX: f64 = 24.0;
+
 /// `hours` of the phase currents of `seed` without a restart, streamed in blocks into a folder in `scratch`: the
-/// bench's long run, about 1 GB an hour.
+/// bench's long run, about 1 GB an hour; refused past [LONG_RUN_HOURS_MAX].
 pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun, SampleError> {
+    if !(hours > 0.0 && hours <= LONG_RUN_HOURS_MAX) {
+        return Err(SampleError::Hours { hours });
+    }
     let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
     series_run(
         tempfile::tempdir_in(scratch)?,
@@ -245,4 +251,19 @@ pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun
             Ok(())
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LONG_RUN_HOURS_MAX, long_phase_run};
+    use crate::SampleError;
+
+    /// A long run past its named bound, or of no length, is refused before anything is written.
+    #[test]
+    fn a_long_run_is_bounded() {
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        for hours in [0.0, -1.0, f64::NAN, LONG_RUN_HOURS_MAX * 2.0] {
+            assert!(matches!(long_phase_run(dir.path(), 1, hours), Err(SampleError::Hours { .. })), "{hours}");
+        }
+    }
 }

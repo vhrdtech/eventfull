@@ -37,6 +37,11 @@ pub enum SampleError {
     },
     /// A series run without a stretch to start it.
     Empty,
+    /// A long run's length outside 0 to [series::LONG_RUN_HOURS_MAX] hours.
+    Hours {
+        /// The hours asked for.
+        hours: f64,
+    },
 }
 
 impl std::fmt::Display for SampleError {
@@ -46,6 +51,9 @@ impl std::fmt::Display for SampleError {
             SampleError::Clock(e) => write!(f, "clock: {e}"),
             SampleError::Store(e) => write!(f, "store: {e}"),
             SampleError::Shape { channels } => write!(f, "{channels} channels: a series track holds at most 65 535"),
+            SampleError::Hours { hours } => {
+                write!(f, "{hours} hours: a long run is above 0 and at most {} hours", series::LONG_RUN_HOURS_MAX)
+            }
             SampleError::Empty => write!(f, "a series run needs a stretch to start"),
         }
     }
@@ -57,7 +65,7 @@ impl std::error::Error for SampleError {
             SampleError::Io(e) => Some(e),
             SampleError::Clock(e) => Some(e),
             SampleError::Store(e) => Some(e),
-            SampleError::Shape { .. } | SampleError::Empty => None,
+            SampleError::Shape { .. } | SampleError::Empty | SampleError::Hours { .. } => None,
         }
     }
 }
