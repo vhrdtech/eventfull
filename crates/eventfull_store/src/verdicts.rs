@@ -24,15 +24,18 @@
 //! bytes that went bad after a good read move their verdict forward to failed, and every read answers damage from
 //! then on.
 //!
-//! A run's verdicts are of the piece files they were read from. A reader opened on a run's folder takes its
-//! files as they are (device, inode, size and change time of each piece file): while those files are there, grown
-//! or renamed, every reader shares one generation of the run's verdicts and entry marks, its writer's and followers'
-//! included. Once one is gone, replaced or written again in place, the next reader opened starts a new generation,
-//! unverified, and a store closes the old files it kept open: a run restored from a
-//! backup, or replaced by another recording of the same id, is read as it is now. A reader opened before keeps the
-//! generation of the files it read: it judges other bytes. Bit rot changes bytes and not the change time, so a check
-//! finds the same generation's chunk bad. A file put back byte for byte with its old size and change time can't be
-//! told from the one read: [VerdictTable::forget] is how an application says it restored the run.
+//! A run's verdicts are of the piece files they were read from. A reader opened on a run's folder takes its files as
+//! they are (device, inode, size and change time of each piece file): while those files are there, an unfinished piece
+//! written on, renamed when finished, every reader shares one generation of the run's verdicts and entry marks, its
+//! writer's and followers' included. Once one is gone, replaced, or written again in place (a finished piece of another
+//! size or change time), the next reader opened starts a new generation, unverified, and a store closes the old files
+//! it kept open: a run restored from a backup, or replaced by another recording of the same id, is read as it is now. A
+//! reader opened before keeps the generation of the files it read, and the entries of their index: a chunk it hasn't
+//! read yet, read from the new bytes against its old entry, answers damage, never items of the other recording. A
+//! change time moved alone (a touch) starts a new generation too: until the chunks are read again, a reader of it
+//! counts unread what an older reader still calls damaged. Bit rot changes bytes and not the change time, so a check
+//! finds the same generation's chunk bad. A file put back byte for byte with its old size and change time can't be told
+//! from the one read: [VerdictTable::forget] is how an application says it restored the run.
 //!
 //! A verdict judges a chunk's bytes against its entry in the index: the readers of one generation of a run's files read
 //! one index. Two readers of a run on one backing hold the same entries, the writer's own while it writes and the index
@@ -192,12 +195,14 @@ impl FileKey {
     }
 }
 
-/// A piece file as a chain's verdicts know it: which file, and its size and change time when last looked at.
+/// A piece file as a chain's verdicts know it: which file, its size and change time when last looked at, and
+/// whether it was unfinished then (its partial name), the only piece that still grows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PieceId {
     key: FileKey,
     size_bytes: u64,
     modified: Option<std::time::SystemTime>,
+    unfinished: bool,
 }
 
 impl PieceId {
@@ -208,6 +213,7 @@ impl PieceId {
             key: FileKey::of(path, &m)?,
             size_bytes: m.len(),
             modified: m.modified().ok(),
+            unfinished: path.extension().is_some_and(|e| e == "partial"),
         })
     }
 
@@ -216,10 +222,12 @@ impl PieceId {
         FileKey::of(path, m).is_some_and(|k| k == self.key)
     }
 
-    /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, longer, or as
-    /// long and unchanged since.
+    /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and
+    /// unchanged since, or written on (as long or longer) when it was unfinished. A finished piece doesn't grow: one longer than it was is a
+    /// file written again in place (a restore over a piece damage cut short).
     fn grown_to(&self, now: &PieceId) -> bool {
-        self.key == now.key && (now.size_bytes > self.size_bytes || (now.size_bytes == self.size_bytes && now.modified == self.modified))
+        let same = now.size_bytes == self.size_bytes && now.modified == self.modified;
+        self.key == now.key && (same || (self.unfinished && now.size_bytes >= self.size_bytes))
     }
 }
 

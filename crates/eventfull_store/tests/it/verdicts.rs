@@ -382,3 +382,29 @@ fn a_piece_written_again_in_place_is_read_anew_and_forget_says_so() {
     put_back(was + std::time::Duration::from_secs(2));
     assert_eq!(get(&s.read_run(id).expect("read"), first + 5), Ok(true), "written again since");
 }
+
+/// G1: damage that also cut a finished piece short, then the good piece written back in place (the same inode,
+/// longer than the cut one): the store and a reader alone read the good bytes. Fails with a longer finished piece
+/// taken as grown whatever its change time.
+#[test]
+fn a_piece_put_back_in_place_after_a_cut_is_read_anew() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let id = write(&s, 12);
+    let c = s.read_run(id).expect("read").events.chunks(track_id())[3];
+    let dir = eventfull_store::layout::RunDir::new(&s.roots().runs, id);
+    let piece = eventfull_store::layout::piece_files(&dir.events()).expect("pieces")[c.piece].clone();
+    let whole = std::fs::read(&piece).expect("piece");
+    let mut bad = whole.clone();
+    bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+    bad.truncate(whole.len() - 100);
+    std::fs::write(&piece, &bad).expect("write");
+    assert_eq!(get(&s.read_run(id).expect("read"), c.first_item + 5), Err(()));
+    std::fs::write(&piece, &whole).expect("put back in place");
+    assert_eq!(get(&s.read_run(id).expect("read"), c.first_item + 5), Ok(true), "the store");
+    assert_eq!(
+        get(&RunReader::open(&dir, ReadMode::Prefix).expect("open"), c.first_item + 5),
+        Ok(true),
+        "a reader alone"
+    );
+}

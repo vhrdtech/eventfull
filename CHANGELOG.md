@@ -39,6 +39,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventReads::count` returns `EventCount` and gives known damage like `node`; breaks callers using its `u64` (CORE-79).
 - Iterators look at a held chunk's verdict before each item, `scan` each batch, the cursor every 128 items (CORE-79).
 - Verdicts belong to the piece files read: replaced or rewritten files start unverified; open stale files close (CORE-79).
+- Only an unfinished piece may grow within a generation: a finished piece of another size starts unverified (CORE-79).
 - A run root's verdict table goes once its path names another folder or none (CORE-79).
 - `EventReads::verify` over a snapshot leaves the chunk cache as it was (CORE-79).
 - `items()` and column reads no longer build the chunk directory's leaf nodes (CORE-79).

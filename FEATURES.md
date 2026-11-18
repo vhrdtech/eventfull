@@ -444,8 +444,9 @@ the note says so.
   Prefix and `RunFollower::new` alone too), snapshot and opened run, across a live run's hand-over to its files; a
   salvaging reader and a `ChainReader` of bytes keep a table of their own. Verdicts are of the piece files read: a
   reader takes each piece file's device, inode, size and change time at open, and files replaced, gone or written again
-  in place start a new generation of verdicts and marks, unverified, the store's stale open files closed
-  (`VerdictTable::generation`, `OpenFiles::look`); a reader opened before keeps its own, and `VerdictTable::forget` is
+  in place (only an unfinished piece may grow) start a new generation of verdicts and marks, unverified, the store's
+  stale open files closed (`VerdictTable::generation`, `OpenFiles::look`); a reader opened before keeps its own and its
+  old entries (a chunk it hasn't read answers damage, never the other recording's items), and `VerdictTable::forget` is
   public for a restore byte for byte. The readers of one generation read one index: a verdict keeps the entry it was
   first judged by, and a reader whose entry differs is refused (`Refused::EntriesDiffer`). A copy that fails is let go
   (`check::Keep`: a verify keeps no copy) and the piece read once more; a read not made is no damage. A failing check
