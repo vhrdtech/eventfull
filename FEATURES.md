@@ -253,7 +253,15 @@ the note says so.
   (`crates/eventfull_store/src/read/series_summaries.rs`). Tested: every node of every level equals a naive model
   of its samples, in own and shared chains across cuts; a read of the last minute and of 10 h at 100 Hz return
   nodes and blocks of the same order (`tests/it/fixed_rate.rs`). For any element, f32 included; tpm_mesh_dash's
-  load history (APP-23 there; tpm P2555 `#7oct-1749`) is a series track. Related: CORE-23, TL-20.
+  load history (APP-23 there; tpm P2555 `#7oct-1749`) is a series track. Related: CORE-23, TL-20. A reader keeps
+  the summary blocks it read decoded, up to `SERIES_BLOCKS_KEPT` (32 MiB), and `SeriesReads::visit` hands out
+  nodes borrowed from them; `series_columns` folds the nodes of the level a column holds into columns on that
+  level's node grid, a power-of-two count of nodes wide (up to twice the columns asked), each the exact fold of the
+  samples it names, unmoved by a pan and nested across zooms (`read/series_columns.rs`,
+  P2555#19nov-0130). Summary blocks have verdicts in the run root's table, checked before a kept copy and by verify. 64 Mi frames of 3 i16 channels, 1600 columns: 0.16 to 0.42 ms
+  at 1 to 1/100 of the run, from 2.0 to 6.5 ms. Tested: `series_verdicts.rs` (a kept block reads no file, a block
+  gone bad is bad for every reader, one wrong read is no damage, columns are exact folds on a grid that does not move
+  and nests, a rescaled series).
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
   `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;

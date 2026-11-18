@@ -5,6 +5,9 @@
 //! symlink or a bind mount to it shares its table. A salvaging reader and a reader of pieces given as bytes keep a
 //! table of their own.
 //!
+//! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
+//! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out.
+//!
 //! A verdict belongs to the stored bytes of one backing of a chunk ([Backing]): its piece file, or a piece in memory
 //! that is the only copy. It is keyed by run, track, the chunk's first item and the backing; a mirror of the bytes
 //! would be another backing with verdicts of its own. A copy of the bytes a cache holds has none: a cached copy that
@@ -158,12 +161,20 @@ impl ChunkVerdict {
     }
 }
 
+/// Which blocks of a track a set of verdicts judges: its chunks, or its summary blocks of one level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Blocks {
+    Chunks,
+    Summaries(u8),
+}
+
 /// A track of a run, as the table keys its verdicts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct TrackKey {
     run: RunId,
     track: TrackId,
     backing: Backing,
+    blocks: Blocks,
     /// The generation of the piece files the verdicts are of, see [VerdictTable::generation]
     generation: u64,
 }
@@ -323,7 +334,24 @@ impl VerdictTable {
 
     /// The verdicts of track `track` of run `run`, primary backing, files of generation `generation`.
     pub(crate) fn track_in(&self, run: RunId, generation: u64, track: TrackId) -> Arc<TrackVerdicts> {
-        let key = TrackKey { run, track, backing: Backing::PRIMARY, generation };
+        self.verdicts_of(TrackKey {
+            run,
+            track,
+            backing: Backing::PRIMARY,
+            blocks: Blocks::Chunks,
+            generation,
+        })
+    }
+
+    /// The verdicts of the summary blocks of `level` of series track `track` of run `run`, primary backing, files of
+    /// generation `generation`, by each block's first sample: summary blocks are data a read checks as it checks
+    /// chunks, and a block found bad is bad for every reader. They are not chunk verdicts: [Self::run] leaves them out.
+    pub(crate) fn summaries_in(&self, run: RunId, generation: u64, track: TrackId, level: u8) -> Arc<TrackVerdicts> {
+        let blocks = Blocks::Summaries(level);
+        self.verdicts_of(TrackKey { run, track, backing: Backing::PRIMARY, blocks, generation })
+    }
+
+    fn verdicts_of(&self, key: TrackKey) -> Arc<TrackVerdicts> {
         let mut t = self.lock();
         Arc::clone(t.entry(key).or_insert_with(|| {
             Arc::new(TrackVerdicts {
@@ -338,9 +366,22 @@ impl VerdictTable {
     /// The verdicts known of run `run`'s chunks, of the files last opened, unverified ones left out, by track, first
     /// item and backing.
     pub fn run(&self, run: RunId) -> Vec<ChunkVerdict> {
-        let range = TrackKey { run, track: TrackId(0), backing: Backing(0), generation: 0 }..;
+        let range = TrackKey {
+            run,
+            track: TrackId(0),
+            backing: Backing(0),
+            blocks: Blocks::Chunks,
+            generation: 0,
+        }..;
         let mut held: Vec<(TrackKey, Arc<TrackVerdicts>)> = Vec::new();
-        for (k, v) in self.lock().range(range).take_while(|(k, _)| k.run == run) {
+        let chunks = self
+            .lock()
+            .range(range)
+            .take_while(|(k, _)| k.run == run)
+            .filter(|(k, _)| k.blocks == Blocks::Chunks)
+            .map(|(k, v)| (*k, Arc::clone(v)))
+            .collect::<Vec<_>>();
+        for (k, v) in &chunks {
             match held.last_mut() {
                 // a later generation of the track's files: the earlier one's verdicts are of files replaced since
                 Some((l, lv)) if (l.track, l.backing) == (k.track, k.backing) => (*l, *lv) = (*k, Arc::clone(v)),

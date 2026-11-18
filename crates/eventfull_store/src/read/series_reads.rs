@@ -19,8 +19,8 @@ use ww_tape::Sample;
 
 use super::directory::Directory;
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
-use super::series_summaries::SummaryRead;
-use super::{ChainReader, ChunkChecks, ReadMode, SamplesRead, Verified};
+use super::series_summaries::{NodeView, SummaryRead};
+use super::{ChainReader, ChunkChecks, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
 use crate::verdicts::{Answer, Verdict};
@@ -43,6 +43,16 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             salvage: chain.mode == ReadMode::Salvage,
             checks: ChunkChecks::default(),
         }
+    }
+
+    /// The chain read.
+    pub(super) fn chain(&self) -> &'a ChainReader<P> {
+        self.chain
+    }
+
+    /// The track read.
+    pub(super) fn track(&self) -> TrackId {
+        self.track
     }
 
     /// These reads checking the chunks under a summary as `checks` says.
@@ -68,7 +78,15 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// uncovered parts tile the range, up to a stop. Chunks of the range under the nodes no read checked yet are
     /// counted in [SummaryRead::unread], or checked first in [ChunkChecks::Strict].
     pub fn summaries(&self, level: u8, range: Range<u64>) -> Result<SummaryRead, StoreError> {
-        let mut read = self.chain.stored_series_summaries(self.track, level, range.clone())?;
+        let mut nodes = Vec::new();
+        let mut read = self.visit(level, range, |n| nodes.push(n.to_node()))?;
+        read.nodes = nodes;
+        Ok(read)
+    }
+
+    /// [Self::summaries] with each node handed to `f` in sample order, borrowed from the summary block the reader
+    /// keeps, instead of collected: the read's [SummaryRead::nodes] stay empty, all else is the same.
+    pub fn visit(&self, level: u8, range: Range<u64>, mut f: impl FnMut(&NodeView<'_>)) -> Result<SummaryRead, StoreError> {
         let chunks = self.chunks_in(&range);
         if self.checks == ChunkChecks::Strict {
             self.check_unverified(chunks.clone())?;
@@ -77,17 +95,19 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         }
         let answer = |ci: usize| self.dir.answer(ci, self.salvage);
         let mut end = range.end;
+        let mut stopped = None;
+        let mut skipped = Vec::new();
         match self.salvage {
             false => {
                 if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
                     let e = self.dir.entry(ci).expect("ci names a chunk");
                     end = e.first_item.max(range.start);
-                    read.stopped.get_or_insert(e.at);
+                    stopped = Some(e.at);
                 }
             }
             true => {
-                let skipped = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
-                read.skipped.extend(skipped.map(|ci| self.dir.entry(ci).expect("ci names a chunk").at));
+                let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
+                skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").at));
             }
         }
         let any_bad = self.dir.verdicts().any_bad();
@@ -101,22 +121,32 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             let good = !any_bad || under.clone().all(|ci| !self.dir.verdict(ci).is_bad());
             good && (!self.salvage || self.held(under, span))
         };
-        let mut lost = cut(&read.uncovered, end..u64::MAX);
-        read.nodes.retain(|n| {
+        let mut lost = Vec::new();
+        // the parts of the range under the nodes given, joined as they come in sample order, and their unread chunks
+        let mut under = Unread::default();
+        let visit = self.chain.visit_series_nodes(self.track, level, range.clone(), |n| {
             let span = n.first_item..n.first_item.saturating_add(n.items);
             let part = span.start.max(range.start)..span.end.min(end);
             if part.is_empty() {
-                return false;
+                return;
             }
-            let keep = holds(&span);
-            if !keep {
+            if !holds(&span) {
                 lost.push(part);
+                return;
             }
-            keep
-        });
-        read.uncovered = joined(lost);
-        read.unread = self.unread_under(&read, &(range.start..end));
-        Ok(read)
+            under.add(self, part);
+            f(n);
+        })?;
+        lost.extend(cut(&visit.uncovered, end..u64::MAX));
+        skipped.splice(0..0, visit.skipped);
+        Ok(SummaryRead {
+            nodes: Vec::new(),
+            uncovered: joined(lost),
+            blocks: visit.blocks,
+            skipped,
+            stopped: visit.stopped.or(stopped),
+            unread: under.done(self),
+        })
     }
 
     /// Check now the blocks of the chunks holding samples `range`, as [EventReads::verify](super::EventReads::verify)
@@ -135,10 +165,14 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             }
         }
         self.chain.series_read_to(self.track, range.end)?;
-        let damaged = chunks
+        let mut damaged: Vec<Damage> = chunks
             .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage)
             .map(|ci| self.dir.entry(ci).expect("ci names a chunk").at)
             .collect();
+        // the summary blocks over the range are data too: read again and checked now, what was found shared
+        for (level, r) in self.chain.series_blocks_in(self.track, &range) {
+            damaged.extend(self.chain.check_series_block(self.track, &r, level)?);
+        }
         Ok(Verified { checked, damaged })
     }
 
@@ -180,25 +214,6 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         next >= span.end
     }
 
-    /// Chunks of `range` under the nodes of `read` whose verdict is still unverified, each once.
-    fn unread_under(&self, read: &SummaryRead, range: &Range<u64>) -> u32 {
-        let mut unread = 0;
-        let mut past = 0;
-        let spans = read
-            .nodes
-            .iter()
-            .map(|n| n.first_item.max(range.start)..n.first_item.saturating_add(n.items).min(range.end));
-        for run in joined(spans.collect()) {
-            let chunks = self.chunks_in(&run);
-            let from = chunks.start.max(past);
-            if from < chunks.end {
-                unread += self.dir.unverified(from..chunks.end);
-            }
-            past = past.max(chunks.end);
-        }
-        u32::try_from(unread).unwrap_or(u32::MAX)
-    }
-
     /// Check each chunk of `chunks` no read checked yet, and in a salvaging read each one failed that no salvage
     /// tried.
     fn check_unverified(&self, chunks: Range<usize>) -> Result<(), StoreError> {
@@ -234,6 +249,48 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         let last = self.dir.ending_after(range.end - 1);
         let past = last + usize::from(self.dir.entry(last).is_some_and(|e| e.first_item < range.end));
         first..past.max(first)
+    }
+}
+
+/// The chunks under the parts of a range a read's nodes cover, given in order, whose verdict is still unverified,
+/// each counted once.
+#[derive(Default)]
+struct Unread {
+    /// The parts given so far that touch, joined, not yet counted
+    run: Option<Range<u64>>,
+    /// Past the last chunk counted
+    past: usize,
+    unread: usize,
+}
+
+impl Unread {
+    /// Add `part`, which starts at or after the parts added before.
+    fn add<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>, part: Range<u64>) {
+        match &mut self.run {
+            Some(run) if part.start <= run.end => run.end = run.end.max(part.end),
+            _ => {
+                self.count(reads);
+                self.run = Some(part);
+            }
+        }
+    }
+
+    /// Count the chunks of the run held.
+    fn count<P: PieceSources>(&mut self, reads: &SeriesReads<'_, P>) {
+        if let Some(run) = self.run.take() {
+            let chunks = reads.chunks_in(&run);
+            let from = chunks.start.max(self.past);
+            if from < chunks.end {
+                self.unread += reads.dir.unverified(from..chunks.end);
+            }
+            self.past = self.past.max(chunks.end);
+        }
+    }
+
+    /// The chunks counted, all parts added.
+    fn done<P: PieceSources>(mut self, reads: &SeriesReads<'_, P>) -> u32 {
+        self.count(reads);
+        u32::try_from(self.unread).unwrap_or(u32::MAX)
     }
 }
 

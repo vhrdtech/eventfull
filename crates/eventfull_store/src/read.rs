@@ -47,6 +47,7 @@ mod events;
 mod pyramid;
 mod residency;
 mod segments;
+mod series_columns;
 mod series_reads;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
@@ -61,8 +62,9 @@ pub use events::{
 pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
+pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
-pub use series_summaries::{SummaryNode, SummaryRead};
+pub use series_summaries::{NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -186,6 +188,8 @@ pub struct ChainReader<P: PieceSources> {
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
+    /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
+    series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Where the chunks' verdicts are kept, the run they are kept as, and the generation of its files read
     verdicts: Arc<VerdictTable>,
     run: RunId,
@@ -303,6 +307,7 @@ impl<P: PieceSources> ChainReader<P> {
             unread: Vec::new(),
             timelines: Mutex::default(),
             directories: Mutex::default(),
+            series_blocks: Mutex::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,

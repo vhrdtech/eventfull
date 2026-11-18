@@ -10,6 +10,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `SeriesReads::columns` and `ChainReader::series_columns` fold summary nodes into columns on the level's node grid (CORE-50).
+- `SeriesReads::visit` hands out summary nodes as `NodeView`, borrowed, no allocation per node (CORE-50).
+
+### Changed
+
+- Readers keep series summary blocks decoded, up to `SERIES_BLOCKS_KEPT`: repeated summary reads read no file (CORE-50).
+- Series summary blocks have verdicts in the run root's table; `SeriesReads::verify` checks them too (CORE-50).
+
 ## [0.12.21] - 2026-11-19
 
 ### Fixed

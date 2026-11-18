@@ -12,6 +12,8 @@
 //! - segments: `EventReads::segments` of 10 M items at windows that give 160 and 1600 segments per frame.
 //! - zoom: `EventReads::segments` of a 10 M item busy bus at 1, 1/100 and 1/10 000 of the run, 1600 columns.
 //! - residency: `EventReads::residency` of 10 M items in 160 and 1600 columns, and `residency_version`.
+//! - series: `series_summaries` and `series_columns` of a three-channel series of 64 Mi frames at 1, 1/10 and
+//!   1/100 of it, 1600 columns.
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
 
@@ -675,10 +677,75 @@ fn timeline(scratch: &str) -> Res<()> {
     Ok(())
 }
 
+/// Frames of a three-channel i16 series in [series], about 23 min at 48 kHz.
+const SERIES_FRAMES: usize = 64 << 20;
+/// Columns a series frame asks for.
+const SERIES_COLUMNS: u64 = 1600;
+
+/// Summary reads of a three-channel i16 series in its own chain, level-0 nodes of 64 frames: at 1, 1/10 and 1/100 of
+/// the run, the nodes of the level a column holds, with the reader kept between frames.
+fn series(scratch: &str) -> Res<()> {
+    use crate::series_ingest::{def, noise_i16, record};
+    use eventfull_store::{RunReader, RunWriter, SeriesChain};
+    use ww_tape::{Codec, Element, SampleShape};
+    let dir = tempfile::tempdir_in(scratch)?;
+    let mut track = def(SampleShape::new(Element::I16, 3), true);
+    if let TrackKindOwned::Series(s) = &mut track.kind
+        && let Some(spec) = &mut s.summaries
+    {
+        spec.base_shift = 6;
+    }
+    let id = eventfull_store::describe::track_def_id(&track);
+    let mut w = RunWriter::create(dir.path(), &record(3), RunOptions::deterministic())?;
+    w.add_clock(&Clock::with_tick_resolution(
+        ClockKey(1),
+        ClockOrigin::Boot,
+        Rate::new(Magnitude::pow10(9)),
+        "host".into(),
+    )?)?;
+    let mut s = w.add_series_track(&track, Tick(0), Some(Codec::RAW), SeriesChain::Own)?;
+    let batch = noise_i16(3 << 16);
+    for _ in 0..SERIES_FRAMES / (1 << 16) {
+        s.push_samples(&batch)?;
+    }
+    drop(s);
+    let done = w.finish()?;
+    let r = RunReader::open(&done.dir, ReadMode::Prefix)?;
+    let chain = r.chain_of(id);
+    println!("== series summaries of {SERIES_FRAMES} frames of 3 i16 channels, {SERIES_COLUMNS} columns, reader kept");
+    for zoom in [1u64, 10, 100] {
+        let len = SERIES_FRAMES as u64 / zoom;
+        let from = if zoom == 1 { 0 } else { SERIES_FRAMES as u64 / 3 };
+        let range = from..from + len;
+        let Some(level) = chain.series_level(id, len / SERIES_COLUMNS)? else {
+            println!(" 1/{zoom:<4} no level holds a column");
+            continue;
+        };
+        let nodes = chain.series_summaries(id, level, range.clone())?.nodes.len();
+        let (ns, best) = timed(FRAMES, || Ok(chain.series_summaries(id, level, range.clone())?.nodes.len() as u64))?;
+        let (cols_ns, cols_best) = timed(FRAMES, || {
+            Ok(chain
+                .series_columns(id, range.clone(), SERIES_COLUMNS as usize)?
+                .stats
+                .iter()
+                .map(|s| s.samples)
+                .sum())
+        })?;
+        println!(
+            " 1/{zoom:<4} level {level}, {nodes:>5} nodes: summaries {:7.3} ms (best {:6.3}), columns {:7.3} ms (best {:6.3})",
+            ns / 1e6,
+            best / 1e6,
+            cols_ns / 1e6,
+            cols_best / 1e6
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let only = std::env::var("CASE").ok();
     type Case = fn(&str) -> Res<()>;
-    let cases: [(&str, Case); 9] = [
+    let cases: [(&str, Case); 10] = [
         ("newest", newest),
         ("sealed20", sealed_20),
         ("iter", iter_past_budget),
@@ -688,6 +755,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         ("segments", segments),
         ("zoom", zoom),
         ("residency", residency),
+        ("series", series),
     ];
     for (name, f) in cases {
         if only.as_deref().is_none_or(|o| o == name) {

@@ -981,3 +981,302 @@ mod every_shape {
         }
     }
 }
+
+/// A summary block read once is kept decoded by the reader: the same read again, and columns over it, read no byte
+/// of the pieces and give the same nodes. Fails when each read reads its blocks again.
+#[test]
+fn a_kept_summary_block_reads_no_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 31);
+    let files = &done.series[&id(&volts())];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let watched = Arc::new(Mutex::new(Vec::new()));
+    let counted = Counted {
+        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        chunks: Arc::clone(&watched),
+        reads: Arc::clone(&reads),
+    };
+    let reader = ChainReader::open(counted, ReadMode::Prefix).expect("open");
+    let series = reader.series_reads(id(&volts())).expect("a series");
+    let first: Vec<_> = (0..2).map(|l| series.summaries(l, 0..SAMPLES as u64).expect("summaries")).collect();
+    // every byte of every piece watched from here on
+    *watched.lock().expect("no panic holds it") = files.iter().enumerate().map(|(s, _)| (s, 0..u64::MAX)).collect();
+    for (l, was) in (0..2).zip(&first) {
+        // NaN statistics are no equal values: the reads compare by what they print
+        let again = series.summaries(l, 0..SAMPLES as u64).expect("summaries");
+        assert_eq!(format!("{again:?}"), format!("{was:?}"), "level {l}");
+    }
+    series.columns(0..SAMPLES as u64, 6).expect("columns");
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "reads of the pieces after the first summaries");
+}
+
+/// A run of [volts] whose scale goes to micro after `rescale_at` samples, [SAMPLES] in all; no rescale for None.
+fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunFinished {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    let mut w = common::start(root, seed, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    let wave = wave_i32(SAMPLES, 1);
+    let at = rescale_at.unwrap_or(SAMPLES);
+    for part in wave[..at].chunks(700) {
+        w.push_samples(10, part).expect("samples");
+    }
+    if at < SAMPLES {
+        w.series_rescale(10, Magnitude::pow10(-6)).expect("rescale");
+        for part in wave[at..].chunks(700) {
+            w.push_samples(10, part).expect("samples");
+        }
+    }
+    w.finish().expect("finish")
+}
+
+/// Columns of the volts run over `range` in `columns`, as their values print: what a pan must keep.
+fn columns_of(r: &RunReader, range: Range<u64>, columns: usize) -> eventfull_store::SeriesColumns {
+    chain(r).series_columns(id(&volts()), range, columns).expect("columns")
+}
+
+/// Every column is the exact fold of the samples it says it holds, a rescaled stretch at its own scale, and lies on
+/// the level's node grid whatever the range asked: sliding the range changes which columns come back, never a
+/// column's values or samples. Fails when a column takes part of a node, or a column's place follows the range.
+#[test]
+fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
+    for (seed, rescale_at) in [(43u64, None), (47, Some(3333))] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write_scaled(root.path(), seed, rescale_at);
+        let r = open(&done, ReadMode::Prefix);
+        let scale_of = |i: u64| if rescale_at.is_some_and(|at| i >= at as u64) { 1e-6 } else { 1.0 };
+        let samples = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
+        let value = |i: u64| -> f64 {
+            let run = samples
+                .runs
+                .iter()
+                .find(|run| (run.first_index..run.first_index + run.values.len() as u64).contains(&i));
+            let run = run.expect("a run holds the sample");
+            f64::from(run.values[(i - run.first_index) as usize]) * scale_of(i)
+        };
+        for (range, columns) in [(0..SAMPLES as u64, 5), (0..SAMPLES as u64, 60), (777..4321, 9), (130..5000, 70)] {
+            let got = columns_of(&r, range.clone(), columns);
+            let Some(_) = got.level else { continue };
+            assert_eq!(got.width % 64, 0, "a whole number of level-0 nodes");
+            assert_eq!(got.range.start % got.width, 0, "the grid counts from sample 0");
+            assert!(got.range.start <= range.start && range.end <= got.range.end, "{range:?}: {:?}", got.range);
+            for j in 0..got.columns {
+                let span = got.spans[j].clone();
+                let Some(c) = got.get(j, 0) else { continue };
+                assert_eq!(c.samples, span.end - span.start, "{range:?} column {j}");
+                if span.is_empty() {
+                    continue;
+                }
+                let (mut min, mut max, mut sum) = (f64::INFINITY, f64::NEG_INFINITY, 0.0);
+                for i in span.clone() {
+                    let v = value(i);
+                    (min, max, sum) = (min.min(v), max.max(v), sum + v);
+                }
+                assert_eq!((c.min[0], c.max[0]), (min, max), "rescale {rescale_at:?}, {range:?} column {j} {span:?}");
+                assert!(
+                    (c.sum[0] - sum).abs() <= 1e-9 * sum.abs().max(1.0),
+                    "{range:?} column {j}: {} against {sum}",
+                    c.sum[0]
+                );
+            }
+            // a pan: the columns both answers hold are the same columns
+            for shift in [1u64, 63, 64, 1000] {
+                let moved = columns_of(&r, range.start + shift..range.end + shift, columns);
+                assert_eq!(moved.width, got.width, "the level follows the samples per column alone");
+                for j in 0..got.columns {
+                    let at = got.column_range(j).start;
+                    let Some(k) = (0..moved.columns).find(|k| moved.column_range(*k).start == at) else {
+                        continue;
+                    };
+                    let pair = |c: &eventfull_store::SeriesColumns, j: usize| format!("{:?} {:?}", c.spans[j], c.get(j, 0));
+                    assert_eq!(pair(&moved, k), pair(&got, j), "{range:?} moved {shift}: column at {at}");
+                }
+            }
+        }
+    }
+}
+
+/// Flip a byte in the middle of every summary block of the run, keeping the files' change time as bit rot does.
+fn rot_summaries(done: &RunFinished) {
+    let r = open(done, ReadMode::Prefix);
+    let blocks = chain(&r).series_blocks_in(id(&volts()), &(0..SAMPLES as u64));
+    assert!(!blocks.is_empty(), "summary blocks");
+    for (_, b) in blocks {
+        let at = chain(&r).pieces()[b.piece];
+        let path = &done.series[&id(&volts())][at.source].path;
+        let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
+        let mut bytes = std::fs::read(path).expect("piece");
+        bytes[(b.offset + u64::from(b.len) / 2) as usize] ^= 0x10;
+        std::fs::write(path, bytes).expect("write");
+        std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
+    }
+}
+
+/// A summary block that goes bad after a reader kept it is found by a verify of that reader, or by any other
+/// reader's read, and from then on every reader of the run root answers it bad: the kept copy is dropped, nodes over
+/// it stop the read. Fails when a kept block is served unchecked.
+#[test]
+fn a_summary_block_gone_bad_after_a_good_read_is_bad_for_every_reader() {
+    let all = 0..SAMPLES as u64;
+    let level1 = |r: &RunReader| summ(r, 1, all.clone(), ChunkChecks::Overview);
+    for verify_first in [true, false] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write(root.path(), 41);
+        let a = open(&done, ReadMode::Prefix);
+        assert!(!level1(&a).nodes.is_empty() && level1(&a).stopped.is_none(), "a good read first");
+        rot_summaries(&done);
+        let b = open(&done, ReadMode::Prefix);
+        let found = match verify_first {
+            true => chain(&a).series_reads(id(&volts())).expect("a series").verify(all.clone()).expect("verify").damaged,
+            false => level1(&b).stopped.into_iter().collect(),
+        };
+        assert!(!found.is_empty(), "verify first {verify_first}: the rot found");
+        let (ra, rb) = (level1(&a), level1(&b));
+        assert!(ra.stopped.is_some() && ra.nodes.is_empty(), "verify first {verify_first}: {ra:?}");
+        assert_eq!(format!("{ra:?}"), format!("{rb:?}"), "verify first {verify_first}: both readers");
+        let cols = chain(&a).series_columns(id(&volts()), all.clone(), 4).expect("columns");
+        assert!(cols.stats.is_empty() && cols.stopped.is_some(), "verify first {verify_first}: columns {cols:?}");
+    }
+}
+
+/// Pieces in memory whose reads of the ranges in `once` come back with a byte flipped, each the first time only.
+struct FlakyOnce {
+    pieces: Vec<Arc<[u8]>>,
+    once: Watched,
+}
+
+struct OnceSource {
+    bytes: Arc<[u8]>,
+    source: usize,
+    once: Watched,
+}
+
+impl ww_tape::reader::ByteSource for OnceSource {
+    type Error = std::io::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        let from = offset as usize;
+        buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+        let end = offset + buf.len() as u64;
+        let mut once = self.once.lock().expect("no panic holds it");
+        if let Some(k) = once.iter().position(|(s, r)| *s == self.source && r.start >= offset && r.start < end) {
+            let (_, r) = once.remove(k);
+            buf[(r.start - offset) as usize] ^= 0x10;
+        }
+        Ok(())
+    }
+}
+
+impl eventfull_store::PieceSources for FlakyOnce {
+    type Error = std::io::Error;
+    type Source = OnceSource;
+
+    fn count(&self) -> usize {
+        self.pieces.len()
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<OnceSource>, eventfull_store::StoreError> {
+        Ok(Arc::new(OnceSource {
+            bytes: Arc::clone(&self.pieces[i]),
+            source: i,
+            once: Arc::clone(&self.once),
+        }))
+    }
+}
+
+/// A summary block whose first read comes back wrong and whose second read is good is no damage: it is read once
+/// more from its backing before any verdict, as a chunk is. Fails when one bad read records the block failed.
+#[test]
+fn a_summary_block_read_wrong_once_is_no_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 53);
+    let files = &done.series[&id(&volts())];
+    let once = Arc::new(Mutex::new(Vec::new()));
+    let reader = ChainReader::open(
+        FlakyOnce {
+            pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+            once: Arc::clone(&once),
+        },
+        ReadMode::Prefix,
+    )
+    .expect("open");
+    let blocks = reader.series_blocks_in(id(&volts()), &(0..SAMPLES as u64));
+    let pieces = reader.pieces().to_vec();
+    *once.lock().expect("no panic holds it") = blocks
+        .iter()
+        .map(|(_, b)| (pieces[b.piece].source, b.offset + u64::from(b.len) / 2..u64::MAX))
+        .collect();
+    let s = reader
+        .series_reads(id(&volts()))
+        .expect("a series")
+        .summaries(1, 0..SAMPLES as u64)
+        .expect("summaries");
+    assert!(s.stopped.is_none() && !s.nodes.is_empty(), "{s:?}");
+    let v = reader.series_reads(id(&volts())).expect("a series").verify(0..SAMPLES as u64).expect("verify");
+    assert!(v.damaged.is_empty(), "{v:?}");
+}
+
+/// The column grids nest: the columns at twice the width are exactly the pairwise folds of the columns under them,
+/// for any range, so zooming a step moves no column edge. Fails when a width is not a power of two.
+#[test]
+fn coarser_columns_are_folds_of_finer_ones() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 59);
+    let r = open(&done, ReadMode::Prefix);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let mut checked = 0;
+    for _ in 0..60 {
+        let a = next(SAMPLES as u64 - 200);
+        let range = a..a + 200 + next(SAMPLES as u64 - 200 - a);
+        let fine = columns_of(&r, range.clone(), 2 + next(80) as usize);
+        let Some(_) = fine.level else { continue };
+        assert!(fine.width.is_power_of_two(), "{range:?}: width {}", fine.width);
+        // the column count whose width is twice the fine one, if any
+        let Some(coarse) = (1..=fine.columns)
+            .rev()
+            .map(|n| columns_of(&r, range.clone(), n))
+            .find(|c| c.width == 2 * fine.width)
+        else {
+            continue;
+        };
+        for k in 0..coarse.columns {
+            let at = coarse.column_range(k);
+            let under: Vec<usize> = (0..fine.columns).filter(|j| at.contains(&fine.column_range(*j).start)).collect();
+            if under.len() < 2 {
+                continue;
+            }
+            let (Some(a), Some(b), Some(c)) = (fine.get(under[0], 0), fine.get(under[1], 0), coarse.get(k, 0)) else {
+                continue;
+            };
+            let fold = |x: f64, y: f64, f: fn(f64, f64) -> f64| {
+                if x.is_nan() {
+                    y
+                } else if y.is_nan() {
+                    x
+                } else {
+                    f(x, y)
+                }
+            };
+            assert_eq!(c.samples, a.samples + b.samples, "{range:?} column at {at:?}");
+            assert_eq!(
+                (c.min[0], c.max[0]),
+                (fold(a.min[0], b.min[0], f64::min), fold(a.max[0], b.max[0], f64::max)),
+                "{range:?} {at:?}"
+            );
+            assert_eq!(c.sum[0], a.sum[0] + b.sum[0], "{range:?} {at:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 20, "{checked} coarse columns checked");
+}
