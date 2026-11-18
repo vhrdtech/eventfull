@@ -34,11 +34,14 @@ fn every_page_runs_in_both_themes_and_orientations() {
 }
 
 #[test]
-fn every_scale_applies() {
-    for scale in Scale::ALL {
-        let mut h = gallery(Settings { page: "Theme".to_owned(), scale, ..Settings::default() });
-        h.run_steps(3);
-        assert_eq!(h.ctx.pixels_per_point(), scale.zoom_factor(), "{scale:?}");
+fn every_scale_applies_on_every_page() {
+    for entry in entries() {
+        for scale in Scale::ALL {
+            let mut h = gallery(Settings { page: entry.name.to_owned(), scale, ..Settings::default() });
+            h.run_steps(3);
+            assert_eq!(h.ctx.pixels_per_point(), scale.zoom_factor(), "{} {scale:?}", entry.name);
+            assert_eq!(h.state().shown(), Some(entry.name), "{scale:?}");
+        }
     }
 }
 
