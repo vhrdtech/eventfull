@@ -168,14 +168,14 @@ impl ViewState {
         Ok(())
     }
 
-    /// Moves the window by `dx_px` points: a positive move shows later time.
-    pub fn pan_px(&mut self, dx_px: f64, vp: Viewport) -> Result<(), WindowError> {
-        self.set_window(self.window.panned(dx_px / vp.width_px() * self.window.span_s())?)
+    /// Moves the window by `d_along_px` points along the axis: a positive move shows later time.
+    pub fn pan_px(&mut self, d_along_px: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.set_window(self.window.panned(d_along_px / vp.len_px() * self.window.span_s())?)
     }
 
-    /// Zooms in by `factor` (out below 1) about `px` points from the left edge, which stays put.
-    pub fn zoom_about_px(&mut self, px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
-        self.zoom_about_s(self.window.seconds_at_px(px, vp), factor)
+    /// Zooms in by `factor` (out below 1) about `along_px` points along the axis from the start edge, which stays put.
+    pub fn zoom_about_px(&mut self, along_px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
+        self.zoom_about_s(self.window.seconds_at_px(along_px, vp), factor)
     }
 
     /// Zooms in by `factor` (out below 1) about the middle.
@@ -229,12 +229,12 @@ impl ViewState {
         Ok(())
     }
 
-    /// The tick at `px` points from the left edge, rounded by `r`.
-    pub fn tick_at_px(&self, px: f64, vp: Viewport, r: Rounding) -> Result<Tick, WindowError> {
-        self.window.tick_at(&self.clock, self.window.seconds_at_px(px, vp), r)
+    /// The tick at `along_px` points along the axis from the start edge, rounded by `r`.
+    pub fn tick_at_px(&self, along_px: f64, vp: Viewport, r: Rounding) -> Result<Tick, WindowError> {
+        self.window.tick_at(&self.clock, self.window.seconds_at_px(along_px, vp), r)
     }
 
-    /// Points from the left edge at tick `t`.
+    /// Points along the axis from the start edge at tick `t`.
     pub fn px_at_tick(&self, t: Tick, vp: Viewport) -> Result<f64, WindowError> {
         Ok(self.window.px_at_seconds(self.window.seconds_of(&self.clock, t)?, vp))
     }

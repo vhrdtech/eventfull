@@ -28,21 +28,22 @@ impl Default for ViewSettings {
     }
 }
 
-/// The width a view draws its window in, in points: finite and above zero.
+/// The length along the time axis a view draws its window in, in points: finite and above zero. The axis may run
+/// across or down; the view model never names a direction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
-    width_px: f64,
+    len_px: f64,
 }
 
 impl Viewport {
-    /// A viewport `width_px` wide; `None` unless finite and above zero.
-    pub fn new(width_px: f64) -> Option<Viewport> {
-        (width_px.is_finite() && width_px > 0.0).then_some(Viewport { width_px })
+    /// A viewport `len_px` long; `None` unless finite and above zero.
+    pub fn new(len_px: f64) -> Option<Viewport> {
+        (len_px.is_finite() && len_px > 0.0).then_some(Viewport { len_px })
     }
 
-    /// The width in points.
-    pub fn width_px(&self) -> f64 {
-        self.width_px
+    /// The length along the time axis in points.
+    pub fn len_px(&self) -> f64 {
+        self.len_px
     }
 }
 
@@ -112,7 +113,7 @@ impl Window {
         self.anchor.clock
     }
 
-    /// Seconds from the anchor to the left edge.
+    /// Seconds from the anchor to the start edge, where time is earliest.
     pub fn start_s(&self) -> f64 {
         self.start_s
     }
@@ -122,7 +123,7 @@ impl Window {
         self.span_s
     }
 
-    /// Seconds from the anchor to the right edge.
+    /// Seconds from the anchor to the end edge, where time is latest.
     pub fn end_s(&self) -> f64 {
         self.start_s + self.span_s
     }
@@ -132,14 +133,14 @@ impl Window {
         self.start_s + self.span_s / 2.0
     }
 
-    /// Seconds from the anchor at `px` points from the left edge.
-    pub fn seconds_at_px(&self, px: f64, vp: Viewport) -> f64 {
-        self.start_s + px / vp.width_px * self.span_s
+    /// Seconds from the anchor at `along_px` points along the axis from the start edge.
+    pub fn seconds_at_px(&self, along_px: f64, vp: Viewport) -> f64 {
+        self.start_s + along_px / vp.len_px * self.span_s
     }
 
-    /// Points from the left edge at `s` seconds from the anchor.
+    /// Points along the axis from the start edge at `s` seconds from the anchor.
     pub fn px_at_seconds(&self, s: f64, vp: Viewport) -> f64 {
-        (s - self.start_s) / self.span_s * vp.width_px
+        (s - self.start_s) / self.span_s * vp.len_px
     }
 
     /// Seconds from the anchor to `t` of `clock`.

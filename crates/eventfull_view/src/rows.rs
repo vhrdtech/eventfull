@@ -37,8 +37,8 @@ pub enum Entry {
         track: TrackId,
         /// Groups around this row.
         depth: u8,
-        /// Height in points from the layout; none is the widget's default.
-        height: Option<u16>,
+        /// Size across the time axis in points, from the layout; none is the widget's default.
+        across_px: Option<u16>,
     },
 }
 
@@ -195,5 +195,9 @@ impl Cx<'_> {
 }
 
 fn track(t: &TrackInfo, depth: u8, cx: &Cx) -> Entry {
-    Entry::Track { track: t.id, depth, height: cx.def(t.id).and_then(|r| r.height) }
+    Entry::Track {
+        track: t.id,
+        depth,
+        across_px: cx.def(t.id).and_then(|r| r.across_px),
+    }
 }

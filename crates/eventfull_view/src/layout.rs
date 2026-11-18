@@ -31,8 +31,8 @@ pub struct Layout<'i> {
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
 pub struct RowDef {
     pub track: TrackId,
-    /// Height in points; none is the widget's default.
-    pub height: Option<u16>,
+    /// Size across the time axis in points; none is the widget's default.
+    pub across_px: Option<u16>,
     pub hidden: bool,
     /// Kept at the top of its lane group, out of any group.
     pub pinned: bool,
@@ -67,7 +67,7 @@ pub struct Layouts<'i> {
 impl RowDef {
     /// A row with no settings changed.
     pub fn new(track: TrackId) -> RowDef {
-        RowDef { track, height: None, hidden: false, pinned: false }
+        RowDef { track, across_px: None, hidden: false, pinned: false }
     }
 }
 

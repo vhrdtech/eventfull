@@ -20,7 +20,7 @@ fn layout(name: &str) -> LayoutOwned {
     let mut l = LayoutOwned::new(name);
     l.reference = Some(ClockKey(1));
     l.window = Some(span(-5, 1_000_000));
-    l.row_mut(TrackId(3)).height = Some(48);
+    l.row_mut(TrackId(3)).across_px = Some(48);
     l.row_mut(TrackId(1)).hidden = true;
     l.row_mut(TrackId(2)).pinned = true;
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });

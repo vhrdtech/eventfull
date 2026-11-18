@@ -81,7 +81,7 @@ fn input_order_never_changes_rows() {
 #[test]
 fn layout_orders_pins_hides_folds_and_groups() {
     let mut layout = LayoutOwned::new("x");
-    layout.row_mut(TrackId(50)).height = Some(40);
+    layout.row_mut(TrackId(50)).across_px = Some(40);
     layout.row_mut(TrackId(40)).pinned = true;
     layout.row_mut(TrackId(11)).hidden = true;
     layout.groups.push(GroupDefOwned { name: "mine".into(), members: vec![TrackId(20), TrackId(30)] });
@@ -99,7 +99,7 @@ fn layout_orders_pins_hides_folds_and_groups() {
         .lanes
         .first()
         .and_then(|l| l.entries.iter().find(|e| matches!(e, Entry::Track { track: TrackId(50), .. })));
-    assert!(matches!(tx, Some(Entry::Track { height: Some(40), .. })));
+    assert!(matches!(tx, Some(Entry::Track { across_px: Some(40), .. })));
     let rx = rows
         .lanes
         .first()
