@@ -6,8 +6,6 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
 /// The shortest visible span of the default settings, in seconds.
 pub const SPAN_MIN_S_DEFAULT: f64 = 1e-12;
-/// The longest visible span of the default settings, in seconds.
-pub const SPAN_MAX_S_DEFAULT: f64 = 1e9;
 /// How much one zoom step of the default settings scales the span.
 pub const ZOOM_STEP_DEFAULT: f64 = 2.0;
 /// The room a fit of the default settings leaves on each side, as a fraction of the range.
@@ -19,7 +17,7 @@ pub const FIT_MARGIN_MAX: f64 = 0.5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewSettings {
     span_min_s: f64,
-    span_max_s: f64,
+    span_max_s: Option<f64>,
     zoom_step: f64,
     fit_margin: f64,
 }
@@ -55,14 +53,16 @@ impl core::error::Error for SettingsError {}
 
 impl ViewSettings {
     /// Spans from `span_min_s` to `span_max_s` seconds, a zoom step of `zoom_step` and a fit margin of `fit_margin`.
-    pub fn new(span_min_s: f64, span_max_s: f64, zoom_step: f64, fit_margin: f64) -> Result<ViewSettings, SettingsError> {
-        if ![span_min_s, span_max_s, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
+    /// No longest span leaves the reference clock's whole `i64` range as the limit.
+    pub fn new(span_min_s: f64, span_max_s: Option<f64>, zoom_step: f64, fit_margin: f64) -> Result<ViewSettings, SettingsError> {
+        let max = span_max_s.unwrap_or(f64::MAX);
+        if ![span_min_s, max, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
             return Err(SettingsError::NotFinite);
         }
         if span_min_s <= 0.0 {
             return Err(SettingsError::SpanMin);
         }
-        if span_max_s < span_min_s {
+        if max < span_min_s {
             return Err(SettingsError::SpanOrder);
         }
         if zoom_step <= 1.0 {
@@ -79,8 +79,8 @@ impl ViewSettings {
         self.span_min_s
     }
 
-    /// The longest visible span, in seconds.
-    pub fn span_max_s(&self) -> f64 {
+    /// The longest visible span, in seconds; none is the reference clock's whole `i64` range.
+    pub fn span_max_s(&self) -> Option<f64> {
         self.span_max_s
     }
 
@@ -99,7 +99,7 @@ impl Default for ViewSettings {
     fn default() -> ViewSettings {
         ViewSettings {
             span_min_s: SPAN_MIN_S_DEFAULT,
-            span_max_s: SPAN_MAX_S_DEFAULT,
+            span_max_s: None,
             zoom_step: ZOOM_STEP_DEFAULT,
             fit_margin: FIT_MARGIN_DEFAULT,
         }
@@ -240,10 +240,20 @@ impl Window {
     }
 
     /// The ticks of `clock` the window covers, rounded outward.
+    /// The ticks the window covers, rounded outward and cut to the clock's `i64` range.
     pub fn visible(&self, clock: &Clock) -> Result<TickSpan, WindowError> {
-        let start = self.tick_at(clock, self.start_s, Rounding::Floor)?;
-        let end = self.tick_at(clock, self.end_s(), Rounding::Ceil)?;
+        let start = self.tick_at_saturating(clock, self.start_s, Rounding::Floor)?;
+        let end = self.tick_at_saturating(clock, self.end_s(), Rounding::Ceil)?;
         TickSpan::new(start, end).ok_or(WindowError::NotPositive)
+    }
+
+    /// The tick at `s` seconds from the anchor, or the clock's first or last tick when `s` lies past them.
+    fn tick_at_saturating(&self, clock: &Clock, s: f64, r: Rounding) -> Result<Tick, WindowError> {
+        match self.tick_at(clock, s, r) {
+            Err(WindowError::Overflow) if s < 0.0 => Ok(Tick(i64::MIN)),
+            Err(WindowError::Overflow) => Ok(Tick(i64::MAX)),
+            other => other,
+        }
     }
 
     /// The same window with the anchor moved to its start when it sits too far away for f64 offsets.
@@ -283,8 +293,8 @@ impl Window {
     }
 
     /// The window with its span held inside the settings' limits, about its middle.
-    pub(crate) fn limited(&self, settings: &ViewSettings) -> Result<Window, WindowError> {
-        let span = self.span_s.clamp(settings.span_min_s(), settings.span_max_s());
+    pub(crate) fn limited(&self, span_min_s: f64, span_max_s: f64) -> Result<Window, WindowError> {
+        let span = self.span_s.clamp(span_min_s, span_max_s);
         if span == self.span_s {
             return Ok(*self);
         }

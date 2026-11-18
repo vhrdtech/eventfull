@@ -35,7 +35,7 @@ fn span_limits_hold() {
     v.zoom(1e30).expect("zooms");
     assert!(close(v.window().span_s(), v.settings().span_min_s()));
     v.zoom(1e-40).expect("zooms");
-    assert!(close(v.window().span_s(), v.settings().span_max_s()));
+    assert!(close(v.window().span_s(), v.span_max_s()));
 }
 
 #[test]
@@ -101,14 +101,33 @@ fn a_window_narrower_than_f64_resolves_at_its_start_is_refused() {
 #[test]
 fn settings_are_checked_when_made() {
     use eventfull_view::{SettingsError, ViewSettings};
-    assert_eq!(ViewSettings::new(10.0, 1.0, 2.0, 0.05), Err(SettingsError::SpanOrder));
-    assert_eq!(ViewSettings::new(f64::NAN, 1.0, 2.0, 0.05), Err(SettingsError::NotFinite));
-    assert_eq!(ViewSettings::new(0.0, 1.0, 2.0, 0.05), Err(SettingsError::SpanMin));
-    assert_eq!(ViewSettings::new(1e-9, 1.0, 1.0, 0.05), Err(SettingsError::ZoomStep));
-    assert_eq!(ViewSettings::new(1e-9, 1.0, 2.0, -0.6), Err(SettingsError::FitMargin));
-    assert_eq!(ViewSettings::new(1e-9, 1.0, 2.0, 0.5), Err(SettingsError::FitMargin));
-    let ok = ViewSettings::new(1e-9, 10.0, 2.0, 0.0).expect("valid");
+    assert_eq!(ViewSettings::new(10.0, Some(1.0), 2.0, 0.05), Err(SettingsError::SpanOrder));
+    assert_eq!(ViewSettings::new(f64::NAN, Some(1.0), 2.0, 0.05), Err(SettingsError::NotFinite));
+    assert_eq!(ViewSettings::new(0.0, Some(1.0), 2.0, 0.05), Err(SettingsError::SpanMin));
+    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 1.0, 0.05), Err(SettingsError::ZoomStep));
+    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 2.0, -0.6), Err(SettingsError::FitMargin));
+    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 2.0, 0.5), Err(SettingsError::FitMargin));
+    let ok = ViewSettings::new(1e-9, Some(10.0), 2.0, 0.0).expect("valid");
     let mut v = view(0.0, 100.0);
     v.set_settings(ok).expect("applies");
     assert!(close(v.window().span_s(), 10.0));
+}
+
+/// The default limit is the clock's whole range: a hundred years fit, and fits at either end of i64 clip their
+/// margin instead of failing.
+#[test]
+fn fits_reach_the_clock_range() {
+    let y100: i64 = 100 * 36525 * 864 * 1_000_000_000;
+    let mut v = view(0.0, 1.0);
+    v.fit(span(0, y100)).expect("fits");
+    let vis = v.visible().expect("visible");
+    assert!(vis.start() <= Tick(0) && vis.end() >= Tick(y100), "{vis:?}");
+
+    let mut v = view(0.0, 1.0);
+    v.fit(span(i64::MAX - 1_000_000, i64::MAX)).expect("fits at the end");
+    assert_eq!(v.visible().expect("visible").end(), Tick(i64::MAX));
+    v.fit(span(i64::MIN, i64::MIN + 10)).expect("fits at the start");
+    assert_eq!(v.visible().expect("visible").start(), Tick(i64::MIN));
+    v.fit(span(i64::MIN, i64::MAX)).expect("fits everything");
+    assert!(close(v.window().span_s(), v.span_max_s()));
 }

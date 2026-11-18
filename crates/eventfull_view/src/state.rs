@@ -160,7 +160,7 @@ impl ViewState {
         if window.clock() != self.clock.key() {
             return Err(WindowError::ClockMismatch { expected: self.clock.key(), got: window.clock() });
         }
-        let w = window.limited(&self.settings)?.rebased(&self.clock)?;
+        let w = window.limited(self.settings.span_min_s(), self.span_max_s())?.rebased(&self.clock)?;
         self.window = w;
         if !self.pinned {
             self.push(|s| s.window = Some(w));
@@ -192,7 +192,7 @@ impl ViewState {
         if factor <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s(), self.settings.span_max_s());
+        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s(), self.span_max_s());
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
     }
 
@@ -203,7 +203,23 @@ impl ViewState {
         }
         let w = Window::of_ticks(&self.clock, span)?;
         let margin = w.span_s() * self.settings.fit_margin();
-        self.set_window(Window::new(w.anchor(), -margin, w.span_s() + 2.0 * margin)?)
+        let (first_s, last_s) = self.clock_range_s(w.anchor());
+        let start_s = (-margin).max(first_s);
+        let end_s = (w.span_s() + margin).min(last_s);
+        self.set_window(Window::new(w.anchor(), start_s, end_s - start_s)?)
+    }
+
+    /// The longest span the view shows: the settings' limit, at most the reference clock's whole `i64` range.
+    pub fn span_max_s(&self) -> f64 {
+        let (first_s, last_s) = self.clock_range_s(AxisAnchor::new(self.clock.key(), Tick(0)));
+        let range = last_s - first_s;
+        self.settings.span_max_s().map_or(range, |m| m.min(range))
+    }
+
+    /// Seconds from `anchor` to the reference clock's first and last tick.
+    fn clock_range_s(&self, anchor: AxisAnchor) -> (f64, f64) {
+        let at = |t| anchor.seconds(&self.clock, Tick(t)).expect("the anchor is on the view's clock");
+        (at(i64::MIN), at(i64::MAX))
     }
 
     /// Centres the window on `t`, keeping the zoom.
