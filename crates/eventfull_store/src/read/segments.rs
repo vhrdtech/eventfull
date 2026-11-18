@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use eventfull_time::TickSpan;
 
-use super::{EventReads, ItemTimes};
+use super::{EventReads, EventSummary, ItemTimes};
 use crate::error::StoreError;
 
 /// One piece of an events track to draw, see the [module docs](self).
@@ -138,25 +138,28 @@ impl Segments<'_, '_> {
             Some(limit) => reads.lower_bound(limit)?.min(self.past),
             None => self.past,
         };
-        let fits = |k: u64| -> Result<bool, StoreError> { Ok(reads.node(i..k)?.is_some_and(|n| narrow(n.latest_end))) };
+        let fits = |node: Option<EventSummary>| node.filter(|n| narrow(n.latest_end));
         // the longest run from `i` that fits: latest ends only grow as a run does
-        let k = match fits(past)? {
-            true => past,
-            false => {
-                let (mut good, mut bad) = (i + 1, past);
-                while bad - good > 1 {
-                    let mid = good + (bad - good) / 2;
-                    match fits(mid)? {
-                        true => good = mid,
-                        false => bad = mid,
+        let (k, node) = match fits(reads.node(i..past)?) {
+            Some(n) => (past, Some(n)),
+            None => {
+                let (mut good, mut bad) = ((i + 1, None), past);
+                while bad - good.0 > 1 {
+                    let mid = good.0 + (bad - good.0) / 2;
+                    match fits(reads.node(i..mid)?) {
+                        Some(n) => good = (mid, Some(n)),
+                        None => bad = mid,
                     }
                 }
-                good
+                match good {
+                    (k, None) => (k, reads.node(i..k)?),
+                    found => found,
+                }
             }
         };
         self.at = k;
         let count = reads.held_between(i, k);
-        Ok(Some(match (count, reads.node(i..k)?) {
+        Ok(Some(match (count, node) {
             (2.., Some(n)) => Segment::Group {
                 first: i,
                 past: k,

@@ -32,7 +32,7 @@ use ww_tape::BlockKind;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::Payloads;
 use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode};
-use ww_tape::times::EventTimes;
+use ww_tape::times::{Ends, EventTimes};
 
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
@@ -676,7 +676,7 @@ impl<'a> EventReads<'a> {
     /// at or before `t` is passed over by its directory entry, unread.
     pub(super) fn reaching(&self, t: i64, below: u64) -> Result<Vec<ItemTimes>, StoreError> {
         let mut out = Vec::new();
-        for e in &self.dir {
+        for e in &self.dir.entries {
             if e.first_item >= below {
                 break;
             }
@@ -922,10 +922,16 @@ impl<'a> EventReads<'a> {
                 let g_from = g * GROUP;
                 let g_to = (g_from + GROUP).min(t.len());
                 if i == g_from && g_to <= to {
-                    let n = t.decode_group_ends(g, &mut buf);
-                    let latest_end = buf.iter().take(n).copied().max().unwrap_or(i64::MIN);
                     let first = t.start(g_from);
                     let last = t.start(g_to - 1);
+                    // instants end where they start: no ends to decode
+                    let latest_end = match t.ends() {
+                        Ends::Absent => last,
+                        _ => {
+                            let n = t.decode_group_ends(g, &mut buf);
+                            buf.iter().take(n).copied().max().unwrap_or(i64::MIN)
+                        }
+                    };
                     merge(EventNode {
                         first_tick: first,
                         last_tick: last,
