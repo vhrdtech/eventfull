@@ -4,7 +4,7 @@
 
 use crate::axis::Orientation;
 
-use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
+use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, FlagTable, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
 
 /// The group separator of counts: a narrow no-break space.
 const GROUP_SEP: char = '\u{202F}';
@@ -40,19 +40,35 @@ fn compact(n: u64) -> Option<String> {
     Some(format!("{}{text}{suffix}", if rounded { "~" } else { "" }))
 }
 
-/// A group's count texts, longest first: "×23 430", "23 430", "~23k"; for errors "3 errors", "3 err", "3", or
-/// "errors", "err", "!" when the count is not known.
-pub fn count_texts(count: u64, exact: bool, error: bool) -> Vec<String> {
+/// A group's count texts, longest first: "×23 430", "23 430", "~23k".
+pub fn count_texts(count: u64) -> Vec<String> {
     let g = group_digits(count);
-    match (error, exact) {
-        (true, true) => vec![format!("{g} errors"), format!("{g} err"), g],
-        (true, false) => vec!["errors".into(), "err".into(), "!".into()],
-        (false, _) => {
-            let mut v = vec![format!("×{g}"), g];
-            v.extend(compact(count));
-            v
+    let mut v = vec![format!("×{g}"), g];
+    v.extend(compact(count));
+    v
+}
+
+/// An error mark's texts, longest first, from the names of the error bits in its flags. Where its items were read
+/// (`exact`), with their count: "3 errors · CRC, form", "3 errors", "3 err", "3". Else the kinds without a number:
+/// "CRC, form", "2 kinds", "!"; "errors", "err", "!" when no bit has a name.
+pub fn error_texts(count: u64, exact: bool, kinds: &[&str]) -> Vec<String> {
+    let names = kinds.join(", ");
+    let mut v = Vec::new();
+    if exact {
+        let g = group_digits(count);
+        if !kinds.is_empty() {
+            v.push(format!("{g} errors \u{b7} {names}"));
         }
+        v.extend([format!("{g} errors"), format!("{g} err"), g]);
+        return v;
     }
+    match kinds.len() {
+        0 => v.extend(["errors".into(), "err".into()]),
+        1 => v.push(names),
+        k => v.extend([names, format!("{k} kinds")]),
+    }
+    v.push("!".into());
+    v
 }
 
 /// A label's box: along, then across.
@@ -192,9 +208,10 @@ impl Placed {
 }
 
 /// The texts of mark `i`: its decoder's labels for an item alone, its count for a group.
-fn texts(m: &Mark, look: Option<&Vec<String>>) -> (Vec<String>, LabelKind) {
+fn texts(m: &Mark, look: Option<&Vec<String>>, flags: &FlagTable) -> (Vec<String>, LabelKind) {
     match &m.glyph {
-        Glyph::Group(g) => (count_texts(m.count, g.exact, m.severity == Severity::Error), LabelKind::Count),
+        Glyph::Group(g) if m.severity == Severity::Error => (error_texts(m.count, g.exact, &flags.error_names(m.flags)), LabelKind::Count),
+        Glyph::Group(_) => (count_texts(m.count), LabelKind::Count),
         _ => (look.cloned().unwrap_or_default(), LabelKind::Item),
     }
 }
@@ -220,7 +237,7 @@ pub(super) fn place(
     let mut err_placed = Placed::default();
     let mut err_labels = Vec::new();
     for (i, m) in errors.iter().enumerate() {
-        let (texts, kind) = texts(m, looks.get(errors_from + i).and_then(Option::as_ref));
+        let (texts, kind) = texts(m, looks.get(errors_from + i).and_then(Option::as_ref), input.flags);
         // an error's label passes over the normal glyph under it, up to the next one starting after it
         let at = if matches!(m.glyph, Glyph::Instant { .. }) {
             (m.along0 + m.along1) / 2.0
@@ -246,7 +263,7 @@ pub(super) fn place(
     let mut out = Vec::new();
     let mut last_end = f64::NEG_INFINITY;
     for (i, m) in normal.iter().enumerate() {
-        let (texts, kind) = texts(m, looks.get(i).and_then(Option::as_ref));
+        let (texts, kind) = texts(m, looks.get(i).and_then(Option::as_ref), input.flags);
         let free = |b: &Bx, spot: Spot| {
             room.clear(b)
                 && b.a0 >= last_end

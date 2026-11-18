@@ -9,15 +9,20 @@ use std::sync::OnceLock;
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{BOARD_SPAN_S, FLAG_ERROR, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run};
+use eventfull_samples::can::{BOARD_SPAN_S, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler};
-use eventfull_view::events::{EventRow, EventRowInput, FlagMasks, GroupGlyph, ItemLook};
+use eventfull_view::events::{EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph, ItemLook};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-const CAN: FlagMasks = FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING };
+/// The CAN samples' flag bits by name.
+fn can() -> &'static FlagTable {
+    static T: std::sync::OnceLock<FlagTable> = std::sync::OnceLock::new();
+    T.get_or_init(|| FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING }).expect("bits under 32"))
+}
+
 /// The header cell, along a horizontal row and above a vertical one.
 const HEAD_H_PX: f32 = 140.0;
 const HEAD_V_PX: f32 = 40.0;
@@ -109,7 +114,7 @@ fn panel(
         clock,
         orientation: o,
         across_px: f64::from(row_px),
-        masks: CAN,
+        flags: can(),
         glyph,
         labels: true,
         width: &width,

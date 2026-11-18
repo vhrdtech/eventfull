@@ -3,12 +3,12 @@
 
 use std::sync::OnceLock;
 
-use eventfull_samples::can::{FLAG_ERROR, FLAG_WARNING, frame2_run, name};
+use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name};
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, Glyph, GroupGlyph, GroupShape, ItemLook, LabelKind, Mark, SEGMENTS_PER_PX_MAX,
-    Severity, count_texts, group_digits,
+    self, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, ItemLook, LabelKind, Mark,
+    SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -25,7 +25,10 @@ const ROW_PX: f64 = 40.0;
 /// Frame 2's panel, points long.
 const PANEL_PX: f64 = 1320.0;
 
-const CAN: FlagMasks = FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING };
+/// The CAN samples' flag bits by name.
+fn can() -> FlagTable {
+    FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING }).expect("bits under 32")
+}
 
 fn frame2() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
@@ -39,7 +42,7 @@ fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
 }
 
 /// The row of `run` over `axis`.
-fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, masks: FlagMasks) -> EventRow {
+fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, flags: &FlagTable) -> EventRow {
     let reads = run.reads().expect("reads");
     // CAN frames by their payload; items without one by their ordinal
     let look = |ordinal: u64, _flags: u32| {
@@ -62,7 +65,7 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
         clock: run.clock(),
         orientation: o,
         across_px: across,
-        masks,
+        flags,
         glyph,
         labels: true,
         width: &width,
@@ -105,29 +108,33 @@ fn texts(r: &EventRow, severity: Severity) -> Vec<&str> {
     r.labels.iter().filter(|l| l.severity == severity).map(|l| l.text.as_str()).collect()
 }
 
-/// Counts read: "×23 430", "~23k"; errors "3 errors", unknown "errors".
+/// Counts read: "×23 430", "~23k"; errors by the names of their flag bits, with a count only where their items were
+/// read.
 #[test]
 fn count_label_texts() {
     assert_eq!(group_digits(7), "7");
     assert_eq!(group_digits(23_430), "23\u{202F}430");
     assert_eq!(group_digits(1_234_567), "1\u{202F}234\u{202F}567");
-    assert_eq!(count_texts(12, true, false), ["×12", "12"]);
-    assert_eq!(count_texts(23_430, true, false), ["×23\u{202F}430", "23\u{202F}430", "~23k"]);
-    assert_eq!(count_texts(2_340, true, false), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
-    assert_eq!(count_texts(5_000, true, false), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
-    assert_eq!(count_texts(44_000, true, false), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
-    assert_eq!(count_texts(3, true, true), ["3 errors", "3 err", "3"]);
-    assert_eq!(count_texts(30, false, true), ["errors", "err", "!"]);
+    assert_eq!(count_texts(12), ["×12", "12"]);
+    assert_eq!(count_texts(23_430), ["×23\u{202F}430", "23\u{202F}430", "~23k"]);
+    assert_eq!(count_texts(2_340), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
+    assert_eq!(count_texts(5_000), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
+    assert_eq!(count_texts(44_000), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
+    assert_eq!(error_texts(3, true, &["CRC", "form"]), ["3 errors \u{b7} CRC, form", "3 errors", "3 err", "3"]);
+    assert_eq!(error_texts(3, true, &[]), ["3 errors", "3 err", "3"]);
+    assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
+    assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
+    assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
 }
 
 /// Frame 2, zoom 1, 2 min visible: the two busy stretches as two groups with warnings ORed in, the 35 heartbeats
 /// as diamonds, every frame counted in them; the CRC error and the three form errors each marked on their pixel,
-/// their counts unknown at 90 ms a point, so "errors".
+/// named by their flag bits, "CRC" and "form", without a count at 90 ms a point.
 #[test]
 fn frame2_zoom1_whole_run() {
     let run = frame2();
     let a = axis(run.clock(), 0.0, 120.0, PANEL_PX);
-    let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, CAN);
+    let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &can());
     let (normal, errors) = r.marks.split_at(r.errors_from);
     let groups: Vec<_> = normal.iter().filter(|m| matches!(m.glyph, Glyph::Group(_))).collect();
     assert_eq!(groups.len(), 2, "{}", show(&r));
@@ -136,7 +143,7 @@ fn frame2_zoom1_whole_run() {
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), run.len());
     assert_eq!(errors.len(), 2, "{}", show(&r));
     let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(all, ["×27\u{202F}172", "×56\u{202F}464", "errors", "errors"], "{}", show(&r));
+    assert_eq!(all, ["×27\u{202F}172", "×56\u{202F}464", "CRC", "form"], "{}", show(&r));
     assert!(r.truncated_at.is_none());
 }
 
@@ -163,7 +170,7 @@ fn frame2_zooms_around_the_error() {
     ];
     for (from, span, want) in zooms {
         let a = axis(run.clock(), te + from, span, PANEL_PX);
-        let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, CAN);
+        let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &can());
         let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(all, want, "{span} s:\n{}", show(&r));
         assert_eq!(r.marks.len() - r.errors_from, 1, "{span} s: the error alone in its pass");
@@ -171,7 +178,10 @@ fn frame2_zooms_around_the_error() {
     }
 }
 
-const PLAIN: FlagMasks = FlagMasks { error: 1, warning: 2 };
+/// Bit 0 an error named "fault", bit 1 a warning.
+fn plain() -> FlagTable {
+    FlagTable::named(&[(0, "fault"), (1, "warning")], FlagMasks { error: 1, warning: 2 }).expect("bits under 32")
+}
 /// A 1 kHz clock: a tick a millisecond, a point a tick on a 1 s axis of 1000 points.
 const KHZ: u64 = 1000;
 
@@ -186,7 +196,7 @@ fn run_of(per_second: Magnitude, items: &[(i64, i64, u32)]) -> EventsRun {
 fn khz_row(items: &[(i64, i64, u32)], glyph: GroupGlyph) -> EventRow {
     let run = run_of(Magnitude::ratio(KHZ, 1), items);
     let a = axis(run.clock(), 0.0, 1000.0, 1000.0);
-    row(&run, &a, Orientation::Horizontal, ROW_PX, glyph, PLAIN)
+    row(&run, &a, Orientation::Horizontal, ROW_PX, glyph, &plain())
 }
 
 /// Points as ticks of [khz_row].
@@ -228,7 +238,7 @@ fn the_merge_rule() {
 }
 
 /// Errors never merge into normal items: the normal items around an error merge with each other, the error stays
-/// a diamond of its own size on top, and errors merge only with errors, as "2 errors".
+/// a diamond of its own size on top, and errors merge only with errors, as "2 errors · fault".
 #[test]
 fn errors_never_merge_into_normal_items() {
     let r = khz_row(
@@ -247,7 +257,7 @@ fn errors_never_merge_into_normal_items() {
     assert_eq!(errors.len(), 2, "{}", show(&r));
     assert_eq!(errors.first().map(|m| &m.glyph), Some(&Glyph::Instant { half_px: events::INSTANT_ERROR_HALF_PX }));
     assert!(errors.iter().all(|m| m.severity == Severity::Error && m.flags & 1 != 0));
-    assert_eq!(texts(&r, Severity::Error), ["item 1 of the row", "2 errors"], "{}", show(&r));
+    assert_eq!(texts(&r, Severity::Error), ["item 1 of the row", "2 errors \u{b7} fault"], "{}", show(&r));
 }
 
 /// A lone instant keeps its diamond at any zoom (TL-44), its label beside it.
@@ -256,7 +266,7 @@ fn a_lone_instant_never_disappears() {
     let run = run_of(Magnitude::pow10(9), &[(500_000_000_000, 500_000_000_000, 0)]);
     for span_s in [1e-6, 1.0, 1e3, 3e7] {
         let a = axis(run.clock(), 500.0 - span_s / 2.0, span_s, 800.0);
-        let r = row(&run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, PLAIN);
+        let r = row(&run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &plain());
         assert_eq!(r.marks.len(), 1, "{span_s} s");
         let m = r.marks.first().expect("a mark");
         assert_eq!(m.glyph, Glyph::Instant { half_px: events::INSTANT_HALF_PX });
@@ -278,7 +288,7 @@ fn an_error_in_a_dense_pixel_is_marked_on_it() {
     assert!(errors.iter().all(|m| m.along0 >= 499.0 && m.along1 <= 503.0), "on its pixel: {}", show(&r));
     assert_eq!(normal.iter().map(|m| m.count).sum::<u64>(), 100_000, "{}", show(&r));
     assert!(normal.iter().all(|m| m.severity == Severity::Normal), "{}", show(&r));
-    assert_eq!(texts(&r, Severity::Error), ["errors"], "{}", show(&r));
+    assert_eq!(texts(&r, Severity::Error), ["fault"], "{}", show(&r));
     assert_eq!(r.segments_read, 1, "{}", show(&r));
 }
 
@@ -397,7 +407,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 .copied()
                 .unwrap_or_default();
             let a = axis(run.clock(), start, span, len);
-            let r = row(&run, &a, o, across, glyph, PLAIN);
+            let r = row(&run, &a, o, across, glyph, &plain());
             let at = format!("{per_s} Hz, {start} s + {span} s over {len:.0} x {across:.0} {o:?}");
             assert!(r.segments_read as f64 <= (len * SEGMENTS_PER_PX_MAX).ceil(), "{at}");
             if r.truncated_at.is_none() {

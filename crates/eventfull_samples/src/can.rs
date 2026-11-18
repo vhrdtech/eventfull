@@ -9,10 +9,16 @@ use eventfull_time::Tick;
 
 use crate::{EventsRun, Item, SampleError, events_run, ns_clock};
 
-/// The flag of an error frame.
-pub const FLAG_ERROR: u32 = 1;
+/// The flag of a frame with a CRC error.
+pub const FLAG_CRC: u32 = 1;
 /// The flag of a frame with a warning.
 pub const FLAG_WARNING: u32 = 2;
+/// The flag of a frame with a form error.
+pub const FLAG_FORM: u32 = 4;
+/// The flags of the errors.
+pub const FLAG_ERROR: u32 = FLAG_CRC | FLAG_FORM;
+/// Each flag's bit and short name, as a decoder names them for a row's labels.
+pub const FLAG_NAMES: [(u8, &str); 3] = [(0, "CRC"), (1, "warning"), (2, "form")];
 
 /// The payload's head before the data bytes: id (2 bytes, little end first), fault, stuff bit.
 const HEAD_BYTES: usize = 4;
@@ -43,7 +49,8 @@ fn flags(f: &Frame) -> u32 {
     match f.fault {
         Fault::None => 0,
         Fault::Warning => FLAG_WARNING,
-        Fault::Crc { .. } | Fault::Form => FLAG_ERROR,
+        Fault::Crc { .. } => FLAG_CRC,
+        Fault::Form => FLAG_FORM,
     }
 }
 

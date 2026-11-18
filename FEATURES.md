@@ -847,7 +847,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   TL-3. *expected*
   Event rows (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
   4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
-  pixel, its count of errors unknown, while the normal glyph under it counts its items. Wide groups get a density
+  pixel, labelled by the names of the error bits in its flags ("CRC, form", `FlagTable`), counted only where its
+  items were read, while the normal glyph under it counts its items. Wide groups get a density
   histogram from the counts of the segments they merged, a block or a hatch (OQ1, a setting). A frame makes one
   `EventReads::segments` call at a point's ticks, bounded by `SEGMENTS_PER_PX_MAX`, and reads the payloads of the
   items it labels. `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its

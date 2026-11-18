@@ -5,7 +5,8 @@
 //! under [MERGE_GAP_PX] when one of them is under [MERGE_NARROW_PX] wide. Errors never merge into normal items
 //! (TL-42): a segment whose flags hold an error goes to the errors' pass, which merges only errors and is drawn on
 //! top. The store's flags say only that a group holds an error, so such a group, a point wide at most, is an error
-//! mark whose count of errors is unknown ([GroupMark::exact]); zooming in tells its items apart. A lone item never
+//! mark whose count of errors is unknown ([GroupMark::exact]). Its label names the kinds of error its flag bits hold
+//! ([FlagTable]), at any zoom without a read; a count only where its items were read. A lone item never
 //! disappears: an instant is a diamond of a fixed size (TL-44). A group carries its count, its flags ORed and its
 //! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] from the counts of the segments it
 //! merged. Labels are the longest text that fits (TL-43); error labels win.
@@ -29,7 +30,7 @@ use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 
 use crate::axis::{Orientation, TimeAxis};
 
-pub use labels::{count_texts, group_digits};
+pub use labels::{count_texts, error_texts, group_digits};
 
 /// Neighbours merge when the gap between them is under this, in points.
 pub const MERGE_GAP_PX: f64 = 3.0;
@@ -89,6 +90,78 @@ impl FlagMasks {
     }
 }
 
+/// What one flag bit means on a track: its short name and severity, from the track's decoder.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FlagBit {
+    /// The bit, 0 to 31.
+    pub bit: u8,
+    /// Its short name: "CRC", "stuff".
+    pub name: String,
+    /// What it says of an item.
+    pub severity: Severity,
+}
+
+/// A track's flag bits by name and severity. A store group ORs its items' flags, so the names of the error bits it
+/// holds say what kinds of error are in it at any zoom, without a read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct FlagTable {
+    bits: Vec<FlagBit>,
+    masks: FlagMasks,
+}
+
+/// A flag bit past bit 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlagBitError(pub u8);
+
+impl std::fmt::Display for FlagBitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "flag bit {} is past bit 31", self.0)
+    }
+}
+
+impl std::error::Error for FlagBitError {}
+
+impl FlagTable {
+    /// The table of `bits`, in bit order.
+    pub fn new(bits: impl IntoIterator<Item = FlagBit>) -> Result<FlagTable, FlagBitError> {
+        let mut bits: Vec<FlagBit> = bits.into_iter().collect();
+        bits.sort_by_key(|b| b.bit);
+        let mut masks = FlagMasks::default();
+        for b in &bits {
+            let m = 1u32.checked_shl(u32::from(b.bit)).ok_or(FlagBitError(b.bit))?;
+            match b.severity {
+                Severity::Error => masks.error |= m,
+                Severity::Warning => masks.warning |= m,
+                Severity::Normal => {}
+            }
+        }
+        Ok(FlagTable { bits, masks })
+    }
+
+    /// The table of `names`, each bit's severity from `masks`.
+    pub fn named(names: &[(u8, &str)], masks: FlagMasks) -> Result<FlagTable, FlagBitError> {
+        let bits = names.iter().map(|&(bit, name)| {
+            let severity = 1u32.checked_shl(u32::from(bit)).map_or(Severity::Normal, |m| masks.severity(m));
+            FlagBit { bit, name: name.to_owned(), severity }
+        });
+        FlagTable::new(bits)
+    }
+
+    /// The bits of each severity.
+    pub fn masks(&self) -> FlagMasks {
+        self.masks
+    }
+
+    /// The names of the error bits set in `flags`, in bit order.
+    pub fn error_names(&self, flags: u32) -> Vec<&str> {
+        self.bits
+            .iter()
+            .filter(|b| b.severity == Severity::Error && 1u32.checked_shl(u32::from(b.bit)).is_some_and(|m| flags & m != 0))
+            .map(|b| b.name.as_str())
+            .collect()
+    }
+}
+
 /// How bad an item or a group is: the worst of its flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
@@ -131,8 +204,8 @@ pub struct EventRowInput<'a> {
     pub orientation: Orientation,
     /// The row's thickness across the axis, in points.
     pub across_px: f64,
-    /// What the track's flags mean.
-    pub masks: FlagMasks,
+    /// What the track's flag bits mean.
+    pub flags: &'a FlagTable,
     /// How groups are drawn.
     pub glyph: GroupGlyph,
     /// Whether to lay out labels.
@@ -341,7 +414,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
     )]
     let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
     let (leaves, stopped) = read::row(reads, range, window, budget)?;
-    let (normal, errors) = merge::passes(&leaves, &along, input.masks);
+    let (normal, errors) = merge::passes(&leaves, &along, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     let mut looks = Vec::with_capacity(marks.capacity());
     for m in normal.iter().chain(&errors) {
@@ -350,7 +423,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         looks.push(look.map(|l| l.labels));
     }
     let errors_from = normal.len();
-    read::histograms(&mut marks, &normal, &leaves, input.masks, &along);
+    read::histograms(&mut marks, &normal, &leaves, input.flags.masks(), &along);
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, &looks, input, band)

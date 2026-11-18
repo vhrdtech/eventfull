@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
-use eventfull_samples::can::{FLAG_ERROR, FLAG_WARNING, item, name_of, stream};
+use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_view::events::{EventRowInput, FlagMasks, GroupGlyph, ItemLook, layout};
+use eventfull_view::events::{EventRowInput, FlagMasks, FlagTable, GroupGlyph, ItemLook, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -65,7 +65,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         run.len(),
         start.elapsed().as_secs_f64()
     );
-    let masks = FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING };
+    let flags = FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })?;
     let look =
         |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| ItemLook::default(), |n| ItemLook { labels: n.labels, category: n.category });
     let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
@@ -93,7 +93,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     clock,
                     orientation: o,
                     across_px: if o == Orientation::Horizontal { 40.0 } else { 110.0 },
-                    masks,
+                    flags: &flags,
                     glyph,
                     labels: true,
                     width: &width,

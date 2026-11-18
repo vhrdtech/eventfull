@@ -7,11 +7,11 @@ use std::sync::OnceLock;
 
 use egui::{Align2, Label, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{BOARD_SPAN_S, FLAG_ERROR, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run};
+use eventfull_samples::can::{BOARD_SPAN_S, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, ruler};
-use eventfull_view::events::{EventRow, EventRowInput, FlagMasks, GroupGlyph, ItemLook};
+use eventfull_view::events::{EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph, ItemLook};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, TimeAxis, ViewState, Viewport, Window, WindowError};
 
@@ -22,8 +22,12 @@ inventory::submit! { PageEntry { name: "Event row", group: "Elements", make: || 
 
 /// The seed of frame 2's run.
 const SEED: u64 = 2;
-/// The flag bits of the CAN samples.
-const CAN: FlagMasks = FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING };
+/// The CAN samples' flag bits by name.
+fn can() -> &'static FlagTable {
+    static T: std::sync::OnceLock<FlagTable> = std::sync::OnceLock::new();
+    T.get_or_init(|| FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING }).expect("bits under 32"))
+}
+
 /// The head cell's length along a horizontal row, and its height above a vertical one.
 const HEAD_H_PT: f32 = 140.0;
 const HEAD_V_PT: f32 = 40.0;
@@ -397,7 +401,7 @@ fn row(
         clock,
         orientation: vo,
         across_px,
-        masks: CAN,
+        flags: can(),
         glyph: look.glyph,
         labels: look.labels,
         width: &width,

@@ -110,7 +110,7 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
     let severity = if m.error {
         Severity::Error
     } else {
-        input.masks.severity(m.flags & !input.masks.error)
+        input.flags.masks().severity(m.flags & !input.flags.masks().error)
     };
     let (along0, along1, glyph) = if m.single.is_some() {
         if m.a1 - m.a0 < INSTANT_BELOW_PX {
