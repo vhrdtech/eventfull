@@ -24,15 +24,32 @@ pub struct Jump {
     pub text: String,
 }
 
+/// One map segment's stretch of the axis and how fast the device runs there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapRate {
+    /// Points along the axis where the segment starts, held to the axis.
+    pub along0: f64,
+    /// Points along the axis where it ends, held to the axis.
+    pub along1: f64,
+    /// How much faster than the host the device runs there, in parts per million: positive when it reads on more
+    /// than the host. A drawing value, from the segment's exact slope.
+    pub ppm: f64,
+    /// The device clock jumps at the segment's start.
+    pub jump: bool,
+}
+
 /// The ticks, labels and jumps of a second clock's comb.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClockComb {
-    /// Ticks at round device times, [Scale::Wall].
+    /// Ticks at round device times, [Scale::Wall]. One level choice holds along the whole comb, at the most
+    /// compressed segment's scale, so ticks never crowd where the device runs fast and labels read in one step.
     pub ticks: Vec<RulerTick>,
     /// Device seconds since its origin, "1234.560 s".
     pub labels: Vec<RulerLabel>,
-    /// Map segment boundaries.
+    /// Segment boundaries where the device clock jumps; a boundary where the map is continuous is not one.
     pub jumps: Vec<Jump>,
+    /// The map's segments in view, in order: their rates and where the device jumps.
+    pub rates: Vec<MapRate>,
     /// The ruler size it was fitted at, [LabelFit::scale]; the painter draws across at it.
     pub scale: f64,
 }
@@ -69,19 +86,37 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     }
 }
 
+/// The segments of `segs` that reach into `axis`, found by bisection: the map may hold any number.
+fn in_view<'a>(axis: &TimeAxis, host: &Clock, segs: &'a [MapSegment]) -> &'a [MapSegment] {
+    let x = |s: &MapSegment| axis.anchor().affine(host, s).map_or(f64::NAN, |a| a.x0);
+    let first = segs.partition_point(|s| x(s) <= axis.start_s()).saturating_sub(1);
+    let end = segs.partition_point(|s| x(s) < axis.end_s());
+    segs.get(first..end.max(first)).unwrap_or_default()
+}
+
 /// The comb of `device`, mapped to the axis' clock `host` by `map` (device to host), over `axis`.
+///
+/// Each segment draws the device's round times at its own slope, so the comb squeezes and stretches along the axis
+/// where the map's rate wanders. The levels are those of the most compressed segment in view, so ticks keep
+/// [APPEAR_PX](super::APPEAR_PX) apart and labels fit everywhere. The map is strictly increasing, so no device time
+/// repeats. Cost: a bisection of the map, then the segments and ticks in view.
 pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap, fit: &LabelFit) -> ClockComb {
     let mut out = ClockComb { scale: fit.scale, ..ClockComb::default() };
     let Some(gd) = Grid::of(device) else { return out };
+    if map.to() != host.key() || map.from() != device.key() {
+        return out;
+    }
     let (dn, dd) = gd.rate();
     let max = axis.len_px().min(RULER_LEN_PX_MAX);
+    let segs = in_view(axis, host, map.segments());
     let mut slots = Slots::default();
-    let segs = map.segments();
     out.jumps = jumps(axis, host, segs, &gd);
     // labels keep clear of each jump's line and its pill after it
     for j in &out.jumps {
         slots.take(j.along - 2.0, j.along + 4.0 + fit.size(&j.text, true) + 8.0);
     }
+    let mut runs = Vec::new();
+    let mut dev_s_per_px_max: f64 = 0.0;
     for seg in segs {
         let Some(aff) = axis.anchor().affine(host, seg) else { return out };
         // host seconds per device second
@@ -99,8 +134,14 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             },
             None => None,
         };
+        let along0 = axis.along_clamped(aff.x0);
+        out.rates.push(MapRate {
+            along0,
+            along1: seg.a1().map_or(axis.len_px(), |a1| axis.along_clamped(s_at(gd.tick(a1)))),
+            ppm: (1.0 / k - 1.0) * 1e6,
+            jump: out.jumps.iter().any(|j| j.along == along0),
+        });
         let dev_s_per_px = axis.s_per_px() / k;
-        let mut runs = Vec::new();
         for p in axis.pieces().iter().filter(|p| p.along0 < max) {
             let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
             let lo = i_at(p.t0_s, true).max(i0);
@@ -108,6 +149,7 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             if hi < lo {
                 continue;
             }
+            dev_s_per_px_max = dev_s_per_px_max.max(dev_s_per_px);
             runs.push(Run {
                 lo,
                 hi,
@@ -117,13 +159,17 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
                 fade: 1.0,
             });
         }
-        comb_on(&runs, &gd, dev_s_per_px, max, fit, &mut slots, &mut out);
+    }
+    runs.sort_by(|a, b| a.base_along.total_cmp(&b.base_along));
+    if !runs.is_empty() {
+        comb_on(&runs, &gd, dev_s_per_px_max, max, fit, &mut slots, &mut out);
     }
     out
 }
 
-/// The map's segment boundaries on the axis, each with how far the device clock reads on there, exactly: with the
-/// slope `sn / sd` host ticks per device tick, the device reads on by `(Δa·sn − Δb·sd) / sn` ticks.
+/// The map's segment boundaries on the axis where the device clock jumps, each with how far it reads on there,
+/// exactly: with the slope `sn / sd` host ticks per device tick, the device reads on by `(Δa·sn − Δb·sd) / sn`
+/// ticks. A continuous boundary, where that is 0, is no jump.
 fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<Jump> {
     let (dn, dd) = gd.rate();
     let mut out = Vec::new();
@@ -142,7 +188,9 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<J
         let (Some(units), Some(per_s)) = (units, sn.checked_mul(dn)) else {
             continue;
         };
-        out.push(Jump { along, text: format!("{} jump", fmt_off(units, per_s)) });
+        if units != 0 {
+            out.push(Jump { along, text: format!("{} jump", fmt_off(units, per_s)) });
+        }
     }
     out
 }

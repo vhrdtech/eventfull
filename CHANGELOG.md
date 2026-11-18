@@ -13,11 +13,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A vertical cursor flag rewritten past the edge label's prefix no longer covers a landmark (TL-47).
+- Device comb and offset labels pick their level from their longest text, not one near zero (TL-47).
 
 ### Changed
 
 - Ruler labels and landmarks fade with their distance from the ends and from taken room; nothing pops while panning (TL-47).
 - Folds close in proportion to their idle stretch in view, so the scale beside a fold never jumps (TL-50).
+- A device comb keeps one tick level across map segments and shows only real jumps; `ClockComb::rates` (TL-47).
 - The ruler has its own size, `RulerSize` 85 to 150 %, apart from the app zoom (S30, TL-47).
 - `TimeAxis::with_folds` takes `FoldOptions`; `LabelFit::new` adds `fade_px`; ruler outputs carry an `alpha` (TL-47, TL-50).
 

@@ -16,7 +16,7 @@ mod ladder;
 mod text;
 
 pub use crate::exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
-pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, mapped_comb, own_comb};
+pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, MapRate, mapped_comb, own_comb};
 pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
@@ -622,11 +622,14 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
             let (p, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
             Some(w.style(&p, &a.chars().skip(cut).collect::<String>()))
         } else {
+            // the longest of nine steps from the origin and the level's first and last steps in view: a device's
+            // seconds since boot or an offset far from its reference write longer than the steps near zero
             let mut t = st.origin;
             for _ in 0..9 {
                 t = l.rung.next(t, g);
             }
-            (spec.text)(t, l.rung)
+            let ends = [t, st.first(l.rung, first), l.rung.floor(last, st.origin, g)];
+            ends.iter().filter_map(|t| (spec.text)(*t, l.rung)).max_by_key(|s| s.chars().count())
         }
     };
     let fits =

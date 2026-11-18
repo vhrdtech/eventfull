@@ -1057,3 +1057,114 @@ fn a_fold_closes_as_its_stretch_slides_in() {
     assert_eq!(snap.closed(FOLD_MIN_PX - 0.1), 0.0);
     assert_eq!(snap.closed(FOLD_MIN_PX), 1.0);
 }
+
+/// Device ticks per segment of [drifting]: 100 ms.
+const DRIFT_SEG: i64 = 100_000_000;
+/// Where [drifting]'s device clock reads on by 5 ms: the start of this segment.
+const DRIFT_JUMP_AT: i64 = 300;
+
+/// A 1 GHz device clock from 1234 s on, mapped to [utc] at BASE by 1200 segments of 100 ms whose rates cycle through
+/// `devs` (how much faster the device runs, slopes to the ppm), continuous except a 5 ms jump at segment
+/// [DRIFT_JUMP_AT].
+fn drifting(devs: &[f64]) -> (Clock, ClockMap) {
+    let dev =
+        Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev0".to_owned()).expect("valid");
+    let (mut a, mut b) = (1_234_000_000_000i64, BASE);
+    let mut segs = Vec::new();
+    for (i, d) in (0..1200).zip(devs.iter().cycle()) {
+        if i == DRIFT_JUMP_AT {
+            a += 5_000_000;
+        }
+        // host ticks per device tick, to the ppm
+        let n = (1e6 / (1.0 + d)).round() as u64;
+        let slope = Ratio64::new(n, 1_000_000).expect("ratio");
+        segs.push(MapSegment::new(Tick(a), Some(Tick(a + DRIFT_SEG)), Tick(b), slope, 0).expect("segment"));
+        a += DRIFT_SEG;
+        b += DRIFT_SEG / 1_000_000 * n as i64;
+    }
+    (dev, ClockMap::new(ClockKey(2), ClockKey(1), segs).expect("increasing"))
+}
+
+/// Owner, 18 Nov (rung 12): a map whose rate wanders squeezes and stretches the device comb. Over random windows and
+/// rates up to 40 % off: ticks keep [APPEAR_PX] apart except across the jump, device times never repeat, labels read
+/// in one step and never overlap, and only the real jump is one.
+#[test]
+fn a_drifting_map_squeezes_the_comb_without_crowding() {
+    let host = utc();
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let patterns: [&[f64]; 3] = [&[0.0, 2e-4, -2e-4, 1e-4], &[0.02, -0.02, 0.01], &[0.4, -0.3, 0.1, 0.0]];
+    let mut squeezed = 0;
+    for i in 0..3000 {
+        let devs = patterns.iter().nth(i % 3).copied().unwrap_or_default();
+        let (dev, map) = drifting(devs);
+        let span_s = 10f64.powf(-4.0 + 6.0 * next());
+        let len = 300.0 + 1700.0 * next();
+        let centre = (next() * 110e9) as i64;
+        let o = if i % 2 == 0 {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        };
+        let f = fit(o);
+        let c = ruler::mapped_comb(&axis(centre, span_s, len), &host, &dev, &map, &f);
+        let ctx = format!("window {span_s} s at {centre} over {len} {o:?}, rates {devs:?}");
+        assert!(c.jumps.iter().all(|j| j.text == "+5 ms jump"), "{:?} {ctx}", c.jumps);
+        assert_eq!(c.jumps.len(), c.rates.iter().filter(|r| r.jump).count(), "{ctx}");
+        assert!(c.rates.windows(2).all(|w| matches!(w, [a, b] if a.along1 <= b.along0 + 1e-6)), "{ctx}");
+        let jumps: Vec<f64> = c.jumps.iter().map(|j| j.along).collect();
+        for w in c.ticks.windows(2) {
+            let [a, b] = w else { continue };
+            let across = jumps.iter().any(|j| a.along < *j && *j <= b.along + 1e-9);
+            assert!(
+                across || b.along - a.along >= ruler::APPEAR_PX - 1e-6,
+                "ticks {} and {} crowd: {ctx}",
+                a.along,
+                b.along
+            );
+        }
+        let values: Vec<f64> = c
+            .labels
+            .iter()
+            .map(|l| l.text.trim_end_matches(" s").replace(THIN_SPACE, "").parse::<f64>().expect("seconds"))
+            .collect();
+        assert!(values.windows(2).all(|w| matches!(w, [a, b] if a < b)), "device times repeat: {values:?} {ctx}");
+        assert!(c.labels.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{ctx}");
+        if let Some(step) = values.windows(2).map(|w| if let [a, b] = w { b - a } else { 0.0 }).reduce(f64::min) {
+            for w in values.windows(2) {
+                let [a, b] = w else { continue };
+                let q = (b - a) / step;
+                assert!((q - q.round()).abs() < 1e-3, "labels in two steps: {values:?} {ctx}");
+            }
+        }
+        if o == Orientation::Horizontal {
+            for w in c.labels.windows(2) {
+                let [a, b] = w else { continue };
+                let ends = (a.along + f.size(&a.text, false) / 2.0, b.along - f.size(&b.text, false) / 2.0);
+                assert!(ends.0 <= ends.1, "labels overlap: {} {} {ctx}", a.text, b.text);
+            }
+        }
+        let rates: Vec<f64> = c.rates.iter().map(|r| r.ppm).collect();
+        squeezed += usize::from(rates.iter().any(|r| *r > 1e5) && rates.iter().any(|r| *r < -1e5) && c.ticks.len() > 10);
+    }
+    assert!(squeezed > 10, "windows over fast and slow segments: {squeezed}");
+}
+
+/// A boundary where the map is continuous is no jump; the jump's segment says so.
+#[test]
+fn only_a_real_jump_is_one() {
+    let (dev, map) = drifting(&[0.0, 1e-4]);
+    // 29.9 s to 30.2 s past BASE: segments 299 to 302, the jump at 300 (host 30 s)
+    let a = axis(30_050_000_000, 0.3, 1200.0);
+    let c = ruler::mapped_comb(&a, &utc(), &dev, &map, &fit(Orientation::Horizontal));
+    assert_eq!(c.jumps.iter().map(|j| j.text.as_str()).collect::<Vec<_>>(), ["+5 ms jump"]);
+    assert_eq!(c.rates.iter().filter(|r| r.jump).count(), 1);
+    assert!(c.rates.len() >= 3, "{:?}", c.rates);
+    let ppm: Vec<f64> = c.rates.iter().map(|r| r.ppm).collect();
+    assert!(ppm.iter().all(|p| p.abs() < 1e-6 || (p - 100.0).abs() < 0.1), "{ppm:?}");
+}

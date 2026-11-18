@@ -755,7 +755,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   cost: `eventfull_benchmarks ruler`. Labels and landmarks fade with their position over `LABEL_FADE_PX` (24 pt) toward the ends and
   toward what takes their room, and the edge label cross-fades with the last tick label: panning never pops a label. The ruler has
   its own size (S30, an app setting: `RulerSize` 85, 100, 115, 125, 150 %, `LabelFit::scale`, `Theme::ruler_sized`): text, combs and
-  thickness grow together, rounded to whole points. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
+  thickness grow together, rounded to whole points. A device comb through a map of many segments keeps one level along the axis, that of its
+  most compressed segment, and names only real jumps; `ClockComb::rates` gives each segment's rate in ppm. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
