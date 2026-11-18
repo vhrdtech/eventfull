@@ -21,6 +21,7 @@
 //! it. In [ReadMode::Salvage](crate::ReadMode::Salvage) a chunk whose block fails its check is salvaged and its
 //! items may be [suspect](EventItem::suspect).
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -35,6 +36,7 @@ use ww_tape::times::EventTimes;
 
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
+use crate::read::chunk::PayloadRun;
 use crate::read::{Damage, EventItem, ParsedChunk};
 
 /// Default of [EventReads::with_budget]: 64 MiB of parsed chunk bytes kept.
@@ -601,6 +603,8 @@ impl<'a> EventReads<'a> {
             back: ordinals.end.max(ordinals.start),
             fbuf: None,
             bbuf: None,
+            fchunk: None,
+            bchunk: None,
         }
     }
 
@@ -615,6 +619,7 @@ impl<'a> EventReads<'a> {
     ) -> Result<(), StoreError> {
         let mut it = self.iter_times(ordinals);
         let mut buf: Option<Box<GroupBuf>> = None;
+        let mut chunk: Option<(usize, Held<'_>)> = None;
         while it.front < it.back {
             let o = match back {
                 false => match self.next_held(it.front) {
@@ -647,7 +652,7 @@ impl<'a> EventReads<'a> {
                 }
                 continue;
             }
-            it.load(o, &mut buf)?;
+            it.load(o, &mut buf, &mut chunk)?;
             let b = buf.as_deref().expect("loaded");
             let lo = (it.front.max(b.first) - b.first) as usize;
             let hi = (it.back.min(b.first + b.n as u64) - b.first) as usize;
@@ -668,19 +673,60 @@ impl<'a> EventReads<'a> {
         Ok(())
     }
 
-    /// Items `ordinals` with their payloads, in order; `.rev()` walks them back.
+    /// Items `ordinals` with their payloads, in order; `.rev()` walks them back. Decoded up to [ITEMS_BATCH] at a
+    /// time, a chunk taken once per batch whatever the parse budget.
     pub fn iter_items(&self, ordinals: Range<u64>) -> impl DoubleEndedIterator<Item = Result<EventItem, StoreError>> + '_ {
-        self.iter_times(ordinals).map(move |t| {
-            let t = t?;
-            if let Some(at) = self.open_index(t.ordinal) {
-                return Ok(self.open_item(at, t.ordinal));
+        ItemsIter {
+            reads: self,
+            front: ordinals.start,
+            back: ordinals.end.max(ordinals.start),
+            fq: VecDeque::new(),
+            bq: VecDeque::new(),
+        }
+    }
+
+    /// Items `from..to` of chunk `ci`, which holds them all, decoded into `out` in order.
+    fn decode_run(&self, ci: usize, from: u64, to: u64, out: &mut VecDeque<EventItem>) -> Result<(), StoreError> {
+        let e = self.dir.get(ci).expect("ci names a chunk");
+        let c = self.chunk(ci)?;
+        let t = c.times();
+        let salvaged = c.salvaged();
+        // the head's count equals the entry's: the places are within the chunk
+        let (at, end) = ((from - e.first_item) as usize, (to - e.first_item) as usize);
+        let mut payloads = PayloadRun::new(c.payloads(), at, end, salvaged);
+        let (mut starts, mut ends, mut flags) = ([0i64; GROUP], [0i64; GROUP], [0u32; GROUP]);
+        let mut i = at;
+        while i < end {
+            let g = i / GROUP;
+            let g_from = g * GROUP;
+            t.decode_group_ends(g, &mut ends);
+            t.starts().decode_group(g, &mut starts);
+            match t.flags() {
+                Some(f) => {
+                    f.decode_group(g, &mut flags);
+                }
+                None => flags = [0; GROUP],
             }
-            let item = self.in_chunk(t.ordinal, |c, i| {
-                let (payload, suspect) = c.payload(i);
-                item(t, payload, suspect)
-            })?;
-            Ok(item.expect("iteration gives held ordinals"))
-        })
+            let times_suspect = salvaged && t.is_suspect_group(g);
+            let g_to = (g_from + GROUP).min(end);
+            let (lo, hi) = (i - g_from, g_to - g_from);
+            let group_starts = starts.get(lo..hi).expect("a group holds at most GROUP items");
+            let group_ends = ends.get(lo..hi).expect("a group holds at most GROUP items");
+            let group_flags = flags.get(lo..hi).expect("a group holds at most GROUP items");
+            for (j, ((&start, &item_end), &flag)) in (i..g_to).zip(group_starts.iter().zip(group_ends).zip(group_flags)) {
+                let (payload, suspect) = payloads.get(j);
+                out.push_back(EventItem {
+                    ordinal: e.first_item + j as u64,
+                    start,
+                    end: item_end,
+                    flags: flag,
+                    payload: payload.to_vec(),
+                    suspect: suspect || times_suspect,
+                });
+            }
+            i = g_to;
+        }
+        Ok(())
     }
 
     /// The times of the items starting in `range` (an instant range: those starting at its tick), in order.
@@ -809,6 +855,82 @@ impl GroupBuf {
     }
 }
 
+/// Items [EventReads::iter_items] decodes at a time.
+pub const ITEMS_BATCH: u64 = 1024;
+
+/// Items of a range either way, see [EventReads::iter_items].
+struct ItemsIter<'r, 'a> {
+    reads: &'r EventReads<'a>,
+    /// The next ordinal not decoded from the front, and past the next from the back
+    front: u64,
+    back: u64,
+    /// Items decoded from the front, before `front`, and from the back, from `back` on
+    fq: VecDeque<EventItem>,
+    bq: VecDeque<EventItem>,
+}
+
+impl ItemsIter<'_, '_> {
+    /// A chunk that doesn't read ends the walk both ways.
+    fn fail(&mut self, e: StoreError) -> Option<Result<EventItem, StoreError>> {
+        self.front = self.back;
+        self.fq.clear();
+        self.bq.clear();
+        Some(Err(e))
+    }
+}
+
+impl Iterator for ItemsIter<'_, '_> {
+    type Item = Result<EventItem, StoreError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(i) = self.fq.pop_front() {
+            return Some(Ok(i));
+        }
+        let r = self.reads;
+        let Some(o) = r.next_held(self.front).filter(|o| *o < self.back) else {
+            self.front = self.back;
+            return self.bq.pop_front().map(Ok);
+        };
+        if let Some(at) = r.open_index(o) {
+            self.front = o + 1;
+            return Some(Ok(r.open_item(at, o)));
+        }
+        let ci = r.chunk_of(o).expect("a held ordinal outside the open items is in a chunk");
+        let end = r.dir.get(ci).expect("chunk_of names a chunk").end_item();
+        let to = end.min(self.back).min(o.saturating_add(ITEMS_BATCH));
+        if let Err(e) = r.decode_run(ci, o, to, &mut self.fq) {
+            return self.fail(e);
+        }
+        self.front = to;
+        self.fq.pop_front().map(Ok)
+    }
+}
+
+impl DoubleEndedIterator for ItemsIter<'_, '_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if let Some(i) = self.bq.pop_back() {
+            return Some(Ok(i));
+        }
+        let r = self.reads;
+        let Some(o) = r.prev_held(self.back).filter(|o| *o >= self.front) else {
+            self.back = self.front;
+            return self.fq.pop_back().map(Ok);
+        };
+        if let Some(at) = r.open_index(o) {
+            self.back = o;
+            return Some(Ok(r.open_item(at, o)));
+        }
+        let ci = r.chunk_of(o).expect("a held ordinal outside the open items is in a chunk");
+        let first = r.dir.get(ci).expect("chunk_of names a chunk").first_item;
+        let from = first.max(self.front).max((o + 1).saturating_sub(ITEMS_BATCH));
+        if let Err(e) = r.decode_run(ci, from, o + 1, &mut self.bq) {
+            return self.fail(e);
+        }
+        self.back = from;
+        self.bq.pop_back().map(Ok)
+    }
+}
+
 /// The times of a range of items either way, see [EventReads::iter_times].
 pub struct TimesIter<'r, 'a> {
     reads: &'r EventReads<'a>,
@@ -817,15 +939,22 @@ pub struct TimesIter<'r, 'a> {
     back: u64,
     fbuf: Option<Box<GroupBuf>>,
     bbuf: Option<Box<GroupBuf>>,
+    /// The chunk the front and the back last decoded from, and its place: taken once, whatever the parse budget
+    fchunk: Option<(usize, Held<'r>)>,
+    bchunk: Option<(usize, Held<'r>)>,
 }
 
-impl TimesIter<'_, '_> {
-    /// Decode the group holding `ordinal`, which a chunk holds, into `buf`.
-    fn load(&self, ordinal: u64, buf: &mut Option<Box<GroupBuf>>) -> Result<(), StoreError> {
+impl<'r> TimesIter<'r, '_> {
+    /// Decode the group holding `ordinal`, which a chunk holds, into `buf`, taking its chunk into `chunk` unless it
+    /// holds it already.
+    fn load(&self, ordinal: u64, buf: &mut Option<Box<GroupBuf>>, chunk: &mut Option<(usize, Held<'r>)>) -> Result<(), StoreError> {
         let r = self.reads;
         let ci = r.chunk_of(ordinal).expect("a chunk holds the ordinal");
         let e = r.dir.get(ci).expect("chunk_of names a chunk");
-        let c = r.chunk(ci)?;
+        if chunk.as_ref().is_none_or(|(held, _)| *held != ci) {
+            *chunk = Some((ci, r.chunk(ci)?));
+        }
+        let (_, c) = chunk.as_ref().expect("taken above");
         let t = c.times();
         let g = (ordinal - e.first_item) as usize / GROUP;
         let b = buf.get_or_insert_with(|| {
@@ -855,16 +984,19 @@ impl TimesIter<'_, '_> {
         if let Some(at) = r.open_index(o) {
             return Ok(open_times(&r.open, at, o).expect("at is an open item"));
         }
-        let mut buf = if front { self.fbuf.take() } else { self.bbuf.take() };
+        let (mut buf, mut chunk) = match front {
+            true => (self.fbuf.take(), self.fchunk.take()),
+            false => (self.bbuf.take(), self.bchunk.take()),
+        };
         let out = match buf.as_ref().is_some_and(|b| b.holds(o)) {
             true => Ok(()),
-            false => self.load(o, &mut buf),
+            false => self.load(o, &mut buf, &mut chunk),
         }
         .map(|()| buf.as_ref().expect("loaded").at(o));
         if front {
-            self.fbuf = buf;
+            (self.fbuf, self.fchunk) = (buf, chunk);
         } else {
-            self.bbuf = buf;
+            (self.bbuf, self.bchunk) = (buf, chunk);
         }
         out
     }
@@ -955,6 +1087,11 @@ mod tests {
 
     /// A finished run of one track: 2 chunks of 100 items, starts 0, 10, ...
     fn run(root: &std::path::Path) -> ChainReader<PieceFiles> {
+        run_with(root, 100, 200)
+    }
+
+    /// A finished run of one track: `items` items in chunks of `chunk_items`, starts 0, 10, ...
+    fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader<PieceFiles> {
         let rec = RunRecordOwned {
             producer: ProducerOwned {
                 id: "t".into(),
@@ -967,15 +1104,15 @@ mod tests {
             application: None,
         };
         let mut o = RunOptions::deterministic();
-        o.chunk_items = 100;
+        o.chunk_items = chunk_items;
         o.window = 0;
         let mut w = RunWriter::create(root, &rec, o).expect("create");
         let c =
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
         w.add_clock(&c).expect("clock");
         let mut ev = w.add_events_track(&def()).expect("track");
-        for i in 0..200i64 {
-            ev.push(Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
+        for i in 0..items {
+            ev.push(Tick(i * 10), Tick(i * 10), 0, &[i as u8]).expect("push");
         }
         drop(ev);
         let done = w.finish().expect("finish");
@@ -1134,5 +1271,59 @@ mod tests {
                 .expect("scan");
             assert_eq!(n, 100, "open part at {first}");
         }
+    }
+
+    /// Past a parse budget of 0, a walk takes each chunk once, not once per item or per group (CORE-79).
+    #[test]
+    fn a_walk_past_the_budget_parses_each_chunk_once() {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run_with(root.path(), 1000, 3000);
+        let id = crate::describe::track_def_id(&def());
+        let reads = || r.event_reads(id).expect("reads").with_budget(0);
+        let want: Vec<(i64, u8)> = (0..3000).map(|i| (i * 10, i as u8)).collect();
+        let walk = reads();
+        let got: Vec<(i64, u8)> = walk.iter_items(0..3000).map(|i| i.expect("an item")).map(|i| (i.start, i.payload[0])).collect();
+        assert_eq!(got, want);
+        assert_eq!(walk.parses(), 3, "items forward");
+        let walk = reads();
+        let mut got: Vec<(i64, u8)> = walk
+            .iter_items(0..3000)
+            .rev()
+            .map(|i| i.expect("an item"))
+            .map(|i| (i.start, i.payload[0]))
+            .collect();
+        got.reverse();
+        assert_eq!(got, want);
+        assert_eq!(walk.parses(), 3, "items back");
+        let walk = reads();
+        assert_eq!(walk.iter_times(0..3000).count(), 3000);
+        assert_eq!(walk.parses(), 3, "times forward");
+        let walk = reads();
+        assert_eq!(walk.iter_times(0..3000).rev().count(), 3000);
+        assert_eq!(walk.parses(), 3, "times back");
+        let walk = reads();
+        let mut n = 0;
+        walk.scan(0..3000, false, |b| {
+            n += b.starts.len();
+            core::ops::ControlFlow::Continue(())
+        })
+        .expect("scan");
+        assert_eq!((n, walk.parses()), (3000, 3), "scan");
+        // both ends at once meet in the middle, each item once
+        let walk = reads();
+        let mut it = walk.iter_items(500..2600);
+        let (mut front, mut back) = (Vec::new(), Vec::new());
+        loop {
+            match (it.next(), it.next_back()) {
+                (None, None) => break,
+                (f, b) => {
+                    front.extend(f.map(|i| i.expect("an item").ordinal));
+                    back.extend(b.map(|i| i.expect("an item").ordinal));
+                }
+            }
+        }
+        back.reverse();
+        front.extend(back);
+        assert_eq!(front, (500..2600).collect::<Vec<u64>>());
     }
 }
