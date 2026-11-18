@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.6] - 2026-11-18
+
 ### Added
 
 - `EventReads::segments` (iterator `Segments`) and `Segment`: segments for drawing a window, any window size (CORE-4).

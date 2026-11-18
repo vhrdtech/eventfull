@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_benchmarks"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -851,11 +851,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.12.5"
+version = "0.12.6"
 
 [[package]]
 name = "eventfull_legacy"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "human-repr",
  "rand",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_time"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "exact_units",
  "proptest",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.12.5"
+version = "0.12.6"
 dependencies = [
  "bitfield-struct",
  "egui",
