@@ -45,72 +45,77 @@ struct Geometry {
     cursor_end: f32,
 }
 
-fn geometry(style: RulerStyle, o: Orientation, thick: f32) -> Geometry {
+/// Where the parts of `style` sit across a ruler `thick` points thick drawn at size `k`, each design point scaled
+/// and rounded to a whole point so 1 point lines stay sharp.
+fn geometry(style: RulerStyle, o: Orientation, thick: f32, k: f32) -> Geometry {
+    let u = |x: f32| (x * k).round();
     match (style.known(), o) {
         (RulerStyle::Vernier, Orientation::Horizontal) => Geometry {
-            wall_label: 7.0,
-            wall_comb: Some(CombAt { base: 24.0, dir: -1.0 }),
-            offset_comb: CombAt { base: 26.0, dir: 1.0 },
-            offset_label: thick - 8.0,
+            wall_label: u(7.0),
+            wall_comb: Some(CombAt { base: u(24.0), dir: -1.0 }),
+            offset_comb: CombAt { base: u(26.0), dir: 1.0 },
+            offset_label: thick - u(8.0),
             spine: None,
-            hairline: Some(25.0),
-            reference: Some((25.0, 37.0)),
+            hairline: Some(u(25.0)),
+            reference: Some((u(25.0), u(37.0))),
             cursor_end: thick,
         },
         (RulerStyle::Compact, Orientation::Horizontal) => Geometry {
-            wall_label: 8.0,
+            wall_label: u(8.0),
             wall_comb: None,
-            offset_comb: CombAt { base: thick - 1.0, dir: -1.0 },
-            offset_label: thick - 16.0,
+            offset_comb: CombAt { base: thick - u(1.0), dir: -1.0 },
+            offset_label: thick - u(16.0),
             spine: None,
             hairline: None,
             reference: None,
             cursor_end: thick,
         },
         (_, Orientation::Horizontal) => Geometry {
-            wall_label: 8.0,
-            wall_comb: Some(CombAt { base: 30.0, dir: -1.0 }),
-            offset_comb: CombAt { base: 34.0, dir: 1.0 },
-            offset_label: thick - 9.0,
-            spine: Some(30.0),
+            wall_label: u(8.0),
+            wall_comb: Some(CombAt { base: u(30.0), dir: -1.0 }),
+            offset_comb: CombAt { base: u(34.0), dir: 1.0 },
+            offset_label: thick - u(9.0),
+            spine: Some(u(30.0)),
             hairline: None,
-            reference: Some((34.0, 40.0)),
-            cursor_end: 40.0,
+            reference: Some((u(34.0), u(40.0))),
+            cursor_end: u(40.0),
         },
         (RulerStyle::Vernier, Orientation::Vertical) => Geometry {
-            wall_label: 60.0,
-            wall_comb: Some(CombAt { base: 73.0, dir: -1.0 }),
-            offset_comb: CombAt { base: 75.0, dir: 1.0 },
-            offset_label: 90.0,
+            wall_label: u(60.0),
+            wall_comb: Some(CombAt { base: u(73.0), dir: -1.0 }),
+            offset_comb: CombAt { base: u(75.0), dir: 1.0 },
+            offset_label: u(90.0),
             spine: None,
-            hairline: Some(74.0),
-            reference: Some((74.0, 86.0)),
+            hairline: Some(u(74.0)),
+            reference: Some((u(74.0), u(86.0))),
             cursor_end: thick,
         },
         (RulerStyle::Compact, Orientation::Vertical) => Geometry {
-            wall_label: 60.0,
+            wall_label: u(60.0),
             wall_comb: None,
-            offset_comb: CombAt { base: thick - 1.0, dir: -1.0 },
-            offset_label: 60.0,
+            offset_comb: CombAt { base: thick - u(1.0), dir: -1.0 },
+            offset_label: u(60.0),
             spine: None,
             hairline: None,
             reference: None,
             cursor_end: thick,
         },
         (_, Orientation::Vertical) => Geometry {
-            wall_label: 64.0,
-            wall_comb: Some(CombAt { base: 78.0, dir: -1.0 }),
-            offset_comb: CombAt { base: 82.0, dir: 1.0 },
-            offset_label: 90.0,
-            spine: Some(78.0),
+            wall_label: u(64.0),
+            wall_comb: Some(CombAt { base: u(78.0), dir: -1.0 }),
+            offset_comb: CombAt { base: u(82.0), dir: 1.0 },
+            offset_label: u(90.0),
+            spine: Some(u(78.0)),
             hairline: None,
-            reference: Some((82.0, 89.0)),
-            cursor_end: 89.0,
+            reference: Some((u(82.0), u(89.0))),
+            cursor_end: u(89.0),
         },
     }
 }
 
 /// The ruler's thickness across its axis for `style` and `o`, from the theme.
+///
+/// Take it from [Theme::ruler_sized] for a ruler size other than the design's.
 pub fn thickness(theme: &Theme, style: RulerStyle, o: Orientation) -> f32 {
     let t = match o {
         Orientation::Horizontal => theme.sizes.ruler_across,
@@ -136,9 +141,16 @@ pub fn tick_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str, b
 struct Frame {
     rect: Rect,
     o: Orientation,
+    /// The ruler's size, [RulerLayout::scale].
+    k: f32,
 }
 
 impl Frame {
+    /// `x` design points across at the ruler's size, rounded to a whole point.
+    fn u(&self, x: f32) -> f32 {
+        (x * self.k).round()
+    }
+
     fn pt(&self, along: f64, across: f32) -> Pos2 {
         let along = along as f32;
         match self.o {
@@ -181,10 +193,13 @@ impl Frame {
 }
 
 /// Paints `ruler` over `body`, whose length along the axis is the layout's.
+///
+/// `theme` is the design's: the painter sizes it to the layout's [RulerLayout::scale].
 pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) {
+    let theme = &theme.ruler_sized(ruler.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o: ruler.orientation };
-    let g = geometry(ruler.style, f.o, f.thick());
+    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32 };
+    let g = geometry(ruler.style, f.o, f.thick(), f.k);
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.rect_filled(body, 0.0, c.surface);
     if let Some(s) = ruler.selection {
@@ -207,8 +222,8 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         };
         // vertical compact: two lines, the wall time over its offset
         let shift = match (ruler.style.known(), f.o, l.scale) {
-            (RulerStyle::Compact, Orientation::Vertical, Scale::Wall) => -6.0,
-            (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => 6.0,
+            (RulerStyle::Compact, Orientation::Vertical, Scale::Wall) => -f64::from(f.u(6.0)),
+            (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => f64::from(f.u(6.0)),
             _ => 0.0,
         };
         if l.alpha <= 0.0 {
@@ -236,10 +251,10 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
     for s in &ruler.skips {
         let mid = (s.along0 + s.along1) / 2.0;
         let at = match f.o {
-            Orientation::Horizontal => f.pt(mid, 3.0 + PILL_PX / 2.0),
+            Orientation::Horizontal => f.pt(mid, f.u(3.0 + PILL_PX / 2.0)),
             Orientation::Vertical => f.pt(mid, f.thick() / 2.0),
         };
-        pill(painter, theme, at, &s.text, c.ink2, 1.0);
+        pill(painter, &f, theme, at, &s.text, c.ink2, 1.0);
     }
     paint_cursor(painter, &f, theme, ruler, &g);
     let edge = match f.o {
@@ -262,7 +277,7 @@ fn paint_ticks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout,
         };
         let Some(at) = at else { continue };
         let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
-        let end = at.base + at.dir * t.len as f32;
+        let end = at.base + at.dir * (t.len as f32 * f.k);
         painter.line_segment([f.sharp(t.along, at.base), f.sharp(t.along, end)], Stroke::new(theme.sizes.hairline_px, colour));
     }
 }
@@ -270,13 +285,14 @@ fn paint_ticks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout,
 /// The spine: hollow over idle, solid where there is data, accent over the selection.
 fn paint_spine(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout, at: f32) {
     let c = &theme.colors;
-    let whole = f.rect(0.0, f.len(), at + 0.5, at + SPINE_PX - 0.5);
+    let spine = f.u(SPINE_PX);
+    let whole = f.rect(0.0, f.len(), at + 0.5, at + spine - 0.5);
     painter.rect_filled(whole, 0.0, c.bg);
     painter.rect_stroke(whole, 0.0, Stroke::new(theme.sizes.hairline_px, c.ink4), StrokeKind::Inside);
     for s in &ruler.spine {
         let (colour, a, b) = match s.kind {
-            SpineKind::Data => (c.ink4, at, at + SPINE_PX),
-            SpineKind::Selection => (c.accent, at - 1.0, at + SPINE_PX + 1.0),
+            SpineKind::Data => (c.ink4, at, at + spine),
+            SpineKind::Selection => (c.accent, at - 1.0, at + spine + 1.0),
         };
         painter.rect_filled(f.rect(s.along0, s.along1, a, b), 0.0, colour);
     }
@@ -302,10 +318,10 @@ fn paint_landmarks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLay
             painter.rect_filled(rect.expand2(vec2(3.0, 1.0)), 0.0, c.surface.gamma_multiply(fade));
         }
         if m.kind == LandmarkKind::Marker
-            && let Some(top) = g.spine.map(|s| s + SPINE_PX)
+            && let Some(top) = g.spine.map(|s| s + f.u(SPINE_PX))
         {
             let near_text = match f.o {
-                Orientation::Horizontal => g.offset_label - 6.0,
+                Orientation::Horizontal => g.offset_label - f.u(6.0),
                 Orientation::Vertical => g.offset_label - 1.0,
             };
             let leader = vec![f.sharp(m.at, top), f.sharp(m.at, top + 2.0), f.pt(m.along, near_text)];
@@ -335,22 +351,18 @@ fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, fold: &FoldMark) {
             .collect();
         painter.add(Shape::line(pts, Stroke::new(theme.sizes.hairline_px, c.ink3.gamma_multiply(fade))));
     }
-    pill(painter, theme, f.pt((along0 + along1) / 2.0, f.thick() / 2.0), &fold.text, c.ink2, fade);
+    pill(painter, f, theme, f.pt((along0 + along1) / 2.0, f.thick() / 2.0), &fold.text, c.ink2, fade);
 }
 
 /// A pill with `text`, centred on `at`, `fade` opaque.
-fn pill(painter: &Painter, theme: &Theme, at: Pos2, text: &str, colour: Color32, fade: f32) {
+fn pill(painter: &Painter, f: &Frame, theme: &Theme, at: Pos2, text: &str, colour: Color32, fade: f32) {
     let c = &theme.colors;
     let colour = colour.gamma_multiply(fade);
     let galley = painter.layout_no_wrap(text.to_owned(), theme.tick_bold_font(), colour);
-    let rect = Rect::from_center_size(at, vec2(galley.size().x + 8.0, PILL_PX));
-    painter.rect_filled(rect, PILL_PX / 2.0, c.raised.gamma_multiply(fade));
-    painter.rect_stroke(
-        rect,
-        PILL_PX / 2.0,
-        Stroke::new(theme.sizes.hairline_px, c.ink4.gamma_multiply(fade)),
-        StrokeKind::Inside,
-    );
+    let h = f.u(PILL_PX);
+    let rect = Rect::from_center_size(at, vec2(galley.size().x + 8.0, h));
+    painter.rect_filled(rect, h / 2.0, c.raised.gamma_multiply(fade));
+    painter.rect_stroke(rect, h / 2.0, Stroke::new(theme.sizes.hairline_px, c.ink4.gamma_multiply(fade)), StrokeKind::Inside);
     painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
 }
 
@@ -377,16 +389,17 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
     let c = &theme.colors;
     let Some(flag) = &ruler.cursor else { return };
     let galley = painter.layout_no_wrap(flag.text.clone(), theme.tick_bold_font(), c.on_accent);
-    let w = galley.size().x + 10.0;
+    let w = galley.size().x + f.u(10.0);
     let (rect, line_from) = match f.o {
         Orientation::Horizontal => {
             let half = f64::from(w) / 2.0;
             let mid = flag.along.clamp(half, (f.len() - half).max(half));
-            (f.rect(mid - half, mid + half, 2.0, 2.0 + FLAG_PX), 2.0 + FLAG_PX)
+            let flag = f.u(FLAG_PX);
+            (f.rect(mid - half, mid + half, 2.0, 2.0 + flag), 2.0 + flag)
         }
         Orientation::Vertical => {
             // one line per row of the flag's text
-            let h = f64::from(FLAG_PX.max(galley.size().y + 4.0)) / 2.0;
+            let h = f64::from(f.u(FLAG_PX).max(galley.size().y + 4.0)) / 2.0;
             (f.rect(flag.along - h, flag.along + h, 2.0, 2.0 + w), 2.0 + w)
         }
     };
@@ -401,18 +414,25 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
 /// The ruler's head cell: the clock, the prefix every wall label leaves out, what offsets count from, and the
 /// A B C switch. Returns the switch cells.
 pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> [(Rect, RulerStyle); 3] {
+    let theme = &theme.ruler_sized(ruler.scale);
+    let k = ruler.scale as f32;
+    let u = |x: f32| (x * k).round();
     let c = &theme.colors;
     painter.rect_filled(head, 0.0, c.surface);
     let room = head.width() - 16.0;
     let left = head.left() + 8.0;
-    let cells = switch_cells(head);
+    let cells = switch_cells(head, k);
     // a narrow head keeps its switch at the foot and the clock's name on its own
     let at_foot = head.width() < SWITCH_FOOT_BELOW_PX;
-    let name_room = if at_foot { room } else { room - 3.0 * (SWITCH_CELL_PX + 1.0) - 4.0 };
-    let mut y = head.top() + 9.0;
+    let name_room = if at_foot {
+        room
+    } else {
+        room - 3.0 * (u(SWITCH_CELL_PX) + 1.0) - 4.0
+    };
+    let mut y = head.top() + u(9.0);
     let name = elided(painter, clock, theme.tick_bold_font(), name_room);
     painter.text(pos2(left, y), Align2::LEFT_CENTER, name, theme.tick_bold_font(), c.ink2);
-    y += 15.0;
+    y += u(15.0);
     if !ruler.prefix.is_empty() {
         let pre = format!("{}…", ruler.prefix);
         let galley = painter.layout_no_wrap(pre, theme.label_bold_font(), c.ink);
@@ -421,7 +441,7 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
         }
     }
     let cells = if at_foot {
-        cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), head.bottom() - 17.0 - r.top())), s))
+        cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), head.bottom() - u(17.0) - r.top())), s))
     } else {
         cells
     };
@@ -432,7 +452,7 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
             Reference::Pinned => "offset from reference",
         };
         let galley = painter.layout_no_wrap(what.to_owned(), theme.ui_font(), c.ink3);
-        if galley.size().x <= room && head.height() >= 44.0 {
+        if galley.size().x <= room && head.height() >= u(44.0) {
             painter.galley(pos2(left, head.bottom() - 6.0 - galley.size().y), galley, c.ink3);
         }
     }
@@ -467,16 +487,17 @@ fn elided(painter: &Painter, text: &str, font: FontId, room: f32) -> String {
         .unwrap_or_default()
 }
 
-/// The A B C cells at the head cell's top right.
-fn switch_cells(head: Rect) -> [(Rect, RulerStyle); 3] {
+/// The A B C cells at the head cell's top right, at ruler size `k`.
+fn switch_cells(head: Rect, k: f32) -> [(Rect, RulerStyle); 3] {
+    let cell = (SWITCH_CELL_PX * k).round();
     RulerStyle::ALL.map(|s| {
-        let k = match s {
+        let n = match s {
             RulerStyle::Vernier => 1.0,
             RulerStyle::Compact => 2.0,
             _ => 0.0,
         };
-        let min = pos2(head.right() - 8.0 - 3.0 * (SWITCH_CELL_PX + 1.0) + k * (SWITCH_CELL_PX + 1.0), head.top() + 5.0);
-        (Rect::from_min_size(min, vec2(SWITCH_CELL_PX, SWITCH_CELL_PX)), s)
+        let min = pos2(head.right() - 8.0 - 3.0 * (cell + 1.0) + n * (cell + 1.0), head.top() + 5.0);
+        (Rect::from_min_size(min, vec2(cell, cell)), s)
     })
 }
 
@@ -506,19 +527,20 @@ pub fn layout_and_paint(
 
 /// Paints a second clock's comb over `body`: ticks from the edge next to the host ruler, device seconds, jumps.
 pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, comb: &ClockComb) {
+    let theme = &theme.ruler_sized(comb.scale);
     let c = &theme.colors;
-    let f = Frame { rect: body, o };
+    let f = Frame { rect: body, o, k: comb.scale as f32 };
     painter.rect_filled(body, 0.0, c.surface);
     for t in &comb.ticks {
         let colour = if t.major { c.ink3 } else { c.ink4 }.gamma_multiply(t.alpha as f32);
         painter.line_segment(
-            [f.sharp(t.along, 1.0), f.sharp(t.along, 1.0 + t.len as f32)],
+            [f.sharp(t.along, 1.0), f.sharp(t.along, 1.0 + t.len as f32 * f.k)],
             Stroke::new(theme.sizes.hairline_px, colour),
         );
     }
     let label_at = match o {
-        Orientation::Horizontal => f.thick() - 8.0,
-        Orientation::Vertical => 14.0,
+        Orientation::Horizontal => f.thick() - f.u(8.0),
+        Orientation::Vertical => f.u(14.0),
     };
     for l in comb.labels.iter().filter(|l| l.alpha > 0.0) {
         let colour = c.ink3.gamma_multiply(l.alpha as f32);
@@ -530,10 +552,10 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
         let galley = painter.layout_no_wrap(j.text.clone(), theme.tick_bold_font(), c.ink2);
         let w = galley.size().x + 8.0;
         let at = match o {
-            Orientation::Horizontal => f.pt(j.along + 4.0 + f64::from(w) / 2.0, PILL_PX / 2.0 + 4.0),
-            Orientation::Vertical => f.pt(j.along + f64::from(PILL_PX) / 2.0 + 3.0, f.thick() / 2.0),
+            Orientation::Horizontal => f.pt(j.along + 4.0 + f64::from(w) / 2.0, f.u(PILL_PX / 2.0 + 4.0)),
+            Orientation::Vertical => f.pt(j.along + f64::from(f.u(PILL_PX)) / 2.0 + 3.0, f.thick() / 2.0),
         };
-        pill(painter, theme, at, &j.text, c.ink2, 1.0);
+        pill(painter, &f, theme, at, &j.text, c.ink2, 1.0);
     }
     let edge = match o {
         Orientation::Horizontal => [body.left_bottom() - vec2(0.0, 0.5), body.right_bottom() - vec2(0.0, 0.5)],

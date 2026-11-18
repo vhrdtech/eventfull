@@ -413,6 +413,44 @@ pub fn delta(units: i128, per_s: i128) -> (String, Option<String>) {
     (format!("Δ {}", fmt_dur_exact(units, per_s)), rate)
 }
 
+/// The ruler's size (S30, an app setting: the user's, across projects), apart from the app's zoom: its text, combs
+/// and thickness grow by [RulerSize::factor], its scale along the axis stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RulerSize {
+    /// 85 %.
+    P85,
+    /// 100 %, the design's sizes.
+    #[default]
+    P100,
+    /// 115 %.
+    P115,
+    /// 125 %.
+    P125,
+    /// 150 %.
+    P150,
+}
+
+impl RulerSize {
+    /// Every size, smallest first.
+    pub const ALL: [RulerSize; 5] = [RulerSize::P85, RulerSize::P100, RulerSize::P115, RulerSize::P125, RulerSize::P150];
+
+    /// The size in percent of the design's.
+    pub fn percent(self) -> u16 {
+        match self {
+            RulerSize::P85 => 85,
+            RulerSize::P100 => 100,
+            RulerSize::P115 => 115,
+            RulerSize::P125 => 125,
+            RulerSize::P150 => 150,
+        }
+    }
+
+    /// The factor on the design's sizes.
+    pub fn factor(self) -> f64 {
+        f64::from(self.percent()) / 100.0
+    }
+}
+
 /// How a calendar date reads (S29, an app setting): "18 Nov 2026", the default, or ISO 8601, "2026-11-18".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DateStyle {

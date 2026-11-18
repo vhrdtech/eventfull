@@ -5,8 +5,8 @@ use std::cell::Cell;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
     self, APPROX, DateStyle, Grid, Instant, LABEL_FADE_PX, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference,
-    RulerInput, RulerLabel, RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, label_alpha, ladder,
-    levels, nests, tick_len,
+    RulerInput, RulerLabel, RulerLayout, RulerSize, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil,
+    label_alpha, ladder, levels, nests, tick_len,
 };
 use eventfull_view::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_STRETCH_MAX, FoldOptions, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window,
@@ -709,7 +709,10 @@ fn no_labels_overlap_over_random_windows() {
             (Tick(BASE + centre + off(next() - 0.55)), 1),
             (Tick(BASE + centre + off(next() - 0.55)), 2),
         ];
-        let f = fit(o);
+        // S30: every ruler size, the font measured at it
+        let k = RulerSize::ALL.iter().cycle().nth(i / 6).map_or(1.0, |s| s.factor());
+        let w = move |t: &str, b: bool| width(t, b) * k;
+        let f = LabelFit { scale: k, ..LabelFit::new(o, &w) };
         let l = ruler::layout(&a, &input(&clock, style, cursor, selection, &markers), &f);
         check(&l, &a, &f, style, o);
         if i % 4 < 2 {
@@ -803,7 +806,7 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     let lines = if compact_v { 2.0 } else { 1.0 };
     let half = |text: &str, bold: bool| match o {
         Orientation::Horizontal => f.size(text, bold) / 2.0,
-        Orientation::Vertical => lines * 6.0,
+        Orientation::Vertical => lines * f.px(6.0),
     };
     // the edge label cross-fades over a tick label fading out: together never more than opaque
     let edge = l.labels.iter().find(|x| x.edge);
@@ -857,10 +860,10 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     if let Some(c) = &l.cursor {
         let (h, x) = match o {
             Orientation::Horizontal => {
-                let h = (f.size(&c.text, true) + 10.0) / 2.0;
+                let h = (f.size(&c.text, true) + f.px(10.0)) / 2.0;
                 (h, c.along.clamp(h, (len - h).max(h)))
             }
-            Orientation::Vertical => (f64::max(9.0, c.text.split('\n').count() as f64 * 6.0 + 3.0), c.along),
+            Orientation::Vertical => (f64::max(f.px(9.0), c.text.split('\n').count() as f64 * f.px(6.0) + f.px(3.0)), c.along),
         };
         assert!(
             wall.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
@@ -875,12 +878,12 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     }
     if o == Orientation::Vertical {
         for x in &l.labels {
-            let room = style.label_room_v(x.scale);
-            assert!(width(&x.text, x.bold) <= room, "{:?} wider than {room}", x.text);
+            let room = f.px(style.label_room_v(x.scale));
+            assert!((f.width)(&x.text, x.bold) <= room, "{:?} wider than {room}", x.text);
         }
         for m in &l.landmarks {
             for line in m.text.split('\n') {
-                assert!(width(line, m.kind == LandmarkKind::Span) <= style.label_room_v(Scale::Offset), "{line:?}");
+                assert!((f.width)(line, m.kind == LandmarkKind::Span) <= f.px(style.label_room_v(Scale::Offset)), "{line:?}");
             }
         }
     }

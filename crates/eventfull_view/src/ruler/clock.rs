@@ -33,6 +33,8 @@ pub struct ClockComb {
     pub labels: Vec<RulerLabel>,
     /// Map segment boundaries.
     pub jumps: Vec<Jump>,
+    /// The ruler size it was fitted at, [LabelFit::scale]; the painter draws across at it.
+    pub scale: f64,
 }
 
 /// Lays out the comb of `g` over `runs`, its labels clear of `slots`.
@@ -47,12 +49,17 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     };
     comb(runs, &st, DEVICE_TICK_SCALE, Scale::Wall, &mut out.ticks);
     let text = |t: Instant, r: Rung| Some(fmt_seconds(t, g, r.digits()));
-    let spec = LabelSpec { text: &text, wall: None, lines: 1, room_v: DEVICE_LABEL_ROOM_V };
+    let spec = LabelSpec {
+        text: &text,
+        wall: None,
+        lines: 1,
+        room_v: fit.px(DEVICE_LABEL_ROOM_V),
+    };
     if let Some(l) = label_level(runs, &st, &spec, fit) {
         let hard = slots.len();
         let mut room = Room {
             len,
-            room_v: DEVICE_LABEL_ROOM_V,
+            room_v: fit.px(DEVICE_LABEL_ROOM_V),
             lines: 1,
             slots,
             hard,
@@ -64,7 +71,7 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
 
 /// The comb of `device`, mapped to the axis' clock `host` by `map` (device to host), over `axis`.
 pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap, fit: &LabelFit) -> ClockComb {
-    let mut out = ClockComb::default();
+    let mut out = ClockComb { scale: fit.scale, ..ClockComb::default() };
     let Some(gd) = Grid::of(device) else { return out };
     let (dn, dd) = gd.rate();
     let max = axis.len_px().min(RULER_LEN_PX_MAX);
@@ -142,7 +149,7 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<J
 
 /// The comb of a clock without a map on its own axis: `axis` counts `clock` itself.
 pub fn own_comb(axis: &TimeAxis, clock: &Clock, fit: &LabelFit) -> ClockComb {
-    let mut out = ClockComb::default();
+    let mut out = ClockComb { scale: fit.scale, ..ClockComb::default() };
     if Grid::of(clock).as_ref() != Some(axis.grid()) {
         return out;
     }

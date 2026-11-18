@@ -21,8 +21,8 @@ pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
 pub use text::{
-    APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta, dmy_label,
-    dmy_prefix, exact_digits, fmt_dur, fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
+    APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, RulerSize, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta,
+    dmy_label, dmy_prefix, exact_digits, fmt_dur, fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
 use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
@@ -276,6 +276,8 @@ pub struct SelectionMark {
 pub struct RulerLayout {
     /// The style laid out.
     pub style: RulerStyle,
+    /// The ruler size it was fitted at, [LabelFit::scale]; the painter draws across at it.
+    pub scale: f64,
     /// The orientation the labels were fitted for.
     pub orientation: Orientation,
     /// Ticks of both combs.
@@ -334,19 +336,27 @@ pub struct LabelFit<'a> {
     pub width: &'a dyn Fn(&str, bool) -> f64,
     /// The distance over which labels fade near a ruler end or a taken slot, [LABEL_FADE_PX]; 0 never fades.
     pub fade_px: f64,
+    /// The ruler's size as a factor of the design's ([RulerSize::factor]): line heights, gaps and the room across a
+    /// vertical ruler grow with it; `width` measures in the font of that size.
+    pub scale: f64,
 }
 
 impl<'a> LabelFit<'a> {
     /// The fit of labels measured by `width`, fading over [LABEL_FADE_PX].
     pub fn new(orientation: Orientation, width: &'a dyn Fn(&str, bool) -> f64) -> LabelFit<'a> {
-        LabelFit { orientation, width, fade_px: LABEL_FADE_PX }
+        LabelFit { orientation, width, fade_px: LABEL_FADE_PX, scale: 1.0 }
+    }
+
+    /// `px` design points at the ruler's size.
+    pub fn px(&self, px: f64) -> f64 {
+        px * self.scale
     }
 
     /// The label's extent along the axis without its gap: its width, or its lines' height.
     pub fn size(&self, text: &str, bold: bool) -> f64 {
         match self.orientation {
             Orientation::Horizontal => text.split('\n').map(|l| (self.width)(l, bold)).fold(0.0, f64::max),
-            Orientation::Vertical => (text.split('\n').count()) as f64 * LINE_PX,
+            Orientation::Vertical => (text.split('\n').count()) as f64 * self.px(LINE_PX),
         }
     }
 
@@ -354,8 +364,8 @@ impl<'a> LabelFit<'a> {
     /// vertically.
     pub fn need(&self, text: &str, bold: bool, lines: usize) -> f64 {
         match self.orientation {
-            Orientation::Horizontal => (self.width)(text, bold) + LABEL_GAP_H,
-            Orientation::Vertical => lines as f64 * LINE_PX + LABEL_GAP_V,
+            Orientation::Horizontal => (self.width)(text, bold) + self.px(LABEL_GAP_H),
+            Orientation::Vertical => lines as f64 * self.px(LINE_PX) + self.px(LABEL_GAP_V),
         }
     }
 
@@ -705,6 +715,7 @@ fn place_edge(e: &Edge, fit: &LabelFit, room: &mut Room, out: &mut Vec<RulerLabe
 
 /// No labelled tick placed: the edge label at the start edge. Where it reads past a prefix of its own, the head
 /// shows that prefix and the cursor flag is written again past it; the edge label then keeps clear of the new flag.
+/// Returns the span along the new flag takes, which may be longer than the old one's.
 fn edge_label(
     e: &Edge,
     flag_at: Option<(Instant, f64)>,
@@ -712,25 +723,27 @@ fn edge_label(
     room: &mut Room,
     out: &mut RulerLayout,
     placed: &mut Vec<(Instant, f64)>,
-) {
+) -> Option<(f64, f64)> {
     let flag = flag_at.filter(|_| e.prefix != out.prefix).map(|(t, x)| cursor_flag(x, t, fc, &e.prefix));
     let end = 1.0 + 2.0 * half_along(&e.label.text, false, fc.fit, room.lines);
     if flag.as_ref().is_some_and(|f| end + SLOT_GAP > f.1) {
-        return;
+        return None;
     }
     if place_edge(e, fc.fit, room, &mut out.labels, placed).is_some() && e.prefix != out.prefix {
         out.prefix.clone_from(&e.prefix);
         if let Some(f) = flag {
             out.cursor = Some(f.0);
+            return Some((f.1, f.2));
         }
     }
+    None
 }
 
 /// Half a label's extent along the axis.
 fn half_along(text: &str, bold: bool, fit: &LabelFit, lines: usize) -> f64 {
     match fit.orientation {
         Orientation::Horizontal => fit.size(text, bold) / 2.0,
-        Orientation::Vertical => lines as f64 * LINE_PX / 2.0,
+        Orientation::Vertical => lines as f64 * fit.px(LINE_PX) / 2.0,
     }
 }
 
@@ -793,6 +806,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
 
     let mut out = RulerLayout {
         style,
+        scale: fit.scale,
         orientation: fit.orientation,
         ticks: Vec::new(),
         labels: Vec::new(),
@@ -834,7 +848,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
             dmy,
         }),
         lines: wall_lines,
-        room_v: style.label_room_v(Scale::Wall),
+        room_v: fit.px(style.label_room_v(Scale::Wall)),
     };
     let wall_steps = Steps {
         grid: g,
@@ -879,7 +893,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let hard = wall_slots.len();
     let mut wall_room = Room {
         len,
-        room_v: style.label_room_v(Scale::Wall),
+        room_v: fit.px(style.label_room_v(Scale::Wall)),
         lines: wall_lines,
         slots: &mut wall_slots,
         hard,
@@ -896,7 +910,10 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         && (placed.is_empty() || e.prefix == out.prefix)
     {
         let n = out.labels.len();
-        edge_label(e, flag_at, &fc, &mut wall_room, &mut out, &mut placed);
+        let rewritten = edge_label(e, flag_at, &fc, &mut wall_room, &mut out, &mut placed);
+        if let Some((a, b)) = rewritten.filter(|_| vertical) {
+            off_slots.take(a, b);
+        }
         if let Some(l) = out.labels.get_mut(n) {
             l.alpha = 1.0 - shown;
         }
@@ -906,7 +923,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         let walls: Vec<f64> = out.labels.iter().map(|l| l.alpha).collect();
         for ((t, along), alpha) in placed.into_iter().zip(walls) {
             let Some(text) = off(t) else { continue };
-            if fit.fits_across(&text, false, style.label_room_v(Scale::Offset)) {
+            if fit.fits_across(&text, false, fit.px(style.label_room_v(Scale::Offset))) {
                 out.labels.push(RulerLabel {
                     along,
                     text,
@@ -919,7 +936,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         }
     }
 
-    let off_room_v = style.label_room_v(Scale::Offset);
+    let off_room_v = fit.px(style.label_room_v(Scale::Offset));
     let lm = Lm { fit, len, room_v: off_room_v };
     match style {
         RulerStyle::Instrument | RulerStyle::Unknown(_) => {
@@ -1087,7 +1104,7 @@ fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
     let dmy = |p: &str, l: &str| if c.dmy { dmy_label(p, l) } else { l.to_owned() };
     if c.fit.orientation == Orientation::Vertical {
         let text = past_lead(&full, prefix).map_or_else(|| dmy("", &full), |rest| dmy(prefix, &rest));
-        let room = c.style.flag_room_v() - FLAG_PAD;
+        let room = c.fit.px(c.style.flag_room_v() - FLAG_PAD);
         return wrap(&text, &|l| (c.fit.width)(l, true) <= room, true);
     }
     let date = format!("{} ", fmt_wall(t, c.g, WallShape::Day, c.calendar));
@@ -1101,10 +1118,10 @@ fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
 fn cursor_flag(x: f64, t: Instant, c: &FlagCtx, prefix: &str) -> (CursorFlag, f64, f64) {
     let text = flag_text(t, c, prefix);
     if c.fit.orientation == Orientation::Vertical {
-        let half = FLAG_HALF_V.max(c.fit.size(&text, true) / 2.0 + FLAG_PAD_V);
+        let half = c.fit.px(FLAG_HALF_V).max(c.fit.size(&text, true) / 2.0 + c.fit.px(FLAG_PAD_V));
         return (CursorFlag { along: x, text }, x - half, x + half);
     }
-    let half = (c.fit.size(&text, true) + FLAG_PAD) / 2.0;
+    let half = (c.fit.size(&text, true) + c.fit.px(FLAG_PAD)) / 2.0;
     let m = x.clamp(half, (c.len - half).max(half));
     (CursorFlag { along: x, text }, m - half, m + half)
 }
@@ -1126,9 +1143,9 @@ fn in_window<'s>(axis: &TimeAxis, clock: &Clock, spans: &'s Spans) -> &'s [TickS
 fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out: &mut Vec<SkipPill>) {
     let vertical = fit.orientation == Orientation::Vertical;
     let least = if vertical {
-        2.0 * LINE_PX
+        2.0 * fit.px(LINE_PX)
     } else {
-        fit.size("skip 0 s idle ›", true) + LABEL_GAP_H
+        fit.size("skip 0 s idle ›", true) + fit.px(LABEL_GAP_H)
     };
     let spans = in_window(axis, clock, idle);
     let (mut i, mut x) = (0, 0.0);
@@ -1157,7 +1174,11 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out:
         } else {
             format!("skip {d} idle ›")
         };
-        let room = if vertical { least } else { fit.size(&text, true) + LABEL_GAP_H };
+        let room = if vertical {
+            least
+        } else {
+            fit.size(&text, true) + fit.px(LABEL_GAP_H)
+        };
         if xb - xa >= room {
             out.push(SkipPill { along0: xa, along1: xb, text, span: *s });
         }

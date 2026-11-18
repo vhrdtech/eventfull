@@ -10,7 +10,7 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerStyle, Scale, fmt_dur};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
@@ -456,4 +456,85 @@ fn an_edge_label_is_marked() {
         };
         assert!(*marked >= 6 && *plain < *marked, "{o:?}: {cols:?}");
     }
+}
+
+/// S30 (owner, 18 Nov): the ruler at 85 % and 150 % of the design's size, styles A and C, at 180 ms. Text, combs and
+/// thickness grow together; the scale along the axis stays.
+fn sizes(ui: &Ui, theme: &Theme, o: Orientation) {
+    if !theme::install_fonts(ui.ctx()) {
+        return;
+    }
+    let p = ui.ctx().layer_painter(LayerId::background());
+    p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
+    let clock = utc();
+    let mut at = 0.0;
+    for size in SIZES {
+        let sized = theme.ruler_sized(size.factor());
+        for style in [RulerStyle::Instrument, RulerStyle::Compact] {
+            let thick = ruler::thickness(&sized, style, o);
+            let (head, body) = place(o, at, thick);
+            let axis = TimeAxis::new(&clock, window(0.18), Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::Folded)
+                .expect("axis");
+            let m = marks(0.18);
+            let input = RulerInput {
+                style,
+                clock: &clock,
+                cursor: Some(Tick(CURSOR)),
+                selection: Some(m.selection),
+                markers: &m.markers,
+                data: &m.data,
+                idle: NO_SPANS,
+                reference: OffsetReference::CursorElseStart,
+                date: DateStyle::default(),
+            };
+            let width = ruler::tick_width(&p, &sized);
+            let fit = LabelFit { scale: size.factor(), ..LabelFit::new(o, &width) };
+            let layout = eventfull_view::ruler::layout(&axis, &input, &fit);
+            ruler::paint(&p, body, theme, &layout);
+            ruler::paint_head(&p, head, theme, &layout, &format!("host · {} %", size.percent()));
+            DRAWN.with(|d| d.borrow_mut().push(layout));
+            at += thick + GAP;
+        }
+    }
+}
+
+/// The two sizes the size board shows.
+const SIZES: [RulerSize; 2] = [RulerSize::P85, RulerSize::P150];
+
+fn sizes_board(o: Orientation, name: &str) {
+    let theme = Theme::LIGHT;
+    let across: f32 = SIZES
+        .iter()
+        .flat_map(|s| [RulerStyle::Instrument, RulerStyle::Compact].map(|st| ruler::thickness(&theme.ruler_sized(s.factor()), st, o) + GAP))
+        .sum();
+    DRAWN.with(|d| d.borrow_mut().clear());
+    snapshot(name, extent(o, across), move |ui| sizes(ui, &theme, o));
+    // thickness rounds to whole points; each layout keeps its size, and the larger font fits fewer labels
+    let t = |s: RulerSize| ruler::thickness(&theme.ruler_sized(s.factor()), RulerStyle::Instrument, o);
+    let expect = match o {
+        Orientation::Horizontal => (44.0, 78.0),
+        Orientation::Vertical => (136.0, 240.0),
+    };
+    assert_eq!((t(RulerSize::P85), t(RulerSize::P150)), expect);
+    let drawn = DRAWN.with(|d| d.borrow().clone());
+    let [small, _, large, _] = &drawn[drawn.len() - 4..] else {
+        panic!("four rulers")
+    };
+    assert_eq!((small.scale, large.scale), (0.85, 1.5));
+    assert!(
+        large.labels.len() <= small.labels.len(),
+        "{} labels at 150 %, {} at 85 %",
+        large.labels.len(),
+        small.labels.len()
+    );
+}
+
+#[test]
+fn ruler_sizes_h_light() {
+    sizes_board(Orientation::Horizontal, "ruler_sizes_h_light");
+}
+
+#[test]
+fn ruler_sizes_v_light() {
+    sizes_board(Orientation::Vertical, "ruler_sizes_v_light");
 }

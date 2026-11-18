@@ -348,6 +348,26 @@ impl Theme {
         FontId::new(self.sizes.text_label_px, FontFamily::Name(FAMILY_MONO_BOLD.into()))
     }
 
+    /// The theme a ruler of size `factor` draws with ([RulerSize](eventfull_view::ruler::RulerSize), S30): its text
+    /// (tick, label and UI sizes), ruler and comb thickness grow by it, thicknesses rounded to whole points; colours
+    /// and lines stay.
+    pub fn ruler_sized(&self, factor: f64) -> Theme {
+        let k = factor as f32;
+        let thick = |t: RulerThickness| RulerThickness {
+            instrument_px: (t.instrument_px * k).round(),
+            vernier_px: (t.vernier_px * k).round(),
+            compact_px: (t.compact_px * k).round(),
+        };
+        let mut out = *self;
+        out.sizes.text_tick_px = self.sizes.text_tick_px * k;
+        out.sizes.text_label_px = self.sizes.text_label_px * k;
+        out.sizes.text_ui_px = self.sizes.text_ui_px * k;
+        out.sizes.ruler_across = thick(self.sizes.ruler_across);
+        out.sizes.ruler_down = thick(self.sizes.ruler_down);
+        out.sizes.clock_comb_px = (self.sizes.clock_comb_px * k).round();
+        out
+    }
+
     /// Tick labels: 10 px mono.
     pub fn tick_font(&self) -> FontId {
         FontId::new(self.sizes.text_tick_px, FontFamily::Name(FAMILY_MONO.into()))
