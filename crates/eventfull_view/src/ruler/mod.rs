@@ -716,24 +716,8 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_ladder, off_ladder) = (ladder(g, calendar), ladder(g, false));
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
-    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.seconds_of(clock, t)?)));
-    let pinned = match input.reference {
-        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).map(|s| (g.tick(t), s)),
-        _ => None,
-    };
-    let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
-        (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
-        (OffsetReference::CursorElseStart, Some((t, s)), _) => (Reference::Cursor, t, axis.along_at(s)),
-        _ => (Reference::WindowStart, axis.instant_ceil(axis.start_s()), Some(0.0)),
-    };
+    let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
     let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| fmt_off(u, g.per_s()));
-    let sel = input.selection.and_then(|s| {
-        let (a, b) = (axis.seconds_of(clock, s.start())?, axis.seconds_of(clock, s.end())?);
-        let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
-        let (start, end) = (g.tick(s.start()), g.tick(s.end()));
-        let units = g.units(g.sub(end, start));
-        (along1 > along0).then_some(Sel { along0, along1, start, end, units, per_s: g.per_s() })
-    });
 
     let mut out = RulerLayout {
         style,
@@ -880,6 +864,40 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.prefix = dmy_prefix(&out.prefix);
     }
     out
+}
+
+/// Where the cursor, the offsets' reference and the selection sit on the axis.
+struct Anchors {
+    /// The cursor's instant and its seconds from the axis start.
+    cursor: Option<(Instant, f64)>,
+    reference: Reference,
+    /// The instant offsets count from.
+    ref_at: Instant,
+    reference_along: Option<f64>,
+    sel: Option<Sel>,
+}
+
+/// The cursor, the offsets' reference and the selection of `input` on `axis`.
+fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
+    let (clock, g) = (input.clock, axis.grid());
+    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.seconds_of(clock, t)?)));
+    let pinned = match input.reference {
+        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).map(|s| (g.tick(t), s)),
+        _ => None,
+    };
+    let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
+        (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
+        (OffsetReference::CursorElseStart, Some((t, s)), _) => (Reference::Cursor, t, axis.along_at(s)),
+        _ => (Reference::WindowStart, axis.instant_ceil(axis.start_s()), Some(0.0)),
+    };
+    let sel = input.selection.and_then(|s| {
+        let (a, b) = (axis.seconds_of(clock, s.start())?, axis.seconds_of(clock, s.end())?);
+        let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
+        let (start, end) = (g.tick(s.start()), g.tick(s.end()));
+        let units = g.units(g.sub(end, start));
+        (along1 > along0).then_some(Sel { along0, along1, start, end, units, per_s: g.per_s() })
+    });
+    Anchors { cursor, reference, ref_at, reference_along, sel }
 }
 
 /// The length of `span` on the clock of `g`, "34.7 s".
