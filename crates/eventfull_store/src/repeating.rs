@@ -50,6 +50,8 @@ pub const REPEAT_HISTORY_BYTES_MAX_DEFAULT: usize = 1 << 20;
 pub const REPEAT_DEPTH_MAX: usize = 256;
 /// A freed payload buffer with more capacity than this is dropped, not kept for the next payload.
 const SPARE_CAPACITY_MAX: usize = 4096;
+/// A spare buffer is reused for a payload when its capacity is at most twice the payload's length, or this.
+const SPARE_FIT_BYTES: usize = 64;
 /// Freed payload buffers kept for reuse at most.
 const SPARES_MAX: usize = 64;
 /// Bytes counted for each distinct payload held besides its buffer: its slot and its place in the index.
@@ -171,7 +173,11 @@ impl Payloads {
                 return id;
             }
         }
-        let mut buf = self.spare.pop().unwrap_or_default();
+        // a spare far larger than the payload would be counted at its capacity for as long as it is reused
+        let mut buf = match self.spare.pop() {
+            Some(b) if b.capacity() <= payload.len().saturating_mul(2).max(SPARE_FIT_BYTES) => b,
+            _ => Vec::with_capacity(payload.len()),
+        };
         buf.clear();
         buf.extend_from_slice(payload);
         self.bytes += buf.capacity() + SLOT_OVERHEAD_BYTES;
@@ -926,6 +932,25 @@ mod tests {
 
     /// B6: what the finder holds counts buffers, and a long payload's buffer is not kept for short ones.
     #[test]
+    /// A spare buffer from one large payload is not reused for small ones: it would be counted at its capacity.
+    #[test]
+    fn repeat_large_spare_is_not_reused_for_small_payloads() {
+        let mut items = vec![item(0, vec![7; 4000])];
+        items.extend((1..30u64).map(|i| item(i, vec![(i % 2) as u8])));
+        let o = RepeatOptions { history_bytes_max: 600, ..RepeatOptions::new(2) };
+        let mut f = RepeatFinder::new(o).expect("depth above 0");
+        let mut got = Vec::new();
+        for it in &items {
+            f.push(it).expect("in order");
+            got.extend(f.drain());
+        }
+        let limit_decisions = f.limit_decisions();
+        got.extend(f.finish());
+        let got: Vec<_> = got.into_iter().map(|r| (r.start, r.end, r.sequence.concat(), r.cycles)).collect();
+        assert_eq!(got, vec![(1, 28, vec![1, 0], 14)]);
+        assert_eq!(limit_decisions, 1, "only the large item passes the limit");
+    }
+
     /// At the deepest search, random input stays within the default limit: no repeat is cut for memory.
     #[test]
     fn repeat_deepest_search_on_random_input_stays_in_the_default_limit() {
