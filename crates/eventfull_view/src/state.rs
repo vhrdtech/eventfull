@@ -3,7 +3,7 @@
 use core::fmt;
 
 use eventfull_core::ItemRef;
-use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
 use crate::context::{Shared, ViewContext};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
@@ -203,8 +203,8 @@ impl ViewState {
 
     /// Centres the window on `t`, keeping the zoom.
     pub fn centre_on(&mut self, t: Tick) -> Result<(), WindowError> {
-        let s = self.window.seconds_of(&self.clock, t)?;
-        self.set_window(self.window.centred(s)?)
+        let span_s = self.window.span_s();
+        self.set_window(Window::new(AxisAnchor::new(self.clock.key(), t), -span_s / 2.0, span_s)?)
     }
 
     /// Puts the cursor on `t` and centres the window there.
@@ -217,12 +217,11 @@ impl ViewState {
     /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
     /// current zoom, or fitted when it is longer than the window.
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
-        let start = self.window.seconds_of(&self.clock, span.start())?;
-        let end = self.window.seconds_of(&self.clock, span.end())?;
-        if end - start > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin) {
-            self.fit(span)?;
-        } else {
-            self.set_window(self.window.centred((start + end) / 2.0)?)?;
+        let at_item = Window::of_ticks(&self.clock, span).ok();
+        match at_item {
+            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin) => self.fit(span)?,
+            Some(w) => self.set_window(w.with_span(self.window.span_s())?)?,
+            None => self.centre_on(span.start())?,
         }
         self.select(Selection::item(item));
         self.set_cursor(Some(span.start()));

@@ -74,3 +74,19 @@ fn another_clock_is_refused() {
     );
     assert_eq!(Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, -1.0), Err(WindowError::NotPositive));
 }
+
+/// Far from the anchor, a target at 1 ns zoom still lands in view: the window is built on an anchor at the target.
+#[test]
+fn go_to_and_focus_far_from_the_anchor_show_the_target() {
+    let far = Tick((1i64 << 62) + 3);
+    let mut v = view(0.0, 1e-9);
+    v.go_to(far).expect("goes");
+    let vis = v.visible().expect("visible");
+    assert!(vis.start() <= far && far < vis.end(), "go_to: {vis:?} misses {far:?}");
+    assert_eq!(v.cursor(), Some(far));
+
+    let mut v = view(0.0, 1e-9);
+    v.focus(crate::item(1, 1), span(far.0, far.0 + 1)).expect("focuses");
+    let vis = v.visible().expect("visible");
+    assert!(vis.start() <= far && far < vis.end(), "focus: {vis:?} misses {far:?}");
+}

@@ -188,6 +188,11 @@ impl Window {
         Window::new(self.anchor, about_s - (about_s - self.start_s) / factor, self.span_s / factor)
     }
 
+    /// The window with `span_s` about the same middle.
+    pub fn with_span(&self, span_s: f64) -> Result<Window, WindowError> {
+        Window::new(self.anchor, self.center_s() - span_s / 2.0, span_s)
+    }
+
     /// The window centred on `center_s` with the same span.
     pub fn centred(&self, center_s: f64) -> Result<Window, WindowError> {
         Window::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
