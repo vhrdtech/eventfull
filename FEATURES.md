@@ -425,29 +425,21 @@ the note says so.
   Tested against a naive model: `tests/it/event_reads.rs` (equal starts, long spans, negative and extreme ticks,
   chunks of 128 to 4096, reorder window, live snapshots, damage, gaps, a stopped writer's log, a state track),
   `read/events.rs` (entry and head that differ); on 10 M events by `eventfull_benchmarks event-reads`.
-- ✅ **CORE-79 store-read-path**: the store's read path without repeated work (tpm P2555#18nov-0015b, RS7). A
-  `ChunkCache` holds each chunk as a `ParsedChunk`, checked once and its columns parsed over its bytes
-  (`read/chunk.rs`), counted as its block plus its lz4-decoded payloads; `TrackSnapshot::items`, a snapshot's
-  `EventReads` and the timeline's snapshot parts read it without checking again (`ChunkCache::checks`,
+- ✅ **CORE-79 store-read-path**: the store's read path without repeated work, every read answering as before
+  (tpm P2555#18nov-0015b, RS7). A `ChunkCache` holds each chunk as a `ParsedChunk`, checked once and its columns
+  parsed over its bytes (`read/chunk.rs`), counted as its block plus its lz4-decoded payloads; `TrackSnapshot::items`,
+  a snapshot's `EventReads` and the timeline's snapshot parts read it without checking again (`ChunkCache::checks`,
   `EventReads::parses` count). Chunk items decode a group of 128 at a time with payloads walked in order.
   `iter_items` (batches of 16 doubling to 1024), `iter_times` and `scan` hold their chunk, parsed once past the
   budget. The chunk directory (`read/directory.rs`) is shared per chunk list or per chain reader and track, kept at
-  each seal in segments of 64, a failure kept. It carries level-0 item tree nodes (`LeafNode`, 2048 items: the
-  stored tree's for a chain, the writer's split at chunk edges for a snapshot), so `EventReads::node` reads chunks
-  only outside whole nodes; `EventReads::leaf_edge` puts a slice edge on a node edge. Each chunk has a verdict
-  shared by every reads: unverified, intact, salvaged or damaged; a writer's chunks start intact. The rule: a
-  query says of a chunk only what reads found out about it, never something that depends on its range; damage
-  once found shows at every zoom. `ChunkChecks::Overview` (default) takes unverified chunks from the nodes, counted
-  in `EventSummary::unread`; `ChunkChecks::Strict` checks them first; `EventReads::verify` checks a range or the
-  whole run (10 M items, 2442 chunks: about 9 ms). A snapshot copies only the open items changed since a copy no
-  snapshot holds, and a seal drops the copies (`live.rs` `OpenCopy`). Memory per chunk of 4096 items: a 64 B
-  entry, 17 B of place, items and verdict, 2-3 leaf nodes of 48 B (one copy, in the directory). Left: segment edges
-  are set by time, so each reads its chunk; new reads over a finished run check those chunks again (no parsed
-  cache on `ChainReader`); `items()` and the timeline cursor don't record verdicts; a short run of payloads in the
-  middle of a chunk is looked up item by item, as ww_tape's payloads walk only from the first item; the leaf-edge
-  path costs about 75 ns more per node than without verdicts. Tested: `tests/it/live.rs`, `tests/it/damage.rs`,
-  `read/events.rs` (proptests of the damage rule, chains in both modes and snapshots), `read/directory.rs`,
-  `read/chunk.rs`, `live.rs`; timed by `eventfull_benchmarks read-path`.
+  each seal in segments of 64, a failure kept; per chunk a 64 B entry and 16 B of place and items. A snapshot copies
+  only the open items changed since a copy no snapshot holds, and a seal drops the copies (`live.rs` `OpenCopy`).
+  `EventReads::segments` asks each run's node once. Left for P2555#18nov-1114: summaries from the directory without
+  reading chunks, with one verdict per chunk shared by every path (branch `s/18nov2026-ef-summaries`); a short run of
+  payloads in the middle of a chunk is looked up item by item, as ww_tape's payloads walk only from the first item.
+  Tested: `tests/it/live.rs`, `tests/it/damage.rs` (a wide node over a damaged chunk gives its damage; the review's
+  conflict probes agree), `read/events.rs`, `read/directory.rs`, `read/chunk.rs`, `live.rs`; timed by
+  `eventfull_benchmarks read-path`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

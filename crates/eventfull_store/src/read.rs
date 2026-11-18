@@ -48,10 +48,7 @@ use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_op
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
-pub use events::{
-    ChunkChecks, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LeafNode, PARSED_BYTES_DEFAULT,
-    TimesBatch, TimesIter, Verified,
-};
+pub use events::{EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
 pub(crate) use events::{Fetch, Fetched, OpenItems};
 pub use segments::{Segment, Segments};
 pub use series_summaries::{SummaryNode, SummaryRead};
@@ -531,7 +528,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((open, suspect)) = self.state_part(track) {
             let fetch: events::Fetch<'_> = Box::new(|_| unreachable!("a state track has no chunks"));
             let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
-            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new(), Vec::new())?), fetch, open, false);
+            return EventReads::new(track, Arc::new(Directory::new(track, Vec::new())?), fetch, open, false);
         }
         let chunks = self.chunks(track);
         let dir = self.directory(track)?;
@@ -567,24 +564,8 @@ impl<P: PieceSources> ChainReader<P> {
                 latest_end: c.latest_end,
             })
             .collect::<Vec<_>>();
-        let d = Arc::new(Directory::new(track, entries, self.leaf_nodes(track))?);
+        let d = Arc::new(Directory::new(track, entries)?);
         Ok(Arc::clone(lock().entry(track).or_insert(d)))
-    }
-
-    /// The level-0 nodes of events track `track`'s item tree, in order; none when the tree doesn't read: a query
-    /// reads the chunks instead.
-    fn leaf_nodes(&self, track: TrackId) -> Vec<LeafNode> {
-        let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
-            return Vec::new();
-        };
-        let Ok(tree) = self.event_tree(track, 0, 0..end) else {
-            return Vec::new();
-        };
-        tree.nodes
-            .iter()
-            .filter(|n| n.level == 0)
-            .map(|n| LeafNode { first_item: n.first_item, items: n.items, summary: n.node })
-            .collect()
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

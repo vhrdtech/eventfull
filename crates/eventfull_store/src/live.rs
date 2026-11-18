@@ -26,8 +26,7 @@ use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
 use crate::read::{
-    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, LeafNode, OpenItems, ParsedChunk, ordered_prefix, overlaps,
-    read_items,
+    Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items,
 };
 use crate::sources::{OpenFiles, PieceFile};
 
@@ -112,26 +111,21 @@ pub struct ChunkList {
 }
 
 impl ChunkList {
-    /// Append chunk `c`: with `written` the leaf nodes of a chunk this process wrote, made at seal, which starts
-    /// verified; a chunk another process wrote (`None`) starts unverified.
-    pub(crate) fn push(&mut self, c: ChunkLoc, written: Option<&[LeafNode]>) {
+    pub(crate) fn push(&mut self, c: ChunkLoc) {
         if self.last.is_some_and(|l| c.first_tick < l) {
             self.disordered = true;
         }
         self.first = Some(self.first.map_or(c.first_tick, |f| f.min(c.first_tick)));
         self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
         self.by_start = Arc::default();
-        Arc::make_mut(&mut self.dir).push(
-            Entry {
-                at: c.damage(),
-                first_item: c.first_item,
-                count: c.count,
-                first_tick: c.first_tick,
-                last_tick: c.last_tick,
-                latest_end: c.latest_end,
-            },
-            written,
-        );
+        Arc::make_mut(&mut self.dir).push(Entry {
+            at: c.damage(),
+            first_item: c.first_item,
+            count: c.count,
+            first_tick: c.first_tick,
+            last_tick: c.last_tick,
+            latest_end: c.latest_end,
+        });
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -581,14 +575,14 @@ impl LiveTrack {
 
     /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
     /// (`now`), the open chunk's age starts again when items are left.
-    pub(crate) fn sealed(&self, n: usize, chunks: Vec<(ChunkLoc, Vec<LeafNode>)>, now: Option<Duration>) {
+    pub(crate) fn sealed(&self, n: usize, chunks: Vec<ChunkLoc>, now: Option<Duration>) {
         let mut s = self.lock();
         s.sealing = 0;
         s.open.drain_front(n);
         s.drained += n as u64;
         s.copies = [None, None];
-        for (c, nodes) in chunks {
-            s.sealed.push(c, Some(&nodes));
+        for c in chunks {
+            s.sealed.push(c);
         }
         if now.is_some() {
             s.open_since = now.filter(|_| !s.open.is_empty());
@@ -1178,7 +1172,7 @@ mod tests {
             // most chunks end soon after they start, some reach far
             let end = if i % 97 == 0 { i * 10 + 5000 } else { i * 10 + 3 };
             let c = chunk(i as u64, i * 10, end);
-            list.push(c.clone(), None);
+            list.push(c.clone());
             chunks.push(c);
         }
         for tick in (-10..31_000).step_by(7) {

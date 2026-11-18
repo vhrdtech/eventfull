@@ -14,24 +14,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ChunkCache::checks` and `EventReads::parses`: how many chunk blocks were checked (CORE-79).
 - `eventfull_benchmarks read-path`: snapshot reads, parse budgets, snapshots, timeline, nodes and segments, timed (CORE-79).
-- `LeafNode`, `LEAF_ITEMS` and `EventReads::leaf_edge`: level-0 item tree nodes in the chunk directory (CORE-79).
-- `ChunkChecks` (`Overview` default, `Strict`) and `EventReads::with_checks`: what `node` checks before using leaf nodes (CORE-79).
-- `EventReads::verify` and `Verified`: check a range of chunks on purpose, or the whole run (CORE-79).
-- `EventSummary::unread` and `Segment::Group::unread`: chunks taken from leaf nodes unchecked; breaks struct literals (CORE-79).
 - `ITEMS_BATCH_FIRST`: `iter_items` batches start at 16 items and double up to `ITEMS_BATCH` (CORE-79).
 
 ### Changed
 
-- A query says of a chunk only what reads found out about it: damage once found shows at every zoom (CORE-79).
-- Cached chunks are checked once: 20 sealed items from a snapshot 9.8-52 us -> 2.6-2.8 us (CORE-79).
-- Chunk items decode by group: newest 2000 sealed items 230 -> 31 ns/item, timeline cursor 258 -> 128 (CORE-79).
-- `iter_items` past the parse budget takes each chunk once: 6190 -> 62 ns/item (CORE-79).
-- Snapshots copy only changed open items: 256 tracks at 100 items/frame 2401 -> 470 us/frame (CORE-79).
+- Cached chunks are checked once: 20 sealed items from a snapshot 5.1-14 us -> 1.8 us (CORE-79).
+- Chunk items decode by group: newest 2000 sealed items 119 -> 30 ns/item, timeline cursor 128 -> 70 (CORE-79).
+- `iter_items` past the parse budget takes each chunk once: 6811 -> 34 ns/item (CORE-79).
+- Snapshots copy only changed open items, and a seal drops the copies: 256 tracks at 100 items/frame 2186 -> 220 us/frame (CORE-79).
 - The chunk directory is shared, kept at each seal in segments of 64, and a failed one stays failed (CORE-79).
-- `EventReads::node` takes whole leaf nodes from the directory: 1600 nodes over 10 M items 38 -> 3.7 ms, at leaf edges 0.3 ms (CORE-79).
-- `EventReads::segments`: 1600 segments over 10 M items 21 -> 3.5 ms from a snapshot, 8.2 ms from a finished run (CORE-79).
+- `EventReads::segments` asks each run's node once: 1600 segments over 10 M items 21 -> 3.1-3.5 ms from a snapshot, 22 -> 13 ms from a finished run (CORE-79).
 - `ChunkCache` counts lz4-decoded payloads in its budget (CORE-79).
-- A seal drops a track's open-chunk copies for snapshots (CORE-79).
 
 ### Removed
 
