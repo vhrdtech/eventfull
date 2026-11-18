@@ -310,6 +310,32 @@ impl OpenChunk {
         }
     }
 
+    /// Keep the first `n` items, at most: O(items dropped).
+    fn truncate(&mut self, n: usize) {
+        if n >= self.len() {
+            return;
+        }
+        let dropped: usize = self.lengths.get(n..).expect("n is within the items").iter().map(|l| *l as usize).sum();
+        self.starts.truncate(n);
+        self.ends.truncate(n);
+        self.flags.truncate(n);
+        self.lengths.truncate(n);
+        self.payload.truncate(self.payload.len() - dropped);
+    }
+
+    /// Append the items of `other` from its item `from` on: O(items appended).
+    fn extend_from(&mut self, other: &OpenChunk, from: usize) {
+        let lengths = other.lengths.get(from..).unwrap_or_default();
+        let bytes: usize = lengths.iter().map(|l| *l as usize).sum();
+        self.starts.extend_from_slice(other.starts.get(from..).unwrap_or_default());
+        self.ends.extend_from_slice(other.ends.get(from..).unwrap_or_default());
+        self.flags.extend_from_slice(other.flags.get(from..).unwrap_or_default());
+        self.lengths.extend_from_slice(lengths);
+        let tail = other.payload.len() - bytes;
+        self.payload
+            .extend_from_slice(other.payload.get(tail..).expect("lengths add up to the payload bytes"));
+    }
+
     /// Drop the first `n` items.
     fn drain_front(&mut self, n: usize) {
         let bytes: usize = self.lengths.drain(..n).map(|l| l as usize).sum();
@@ -340,13 +366,32 @@ impl OpenChunk {
     }
 }
 
+/// A copy of a track's open chunk made for snapshots: refreshed in place, only from the first item that changed,
+/// once no snapshot holds it.
+#[derive(Debug)]
+struct OpenCopy {
+    chunk: Arc<OpenChunk>,
+    /// The track's version it copies
+    version: u64,
+    /// The track's drained items when it was made or last refreshed
+    drained: u64,
+    /// The first place, among every item ever open, where the open chunk changed since; u64::MAX for none
+    dirty_from: u64,
+}
+
 /// What a track's readers share with its writer.
 #[derive(Debug, Default)]
 struct TrackState {
     sealed: ChunkList,
     open: OpenChunk,
-    /// The open chunk as the last snapshot copied it; None once the track changed since
-    open_copy: Option<Arc<OpenChunk>>,
+    /// Copies of the open chunk made for snapshots, the newest first: one a reader may still hold, one to refresh
+    copies: [Option<OpenCopy>; 2],
+    /// Items that left the open chunk to be sealed, over the track's life: an open item's place plus this is its
+    /// place among every item that was ever open
+    drained: u64,
+    /// Items copied into snapshots' copies of the open chunk, for tests
+    #[cfg(test)]
+    copied: u64,
     /// Counts every change
     version: u64,
     /// Its items go to the live log as they come
@@ -356,6 +401,59 @@ struct TrackState {
     /// The first open items taken out to be sealed: written as a chunk, or about to be, so the live log counts them
     /// as sealed
     sealing: usize,
+}
+
+impl TrackState {
+    /// A copy of the open chunk as it is now: the newest copy when nothing changed since; else a copy no snapshot
+    /// holds, refreshed from the first item that changed; else a new copy. A reader that lets go of its snapshots
+    /// costs the items that changed since its last one, not the open chunk.
+    fn open_copy(&mut self) -> Arc<OpenChunk> {
+        if let [Some(newest), _] = &self.copies
+            && newest.version == self.version
+        {
+            return Arc::clone(&newest.chunk);
+        }
+        let free = self
+            .copies
+            .iter_mut()
+            .find(|c| c.as_ref().is_some_and(|c| Arc::strong_count(&c.chunk) == 1 && Arc::weak_count(&c.chunk) == 0));
+        let copy = match free.and_then(Option::take) {
+            Some(mut c) => {
+                let chunk = Arc::get_mut(&mut c.chunk).expect("no snapshot holds it");
+                let shift = usize::try_from(self.drained - c.drained).unwrap_or(usize::MAX).min(chunk.len());
+                chunk.drain_front(shift);
+                // items from the first that changed on are copied again
+                let keep = usize::try_from(c.dirty_from.saturating_sub(self.drained)).unwrap_or(usize::MAX);
+                let keep = keep.min(self.open.len()).min(chunk.len());
+                chunk.truncate(keep);
+                chunk.extend_from(&self.open, keep);
+                self.count_copied(self.open.len() - keep);
+                c.chunk
+            }
+            None => {
+                self.count_copied(self.open.len());
+                Arc::new(self.open.clone())
+            }
+        };
+        let newest = OpenCopy {
+            chunk: Arc::clone(&copy),
+            version: self.version,
+            drained: self.drained,
+            dirty_from: u64::MAX,
+        };
+        // the newest first, then the newest left of the others: a copy dropped here lives on in its snapshots
+        let older = self.copies.iter_mut().find_map(Option::take);
+        self.copies = [Some(newest), older];
+        copy
+    }
+
+    #[cfg(test)]
+    fn count_copied(&mut self, items: usize) {
+        self.copied += items as u64;
+    }
+
+    #[cfg(not(test))]
+    fn count_copied(&mut self, _items: usize) {}
 }
 
 /// The live log of a run as a track's writer and its ticker reach it: the waiting records and the time now.
@@ -409,7 +507,10 @@ impl LiveTrack {
             }
         }
         let at = s.open.insert(start, end, flags, payload);
-        s.open_copy = None;
+        let place = s.drained + at as u64;
+        for c in s.copies.iter_mut().flatten() {
+            c.dirty_from = c.dirty_from.min(place);
+        }
         s.version += 1;
         let len = s.open.len();
         if let Some(log) = log {
@@ -486,13 +587,13 @@ impl LiveTrack {
         let mut s = self.lock();
         s.sealing = 0;
         s.open.drain_front(n);
+        s.drained += n as u64;
         for c in chunks {
             s.sealed.push(c);
         }
         if now.is_some() {
             s.open_since = now.filter(|_| !s.open.is_empty());
         }
-        s.open_copy = None;
         s.version += 1;
         drop(s);
         self.notify.raise();
@@ -515,14 +616,7 @@ impl LiveTrack {
     }
 
     fn snapshot_of(&self, mut s: MutexGuard<'_, TrackState>) -> TrackSnapshot {
-        let open = match &s.open_copy {
-            Some(c) => Arc::clone(c),
-            None => {
-                let c = Arc::new(s.open.clone());
-                s.open_copy = Some(Arc::clone(&c));
-                c
-            }
-        };
+        let open = s.open_copy();
         TrackSnapshot {
             id: self.id,
             number: self.def.number.0,
@@ -894,6 +988,111 @@ mod tests {
             first_tick,
             last_tick: first_tick,
             latest_end,
+        }
+    }
+
+    /// A run of one instants track, number 1.
+    fn one_track() -> (Arc<LiveRun>, Arc<LiveTrack>) {
+        use shrink_wrap::prelude::*;
+        let def = TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(1, &[ww_tape::Segment::Name("t")]),
+            clock: UNib32(1),
+            dimensions: Vec::new(),
+            api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
+            bundle: Vec::new(),
+            path: Vec::new(),
+            keys: Vec::new(),
+            item: None,
+            label: "t".into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+        };
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
+        (run, t)
+    }
+
+    fn copied(t: &LiveTrack) -> u64 {
+        t.lock().copied
+    }
+
+    /// A snapshot after a push copies the items that changed since the reader's last snapshot, not the open chunk,
+    /// once the reader let go of that snapshot (CORE-79).
+    #[test]
+    fn a_snapshot_copies_only_what_changed_since_a_copy_no_reader_holds() {
+        let (_run, t) = one_track();
+        let push = |from: i64, to: i64| {
+            for s in from..to {
+                t.insert((s, s, 0, &s.to_le_bytes()), None).expect("insert");
+            }
+        };
+        push(0, 1000);
+        drop(t.snapshot());
+        assert_eq!(copied(&t), 1000, "the first copy is whole");
+        push(1000, 1010);
+        drop(t.snapshot());
+        assert_eq!(copied(&t), 1010, "10 pushed");
+        push(1010, 1020);
+        let held = t.snapshot();
+        assert_eq!(copied(&t), 1020, "10 pushed");
+        push(1020, 1030);
+        let held2 = t.snapshot();
+        assert_eq!(copied(&t), 2050, "the copy is held: a new whole copy");
+        drop((held, held2));
+        // an item placed early in the open chunk: copied from there on
+        t.insert((500, 500, 0, b"early"), None).expect("insert");
+        let snap = t.snapshot();
+        assert_eq!(copied(&t), 2050 + 530, "from its place, 501, on");
+        assert_eq!(*snap.open, t.with_open(OpenChunk::clone));
+        // a seal moves every item; the copy follows without copying them again
+        drop(snap);
+        let n = 600;
+        drop(t.take_front(n));
+        t.sealed(n, Vec::new(), None);
+        push(1030, 1031);
+        let snap = t.snapshot();
+        assert_eq!(copied(&t), 2050 + 530 + 1);
+        assert_eq!(*snap.open, t.with_open(OpenChunk::clone));
+    }
+
+    proptest::proptest! {
+        /// Snapshots equal the open chunk as it was when taken, whatever came between: pushes anywhere, seals,
+        /// snapshots held or let go.
+        #[test]
+        fn snapshots_copy_the_open_chunk_as_it_is(ops in proptest::collection::vec((0u8..4, 0i64..64, 0usize..8), 1..200)) {
+            let (_run, t) = one_track();
+            let mut held = Vec::new();
+            let mut floor = 0i64;
+            for (op, x, n) in ops {
+                match op {
+                    0 | 1 => {
+                        let start = floor + x;
+                        t.insert((start, start, n as u32, &vec![x as u8; n]), None).expect("insert");
+                    }
+                    2 => {
+                        let n = n.min(t.with_open(OpenChunk::len));
+                        let front = t.take_front(n);
+                        if let Some(last) = front.starts.last() {
+                            floor = floor.max(*last);
+                        }
+                        t.sealed(n, Vec::new(), None);
+                    }
+                    _ => {
+                        let snap = t.snapshot();
+                        proptest::prop_assert_eq!(&*snap.open, &t.with_open(OpenChunk::clone));
+                        if n % 2 == 0 {
+                            held.push(snap);
+                        }
+                        if n % 3 == 0 {
+                            held.clear();
+                        }
+                    }
+                }
+            }
+            for snap in &held {
+                proptest::prop_assert!(snap.open.len() == snap.open.lengths.len());
+            }
         }
     }
 
