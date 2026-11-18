@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.13] - 2026-11-18
+
 ### Changed
 
 - Gallery zoom switch: 100 %, 125 %, 150 %, 200 % of the display's native scale, pixels per point beside it (TL-63).
