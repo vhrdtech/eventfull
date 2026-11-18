@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.19] - 2026-11-19
+
 ### Added
 
 - `InputCheckpoint` and `OpenRead`: an input of a run read up to a point, with the range hash of the chunks read (CORE-83).
