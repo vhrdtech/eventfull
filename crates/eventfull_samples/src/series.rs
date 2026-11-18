@@ -1,6 +1,8 @@
 //! Series runs: stretches of `i16` counts written to one series track with summaries, read back through the
 //! store; frame 4's phase currents and microphone level.
 
+use std::path::Path;
+
 use eventfull_core::TrackId;
 use eventfull_datagen::series::{MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, frame4_mic, frame4_phase, phase_currents};
 use eventfull_store::{ChainReader, PieceFiles, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
@@ -94,6 +96,7 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 /// A finished run of the series track `label` on `clock`, `channels` per sample at `rate_hz`, from the blocks `fill`
 /// gives in order: a block starting a new stretch (its start in seconds and its scale given) follows a restart.
 fn series_run(
+    dir: tempfile::TempDir,
     clock: Clock,
     label: &str,
     (channels, rate_hz): (usize, u32),
@@ -102,7 +105,6 @@ fn series_run(
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
     let (n, d) = clock.ticks_per_second().parts();
     let period = d.checked_mul(u64::from(rate_hz)).and_then(|den| Ratio64::new(n, den)).ok_or(SampleError::Empty)?;
-    let dir = tempfile::tempdir()?;
     let mut w = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
     let number = w.add_clock(&clock)?;
     let mut track_def = None;
@@ -143,7 +145,7 @@ fn series_run(
 
 /// A finished run of `stretches` on `clock`, `channels` per sample at `rate_hz`.
 pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
-    series_run(clock, label, (channels, rate_hz), |push| {
+    series_run(tempfile::tempdir()?, clock, label, (channels, rate_hz), |push| {
         for s in stretches {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -161,20 +163,27 @@ pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     stretches_run(ns_clock()?, "mic.level", 1, MIC_RATE_HZ, &frame4_mic())
 }
 
-/// `hours` of the phase currents of `seed` without a restart, streamed in blocks: the bench's long run.
-pub fn long_phase_run(seed: u64, hours: f64) -> Result<SeriesRun, SampleError> {
+/// `hours` of the phase currents of `seed` without a restart, streamed in blocks into a folder in `scratch`: the
+/// bench's long run, about 1 GB an hour.
+pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun, SampleError> {
     let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
-    series_run(ns_clock()?, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
-        let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
-        let mut at = 0;
-        while at < total {
-            let n = (total - at).min(BLOCK_SAMPLES as u64);
-            block.clear();
-            phase_currents(seed, at, n as usize, &mut block);
-            let first = (at == 0).then_some((0.0, eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
-            push(first, &block)?;
-            at += n;
-        }
-        Ok(())
-    })
+    series_run(
+        tempfile::tempdir_in(scratch)?,
+        ns_clock()?,
+        "phase.current",
+        (PHASE_CHANNELS, PHASE_RATE_HZ),
+        |push| {
+            let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
+            let mut at = 0;
+            while at < total {
+                let n = (total - at).min(BLOCK_SAMPLES as u64);
+                block.clear();
+                phase_currents(seed, at, n as usize, &mut block);
+                let first = (at == 0).then_some((0.0, eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
+                push(first, &block)?;
+                at += n;
+            }
+            Ok(())
+        },
+    )
 }

@@ -11,6 +11,7 @@
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
+//! - `series-row [SCRATCH [HOURS]]`: a series row's layout over a 10 h, 48 kHz, three channel track at five zooms.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
@@ -28,6 +29,7 @@ mod render;
 mod ruler;
 mod series_ingest;
 mod series_read;
+mod series_row;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
@@ -36,11 +38,13 @@ mod simd_neon;
 mod store_live;
 mod store_overlap;
 mod summary_kernel;
+mod timing;
 mod track;
 
 use codec::*;
 use data::{Rng, Workload};
 use std::hint::black_box;
+use std::path::Path;
 use std::time::Instant;
 use track::Track;
 
@@ -380,6 +384,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
+        Some("series-row") => {
+            series_row::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
+        }
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,

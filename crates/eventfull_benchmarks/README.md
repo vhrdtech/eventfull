@@ -10,6 +10,7 @@ cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- ruler
+cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -42,3 +43,23 @@ With one piece and no sync until the finish, the pushes take 2.1 s for 2 GiB and
 `ruler` times the time ruler's layout (eventfull_view, frame 12) per frame: each style in both orientations at the
 five zooms of frame 12 on a 2000 point ruler, and a true-time window over 100 000 idle and data stretches, against a
 budget of 0.2 ms.
+
+`series-row SCRATCH [HOURS]` times the series row's layout (eventfull_view, frame 4) on a 2000 point row over frame
+4's phase currents: three `i16` channels at 48 kHz, 10 h by default. It writes the run into a new folder inside
+SCRATCH, about 1.2 GB an hour (12 GB for 10 h), and deletes it when done; give a folder on disk, never `/tmp`.
+Windows: the whole run, then zooms by 100, overlay and lanes in both orientations, against a budget of 3 ms, with
+the store's read of the same nodes or samples alone beside them.
+
+Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and of the store alone:
+
+| Run | Window | Read | Row | Store |
+|---|---|---|---|---|
+| 10 h | 36 000 s | level 3, 6 646 nodes | 13.7 | 11.1 |
+| 10 h | 360 s | level 1, 16 876 nodes | 34.0 | 28.9 |
+| 10 h | 3.6 s | level 0, 2 701 nodes | 5.0 | 4.1 |
+| 10 h | 36 ms | 1 730 samples | 0.37 | 0.23 |
+| 1 h | 36 s | level 0, 27 001 nodes | 36.6 | 31.4 |
+| 1 h | 0.36 s | 17 282 samples | 0.68 | 0.16 |
+
+Zoomed out the store's summary read takes about 1.1 to 1.7 µs a node, which keeps the row over budget
+(P2555#19nov-0130). The 10 h rows ran before the view stopped boxing each node; writing the 10 h run took 18 min.
