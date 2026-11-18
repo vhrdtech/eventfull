@@ -1,9 +1,18 @@
-//! The frame-time readout: the last, median and worst of the last frames.
+//! The frame-time readout: the last, median and worst of the last frames, as text that keeps its width.
 
 use std::collections::VecDeque;
 
 /// How many frames the readout covers.
 pub(crate) const FRAMES_MAX: usize = 240;
+
+/// How often the readout's numbers change, in seconds: slow enough to read them.
+pub(crate) const READOUT_PERIOD_S: f64 = 0.5;
+
+/// Width of one number in the readout, in characters: up to `9999.9`.
+const FIELD_CHARS: usize = 6;
+
+/// The largest time a field shows as a number, in milliseconds; longer ones show as `>9999`.
+const FIELD_MS_MAX: f32 = 9999.9;
 
 /// The last [FRAMES_MAX] values of one time, in seconds.
 #[derive(Debug, Default)]
@@ -42,6 +51,61 @@ impl Ring {
     }
 }
 
+/// The frame interval and the CPU time per frame, and the readout of both, refreshed every [READOUT_PERIOD_S].
+#[derive(Debug, Default)]
+pub(crate) struct FrameTimes {
+    /// Time from one frame to the next.
+    interval_s: Ring,
+    /// The host's time spent on a frame, when it tells.
+    cpu_s: Ring,
+    /// The readout as last refreshed.
+    text: String,
+    /// When `text` was refreshed, in egui's input time; none before the first frame.
+    text_at_s: Option<f64>,
+}
+
+impl FrameTimes {
+    /// Records one frame at `now_s` (egui's input time) and refreshes the readout once [READOUT_PERIOD_S] passed.
+    pub(crate) fn push(&mut self, now_s: f64, interval_s: f32, cpu_s: Option<f32>) {
+        self.interval_s.push(interval_s);
+        if let Some(c) = cpu_s {
+            self.cpu_s.push(c);
+        }
+        if self.text_at_s.is_none_or(|at| now_s - at >= READOUT_PERIOD_S) {
+            self.text = format!("interval ms {}   CPU ms {}", fields(self.interval_s.stats()), fields(self.cpu_s.stats()));
+            self.text_at_s = Some(now_s);
+        }
+    }
+
+    /// The readout: the same width whatever the numbers.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// How many frames the numbers cover, up to [FRAMES_MAX].
+    pub(crate) fn frames(&self) -> usize {
+        self.interval_s.len()
+    }
+}
+
+/// `last  16.7 median  16.7 worst  33.4`, each number [FIELD_CHARS] wide.
+fn fields(s: Option<Stats>) -> String {
+    let (last, median, worst) = match s {
+        Some(s) => (Some(s.last), Some(s.median), Some(s.worst)),
+        None => (None, None, None),
+    };
+    format!("last {} median {} worst {}", field(last), field(median), field(worst))
+}
+
+/// One time in seconds as milliseconds, [FIELD_CHARS] wide with one decimal; `-` when there is none.
+fn field(s: Option<f32>) -> String {
+    match s.map(|s| s * 1e3) {
+        Some(ms) if ms <= FIELD_MS_MAX => format!("{ms:>FIELD_CHARS$.1}"),
+        Some(_) => format!("{:>FIELD_CHARS$}", ">9999"),
+        None => format!("{:>FIELD_CHARS$}", "-"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +122,31 @@ mod tests {
         assert_eq!(s.last, (FRAMES_MAX + 9) as f32);
         assert_eq!(s.worst, s.last);
         assert_eq!(s.median, (10 + FRAMES_MAX / 2) as f32);
+    }
+
+    #[test]
+    fn the_readout_keeps_its_width() {
+        let mut widths = Vec::new();
+        let mut t = FrameTimes::default();
+        t.push(0.0, 0.0, None);
+        widths.push(t.text().chars().count());
+        for (i, v) in [0.0004, 0.0167, 0.0707, 0.1522, 1.5, 9.9999, 12.0, 3600.0].into_iter().enumerate() {
+            t.push(i as f64 + 1.0, v, Some(v / 3.0));
+            widths.push(t.text().chars().count());
+        }
+        assert!(widths.windows(2).all(|w| w.first() == w.last()), "{widths:?}: {}", t.text());
+    }
+
+    #[test]
+    fn the_readout_changes_once_per_period() {
+        let mut t = FrameTimes::default();
+        t.push(10.0, 0.010, None);
+        let first = t.text().to_owned();
+        t.push(10.0 + READOUT_PERIOD_S / 2.0, 0.050, None);
+        assert_eq!(t.text(), first, "held within the period");
+        t.push(10.0 + READOUT_PERIOD_S, 0.020, None);
+        assert_ne!(t.text(), first, "refreshed after it");
+        assert!(t.text().contains("last   20.0"), "{}", t.text());
+        assert_eq!(t.frames(), 3);
     }
 }

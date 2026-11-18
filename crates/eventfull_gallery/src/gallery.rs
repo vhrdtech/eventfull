@@ -4,7 +4,7 @@ use egui::{CentralPanel, Context, Frame, Panel, RichText, Ui};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use serde::{Deserialize, Serialize};
 
-use crate::frames::{FRAMES_MAX, Ring, Stats};
+use crate::frames::{FRAMES_MAX, FrameTimes, READOUT_PERIOD_S};
 use crate::registry::{Page, PageEntry, entries};
 
 /// Light or dark, as the theme switch shows it.
@@ -137,10 +137,8 @@ pub struct Gallery {
     slots: Vec<Slot>,
     /// The scale last applied to the context; none before the first frame.
     applied_scale: Option<Scale>,
-    /// Time between frames.
-    frame_s: Ring,
-    /// The host's time spent on a frame, when it tells.
-    cpu_s: Ring,
+    /// The frame interval and CPU time readout.
+    frames: FrameTimes,
 }
 
 impl Gallery {
@@ -151,8 +149,7 @@ impl Gallery {
             settings,
             slots,
             applied_scale: None,
-            frame_s: Ring::default(),
-            cpu_s: Ring::default(),
+            frames: FrameTimes::default(),
         }
     }
 
@@ -188,10 +185,8 @@ impl Gallery {
         if ctx.theme() != egui_theme {
             ctx.set_theme(egui_theme);
         }
-        self.frame_s.push(ctx.input(|i| i.unstable_dt));
-        if let Some(c) = cpu_s {
-            self.cpu_s.push(c);
-        }
+        let (now_s, interval_s) = ctx.input(|i| (i.time, i.unstable_dt));
+        self.frames.push(now_s, interval_s, cpu_s);
         if self.settings.continuous {
             ctx.request_repaint();
         }
@@ -253,24 +248,14 @@ impl Gallery {
             let ppp = ui.ctx().pixels_per_point();
             ui.label(RichText::new(format!("{ppp:.2} px/pt")).monospace());
             ui.separator();
-            ui.label(RichText::new(self.readout()).monospace()).on_hover_text(format!(
-                "last · median · worst of the last {FRAMES_MAX} frames. Frame: time between frames (idle time counts \
-                 unless repainting continuously). CPU: the app and tessellation, as eframe measures it."
+            ui.label(RichText::new(self.frames.text()).monospace()).on_hover_text(format!(
+                "Of the last {} frames (up to {FRAMES_MAX}): last is the most recent frame, median the middle one (half \
+                 were faster), worst the slowest. Interval: time from one frame to the next; waiting for input counts \
+                 unless repainting continuously. CPU: time the gallery and egui spent on a frame, as eframe measures \
+                 it. The numbers refresh every {READOUT_PERIOD_S} s.",
+                self.frames.frames()
             ));
         });
-    }
-
-    fn readout(&self) -> String {
-        let ms = |s: Option<Stats>| match s {
-            Some(s) => format!("{:.1} · {:.1} · {:.1} ms", s.last * 1e3, s.median * 1e3, s.worst * 1e3),
-            None => "-".to_owned(),
-        };
-        format!(
-            "frame {}  cpu {}  ({} frames)",
-            ms(self.frame_s.stats()),
-            ms(self.cpu_s.stats()),
-            self.frame_s.len()
-        )
     }
 
     fn list(&mut self, ui: &mut Ui) {

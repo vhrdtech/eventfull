@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Gallery frame-time readout keeps its width: fixed-width fields, refreshed every 0.5 s, each number named (TL-63).
+
 ### Fixed
 
 - Gallery Theme page: the 1 px checkerboard draws its ink cells at every scale; before, egui dropped them (TL-63).
