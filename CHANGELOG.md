@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `eventfull_store` builds on its own again: its writer lock needs rustix's `std` feature (CORE-84).
+
 ## [0.12.22] - 2026-11-19
 
 ### Added
