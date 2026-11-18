@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_view::TimeAxis`: the window as pieces of true time and folded idle stretches, along an axis with no direction; `IdleMode` in `ViewState` (TL-50).
+- `eventfull_view::ruler`: the time ruler's layout in three styles, the second clock's comb; `Layout::ruler_style` (TL-47).
+
 ## [0.12.14] - 2026-11-18
 
 ### Added

@@ -726,13 +726,17 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to
   compress rows (Grafana state timeline, Foxglove State Transitions, SystemView). Details for TL-39 and CORE-45.
   *expected*
-- 📋 **TL-47 ruler-design**: two tiers, a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of
+- 🚧 **TL-47 ruler-design**: two tiers, a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of
   offsets ("+250 ms"); the leftmost label is the absolute time of the window and ticks are offsets from it;
   digit grouping for full precision ("1:23 456,789,012 ns"); the largest unit that needs no fractions; hover
   shows the exact time; several rulers stacked (since capture start, wall clock, since a marker, device uptime,
   sample or event index), each with a unit menu on right-click; named zoom presets in 1-2-5 steps on keys
   (Tracy, Surfer, GTKWave, Pro Tools, Gantt timescales, SystemView). The "proper time strip" of TL-15 and the
-  cure for TL-7. *expected*
+  cure for TL-7. *expected* Started (E2, frame 12): `eventfull_view::ruler` lays out the ruler along a `TimeAxis`
+  in three styles (A instrument scale, the default; B vernier; C compact; S2 in `Layout`): wall time and offsets
+  from the cursor as two scales on one ladder, tick life, labels fitted per orientation with the prefix shown
+  once, the cursor flag, the selection's Δ and rate, markers, and a second clock's comb through its map. Hover
+  readout, stacked rulers and zoom presets are not yet in it.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
@@ -761,12 +765,14 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
   starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's
   manual warns about its own ambiguous label handles). *expected*
-- 💡 **TL-50 gap-collapse**: a view rule "fold idle time longer than T on all visible tracks to N px". Each break is
+- 🚧 **TL-50 gap-collapse**: a view rule "fold idle time longer than T on all visible tracks to N px". Each break is
   a torn column labelled with the hidden duration, a click expands one, a toggle restores true time, rulers and
   measurements keep reporting real time, and a list of bursts with their timestamps comes with it. While the
   view sits in a long empty span and true time is kept, a "Skip 4.2 s idle" pill jumps to the next activity.
   Never silent, never changes data (rerun's zigzag cuts, vis-timeline `hiddenDates`, Descript, chart axis
-  breaks, R&S history). Related: TL-26, TL-31. *differentiator*
+  breaks, R&S history). Related: TL-26, TL-31. *differentiator* Started: `eventfull_view::TimeAxis` folds idle
+  stretches into 22 point bands (`IdleMode::Folded`, the default, S4, in `ViewState`) and the ruler marks folds
+  and skip pills; finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
 - 💡 **TL-52 event-link-arrows**: arrows between linked events (CORE-52) across tracks, drawn only for the hovered
   or selected event so the view doesn't fill with lines; follow a link forward or backward by key; "show chain"
   highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be panned; the

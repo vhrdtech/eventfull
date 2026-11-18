@@ -7,6 +7,7 @@ mod evolution;
 mod intents;
 mod layout;
 mod rows;
+mod ruler;
 mod window;
 
 use eventfull_core::{ItemRef, RunId, TrackId};

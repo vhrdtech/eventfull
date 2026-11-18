@@ -9,6 +9,9 @@
 //! - [rows]: the ordered row list from track identities and a layout, in identity order, grouped by path prefix,
 //!   with a lane group per clock that has no map path to the reference clock (TL-23).
 //! - [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.
+//! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
+//!   direction: painters map along and across by [Orientation].
+//! - [ruler]: the time ruler's layout (frame 12) in its three styles, and a second clock's comb.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
 //! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
@@ -16,14 +19,17 @@
 
 #![warn(missing_docs)]
 
+mod axis;
 mod command;
 mod context;
 mod intent;
 mod layout;
 pub mod rows;
+pub mod ruler;
 mod state;
 mod window;
 
+pub use axis::{FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_SHARE_MAX, Fold, IdleMode, Orientation, Piece, TimeAxis, tick_ns};
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use intent::{EditIntent, IntentError, OpStamp};

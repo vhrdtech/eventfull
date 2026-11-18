@@ -7,6 +7,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
 use std::sync::Arc;
 
+use crate::axis::IdleMode;
 use crate::context::{Hover, Shared, ViewContext, ViewId};
 use crate::layout::{LayoutOwned, SavedWindow};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
@@ -91,6 +92,7 @@ pub struct ViewState {
     hover: Option<ItemRef>,
     selection: Selection,
     pinned: bool,
+    idle: IdleMode,
     link: Option<Link>,
 }
 
@@ -128,6 +130,7 @@ impl ViewState {
             hover: None,
             selection: Selection::default(),
             pinned: false,
+            idle: IdleMode::Folded,
             link: None,
         };
         v.set_window(window)?;
@@ -167,6 +170,16 @@ impl ViewState {
     /// Whether the view keeps its own window while linked.
     pub fn is_pinned(&self) -> bool {
         self.pinned
+    }
+
+    /// How idle stretches show (S4): folded by default.
+    pub fn idle(&self) -> IdleMode {
+        self.idle
+    }
+
+    /// Folds idle stretches or shows them in true time.
+    pub fn set_idle(&mut self, idle: IdleMode) {
+        self.idle = idle;
     }
 
     /// The context this view is linked to.

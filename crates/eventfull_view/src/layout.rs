@@ -5,6 +5,8 @@ use shrink_wrap::prelude::*;
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 
+use crate::ruler::RulerStyle;
+
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
 
@@ -25,6 +27,8 @@ pub struct Layout<'i> {
     pub collapsed: RefVec<'i, GroupKey<'i>>,
     /// Levels of default groups made from the path prefix; 0 makes none.
     pub depth_max: u8,
+    /// The time ruler's style (S2).
+    pub ruler_style: RulerStyle,
 }
 
 /// A view's window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.
@@ -113,6 +117,7 @@ impl LayoutOwned {
             groups: Vec::new(),
             collapsed: Vec::new(),
             depth_max: DEPTH_DEFAULT,
+            ruler_style: RulerStyle::Instrument,
         }
     }
 
