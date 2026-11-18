@@ -861,6 +861,9 @@ mod tests {
             label: "t".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            parent: None,
+            context: vec![],
+            entity_key: None,
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 });
         let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);

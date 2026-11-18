@@ -69,6 +69,9 @@ pub(crate) fn store_track(number: u32, clock: u32, name: &str, item: &str) -> Tr
         label: name.to_owned(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+        parent: None,
+        context: vec![],
+        entity_key: None,
     }
 }
 
@@ -365,7 +368,28 @@ impl DescribeState {
         }
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
         check_alone(&bytes)?;
+        // its parent an events track added, its context state tracks added, as ww_tape's definitions check them
+        let related = def.parent.iter().map(|p| (p.0, false)).chain(def.context.iter().map(|c| (c.0, true)));
+        for (related, state) in related {
+            if self
+                .track_def(related)?
+                .is_none_or(|t| matches!(t.kind, ww_tape::TrackKindOwned::Series(_)) || t.repeat.state().is_some() != state)
+            {
+                return Err(StoreError::Describe(ww_tape::open::DescribeError::UnknownRelated { track: number, related }));
+            }
+        }
         Ok(bytes)
+    }
+
+    /// The definition of track `number`; None when no track has the number.
+    fn track_def(&self, number: u32) -> Result<Option<TrackDefOwned>, StoreError> {
+        let Some((_, bytes)) = self.tracks.get(&number) else {
+            return Ok(None);
+        };
+        match DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+            DescribeOwned::Track(t) => Ok(Some(t)),
+            _ => Ok(None),
+        }
     }
 
     /// Add a track definition held by the chain `scope` names, with `note`; nothing is added when it is refused
@@ -424,9 +448,19 @@ impl DescribeState {
                 Added::Item(i) => out.items.push(self.items.get(i).expect("additions name items made").clone()),
                 Added::Track(n) => {
                     let (s, bytes) = self.tracks.get(&n).expect("additions name tracks added");
-                    if *s == scope {
-                        out.defs.push(bytes.clone());
+                    if *s != scope {
+                        continue;
                     }
+                    // a series chain holds its context tracks' definitions too: ww_tape checks they are open
+                    if let Scope::Series(_) = scope
+                        && let Some(def) = self.track_def(n)?
+                    {
+                        for c in &def.context {
+                            out.defs
+                                .push(self.tracks.get(&c.0).expect("a track's context tracks were added before it").1.clone());
+                        }
+                    }
+                    out.defs.push(bytes.clone());
                 }
                 Added::Chain(c) => {
                     chains.entry(c).or_default();

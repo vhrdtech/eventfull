@@ -10,6 +10,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Track relations: a parent track and context state tracks per definition, checked when a track is added (CORE-53).
+- `ChainReader` `parent_track`, `child_tracks`, `parent_item`, `children`, `context_at`; `RunReader::context_at` (CORE-53).
+- `EventReads` `enclosing` and `within`: items by span containment (CORE-53).
+
+### Changed
+
+- ww_tape `TrackDefOwned` gains `parent`, `context` and `entity_key`: track definitions built by callers add them (CORE-53).
+
 ## [0.12.5] - 2026-11-18
 
 ### Added

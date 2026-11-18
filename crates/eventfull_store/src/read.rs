@@ -42,6 +42,7 @@ use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 
 mod event_tree;
 mod events;
+mod relations;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};

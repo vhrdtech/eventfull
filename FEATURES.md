@@ -460,9 +460,13 @@ the storage.
 - ✅ **CORE-55 last-at-or-before**: a cheap query for the last event of a track at or before a time. It feeds the
   value-at-cursor readout (TRK-2), replay (IX-15) and every "state at time T" view of an app (Foxglove "message
   latching", rerun). *expected* `EventReads::last_at_or_before` (CORE-77).
-- 📋 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
+- 🚧 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
   defmt span and its log lines, the address / data / ack parts of one I2C transfer with their own times. Drawn by
-  TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected*
+  TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected* Done: a track definition names its parent
+  track and its context state tracks (ww_tape TAPE-7), checked when added; `ChainReader::parent_track`,
+  `child_tracks`, `parent_item`, `children` and `EventReads::enclosing`, `within` find items by span containment;
+  `context_at` reads the context tracks at a tick (`read/relations.rs`). Left: parent and first-child ordinal
+  columns, entity keys.
 - 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
   ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
   Compass arrows; Tracy users have asked for it since #149). *differentiator*
