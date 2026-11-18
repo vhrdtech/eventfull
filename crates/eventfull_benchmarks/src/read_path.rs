@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{ChainReader, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{ChainReader, ChunkChecks, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -302,7 +302,8 @@ fn snapshots(scratch: &str) -> Res<()> {
 }
 
 /// 160 and 1600 nodes over equal slices of 10 M items, as a zoomed-out row of a widget asks them each frame: new
-/// reads per frame, from a finished run and from a snapshot.
+/// reads per frame, from a finished run and from a snapshot; the slices' edges exact, and moved to the nearer edge of a
+/// level-0 node ([EventReads::leaf_edge](eventfull_store::EventReads::leaf_edge)).
 fn nodes(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
     println!("== nodes over equal slices of {n} items, chunk 4096, new reads per frame");
@@ -314,16 +315,17 @@ fn nodes(scratch: &str) -> Res<()> {
         let flags = if i % 9973 == 0 { 1 << (i % 5) } else { 0 };
         h.push(Tick(i * STEP), Tick(i * STEP), flags, &[])?;
     }
-    let frame = |reads: &eventfull_store::EventReads<'_>, slices: u64| -> Res<u64> {
+    let frame = |reads: &eventfull_store::EventReads<'_>, (slices, snap): (u64, bool)| -> Res<u64> {
         let end = reads.end_ordinal();
+        let edge = |o: u64| if snap { reads.leaf_edge(o) } else { o };
         let mut k = 0u64;
         for s in 0..slices {
-            let (a, b) = (end * s / slices, end * (s + 1) / slices);
+            let (a, b) = (edge(end * s / slices), edge(end * (s + 1) / slices));
             k += reads.node(a..b)?.map_or(0, |n| u64::from(n.flags));
         }
         Ok(k)
     };
-    let cases = [160, 1600];
+    let cases = [(160, false), (1600, false), (160, true), (1600, true)];
     let live = w.live();
     let cache = Arc::clone(store.cache());
     let mut snap_ns = Vec::new();
@@ -340,14 +342,59 @@ fn nodes(scratch: &str) -> Res<()> {
     drop(hs);
     let done = w.finish()?;
     let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
-    for (slices, snap_ns) in cases.into_iter().zip(snap_ns) {
-        let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, slices))?;
+    for ((slices, snap), snap_ns) in cases.into_iter().zip(snap_ns) {
+        let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, (slices, snap)))?;
+        let edges = if snap { "leaf edges" } else { "exact" };
         println!(
-            "{slices:>5} nodes: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
+            "{slices:>5} nodes, {edges:>10}: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
             snap_ns / 1e6,
             chain_ns / 1e6
         );
     }
+    // the first look at a run not opened before, 1600 nodes at leaf edges: overview checks read no chunk, strict
+    // checks check every chunk once; and the pass that checks the whole run
+    let path = done.dir.events();
+    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    let (first_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let reads = r.event_reads(id(1))?;
+        let k = frame(&reads, (1600, true))?;
+        if reads.parses() != 0 {
+            return Err(format!("the first overview look read {} chunks", reads.parses()).into());
+        }
+        Ok(k)
+    })?;
+    let (strict_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        frame(&r.event_reads(id(1))?.with_checks(ChunkChecks::Strict), (1600, true))
+    })?;
+    let (verify_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        Ok(r.event_reads(id(1))?.verify(0..u64::MAX)?.checked as u64)
+    })?;
+    // the overview look split: the track's reads made (its chunk directory and leaf nodes), then the nodes asked
+    let (reads_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        Ok(r.event_reads(id(1))?.end_ordinal())
+    })?;
+    // the first items of a run not opened before: 20 items in the middle, read by the chain reader
+    let mid = (n / 2) as u64;
+    let range = span(mid, mid + 20)?;
+    let (items_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        Ok(r.items(id(1), Some(range))?.items.len() as u64)
+    })?;
+    println!(
+        " first look, 1600 nodes at leaf edges, open {:.2} ms apart: overview {:8.2} ms (no chunk read; reads made \
+         {:.2} ms, nodes {:.2} ms), strict {:8.2} ms; verify the run {:8.2} ms",
+        open_ns / 1e6,
+        (first_ns - open_ns) / 1e6,
+        (reads_ns - open_ns) / 1e6,
+        (first_ns - reads_ns) / 1e6,
+        (strict_ns - open_ns) / 1e6,
+        (verify_ns - open_ns) / 1e6
+    );
+    println!(" first items() of 20, the open apart: {:8.3} ms", (items_ns - open_ns) / 1e6);
     Ok(())
 }
 
@@ -392,6 +439,19 @@ fn segments(scratch: &str) -> Res<()> {
             "{segments:>5} segments: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
             snap_ns / 1e6,
             chain_ns / 1e6
+        );
+    }
+    // the first look at a run not opened before: a reader opened per frame
+    let path = done.dir.events();
+    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        let (first_ns, _) = timed(5, || {
+            let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+            frame(&r.event_reads(id(1))?.with_checks(checks), 1600)
+        })?;
+        println!(
+            " first look, 1600 segments, {checks:?} checks: {:8.2} ms, the open apart",
+            (first_ns - open_ns) / 1e6
         );
     }
     Ok(())
