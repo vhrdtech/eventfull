@@ -84,8 +84,9 @@ pub(super) fn normal(s: &Segment, masks: FlagMasks) -> bool {
     matches!(s, Segment::Group { .. }) || s.flags().unwrap_or(0) & masks.error == 0
 }
 
-/// The segments of a row merged in two passes, normal items and errors, each in along order.
-pub(super) fn passes(leaves: &[Segment], along: &dyn Fn(i64) -> f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
+/// The segments of a row merged in two passes, normal items and errors, each in along order; segments from
+/// `errors_only` on go to the errors' pass alone.
+pub(super) fn passes(leaves: &[Segment], errors_only: usize, along: &dyn Fn(i64) -> f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
     let mut normal: Vec<Merged> = Vec::new();
     let mut errors: Vec<Merged> = Vec::new();
     let push = |pass: &mut Vec<Merged>, m: Merged| {
@@ -97,7 +98,7 @@ pub(super) fn passes(leaves: &[Segment], along: &dyn Fn(i64) -> f64, masks: Flag
         if s.flags().unwrap_or(0) & masks.error != 0 {
             push(&mut errors, Merged::of(s, at, along, true));
         }
-        if self::normal(s, masks) {
+        if at < errors_only && self::normal(s, masks) {
             push(&mut normal, Merged::of(s, at, along, false));
         }
     }

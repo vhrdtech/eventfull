@@ -64,18 +64,20 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
     let band = (row.band.0 as f32, row.band.1 as f32);
-    for m in &row.marks {
-        match &m.glyph {
-            Glyph::Instant { half_px } => diamond(&painter, &f, theme, m, *half_px as f32, band),
-            Glyph::Span => span(&painter, &f, theme, m, band),
-            Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
-        }
-    }
+    let (normal, errors) = row.marks.split_at(row.errors_from.min(row.marks.len()));
+    let mark = |m: &Mark| match &m.glyph {
+        Glyph::Instant { half_px } => diamond(&painter, &f, theme, m, *half_px as f32, band),
+        Glyph::Span => span(&painter, &f, theme, m, band),
+        Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
+    };
+    normal.iter().for_each(mark);
+    // past the read bound only errors are known: they go over the hatch
     if let Some(at) = row.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
         painter.rect_filled(r, CornerRadius::ZERO, theme.colors.stripe);
         hatch(&painter, r, theme.colors.ink4);
     }
+    errors.iter().for_each(mark);
     for l in &row.labels {
         label(&painter, &f, theme, l);
     }

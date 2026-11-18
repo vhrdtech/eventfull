@@ -54,6 +54,9 @@ pub const LEVEL_FULL_COUNT: f64 = 10_000.0;
 pub const LEVEL_MIN: f64 = 0.3;
 /// The most segments a row reads per point of its length: the row's cost bound.
 pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
+/// Past the bound, the rest of the window's items are summarised in at most this many blocks and one, for their
+/// errors alone: an error never hides.
+pub const ERROR_COLUMNS_MAX: u64 = 256;
 /// Between a glyph and its label, and between a label and the next glyph, in points.
 pub const LABEL_GAP_PX: f64 = 4.0;
 /// Labels keep this clear of the row's edges, along and across, in points.
@@ -353,6 +356,8 @@ pub struct EventRow {
     pub truncated_at: Option<f64>,
     /// Segments read, all reads counted.
     pub segments_read: usize,
+    /// Of them, blocks of items past [Self::truncated_at] that hold errors: their marks are drawn there alone.
+    pub errors_past: usize,
 }
 
 /// Why a row could not be laid out.
@@ -431,14 +436,18 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         reason = "the budget from the row's length"
     )]
     let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
-    let (leaves, stopped) = read::row(reads, range, window, budget)?;
-    let (normal, errors) = merge::passes(&leaves, &along, input.flags.masks());
+    let (mut leaves, stopped) = read::row(reads, range, window, budget)?;
+    let read = leaves.len();
+    if let Some(s) = &stopped {
+        leaves.extend(read::errors_past(reads, s.ordinals().start, hi.0, input.flags.masks())?);
+    }
+    let (normal, errors) = merge::passes(&leaves, read, &along, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
         marks.push(merge::mark(m, input.flags.category(m.flags), input));
     }
     let errors_from = normal.len();
-    read::histograms(&mut marks, &normal, &leaves, input.flags.masks(), &along);
+    read::histograms(&mut marks, &normal, leaves.get(..read).unwrap_or_default(), input.flags.masks(), &along);
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, input, band)
@@ -450,7 +459,8 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         marks,
         errors_from,
         labels,
-        truncated_at: stopped.map(along),
+        truncated_at: stopped.map(|s| along(s.start())),
         segments_read: leaves.len(),
+        errors_past: leaves.len() - read,
     })
 }

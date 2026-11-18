@@ -521,3 +521,26 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
     let (calls, items) = asks(te - 0.0006, 0.0014, true);
     assert!(calls >= items && calls <= items + 2, "zoom 5: {calls} asks for {items} item labels");
 }
+
+/// Past the read bound the row keeps its errors: a coarse read of the rest marks each error there, its kinds named.
+#[test]
+fn an_error_past_the_read_bound_is_marked() {
+    let errors_at = [120_000, 160_000, 199_000];
+    let spans: Vec<(i64, i64, u32)> = (0..200_000).map(|i| (i * 5, i * 5 + px(20.0), u32::from(errors_at.contains(&i)))).collect();
+    let r = khz_row(&spans, GroupGlyph::Histogram);
+    let cut = r.truncated_at.expect("the bound stops the row");
+    let a = |i: i64| (i * 5) as f64 / 1000.0;
+    let past: Vec<i64> = errors_at.into_iter().filter(|&i| a(i) > cut).collect();
+    assert!(!past.is_empty(), "an error past the cut at {cut}");
+    assert!(r.errors_past > 0 && r.errors_past <= events::ERROR_COLUMNS_MAX as usize, "{}", r.errors_past);
+    let errors = r.marks.get(r.errors_from..).unwrap_or_default();
+    for i in past {
+        assert!(
+            errors.iter().any(|m| m.along0 <= a(i) + 0.5 && m.along1 >= a(i) - 0.5),
+            "error {i} at {} past the cut at {cut}:\n{}",
+            a(i),
+            show(&r)
+        );
+    }
+    assert!(r.labels.iter().any(|l| l.severity == Severity::Error && l.text.contains("fault")), "{}", show(&r));
+}

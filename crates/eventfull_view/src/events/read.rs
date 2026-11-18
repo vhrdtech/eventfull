@@ -5,20 +5,53 @@ use eventfull_store::{EventReads, Segment, StoreError};
 use eventfull_time::TickSpan;
 
 use super::merge::{self, Merged};
-use super::{BIN_PX, FlagMasks, Glyph, GroupShape, Mark};
+use super::{BIN_PX, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
-/// The segments of `range` at `window`, at most `budget` of them, in order; and the start tick of the first
-/// segment the budget left out.
-pub(super) fn row(reads: &EventReads<'_>, range: TickSpan, window: u64, budget: usize) -> Result<(Vec<Segment>, Option<i64>), StoreError> {
+/// The segments of `range` at `window`, at most `budget` of them, in order; and the first segment the budget left
+/// out.
+pub(super) fn row(
+    reads: &EventReads<'_>,
+    range: TickSpan,
+    window: u64,
+    budget: usize,
+) -> Result<(Vec<Segment>, Option<Segment>), StoreError> {
     let mut out = Vec::new();
     for s in reads.segments(range, window)? {
         let s = s?;
         if out.len() >= budget {
-            return Ok((out, Some(s.start())));
+            return Ok((out, Some(s)));
         }
         out.push(s);
     }
     Ok((out, None))
+}
+
+/// The errors among items `from` on that start by tick `hi`, the part of the window past the row's bound: the items
+/// in blocks of 2^k ordinals, aligned so a pan keeps them, at most [ERROR_COLUMNS_MAX] and one, each summarised
+/// by [EventReads::node] from the stored tree; a block whose flags hold an error is a group of it, its count of
+/// errors unknown.
+pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: FlagMasks) -> Result<Vec<Segment>, StoreError> {
+    let past = reads.lower_bound(hi.saturating_add(1))?;
+    let n = past.saturating_sub(from);
+    let size = n.div_ceil(ERROR_COLUMNS_MAX).max(1).next_power_of_two();
+    let mut out = Vec::new();
+    let mut a = from;
+    while a < past {
+        let b = ((a / size + 1) * size).min(past);
+        if let Some(s) = reads.node(a..b)?.filter(|s| s.flags & masks.error != 0) {
+            out.push(Segment::Group {
+                first: a,
+                past: b,
+                count: b - a,
+                start: s.first_start,
+                end: s.latest_end,
+                flags: s.flags,
+                unread: s.unread,
+            });
+        }
+        a = b;
+    }
+    Ok(out)
 }
 
 /// Fills the bars of each histogram group of `marks` from the segments it merged, `normal[i]` for `marks[i]`, each
