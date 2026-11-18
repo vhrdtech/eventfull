@@ -27,6 +27,7 @@ use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{IdleMode, Orientation, TimeAxis};
+use crate::spans::{Spans, gallop, within};
 
 /// Room a horizontal label needs beyond its width, in points.
 pub const LABEL_GAP_H: f64 = 14.0;
@@ -290,10 +291,10 @@ pub struct RulerInput<'a> {
     pub selection: Option<TickSpan>,
     /// Numbered point markers.
     pub markers: &'a [(Tick, u32)],
-    /// Stretches where some track has data, sorted and apart: solid on the spine.
-    pub data: &'a [TickSpan],
-    /// Idle stretches, sorted and apart: in [IdleMode::TrueTime] each gets a skip pill.
-    pub idle: &'a [TickSpan],
+    /// Stretches where some track has data: solid on the spine.
+    pub data: &'a Spans,
+    /// Idle stretches: in [IdleMode::TrueTime] each gets a skip pill.
+    pub idle: &'a Spans,
     /// What offsets count from (S26).
     pub reference: OffsetReference,
 }
@@ -850,35 +851,21 @@ fn cursor_flag(
     (CursorFlag { along: x, text }, c - half, c + half)
 }
 
-/// The spans of `spans` (sorted and apart) that reach into the axis, found by bisection on ticks.
-fn in_window<'s>(axis: &TimeAxis, clock: &Clock, spans: &'s [TickSpan]) -> &'s [TickSpan] {
+/// The stretches of `spans` that reach into the axis, found by bisection on ticks.
+fn in_window<'s>(axis: &TimeAxis, clock: &Clock, spans: &'s Spans) -> &'s [TickSpan] {
     let anchor = axis.anchor();
-    let (Some(lo), Some(hi)) = (
+    match (
         anchor.tick_at(clock, axis.start_s(), Rounding::Floor),
         anchor.tick_at(clock, axis.end_s(), Rounding::Ceil),
-    ) else {
-        return &[];
-    };
-    let a = spans.partition_point(|s| s.end() < lo);
-    let b = spans.partition_point(|s| s.start() <= hi);
-    spans.get(a..b.max(a)).unwrap_or_default()
-}
-
-/// The first index from `from` on where `before` no longer holds, `before` holding for a prefix of `spans`: a
-/// galloping search, cheap when the answer is near `from`.
-fn gallop(spans: &[TickSpan], from: usize, before: impl Fn(&TickSpan) -> bool) -> usize {
-    let mut step = 1;
-    while spans.get(from + step - 1).is_some_and(&before) {
-        step *= 2;
+    ) {
+        (Some(lo), Some(hi)) => within(spans.as_slice(), lo, hi),
+        _ => &[],
     }
-    let lo = from + step / 2;
-    let hi = (from + step).min(spans.len()).max(lo);
-    lo + spans.get(lo..hi).unwrap_or_default().partition_point(before)
 }
 
 /// A skip pill over each idle stretch shown in true time, where its text fits. A stretch long enough holds one of
 /// the points sampled every half pill along the axis, so only the stretches under those points are looked at.
-fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &[TickSpan], fit: &LabelFit, out: &mut Vec<SkipPill>) {
+fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out: &mut Vec<SkipPill>) {
     let vertical = fit.orientation == Orientation::Vertical;
     let least = if vertical {
         2.0 * LINE_PX
@@ -921,7 +908,7 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &[TickSpan], fit: &LabelFit,
 
 /// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
 /// Stretches that end within a point of the spine drawn so far are passed over: the spine is exact to a point.
-fn spine(axis: &TimeAxis, clock: &Clock, data: &[TickSpan], sel: Option<Sel>, out: &mut Vec<SpineRun>) {
+fn spine(axis: &TimeAxis, clock: &Clock, data: &Spans, sel: Option<Sel>, out: &mut Vec<SpineRun>) {
     let spans = in_window(axis, clock, data);
     let mut i = 0;
     while let Some(d) = spans.get(i) {

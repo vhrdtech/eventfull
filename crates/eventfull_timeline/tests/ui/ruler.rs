@@ -11,7 +11,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegm
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_view::ruler::{LabelFit, OffsetReference, RulerInput, RulerLayout, RulerStyle, Scale, fmt_dur};
-use eventfull_view::{IdleMode, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
 /// 18 Nov 2026 12:03:14 UTC in ns since the Unix epoch.
@@ -42,7 +42,7 @@ fn offset(k: f64) -> i64 {
 struct Marks {
     selection: TickSpan,
     markers: [(Tick, u32); 2],
-    data: [TickSpan; 1],
+    data: Spans,
 }
 
 fn marks(span_s: f64) -> Marks {
@@ -50,7 +50,7 @@ fn marks(span_s: f64) -> Marks {
     Marks {
         selection: span(CURSOR - offset(0.0158 * k), CURSOR + offset(0.0077 * k)),
         markers: [(Tick(CURSOR - offset(0.33 * span_s)), 1), (Tick(CURSOR + offset(0.06 * span_s)), 2)],
-        data: [span(CURSOR - offset(span_s), CURSOR + offset(span_s))],
+        data: Spans::new([span(CURSOR - offset(span_s), CURSOR + offset(span_s))]),
     }
 }
 
@@ -115,7 +115,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
         for span_s in SPANS {
             let (head, body) = place(o, at, thick);
             let vp = Viewport::new(len(body, o)).expect("positive");
-            let axis = TimeAxis::new(&clock, window(span_s), vp, &[], IdleMode::Folded).expect("axis");
+            let axis = TimeAxis::new(&clock, window(span_s), vp, NO_SPANS, IdleMode::Folded).expect("axis");
             let m = marks(span_s);
             let input = RulerInput {
                 style,
@@ -124,7 +124,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
                 selection: Some(m.selection),
                 markers: &m.markers,
                 data: &m.data,
-                idle: &[],
+                idle: NO_SPANS,
                 reference: OffsetReference::CursorElseStart,
             };
             draw(
@@ -153,11 +153,11 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     let mut at = 0.0;
     // 60 s with 34.7 s idle, folded then in true time
     let w60 = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 60.0).expect("valid");
-    let idle = [span(BASE + 10_000_000_000, BASE + 44_700_000_000)];
-    let data = [
+    let idle = Spans::new([span(BASE + 10_000_000_000, BASE + 44_700_000_000)]);
+    let data = Spans::new([
         span(BASE, BASE + 10_000_000_000),
         span(BASE + 44_700_000_000, BASE + 60_000_000_000),
-    ];
+    ]);
     for (mode, name) in [(IdleMode::Folded, "host · idle folded"), (IdleMode::TrueTime, "host · true time")] {
         let (head, body) = place(o, at, thick);
         let axis = TimeAxis::new(&host, w60, Viewport::new(len(body, o)).expect("positive"), &idle, mode).expect("axis");
@@ -180,7 +180,8 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         Orientation::Vertical => 84.0,
     };
     let (head, body) = place(o, at, thick);
-    let axis = TimeAxis::new(&host, window(0.18), Viewport::new(len(body, o)).expect("positive"), &[], IdleMode::Folded).expect("axis");
+    let axis =
+        TimeAxis::new(&host, window(0.18), Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     let m = marks(0.18);
     let input = RulerInput {
         style,
@@ -189,7 +190,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         selection: Some(m.selection),
         markers: &m.markers,
         data: &m.data,
-        idle: &[],
+        idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
     };
     draw(&p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
@@ -219,7 +220,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         Clock::with_tick_resolution(ClockKey(3), ClockOrigin::MediaStart, Rate::new(Magnitude::pow10(9)), "rf0".to_owned()).expect("valid");
     let own = Window::new(AxisAnchor::new(ClockKey(3), Tick(1_234_300_000_000)), 0.0, 0.18).expect("valid");
     let (head, body) = place(o, at, comb_thick);
-    let axis = TimeAxis::new(&rf, own, Viewport::new(len(body, o)).expect("positive"), &[], IdleMode::Folded).expect("axis");
+    let axis = TimeAxis::new(&rf, own, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     ruler::paint_clock_comb(&p, body, o, theme, &eventfull_view::ruler::own_comb(&axis, &rf, &fit));
     ruler::paint_clock_head(&p, head, theme, "rf0 · capture", "no map · own origin");
 }
@@ -305,15 +306,15 @@ fn the_head_switch_picks_a_style() {
         let theme = Theme::LIGHT;
         let clock = utc();
         let head = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 52.0));
-        let axis = TimeAxis::new(&clock, window(0.18), Viewport::new(200.0).expect("positive"), &[], IdleMode::Folded).expect("axis");
+        let axis = TimeAxis::new(&clock, window(0.18), Viewport::new(200.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
         let input = RulerInput {
             style: RulerStyle::Instrument,
             clock: &clock,
             cursor: None,
             selection: None,
             markers: &[],
-            data: &[],
-            idle: &[],
+            data: NO_SPANS,
+            idle: NO_SPANS,
             reference: OffsetReference::CursorElseStart,
         };
         let width = ruler::tick_width(ui.painter(), &theme);

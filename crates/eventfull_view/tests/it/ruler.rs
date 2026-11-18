@@ -7,7 +7,7 @@ use eventfull_view::ruler::{
     self, APPROX, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput, RulerLabel,
     RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, tick_len,
 };
-use eventfull_view::{FOLD_ALONG_PX, IdleMode, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{FOLD_ALONG_PX, FOLD_STRETCH_MAX, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
 use crate::span;
@@ -41,7 +41,7 @@ fn fit(o: Orientation) -> LabelFit<'static> {
 /// The axis of `span_s` seconds of `c` around tick `centre` over `len` points: 55 % before it, 45 % after.
 fn axis_on(c: &Clock, centre: i64, span_s: f64, len: f64) -> TimeAxis {
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(centre)), -0.55 * span_s, span_s).expect("valid");
-    TimeAxis::new(c, w, Viewport::new(len).expect("positive"), &[], IdleMode::Folded).expect("on the clock")
+    TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("on the clock")
 }
 
 /// The axis of `span_s` seconds around `centre` (ns from BASE) on [utc].
@@ -62,8 +62,8 @@ fn input<'a>(
         cursor,
         selection,
         markers,
-        data: &[],
-        idle: &[],
+        data: NO_SPANS,
+        idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
     }
 }
@@ -359,7 +359,7 @@ fn idle_folds_or_gets_a_skip_pill() {
     let clock = utc();
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 60.0).expect("valid");
     let vp = Viewport::new(1000.0).expect("positive");
-    let idle = [span(BASE + 10_000_000_000, BASE + 44_700_000_000)];
+    let idle = Spans::new([span(BASE + 10_000_000_000, BASE + 44_700_000_000)]);
     let folded = TimeAxis::new(&clock, w, vp, &idle, IdleMode::Folded).expect("axis");
     assert_eq!(folded.pieces().len(), 2);
     let [f] = folded.folds() else { panic!("one fold") };
@@ -387,7 +387,7 @@ fn idle_folds_or_gets_a_skip_pill() {
     assert_eq!(l.skips.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["skip 34.7 s idle ›"]);
 
     // a short idle stretch does not fold
-    let short = [span(BASE + 10_000_000_000, BASE + 11_000_000_000)];
+    let short = Spans::new([span(BASE + 10_000_000_000, BASE + 11_000_000_000)]);
     assert!(TimeAxis::new(&clock, w, vp, &short, IdleMode::Folded).expect("axis").folds().is_empty());
 }
 
@@ -398,17 +398,65 @@ fn folds_keep_their_length_and_never_take_the_window() {
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 1.0).expect("valid");
     let vp = Viewport::new(978.0).expect("positive");
     // 99.5 s of idle from 500 ms into the window
-    let past = [span(BASE + 500_000_000, BASE + 100_000_000_000)];
+    let past = Spans::new([span(BASE + 500_000_000, BASE + 100_000_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &past, IdleMode::Folded).expect("axis");
     let mut inp = plain(&clock);
     inp.idle = &past;
     let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
     assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["99.5 s"]);
-    let all = [span(BASE - 1_000_000_000, BASE + 2_000_000_000)];
+    let all = Spans::new([span(BASE - 1_000_000_000, BASE + 2_000_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &all, IdleMode::Folded).expect("axis");
     assert!(a.folds().is_empty());
     assert_eq!(a.pieces().len(), 1);
     assert!((a.s_per_px() - 1.0 / 978.0).abs() < 1e-12);
+}
+
+/// N4: a fold never draws the true time left more than [FOLD_STRETCH_MAX] times as wide as the unfolded window, so
+/// idle covering all but 1 ms of a 2 s window does not fold; 70 % idle still does.
+#[test]
+fn a_fold_never_blows_up_a_sliver() {
+    let clock = utc();
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 2.0).expect("valid");
+    let vp = Viewport::new(1000.0).expect("positive");
+    let sliver = Spans::new([span(BASE - 10_000_000_000, BASE + 1_999_000_000)]);
+    let a = TimeAxis::new(&clock, w, vp, &sliver, IdleMode::Folded).expect("axis");
+    assert!(a.folds().is_empty(), "{:?}", a.pieces());
+    let most = Spans::new([span(BASE + 300_000_000, BASE + 1_700_000_000)]);
+    let a = TimeAxis::new(&clock, w, vp, &most, IdleMode::Folded).expect("axis");
+    assert_eq!(a.folds().len(), 1);
+    // over random idle stretches, the scale of true time stays within the factor
+    let mut rng = 0x9e37_79b9_u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % 2_000_000_000) as i64
+    };
+    for _ in 0..2000 {
+        let idle: Spans = (0..4)
+            .map(|_| {
+                let (x, y) = (next(), next());
+                span(BASE + x.min(y), BASE + x.max(y))
+            })
+            .collect();
+        let a = TimeAxis::new(&clock, w, vp, &idle, IdleMode::Folded).expect("axis");
+        let k = (1.0 / a.s_per_px()) / (1000.0 / 2.0);
+        assert!(k <= FOLD_STRETCH_MAX + 1e-9, "true time {k} times as wide: {:?}", a.pieces());
+    }
+}
+
+/// N5: a million idle stretches in the window are found by bisection and sampling; the one long enough folds.
+#[test]
+fn many_idle_stretches_fold_the_long_one() {
+    let clock = utc();
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 2.0).expect("valid");
+    let vp = Viewport::new(2000.0).expect("positive");
+    let mut v: Vec<TickSpan> = (0..1_000_000i64).map(|k| span(BASE + k * 1_000, BASE + k * 1_000 + 500)).collect();
+    v.push(span(BASE + 1_200_000_000, BASE + 1_500_000_000));
+    let idle = Spans::new(v);
+    let a = TimeAxis::new(&clock, w, vp, &idle, IdleMode::Folded).expect("axis");
+    let [f] = a.folds() else { panic!("one fold: {:?}", a.folds()) };
+    assert_eq!(f.span, span(BASE + 1_200_000_000, BASE + 1_500_000_000));
 }
 
 /// A device clock through its map: ticks at round device times, a segment boundary as a jump.
@@ -587,8 +635,8 @@ fn work_is_bounded_by_the_ruler_not_the_input() {
     assert!(l.ticks.iter().all(|t| t.along <= RULER_LEN_PX_MAX));
 
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 100.0).expect("valid");
-    let idle: Vec<TickSpan> = (0..100_000i64).map(|k| span(BASE + k * 1_000_000, BASE + k * 1_000_000 + 500_000)).collect();
-    let data: Vec<TickSpan> = (0..100_000i64)
+    let idle: Spans = (0..100_000i64).map(|k| span(BASE + k * 1_000_000, BASE + k * 1_000_000 + 500_000)).collect();
+    let data: Spans = (0..100_000i64)
         .map(|k| span(BASE + k * 1_000_000 + 500_000, BASE + k * 1_000_000 + 999_000))
         .collect();
     let a = TimeAxis::new(&clock, w, Viewport::new(2000.0).expect("positive"), &idle, IdleMode::TrueTime).expect("axis");

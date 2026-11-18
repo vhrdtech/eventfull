@@ -5,7 +5,7 @@ use egui::{Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_view::ruler::{LabelFit, OffsetReference, RulerInput, RulerStyle};
-use eventfull_view::{IdleMode, Selection, TimeAxis, ViewState, Viewport, Window, WindowError};
+use eventfull_view::{IdleMode, Selection, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
 use exact_units::Magnitude;
 
 use crate::{Globals, Orientation, Page, PageEntry};
@@ -49,8 +49,8 @@ struct RulerPage {
     host: Clock,
     device: Clock,
     map: ClockMap,
-    data: Vec<TickSpan>,
-    idle: Vec<TickSpan>,
+    data: Spans,
+    idle: Spans,
     markers: [(Tick, u32); 2],
     drag: Option<Drag>,
     /// The last call the view refused, shown until the next succeeds.
@@ -58,7 +58,7 @@ struct RulerPage {
 }
 
 /// Bursts of data every [BURST_NS] over [DATA_S] seconds, none in [IDLE_NS]; the idle stretches are the gaps.
-fn synthetic() -> (Vec<TickSpan>, Vec<TickSpan>) {
+fn synthetic() -> (Spans, Spans) {
     let mut data = Vec::new();
     let mut t = 0;
     while t < DATA_S * 1_000_000_000 {
@@ -78,7 +78,7 @@ fn synthetic() -> (Vec<TickSpan>, Vec<TickSpan>) {
             _ => None,
         })
         .collect();
-    (data, idle)
+    (Spans::new(data), idle)
 }
 
 impl RulerPage {
@@ -347,7 +347,7 @@ impl Page for RulerPage {
         }
         // the data band: where some track has data, on the axis
         painter.rect_filled(p.data, 0.0, theme.colors.surface);
-        for d in &self.data {
+        for d in self.data.as_slice() {
             let (Some(a), Some(b)) = (axis.seconds_of(&self.host, d.start()), axis.seconds_of(&self.host, d.end())) else {
                 continue;
             };
@@ -371,9 +371,9 @@ mod tests {
     #[test]
     fn synthetic_data_leaves_one_long_idle_stretch() {
         let (data, idle) = synthetic();
-        assert!(data.windows(2).all(|w| matches!(w, [a, b] if a.end() < b.start())), "sorted and apart");
+        assert!(data.as_slice().windows(2).all(|w| matches!(w, [a, b] if a.end() < b.start())), "sorted and apart");
         assert_eq!(idle.len(), data.len() - 1);
-        let longest = idle.iter().map(|s| s.end().0 - s.start().0).max();
+        let longest = idle.as_slice().iter().map(|s| s.end().0 - s.start().0).max();
         assert_eq!(longest, Some(IDLE_NS.1 - IDLE_NS.0 + BURST_NS / 2));
     }
 }

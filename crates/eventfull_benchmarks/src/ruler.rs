@@ -2,7 +2,8 @@
 //!
 //! - styles: a 2000 point ruler with cursor, selection and two markers, each style, both orientations, at frame 12's
 //!   five zooms; the median and the slowest of [FRAMES] layouts.
-//! - idle: 100 s in true time with 100 000 idle and 100 000 data stretches: the bisection and the spine's merge.
+//! - idle: 100 s in true time with 100 000 idle and 100 000 data stretches: the bisection and the spine's merge;
+//!   then the folded axis built over the same idle stretches.
 //!
 //! Label widths are 6.5 points a character, as the view's tests measure them, so no font is involved.
 
@@ -10,7 +11,7 @@ use std::time::Instant;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use eventfull_view::ruler::{self, LabelFit, OffsetReference, RulerInput, RulerStyle};
-use eventfull_view::{IdleMode, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -56,7 +57,7 @@ pub fn run() -> Res<()> {
             let mut line = format!("{:<10} {}", format!("{o:?}"), style.letter());
             for span_s in SPANS {
                 let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(CURSOR)), -0.55 * span_s, span_s)?;
-                let axis = TimeAxis::new(&clock, w, Viewport::new(2000.0).ok_or("an empty viewport")?, &[], IdleMode::Folded)?;
+                let axis = TimeAxis::new(&clock, w, Viewport::new(2000.0).ok_or("an empty viewport")?, NO_SPANS, IdleMode::Folded)?;
                 let k = |f: f64| (f * span_s * 1e9) as i64;
                 let markers = [(Tick(CURSOR - k(0.33)), 1), (Tick(CURSOR + k(0.06)), 2)];
                 let input = RulerInput {
@@ -65,8 +66,8 @@ pub fn run() -> Res<()> {
                     cursor: Some(Tick(CURSOR)),
                     selection: Some(span(CURSOR - k(0.079), CURSOR + k(0.0385))?),
                     markers: &markers,
-                    data: &[],
-                    idle: &[],
+                    data: NO_SPANS,
+                    idle: NO_SPANS,
                     reference: OffsetReference::CursorElseStart,
                 };
                 let (median, slowest) = time(&axis, &input, &fit);
@@ -77,10 +78,10 @@ pub fn run() -> Res<()> {
         }
     }
     let base = CURSOR - 452_837_400;
-    let idle: Vec<TickSpan> = (0..100_000i64)
+    let idle: Spans = (0..100_000i64)
         .map(|k| span(base + k * 1_000_000, base + k * 1_000_000 + 500_000))
         .collect::<Res<_>>()?;
-    let data: Vec<TickSpan> = (0..100_000i64)
+    let data: Spans = (0..100_000i64)
         .map(|k| span(base + k * 1_000_000 + 500_000, base + k * 1_000_000 + 999_000))
         .collect::<Res<_>>()?;
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(base)), 0.0, 100.0)?;
@@ -97,6 +98,16 @@ pub fn run() -> Res<()> {
     };
     let (median, slowest) = time(&axis, &input, &LabelFit { orientation: Orientation::Horizontal, width: &width });
     println!("true time, 100 000 idle and data stretches: {median:.3}/{slowest:.3}");
+    let vp = Viewport::new(2000.0).ok_or("an empty viewport")?;
+    let mut t: Vec<f64> = (0..FRAMES)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(TimeAxis::new(&clock, w, vp, &idle, IdleMode::Folded).ok());
+            start.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    t.sort_by(f64::total_cmp);
+    println!("folded axis, 100 000 idle stretches: {:.3}/{:.3}", t[t.len() / 2], t[t.len() - 1]);
     println!("worst median of the styles {worst:.3} ms against a budget of {BUDGET_MS} ms");
     Ok(())
 }

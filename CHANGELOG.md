@@ -17,10 +17,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_benchmarks ruler`: times the ruler's layout per frame against its 0.2 ms budget (TL-47).
 - `ViewState::offset_reference`: offsets from the cursor else the window start, always the window start, or a pinned tick (S26, TL-47).
 - `eventfull_timeline::ruler`: the ruler's painter in both orientations, the A B C switch, the second clock's comb (TL-47).
+- `eventfull_view::Spans`: idle and data stretches sorted and apart, found by bisection each frame (TL-50).
 - Gallery page Ruler: the ruler live with its switches, pan, zoom, cursor, selection, idle and device comb (TL-47).
 
 ### Changed
 
+- Folds never draw the true time left more than 8 times as wide (`FOLD_STRETCH_MAX`) (TL-50).
 - `theme::Sizes::ruler_down`: 160, 150 and 76 points, the vertical design's widths (TL-59).
 
 ## [0.12.14] - 2026-11-18

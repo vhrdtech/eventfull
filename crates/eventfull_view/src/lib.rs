@@ -26,16 +26,18 @@ mod intent;
 mod layout;
 pub mod rows;
 pub mod ruler;
+mod spans;
 mod state;
 mod window;
 
-pub use axis::{FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_SHARE_MAX, Fold, IdleMode, Orientation, Piece, TimeAxis};
+pub use axis::{FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, IdleMode, Orientation, Piece, TimeAxis};
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use intent::{EditIntent, IntentError, OpStamp};
 pub use layout::{
     DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef, SavedWindow,
 };
+pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};
 pub use window::{
     FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError, ZOOM_STEP_DEFAULT,

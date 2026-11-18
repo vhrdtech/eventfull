@@ -777,7 +777,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   Never silent, never changes data (rerun's zigzag cuts, vis-timeline `hiddenDates`, Descript, chart axis
   breaks, R&S history). Related: TL-26, TL-31. *differentiator* Started: `eventfull_view::TimeAxis` folds idle
   stretches into 22 point bands (`IdleMode::Folded`, the default, S4, in `ViewState`) and the ruler marks folds
-  and skip pills; finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
+  and skip pills. A fold never draws the true time left more than `FOLD_STRETCH_MAX` (8) times as wide, and the
+  axis takes idle stretches as `Spans` (sorted, apart), found by bisection; finding idle stretches, click to expand and the toggle wait for the window assembly (E7).
 - 💡 **TL-52 event-link-arrows**: arrows between linked events (CORE-52) across tracks, drawn only for the hovered
   or selected event so the view doesn't fill with lines; follow a link forward or backward by key; "show chain"
   highlights a whole causal chain and dims the rest; a click locks the highlight so the view can be panned; the

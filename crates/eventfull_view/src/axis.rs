@@ -3,9 +3,10 @@
 //! The axis has no direction: positions are points "along" it from its start edge, and a painter turns them into
 //! x (time across) or y (time down) by [Orientation].
 
-use eventfull_time::{AxisAnchor, Clock, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, Rounding, Tick, TickSpan};
 
 use crate::ruler::exact::{Grid, Instant};
+use crate::spans::{Spans, gallop, within};
 use crate::window::{Viewport, Window, WindowError};
 
 /// The length along the axis a folded idle stretch takes, in points.
@@ -15,6 +16,8 @@ pub const FOLD_ALONG_PX: f64 = 22.0;
 pub const FOLD_MIN_PX: f64 = 2.0 * FOLD_ALONG_PX;
 /// Folds take at most this share of the axis; the longest idle stretches fold first.
 pub const FOLD_SHARE_MAX: f64 = 0.5;
+/// Folds draw the true time left at most this many times as wide as the window would without folds.
+pub const FOLD_STRETCH_MAX: f64 = 8.0;
 
 /// Which way time runs on screen. The view model never uses it; painters and the widget map along and across by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -98,11 +101,58 @@ pub struct TimeAxis {
     folds: Vec<Fold>,
 }
 
+/// The idle stretches of `window` drawn at least [FOLD_MIN_PX] long at `per_s` points per second, held to the
+/// window, with their whole span; not one covering the whole window.
+fn foldable(clock: &Clock, window: &Window, per_s: f64, idle: &Spans) -> Vec<(f64, f64, TickSpan)> {
+    let (t0, t1) = (window.start_s(), window.end_s());
+    let anchor = window.anchor();
+    let (Some(lo), Some(hi)) = (anchor.tick_at(clock, t0, Rounding::Floor), anchor.tick_at(clock, t1, Rounding::Ceil)) else {
+        return Vec::new();
+    };
+    let spans = within(idle.as_slice(), lo, hi);
+    let mut out: Vec<(f64, f64, TickSpan)> = Vec::new();
+    let mut take = |s: &TickSpan| {
+        let (Ok(a), Ok(b)) = (window.seconds_of(clock, s.start()), window.seconds_of(clock, s.end())) else {
+            return;
+        };
+        if (a <= t0 && b >= t1) || out.last().is_some_and(|l| l.2 == *s) {
+            return;
+        }
+        let (a, b) = (a.max(t0), b.min(t1));
+        if (b - a) * per_s >= FOLD_MIN_PX {
+            out.push((a, b, *s));
+        }
+    };
+    // a stretch FOLD_MIN_PX long holds one of the points every half of it
+    let step_s = FOLD_MIN_PX / 2.0 / per_s;
+    let samples = (t1 - t0) / step_s + 1.0;
+    if (spans.len() as f64) <= samples {
+        spans.iter().for_each(take);
+        return out;
+    }
+    let mut i = 0;
+    for k in 0..=samples as usize {
+        let Some(t) = anchor.tick_at(clock, t0 + k as f64 * step_s, Rounding::Floor) else {
+            continue;
+        };
+        i = gallop(spans, i, |s| s.end() <= t);
+        if let Some(s) = spans.get(i).filter(|s| s.start() <= t) {
+            take(s);
+        }
+    }
+    out
+}
+
 impl TimeAxis {
     /// The axis showing `window` of `clock` over `vp`. In [IdleMode::Folded], the `idle` stretches drawn at least
-    /// [FOLD_MIN_PX] long fold, the longest first, up to [FOLD_SHARE_MAX] of the axis; a stretch covering the whole
-    /// window never folds. Refused for a clock whose exact unit passes `i128`.
-    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &[TickSpan], mode: IdleMode) -> Result<TimeAxis, WindowError> {
+    /// [FOLD_MIN_PX] long fold, the longest first, up to [FOLD_SHARE_MAX] of the axis. A fold is left out where it
+    /// would draw the true time left more than [FOLD_STRETCH_MAX] times as wide as without folds, so a sliver of
+    /// true time never fills the axis; a stretch covering the whole window never folds. Refused for a clock whose
+    /// exact unit passes `i128`.
+    ///
+    /// The work does not grow with the number of idle stretches: the window's are found by bisection, and only
+    /// those under points sampled every half [FOLD_MIN_PX] are looked at.
+    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<TimeAxis, WindowError> {
         let anchor = window.anchor();
         let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
         let (t0, t1, len) = (window.start_s(), window.end_s(), vp.len_px());
@@ -119,35 +169,24 @@ impl TimeAxis {
             return Ok(axis);
         }
         let per_s = len / window.span_s();
-        let mut stretches: Vec<(f64, f64, TickSpan)> = Vec::new();
-        for s in idle {
-            let (Ok(a), Ok(b)) = (window.seconds_of(clock, s.start()), window.seconds_of(clock, s.end())) else {
-                continue;
-            };
-            if a <= t0 && b >= t1 {
-                continue;
-            }
-            let (a, b) = (a.max(t0), b.min(t1));
-            if (b - a) * per_s >= FOLD_MIN_PX {
-                stretches.push((a, b, *s));
-            }
-        }
-        stretches.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
+        let mut kept = foldable(clock, &window, per_s, idle);
+        kept.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
         let most = ((len * FOLD_SHARE_MAX) / FOLD_ALONG_PX).floor() as usize;
-        let mut kept: Vec<(f64, f64, TickSpan)> = Vec::new();
-        for s in stretches {
-            if kept.len() >= most {
-                break;
+        let (mut n, mut folded_s) = (0usize, 0.0);
+        kept.retain(|k| {
+            let rest_s = window.span_s() - folded_s - (k.1 - k.0);
+            let scale = (len - (n + 1) as f64 * FOLD_ALONG_PX) / rest_s;
+            let ok = n < most && rest_s > 0.0 && scale > 0.0 && scale <= FOLD_STRETCH_MAX * per_s;
+            if ok {
+                n += 1;
+                folded_s += k.1 - k.0;
             }
-            if kept.iter().all(|k| s.1 <= k.0 || s.0 >= k.1) {
-                kept.push(s);
-            }
-        }
+            ok
+        });
         if kept.is_empty() {
             return Ok(axis);
         }
         kept.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let folded_s: f64 = kept.iter().map(|k| k.1 - k.0).sum();
         let scale = (len - kept.len() as f64 * FOLD_ALONG_PX) / (window.span_s() - folded_s);
         let (mut pieces, mut folds) = (Vec::new(), Vec::new());
         let (mut t, mut along) = (t0, 0.0);
