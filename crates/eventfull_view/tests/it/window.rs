@@ -90,3 +90,10 @@ fn go_to_and_focus_far_from_the_anchor_show_the_target() {
     let vis = v.visible().expect("visible");
     assert!(vis.start() <= far && far < vis.end(), "focus: {vis:?} misses {far:?}");
 }
+
+#[test]
+fn a_window_narrower_than_f64_resolves_at_its_start_is_refused() {
+    let anchor = AxisAnchor::new(ClockKey(1), Tick(0));
+    assert_eq!(Window::new(anchor, 1e6, 1e-12), Err(WindowError::Unresolved));
+    assert!(Window::new(anchor, 1e6, 1e-9).is_ok());
+}

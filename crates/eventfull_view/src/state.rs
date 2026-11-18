@@ -186,8 +186,13 @@ impl ViewState {
     /// Zooms by `factor` about `about_s`, the factor cut so the span lands inside the limits: a clamp after the
     /// zoom would lose the window's place to rounding at extreme factors.
     fn zoom_about_s(&mut self, about_s: f64, factor: f64) -> Result<(), WindowError> {
-        let w = self.window.zoomed(about_s, factor)?;
-        let span = w.span_s().clamp(self.settings.span_min_s, self.settings.span_max_s);
+        if !factor.is_finite() || !about_s.is_finite() {
+            return Err(WindowError::NotFinite);
+        }
+        if factor <= 0.0 {
+            return Err(WindowError::NotPositive);
+        }
+        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s, self.settings.span_max_s);
         self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
     }
 

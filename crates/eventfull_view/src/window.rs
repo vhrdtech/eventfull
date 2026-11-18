@@ -58,6 +58,8 @@ pub enum WindowError {
     ClockMismatch { expected: ClockKey, got: ClockKey },
     /// A tick past what `i64` holds.
     Overflow,
+    /// A span too short for f64 to tell the window's end from its start, so far from the anchor.
+    Unresolved,
 }
 
 impl fmt::Display for WindowError {
@@ -67,6 +69,7 @@ impl fmt::Display for WindowError {
             WindowError::NotPositive => write!(f, "a span or zoom factor is not above zero"),
             WindowError::ClockMismatch { expected, got } => write!(f, "clock {} where the view counts clock {}", got.0, expected.0),
             WindowError::Overflow => write!(f, "a tick past i64"),
+            WindowError::Unresolved => write!(f, "a span too short to tell its end from its start this far from the anchor"),
         }
     }
 }
@@ -92,6 +95,9 @@ impl Window {
         }
         if span_s <= 0.0 {
             return Err(WindowError::NotPositive);
+        }
+        if start_s + span_s <= start_s {
+            return Err(WindowError::Unresolved);
         }
         Ok(Window { anchor, start_s, span_s })
     }
