@@ -3,12 +3,14 @@
 //! Put each PNG beside the frame's: `ruler_zooms_h_*` ↔ `12-ruler-wide-*.svg` (panels A, B, C, five zooms),
 //! `ruler_extras_h_*` ↔ its idle and second-clock panels; `ruler_zooms_v_*` and `ruler_extras_v_*` ↔ `v12-ruler-*`.
 
+use std::cell::RefCell;
+
 use egui::{LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
-use eventfull_view::ruler::{LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::ruler::{LabelFit, OffsetReference, RulerInput, RulerLayout, RulerStyle, Scale, fmt_dur};
 use eventfull_view::{IdleMode, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
@@ -33,7 +35,7 @@ fn span(a: i64, b: i64) -> TickSpan {
 }
 
 fn offset(k: f64) -> i64 {
-    (k * 1e9) as i64
+    (k * 1e9).round() as i64
 }
 
 /// What frame 12 marks at `span_s`: the cursor, a selection and two markers that scale with the span, data around.
@@ -71,12 +73,18 @@ struct Slot {
     o: Orientation,
 }
 
+thread_local! {
+    /// The layouts the last board drew, in order.
+    static DRAWN: RefCell<Vec<RulerLayout>> = const { RefCell::new(Vec::new()) };
+}
+
 /// One ruler with its head cell.
 fn draw(p: &Painter, theme: &Theme, at: &Slot, axis: &TimeAxis, input: &RulerInput, clock: &str) {
     let width = ruler::tick_width(p, theme);
     let layout = eventfull_view::ruler::layout(axis, input, &LabelFit { orientation: at.o, width: &width });
     ruler::paint(p, at.body, theme, &layout);
     ruler::paint_head(p, at.head, theme, &layout, clock);
+    DRAWN.with(|d| d.borrow_mut().push(layout));
 }
 
 /// Where the ruler number `i` of thickness `thick` goes: a row (horizontal) or a column (vertical) after `at`.
@@ -119,7 +127,14 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
                 idle: &[],
                 reference: OffsetReference::CursorElseStart,
             };
-            draw(&p, theme, &Slot { head, body, o }, &axis, &input, &format!("host · {}", fmt_dur(span_s)));
+            draw(
+                &p,
+                theme,
+                &Slot { head, body, o },
+                &axis,
+                &input,
+                &format!("host · {}", fmt_dur(i128::from(offset(span_s)), 1_000_000_000)),
+            );
             at += thick + GAP;
         }
     }
@@ -322,3 +337,54 @@ fn the_head_switch_picks_a_style() {
     }
     assert_eq!(picked.get(), Some(RulerStyle::Compact));
 }
+
+/// Frame 12's five zooms in style A as text: the prefix, the wall labels, the offset labels, the landmarks and the
+/// cursor flag, laid out with the tick font's widths. The snapshots show the looks; this pins every digit.
+fn zoom_texts(o: Orientation) -> Vec<String> {
+    DRAWN.with(|d| d.borrow_mut().clear());
+    let mut h = Harness::builder().with_size(extent(o, zooms_across(&Theme::LIGHT, o))).build_ui(move |ui| {
+        DRAWN.with(|d| d.borrow_mut().clear());
+        zooms(ui, &Theme::LIGHT, o);
+    });
+    h.run();
+    let drawn = DRAWN.with(|d| d.borrow().clone());
+    drawn
+        .iter()
+        .take(SPANS.len())
+        .map(|l| {
+            let of = |s: Scale| l.labels.iter().filter(|x| x.scale == s).map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ");
+            let marks = l.landmarks.iter().map(|m| m.text.replace('\n', "/")).collect::<Vec<_>>().join(" ");
+            let flag = l.cursor.as_ref().map_or("", |c| c.text.as_str());
+            format!("{} | {} | {} | {marks} | {flag}", l.prefix, of(Scale::Wall), of(Scale::Offset)).replace('\u{2009}', "_")
+        })
+        .collect()
+}
+
+#[test]
+fn ruler_zooms_texts_h() {
+    let got = zoom_texts(Orientation::Horizontal);
+    assert_eq!(got, ZOOMS_H);
+}
+
+#[test]
+fn ruler_zooms_texts_v() {
+    let got = zoom_texts(Orientation::Vertical);
+    assert_eq!(got, ZOOMS_V);
+}
+
+/// Frame 12's texts, horizontal, 1350 points: 540 s, 24 s, 180 ms, 2.6 ms, 34 µs.
+const ZOOMS_H: [&str; 5] = [
+    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s −30 s +60 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.45 s −42.66 s +20.79 s M1 ~−2:58 min | 12:03:14.452_837_400",
+    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:13 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.82 s ~−1.9 s +924 ms M1 −7.92 s | 12:03:14.452_837_400",
+    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +20 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.15 ms · ~47.3 Hz −14.22 ms +6.93 ms M1 −59.4 ms | 12:03:14.452_837_400",
+    "2026-11-18 12:03:14. | 451_500 452_000 452_500 453_500 | −1 ms −500 µs +500 µs +1 ms | Δ 305.5 µs · ~3.3 kHz −205.4 µs +100.1 µs M1 −858 µs | 12:03:14.452_837_400",
+    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −5 µs +5 µs +10 µs | Δ ~4 µs · ~250.3 kHz ~−2.69 µs ~+1.31 µs M1 −11.22 µs | 12:03:14.452_837_400",
+];
+/// Frame 12's texts, vertical, 600 points.
+const ZOOMS_V: [&str; 5] = [
+    "2026-11-18  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4:30 min −4 min −3:30 min −2:30 min −2 min −90 s −30 s +90 s +2 min +2:30 min +3 min +3:30 min | Δ 63.45 s −42.66 s +20.79 s M1 M2 +32.4 s | ~12:03:14.453",
+    "2026-11-18 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s −3 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.82 s ~−1.9 s +924 ms M1 −7.92 s M2 +1.44 s | ~03:14.452_837",
+    "2026-11-18 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.15 ms/~47.3 Hz −14.22 ms +6.93 ms M1 M2 | 14.452_837_400",
+    "2026-11-18 12:03:14. | 451_500 451_600 451_700 451_800 451_900 452_000 452_100 452_200 452_300 452_400 452_500 452_700 453_000 453_100 453_200 453_300 453_400 453_500 453_600 453_700 453_800 453_900 | −1.3 ms −1.2 ms −1.1 ms −1 ms −700 µs −600 µs −500 µs −400 µs +400 µs +500 µs +600 µs +700 µs +800 µs +900 µs +1 ms +1.1 ms | Δ 305.5 µs/~3.3 kHz −205.4 µs +100.1 µs M1 −858 µs M2 +156 µs | 452_837_400",
+    "2026-11-18 12:03:14. | 452_820 452_825 452_830 452_840 452_845 452_850 | −15 µs −10 µs −5 µs +5 µs +10 µs | Δ ~4 µs/~250.3 kHz ~−2.69 µs ~+1.31 µs M1 M2 | 452_837_400",
+];

@@ -1,10 +1,14 @@
 //! A second clock's comb (frame 12): round device times placed through its map under the host ruler, a segment
 //! boundary as a jump; or, for a clock without a map, its own comb on its lane group (TL-23).
 
-use eventfull_time::{Clock, ClockMap, MapSegment, Tick};
+use eventfull_time::{Clock, ClockMap, MapSegment};
 
-use super::{LabelFit, LabelSpec, RulerLabel, RulerTick, Run, Scale, Slots, comb, fmt_off, fmt_seconds, label_level, levels, place};
-use crate::axis::{TimeAxis, tick_ns};
+use super::{
+    Instant, LabelFit, LabelSpec, RULER_LEN_PX_MAX, Room, RulerLabel, RulerTick, Run, Rung, Scale, Slots, Steps, comb, fmt_off,
+    fmt_seconds, label_level, ladder, levels, place,
+};
+use crate::axis::TimeAxis;
+use crate::ruler::exact::Grid;
 
 /// A device comb's ticks are this share of the host's.
 pub const DEVICE_TICK_SCALE: f64 = 0.7;
@@ -31,80 +35,103 @@ pub struct ClockComb {
     pub jumps: Vec<Jump>,
 }
 
-fn seconds_text(n: i128, step: i64) -> String {
-    fmt_seconds(n, step)
-}
-
-fn label_spec() -> LabelSpec<'static> {
-    LabelSpec {
-        origin: 0,
-        text: &seconds_text,
+/// Lays out the comb of `g` over `runs`, its labels clear of `slots`.
+fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slots: &mut Slots, out: &mut ClockComb) {
+    let lad = ladder(g, false);
+    let lv = levels(&lad, s_per_px);
+    let st = Steps {
+        grid: g,
+        ladder: &lad,
+        levels: &lv,
+        origin: Instant { sec: 0, sub: 0 },
+    };
+    comb(runs, &st, DEVICE_TICK_SCALE, Scale::Wall, &mut out.ticks);
+    let text = |t: Instant, r: Rung| Some(fmt_seconds(t, g, r.digits()));
+    let spec = LabelSpec {
+        text: &text,
         prefix: false,
         lines: 1,
         room_v: DEVICE_LABEL_ROOM_V,
+    };
+    if let Some(l) = label_level(runs, &st, &spec, fit) {
+        let mut room = Room { len, room_v: DEVICE_LABEL_ROOM_V, lines: 1, slots };
+        place(&l, Scale::Wall, fit, &mut room, &mut out.labels);
     }
 }
 
 /// The comb of `device`, mapped to the axis' clock `host` by `map` (device to host), over `axis`.
 pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap, fit: &LabelFit) -> ClockComb {
     let mut out = ClockComb::default();
-    let (num, den) = device.ticks_per_second().parts();
-    let dev_ns_per_tick = den as f64 * 1e9 / num as f64;
+    let Some(gd) = Grid::of(device) else { return out };
+    let (dn, dd) = gd.rate();
+    let max = axis.len_px().min(RULER_LEN_PX_MAX);
     let mut slots = Slots::default();
     let segs = map.segments();
-    out.jumps = jumps(axis, host, segs, dev_ns_per_tick);
+    out.jumps = jumps(axis, host, segs, &gd);
     // labels keep clear of each jump's line and its pill after it
     for j in &out.jumps {
         slots.take(j.along - 2.0, j.along + 4.0 + fit.size(&j.text, true) + 8.0);
     }
     for seg in segs {
         let Some(aff) = axis.anchor().affine(host, seg) else { return out };
-        let Some((n0, frac0)) = tick_ns(device, seg.a0()) else { continue };
-        // device nanoseconds from n0 to host seconds from the anchor, and back
-        let s_at = |n: i128| aff.x0 + ((n - n0) as f64 - frac0 * 1e9) / dev_ns_per_tick * aff.per_tick;
-        let n_at = |s: f64| n0 + (((s - aff.x0) / aff.per_tick) * dev_ns_per_tick + frac0 * 1e9) as i128;
-        let seg_end = seg.a1().and_then(|a1| tick_ns(device, a1)).map(|(n, _)| n);
-        let dev_s_per_px = axis.s_per_px() * dev_ns_per_tick * 1e-9 / aff.per_tick;
-        let lv = levels(dev_s_per_px);
+        // host seconds per device second
+        let k = aff.per_tick * dn as f64 / dd as f64;
+        if !(k.is_finite() && k > 0.0) {
+            continue;
+        }
+        let i0 = gd.tick(seg.a0());
+        let s_at = |t: Instant| aff.x0 + gd.seconds(t, i0) * k;
+        let i_at = |s: f64, up: bool| gd.offset(i0, (s - aff.x0) / k, up);
+        let seg_last = match seg.a1() {
+            Some(a1) => match gd.units(gd.tick(a1)) {
+                Some(u) => Some(gd.from_units(u - 1)),
+                None => continue,
+            },
+            None => None,
+        };
+        let dev_s_per_px = axis.s_per_px() / k;
         let mut runs = Vec::new();
-        for p in axis.pieces() {
-            let lo = n_at(p.t0_s).max(n0);
-            let hi = seg_end.map_or(n_at(p.t1_s), |e| n_at(p.t1_s).min(e - 1));
+        for p in axis.pieces().iter().filter(|p| p.along0 < max) {
+            let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
+            let lo = i_at(p.t0_s, true).max(i0);
+            let hi = seg_last.map_or(i_at(t1, false), |e| i_at(t1, false).min(e));
             if hi < lo {
                 continue;
             }
             runs.push(Run {
-                lo_ns: lo,
-                hi_ns: hi,
-                base_ns: lo,
+                lo,
+                hi,
+                base: lo,
                 base_along: p.along(s_at(lo)),
-                px_per_ns: 1.0 / dev_s_per_px * 1e-9,
+                px_per_s: 1.0 / dev_s_per_px,
             });
         }
-        comb(&runs, &lv, 0, DEVICE_TICK_SCALE, Scale::Wall, &mut out.ticks);
-        if let Some(l) = label_level(&runs, &lv, &label_spec(), fit) {
-            place(&l, Scale::Wall, axis.len_px(), fit, &mut slots, 1, &mut out.labels);
-        }
+        comb_on(&runs, &gd, dev_s_per_px, max, fit, &mut slots, &mut out);
     }
     out
 }
 
-/// The map's segment boundaries on the axis, each with how far the device clock reads on there.
-fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], dev_ns_per_tick: f64) -> Vec<Jump> {
+/// The map's segment boundaries on the axis, each with how far the device clock reads on there, exactly: with the
+/// slope `sn / sd` host ticks per device tick, the device reads on by `(Δa·sn − Δb·sd) / sn` ticks.
+fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<Jump> {
+    let (dn, dd) = gd.rate();
     let mut out = Vec::new();
     for (seg, next) in segs.iter().zip(segs.iter().skip(1)) {
-        let (Some(aff), Some(next_aff)) = (axis.anchor().affine(host, seg), axis.anchor().affine(host, next)) else {
+        let Some(next_aff) = axis.anchor().affine(host, next) else {
             continue;
         };
-        let x = next_aff.x(next.a0());
-        if let Some(along) = axis.along_at(x) {
-            let before = seg.a0().0 as f64 + (x - aff.x0) / aff.per_tick;
-            let jump_ns = (next.a0().0 as f64 - before) * dev_ns_per_tick;
-            out.push(Jump {
-                along,
-                text: format!("{} jump", fmt_off(jump_ns.round() as i128)),
-            });
-        }
+        let Some(along) = axis.along_at(next_aff.x(next.a0())) else {
+            continue;
+        };
+        let (sn, sd) = seg.slope().parts();
+        let (sn, sd) = (i128::from(sn), i128::from(sd));
+        let da = i128::from(next.a0().0) - i128::from(seg.a0().0);
+        let db = i128::from(next.b0().0) - i128::from(seg.b0().0);
+        let units = da.checked_mul(sn).zip(db.checked_mul(sd)).and_then(|(a, b)| a.checked_sub(b)?.checked_mul(dd));
+        let (Some(units), Some(per_s)) = (units, sn.checked_mul(dn)) else {
+            continue;
+        };
+        out.push(Jump { along, text: format!("{} jump", fmt_off(units, per_s)) });
     }
     out
 }
@@ -112,12 +139,10 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], dev_ns_per_tick: f6
 /// The comb of a clock without a map on its own axis: `axis` counts `clock` itself.
 pub fn own_comb(axis: &TimeAxis, clock: &Clock, fit: &LabelFit) -> ClockComb {
     let mut out = ClockComb::default();
-    let Some(_) = tick_ns(clock, Tick(0)) else { return out };
-    let lv = levels(axis.s_per_px());
-    let runs = super::runs(axis);
-    comb(&runs, &lv, 0, DEVICE_TICK_SCALE, Scale::Wall, &mut out.ticks);
-    if let Some(l) = label_level(&runs, &lv, &label_spec(), fit) {
-        place(&l, Scale::Wall, axis.len_px(), fit, &mut Slots::default(), 1, &mut out.labels);
+    if Grid::of(clock).as_ref() != Some(axis.grid()) {
+        return out;
     }
+    let len = axis.len_px().min(RULER_LEN_PX_MAX);
+    comb_on(&super::runs(axis), axis.grid(), axis.s_per_px(), len, fit, &mut Slots::default(), &mut out);
     out
 }

@@ -5,6 +5,7 @@
 
 use eventfull_time::{AxisAnchor, Clock, Tick, TickSpan};
 
+use crate::ruler::exact::{Grid, Instant};
 use crate::window::{Viewport, Window, WindowError};
 
 /// The length along the axis a folded idle stretch takes, in points.
@@ -25,7 +26,8 @@ pub enum Orientation {
     Vertical,
 }
 
-/// How a view shows stretches where no track has data (S4, OQ7).
+/// How a view shows stretches where no track has data (S4, OQ7): session state in `ViewState`, not saved in a
+/// view's layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum IdleMode {
     /// Each long idle stretch becomes a [FOLD_ALONG_PX] band with its length; time around it keeps one scale.
@@ -67,9 +69,11 @@ impl Piece {
 /// An idle stretch folded into a band: `t0_s` to `t1_s` seconds from the anchor drawn over `along0` to `along1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fold {
-    /// Seconds from the anchor where the idle stretch starts.
+    /// The whole idle stretch, also where it runs past the window: the band names its length.
+    pub span: TickSpan,
+    /// Seconds from the anchor where the idle stretch starts, held to the window.
     pub t0_s: f64,
-    /// Seconds from the anchor where it ends.
+    /// Seconds from the anchor where it ends, held to the window.
     pub t1_s: f64,
     /// Points along the axis at the band's start.
     pub along0: f64,
@@ -79,13 +83,15 @@ pub struct Fold {
 
 /// A view's time axis: pieces of true time and folds, built from a [Window], the [Viewport]'s length and the idle
 /// stretches (frame 12, OQ7).
+///
+/// Positions are f64 seconds from the anchor; exact times are [Instant]s on the clock's [Grid], for the ruler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeAxis {
     anchor: AxisAnchor,
-    /// Whole nanoseconds from the clock's origin to the anchor, rounded down.
-    anchor_ns: i128,
-    /// What the anchor lies past `anchor_ns`, in seconds: below one nanosecond.
-    anchor_frac_s: f64,
+    /// The clock's exact unit.
+    grid: Grid,
+    /// The anchor, exactly.
+    anchor_at: Instant,
     len_px: f64,
     mode: IdleMode,
     pieces: Vec<Piece>,
@@ -94,15 +100,16 @@ pub struct TimeAxis {
 
 impl TimeAxis {
     /// The axis showing `window` of `clock` over `vp`. In [IdleMode::Folded], the `idle` stretches drawn at least
-    /// [FOLD_MIN_PX] long fold, the longest first, up to [FOLD_SHARE_MAX] of the axis.
+    /// [FOLD_MIN_PX] long fold, the longest first, up to [FOLD_SHARE_MAX] of the axis; a stretch covering the whole
+    /// window never folds. Refused for a clock whose exact unit passes `i128`.
     pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &[TickSpan], mode: IdleMode) -> Result<TimeAxis, WindowError> {
         let anchor = window.anchor();
-        let (anchor_ns, anchor_frac_s) = tick_ns(clock, anchor.tick).ok_or(WindowError::Overflow)?;
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
         let (t0, t1, len) = (window.start_s(), window.end_s(), vp.len_px());
         let mut axis = TimeAxis {
             anchor,
-            anchor_ns,
-            anchor_frac_s,
+            grid,
+            anchor_at: grid.tick(anchor.tick),
             len_px: len,
             mode,
             pieces: vec![Piece { t0_s: t0, t1_s: t1, along0: 0.0, along1: len }],
@@ -112,19 +119,22 @@ impl TimeAxis {
             return Ok(axis);
         }
         let per_s = len / window.span_s();
-        let mut stretches: Vec<(f64, f64)> = Vec::new();
+        let mut stretches: Vec<(f64, f64, TickSpan)> = Vec::new();
         for s in idle {
             let (Ok(a), Ok(b)) = (window.seconds_of(clock, s.start()), window.seconds_of(clock, s.end())) else {
                 continue;
             };
+            if a <= t0 && b >= t1 {
+                continue;
+            }
             let (a, b) = (a.max(t0), b.min(t1));
             if (b - a) * per_s >= FOLD_MIN_PX {
-                stretches.push((a, b));
+                stretches.push((a, b, *s));
             }
         }
         stretches.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
         let most = ((len * FOLD_SHARE_MAX) / FOLD_ALONG_PX).floor() as usize;
-        let mut kept: Vec<(f64, f64)> = Vec::new();
+        let mut kept: Vec<(f64, f64, TickSpan)> = Vec::new();
         for s in stretches {
             if kept.len() >= most {
                 break;
@@ -141,13 +151,19 @@ impl TimeAxis {
         let scale = (len - kept.len() as f64 * FOLD_ALONG_PX) / (window.span_s() - folded_s);
         let (mut pieces, mut folds) = (Vec::new(), Vec::new());
         let (mut t, mut along) = (t0, 0.0);
-        for (a, b) in kept {
+        for (a, b, span) in kept {
             if a > t {
                 let end = along + (a - t) * scale;
                 pieces.push(Piece { t0_s: t, t1_s: a, along0: along, along1: end });
                 along = end;
             }
-            folds.push(Fold { t0_s: a, t1_s: b, along0: along, along1: along + FOLD_ALONG_PX });
+            folds.push(Fold {
+                span,
+                t0_s: a,
+                t1_s: b,
+                along0: along,
+                along1: along + FOLD_ALONG_PX,
+            });
             along += FOLD_ALONG_PX;
             t = b;
         }
@@ -174,7 +190,7 @@ impl TimeAxis {
         self.mode
     }
 
-    /// The stretches of true time, in order; at least one unless folds take the whole window.
+    /// The stretches of true time, in order; at least one.
     pub fn pieces(&self) -> &[Piece] {
         &self.pieces
     }
@@ -233,26 +249,28 @@ impl TimeAxis {
         self.anchor.seconds(clock, t)
     }
 
-    /// Nanoseconds from the clock's origin at `s` seconds from the anchor, rounded down.
-    pub fn ns_floor(&self, s: f64) -> i128 {
-        self.anchor_ns + ((s + self.anchor_frac_s) * 1e9).floor() as i128
+    /// The clock's exact unit.
+    pub fn grid(&self) -> &Grid {
+        &self.grid
     }
 
-    /// Nanoseconds from the clock's origin at `s` seconds from the anchor, rounded up.
-    pub fn ns_ceil(&self, s: f64) -> i128 {
-        self.anchor_ns + ((s + self.anchor_frac_s) * 1e9).ceil() as i128
+    /// The anchor as an exact instant.
+    pub fn anchor_instant(&self) -> Instant {
+        self.anchor_at
     }
 
-    /// Seconds from the anchor at `ns` nanoseconds from the clock's origin.
-    pub fn seconds_of_ns(&self, ns: i128) -> f64 {
-        (ns - self.anchor_ns) as f64 * 1e-9 - self.anchor_frac_s
+    /// The instant `s` seconds from the anchor, rounded down to the grid's unit.
+    pub fn instant_floor(&self, s: f64) -> Instant {
+        self.grid.offset(self.anchor_at, s, false)
     }
-}
 
-/// Whole nanoseconds from `clock`'s origin to `t`, rounded down, and the rest in seconds; `None` past `i128`.
-pub fn tick_ns(clock: &Clock, t: Tick) -> Option<(i128, f64)> {
-    let (num, den) = clock.ticks_per_second().parts();
-    let x = i128::from(t.0).checked_mul(i128::from(den))?.checked_mul(1_000_000_000)?;
-    let num = i128::from(num);
-    Some((x.div_euclid(num), x.rem_euclid(num) as f64 / num as f64 * 1e-9))
+    /// The instant `s` seconds from the anchor, rounded up to the grid's unit.
+    pub fn instant_ceil(&self, s: f64) -> Instant {
+        self.grid.offset(self.anchor_at, s, true)
+    }
+
+    /// Seconds from the anchor at instant `t`.
+    pub fn seconds_of_instant(&self, t: Instant) -> f64 {
+        self.grid.seconds(t, self.anchor_at)
+    }
 }

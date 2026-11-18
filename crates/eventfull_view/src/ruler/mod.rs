@@ -6,19 +6,27 @@
 //! offset comb facing across a hairline) and [RulerStyle::Compact] (wall labels over one comb of offsets). Offsets
 //! count from the cursor, else from the window start (OQ14 (a)). The painter places each part across the ruler by
 //! style and [Orientation]; the layout only answers along the axis, tick lengths and texts.
+//!
+//! Ticks, labels and offsets are exact: each clock's [Grid] holds its ticks and every ladder step down to its tick.
+//! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch (days of 86 400 s, no leap
+//! seconds; a time zone is a later setting). Texts of rounded values start with [APPROX].
 
 mod clock;
+pub(crate) mod exact;
 mod ladder;
 mod text;
 
 pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, mapped_comb, own_comb};
-pub use ladder::{APPEAR_PX, FAINT_PX, LADDER_NS, Level, MAJOR_LEN, SPACING_MAX_PX, TICK_LEN_MAX, levels, tick_len};
-pub use text::{MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, delta, fmt_dur, fmt_hz, fmt_off, fmt_seconds, fmt_wall, split_prefix};
+pub use exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
+pub use ladder::{APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, ladder, levels, tick_len};
+pub use text::{
+    APPROX, MINUS, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, delta, fmt_dur, fmt_hz, fmt_off, fmt_seconds, fmt_wall, split_prefix,
+};
 
-use eventfull_time::{Clock, ClockOrigin, Tick, TickSpan};
+use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
-use crate::axis::{IdleMode, Orientation, TimeAxis, tick_ns};
+use crate::axis::{IdleMode, Orientation, TimeAxis};
 
 /// Room a horizontal label needs beyond its width, in points.
 pub const LABEL_GAP_H: f64 = 14.0;
@@ -32,6 +40,10 @@ pub const SLOT_GAP: f64 = 4.0;
 pub const FLAG_HALF_V: f64 = 9.0;
 /// Padding the cursor flag adds to its text width, in points.
 pub const FLAG_PAD: f64 = 10.0;
+/// Room each label keeps from a selection edge, each way, in points.
+pub const SEL_EDGE_PX: f64 = 2.0;
+/// The longest ruler laid out, in points: ticks and labels past it are not made, whatever the viewport.
+pub const RULER_LEN_PX_MAX: f64 = 16_384.0;
 
 /// The three ruler styles of frame 12 (S2, OQ13); [RulerStyle::Instrument] is the default.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
@@ -94,7 +106,8 @@ pub enum Scale {
     Offset,
 }
 
-/// What a view's offsets count from (S26, OQ14): the setting, kept in `ViewState`.
+/// What a view's offsets count from (S26, OQ14): the setting, kept in `ViewState` as session state; a view's saved
+/// layout does not hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OffsetReference {
     /// The cursor when one is set, else the window start.
@@ -141,6 +154,9 @@ pub struct RulerLabel {
     pub bold: bool,
     /// The scale it reads.
     pub scale: Scale,
+    /// No labelled tick fits in the window: this label names the tick containing the window's start and sits at the
+    /// start edge, `along` being its middle.
+    pub edge: bool,
 }
 
 /// What a stretch of the spine shows.
@@ -192,7 +208,8 @@ pub struct Landmark {
 pub struct CursorFlag {
     /// Points along the axis of the cursor.
     pub along: f64,
-    /// The wall time: to µs in full horizontally; past the prefix, to µs, ms or s as fits, vertically.
+    /// The wall time with the digits that tell the clock's ticks apart: horizontally in full, without the date when
+    /// the prefix holds it; vertically past the prefix, with fewer digits (and [APPROX]) only where the room asks.
     pub text: String,
 }
 
@@ -203,7 +220,7 @@ pub struct FoldMark {
     pub along0: f64,
     /// Points along the axis at its end.
     pub along1: f64,
-    /// Its length, "34.7 s".
+    /// The whole idle stretch's length, "34.7 s", also where it runs past the window.
     pub text: String,
 }
 
@@ -216,6 +233,8 @@ pub struct SkipPill {
     pub along1: f64,
     /// "skip 34.7 s idle ›".
     pub text: String,
+    /// The idle stretch it skips.
+    pub span: TickSpan,
 }
 
 /// The selection on the ruler: a wash between its edges.
@@ -271,9 +290,9 @@ pub struct RulerInput<'a> {
     pub selection: Option<TickSpan>,
     /// Numbered point markers.
     pub markers: &'a [(Tick, u32)],
-    /// Stretches where some track has data: solid on the spine.
+    /// Stretches where some track has data, sorted and apart: solid on the spine.
     pub data: &'a [TickSpan],
-    /// Idle stretches: in [IdleMode::TrueTime] each gets a skip pill.
+    /// Idle stretches, sorted and apart: in [IdleMode::TrueTime] each gets a skip pill.
     pub idle: &'a [TickSpan],
     /// What offsets count from (S26).
     pub reference: OffsetReference,
@@ -306,8 +325,9 @@ impl LabelFit<'_> {
         }
     }
 
-    fn fits_across(&self, text: &str, room: f64) -> bool {
-        self.orientation == Orientation::Horizontal || (self.width)(text, false) <= room
+    /// Whether each line of `text` fits in `room` points across a vertical ruler; always true horizontally.
+    pub fn fits_across(&self, text: &str, bold: bool, room: f64) -> bool {
+        self.orientation == Orientation::Horizontal || text.split('\n').all(|l| (self.width)(l, bold) <= room)
     }
 }
 
@@ -325,72 +345,136 @@ impl Slots {
     }
 }
 
-/// A stretch of the axis on which nanoseconds of one clock map linearly to points.
+/// A stretch of the axis on which instants of one clock map linearly to points.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Run {
-    /// The first and last nanosecond on it.
-    pub lo_ns: i128,
-    pub hi_ns: i128,
-    /// A nanosecond and its place, close to the run, so f64 keeps precision.
-    pub base_ns: i128,
+    /// The first and last instant on it.
+    pub lo: Instant,
+    pub hi: Instant,
+    /// An instant and its place, close to the run, so f64 keeps precision.
+    pub base: Instant,
     pub base_along: f64,
-    pub px_per_ns: f64,
+    pub px_per_s: f64,
 }
 
 impl Run {
-    fn along(&self, ns: i128) -> f64 {
-        self.base_along + (ns - self.base_ns) as f64 * self.px_per_ns
+    fn along(&self, g: &Grid, t: Instant) -> f64 {
+        self.base_along + g.seconds(t, self.base) * self.px_per_s
     }
 }
 
-/// The axis' pieces as runs of its clock's nanoseconds.
+/// The axis' pieces as runs of its clock's instants, up to [RULER_LEN_PX_MAX].
 fn runs(axis: &TimeAxis) -> Vec<Run> {
-    let px_per_ns = 1e-9 / axis.s_per_px();
+    let px_per_s = 1.0 / axis.s_per_px();
+    let max = axis.len_px().min(RULER_LEN_PX_MAX);
     axis.pieces()
         .iter()
+        .filter(|p| p.along0 < max)
         .map(|p| {
-            let lo_ns = axis.ns_ceil(p.t0_s);
+            let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
+            let lo = axis.instant_ceil(p.t0_s);
             Run {
-                lo_ns,
-                hi_ns: axis.ns_floor(p.t1_s),
-                base_ns: lo_ns,
-                base_along: p.along(axis.seconds_of_ns(lo_ns)),
-                px_per_ns,
+                lo,
+                hi: axis.instant_floor(t1),
+                base: lo,
+                base_along: p.along(axis.seconds_of_instant(lo)),
+                px_per_s,
             }
         })
         .collect()
 }
 
-/// The first multiple of `step` from `origin` at or after `a`.
-fn first_at(a: i128, origin: i128, step: i128) -> i128 {
-    let n = origin + (a - origin).div_euclid(step) * step;
-    if n < a { n + step } else { n }
+/// One scale's steps: the clock's grid, its ladder, the levels drawn at this zoom, and the zero they count from.
+#[derive(Clone, Copy)]
+pub(crate) struct Steps<'a> {
+    pub grid: &'a Grid,
+    pub ladder: &'a [Rung],
+    pub levels: &'a [Level],
+    pub origin: Instant,
 }
 
-/// Ticks of a comb at multiples of the ladder's steps from `origin`, each as long as its coarsest level, scaled by
-/// `k`.
-pub(crate) fn comb(runs: &[Run], lv: &[Level], origin: i128, k: f64, scale: Scale, out: &mut Vec<RulerTick>) {
-    let Some(fine) = lv.first() else { return };
-    let step = i128::from(fine.step_ns);
+impl Steps<'_> {
+    /// The first step of `rung` at or after `t`.
+    fn first(&self, rung: Rung, t: Instant) -> Instant {
+        let f = rung.floor(t, self.origin, self.grid);
+        if f < t { rung.next(f, self.grid) } else { f }
+    }
+}
+
+/// Ticks of a comb at the ladder's steps, each as long as its coarsest level, scaled by `k`.
+pub(crate) fn comb(runs: &[Run], st: &Steps, k: f64, scale: Scale, out: &mut Vec<RulerTick>) {
+    let Some(fine) = st.levels.first() else { return };
+    let g = st.grid;
+    // levels past the first at full length draw no longer ticks: leave them out
+    let full = st
+        .levels
+        .iter()
+        .position(|l| tick_len(l.spacing_px) >= TICK_LEN_MAX)
+        .map_or(st.levels.len(), |i| i + 1);
+    let st = &Steps { levels: st.levels.get(..full).unwrap_or(st.levels), ..*st };
+    // fixed steps, each a whole number of the finest: a tick's coarsest level follows from its index
+    let fixed = fine.rung.step_units(g).and_then(|sf| {
+        let mut ratios = Vec::with_capacity(st.levels.len());
+        for l in st.levels {
+            let s = l.rung.step_units(g)?;
+            ratios.push((u64::try_from(s / sf).ok().filter(|_| s % sf == 0)?, l.spacing_px));
+        }
+        Some((sf, ratios))
+    });
     for r in runs {
-        let mut n = first_at(r.lo_ns, origin, step);
-        while n <= r.hi_ns {
-            let rel = n - origin;
-            let spacing = lv.iter().rev().find(|l| rel % i128::from(l.step_ns) == 0).map_or(fine.spacing_px, |l| l.spacing_px);
+        let t0 = st.first(fine.rung, r.lo);
+        if t0 > r.hi {
+            continue;
+        }
+        if let Some((sf, ratios)) = &fixed
+            && let (Some(span), Some(from)) = (g.units(g.sub(r.hi, t0)), g.units(g.sub(t0, st.origin)))
+            && let Ok(n) = u64::try_from(span / sf + 1)
+        {
+            let idx0 = from / sf;
+            let phases: Vec<u64> = ratios.iter().map(|(q, _)| idx0.rem_euclid(i128::from(*q)) as u64).collect();
+            let (a0, step_px) = (r.along(g, t0), *sf as f64 / g.per_s() as f64 * r.px_per_s);
+            for i in 0..n {
+                let spacing = ratios
+                    .iter()
+                    .zip(&phases)
+                    .rev()
+                    .find(|((q, _), p)| (*p + i) % q == 0)
+                    .map_or(fine.spacing_px, |((_, sp), _)| *sp);
+                let len = tick_len(spacing);
+                out.push(RulerTick {
+                    along: a0 + i as f64 * step_px,
+                    len: len * k,
+                    major: len >= MAJOR_LEN,
+                    scale,
+                });
+            }
+            continue;
+        }
+        let mut t = t0;
+        while t <= r.hi {
+            let spacing = st
+                .levels
+                .iter()
+                .rev()
+                .find(|l| l.rung.holds(t, st.origin, st.grid))
+                .map_or(fine.spacing_px, |l| l.spacing_px);
             let len = tick_len(spacing);
-            out.push(RulerTick { along: r.along(n), len: len * k, major: len >= MAJOR_LEN, scale });
-            n += step;
+            out.push(RulerTick {
+                along: r.along(st.grid, t),
+                len: len * k,
+                major: len >= MAJOR_LEN,
+                scale,
+            });
+            t = fine.rung.next(t, st.grid);
         }
     }
 }
 
 /// How one scale's labels read.
 pub(crate) struct LabelSpec<'a> {
-    /// Zero of the scale, in nanoseconds of the runs' clock.
-    pub origin: i128,
-    /// The label of nanosecond `n` at a level of `step` nanoseconds, whole.
-    pub text: &'a dyn Fn(i128, i64) -> String,
-    /// Leave out the prefix all labels share.
+    /// The label of instant `t` at a level of `rung`; `None` where it cannot be written.
+    pub text: &'a dyn Fn(Instant, Rung) -> Option<String>,
+    /// Leave out the prefix all labels share; a window with no labelled tick gets an edge label.
     pub prefix: bool,
     /// Lines of a label, for the vertical fit.
     pub lines: usize,
@@ -398,105 +482,186 @@ pub(crate) struct LabelSpec<'a> {
     pub room_v: f64,
 }
 
-/// Labels of the chosen level, before placement: (nanosecond, along, text, bold).
+/// A label before placement.
+#[derive(Debug, Clone)]
+pub(crate) struct LabelAt {
+    pub at: Instant,
+    pub along: f64,
+    pub text: String,
+    pub bold: bool,
+}
+
+/// Labels of the chosen level, before placement, and the edge label for when none of them is placed.
 pub(crate) struct Labelled {
-    pub ticks: Vec<(i128, f64, String, bool)>,
+    pub ticks: Vec<LabelAt>,
+    pub edge: Option<LabelAt>,
     pub prefix: String,
 }
 
 /// Chooses the finest level whose labels fit and writes them: a wall label's sample is the window start past the
-/// prefix it shares with the window end; an offset's is nine steps.
-pub(crate) fn label_level(runs: &[Run], lv: &[Level], spec: &LabelSpec, fit: &LabelFit) -> Option<Labelled> {
-    let (first, last) = (runs.first()?.lo_ns, runs.last()?.hi_ns);
-    let sample = |l: &Level| -> String {
-        let a = (spec.text)(first, l.step_ns);
+/// prefix it shares with the window end; an offset's is nine steps. Below the finest level, a wall scale gets one
+/// edge label naming the clock tick the window lies in.
+pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &LabelFit) -> Option<Labelled> {
+    let (first, last) = (runs.first()?.lo, runs.last()?.hi);
+    let g = st.grid;
+    let sample = |l: &Level| -> Option<String> {
         if spec.prefix {
-            let (_, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.step_ns)]);
-            a.chars().skip(cut).collect()
+            let a = (spec.text)(first, l.rung)?;
+            let (_, cut) = split_prefix(&[a.clone(), (spec.text)(last, l.rung)?]);
+            Some(a.chars().skip(cut).collect())
         } else {
-            (spec.text)(spec.origin + 9 * i128::from(l.step_ns), l.step_ns)
+            let mut t = st.origin;
+            for _ in 0..9 {
+                t = l.rung.next(t, g);
+            }
+            (spec.text)(t, l.rung)
         }
     };
-    let level = *lv.iter().find(|l| {
-        let s = sample(l);
-        l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, spec.room_v)
-    })?;
-    let step = i128::from(level.step_ns);
-    let bold = level.bold_step_ns().map(i128::from);
+    let fits =
+        |l: &Level| sample(l).is_some_and(|s| l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, false, spec.room_v));
+    let Some(&level) = st.levels.iter().find(|l| fits(l)) else {
+        if !(spec.prefix && st.levels.is_empty()) {
+            return None;
+        }
+        // the window lies inside one step of the finest rung: name the clock tick it starts in
+        let rung = *st.ladder.first()?;
+        let at = g.tick(g.tick_at(first)?);
+        let full = (spec.text)(at, rung)?;
+        let (prefix, cut) = split_prefix(std::slice::from_ref(&full));
+        let edge = LabelAt {
+            at,
+            along: 0.0,
+            text: full.chars().skip(cut).collect(),
+            bold: false,
+        };
+        return Some(Labelled { ticks: Vec::new(), edge: Some(edge), prefix });
+    };
+    let bold = st.ladder.get(level.index + 2).copied();
     let mut ticks = Vec::new();
     for r in runs {
-        let mut n = first_at(r.lo_ns, spec.origin, step);
-        while n <= r.hi_ns {
-            let is_bold = bold.is_some_and(|b| (n - spec.origin) % b == 0);
-            ticks.push((n, r.along(n), (spec.text)(n, level.step_ns), is_bold));
-            n += step;
+        let mut t = st.first(level.rung, r.lo);
+        while t <= r.hi {
+            if let Some(text) = (spec.text)(t, level.rung) {
+                let bold = bold.is_some_and(|b| b.holds(t, st.origin, g));
+                ticks.push(LabelAt { at: t, along: r.along(g, t), text, bold });
+            }
+            t = level.rung.next(t, g);
         }
     }
+    let edge_at = level.rung.floor(first, st.origin, g);
+    let mut edge = (spec.text)(edge_at, level.rung).map(|text| LabelAt { at: edge_at, along: 0.0, text, bold: false });
     let mut prefix = String::new();
     if spec.prefix {
-        let full: Vec<String> = ticks.iter().map(|t| t.2.clone()).collect();
+        let full: Vec<String> = if ticks.is_empty() {
+            edge.iter().map(|e| e.text.clone()).collect()
+        } else {
+            ticks.iter().map(|t| t.text.clone()).collect()
+        };
         let (p, cut) = split_prefix(&full);
-        prefix = p;
         for t in &mut ticks {
-            t.2 = t.2.chars().skip(cut).collect();
+            t.text = t.text.chars().skip(cut).collect();
         }
+        edge = edge.and_then(|e| Some(LabelAt { text: e.text.strip_prefix(p.as_str())?.to_owned(), ..e }));
+        prefix = p;
     }
-    Some(Labelled { ticks, prefix })
+    Some(Labelled { ticks, edge, prefix })
 }
 
-/// Places labels where they fit inside `0..len` and clear of `slots`, taking their room; returns the nanoseconds of
-/// those placed.
-pub(crate) fn place(
-    labelled: &Labelled,
-    scale: Scale,
-    len: f64,
-    fit: &LabelFit,
-    slots: &mut Slots,
-    lines: usize,
-    out: &mut Vec<RulerLabel>,
-) -> Vec<i128> {
+/// Where labels may go: inside `0..len`, clear of `slots`, within `room_v` across a vertical ruler.
+pub(crate) struct Room<'a> {
+    pub len: f64,
+    pub room_v: f64,
+    pub lines: usize,
+    pub slots: &'a mut Slots,
+}
+
+/// Places labels where they fit, taking their room; when none fits, the edge label at the start edge. Returns the
+/// instants and places of those placed.
+pub(crate) fn place(labelled: &Labelled, scale: Scale, fit: &LabelFit, room: &mut Room, out: &mut Vec<RulerLabel>) -> Vec<(Instant, f64)> {
     let mut placed = Vec::new();
-    for (n, along, text, bold) in &labelled.ticks {
-        let half = match fit.orientation {
-            Orientation::Horizontal => fit.size(text, *bold) / 2.0,
-            Orientation::Vertical => lines as f64 * LINE_PX / 2.0,
-        };
-        let (a, b) = (along - half, along + half);
-        if a < 1.0 || b > len - 1.0 || !slots.free(a, b) {
-            continue;
-        }
-        slots.take(a, b);
-        out.push(RulerLabel { along: *along, text: text.clone(), bold: *bold, scale });
-        placed.push(*n);
+    for l in &labelled.ticks {
+        put(l, l.along, false, scale, fit, room, out, &mut placed);
+    }
+    if placed.is_empty()
+        && let Some(e) = &labelled.edge
+    {
+        let along = 1.0 + half_along(&e.text, e.bold, fit, room.lines);
+        put(e, along, true, scale, fit, room, out, &mut placed);
     }
     placed
+}
+
+/// Half a label's extent along the axis.
+fn half_along(text: &str, bold: bool, fit: &LabelFit, lines: usize) -> f64 {
+    match fit.orientation {
+        Orientation::Horizontal => fit.size(text, bold) / 2.0,
+        Orientation::Vertical => lines as f64 * LINE_PX / 2.0,
+    }
+}
+
+/// Places `l` at `along` if it fits.
+#[expect(clippy::too_many_arguments, reason = "the parts of one placement")]
+fn put(
+    l: &LabelAt,
+    along: f64,
+    edge: bool,
+    scale: Scale,
+    fit: &LabelFit,
+    room: &mut Room,
+    out: &mut Vec<RulerLabel>,
+    placed: &mut Vec<(Instant, f64)>,
+) {
+    let h = half_along(&l.text, l.bold, fit, room.lines);
+    let (a, b) = (along - h, along + h);
+    if a < 1.0 || b > room.len - 1.0 || !room.slots.free(a, b) || !fit.fits_across(&l.text, l.bold, room.room_v) {
+        return;
+    }
+    room.slots.take(a, b);
+    out.push(RulerLabel { along, text: l.text.clone(), bold: l.bold, scale, edge });
+    placed.push((l.at, along));
+}
+
+/// The selection on the axis: its edges held to the axis and its ends exactly.
+#[derive(Clone, Copy)]
+struct Sel {
+    along0: f64,
+    along1: f64,
+    start: Instant,
+    end: Instant,
+    /// Its length in units of the grid, `None` past `i128`.
+    units: Option<i128>,
+    per_s: i128,
 }
 
 /// The ruler over `axis`, its labels fitted by `fit`.
 pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayout {
     let clock = input.clock;
-    let len = axis.len_px();
-    let lv = levels(axis.s_per_px());
-    let runs = runs(axis);
-    let day = clock.origin() == ClockOrigin::UnixEpoch;
+    let g = axis.grid();
+    let len = axis.len_px().min(RULER_LEN_PX_MAX);
+    let calendar = clock.origin() == ClockOrigin::UnixEpoch;
     let vertical = fit.orientation == Orientation::Vertical;
     let style = input.style.known();
+    let runs = runs(axis);
+    let (wall_ladder, off_ladder) = (ladder(g, calendar), ladder(g, false));
+    let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
-    let cursor = input.cursor.and_then(|t| Some((t, axis.seconds_of(clock, t)?, tick_ns(clock, t)?.0)));
+    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.seconds_of(clock, t)?)));
     let pinned = match input.reference {
-        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).zip(tick_ns(clock, t)),
+        OffsetReference::Pinned(t) => axis.seconds_of(clock, t).map(|s| (g.tick(t), s)),
         _ => None,
     };
-    let (reference, ref_ns, reference_along) = match (input.reference, cursor, pinned) {
-        (OffsetReference::Pinned(_), _, Some((s, (n, _)))) => (Reference::Pinned, n, axis.along_at(s)),
-        (OffsetReference::CursorElseStart, Some((_, s, n)), _) => (Reference::Cursor, n, axis.along_at(s)),
-        _ => (Reference::WindowStart, axis.ns_ceil(axis.start_s()), Some(0.0)),
+    let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
+        (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
+        (OffsetReference::CursorElseStart, Some((t, s)), _) => (Reference::Cursor, t, axis.along_at(s)),
+        _ => (Reference::WindowStart, axis.instant_ceil(axis.start_s()), Some(0.0)),
     };
+    let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| fmt_off(u, g.per_s()));
     let sel = input.selection.and_then(|s| {
         let (a, b) = (axis.seconds_of(clock, s.start())?, axis.seconds_of(clock, s.end())?);
-        let (xa, xb) = (axis.along_clamped(a), axis.along_clamped(b));
-        let (na, nb) = (tick_ns(clock, s.start())?.0, tick_ns(clock, s.end())?.0);
-        (xb > xa).then_some((xa, xb, na, nb, b - a))
+        let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
+        let (start, end) = (g.tick(s.start()), g.tick(s.end()));
+        let units = g.units(g.sub(end, start));
+        (along1 > along0).then_some(Sel { along0, along1, start, end, units, per_s: g.per_s() })
     });
 
     let mut out = RulerLayout {
@@ -508,7 +673,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         spine: Vec::new(),
         landmarks: Vec::new(),
         cursor: None,
-        selection: sel.map(|(along0, along1, ..)| SelectionMark { along0, along1 }),
+        selection: sel.map(|s| SelectionMark { along0: s.along0, along1: s.along1 }),
         folds: Vec::new(),
         skips: Vec::new(),
         reference,
@@ -518,39 +683,44 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let mut wall_slots = Slots::default();
     let mut off_slots = Slots::default();
     for f in axis.folds() {
-        out.folds.push(FoldMark {
-            along0: f.along0,
-            along1: f.along1,
-            text: fmt_dur(f.t1_s - f.t0_s),
-        });
+        out.folds.push(FoldMark { along0: f.along0, along1: f.along1, text: span_text(g, f.span) });
         wall_slots.take(f.along0 - 1.0, f.along1 + 1.0);
         off_slots.take(f.along0 - 1.0, f.along1 + 1.0);
     }
 
     // the wall scale: labels first, so the cursor flag knows the prefix
-    let wall_text = move |n: i128, step: i64| fmt_wall(n, step, day);
+    let wall_text = move |t: Instant, r: Rung| Some(fmt_wall(t, g, WallShape::of(r, calendar), calendar));
     let compact_v = style == RulerStyle::Compact && vertical;
     let wall_lines = if compact_v { 2 } else { 1 };
     let wall_spec = LabelSpec {
-        origin: 0,
         text: &wall_text,
         prefix: true,
         lines: wall_lines,
         room_v: style.label_room_v(Scale::Wall),
     };
-    let wall = label_level(&runs, &lv, &wall_spec, fit);
+    let wall_steps = Steps {
+        grid: g,
+        ladder: &wall_ladder,
+        levels: &wall_lv,
+        origin: Instant { sec: 0, sub: 0 },
+    };
+    let wall = label_level(&runs, &wall_steps, &wall_spec, fit);
     if let Some(w) = &wall {
         out.prefix = w.prefix.clone();
     }
 
-    if let Some((_, s, n)) = cursor
+    if let Some((t, s)) = cursor
         && let Some(x) = axis.along_at(s)
+        && x <= len
     {
-        out.cursor = Some(cursor_flag(x, n, len, day, style, &out.prefix, fit, &mut wall_slots));
+        let flag = cursor_flag(x, t, g, calendar, style, &out.prefix, fit, len);
+        wall_slots.take(flag.1, flag.2);
+        out.cursor = Some(flag.0);
     }
-    if vertical && let Some((xa, xb, ..)) = sel {
-        wall_slots.take(xa - 3.0, xa + 3.0);
-        wall_slots.take(xb - 3.0, xb + 3.0);
+    if let Some(s) = sel {
+        for x in [s.along0, s.along1] {
+            wall_slots.take(x - SEL_EDGE_PX, x + SEL_EDGE_PX);
+        }
     }
 
     let (wall_k, off_k) = match style {
@@ -558,51 +728,62 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         RulerStyle::Vernier => (Some(0.9), 0.9),
         RulerStyle::Compact => (None, 0.75),
     };
+    let off_steps = Steps { grid: g, ladder: &off_ladder, levels: &off_lv, origin: ref_at };
     if let Some(k) = wall_k {
-        comb(&runs, &lv, 0, k, Scale::Wall, &mut out.ticks);
+        comb(&runs, &wall_steps, k, Scale::Wall, &mut out.ticks);
     }
-    comb(&runs, &lv, ref_ns, off_k, Scale::Offset, &mut out.ticks);
+    comb(&runs, &off_steps, off_k, Scale::Offset, &mut out.ticks);
 
+    let mut wall_room = Room {
+        len,
+        room_v: style.label_room_v(Scale::Wall),
+        lines: wall_lines,
+        slots: &mut wall_slots,
+    };
     let placed = wall
         .as_ref()
-        .map(|w| place(w, Scale::Wall, len, fit, &mut wall_slots, wall_lines, &mut out.labels))
+        .map(|w| place(w, Scale::Wall, fit, &mut wall_room, &mut out.labels))
         .unwrap_or_default();
     if compact_v {
         // two lines per label: under each wall time, that tick's offset from the reference
-        let alongs: Vec<f64> = out.labels.iter().map(|l| l.along).collect();
-        for (along, n) in alongs.into_iter().zip(placed) {
-            out.labels.push(RulerLabel {
-                along,
-                text: fmt_off(n - ref_ns),
-                bold: false,
-                scale: Scale::Offset,
-            });
+        for (t, along) in placed {
+            let Some(text) = off(t) else { continue };
+            if fit.fits_across(&text, false, style.label_room_v(Scale::Offset)) {
+                out.labels.push(RulerLabel { along, text, bold: false, scale: Scale::Offset, edge: false });
+            }
         }
     }
 
+    let off_room_v = style.label_room_v(Scale::Offset);
+    let lm = Lm { fit, len, room_v: off_room_v };
     match style {
         RulerStyle::Instrument | RulerStyle::Unknown(_) => {
-            spine(axis, clock, input.data, sel.map(|s| (s.0, s.1)), &mut out.spine);
-            landmarks(axis, input, fit, ref_ns, sel, &mut off_slots, &mut out.landmarks);
+            spine(axis, clock, input.data, sel, &mut out.spine);
+            if let Some(s) = sel {
+                selection_landmarks(&lm, s, &off, &mut off_slots, &mut out.landmarks);
+            }
         }
         RulerStyle::Vernier => {
-            if let Some((xa, xb, _, _, d)) = sel {
-                span_landmark(xa, xb, d, fit, 8.0, &mut off_slots, &mut out.landmarks);
+            if let Some(s) = sel {
+                span_landmark(&lm, s, 8.0, &mut off_slots, &mut out.landmarks);
             }
         }
         RulerStyle::Compact => {}
     }
+    if let Some(s) = sel {
+        for x in [s.along0, s.along1] {
+            off_slots.take(x - SEL_EDGE_PX, x + SEL_EDGE_PX);
+        }
+    }
+    if matches!(style, RulerStyle::Instrument | RulerStyle::Unknown(_)) {
+        marker_landmarks(&lm, axis, input, &off, &mut off_slots, &mut out.landmarks);
+    }
     if !compact_v {
-        let off_text = move |n: i128, _step: i64| fmt_off(n - ref_ns);
-        let off_spec = LabelSpec {
-            origin: ref_ns,
-            text: &off_text,
-            prefix: false,
-            lines: 1,
-            room_v: style.label_room_v(Scale::Offset),
-        };
-        if let Some(o) = label_level(&runs, &lv, &off_spec, fit) {
-            place(&o, Scale::Offset, len, fit, &mut off_slots, 1, &mut out.labels);
+        let off_text = move |t: Instant, _: Rung| off(t);
+        let off_spec = LabelSpec { text: &off_text, prefix: false, lines: 1, room_v: off_room_v };
+        if let Some(o) = label_level(&runs, &off_steps, &off_spec, fit) {
+            let mut room = Room { len, room_v: off_room_v, lines: 1, slots: &mut off_slots };
+            place(&o, Scale::Offset, fit, &mut room, &mut out.labels);
         }
     }
 
@@ -612,88 +793,177 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     out
 }
 
-/// The cursor's flag at `x`, nanosecond `n`: the wall time to µs in full horizontally; vertically past the prefix,
-/// to µs, ms or s as fits the room. The wall labels keep clear of it.
+/// The length of `span` on the clock of `g`, "34.7 s".
+fn span_text(g: &Grid, span: TickSpan) -> String {
+    let (num, den) = g.rate();
+    let ticks = i128::from(span.end().0) - i128::from(span.start().0);
+    match ticks.checked_mul(den) {
+        Some(units) => fmt_dur(units, num),
+        None => fmt_dur(ticks, num / den.max(1)),
+    }
+}
+
+/// `text` without `lead`, keeping a leading [APPROX].
+fn strip_lead(text: &str, lead: &str) -> String {
+    let (mark, rest) = match text.strip_prefix(APPROX) {
+        Some(r) => ("~", r),
+        None => ("", text),
+    };
+    format!("{mark}{}", rest.strip_prefix(lead).unwrap_or(rest))
+}
+
+/// The cursor's flag at `x`, instant `t`, and the span along it the wall labels keep clear of. Its digits tell the
+/// clock's ticks apart (at least the labels'): horizontally the full wall time, without the date when the prefix
+/// holds it; vertically past the prefix, with fewer digits only where the room asks.
 #[expect(clippy::too_many_arguments, reason = "the parts of one layout pass")]
 fn cursor_flag(
     x: f64,
-    n: i128,
-    len: f64,
-    day: bool,
+    t: Instant,
+    g: &Grid,
+    calendar: bool,
     style: RulerStyle,
     prefix: &str,
     fit: &LabelFit,
-    wall_slots: &mut Slots,
-) -> CursorFlag {
-    let text = if fit.orientation == Orientation::Vertical {
-        let mut text = String::new();
-        for step in [1_000, 1_000_000, 1_000_000_000] {
-            let full = fmt_wall(n, step, day);
-            text = full.strip_prefix(prefix).unwrap_or(&full).to_owned();
-            if (fit.width)(&text, true) + FLAG_PAD <= style.flag_room_v() {
-                break;
+    len: f64,
+) -> (CursorFlag, f64, f64) {
+    let shape = WallShape::Fraction;
+    if fit.orientation == Orientation::Vertical {
+        let mut d = g.digits();
+        let text = loop {
+            let text = strip_lead(&fmt_wall(t, g, shape(d), calendar), prefix);
+            if (fit.width)(&text, true) + FLAG_PAD <= style.flag_room_v() || d == 0 {
+                break text;
             }
-        }
-        wall_slots.take(x - FLAG_HALF_V, x + FLAG_HALF_V);
-        text
+            d -= 3;
+        };
+        return (CursorFlag { along: x, text }, x - FLAG_HALF_V, x + FLAG_HALF_V);
+    }
+    let full = fmt_wall(t, g, shape(g.digits()), calendar);
+    let date = format!("{} ", fmt_wall(t, g, WallShape::Day, calendar));
+    let text = if calendar && prefix.starts_with(&date) {
+        strip_lead(&full, &date)
     } else {
-        let text = fmt_wall(n, 1_000, day);
-        let half = ((fit.width)(&text, true) + FLAG_PAD) / 2.0;
-        let c = x.clamp(half, (len - half).max(half));
-        wall_slots.take(c - half, c + half);
-        text
+        full
     };
-    CursorFlag { along: x, text }
+    let half = ((fit.width)(&text, true) + FLAG_PAD) / 2.0;
+    let c = x.clamp(half, (len - half).max(half));
+    (CursorFlag { along: x, text }, c - half, c + half)
 }
 
-/// A skip pill over each idle stretch shown in true time, where its text fits.
+/// The spans of `spans` (sorted and apart) that reach into the axis, found by bisection on ticks.
+fn in_window<'s>(axis: &TimeAxis, clock: &Clock, spans: &'s [TickSpan]) -> &'s [TickSpan] {
+    let anchor = axis.anchor();
+    let (Some(lo), Some(hi)) = (
+        anchor.tick_at(clock, axis.start_s(), Rounding::Floor),
+        anchor.tick_at(clock, axis.end_s(), Rounding::Ceil),
+    ) else {
+        return &[];
+    };
+    let a = spans.partition_point(|s| s.end() < lo);
+    let b = spans.partition_point(|s| s.start() <= hi);
+    spans.get(a..b.max(a)).unwrap_or_default()
+}
+
+/// The first index from `from` on where `before` no longer holds, `before` holding for a prefix of `spans`: a
+/// galloping search, cheap when the answer is near `from`.
+fn gallop(spans: &[TickSpan], from: usize, before: impl Fn(&TickSpan) -> bool) -> usize {
+    let mut step = 1;
+    while spans.get(from + step - 1).is_some_and(&before) {
+        step *= 2;
+    }
+    let lo = from + step / 2;
+    let hi = (from + step).min(spans.len()).max(lo);
+    lo + spans.get(lo..hi).unwrap_or_default().partition_point(before)
+}
+
+/// A skip pill over each idle stretch shown in true time, where its text fits. A stretch long enough holds one of
+/// the points sampled every half pill along the axis, so only the stretches under those points are looked at.
 fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &[TickSpan], fit: &LabelFit, out: &mut Vec<SkipPill>) {
     let vertical = fit.orientation == Orientation::Vertical;
-    for s in idle {
+    let least = if vertical {
+        2.0 * LINE_PX
+    } else {
+        fit.size("skip 0 s idle ›", true) + LABEL_GAP_H
+    };
+    let spans = in_window(axis, clock, idle);
+    let (mut i, mut x) = (0, 0.0);
+    let len = axis.len_px().min(RULER_LEN_PX_MAX);
+    while x <= len {
+        let sample = axis.anchor().tick_at(clock, axis.seconds_at(x), Rounding::Floor);
+        x += least / 2.0;
+        let Some(t) = sample else { continue };
+        i = gallop(spans, i, |s| s.end() < t);
+        let Some(s) = spans.get(i).filter(|s| s.start() <= t) else {
+            continue;
+        };
+        if out.last().is_some_and(|p| p.span == *s) {
+            continue;
+        }
         let (Some(a), Some(b)) = (axis.seconds_of(clock, s.start()), axis.seconds_of(clock, s.end())) else {
             continue;
         };
         let (xa, xb) = (axis.along_clamped(a), axis.along_clamped(b));
+        if xb - xa < least {
+            continue;
+        }
+        let d = span_text(axis.grid(), *s);
         let text = if vertical {
-            format!("skip {} ›", fmt_dur(b - a))
+            format!("skip {d} ›")
         } else {
-            format!("skip {} idle ›", fmt_dur(b - a))
+            format!("skip {d} idle ›")
         };
-        let room = if vertical {
-            2.0 * LINE_PX
-        } else {
-            fit.size(&text, true) + LABEL_GAP_H
-        };
+        let room = if vertical { least } else { fit.size(&text, true) + LABEL_GAP_H };
         if xb - xa >= room {
-            out.push(SkipPill { along0: xa, along1: xb, text });
+            out.push(SkipPill { along0: xa, along1: xb, text, span: *s });
         }
     }
 }
 
-/// The spine's data stretches, at least a point long, and the selection over them.
-fn spine(axis: &TimeAxis, clock: &Clock, data: &[TickSpan], sel: Option<(f64, f64)>, out: &mut Vec<SpineRun>) {
-    for d in data {
+/// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
+/// Stretches that end within a point of the spine drawn so far are passed over: the spine is exact to a point.
+fn spine(axis: &TimeAxis, clock: &Clock, data: &[TickSpan], sel: Option<Sel>, out: &mut Vec<SpineRun>) {
+    let spans = in_window(axis, clock, data);
+    let mut i = 0;
+    while let Some(d) = spans.get(i) {
+        i += 1;
         let (Some(a), Some(b)) = (axis.seconds_of(clock, d.start()), axis.seconds_of(clock, d.end())) else {
             continue;
         };
         for p in axis.pieces() {
             let (a, b) = (a.max(p.t0_s), b.min(p.t1_s));
-            if b >= a {
-                let (xa, xb) = (p.along(a), p.along(b));
-                out.push(SpineRun { along0: xa, along1: xb.max(xa + 1.0), kind: SpineKind::Data });
+            if b < a || p.along(a) >= RULER_LEN_PX_MAX {
+                continue;
+            }
+            let (xa, xb) = (p.along(a), p.along(b));
+            let xb = xb.max(xa + 1.0);
+            match out.last_mut() {
+                Some(last) if xa - last.along1 < 1.0 => last.along1 = last.along1.max(xb),
+                _ => out.push(SpineRun { along0: xa, along1: xb, kind: SpineKind::Data }),
             }
         }
+        if let Some(last) = out.last()
+            && let Some(t) = axis.anchor().tick_at(clock, axis.seconds_at(last.along1 + 1.0), Rounding::Floor)
+        {
+            i = gallop(spans, i, |s| s.end() <= t);
+        }
     }
-    if let Some((xa, xb)) = sel {
-        out.push(SpineRun { along0: xa, along1: xb, kind: SpineKind::Selection });
+    if let Some(s) = sel {
+        out.push(SpineRun { along0: s.along0, along1: s.along1, kind: SpineKind::Selection });
     }
+}
+
+/// What landmarks are placed in: the fit, the axis' length and the room across a vertical ruler.
+struct Lm<'a> {
+    fit: &'a LabelFit<'a>,
+    len: f64,
+    room_v: f64,
 }
 
 /// The selection's extent inside it, with its rate when that fits too (on a second line vertically), keeping
 /// `pad` points spare; false when neither fits.
-fn span_landmark(xa: f64, xb: f64, d: f64, fit: &LabelFit, pad: f64, taken: &mut Slots, out: &mut Vec<Landmark>) -> bool {
-    let (short, rate) = delta(d);
-    let vertical = fit.orientation == Orientation::Vertical;
+fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &mut Vec<Landmark>) -> bool {
+    let Some((short, rate)) = extent(s) else { return false };
+    let vertical = lm.fit.orientation == Orientation::Vertical;
     let long = rate.map(|r| {
         if vertical {
             format!("{short}\n{r}")
@@ -702,9 +972,9 @@ fn span_landmark(xa: f64, xb: f64, d: f64, fit: &LabelFit, pad: f64, taken: &mut
         }
     });
     for text in long.into_iter().chain([short]) {
-        let w = fit.size(&text, true);
-        if w + pad < xb - xa {
-            let c = (xa + xb) / 2.0;
+        let w = lm.fit.size(&text, true);
+        if w + pad < s.along1 - s.along0 && lm.fit.fits_across(&text, true, lm.room_v) {
+            let c = (s.along0 + s.along1) / 2.0;
             taken.take(c - w / 2.0, c + w / 2.0);
             out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span });
             return true;
@@ -713,61 +983,78 @@ fn span_landmark(xa: f64, xb: f64, d: f64, fit: &LabelFit, pad: f64, taken: &mut
     false
 }
 
+/// The selection's extent and rate texts.
+fn extent(s: Sel) -> Option<(String, Option<String>)> {
+    s.units.map(|u| delta(u, s.per_s))
+}
+
 /// Points a pushed-aside marker label may move from its tick, in steps of this many points each way.
 const MARKER_STEP_PX: f64 = 6.0;
 /// Steps a marker label may move each way.
 const MARKER_STEPS: usize = 6;
+/// Points between a selection edge and its offset label.
+const EDGE_GAP_PX: f64 = 5.0;
 
-/// The instrument style's landmarks: the selection's extent inside it (with its rate when it fits), its edges'
-/// offsets just outside, markers on their tick or pushed aside.
-fn landmarks(
+/// The instrument style's selection landmarks: its extent inside it (with its rate when it fits), its edges' offsets
+/// just outside.
+fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Option<String>, taken: &mut Slots, out: &mut Vec<Landmark>) {
+    let placed = span_landmark(lm, s, 10.0, taken, out);
+    let (Some(left), Some(right)) = (off(s.start), off(s.end)) else {
+        return;
+    };
+    // too narrow for the extent: it follows the right edge's offset
+    let right = match (placed, extent(s)) {
+        (false, Some((short, _))) => format!("{right}  {short}"),
+        _ => right,
+    };
+    let fit = lm.fit;
+    let wl = fit.size(&left, false);
+    let (a, b) = (s.along0 - EDGE_GAP_PX - wl, s.along0 - EDGE_GAP_PX);
+    if a >= 1.0 && taken.free(a, b) && fit.fits_across(&left, false, lm.room_v) {
+        taken.take(a, b);
+        out.push(Landmark {
+            along: (a + b) / 2.0,
+            at: s.along0,
+            text: left,
+            kind: LandmarkKind::Edge,
+        });
+    }
+    let wr = fit.size(&right, false);
+    let (a, b) = (s.along1 + EDGE_GAP_PX, s.along1 + EDGE_GAP_PX + wr);
+    if b <= lm.len - 1.0 && taken.free(a, b) && fit.fits_across(&right, false, lm.room_v) {
+        taken.take(a, b);
+        out.push(Landmark {
+            along: (a + b) / 2.0,
+            at: s.along1,
+            text: right,
+            kind: LandmarkKind::Edge,
+        });
+    }
+}
+
+/// Markers on their tick or pushed aside, "M1 −59.4 ms"; where that is too wide across, "M1"; else none.
+fn marker_landmarks(
+    lm: &Lm,
     axis: &TimeAxis,
     input: &RulerInput,
-    fit: &LabelFit,
-    ref_ns: i128,
-    sel: Option<(f64, f64, i128, i128, f64)>,
+    off: &dyn Fn(Instant) -> Option<String>,
     taken: &mut Slots,
     out: &mut Vec<Landmark>,
 ) {
-    let len = axis.len_px();
-    if let Some((xa, xb, na, nb, d)) = sel {
-        let (short, _) = delta(d);
-        let left = fmt_off(na - ref_ns);
-        let right = fmt_off(nb - ref_ns);
-        let placed = span_landmark(xa, xb, d, fit, 10.0, taken, out);
-        // too narrow for the extent: it follows the right edge's offset
-        let right = if placed { right } else { format!("{right}  {short}") };
-        let wl = fit.size(&left, false);
-        if xa - 5.0 - wl >= 1.0 && taken.free(xa - 5.0 - wl, xa - 5.0) {
-            taken.take(xa - 5.0 - wl, xa - 5.0);
-            out.push(Landmark {
-                along: xa - 5.0 - wl / 2.0,
-                at: xa,
-                text: left,
-                kind: LandmarkKind::Edge,
-            });
-        }
-        let wr = fit.size(&right, false);
-        if xb + 5.0 + wr <= len - 1.0 && taken.free(xb + 5.0, xb + 5.0 + wr) {
-            taken.take(xb + 5.0, xb + 5.0 + wr);
-            out.push(Landmark {
-                along: xb + 5.0 + wr / 2.0,
-                at: xb,
-                text: right,
-                kind: LandmarkKind::Edge,
-            });
-        }
-    }
+    let g = axis.grid();
     for &(t, num) in input.markers {
-        let (Some(s), Some((n, _))) = (axis.seconds_of(input.clock, t), tick_ns(input.clock, t)) else {
+        let Some(x) = axis.seconds_of(input.clock, t).and_then(|s| axis.along_at(s)) else {
             continue;
         };
-        let Some(x) = axis.along_at(s) else { continue };
-        let text = format!("M{num} {}", fmt_off(n - ref_ns));
-        let w = fit.size(&text, false);
+        let short = format!("M{num}");
+        let long = off(g.tick(t)).map(|o| format!("{short} {o}"));
+        let Some(text) = long.into_iter().chain([short]).find(|t| lm.fit.fits_across(t, false, lm.room_v)) else {
+            continue;
+        };
+        let w = lm.fit.size(&text, false);
         let spot = (0..MARKER_STEPS)
             .flat_map(|k| [1.0, -1.0].map(|dir| x + dir * k as f64 * MARKER_STEP_PX))
-            .find(|c| c - w / 2.0 >= 1.0 && c + w / 2.0 <= len - 1.0 && taken.free(c - w / 2.0, c + w / 2.0));
+            .find(|c| c - w / 2.0 >= 1.0 && c + w / 2.0 <= lm.len - 1.0 && taken.free(c - w / 2.0, c + w / 2.0));
         if let Some(c) = spot {
             taken.take(c - w / 2.0, c + w / 2.0);
             out.push(Landmark { along: c, at: x, text, kind: LandmarkKind::Marker });

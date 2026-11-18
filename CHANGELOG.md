@@ -12,10 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `eventfull_view::TimeAxis`: the window as pieces of true time and folded idle stretches, along an axis with no direction; `IdleMode` in `ViewState` (TL-50).
-- `eventfull_view::ruler`: the time ruler's layout in three styles, the second clock's comb; `Layout::ruler_style` (TL-47).
+- `eventfull_view::TimeAxis`: true-time pieces and folded idle stretches along an undirected axis; `IdleMode` in `ViewState` (TL-50).
+- `eventfull_view::ruler`: the ruler's layout in three styles, exact to each clock's tick, UTC dates above a day (TL-47).
 - `ViewState::offset_reference`: offsets from the cursor else the window start, always the window start, or a pinned tick (S26, TL-47).
-- `eventfull_timeline::ruler`: the ruler's painter in both orientations, its head cell with the A B C switch, the second clock's comb (TL-47).
+- `eventfull_timeline::ruler`: the ruler's painter in both orientations, the A B C switch, the second clock's comb (TL-47).
 
 ### Changed
 

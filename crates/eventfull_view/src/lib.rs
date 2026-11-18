@@ -29,7 +29,7 @@ pub mod ruler;
 mod state;
 mod window;
 
-pub use axis::{FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_SHARE_MAX, Fold, IdleMode, Orientation, Piece, TimeAxis, tick_ns};
+pub use axis::{FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_SHARE_MAX, Fold, IdleMode, Orientation, Piece, TimeAxis};
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use intent::{EditIntent, IntentError, OpStamp};

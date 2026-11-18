@@ -1,11 +1,11 @@
 //! The time ruler's layout (E2, frame 12): ladder, tick life, label fit, folds and a second clock's comb.
 
-use std::time::Instant;
+use std::cell::Cell;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
-    self, LADDER_NS, LabelFit, LandmarkKind, OffsetReference, Reference, RulerInput, RulerLayout, RulerStyle, Scale, SpineKind, levels,
-    tick_len,
+    self, APPROX, Grid, Instant, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference, RulerInput, RulerLabel,
+    RulerLayout, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil, ladder, levels, tick_len,
 };
 use eventfull_view::{FOLD_ALONG_PX, IdleMode, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -15,12 +15,22 @@ use crate::span;
 /// 18 Nov 2026 12:03:14 UTC in ns since the Unix epoch.
 const BASE: i64 = 1_795_003_394_000_000_000;
 
+fn clock(origin: ClockOrigin, num: u64, den: u64) -> Clock {
+    Clock::with_tick_resolution(ClockKey(1), origin, Rate::new(Magnitude::ratio(num, den)), "host".to_owned()).expect("valid")
+}
+
 fn utc() -> Clock {
-    Clock::with_tick_resolution(ClockKey(1), ClockOrigin::UnixEpoch, Rate::new(Magnitude::pow10(9)), "host".to_owned()).expect("valid")
+    clock(ClockOrigin::UnixEpoch, 1_000_000_000, 1)
+}
+
+thread_local! {
+    /// Calls of [width], to bound the work of a layout.
+    static WIDTHS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A width like the tick font's: 6.5 points a character, 7 bold.
 fn width(text: &str, bold: bool) -> f64 {
+    WIDTHS.with(|w| w.set(w.get() + 1));
     text.chars().count() as f64 * if bold { 7.0 } else { 6.5 }
 }
 
@@ -28,10 +38,15 @@ fn fit(o: Orientation) -> LabelFit<'static> {
     LabelFit { orientation: o, width: &width }
 }
 
-/// The axis of `span_s` seconds around `centre` (ns from BASE) over `len` points: 55 % before it, 45 % after.
+/// The axis of `span_s` seconds of `c` around tick `centre` over `len` points: 55 % before it, 45 % after.
+fn axis_on(c: &Clock, centre: i64, span_s: f64, len: f64) -> TimeAxis {
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(centre)), -0.55 * span_s, span_s).expect("valid");
+    TimeAxis::new(c, w, Viewport::new(len).expect("positive"), &[], IdleMode::Folded).expect("on the clock")
+}
+
+/// The axis of `span_s` seconds around `centre` (ns from BASE) on [utc].
 fn axis(centre: i64, span_s: f64, len: f64) -> TimeAxis {
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE + centre)), -0.55 * span_s, span_s).expect("valid");
-    TimeAxis::new(&utc(), w, Viewport::new(len).expect("positive"), &[], IdleMode::Folded).expect("on the clock")
+    axis_on(&utc(), BASE + centre, span_s, len)
 }
 
 fn input<'a>(
@@ -53,12 +68,90 @@ fn input<'a>(
     }
 }
 
+fn plain(c: &Clock) -> RulerInput<'_> {
+    input(c, RulerStyle::Instrument, None, None, &[])
+}
+
+fn walls(l: &RulerLayout) -> Vec<RulerLabel> {
+    l.labels.iter().filter(|x| x.scale == Scale::Wall).cloned().collect()
+}
+
+fn texts(l: &[RulerLabel]) -> Vec<&str> {
+    l.iter().map(|x| x.text.as_str()).collect()
+}
+
+/// A wall text read back: "2026-11-18 12:03:14.452 820", or "84:03" on a clock without a calendar.
+fn parse_wall(text: &str, g: &Grid, calendar: bool) -> Instant {
+    let text = text.trim_start_matches(APPROX).replace(THIN_SPACE, "");
+    let (neg, text) = match text.strip_prefix(MINUS) {
+        Some(t) => (true, t.to_owned()),
+        None => (false, text),
+    };
+    let (date, time) = if calendar {
+        match text.split_once(' ') {
+            Some((d, t)) => (Some(d.to_owned()), Some(t.to_owned())),
+            None => (Some(text.clone()), None),
+        }
+    } else {
+        (None, Some(text.clone()))
+    };
+    let mut sec = 0i128;
+    if let Some(d) = date {
+        let mut p = d.split('-').map(|x| x.parse::<i128>().expect("a number"));
+        let y = p.next().expect("a year");
+        let y = if neg { -y } else { y };
+        let (m, dd) = (p.next().unwrap_or(1), p.next().unwrap_or(1));
+        sec = days_from_civil(y, m, dd) * 86_400;
+    }
+    let mut sub = 0i128;
+    if let Some(t) = time {
+        let (hms, frac) = t.split_once('.').map_or((t.as_str(), ""), |(a, b)| (a, b));
+        let mut p = hms.split(':').map(|x| x.parse::<i128>().expect("a number"));
+        let (h, mi, s) = (p.next().expect("hours"), p.next().expect("minutes"), p.next().unwrap_or(0));
+        sec += h * 3600 + mi * 60 + s;
+        if !frac.is_empty() {
+            let f: i128 = frac.parse().expect("digits");
+            sub = f * (g.per_s() / 10i128.pow(frac.len() as u32));
+        }
+    }
+    let t = Instant { sec, sub };
+    if neg && !calendar {
+        g.sub(Instant { sec: 0, sub: 0 }, t)
+    } else {
+        t
+    }
+}
+
 #[test]
 fn the_ladder_nests() {
-    for (a, b) in LADDER_NS.iter().zip(LADDER_NS.iter().skip(1)) {
-        assert!(b > a && b % a == 0, "{a} does not divide {b}");
+    for (num, den, calendar) in [
+        (1_000_000_000, 1, true),
+        (1_000_000_000, 1, false),
+        (32_768, 1, false),
+        (1, 3_600, true),
+    ] {
+        let g = Grid::of_rate(num, den).expect("grid");
+        let lad = ladder(&g, calendar);
+        for (a, b) in lad.iter().zip(lad.iter().skip(1)) {
+            assert!(b.nominal_s() > a.nominal_s(), "{a:?} then {b:?}");
+        }
+        // every coarser step is a step of every finer one
+        let t = Instant { sec: 20_775 * 86_400, sub: 0 };
+        for (i, a) in lad.iter().enumerate().take(lad.len().min(40)) {
+            for b in lad.iter().skip(i + 1).take(4) {
+                let f = b.floor(t, Instant { sec: 0, sub: 0 }, &g);
+                assert!(a.holds(f, Instant { sec: 0, sub: 0 }, &g), "{a:?} does not hold {b:?}'s {f:?}");
+            }
+        }
     }
-    assert_eq!(LADDER_NS.last(), Some(&86_400_000_000_000));
+    let g = Grid::of_rate(32_768, 1).expect("grid");
+    assert_eq!(
+        ladder(&g, false).first(),
+        Some(&Rung::Sub { n: 1, k: 5 }),
+        "10 µs: the finest step under a 30.5 µs tick"
+    );
+    let g = Grid::of_rate(1_000_000_000_000_000, 1).expect("grid");
+    assert_eq!(ladder(&g, false).first(), Some(&Rung::Sub { n: 1, k: 15 }), "a femtosecond clock reaches 1 fs");
 }
 
 /// The tick heights of frame 12's table.
@@ -71,8 +164,9 @@ fn ticks_grow_as_the_table_says() {
     assert_eq!(tick_len(44.0), 12.0);
     assert_eq!(tick_len(1000.0), 12.0);
     // 180 ms over 1000 points: 1 ms is 5.6 points apart, the finest level drawn
-    let lv = levels(0.18 / 1000.0);
-    assert_eq!(lv.first().map(|l| l.step_ns), Some(1_000_000));
+    let g = Grid::of_rate(1_000_000_000, 1).expect("grid");
+    let lv = levels(&ladder(&g, true), 0.18 / 1000.0);
+    assert_eq!(lv.first().map(|l| l.rung), Some(Rung::Sub { n: 1, k: 3 }));
     assert!(lv.iter().all(|l| l.spacing_px >= 3.0));
 }
 
@@ -82,15 +176,14 @@ fn ticks_grow_as_the_table_says() {
 fn labels_fit_by_orientation() {
     let clock = utc();
     let a = axis(452_837_400, 0.18, 1000.0);
-    let h = ruler::layout(&a, &input(&clock, RulerStyle::Instrument, None, None, &[]), &fit(Orientation::Horizontal));
-    let v = ruler::layout(&a, &input(&clock, RulerStyle::Instrument, None, None, &[]), &fit(Orientation::Vertical));
-    let wall = |l: &RulerLayout| l.labels.iter().filter(|l| l.scale == Scale::Wall).cloned().collect::<Vec<_>>();
-    let (hw, vw) = (wall(&h), wall(&v));
+    let h = ruler::layout(&a, &plain(&clock), &fit(Orientation::Horizontal));
+    let v = ruler::layout(&a, &plain(&clock), &fit(Orientation::Vertical));
+    let (hw, vw) = (walls(&h), walls(&v));
     // every label keeps five characters past the prefix: "14.360"
-    assert_eq!(h.prefix, "12:03:");
+    assert_eq!(h.prefix, "2026-11-18 12:03:");
     assert!(hw.iter().all(|l| l.text.starts_with("14.") && l.text.chars().count() == 6), "{hw:?}");
     // 10 ms horizontally (55.6 points against 39 + 14), 5 ms vertically (27.8 points against 20)
-    let step = |l: &[eventfull_view::ruler::RulerLabel]| match l {
+    let step = |l: &[RulerLabel]| match l {
         [a, b, ..] => b.along - a.along,
         _ => panic!("fewer than two labels: {l:?}"),
     };
@@ -100,20 +193,87 @@ fn labels_fit_by_orientation() {
     assert!(hw.iter().filter(|l| l.bold).all(|l| l.text.ends_with("00")));
 }
 
-/// A 34 µs window 12 h into the day still lands on whole nanoseconds of the ladder.
+/// Ticks of a 34 µs window 12 h into the day land on exact steps of the ladder, and so do those of a 32 768 Hz
+/// clock, whose ticks are no whole nanosecond.
 #[test]
-fn ticks_land_on_exact_nanoseconds() {
-    let a = axis(452_837_400, 34e-6, 1000.0);
-    let clock = utc();
-    let l = ruler::layout(&a, &input(&clock, RulerStyle::Instrument, None, None, &[]), &fit(Orientation::Horizontal));
-    let fine = i128::from(levels(a.s_per_px()).first().expect("a level").step_ns);
-    let walls: Vec<_> = l.ticks.iter().filter(|t| t.scale == Scale::Wall).collect();
-    assert!(walls.len() > 10);
-    for t in walls {
-        let ns = a.ns_floor(a.seconds_at(t.along) + 1e-10);
-        let off = ns.rem_euclid(fine);
-        assert!(off == 0 || off == fine - 1, "tick at {ns} is not on {fine}");
+fn ticks_land_on_exact_steps() {
+    for (c, centre, span_s) in [
+        (utc(), BASE + 452_837_400, 34e-6),
+        (clock(ClockOrigin::Boot, 32_768, 1), 1 << 40, 0.04),
+    ] {
+        let a = axis_on(&c, centre, span_s, 1000.0);
+        let g = *a.grid();
+        let l = ruler::layout(&a, &plain(&c), &fit(Orientation::Horizontal));
+        let calendar = c.origin() == ClockOrigin::UnixEpoch;
+        let fine = levels(&ladder(&g, calendar), a.s_per_px()).first().expect("a level").rung;
+        let ticks: Vec<_> = l.ticks.iter().filter(|t| t.scale == Scale::Wall).collect();
+        assert!(ticks.len() > 10);
+        for t in ticks {
+            let at = a.instant_floor(a.seconds_at(t.along));
+            let zero = Instant { sec: 0, sub: 0 };
+            let near = [at, g.add(at, g.from_units(1)), g.sub(at, g.from_units(1))];
+            assert!(near.iter().any(|x| fine.holds(*x, zero, &g)), "tick at {at:?} is not on {fine:?}");
+        }
+        for w in walls(&l) {
+            let t = parse_wall(&format!("{}{}", l.prefix, w.text), &g, calendar);
+            let x = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            assert!((x - w.along).abs() < 1e-6, "{} reads {x}, drawn at {}", w.text, w.along);
+        }
     }
+}
+
+/// Above a day the wall scale is a calendar: 40 days read dates, a year months, a century years (UTC).
+#[test]
+fn long_windows_read_dates() {
+    let clock = utc();
+    let f = fit(Orientation::Horizontal);
+    let day = 86_400.0;
+    for (span_s, prefix, sample) in [
+        (40.0 * day, "2026-", "11-20"),
+        (365.0 * day, "", "2027-02"),
+        (100.0 * 365.25 * day, "", "2000"),
+    ] {
+        let ax = axis(0, span_s, 2000.0);
+        let l = ruler::layout(&ax, &plain(&clock), &f);
+        let w = walls(&l);
+        assert_eq!(l.prefix, prefix, "{span_s} s: {:?}", texts(&w));
+        assert!(texts(&w).contains(&sample), "{span_s} s: {:?}", texts(&w));
+        for (a, b) in w.iter().zip(w.iter().skip(1)) {
+            assert_ne!(a.text, b.text);
+        }
+    }
+    // a clock without a calendar counts hours on
+    let free = clock_free();
+    let l = ruler::layout(&axis_on(&free, 40 * 86_400 * 1_000_000_000, 4.0 * day, 1000.0), &plain(&free), &f);
+    assert!(texts(&walls(&l)).iter().any(|t| t.starts_with("96")), "{:?}", texts(&walls(&l)));
+}
+
+fn clock_free() -> Clock {
+    clock(ClockOrigin::Free, 1_000_000_000, 1)
+}
+
+/// A window inside one tick of a 32 768 Hz clock: one edge label names the tick, the flag tells it from the next.
+#[test]
+fn a_window_inside_one_tick() {
+    let c = clock(ClockOrigin::Free, 32_768, 1);
+    let a = axis_on(&c, 1, 3e-9, 1000.0);
+    let l = ruler::layout(&a, &input(&c, RulerStyle::Instrument, Some(Tick(1)), None, &[]), &fit(Orientation::Horizontal));
+    let w = walls(&l);
+    let [one] = w.as_slice() else { panic!("one edge label: {w:?}") };
+    assert!(one.edge);
+    // the 10 µs step the window lies in; the flag rounds the tick, 30.517 578 125 µs
+    assert_eq!(format!("{}{}", l.prefix, one.text), "00:00:00.000\u{2009}030");
+    assert_eq!(l.cursor.as_ref().map(|c| c.text.clone()).as_deref(), Some("~00:00:00.000\u{2009}031"));
+    // the nanosecond host at a 3 ns span: labels and the flag to the nanosecond
+    let host = utc();
+    let a = axis(452_837_400, 3e-9, 1000.0);
+    let l = ruler::layout(
+        &a,
+        &input(&host, RulerStyle::Instrument, Some(Tick(BASE + 452_837_400)), None, &[]),
+        &fit(Orientation::Horizontal),
+    );
+    assert_eq!(l.cursor.as_ref().map(|c| c.text.clone()).as_deref(), Some("12:03:14.452\u{2009}837\u{2009}400"));
+    assert!(walls(&l).len() >= 2);
 }
 
 /// Offsets count from the cursor, else from the window start (OQ14 (a)).
@@ -127,8 +287,8 @@ fn offsets_count_from_the_cursor_else_the_start() {
     assert!(l.labels.iter().any(|x| x.scale == Scale::Offset && x.text == "0"));
     let flag = l.cursor.expect("on the axis");
     assert!((flag.along - 550.0).abs() < 1e-6);
-    assert_eq!(flag.text, "12:03:14.000\u{2009}000");
-    let l = ruler::layout(&a, &input(&clock, RulerStyle::Instrument, None, None, &[]), &fit(Orientation::Horizontal));
+    assert_eq!(flag.text, "12:03:14.000\u{2009}000\u{2009}000", "the date is in the prefix");
+    let l = ruler::layout(&a, &plain(&clock), &fit(Orientation::Horizontal));
     assert_eq!((l.reference, l.reference_along), (Reference::WindowStart, Some(0.0)));
     assert!(l.cursor.is_none());
 }
@@ -141,22 +301,34 @@ fn landmarks_mark_the_selection_and_markers() {
     let a = axis(0, 0.18, 2000.0);
     let sel = span(BASE - 15_800_000, BASE + 7_700_000);
     let markers = [(Tick(BASE - 59_400_000), 1), (Tick(BASE + 10_800_000), 2)];
-    let l = ruler::layout(
-        &a,
-        &input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &markers),
-        &fit(Orientation::Horizontal),
-    );
+    let inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &markers);
+    let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
     let texts: Vec<_> = l.landmarks.iter().map(|m| (m.kind, m.text.as_str())).collect();
-    assert!(texts.contains(&(LandmarkKind::Span, "Δ 23.5 ms · 42.6 Hz")), "{texts:?}");
+    assert!(texts.contains(&(LandmarkKind::Span, "Δ 23.5 ms · ~42.6 Hz")), "{texts:?}");
     assert!(texts.contains(&(LandmarkKind::Edge, "\u{2212}15.8 ms")), "{texts:?}");
     assert!(texts.contains(&(LandmarkKind::Marker, "M1 \u{2212}59.4 ms")), "{texts:?}");
     assert!(l.spine.iter().any(|s| s.kind == SpineKind::Selection));
-    let v = ruler::layout(
-        &a,
-        &input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &markers),
-        &fit(Orientation::Vertical),
-    );
-    assert!(v.landmarks.iter().any(|m| m.text == "Δ 23.5 ms\n42.6 Hz"), "Δ and rate on two lines vertically");
+    let v = ruler::layout(&a, &inp, &fit(Orientation::Vertical));
+    assert!(v.landmarks.iter().any(|m| m.text == "Δ 23.5 ms\n~42.6 Hz"), "Δ and rate on two lines vertically");
+}
+
+/// Vertically, a landmark too wide for the column shortens or goes: a marker keeps its name alone.
+#[test]
+fn vertical_landmarks_fit_across() {
+    let clock = utc();
+    let a = axis(0, 600.0, 600.0);
+    let markers = [(Tick(BASE - 178_000_000_000), 1)];
+    let sel = span(BASE - 100_000_000_000, BASE + 100_000_000_000);
+    let inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &markers);
+    let v = ruler::layout(&a, &inp, &fit(Orientation::Vertical));
+    let room = RulerStyle::Instrument.label_room_v(Scale::Offset);
+    for m in &v.landmarks {
+        for line in m.text.split('\n') {
+            assert!(width(line, m.kind == LandmarkKind::Span) <= room, "{line:?} is wider than {room}");
+        }
+    }
+    let m = v.landmarks.iter().find(|m| m.kind == LandmarkKind::Marker).expect("the marker");
+    assert_eq!(m.text, "M1", "\"M1 −2:58 min\" does not fit");
 }
 
 /// What each style draws: the instrument and vernier two combs, the compact one comb of offsets; vertical compact
@@ -198,7 +370,7 @@ fn idle_folds_or_gets_a_skip_pill() {
     assert!((folded.along_clamped(20.0) - (f.along0 + f.along1) / 2.0).abs() < 1e-9);
     let scale = |p: &eventfull_view::Piece| (p.along1 - p.along0) / (p.t1_s - p.t0_s);
     assert!((scale(p0) - scale(p1)).abs() < 1e-9);
-    let mut inp = input(&clock, RulerStyle::Instrument, None, None, &[]);
+    let mut inp = plain(&clock);
     inp.idle = &idle;
     let l = ruler::layout(&folded, &inp, &fit(Orientation::Horizontal));
     assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["34.7 s"]);
@@ -219,37 +391,59 @@ fn idle_folds_or_gets_a_skip_pill() {
     assert!(TimeAxis::new(&clock, w, vp, &short, IdleMode::Folded).expect("axis").folds().is_empty());
 }
 
+/// A fold names its whole idle stretch, also past the window; a stretch covering the window does not fold.
+#[test]
+fn folds_keep_their_length_and_never_take_the_window() {
+    let clock = utc();
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 1.0).expect("valid");
+    let vp = Viewport::new(978.0).expect("positive");
+    // 99.5 s of idle from 500 ms into the window
+    let past = [span(BASE + 500_000_000, BASE + 100_000_000_000)];
+    let a = TimeAxis::new(&clock, w, vp, &past, IdleMode::Folded).expect("axis");
+    let mut inp = plain(&clock);
+    inp.idle = &past;
+    let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
+    assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["99.5 s"]);
+    let all = [span(BASE - 1_000_000_000, BASE + 2_000_000_000)];
+    let a = TimeAxis::new(&clock, w, vp, &all, IdleMode::Folded).expect("axis");
+    assert!(a.folds().is_empty());
+    assert_eq!(a.pieces().len(), 1);
+    assert!((a.s_per_px() - 1.0 / 978.0).abs() < 1e-12);
+}
+
 /// A device clock through its map: ticks at round device times, a segment boundary as a jump.
 #[test]
 fn a_device_clock_through_its_map() {
     let host = utc();
     let dev =
         Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev0".to_owned()).expect("valid");
-    // device 1234.0037 s at host BASE + 400 ms; at host +462.5 ms the device reads 1.8 ms more
-    let d0 = 1_234_003_700_000i64;
-    let h0 = BASE + 400_000_000;
-    let cut = d0 + 62_500_000;
-    let s1 = MapSegment::new(
-        Tick(d0 - 1_000_000_000),
-        Some(Tick(cut)),
-        Tick(h0 - 1_000_000_000),
-        Ratio64::new(1, 1).expect("ratio"),
-        0,
-    )
-    .expect("segment");
-    let s2 = MapSegment::offset(Tick(cut + 1_800_000), Tick(h0 + 62_500_000));
-    let map = ClockMap::new(ClockKey(2), ClockKey(1), vec![s1, s2]).expect("map");
     let a = axis(452_837_400, 0.18, 1000.0);
-    let c = ruler::mapped_comb(&a, &host, &dev, &map, &fit(Orientation::Horizontal));
-    assert_eq!(c.jumps.iter().map(|j| j.text.as_str()).collect::<Vec<_>>(), ["+1.8 ms jump"]);
-    assert!(!c.ticks.is_empty() && !c.labels.is_empty());
-    assert!(c.labels.iter().all(|l| l.text.ends_with(" s")), "{:?}", c.labels);
+    // device 1234.0037 s at host BASE + 400 ms; at host +462.5 ms the device reads 1.8 ms more
+    for (d0, jump, text) in [(1_234_003_700_000i64, 1_800_000, "+1.8 ms jump"), (1 << 60, 1, "+1 ns jump")] {
+        let h0 = BASE + 400_000_000;
+        let cut = d0 + 62_500_000;
+        let s1 = MapSegment::new(
+            Tick(d0 - 1_000_000_000),
+            Some(Tick(cut)),
+            Tick(h0 - 1_000_000_000),
+            Ratio64::new(1, 1).expect("ratio"),
+            0,
+        )
+        .expect("segment");
+        let s2 = MapSegment::offset(Tick(cut + jump), Tick(h0 + 62_500_000));
+        let map = ClockMap::new(ClockKey(2), ClockKey(1), vec![s1, s2]).expect("map");
+        let c = ruler::mapped_comb(&a, &host, &dev, &map, &fit(Orientation::Horizontal));
+        assert_eq!(c.jumps.iter().map(|j| j.text.as_str()).collect::<Vec<_>>(), [text]);
+        assert!(!c.ticks.is_empty() && !c.labels.is_empty());
+        assert!(c.labels.iter().all(|l| l.text.ends_with(" s")), "{:?}", c.labels);
+    }
     let own = ruler::own_comb(&a, &host, &fit(Orientation::Horizontal));
     assert!(!own.labels.is_empty());
 }
 
-/// Over 100 000 random windows, styles and orientations: every tick and label inside the axis, no two labels of
-/// one line overlapping, wall labels clear of the cursor flag.
+/// Over 100 000 random windows from 1 ns to a century, styles and orientations: every tick and label inside the
+/// axis, no two labels of one line overlapping, labels clear of the cursor flag and the selection's edges, within
+/// the column vertically; wall labels read back to their tick, neighbours differ, and a ruler with room has one.
 #[test]
 fn no_labels_overlap_over_random_windows() {
     let clock = utc();
@@ -261,7 +455,7 @@ fn no_labels_overlap_over_random_windows() {
         (rng >> 11) as f64 / (1u64 << 53) as f64
     };
     for i in 0..100_000 {
-        let span_s = 10f64.powf(-7.0 + 13.0 * next());
+        let span_s = 10f64.powf(-9.0 + 18.5 * next());
         let len = 200.0 + 2000.0 * next();
         let centre = (next() * 86_400e9) as i64;
         let a = axis(centre, span_s, len);
@@ -286,6 +480,11 @@ fn no_labels_overlap_over_random_windows() {
         let f = fit(o);
         let l = ruler::layout(&a, &input(&clock, style, cursor, selection, &markers), &f);
         check(&l, &a, &f, style, o);
+        if i % 4 == 0 {
+            let bare = ruler::layout(&a, &input(&clock, style, None, None, &[]), &f);
+            check(&bare, &a, &f, style, o);
+            assert!(!walls(&bare).is_empty(), "no wall label at {span_s} s over {len}: {bare:?}");
+        }
     }
 }
 
@@ -294,11 +493,8 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     for t in &l.ticks {
         assert!(t.along >= -1e-6 && t.along <= len + 1e-6, "tick at {} of {len}", t.along);
     }
-    let lines = if style == RulerStyle::Compact && o == Orientation::Vertical {
-        2.0
-    } else {
-        1.0
-    };
+    let compact_v = style == RulerStyle::Compact && o == Orientation::Vertical;
+    let lines = if compact_v { 2.0 } else { 1.0 };
     let half = |text: &str, bold: bool| match o {
         Orientation::Horizontal => f.size(text, bold) / 2.0,
         Orientation::Vertical => lines * 6.0,
@@ -310,7 +506,7 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
         .map(|x| (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold)))
         .collect();
     let mut lower: Vec<(f64, f64)> = Vec::new();
-    if !(style == RulerStyle::Compact && o == Orientation::Vertical) {
+    if !compact_v {
         lower.extend(
             l.labels
                 .iter()
@@ -322,6 +518,13 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
             (m.along - h, m.along + h)
         }));
     }
+    if let Some(s) = l.selection {
+        for x in [s.along0, s.along1] {
+            for (a0, a1) in wall.iter().chain(&lower) {
+                assert!(*a1 <= x - SEL_EDGE_PX || *a0 >= x + SEL_EDGE_PX, "a label {a0}..{a1} on the selection edge {x}");
+            }
+        }
+    }
     for set in [&mut wall, &mut lower] {
         set.sort_by(|x, y| x.0.total_cmp(&y.0));
         for (a0, a1) in set.iter() {
@@ -331,34 +534,90 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
             assert!(x.1 <= y.0, "labels overlap: {x:?} {y:?} in {l:?}");
         }
     }
-    if o == Orientation::Horizontal
-        && let Some(c) = &l.cursor
-    {
-        let h = (f.size(&c.text, true) + 10.0) / 2.0;
-        let x = c.along.clamp(h, (len - h).max(h));
-        assert!(wall.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h), "a wall label under the flag");
+    if let Some(c) = &l.cursor {
+        let (h, x) = match o {
+            Orientation::Horizontal => {
+                let h = (f.size(&c.text, true) + 10.0) / 2.0;
+                (h, c.along.clamp(h, (len - h).max(h)))
+            }
+            Orientation::Vertical => (9.0, c.along),
+        };
+        assert!(
+            wall.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
+            "a wall label under the flag {c:?} in {l:?}"
+        );
+    }
+    if o == Orientation::Vertical {
+        for x in &l.labels {
+            let room = style.label_room_v(x.scale);
+            assert!(width(&x.text, x.bold) <= room, "{:?} wider than {room}", x.text);
+        }
+        for m in &l.landmarks {
+            for line in m.text.split('\n') {
+                assert!(width(line, m.kind == LandmarkKind::Span) <= style.label_room_v(Scale::Offset), "{line:?}");
+            }
+        }
+    }
+    // wall labels read back to their tick, and neighbours differ
+    let g = a.grid();
+    let mut w = walls(l);
+    w.sort_by(|x, y| x.along.total_cmp(&y.along));
+    for x in &w {
+        let t = parse_wall(&format!("{}{}", l.prefix, x.text), g, true);
+        if x.edge {
+            assert!(t <= a.instant_ceil(a.start_s()), "edge label {} after the window start", x.text);
+        } else {
+            let at = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            assert!((at - x.along).abs() < 1e-3, "{}{} reads {at}, drawn at {}", l.prefix, x.text, x.along);
+        }
+    }
+    for (x, y) in w.iter().zip(w.iter().skip(1)) {
+        assert_ne!(x.text, y.text, "neighbours read the same");
     }
 }
 
-/// Layout under 0.2 ms a frame: a 2000 point ruler with cursor, selection and markers.
+/// Nothing grows with the input: a 10⁷ point viewport lays out [RULER_LEN_PX_MAX] points, 100 000 idle stretches
+/// in true time cost a bisection and a bounded number of texts.
 #[test]
-fn layout_fits_the_frame_budget() {
+fn work_is_bounded_by_the_ruler_not_the_input() {
+    let clock = utc();
+    let a = axis(0, 10.0, 1e7);
+    let l = ruler::layout(&a, &plain(&clock), &fit(Orientation::Horizontal));
+    assert!(l.ticks.len() as f64 <= 2.0 * RULER_LEN_PX_MAX / 3.0 + 2.0, "{} ticks", l.ticks.len());
+    assert!(l.ticks.iter().all(|t| t.along <= RULER_LEN_PX_MAX));
+
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 100.0).expect("valid");
+    let idle: Vec<TickSpan> = (0..100_000i64).map(|k| span(BASE + k * 1_000_000, BASE + k * 1_000_000 + 500_000)).collect();
+    let data: Vec<TickSpan> = (0..100_000i64)
+        .map(|k| span(BASE + k * 1_000_000 + 500_000, BASE + k * 1_000_000 + 999_000))
+        .collect();
+    let a = TimeAxis::new(&clock, w, Viewport::new(2000.0).expect("positive"), &idle, IdleMode::TrueTime).expect("axis");
+    let mut inp = plain(&clock);
+    inp.idle = &idle;
+    inp.data = &data;
+    WIDTHS.with(|w| w.set(0));
+    let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
+    let calls = WIDTHS.with(Cell::get);
+    assert!(l.skips.is_empty(), "no stretch is wide enough for a pill");
+    assert!(l.spine.len() <= 2000, "{} spine runs", l.spine.len());
+    assert!(calls < 500, "{calls} widths measured");
+}
+
+/// A frame's work on a 2000 point ruler with cursor, selection and markers: bounded counts of ticks, labels and
+/// widths measured (the time it takes is in eventfull_benchmarks, `ruler`).
+#[test]
+fn layout_work_fits_a_frame() {
     let clock = utc();
     let a = axis(452_837_400, 0.18, 2000.0);
     let sel = span(BASE + 437_000_000, BASE + 460_500_000);
     let markers = [(Tick(BASE + 393_000_000), 1), (Tick(BASE + 463_000_000), 2)];
     let inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE + 452_837_400)), Some(sel), &markers);
-    let f = fit(Orientation::Horizontal);
-    let mut times: Vec<f64> = (0..200)
-        .map(|_| {
-            let t = Instant::now();
-            std::hint::black_box(ruler::layout(&a, &inp, &f));
-            t.elapsed().as_secs_f64()
-        })
-        .collect();
-    times.sort_by(f64::total_cmp);
-    let median = times.get(times.len() / 2).copied().expect("timed");
-    assert!(median < 0.2e-3, "median layout {:.3} ms", median * 1e3);
+    WIDTHS.with(|w| w.set(0));
+    let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
+    let calls = WIDTHS.with(Cell::get);
+    assert!(l.ticks.len() <= 800, "{} ticks", l.ticks.len());
+    assert!(l.labels.len() <= 80, "{} labels", l.labels.len());
+    assert!(calls <= 250, "{calls} widths measured");
 }
 
 /// S26: the cursor else the window start by default; always the window start; a pinned reference.
