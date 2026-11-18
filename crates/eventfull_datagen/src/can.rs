@@ -1,0 +1,115 @@
+//! CAN bus traffic: frames in bursts with ids, data, warnings and error frames, on a 1 ns clock.
+//!
+//! [traffic] is the run of frame 2 of the UI design: 120 s of `can0.frames` with two busy stretches, a 35 s idle
+//! stretch carrying a 1 Hz heartbeat, and 4 errors.
+
+use crate::Rng;
+
+/// The ids frames carry.
+pub const IDS: [u16; 6] = [0x123, 0x0C4, 0x2A0, 0x18F, 0x301, 0x7DF];
+
+/// The heartbeat's id.
+pub const HEARTBEAT_ID: u16 = 0x7DF;
+
+/// What went wrong with a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A good frame.
+    None,
+    /// A frame with a warning, such as a retransmission.
+    Warning,
+    /// A CRC error found at a stuff bit.
+    Crc {
+        /// The bit the error was found at.
+        stuff_bit: u8,
+    },
+    /// A form error.
+    Form,
+}
+
+/// One CAN frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// Start tick, ns.
+    pub start: i64,
+    /// End tick, ns.
+    pub end: i64,
+    /// The 11-bit id.
+    pub id: u16,
+    /// The data bytes, 0 to 8.
+    pub data: Vec<u8>,
+    /// What went wrong, if anything.
+    pub fault: Fault,
+}
+
+const NS_PER_S: f64 = 1e9;
+/// A frame's length on the bus, seconds.
+const FRAME_S: f64 = 0.000_26;
+/// The heartbeat frame's length, seconds.
+const HEARTBEAT_FRAME_S: f64 = 0.000_22;
+/// The share of frames carrying a warning.
+const WARNING_SHARE: f64 = 0.006;
+
+/// Seconds as ns ticks, floored.
+fn ticks(s: f64) -> i64 {
+    (s * NS_PER_S) as i64
+}
+
+/// Bursts of frames from `t0_s` to `t1_s`: a burst every `every_s` on average (exponential gaps), `per_burst`
+/// frames on average each, back to back with short gaps.
+pub fn bursts(seed: u64, t0_s: f64, t1_s: f64, every_s: f64, per_burst: f64) -> Vec<Frame> {
+    let mut r = Rng::new(seed);
+    let mut out = Vec::new();
+    let mut t = t0_s + r.exponential(every_s * 0.5 * NS_PER_S) as f64 / NS_PER_S;
+    while t < t1_s {
+        let n = (per_burst * (0.4 + 1.2 * r.unit())) as usize + 1;
+        for _ in 0..n {
+            let id = IDS.get(r.range(0, 5) as usize).copied().unwrap_or(HEARTBEAT_ID);
+            let dlc = r.range(1, 8) as usize;
+            let data = (0..dlc).map(|_| r.range(0, 255) as u8).collect();
+            let fault = if r.unit() < WARNING_SHARE { Fault::Warning } else { Fault::None };
+            out.push(Frame { start: ticks(t), end: ticks(t + FRAME_S), id, data, fault });
+            t += FRAME_S * (1.05 + 0.75 * r.unit());
+        }
+        t += r.exponential(every_s * NS_PER_S) as f64 / NS_PER_S;
+    }
+    out
+}
+
+/// The heartbeat: one frame each second from `t0_s` while before `t1_s`.
+pub fn heartbeat(t0_s: f64, t1_s: f64) -> Vec<Frame> {
+    let mut out = Vec::new();
+    let mut t = t0_s;
+    while t < t1_s {
+        out.push(Frame {
+            start: ticks(t),
+            end: ticks(t + HEARTBEAT_FRAME_S),
+            id: HEARTBEAT_ID,
+            data: vec![0x02, 0x01],
+            fault: Fault::None,
+        });
+        t += 1.0;
+    }
+    out
+}
+
+/// Frame 2's run of `seed`: busy from 0 to 40 s, a heartbeat each second from 40.3 s to 75 s, busy again to
+/// 120 s; a CRC error in the 4th frame after 31.45 s and form errors in the 1st, 3rd and 5th after 101.2 s.
+pub fn traffic(seed: u64) -> Vec<Frame> {
+    let mut v = bursts(seed, 0.0, 40.0, 0.008, 7.0);
+    v.extend(heartbeat(40.3, 75.0));
+    v.extend(bursts(seed.wrapping_add(1), 75.0, 120.0, 0.0041, 9.0));
+    v.sort_by_key(|f| f.start);
+    let after = |v: &[Frame], s: f64| v.iter().position(|f| f.start > ticks(s)).unwrap_or(0);
+    let crc = after(&v, 31.45) + 3;
+    if let Some(f) = v.get_mut(crc) {
+        f.fault = Fault::Crc { stuff_bit: 41 };
+    }
+    let form = after(&v, 101.2);
+    for k in [0, 2, 4] {
+        if let Some(f) = v.get_mut(form + k) {
+            f.fault = Fault::Form;
+        }
+    }
+    v
+}

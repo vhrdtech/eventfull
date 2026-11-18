@@ -1290,7 +1290,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   build against this repo's `main` (tpm P2555 `#13oct-1537f`). Tagged releases already come from `tpm land`.
 - ✅ **BUILD-5 synthetic-workloads**: `eventfull_datagen`, seeded generators of event and span tracks: bursty
   traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
-  small tracks (`crates/eventfull_datagen/src/lib.rs`). Taken from the P2555 time-storage bench.
+  small tracks (`crates/eventfull_datagen/src/lib.rs`), and CAN traffic with ids, data, warnings and errors, frame 2's
+  run among it (`can.rs`). Taken from the P2555 time-storage bench.
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
   delta-of-delta bit-packing and varints, Elias-Fano) with every operation timed, live append, SIMD bit layouts,

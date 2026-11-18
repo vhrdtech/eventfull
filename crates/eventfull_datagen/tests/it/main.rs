@@ -76,3 +76,19 @@ fn jitter_stays_within_bounds() {
     let w = periodic_jitter(10_000, 5, 1_000_000, 300);
     assert!(w.starts.iter().zip(0i64..).all(|(&s, i)| (s - i * 1_000_000).abs() <= 300));
 }
+
+/// Frame 2's CAN run, about 84 000 frames: sorted, the same per seed, its count pinned, 4 errors and the heartbeat in the idle stretch.
+#[test]
+fn can_traffic_of_frame_2() {
+    use eventfull_datagen::can::{Fault, HEARTBEAT_ID, traffic};
+    let v = traffic(2);
+    assert_eq!(v, traffic(2));
+    assert!(v.is_sorted_by_key(|f| f.start));
+    assert!(v.iter().all(|f| f.end > f.start && f.data.len() <= 8));
+    let errors = v.iter().filter(|f| matches!(f.fault, Fault::Crc { .. } | Fault::Form)).count();
+    assert_eq!(errors, 4);
+    let idle: Vec<_> = v.iter().filter(|f| f.start > 41_000_000_000 && f.start < 74_000_000_000).collect();
+    assert_eq!(idle.len(), 33);
+    assert!(idle.iter().all(|f| f.id == HEARTBEAT_ID));
+    assert_eq!(v.len(), 83_671);
+}

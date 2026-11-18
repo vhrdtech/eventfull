@@ -9,6 +9,8 @@
 //! assert!(w.starts.is_sorted());
 //! ```
 
+pub mod can;
+
 /// A small seeded pseudo-random generator (splitmix64), so workloads need no dependency and never change
 /// between versions of one.
 #[derive(Clone, Debug)]

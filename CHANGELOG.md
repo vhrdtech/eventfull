@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_datagen::can`: seeded CAN traffic with ids, data, warnings and errors; frame 2's 120 s run (BUILD-5).
+
 ## [0.12.27] - 2026-11-19
 
 ### Changed
