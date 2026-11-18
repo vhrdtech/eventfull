@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{ChainReader, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{ChainReader, ChunkChecks, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -351,6 +351,35 @@ fn nodes(scratch: &str) -> Res<()> {
             chain_ns / 1e6
         );
     }
+    // the first look at a run not opened before, 1600 nodes at leaf edges: overview checks read no chunk, strict
+    // checks check every chunk once; and the pass that checks the whole run
+    let path = done.dir.events();
+    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    let (first_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        let reads = r.event_reads(id(1))?;
+        let k = frame(&reads, (1600, true))?;
+        if reads.parses() != 0 {
+            return Err(format!("the first overview look read {} chunks", reads.parses()).into());
+        }
+        Ok(k)
+    })?;
+    let (strict_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        frame(&r.event_reads(id(1))?.with_checks(ChunkChecks::Strict), (1600, true))
+    })?;
+    let (verify_ns, _) = timed(5, || {
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+        Ok(r.event_reads(id(1))?.verify(0..u64::MAX)?.checked as u64)
+    })?;
+    println!(
+        " first look, 1600 nodes at leaf edges, open {:.2} ms apart: overview {:8.2} ms (no chunk read), strict {:8.2} ms; \
+         verify the run {:8.2} ms",
+        open_ns / 1e6,
+        (first_ns - open_ns) / 1e6,
+        (strict_ns - open_ns) / 1e6,
+        (verify_ns - open_ns) / 1e6
+    );
     Ok(())
 }
 
@@ -395,6 +424,19 @@ fn segments(scratch: &str) -> Res<()> {
             "{segments:>5} segments: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
             snap_ns / 1e6,
             chain_ns / 1e6
+        );
+    }
+    // the first look at a run not opened before: a reader opened per frame
+    let path = done.dir.events();
+    let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        let (first_ns, _) = timed(5, || {
+            let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
+            frame(&r.event_reads(id(1))?.with_checks(checks), 1600)
+        })?;
+        println!(
+            " first look, 1600 segments, {checks:?} checks: {:8.2} ms, the open apart",
+            (first_ns - open_ns) / 1e6
         );
     }
     Ok(())
