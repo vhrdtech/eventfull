@@ -6,7 +6,7 @@ use eventfull_gallery::{Orientation, Scale, Settings, ThemeChoice, entries};
 use crate::gallery;
 
 /// The pages there are, by group then name. A new page adds its name here.
-const EXPECTED: [(&str, &str); 2] = [("Foundations", "Theme"), ("Foundations", "View model")];
+const EXPECTED: [(&str, &str); 3] = [("Elements", "Ruler"), ("Foundations", "Theme"), ("Foundations", "View model")];
 
 #[test]
 fn registry_holds_the_expected_pages() {

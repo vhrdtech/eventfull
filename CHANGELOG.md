@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_benchmarks ruler`: times the ruler's layout per frame against its 0.2 ms budget (TL-47).
 - `ViewState::offset_reference`: offsets from the cursor else the window start, always the window start, or a pinned tick (S26, TL-47).
 - `eventfull_timeline::ruler`: the ruler's painter in both orientations, the A B C switch, the second clock's comb (TL-47).
+- Gallery page Ruler: the ruler live with its switches, pan, zoom, cursor, selection, idle and device comb (TL-47).
 
 ### Changed
 

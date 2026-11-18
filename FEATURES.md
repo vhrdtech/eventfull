@@ -616,7 +616,8 @@ the storage.
   release; `ve_basics::build_info_label`), and frame times (last, median, worst of the last 240 frame intervals and
   CPU times, fixed-width, refreshed 10 times a second: `frames.rs`) with a switch to repaint continuously. Pages: Theme
   (the swatch board, every font at its sizes, a 1 px grid and a 1 px checkerboard, checked by pixels read back at
-  1, 1.25, 1.5 and 2 pixels per point and at every zoom on native 1 and 2: `pages/theme.rs` tests) and View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks).
+  1, 1.25, 1.5 and 2 pixels per point and at every zoom on native 1 and 2: `pages/theme.rs` tests), View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks) and
+  Ruler (TL-47 live: styles, idle modes, offsets reference, a device comb through its map).
   Switches, page and window size are kept between runs.
 - 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
   groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
