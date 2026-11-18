@@ -25,7 +25,7 @@ const PIECE_BYTES: u64 = 256 << 20;
 /// Frames a driver hands over at a time.
 const BATCH_FRAMES: usize = 16 * 1024;
 
-fn record(seed: u64) -> RunRecordOwned {
+pub(crate) fn record(seed: u64) -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "bench".into(),
@@ -39,7 +39,7 @@ fn record(seed: u64) -> RunRecordOwned {
     }
 }
 
-fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
+pub(crate) fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
     TrackDefOwned {
         number: UNib32(1),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("iq")]),
@@ -69,7 +69,7 @@ fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
 }
 
 /// A seeded noise of `n` values, as an ADC gives: small steps around zero.
-fn noise_i16(n: usize) -> Vec<i16> {
+pub(crate) fn noise_i16(n: usize) -> Vec<i16> {
     let mut x = 0x2545_f491_4f6c_dd1du64;
     let mut acc = 0i16;
     (0..n)

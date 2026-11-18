@@ -10,6 +10,7 @@
 //!   On aarch64, hand-written NEON kernels (horizontal, interleaved) instead.
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
+//! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
@@ -25,6 +26,7 @@ mod live;
 mod read_path;
 mod render;
 mod series_ingest;
+mod series_read;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
@@ -375,6 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("render") => render::run(),
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
+        Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
