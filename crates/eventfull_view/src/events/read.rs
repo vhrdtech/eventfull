@@ -5,7 +5,7 @@ use eventfull_store::{EventReads, Segment, StoreError};
 use eventfull_time::TickSpan;
 
 use super::merge::{self, Merged};
-use super::{BIN_PX, FlagMasks, Glyph, GroupShape, LEVEL_MIN, Mark};
+use super::{BIN_PX, FlagMasks, Glyph, GroupShape, Mark};
 
 /// The segments of `range` at `window`, at most `budget` of them, in order; and the start tick of the first
 /// segment the budget left out.
@@ -22,8 +22,9 @@ pub(super) fn row(reads: &EventReads<'_>, range: TickSpan, window: u64, budget: 
 }
 
 /// Fills the bars of each histogram group of `marks` from the segments it merged, `normal[i]` for `marks[i]`, each
-/// segment's count in the bar its start falls in, scaled to the row's fullest bar. The segments are a point wide
-/// at most, so the bars need no read of their own.
+/// segment's count in the bar its start falls in, on the groups' fixed log scale ([level](super::level)): a bar
+/// depends on its own items only, so a pan never changes it. The segments are a point wide at most, so the bars need
+/// no read of their own.
 pub(super) fn histograms(marks: &mut [Mark], normal: &[Merged], leaves: &[Segment], masks: FlagMasks, along: &dyn Fn(i64) -> f64) {
     let mut counts: Vec<(usize, Vec<u64>)> = Vec::new();
     for (i, (m, merged)) in marks.iter().zip(normal).enumerate() {
@@ -43,19 +44,9 @@ pub(super) fn histograms(marks: &mut [Mark], normal: &[Merged], leaves: &[Segmen
         }
         counts.push((i, bins));
     }
-    let full = counts.iter().flat_map(|(_, b)| b.iter().copied()).max().unwrap_or(1).max(1);
-    #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
-    let scale = (full as f64).ln_1p();
     for (i, b) in counts {
         if let Some(Glyph::Group(g)) = marks.get_mut(i).map(|m| &mut m.glyph) {
-            #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
-            let bar = |c: u64| {
-                if c == 0 {
-                    0.0
-                } else {
-                    ((c as f64).ln_1p() / scale).clamp(LEVEL_MIN, 1.0)
-                }
-            };
+            let bar = |c: u64| if c == 0 { 0.0 } else { super::level(c) };
             g.bins = b.into_iter().map(bar).collect();
         }
     }

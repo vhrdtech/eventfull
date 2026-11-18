@@ -441,3 +441,47 @@ fn rows_hold_their_rules_over_random_windows() {
         }
     }
 }
+
+/// What a mark shows, by its first tick: glyph, count and bars in thousandths.
+type Shown = (i64, String, u64, Vec<u64>);
+
+fn shown(r: &EventRow, len: f64, edge: f64) -> Vec<Shown> {
+    r.marks
+        .iter()
+        .filter(|m| m.along0 > edge && m.along1 < len - edge)
+        .map(|m| {
+            let (glyph, bins) = match &m.glyph {
+                Glyph::Group(g) => (format!("{:?}", g.shape), g.bins.iter().map(|b| (b * 1000.0).round() as u64).collect()),
+                g => (format!("{g:?}"), Vec::new()),
+            };
+            (m.start.0, glyph, m.count, bins)
+        })
+        .collect()
+}
+
+/// A pan at a fixed scale changes nothing a mark away from the edges shows: its glyph, count and bars are those of
+/// its own items, whatever else enters or leaves the row.
+#[test]
+fn a_pan_never_changes_a_mark_in_view() {
+    let flags = can();
+    let run = frame2();
+    let c = run.clock().clone();
+    // a glyph's merge reaches a few points; marks this far from the edges have all their neighbours in view
+    let edge = 60.0;
+    for span in [0.005, 0.2, 5.0, 60.0] {
+        let px_s = span / PANEL_PX;
+        let base = crc_s() - span / 2.0;
+        let mut prev: Option<Vec<Shown>> = None;
+        for k in 0..120 {
+            let a = axis(&c, base + f64::from(k) * px_s, span, PANEL_PX);
+            let cur = shown(&row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags), PANEL_PX, edge);
+            if let Some(p) = &prev {
+                for m in cur.iter().filter(|m| p.iter().any(|q| q.0 == m.0)) {
+                    let was = p.iter().find(|q| q.0 == m.0);
+                    assert_eq!(Some(m), was, "span {span} s, step {k}");
+                }
+            }
+            prev = Some(cur);
+        }
+    }
+}

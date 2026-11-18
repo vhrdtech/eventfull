@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - The ruler's labelled level no longer flips while panning; it follows from the scale and the room (TL-64).
+- An event group's histogram bars use the fixed log scale of counts, so a pan never changes them (TL-42).
 
 ## [0.12.31] - 2026-11-19
 
