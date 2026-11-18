@@ -24,6 +24,7 @@ mod bits;
 mod codec;
 mod data;
 mod event_reads;
+mod event_row;
 mod live;
 mod read_path;
 mod render;
@@ -383,6 +384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("ruler") => ruler::run()?,
+        Some("event-row") => event_row::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
