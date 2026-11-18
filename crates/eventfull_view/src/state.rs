@@ -5,13 +5,16 @@ use core::fmt;
 use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 
-use crate::context::{Shared, ViewContext};
+use std::sync::Arc;
+
+use crate::context::{Hover, Shared, ViewContext, ViewId};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 /// Selected items and a selected range on the reference clock.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Selection {
-    items: Vec<ItemRef>,
+    /// Shared, so views and the context copy a selection without copying its items.
+    items: Arc<[ItemRef]>,
     range: Option<TickSpan>,
 }
 
@@ -21,17 +24,17 @@ impl Selection {
         let mut items: Vec<ItemRef> = items.into_iter().collect();
         items.sort_unstable();
         items.dedup();
-        Selection { items, range }
+        Selection { items: items.into(), range }
     }
 
     /// One item.
     pub fn item(item: ItemRef) -> Selection {
-        Selection { items: vec![item], range: None }
+        Selection { items: Arc::new([item]), range: None }
     }
 
     /// A range alone.
     pub fn range_only(range: TickSpan) -> Selection {
-        Selection { items: Vec::new(), range: Some(range) }
+        Selection { items: Arc::new([]), range: Some(range) }
     }
 
     /// The selected items, sorted.
@@ -90,6 +93,8 @@ struct Link {
     ctx: ViewContext,
     /// The context version this view has taken in.
     seen: u64,
+    /// This view's number in the context.
+    id: ViewId,
 }
 
 impl ViewState {
@@ -271,9 +276,20 @@ impl ViewState {
     }
 
     /// Sets the hovered item.
+    ///
+    /// Linked, the context keeps who hovers: `None` clears the shared hover only when this view set it, so a view
+    /// the pointer is not over never clears another's.
     pub fn set_hover(&mut self, hover: Option<ItemRef>) {
         self.hover = hover;
-        self.push(|s| s.hover = hover);
+        let Some(id) = self.link.as_ref().map(|l| l.id) else { return };
+        self.push(|s| match hover {
+            Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
+            None => {
+                if s.hover.is_some_and(|h| h.by == Some(id)) {
+                    s.hover = None;
+                }
+            }
+        });
     }
 
     /// Sets the selection.
@@ -307,9 +323,10 @@ impl ViewState {
             return Err(LinkError::ClockMismatch { view: self.clock.key(), context: ctx.clock() });
         }
         let (version, shared) = ctx.get();
-        self.link = Some(Link { ctx: ctx.clone(), seen: version });
+        let id = ctx.join();
+        self.link = Some(Link { ctx: ctx.clone(), seen: version, id });
         if version == 0 {
-            let mine = self.shared();
+            let mine = self.shared(id);
             self.push(|s| *s = mine);
         } else {
             let has_window = shared.window.is_some();
@@ -331,10 +348,9 @@ impl ViewState {
     /// repaints.
     pub fn sync(&mut self) -> bool {
         let Some(l) = &self.link else { return false };
-        let (version, shared) = l.ctx.get();
-        if version == l.seen {
+        let Some((version, shared)) = l.ctx.since(l.seen) else {
             return false;
-        }
+        };
         self.adopt(shared);
         if let Some(l) = &mut self.link {
             l.seen = version;
@@ -344,7 +360,7 @@ impl ViewState {
 
     fn adopt(&mut self, s: Shared) {
         self.cursor = s.cursor;
-        self.hover = s.hover;
+        self.hover = s.hover.map(|h| h.item);
         self.selection = s.selection;
         if !self.pinned
             && let Some(w) = s.window
@@ -361,10 +377,10 @@ impl ViewState {
         }
     }
 
-    fn shared(&self) -> Shared {
+    fn shared(&self, id: ViewId) -> Shared {
         Shared {
             cursor: self.cursor,
-            hover: self.hover,
+            hover: self.hover.map(|item| Hover { item, by: Some(id) }),
             selection: self.selection.clone(),
             window: (!self.pinned).then_some(self.window),
         }

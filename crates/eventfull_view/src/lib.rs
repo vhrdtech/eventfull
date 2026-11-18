@@ -23,7 +23,7 @@ mod state;
 mod window;
 
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
-pub use context::{Shared, ViewContext};
+pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use intent::{EditIntent, IntentError, OpStamp};
 pub use layout::{DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef};
 pub use state::{LinkError, Selection, ViewState};

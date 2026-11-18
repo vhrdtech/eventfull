@@ -1,5 +1,6 @@
 //! eventfull_view's tests: one binary, a module per part.
 
+mod alloc;
 mod commands;
 mod context;
 mod evolution;
@@ -12,6 +13,9 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use eventfull_view::{ViewState, Window};
 use exact_units::Magnitude;
+
+#[global_allocator]
+static ALLOCATOR: alloc::Counting = alloc::Counting;
 
 /// The 1 ns host clock every view here counts.
 pub fn ns() -> Clock {

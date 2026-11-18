@@ -8,13 +8,26 @@ use eventfull_time::{ClockKey, Tick};
 use crate::state::Selection;
 use crate::window::{Window, WindowError};
 
+/// One view linked to a context, numbered by the context when it links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewId(u64);
+
+/// The item under the pointer and the view it is under; none for the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hover {
+    /// The hovered item.
+    pub item: ItemRef,
+    /// The view whose pointer is on it: only that view's leaving clears it.
+    pub by: Option<ViewId>,
+}
+
 /// The state views linked to one [ViewContext] share, all on its clock.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shared {
     /// The cursor (playhead).
     pub cursor: Option<Tick>,
     /// The item under the pointer in any linked view.
-    pub hover: Option<ItemRef>,
+    pub hover: Option<Hover>,
     pub selection: Selection,
     /// The window unpinned views show; none until a view or the host sets one.
     pub window: Option<Window>,
@@ -33,6 +46,8 @@ pub struct ViewContext {
 struct Inner {
     version: u64,
     shared: Shared,
+    /// Views linked so far, for the next [ViewId].
+    views: u64,
 }
 
 impl ViewContext {
@@ -73,6 +88,19 @@ impl ViewContext {
             g.version += 1;
         }
         Ok(g.version)
+    }
+
+    /// The state and its version when the version moved past `seen`; nothing is copied when it did not.
+    pub(crate) fn since(&self, seen: u64) -> Option<(u64, Shared)> {
+        let g = self.lock();
+        (g.version != seen).then(|| (g.version, g.shared.clone()))
+    }
+
+    /// A number for a view linking now.
+    pub(crate) fn join(&self) -> ViewId {
+        let mut g = self.lock();
+        g.views += 1;
+        ViewId(g.views)
     }
 
     /// Whether `other` is this context, not a copy of its state.

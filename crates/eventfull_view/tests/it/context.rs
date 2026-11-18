@@ -117,3 +117,44 @@ fn adopted_windows_keep_the_view_limits() {
     b.set_pinned(false);
     assert!(b.window().span_s() <= 10.0, "unpin: {}", b.window().span_s());
 }
+
+/// Only the view that set the hover clears it: a view the pointer is not over leaves another's hover alone.
+#[test]
+fn hover_belongs_to_the_view_that_set_it() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    a.set_hover(Some(item(1, 1)));
+    let v = ctx.version();
+    b.set_hover(None);
+    assert_eq!(ctx.version(), v, "b's None changes nothing");
+    assert!(b.sync());
+    assert_eq!(b.hover(), Some(item(1, 1)));
+    a.set_hover(None);
+    assert!(b.sync());
+    assert_eq!(b.hover(), None);
+}
+
+/// A sync with nothing new copies nothing, however large the selection.
+#[test]
+fn a_sync_without_change_allocates_nothing() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    a.select(Selection::new((0..100_000).map(|i| item(1, i)), None));
+    assert!(b.sync());
+    assert_eq!(b.selection().items().len(), 100_000);
+    let before = crate::alloc::count();
+    for _ in 0..100 {
+        assert!(!b.sync());
+    }
+    assert_eq!(crate::alloc::count(), before, "no allocation in a sync without change");
+    let before = crate::alloc::count();
+    a.set_cursor(Some(Tick(5)));
+    assert!(b.sync());
+    assert_eq!(crate::alloc::count(), before, "a change copies the selection by reference");
+}
