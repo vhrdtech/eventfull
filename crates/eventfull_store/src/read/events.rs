@@ -22,6 +22,7 @@
 //! items may be [suspect](EventItem::suspect).
 
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -38,6 +39,7 @@ use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
 use crate::read::chunk::PayloadRun;
 use crate::read::directory::{Directory, Entry};
+use crate::read::pyramid::level_shift;
 use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict};
@@ -128,6 +130,25 @@ impl LeafNode {
         }
         out
     }
+}
+
+/// A stretch of items as [EventReads::pieces] gives it.
+enum Piece {
+    /// A block or leaf node over ordinals `span`, taken without reading its chunks.
+    Node { summary: EventNode, span: Range<u64> },
+    /// Items read and merged.
+    Items(EventNode),
+    /// Items with ordinals in a chunk the cut may not read.
+    Unknown(Range<u64>),
+}
+
+/// Whether a cut may take the items of a chunk, by its index: false for one it may not read, or that does not
+/// read; errors of the source are errors.
+pub(super) type MayRead<'r> = dyn Fn(usize) -> Result<bool, StoreError> + 'r;
+
+/// Whether the items of `n` start and end within less than `window` ticks of its first start.
+pub(super) fn narrow(n: &EventNode, window: u64) -> bool {
+    i128::from(n.latest_end.max(n.last_tick)) - i128::from(n.first_tick) < i128::from(window)
 }
 
 /// What [EventReads::count] found.
@@ -293,6 +314,8 @@ pub struct EventReads<'a> {
     parsed_bytes: AtomicUsize,
     /// Blocks checked and parsed by these reads, not those a cache gave
     parses: AtomicUsize,
+    /// Summary pieces taken, see [Self::pieces_taken]
+    pieces: AtomicUsize,
     budget: usize,
     checks: ChunkChecks,
     /// Items after the sealed ones, sorted by start
@@ -374,6 +397,7 @@ impl<'a> EventReads<'a> {
             parsed,
             parsed_bytes: AtomicUsize::new(0),
             parses: AtomicUsize::new(0),
+            pieces: AtomicUsize::new(0),
             budget: PARSED_BYTES_DEFAULT,
             checks: ChunkChecks::default(),
             open,
@@ -452,6 +476,11 @@ impl<'a> EventReads<'a> {
     pub fn with_checks(mut self, checks: ChunkChecks) -> Self {
         self.checks = checks;
         self
+    }
+
+    /// What [Self::node] checks before taking chunks from the directory.
+    pub fn checks(&self) -> ChunkChecks {
+        self.checks
     }
 
     pub fn track(&self) -> TrackId {
@@ -562,16 +591,6 @@ impl<'a> EventReads<'a> {
 
     /// The directory index of the chunk holding `ordinal`; None when no chunk does.
     fn chunk_of(&self, ordinal: u64) -> Option<usize> {
-        // chunks of one size, the common case, are found by division
-        if let Some(first) = self.dir.first()
-            && let Some(k) = ordinal.checked_sub(first.first_item)
-            && let Ok(i) = usize::try_from(k / first.count)
-            && let Some(e) = self.dir.entry(i)
-            && e.first_item <= ordinal
-            && ordinal < e.end_item()
-        {
-            return Some(i);
-        }
         let i = self.dir.ending_after(ordinal);
         self.dir.entry(i).filter(|e| e.first_item <= ordinal).map(|_| i)
     }
@@ -656,7 +675,7 @@ impl<'a> EventReads<'a> {
     }
 
     /// The last ordinal below `o` an item has; None when none is.
-    fn prev_held(&self, o: u64) -> Option<u64> {
+    pub(super) fn prev_held(&self, o: u64) -> Option<u64> {
         let o = o.checked_sub(1)?;
         if self.holds(o) {
             return Some(o);
@@ -739,35 +758,160 @@ impl<'a> EventReads<'a> {
         }
     }
 
-    /// The times of the items numbered below `below` that end after tick `t`, in order. A chunk whose latest end is
-    /// at or before `t` is passed over by its directory entry, unread.
-    pub(super) fn reaching(&self, t: i64, below: u64) -> Result<Vec<ItemTimes>, StoreError> {
-        let mut out = Vec::new();
-        for (_, e) in self.dir.entries_from(0) {
-            if e.first_item >= below {
-                break;
+    /// The unit an overview cuts no finer without reading, holding the first item starting at or after `t`: its leaf
+    /// block of [LEAF_ITEMS] ordinals, or its whole chunk when no leaf node covers any of the chunk's items; empty at
+    /// [Self::end_ordinal] when no item starts there. Found from the directory's entries and leaf nodes without
+    /// reading a chunk, except a chunk that leaf nodes cover in part only, as around a lost chunk.
+    pub(super) fn leaf_from(&self, t: i64) -> Result<Range<u64>, StoreError> {
+        let end = self.end_ordinal();
+        let leaf = |o: u64| match o >= end {
+            true => end..end,
+            false => {
+                let l = o / LEAF_ITEMS * LEAF_ITEMS;
+                l..l.saturating_add(LEAF_ITEMS).min(end)
             }
-            if e.latest_end.max(e.last_tick) <= t {
-                continue;
+        };
+        let ci = self.dir.reaching_start(t);
+        let Some(e) = self.dir.entry(ci) else {
+            // past every chunk: in the open items, held in memory
+            return Ok(leaf(self.open_first + self.open.starts.partition_point(|s| *s < t) as u64));
+        };
+        if self.nodeless(ci) {
+            return Ok(e.first_item..e.end_item());
+        }
+        if t <= e.first_tick || e.first_item / LEAF_ITEMS == (e.end_item() - 1) / LEAF_ITEMS {
+            return Ok(leaf(e.first_item));
+        }
+        // the item is in this chunk, past the last node whose items all start before `t`: in the first node holding one
+        // that does, or in the chunk's ordinals no node covers before it; known when those lie in one leaf block
+        let (prev, n) = self.dir.node_reaching(t);
+        let gap = prev.map_or(e.first_item, |p| (p.first_item + p.items).max(e.first_item));
+        let (lo, hi) = match n.filter(|n| n.first_item < e.end_item()) {
+            Some(n) => (gap.min(n.first_item), n.first_item),
+            None => (gap, e.end_item() - 1),
+        };
+        if lo <= hi && lo / LEAF_ITEMS == hi / LEAF_ITEMS {
+            return Ok(leaf(hi));
+        }
+        Ok(leaf(self.lower_bound(t)?))
+    }
+
+    /// Whether no leaf node covers any item of chunk `ci`, as when the item tree does not read.
+    pub(super) fn nodeless(&self, ci: usize) -> bool {
+        let Some(e) = self.dir.entry(ci) else { return false };
+        self.dir.node_holding(e.first_item).is_none()
+            && self.dir.nodes_from(e.first_item).next().is_none_or(|n| n.first_item >= e.end_item())
+    }
+
+    /// Whether chunk `ci` (the open items past the last) may hold an item starting at or after `from` and before
+    /// `past`, by the ticks of its directory entry: false only when it holds none.
+    pub(super) fn may_hold_ticks(&self, ci: usize, from: i64, past: Option<i64>) -> bool {
+        let (first, last) = match self.dir.entry(ci) {
+            Some(e) => (e.first_tick, e.last_tick),
+            None => match (self.open.starts.first(), self.open.starts.last()) {
+                (Some(f), Some(l)) if ci == self.dir.len() => (*f, *l),
+                _ => return false,
+            },
+        };
+        last >= from && past.is_none_or(|p| first < p)
+    }
+
+    /// Whether chunk `ci` (the open items past the last) may hold an item of the range from `from` to `past`, by its
+    /// directory entry: one starting in it, or one starting before it that ends after `from`, reaching in.
+    pub(super) fn may_hold_items(&self, ci: usize, from: i64, past: Option<i64>) -> bool {
+        let reaches = match self.dir.entry(ci) {
+            Some(e) => e.latest_end > from && past.is_none_or(|p| e.first_tick < p),
+            None if ci == self.dir.len() => {
+                let open = &self.open;
+                open.starts.iter().zip(&open.ends).any(|(s, e)| *e > from && past.is_none_or(|p| *s < p))
             }
-            self.scan(e.first_item..below.min(e.end_item()), false, |b| {
-                for (i, (s, end)) in b.starts.iter().zip(b.ends).enumerate() {
-                    if *end > t {
-                        let flags = b.flags.get(i).copied().unwrap_or(0);
-                        out.push(ItemTimes { ordinal: b.first + i as u64, start: *s, end: *end, flags });
+            None => false,
+        };
+        reaches || self.may_hold_ticks(ci, from, past)
+    }
+
+    /// Chunk `ci`'s directory entry: ordinals, ticks and latest end, known without reading it.
+    pub(super) fn chunk_entry(&self, ci: usize) -> Option<&Entry> {
+        self.dir.entry(ci)
+    }
+
+    /// The index of the chunk holding `ordinal`; None when no chunk does.
+    pub(super) fn chunk_index(&self, ordinal: u64) -> Option<usize> {
+        self.chunk_of(ordinal)
+    }
+
+    /// Whether a read found a chunk holding items `ordinals` failed, salvaged or damaged.
+    pub(super) fn over_found_bad(&self, ordinals: &Range<u64>) -> bool {
+        self.over_bad(ordinals)
+    }
+
+    /// Whether a read found chunk `ci` damaged, as a summary over it would say.
+    pub(super) fn known_damaged(&self, ci: usize) -> bool {
+        self.first_unreadable(ci..ci + 1).is_some()
+    }
+
+    /// Chunks of `chunks` no read checked yet.
+    pub(super) fn unverified_in(&self, chunks: Range<usize>) -> usize {
+        self.dir.unverified(chunks)
+    }
+
+    /// The start of the first item at or after ordinal `o`, known without reading a chunk where it is a chunk's first
+    /// item, an open item or a leaf node's first; None when no item is there.
+    fn first_start_from(&self, o: u64) -> Result<Option<i64>, StoreError> {
+        let Some(o) = self.next_held(o) else { return Ok(None) };
+        if let Some(at) = self.open_index(o) {
+            return Ok(self.open.starts.get(at).copied());
+        }
+        if let Some(e) = self.chunk_of(o).and_then(|ci| self.dir.entry(ci))
+            && e.first_item == o
+        {
+            return Ok(Some(e.first_tick));
+        }
+        match self.dir.node_holding(o) {
+            Some(n) if n.first_item == o => Ok(Some(n.summary.first_start)),
+            _ => self.start(o),
+        }
+    }
+
+    /// The ordinals of the units ([Self::leaf_from]) holding an item that starts in `range` (an instant range: at its
+    /// tick), found as [Self::leaf_from] finds them.
+    pub(super) fn leaf_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
+        let from = self.leaf_from(range.start().0)?.start;
+        let past = match range.is_instant() {
+            true => range.start().0.checked_add(1),
+            false => Some(range.end().0),
+        };
+        let Some(past) = past else { return Ok(from..self.end_ordinal()) };
+        let at = self.leaf_from(past)?;
+        // the unit of the first item at or after the range's end holds items before it unless that item is its first
+        let before = at.start < self.end_ordinal() && self.first_start_from(at.start)?.is_some_and(|s| s < past);
+        let to = match before {
+            true => at.end,
+            false => at.start,
+        };
+        Ok(from..to.max(from))
+    }
+
+    /// The latest end of the items `ordinals` as pieces taken for `cut` show it, with no chunk judged: stretches in a
+    /// chunk `cut` may not read are left out, or with `bound` taken at their chunks' latest ends; None when no item
+    /// is known.
+    pub(super) fn known_end(&self, ordinals: Range<u64>, cut: &MayRead<'_>, bound: bool) -> Result<Option<i64>, StoreError> {
+        let mut end: Option<i64> = None;
+        let mut fold = |e: i64| end = Some(end.map_or(e, |a| a.max(e)));
+        self.pieces(ordinals, Some(cut), |piece| {
+            match piece {
+                Piece::Node { summary, .. } | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
+                Piece::Unknown(span) if bound => {
+                    for (ci, _) in self.chunk_spans(&span) {
+                        let e = self.dir.entry(ci).expect("chunk_spans names chunks");
+                        fold(e.latest_end.max(e.last_tick));
                     }
                 }
-                core::ops::ControlFlow::Continue(())
-            })?;
-        }
-        for o in self.open_first..below.min(self.open_end) {
-            if let Some(i) = open_times(&self.open, (o - self.open_first) as usize, o)
-                && i.end > t
-            {
-                out.push(i);
+                Piece::Unknown(_) => {}
             }
-        }
-        Ok(out)
+            ControlFlow::Continue(())
+        })?;
+        Ok(end)
     }
 
     /// Items held with ordinals in `from..to`, what no chunk holds not counted: an index fact, read from the directory
@@ -931,55 +1075,154 @@ impl<'a> EventReads<'a> {
     }
 
     /// The summary of items `ordinals` as one tree node (first and last start, flags OR, latest end); None when no
-    /// item is held there. Stretches the directory's [LeafNode]s cover whole are taken from them, the rest from
-    /// group headers and the group flag ORs where a whole group is inside, then item by item.
+    /// item is held there. Aligned blocks of `2048 << j` items whose summaries the directory holds whole are taken from it, the
+    /// largest that fits at each place, so a range takes at most two blocks of each size; stretches its [LeafNode]s
+    /// cover whole come from them, the rest from group headers and the group flag ORs where a whole group is inside,
+    /// then item by item. [Self::pieces_taken] counts the blocks, nodes and stretches taken.
     ///
     /// What it says of a chunk depends only on what reads found out about that chunk so far, never on the range: a
     /// chunk any read found damaged gives its damage (the first such chunk's in the range), however the range
     /// covers it. A chunk under whole nodes that no read checked yet is taken from the nodes unread and counted in
     /// [EventSummary::unread] ([ChunkChecks::Overview]), or checked first ([ChunkChecks::Strict]).
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
-        let chunks = self.chunks_in(&ordinals);
-        self.judge(chunks.clone())?;
-        let first_ci = chunks.start;
+        self.judge(self.chunks_in(&ordinals))?;
         let mut acc: Option<EventNode> = None;
-        let mut merge = |n: EventNode| match acc.as_mut() {
-            Some(a) => a.merge(&n),
-            None => acc = Some(n),
-        };
-        // the chunks from the first under a node taken to past the last: any other chunk among them is read
-        let mut under: Option<Range<usize>> = None;
-        let mut at = ordinals.start;
-        // the chunk holding the next node's first item, found by stepping on: nodes come in order
-        let mut ci = first_ci;
-        let step = |ci: &mut usize, o: u64| {
-            while self.dir.entry(*ci).is_some_and(|e| e.end_item() <= o) {
-                *ci += 1;
+        // the ordinals from the first node taken to past the last: any other chunk among their chunks is read
+        let mut under: Option<Range<u64>> = None;
+        self.pieces(ordinals, None, |piece| {
+            let n = match piece {
+                Piece::Node { summary, span } => {
+                    under = Some(under.as_ref().map_or(span.start, |u| u.start)..span.end);
+                    summary
+                }
+                Piece::Items(n) => n,
+                Piece::Unknown(_) => unreachable!("a summary without a cut takes every stretch"),
+            };
+            match acc.as_mut() {
+                Some(a) => a.merge(&n),
+                None => acc = Some(n),
             }
-        };
-        for n in self.dir.nodes_from(at) {
-            // nodes that the directory kept end below u64::MAX
-            let end = n.first_item + n.items;
-            if end > ordinals.end {
-                break;
-            }
-            // the directory keeps a node only where its chunks hold all of its items; a salvaged chunk is read
-            step(&mut ci, n.first_item);
-            let mut last = ci;
-            step(&mut last, end - 1);
-            if (ci..=last).any(|c| self.dir.verdict(c).is_bad()) {
-                continue;
-            }
-            self.node_items(at..n.first_item, &mut merge)?;
-            merge(n.summary.into());
-            under = Some(under.map_or(ci, |u| u.start)..last + 1);
-            at = end;
-        }
-        self.node_items(at..ordinals.end, &mut merge)?;
+            ControlFlow::Continue(())
+        })?;
         // counted after the reads: a chunk under a node whose other items this call read is checked
-        let unread = under.map_or(0, |u| self.dir.unverified(u));
+        let unread = under.map_or(0, |u| self.dir.unverified(self.chunks_in(&u)));
         let unread = u32::try_from(unread).unwrap_or(u32::MAX);
         Ok(acc.map(|n| EventSummary { unread, ..EventSummary::from(n) }))
+    }
+
+    /// Whether the items held in `ordinals` start and end within less than `window` ticks of the first one's start:
+    /// None when none is held. What [Segments](super::Segments) decides where to cut by: read as [Self::node] reads,
+    /// stopping once the answer is known, without judging the chunks first, and taking blocks and leaf nodes whatever
+    /// reads found of their chunks, so where a cut falls never depends on what was read before.
+    pub(super) fn narrower(&self, ordinals: Range<u64>, window: u64, may: &MayRead<'_>) -> Result<Option<bool>, StoreError> {
+        let mut acc: Option<EventNode> = None;
+        let mut wide = false;
+        self.pieces(ordinals, Some(may), |piece| {
+            let n = match piece {
+                Piece::Node { summary, .. } | Piece::Items(summary) => summary,
+                Piece::Unknown(_) => {
+                    wide = true;
+                    return ControlFlow::Break(());
+                }
+            };
+            let a = match acc.as_mut() {
+                Some(a) => {
+                    a.merge(&n);
+                    a
+                }
+                None => acc.insert(n),
+            };
+            wide = !narrow(a, window);
+            if wide { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        })?;
+        Ok(acc.map(|_| !wide).or(wide.then_some(false)))
+    }
+
+    /// Call `f` with the summaries of items `ordinals`, in order, a stretch at a time: the largest whole block of the
+    /// directory's [Pyramid](super::pyramid::Pyramid) at each place, else the leaf node there, else the items up to
+    /// the next node, merged from the chunk's group headers or item by item. Blocks and nodes over a chunk a read
+    /// found bad are passed over, their items read, unless `cut`: then a stretch of items in a chunk `cut` may not read
+    /// is [Piece::Unknown]. Stops when `f` breaks.
+    fn pieces(
+        &self,
+        ordinals: Range<u64>,
+        cut: Option<&MayRead<'_>>,
+        mut f: impl FnMut(Piece) -> ControlFlow<()>,
+    ) -> Result<(), StoreError> {
+        let end = ordinals.end;
+        // items before `at` given, the next stretch looked for from `p`
+        let (mut at, mut p) = (ordinals.start, ordinals.start);
+        let items = |from: u64, to: u64, f: &mut dyn FnMut(Piece) -> ControlFlow<()>| -> Result<ControlFlow<()>, StoreError> {
+            if let Some(may) = cut {
+                for ci in self.chunks_in(&(from..to)) {
+                    if !may(ci)? {
+                        return Ok(f(Piece::Unknown(from..to)));
+                    }
+                }
+            }
+            let mut acc: Option<EventNode> = None;
+            self.node_items(from..to, &mut |n| match acc.as_mut() {
+                Some(a) => a.merge(&n),
+                None => acc = Some(n),
+            })?;
+            Ok(acc.map_or(ControlFlow::Continue(()), |n| f(Piece::Items(n))))
+        };
+        while p < end {
+            let found = match self.whole_block(p, end, cut.is_some()) {
+                Some((len, summary)) => Some((p, p + len, summary)),
+                None => match self.dir.nodes_from(p).next() {
+                    // nodes that the directory kept end below u64::MAX
+                    Some(n) if n.first_item + n.items <= end => {
+                        let span = n.first_item..n.first_item + n.items;
+                        // the directory keeps a node only where its chunks hold all of its items; a salvaged chunk is read
+                        if cut.is_none() && self.over_bad(&span) {
+                            p = span.end;
+                            continue;
+                        }
+                        Some((span.start, span.end, n.summary.into()))
+                    }
+                    _ => None,
+                },
+            };
+            let Some((from, to, summary)) = found else { break };
+            self.pieces.fetch_add(1, Ordering::Relaxed);
+            if at < from && items(at, from, &mut f)?.is_break() {
+                return Ok(());
+            }
+            if f(Piece::Node { summary, span: from..to }).is_break() {
+                return Ok(());
+            }
+            (at, p) = (to, to);
+        }
+        if at < end {
+            self.pieces.fetch_add(1, Ordering::Relaxed);
+            return items(at, end, &mut f).map(|_stopped| ());
+        }
+        Ok(())
+    }
+
+    /// The largest block of the directory's pyramid starting at `p` and ending at or before `end` that is whole and
+    /// over no chunk a read found bad: its length, summary and chunks.
+    fn whole_block(&self, p: u64, end: u64, cut: bool) -> Option<(u64, EventNode)> {
+        let pyramid = self.dir.pyramid();
+        let fits = u64::BITS - 1 - (end - p).leading_zeros();
+        let top = p.trailing_zeros().min(fits);
+        (0..pyramid.levels()).rev().filter(|j| level_shift(*j) <= top).find_map(|j| {
+            let summary = pyramid.whole(j, p)?;
+            let len = 1u64 << level_shift(j);
+            (cut || !self.over_bad(&(p..p + len))).then_some((len, summary))
+        })
+    }
+
+    /// Whether a chunk holding items `ordinals` was found failed, salvaged or damaged.
+    fn over_bad(&self, ordinals: &Range<u64>) -> bool {
+        self.dir.verdicts().any_bad() && self.dir.first_bad(self.chunks_in(ordinals)).is_some()
+    }
+
+    /// Summary pieces taken so far by summaries of these reads: blocks, leaf nodes and stretches of items, each
+    /// one; what bounds a summary's cost.
+    pub fn pieces_taken(&self) -> usize {
+        self.pieces.load(Ordering::Relaxed)
     }
 
     /// Check now the blocks of the chunks holding items `ordinals`, without decoding items, and record what was
@@ -1005,8 +1248,37 @@ impl<'a> EventReads<'a> {
         Ok(Verified { checked, damaged })
     }
 
+    /// Chunk `ci`'s items for a cut: read through the one check, and false when it does not read; the open items
+    /// ([Self::open_part]) always read.
+    pub(super) fn try_read(&self, ci: usize) -> Result<bool, StoreError> {
+        if ci >= self.dir.len() {
+            return Ok(true);
+        }
+        match self.chunk(ci) {
+            Ok(_) => Ok(true),
+            Err(StoreError::Damaged(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The open items as one more chunk of the directory, numbered past the last, for a cut: the chunk they are
+    /// sealed into holds them; its index and the ordinals it holds, none when there are no open items. A cut takes
+    /// them whole as it takes a sealed chunk's leaf nodes, and their items one by one as it takes that chunk's.
+    pub(super) fn open_part(&self) -> (usize, Range<u64>) {
+        (self.dir.len(), self.open_first..self.open_end)
+    }
+
+    /// The chunks holding items `ordinals`, each with the part of `ordinals` it holds.
+    pub(super) fn chunk_spans(&self, ordinals: &Range<u64>) -> impl Iterator<Item = (usize, Range<u64>)> + '_ {
+        let (from, to) = (ordinals.start, ordinals.end);
+        self.chunks_in(ordinals).map(move |ci| {
+            let e = self.dir.entry(ci).expect("chunks_in names chunks");
+            (ci, e.first_item.max(from)..e.end_item().min(to))
+        })
+    }
+
     /// The chunks holding items `ordinals`.
-    fn chunks_in(&self, ordinals: &Range<u64>) -> Range<usize> {
+    pub(super) fn chunks_in(&self, ordinals: &Range<u64>) -> Range<usize> {
         if ordinals.is_empty() {
             return 0..0;
         }

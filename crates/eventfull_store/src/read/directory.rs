@@ -1,5 +1,7 @@
 //! A track's chunk directory as [EventReads](super::EventReads) search it: the chunks' entries, the leaf nodes known
-//! without reading a chunk, and the cell of each chunk's verdict.
+//! without reading a chunk, the summaries of aligned blocks over them ([Pyramid]), and the cell of each
+//! chunk's verdict. The block summaries cost at most two 48-byte entries per leaf node over all
+//! levels, added as the nodes are.
 //!
 //! The directory grows by appending: a writer's chunk list pushes each chunk as it is sealed, and a copy of the
 //! directory shares every segment of [SEGMENT] entries, so appending to a copy copies only its last segment and a
@@ -21,6 +23,7 @@ use eventfull_core::TrackId;
 
 use super::Damage;
 use super::events::LeafNode;
+use super::pyramid::Pyramid;
 use crate::error::{Refused, StoreError};
 pub(crate) use crate::verdicts::Verdict;
 use crate::verdicts::{Answer, CELLS, Cells, TrackVerdicts, VerdictCell, by_segment};
@@ -142,6 +145,8 @@ pub(crate) struct Directory {
     total: u64,
     /// Nodes of sealed items known without reading their chunks, by first item, disjoint, each inside the chunks
     nodes: Segmented<LeafNode>,
+    /// The summaries of aligned blocks over `nodes`
+    pyramid: Pyramid,
     verdicts: Arc<TrackVerdicts>,
     /// Each chunk's verdict cell in `verdicts`
     cells: Segmented<u32>,
@@ -168,6 +173,7 @@ impl Directory {
             held: Segmented::default(),
             total: 0,
             nodes: Segmented::default(),
+            pyramid: Pyramid::default(),
             verdicts,
             cells: Segmented::default(),
             view: Vec::new(),
@@ -223,7 +229,7 @@ impl Directory {
             let Some(n_end) = d.node_end(&n) else { continue };
             while runs.next_if(|r| r.end <= n.first_item).is_some() {}
             if runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end) {
-                d.nodes.push(n);
+                d.keep_node(n);
             }
         }
         d
@@ -292,7 +298,7 @@ impl Directory {
                 && n.first_item >= e.first_item
                 && n_end <= e.end_item()
             {
-                self.nodes.push(*n);
+                self.keep_node(*n);
             }
         }
     }
@@ -346,6 +352,16 @@ impl Directory {
 
     /// The index of the first chunk ending after `ordinal`.
     pub(crate) fn ending_after(&self, ordinal: u64) -> usize {
+        // chunks of one size, the common case, are found by division
+        if let Some(first) = self.entries.get(0)
+            && let Some(k) = ordinal.checked_sub(first.first_item)
+            && let Ok(i) = usize::try_from(k / first.count)
+            && let Some(e) = self.entries.get(i)
+            && e.first_item <= ordinal
+            && ordinal < e.end_item()
+        {
+            return i;
+        }
         self.entries.partition_point(|e| e.end_item() <= ordinal)
     }
 
@@ -368,6 +384,24 @@ impl Directory {
     /// The nodes from the first starting at or after `ordinal`, in order.
     pub(crate) fn nodes_from(&self, ordinal: u64) -> impl Iterator<Item = &LeafNode> {
         self.nodes.iter_from(self.nodes.partition_point(|n| n.first_item < ordinal))
+    }
+
+    /// The first node holding an item that starts at or after `tick`, with the node before it; nodes come in order of
+    /// start as their chunks do.
+    pub(crate) fn node_reaching(&self, tick: i64) -> (Option<&LeafNode>, Option<&LeafNode>) {
+        let i = self.nodes.partition_point(|n| n.summary.last_start < tick);
+        (i.checked_sub(1).and_then(|p| self.nodes.get(p)), self.nodes.get(i))
+    }
+
+    /// Keep leaf node `n`, after every node kept so far, and merge it into the block summaries.
+    fn keep_node(&mut self, n: LeafNode) {
+        self.nodes.push(n);
+        self.pyramid.add(&n);
+    }
+
+    /// The summaries of aligned blocks over the leaf nodes.
+    pub(crate) fn pyramid(&self) -> &Pyramid {
+        &self.pyramid
     }
 
     /// The node holding `ordinal`; None when no node does.
@@ -452,6 +486,14 @@ impl Directory {
             true => self.find(chunks, |seg| seg.damaged() == 0, |v| v.answer(true) == Answer::Damage),
             false => self.find(chunks, |seg| seg.bad() == 0, |v| v.answer(false) == Answer::Damage),
         }
+    }
+
+    /// The first chunk of `chunks` that a read found failed, salvaged or damaged.
+    pub(crate) fn first_bad(&self, chunks: Range<usize>) -> Option<usize> {
+        if !self.verdicts.any_bad() {
+            return None;
+        }
+        self.find(chunks, |seg| seg.bad() == 0, Verdict::is_bad)
     }
 
     /// The first chunk of `chunks` no read checked yet, written here or not.

@@ -44,6 +44,7 @@ mod chunk;
 mod directory;
 mod event_tree;
 mod events;
+mod pyramid;
 mod residency;
 mod segments;
 mod series_reads;

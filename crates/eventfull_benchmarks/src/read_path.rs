@@ -426,7 +426,7 @@ fn segments(scratch: &str) -> Res<()> {
         let window = (n * STEP / segments) as u64;
         let mut k = 0u64;
         for s in reads.segments(range, window)? {
-            k += u64::from(s?.flags()) + 1;
+            k += u64::from(s?.flags().unwrap_or(0)) + 1;
         }
         Ok(k)
     };

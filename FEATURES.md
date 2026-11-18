@@ -64,7 +64,8 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
   bypass it when rendering (see AGENTS.md). Ported onto the store as `EventReads::segments` (`eventfull_store/src/read/segments.rs`,
   P2555#17nov-2314b): any window, no levels kept, the same live and finished; the legacy defects S1 to S13 (tpm
-  P2555 design/ram-store.md) are fixed there. The widget moves to it with widget-on-store (P2555#14nov-2105d).
+  P2555 design/ram-store.md) are fixed there. Segments are aligned blocks of items, answered from summaries when zoomed
+  out (CORE-81). The widget moves to it with widget-on-store (P2555#14nov-2105d).
 - ✅ **CORE-7 Repeating sequence detection**: `RepeatFinder` is fed a track's items one by one (batch and live are
   one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
   cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
@@ -503,9 +504,9 @@ the note says so.
   group of 128 items. `items()` and column reads take the chunk directory without its leaf nodes, built at the first
   `node`. Ranges of chunks are judged a segment of 64 verdicts at a time from per-segment counts. A snapshot copies only
   the open items changed since a copy no snapshot holds, and a seal drops the copies (`live.rs` `OpenCopy`). Memory per
-  chunk of 4096 items: a 64 B entry, 20 B of place, items and verdict cell, 2-3 leaf nodes of 48 B, and 21 B in the
-  table until the run is forgotten; a root's table goes once its path names another folder. Left: segment edges are set
-  by time, so each reads its chunk; new reads over a finished run check those chunks again (no parsed cache on
+  chunk of 4096 items: a 64 B entry, 20 B of place, items and verdict cell, 2-3 leaf nodes of 48 B, block summaries over them
+  (CORE-81, at most two 48 B entries per leaf node), and 21 B in the
+  table until the run is forgotten; a root's table goes once its path names another folder. Left: new reads over a finished run check those chunks again (no parsed cache on
   `ChainReader`); a short run of payloads in the middle of a chunk is looked up item by item, as ww_tape's payloads walk
   only from the first item. Series reads answer by the same verdicts (`read/series_reads.rs`, `SeriesReads`): `samples`
   go through the one check, which for a series chunk wants a samples column; summaries judge only the chunks of their
@@ -541,6 +542,20 @@ the note says so.
   again when it differs; a new snapshot's reads, again. Tested: `tests/it/residency.rs` (a finished run, a live run
   through the cache and its open items, pieces in memory, no piece read, a proptest against a model of reads, rot,
   verify and new reads), `series_verdicts.rs` (`series_residency_shows_what_reads_found`), `read/directory.rs`.
+- ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
+  chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
+  window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:
+  its cut stops at leaf blocks of 2048 items and its end segments are whole blocks that may reach past the range.
+  Zoomed in it cuts like strict but reads only the range's chunks, those of items reaching in included; chunks without leaf nodes are `Segment::Entries`,
+  flags unknown. Cuts nest across windows; items reaching in are found lazily.
+  The directory keeps summaries of aligned blocks over the leaf nodes (`read/pyramid.rs`); `node` takes at most two
+  blocks per size (`EventReads::pieces_taken`). A cut looks at no more than `2 (C + 2 + L)` blocks per size
+  for `C` columns and `L` items wider than a column (`Segments::visits`), and reads chunks only for 2048-item blocks
+  it cuts (in an overview only the range's chunks). 10 M items, 1600 columns, whole run: 86 ms before, 0.45 ms after.
+  Tested: `tests/it/segments.rs` (a naive model at two windows and two ranges: nesting, pan invariance, overview
+  against its own naive model, no chunk read; zoomed in, strict's cut and only the range's chunks, an item reaching in alone; counts of blocks
+  looked at and chunks read; reaching found lazily),
+  `read/events/tests.rs` (damage in every shape and mode, no leaf nodes, damage outside the range with and without them, a salvaged chunk).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

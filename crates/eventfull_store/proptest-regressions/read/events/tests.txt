@@ -12,3 +12,13 @@ cc 977e4a633fd419e70f9d6069a77d81956042b323b4e57a61f281f2406dca0660 # shrinks to
 cc d48e9fb9f608d8a35d8ceaccc0b69e95796095f7707bab38840b8505b2c46bcc # shrinks to crc = {3}, before = [Times(2100)], after = [(0, Count(0..2800))], strict = false
 cc 881af6051486048f2a9010b5a6cab9eac67cbae09f5b7e10b9c9137eeb87c2d8 # shrinks to crc = {}, heads = {}, modes = [false, false, false], steps = [(0, Node(0..2048))], strict = false
 cc a3acb1f05cefe4db7e94ac3787a77a11ea3f7ac6b33a365b7b4f384b7ae2b9ba # shrinks to crc = {}, before = [], after = [(0, Node(0..2048))], strict = false
+cc 93054206ae2a45dd779e04bcdb9347149da39c9da07861f6b31e34dc91ab8dbc # shrinks to crc = {}, heads = {5}, modes = [false, false, false], steps = [(0, Segments(4200..4201, 16))], strict = false
+cc cd6d0417847adc31098cc449befb9b9e145b5a233a47b40ccf2f30dfcd985a78 # shrinks to hurt = {}, queries = [Segments(2100..2105, 256)], strict = false
+cc 1230a079a24f1544449b5e7c602626f5c251a83c7dd5273643ca4ed9458eece6 # shrinks to hurt = {}, queries = [Segments(4922..5377, 8192)], strict = false
+cc b69d98b8dc406a424f2184dbb509c2050f5b1d91048c49d92fe4af1d9e31da9f # shrinks to hurt = {}, queries = [Segments(0..1, 65536)], strict = true
+cc 9f30385f529b5b759c67c115779df1d94d14968ab057c97bec22fe3fad128548 # shrinks to hurt = {5}, queries = [Segments(4200..4209, 512)], strict = true
+cc aceb48108f420c9ec5a32066136682de2a75b7989583ebc8bbe60052ec650498 # shrinks to crc = {7}, before = [Start(4900), Segments(2621..4097, 16)], after = [(0, Get(0))], strict = false
+cc 5ea1d32c876a16ec09b04189703750d32f071722ae185af6c1d8a0a06562f14d # shrinks to hurt = [(0, Crc)], queries = [Node(0..1), Segments(2048..2049, 16)], salvage = false
+cc 024612f70f54448287b18174acf96fde76a409e696e8590311f11a405fcbf2c1 # shrinks to hurt = {0}, queries = [Segments(2048..2049, 16), Node(1..2), Node(0..1)], strict = false
+cc 45a31d14b5deec0e7a2e3634760a2b6a10a8d42b3752119b14fdf741146d3f5e # shrinks to hurt = [(2, Crc), (4, Crc)], queries = [Segments(0..1401, 16)], salvage = true
+cc 8540325d13d2291077ba5e937de96a6f475e68b69e62d0d55b6b0ff5464aab73 # shrinks to crc = {}, heads = {2}, modes = [false, false, false], steps = [(0, Iter(0..1401)), (0, Segments(0..1, 32768))], strict = false

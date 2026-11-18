@@ -33,6 +33,26 @@ fn flag_of(i: i64) -> u32 {
     if i % 97 == 0 { 1 << (i % 5) } else { 0 }
 }
 
+/// The ordinals of the leaf blocks (2048 items, aligned) holding the ends of `range`, and those between.
+fn leaf_blocks(range: &Range<u64>) -> Range<u64> {
+    range.start / LEAF_ITEMS * LEAF_ITEMS..range.end.div_ceil(LEAF_ITEMS) * LEAF_ITEMS
+}
+
+/// Whether `fine` cuts the items of `coarse` finer: the same items, each segment of `fine` inside one of `coarse`,
+/// and each segment of `coarse` the counts and flags of those of `fine` inside it.
+fn refines(fine: &[crate::Segment], coarse: &[crate::Segment]) -> bool {
+    let items = |s: &[crate::Segment]| s.iter().map(crate::Segment::count).sum::<u64>();
+    items(fine) == items(coarse)
+        && coarse.iter().all(|c| {
+            let o = c.ordinals();
+            let inside: Vec<_> = fine.iter().filter(|f| o.start <= f.ordinals().start && f.ordinals().end <= o.end).collect();
+            inside.iter().map(|f| f.count()).sum::<u64>() == c.count()
+                && inside.iter().try_fold(0, |a, f| f.flags().map(|x| a | x)) == c.flags()
+                && inside.first().map(|f| f.start()) == Some(c.start())
+                && inside.iter().map(|f| f.end()).max() == Some(c.end())
+        })
+}
+
 /// The summary of items `range` of [run_with]'s track, item by item.
 fn naive_node(range: Range<u64>) -> EventSummary {
     let item = |i: u64| EventNode::item(i as i64 * 10, i as i64 * 10, flag_of(i as i64));
@@ -156,6 +176,139 @@ fn an_entry_past_u64_or_with_ticks_backwards_is_refused() {
     assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
     let e = changed(&r, |dir| dir[1].last_tick = dir[1].first_tick - 1).expect_err("backwards");
     assert!(matches!(e, StoreError::Damaged(d) if d.offset == at.offset), "{e:?}");
+}
+
+/// The segments of `range` at `window`.
+fn cut(reads: &EventReads<'_>, range: TickSpan, window: u64) -> Result<Vec<crate::Segment>, StoreError> {
+    reads.segments(range, window)?.collect()
+}
+
+/// Chunks not checked by any read.
+fn unchecked(reads: &EventReads<'_>) -> Vec<usize> {
+    (0..reads.dir.len()).filter(|ci| reads.dir.verdict(*ci) == Verdict::Unverified).collect()
+}
+
+/// Without leaf nodes, as when the item tree does not read, an overview zoomed out gives each chunk from its directory
+/// entry, flags unknown and unread, reading nothing; zoomed in it reads the range's chunks alone and cuts their items
+/// as a strict read would, the end cut finer where the strict read takes a chunk outside the range.
+#[test]
+fn without_leaf_nodes_an_overview_gives_chunk_entries() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 6000);
+    let overview = changed(&r, |_| {}).expect("reads");
+    let all = cut(&overview, TickSpan::new(Tick(0), Tick(60_000)).expect("a span"), 1_000_000).expect("segments");
+    assert_eq!(overview.parses(), 0, "zoomed out: nothing read");
+    let entries: Vec<_> = all
+        .iter()
+        .map(|s| match *s {
+            crate::Segment::Entries { first, past, count, start, end, unread } => (first..past, count, start, end, unread),
+            other => panic!("{other:?}: a chunk's entry"),
+        })
+        .collect();
+    let want: Vec<_> = (0..6u64)
+        .map(|c| (c * 1000..(c + 1) * 1000, 1000, c as i64 * 10_000, c as i64 * 10_000 + 9990, 1))
+        .collect();
+    assert_eq!(entries, want);
+    assert!(all.iter().all(|s| s.flags().is_none()), "flags unknown");
+    let part = cut(&overview, TickSpan::new(Tick(41_000), Tick(42_000)).expect("a span"), 1_000_000).expect("segments");
+    assert_eq!(
+        part.iter().map(|s| s.ordinals()).collect::<Vec<_>>(),
+        vec![4000..5000],
+        "the chunk holding the range"
+    );
+    assert_eq!(overview.parses(), 0, "zoomed out: nothing read");
+    // zoomed in: chunk 4 alone is read
+    let span = TickSpan::new(Tick(41_000), Tick(42_000)).expect("a span");
+    let fine = cut(&overview, span, 2000).expect("segments");
+    assert_eq!(unchecked(&overview), vec![0, 1, 2, 3, 5], "chunk 4 alone read");
+    assert_eq!(fine.iter().map(crate::Segment::count).sum::<u64>(), 100, "{fine:?}");
+    let strict = changed(&r, |_| {}).expect("reads").with_checks(ChunkChecks::Strict);
+    assert!(refines(&fine, &cut(&strict, span, 2000).expect("segments")), "{fine:?}");
+}
+
+/// Without leaf nodes, a chunk entry a read found damaged fails an overview only when the chunk holds items of the
+/// range: damage before or after the range gives its neighbours' entries, zoomed out and zoomed in.
+#[test]
+fn without_leaf_nodes_only_damage_in_the_range_fails_an_overview() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 6000);
+    let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
+        r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+    let entries = dir.entries();
+    let fetch: Fetch<'_> = Box::new(move |i, copy, keep| match i {
+        3 | 5 => hurt(fetch(dir.given(i), copy, keep)),
+        _ => fetch(dir.given(i), copy, keep),
+    });
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries));
+    let reads =
+        EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage).expect("reads");
+    for ci in [3u64, 5] {
+        assert!(matches!(reads.get(ci * 1000 + 7), Err(StoreError::Damaged(_))), "chunk {ci} found damaged");
+    }
+    // items 4100 to 4199, in chunk 4 alone
+    let span = TickSpan::new(Tick(41_000), Tick(42_000)).expect("a span");
+    let out = cut(&reads, span, 1_000_000).expect("zoomed out: damage outside the range");
+    assert_eq!(out.iter().map(crate::Segment::ordinals).collect::<Vec<_>>(), vec![4000..5000]);
+    let fine = cut(&reads, span, 2000).expect("zoomed in: damage outside the range");
+    assert_eq!(fine.iter().map(crate::Segment::count).sum::<u64>(), 100, "{fine:?}");
+    let over = TickSpan::new(Tick(39_000), Tick(42_000)).expect("a span");
+    assert!(
+        matches!(cut(&reads, over, 1_000_000), Err(StoreError::Damaged(_))),
+        "chunk 3 holds items of the range"
+    );
+}
+
+/// Zoomed in, an overview reads the chunks holding the range's items and no other: named by the fetch.
+#[test]
+fn zoomed_in_an_overview_reads_only_the_ranges_chunks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 300, 6000);
+    let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let reads = fetched_by(&r, |i, copy, own| {
+        fetched.lock().expect("no panic holds it").insert(i);
+        own(i, copy)
+    });
+    // items 2500 to 2599: chunk 8 holds them (2400 to 2699)
+    let span = TickSpan::new(Tick(25_000), Tick(26_000)).expect("a span");
+    let got = cut(&reads, span, 50).expect("segments");
+    assert_eq!(got.iter().map(crate::Segment::count).sum::<u64>(), 100);
+    assert_eq!(fetched.lock().expect("no panic holds it").iter().copied().collect::<Vec<_>>(), vec![8]);
+    // the strict read takes the leaf block's other chunks; inside the range's leaf blocks both agree
+    let strict = r
+        .event_reads(crate::describe::track_def_id(&def()))
+        .expect("reads")
+        .with_checks(ChunkChecks::Strict);
+    assert!(refines(&got, &cut(&strict, span, 50).expect("segments")), "{got:?}");
+}
+
+/// A chunk found damaged outside the range, under an overview's whole end block, cuts that block finer and fails
+/// nothing: the range's count and segments answer at any zoom (probe D1 of the review).
+#[test]
+fn a_damaged_chunk_past_the_range_fails_no_overview() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clean = run_with(root.path(), 256, 20_000);
+    let id = crate::describe::track_def_id(&def());
+    let c = clean.chunks(id)[21];
+    let dir = std::fs::read_dir(root.path())
+        .expect("the root")
+        .filter_map(Result::ok)
+        .next()
+        .expect("a run folder");
+    let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run").events()).expect("pieces");
+    let mut bytes = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
+    bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
+    let reads = r.event_reads(id).expect("reads");
+    assert!(matches!(reads.get(c.first_item + 3), Err(StoreError::Damaged(_))), "chunk 21 found damaged");
+    // items 1000 to 4999; the end block from 4096 reaches past chunk 21 (5376 to 5631)
+    let span = TickSpan::new(Tick(10_000), Tick(50_000)).expect("a span");
+    assert_eq!(reads.count(span).expect("count").items, 4000);
+    for window in [100, 100_000] {
+        let got = cut(&reads, span, window).expect("no damage in the range");
+        let past = got.iter().map(|s| s.ordinals().end).max().expect("segments");
+        assert!(past <= c.first_item, "window {window}: {got:?} reaches the damaged chunk");
+        assert!((1000..5000).all(|o| got.iter().any(|s| s.ordinals().contains(&o))), "window {window}: every item");
+    }
 }
 
 /// The reads of `r`'s track, each chunk fetched by `fetch` (chunk, copy asked for, the reader's own fetch), its
@@ -286,6 +439,43 @@ fn prefix_and_salvage_reads_agree_in_either_order() {
         prefix(&pr);
         let v = table.run(run);
         assert!(v.iter().any(|v| v.first_item == hit && v.verdict == Verdict::Salvaged), "{v:?}");
+    }
+}
+
+/// A summary over a chunk a read found bad takes its items as the salvage gives them, not the writer's leaf nodes or
+/// the blocks merged from them: nodes here that say other flags than the items are left out once the chunk is found
+/// bad, at the leaf level and in the whole blocks above it.
+#[test]
+fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
+    let id = crate::describe::track_def_id(&def());
+    let mut bytes = damage_rule::PIECE.clone();
+    let c = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
+    bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
+    let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+    let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } = r.event_reads(id).expect("reads");
+    // the nodes over chunk 3 lie: every flag set
+    let bad = c.first_item..c.first_item + c.count;
+    let nodes: Vec<LeafNode> = dir
+        .nodes()
+        .into_iter()
+        .map(|n| match n.first_item < bad.end && bad.start < n.first_item + n.items {
+            true => LeafNode { summary: EventSummary { flags: u32::MAX, ..n.summary }, ..n },
+            false => n,
+        })
+        .collect();
+    assert!(
+        nodes.iter().all(|n| bad.contains(&n.first_item) == bad.contains(&(n.first_item + n.items - 1))),
+        "nodes split at chunk edges"
+    );
+    let dir = Arc::new(Directory::build(own_verdicts(track), dir.entries()).with_nodes(|| nodes));
+    let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
+    let reads = EventReads::new(track, dir, fetch, open, salvage).expect("reads");
+    assert_eq!(reads.node(0..4096).expect("node").map(|n| n.flags), Some(u32::MAX), "unread: the nodes answer");
+    reads.get(c.first_item + 5).expect("salvaged").expect("an item");
+    for range in [0..4096, 0..6144, 2048..4096, bad.clone()] {
+        let want = reads.iter_times(range.clone()).map(|t| t.expect("times")).fold(0, |f, t| f | t.flags);
+        let got = reads.node(range.clone()).expect("node").expect("items");
+        assert_eq!(got.flags, want, "{range:?}: the salvaged items, not the nodes over them");
     }
 }
 
@@ -635,10 +825,15 @@ mod damage_rule {
         })
     }
 
+    /// The ticks of items `range`.
+    fn ticks(range: &Range<u64>) -> TickSpan {
+        TickSpan::new(Tick(range.start as i64 * 10), Tick(range.end as i64 * 10)).expect("a span")
+    }
+
     /// Segments over ordinals `range` at `window`, unread counts left out once held to the chunks under each group;
     /// or the damage met.
     fn segments(reads: &EventReads<'_>, range: &Range<u64>, window: u64) -> Result<Vec<Segment>, Damage> {
-        let span = TickSpan::new(Tick(range.start as i64 * 10), Tick(range.end as i64 * 10)).expect("a span");
+        let span = ticks(range);
         let unread = |s: Segment| match s {
             Segment::Group { first, past, count, start, end, flags, unread } => {
                 let under = reads.chunks_in(&(first..past)).len() as u32;
@@ -688,11 +883,64 @@ mod damage_rule {
         }
         match q {
             Query::Node(r) => assert_eq!(answer(reads.node(r.clone())), expect_known(reads, r), "node {r:?}"),
+            // an overview reads only the range's chunks, zoomed in; it says damage exactly when a chunk of the range
+            // is known damaged, and cuts finer a block over a chunk a read found bad
+            Query::Segments(r, w) if reads.checks == ChunkChecks::Overview => {
+                let want = segments(clean, r, *w).expect("clean");
+                let under: Vec<usize> = want.iter().flat_map(|s| reads.chunks_in(&s.ordinals())).collect();
+                let range_chunks = chunks_of(reads, r);
+                // no chunk outside the range is read: those unchecked stay unchecked
+                let unchecked: Vec<usize> = (0..reads.dir.len())
+                    .filter(|ci| !range_chunks.contains(ci) && reads.dir.verdict(*ci) == Verdict::Unverified)
+                    .collect();
+                let got = segments(reads, r, *w);
+                let read: Vec<&usize> = unchecked.iter().filter(|ci| reads.dir.verdict(**ci) != Verdict::Unverified).collect();
+                assert!(read.is_empty(), "segments {r:?} at {w}: chunks {read:?} read outside {range_chunks:?}");
+                let known = range_chunks.clone().find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
+                // a block over a chunk a read found bad is cut finer
+                let found_bad = |ci: &usize| reads.dir.verdict(*ci).is_bad();
+                match (got, known) {
+                    (Ok(got), None) if under.iter().any(found_bad) => {
+                        for g in &got {
+                            let o = g.ordinals();
+                            assert!(
+                                want.iter().any(|s| s.ordinals().start <= o.start && o.end <= s.ordinals().end),
+                                "{g:?} inside {want:?}"
+                            );
+                        }
+                        for o in r.clone() {
+                            assert_eq!(got.iter().filter(|s| s.ordinals().contains(&o)).count(), 1, "item {o} once in {got:?}");
+                        }
+                    }
+                    (Ok(got), None) => assert_eq!(got, want, "segments {r:?} at {w}"),
+                    (Err(d), Some(_)) => assert!(
+                        (0..reads.dir.len())
+                            .any(|ci| reads.dir.entry(ci).is_some_and(|e| e.at == d)
+                                && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
+                        "segments {r:?} at {w}: {d:?} not known damaged"
+                    ),
+                    (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
+                }
+                // after a count, which reads the chunks at the range's ends, both say damage or neither
+                let count = reads.count(ticks(r)).is_err();
+                assert_eq!(segments(reads, r, *w).is_err(), count, "segments {r:?} at {w} and the count");
+            }
             Query::Segments(r, w) => {
                 let got = segments(reads, r, *w);
+                // segments are damaged exactly when the count of their range is, read after them
+                assert_eq!(got.is_err(), reads.count(ticks(r)).is_err(), "segments {r:?} at {w}: {got:?}");
                 let known = chunks_of(reads, r).find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
                 match (got, known) {
-                    (Ok(got), None) => assert_eq!(Ok(got), segments(clean, r, *w), "segments {r:?} at {w}"),
+                    // an overview reads no chunk outside the range: a bad one there cuts nothing finer; strict
+                    // checks read the end leaf blocks, and a bad chunk there only cuts that end finer
+                    (Ok(got), None) => {
+                        let want = segments(clean, r, *w).expect("clean");
+                        let near = chunks_of(reads, &super::leaf_blocks(r)).any(|ci| bad(hurt, ci, mode));
+                        match reads.checks == ChunkChecks::Strict && near {
+                            true => assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}"),
+                            false => assert_eq!(got, want, "segments {r:?} at {w}"),
+                        }
+                    }
                     // a lower bound past the range may meet a bad chunk first: any chunk known damaged
                     (Err(d), Some(_)) => assert!(
                         (0..reads.dir.len())
@@ -704,6 +952,25 @@ mod damage_rule {
                 }
             }
         }
+    }
+
+    /// A chunk before the range that does not read, in the leaf block of the range's start, cuts that end finer than
+    /// on clean bytes, never coarser: its ordinals are unknown to a strict cut, not empty.
+    #[test]
+    fn a_bad_chunk_before_the_range_cuts_its_end_finer() {
+        let hurt = [(5, Hurt::Crc)];
+        let r = reader(&hurt, ReadMode::Prefix);
+        let reads = reads_of(&r, &hurt, ChunkChecks::Strict);
+        let c = reader(&[], ReadMode::Prefix);
+        let clean = reads_of(&c, &[], ChunkChecks::Strict);
+        // chunk 5 holds items 3500 to 4199; the leaf block from 4096 holds the range's start
+        let range = 4200..4400;
+        let (got, want) = (
+            segments(&reads, &range, 2048).expect("no damage in the range"),
+            segments(&clean, &range, 2048).expect("clean"),
+        );
+        assert!(refines(&got, &want), "{got:?} refine {want:?}");
+        assert_ne!(got, want, "the end is cut finer");
     }
 
     proptest! {
@@ -721,7 +988,7 @@ mod damage_rule {
             let r = reader(&hurt, mode);
             let reads = reads_of(&r, &hurt, ChunkChecks::Overview);
             let c = reader(&[], mode);
-            let clean = reads_of(&c, &[], ChunkChecks::Strict);
+            let clean = reads_of(&c, &[], ChunkChecks::Overview);
             for n in 0..queries.len() {
                 for earlier in queries.get(..=n).unwrap_or_default() {
                     ask_known(&reads, &clean, earlier, &hurt, mode);
@@ -764,7 +1031,7 @@ mod damage_rule {
             let checks = if strict { ChunkChecks::Strict } else { ChunkChecks::Overview };
             let reads = t.reads(cache).expect("reads").with_checks(checks);
             let c = reader(&[], ReadMode::Prefix);
-            let clean = reads_of(&c, &[], ChunkChecks::Strict);
+            let clean = reads_of(&c, &[], checks);
             let hurt: Vec<(usize, Hurt)> = hurt.into_iter().map(|ci| (ci, Hurt::Crc)).collect();
             for n in 0..queries.len() {
                 for earlier in queries.get(..=n).unwrap_or_default() {
@@ -803,9 +1070,19 @@ mod damage_rule {
                     }
                     Query::Segments(r, w) => {
                         let got = segments(&reads, r, *w);
+                        prop_assert_eq!(got.is_err(), reads.count(ticks(r)).is_err(), "segments {:?} at {}: {:?}", r, w, got);
                         match damage {
                             Some(_) => prop_assert!(got.is_err(), "segments {:?} at {} over a bad chunk: {:?}", r, w, got),
-                            None => prop_assert_eq!(got, segments(&clean, r, *w), "segments {:?} at {}", r, w),
+                            None => {
+                                let (got, want) = (got.expect("no bad chunk in the range"), segments(&clean, r, *w).expect("clean"));
+                                // a bad chunk in a leaf block at an end, outside the range, only cuts that end finer
+                                let near = chunks_of(&reads, &super::leaf_blocks(r)).any(|ci| bad(&hurt, ci, mode));
+                                if near {
+                                    prop_assert!(refines(&got, &want), "segments {:?} at {}: {:?} refine {:?}", r, w, got, want);
+                                } else {
+                                    prop_assert_eq!(got, want, "segments {:?} at {}", r, w);
+                                }
+                            }
                         }
                     }
                 }
@@ -1135,7 +1412,14 @@ mod every_shape {
                     let b = reach.clone().find(|ci| hurt.bad(*ci, salvage));
                     prop_assert!(b.is_none(), "{:?}: answered over bad chunk {:?} with {:?}", q, b, reads.checks);
                 }
-                if reach.clone().all(|ci| !hurt.touched(ci)) {
+                // a strict cut reads the leaf blocks at a range's ends: a bad chunk there outside the range cuts finer;
+                // an overview's whole blocks reach past the range, and one over a chunk found bad is cut finer
+                let near = match q {
+                    Shape::Segments(rg, _) if reads.checks == ChunkChecks::Strict => reads.chunks_in(&super::leaf_blocks(rg)),
+                    Shape::Segments(..) => 0..dir.len(),
+                    _ => reach.clone(),
+                };
+                if near.clone().all(|ci| !hurt.touched(ci)) {
                     prop_assert_eq!(got, &clean(), "{:?}: the clean run's answer", q);
                 }
             }
@@ -1218,7 +1502,7 @@ mod every_shape {
             let later = std::cell::OnceCell::new();
             let later_reads = std::cell::OnceCell::new();
             let clean_r = clean_reader();
-            let clean = clean_r.event_reads(id).expect("reads").with_checks(ChunkChecks::Strict);
+            let clean = clean_r.event_reads(id).expect("reads").with_checks(checks);
             let mut said = Said::default();
             for (who, q) in &steps {
                 let (r, rd) = match who {
@@ -1262,7 +1546,7 @@ mod every_shape {
                 std::fs::write(&path, bytes).expect("the piece");
             }
             let clean_r = clean_reader();
-            let clean = clean_r.event_reads(id).expect("reads").with_checks(ChunkChecks::Strict);
+            let clean = clean_r.event_reads(id).expect("reads").with_checks(checks);
             let mut said = Said::default();
             let snap_reads = t.reads(Arc::clone(store.cache())).expect("reads").with_checks(checks);
             for q in &before {

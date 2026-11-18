@@ -10,6 +10,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventReads::pieces_taken`, `EventReads::checks` and `Segments::visits` count and show what summaries and cuts take (CORE-81).
+
+### Changed
+
+- `EventReads::segments` cuts on ordinal-aligned blocks and answers zoomed out from block summaries, reading no chunk (CORE-81).
+- Segments are often narrower than the window; strict end segments are clipped to the range (CORE-81).
+- Overview segments zoomed out read no chunk: whole blocks, the end ones reaching past the range (CORE-81).
+- Overview segments zoomed in read only the range's chunks, items reaching in included, and cut like strict (CORE-81).
+- Breaking: `Segment::flags` returns `Option<u32>`; new `Segment::Entries` gives unread chunks without leaf nodes (CORE-81).
+- Segments find the items reaching into the range lazily, without collecting them first (CORE-81).
+- `EventReads::node` takes summaries of aligned blocks: at most two per size, not every leaf node (CORE-81).
+
 ## [0.12.19] - 2026-11-19
 
 ### Added
