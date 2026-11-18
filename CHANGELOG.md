@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.11] - 2026-11-18
+
 ### Added
 
 - `eventfull-gallery` (`just gallery`): the new UI elements live in a native window, under theme, orientation and scale switches (TL-63).
