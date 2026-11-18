@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.16] - 2026-11-18
+
 ### Added
 
 - `EventReads::residency` and `SeriesReads::residency`: per column, chunks in RAM, on disk, unread or damaged (CORE-80).
