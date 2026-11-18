@@ -65,9 +65,6 @@ fn def(shape: SampleShape, summaries: bool) -> TrackDefOwned {
             }),
             media: None,
         }),
-        parent: None,
-        context: vec![],
-        entity_key: None,
     }
 }
 

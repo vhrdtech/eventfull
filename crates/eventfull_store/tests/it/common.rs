@@ -47,9 +47,6 @@ pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef)
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(kind),
-        parent: None,
-        context: vec![],
-        entity_key: None,
     }
 }
 
