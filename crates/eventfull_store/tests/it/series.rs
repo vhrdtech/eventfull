@@ -307,6 +307,33 @@ fn a_gap_writes_no_puts_of_the_series() {
     assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.stretches().len(), grids);
 }
 
+/// A restart at another scale is one new stretch; a gap then a rescale would leave one without samples.
+#[test]
+fn a_restart_at_a_new_scale_is_one_stretch() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 7, RunOptions::deterministic());
+    let def = voltage();
+    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.push_samples(10, &wave_i32(300, 1)).expect("millivolts");
+    w.series_restart(10, Tick(V_GAP), Magnitude::pow10(-6)).expect("restart");
+    w.push_samples(10, &wave_i32(200, 2)).expect("microvolts");
+    let refused = w.series_gap(10, Tick(2 * V_GAP)).and_then(|()| w.series_rescale(10, Magnitude::pow10(-3)));
+    assert!(matches!(refused, Err(StoreError::Refused(Refused::BadItem { .. }))), "{refused:?}");
+    let done = w.finish().expect("finish");
+    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
+    assert!(errors.is_empty(), "{errors:?}");
+    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+    assert_eq!(
+        stretches,
+        [
+            (0, 300, SeriesGrid::start(0, 0, Magnitude::pow10(-3))),
+            (300, 500, SeriesGrid::start(300, V_GAP, Magnitude::pow10(-6)))
+        ]
+    );
+    assert!(timeline.gap_before(1));
+}
+
 #[test]
 fn series_chunks_stay_within_a_block() {
     let root = tempfile::tempdir().expect("scratch");

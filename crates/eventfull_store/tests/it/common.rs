@@ -248,6 +248,10 @@ impl<R: Finish> W<R> {
         self.se(track)?.gap(tick)
     }
 
+    pub fn series_restart(&mut self, track: u32, tick: Tick, scale: Magnitude) -> Result<(), eventfull_store::StoreError> {
+        self.se(track)?.restart(tick, scale)
+    }
+
     pub fn series_rescale(&mut self, track: u32, scale: Magnitude) -> Result<(), eventfull_store::StoreError> {
         self.se(track)?.rescale(scale)
     }

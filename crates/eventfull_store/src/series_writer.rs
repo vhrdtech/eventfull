@@ -484,6 +484,15 @@ impl SeriesWriter {
         self.t().new_grid(&shared, |g, next| SeriesGrid::start(next, tick.0, g.scale))
     }
 
+    /// Start a new stretch after a gap or a restart at another scale: the next sample is at `tick`, on a new grid,
+    /// each stored number worth `scale` (a device restarted in another range). [Self::gap] then [Self::rescale]
+    /// would leave the stretch between them without a sample, which is refused.
+    pub fn restart(&mut self, tick: Tick, scale: Magnitude) -> Result<(), StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        self.t().new_grid(&shared, |_, next| SeriesGrid::start(next, tick.0, scale))
+    }
+
     /// Change the scale from the next sample on, keeping the time grid: what a stored number is worth in the sample
     /// type's unit (a prefix change of an autoranging device).
     pub fn rescale(&mut self, scale: Magnitude) -> Result<(), StoreError> {
