@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.14] - 2026-11-18
+
 ### Added
 
 - `SeriesReads` and `ChainReader::series_reads`: a series track's samples, summaries and `verify` by chunk verdicts (CORE-79).
