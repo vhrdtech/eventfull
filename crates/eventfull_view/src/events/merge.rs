@@ -21,11 +21,15 @@ pub(super) struct Merged {
     past: u64,
     count: u64,
     pub(super) flags: u32,
+    /// Whether every segment taken in said its flags: a chunk known from its directory alone does not.
+    flags_known: bool,
     /// The indices of the row's segments it took in, first to last; those of the other pass among them are not its.
     pub(super) leaves: Range<usize>,
     /// The ordinal of an item alone.
     pub(super) single: Option<u64>,
     exact: bool,
+    /// Whether its count holds items outside the window: a whole block the store gave zoomed out.
+    beyond: bool,
     error: bool,
 }
 
@@ -34,8 +38,8 @@ impl Merged {
         self.single.is_none() || self.a1 - self.a0 < MERGE_NARROW_PX
     }
 
-    fn of(s: &Segment, at: usize, along: &dyn Fn(i64) -> f64, error: bool) -> Merged {
-        let (a0, a1) = (along(s.start()), along(s.end()));
+    fn of(s: &Segment, at: usize, view: &View<'_>, error: bool) -> Merged {
+        let (a0, a1) = ((view.along)(s.start()), (view.along)(s.end()));
         let ords = s.ordinals();
         let single = match s {
             Segment::Single { ordinal, .. } => Some(*ordinal),
@@ -51,10 +55,13 @@ impl Merged {
             // an error mark counts the errors it knows: none of a store group's, whose items the normal pass counts
             count: if error && single.is_none() { 0 } else { s.count() },
             flags: s.flags().unwrap_or(0),
+            flags_known: s.flags().is_some(),
             leaves: at..at + 1,
             single,
             // a store group holding an error also holds normal items: its errors are not counted
             exact: !(error && single.is_none()),
+            // items starting past the window, or a group's items starting before it, which do not all reach in
+            beyond: single.is_none() && (ords.end > view.ordinals.end || ords.start < view.ordinals.start),
             error,
         }
     }
@@ -71,22 +78,38 @@ impl Merged {
         self.past = self.past.max(n.past);
         self.count += n.count;
         self.flags |= n.flags;
+        self.flags_known &= n.flags_known;
         self.leaves.end = n.leaves.end;
         self.single = None;
         self.exact &= n.exact;
+        self.beyond |= n.beyond;
         true
     }
 }
 
 /// Whether `s` belongs to the normal pass: all but an error alone. A group holding an error is in both passes: its
-/// items count in the normal glyph and the error's mark is drawn on top of it.
+/// items count in the normal glyph and the error's mark is drawn on top of it. A chunk whose flags are unknown is
+/// normal.
 pub(super) fn normal(s: &Segment, masks: FlagMasks) -> bool {
-    matches!(s, Segment::Group { .. }) || s.flags().unwrap_or(0) & masks.error == 0
+    !matches!(s, Segment::Single { .. }) || !error(s, masks)
+}
+
+/// Whether the flags of `s` hold an error; unknown flags hold none.
+pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
+    s.flags().is_some_and(|f| f & masks.error != 0)
+}
+
+/// Where a row's segments are drawn, and which items start in its window.
+pub(super) struct View<'a> {
+    /// A tick along the axis, clamped to the row.
+    pub along: &'a dyn Fn(i64) -> f64,
+    /// The ordinals of the items starting in the window.
+    pub ordinals: Range<u64>,
 }
 
 /// The segments of a row merged in two passes, normal items and errors, each in along order; segments from
 /// `errors_only` on go to the errors' pass alone.
-pub(super) fn passes(leaves: &[Segment], errors_only: usize, along: &dyn Fn(i64) -> f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
+pub(super) fn passes(leaves: &[Segment], errors_only: usize, view: &View<'_>, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
     let mut normal: Vec<Merged> = Vec::new();
     let mut errors: Vec<Merged> = Vec::new();
     let push = |pass: &mut Vec<Merged>, m: Merged| {
@@ -95,11 +118,11 @@ pub(super) fn passes(leaves: &[Segment], errors_only: usize, along: &dyn Fn(i64)
         }
     };
     for (at, s) in leaves.iter().enumerate() {
-        if s.flags().unwrap_or(0) & masks.error != 0 {
-            push(&mut errors, Merged::of(s, at, along, true));
+        if error(s, masks) {
+            push(&mut errors, Merged::of(s, at, view, true));
         }
         if at < errors_only && self::normal(s, masks) {
-            push(&mut normal, Merged::of(s, at, along, false));
+            push(&mut normal, Merged::of(s, at, view, false));
         }
     }
     (normal, errors)
@@ -132,7 +155,13 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
                 GroupGlyph::Hatched => GroupShape::Hatched,
             }
         };
-        let g = GroupMark { shape, level: level(m.count), bins: Vec::new(), exact: m.exact };
+        let g = GroupMark {
+            shape,
+            level: level(m.count),
+            bins: Vec::new(),
+            exact: m.exact,
+            beyond: m.beyond,
+        };
         (m.a0, m.a0 + w, Glyph::Group(g))
     };
     Mark {
@@ -143,8 +172,84 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
         ordinals: m.first..m.past,
         count: m.count,
         flags: m.flags,
+        flags_known: m.flags_known,
         severity,
         category: if m.single.is_some() { category } else { None },
         glyph,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_store::Segment;
+
+    use super::{View, passes};
+    use crate::events::FlagMasks;
+
+    const MASKS: FlagMasks = FlagMasks { error: 1, warning: 2 };
+
+    /// A chunk known from its directory alone has no flags: it merges into the normal pass, never the errors', and
+    /// the glyph it joins says its flags are not all known.
+    #[test]
+    fn a_chunk_without_flags_is_normal_and_unknown() {
+        let leaves = [
+            Segment::Group {
+                first: 0,
+                past: 10,
+                count: 10,
+                start: 0,
+                end: 9,
+                flags: 1,
+                unread: 0,
+            },
+            Segment::Entries { first: 10, past: 20, count: 10, start: 10, end: 19, unread: 1 },
+            Segment::Single { ordinal: 20, start: 100, end: 100, flags: 0 },
+        ];
+        #[expect(clippy::cast_precision_loss, reason = "small test ticks")]
+        let along = |t: i64| t as f64;
+        let view = View { along: &along, ordinals: 0..21 };
+        let (normal, errors) = passes(&leaves, leaves.len(), &view, MASKS);
+        assert_eq!(normal.len(), 2, "{normal:?}");
+        let joined = normal.first().expect("the merged groups");
+        assert_eq!(joined.leaves, 0..2, "{joined:?}");
+        assert!(!joined.flags_known, "{joined:?}");
+        assert!(normal.get(1).is_some_and(|m| m.flags_known), "{normal:?}");
+        assert_eq!(errors.len(), 1, "the group's error alone: {errors:?}");
+        assert!(errors.iter().all(|m| m.leaves == (0..1)), "{errors:?}");
+    }
+
+    /// A group holding items that start outside the window is marked beyond it; an item alone reaching in is not.
+    #[test]
+    fn a_group_past_the_window_is_marked() {
+        let leaves = [
+            Segment::Single { ordinal: 3, start: 0, end: 50, flags: 0 },
+            Segment::Group {
+                first: 4,
+                past: 30,
+                count: 26,
+                start: 40,
+                end: 60,
+                flags: 0,
+                unread: 0,
+            },
+            Segment::Group {
+                first: 100,
+                past: 140,
+                count: 40,
+                start: 200,
+                end: 400,
+                flags: 0,
+                unread: 0,
+            },
+        ];
+        #[expect(clippy::cast_precision_loss, reason = "small test ticks")]
+        let along = |t: i64| t as f64;
+        let view = View { along: &along, ordinals: 10..120 };
+        let (normal, _) = passes(&leaves, leaves.len(), &view, MASKS);
+        let beyond: Vec<bool> = normal.iter().map(|m| m.beyond).collect();
+        assert_eq!(beyond, [true, true], "{normal:?}");
+        let inside = View { along: &along, ordinals: 3..140 };
+        let (normal, _) = passes(&leaves, leaves.len(), &inside, MASKS);
+        assert!(normal.iter().all(|m| !m.beyond), "{normal:?}");
     }
 }

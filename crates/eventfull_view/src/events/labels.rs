@@ -48,6 +48,27 @@ pub fn count_texts(count: u64) -> Vec<String> {
     v
 }
 
+/// A group's count texts, longest first, marked: "~" when the count holds items outside the window ("~×290 857");
+/// "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?").
+pub fn group_texts(count: u64, beyond: bool, flags_known: bool) -> Vec<String> {
+    let mut v = count_texts(count);
+    if beyond {
+        for t in &mut v {
+            if !t.starts_with('~') {
+                t.insert(0, '~');
+            }
+        }
+    }
+    if flags_known {
+        return v;
+    }
+    let mut out = Vec::with_capacity(v.len() + 2);
+    out.extend(v.first().map(|t| format!("{t} \u{b7} flags unread")));
+    out.extend(v.iter().map(|t| format!("{t} ?")));
+    out.push("?".to_owned());
+    out
+}
+
 /// An error mark's texts, longest first, from the names of the error bits in its flags. Where its items were read
 /// (`exact`), with their count: "3 errors · CRC, form", "3 errors", "3 err", "3". Else the kinds without a number:
 /// "CRC, form", "2 kinds", "!"; "errors", "err", "!" when no bit has a name.
@@ -214,7 +235,7 @@ fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<S
         Glyph::Group(g) if m.severity == Severity::Error => {
             (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
         }
-        Glyph::Group(_) => (count_texts(m.count), LabelKind::Count),
+        Glyph::Group(g) => (group_texts(m.count, g.beyond, m.flags_known), LabelKind::Count),
         _ if room() => ((input.look)(m.ordinals.start, m.flags), LabelKind::Item),
         _ => (Vec::new(), LabelKind::Item),
     }

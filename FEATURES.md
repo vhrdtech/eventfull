@@ -916,12 +916,12 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the length, and the sample is the longest label of windows across the boundaries of every rung up to
   `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
   (`the_labelled_level_holds_while_panning`).
-- 🐛 **TL-65 event-row-cost**: an event row of 10 M items misses its 2 ms budget for 2000 points zoomed out
-  (`eventfull_benchmarks event-row`, 18 Nov 2026: whole run 1.3 to 1.5 s, 1/100 of it 250 to 420 ms; 1/10 000 and
-  closer under 1 ms). Two causes. The view read every store group holding an error again, so 500 errors took the
-  row's whole read budget of `SEGMENTS_PER_PX_MAX`: fixed, a frame makes one segments read and finds errors from the
-  groups' flags. Left: `EventReads::segments` bisects with `node` calls that walk items, about 240 us a segment where
-  most groups' last item ends past the window; the row now costs what that one call costs (whole run 450 to 510 ms).
+- ✅ **TL-65 event-row-cost**: an event row of 10 M items holds its 2 ms budget for 2000 points at every zoom
+  (`eventfull_benchmarks event-row`, 19 Nov 2026: worst median 1.65 ms, the whole run 1.3 to 1.4 ms, 1/100 of it 1.3
+  to 1.7 ms; 18 Nov: 1.3 to 1.5 s). A frame makes one segments read and finds errors from the groups' flags. The
+  store's overview segments read no chunk zoomed out: whole blocks of `LEAF_ITEMS` or more, the end ones clipped to
+  the row and counted whole, their count marked "~" (`GroupMark::beyond`); a chunk known from its directory alone is
+  hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

@@ -30,7 +30,7 @@ use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 
 use crate::axis::{Orientation, TimeAxis};
 
-pub use labels::{count_texts, error_texts, group_digits};
+pub use labels::{count_texts, error_texts, group_digits, group_texts};
 
 /// Neighbours merge when the gap between them is under this, in points.
 pub const MERGE_GAP_PX: f64 = 3.0;
@@ -253,6 +253,9 @@ pub struct GroupMark {
     /// Whether the count is known: a store group holding an error also holds normal items, and its errors are not
     /// counted.
     pub exact: bool,
+    /// Whether its count holds items outside the window: zoomed out the store gives whole blocks, the ends reaching
+    /// past the window, each counted whole. Its label is marked "~".
+    pub beyond: bool,
 }
 
 /// How a merged group is drawn.
@@ -298,8 +301,11 @@ pub struct Mark {
     /// Items it stands for; an error mark counts only the errors it knows of, none of a store group holding one,
     /// whose items the normal glyph under it counts.
     pub count: u64,
-    /// Its items' flags, ORed.
+    /// Its items' flags, ORed; of those whose flags are known.
     pub flags: u32,
+    /// Whether every item's flags are known: a chunk the store gives from its directory alone, unread
+    /// ([eventfull_store::Segment::Entries]), has none, and is drawn without them.
+    pub flags_known: bool,
     /// The worst of them.
     pub severity: Severity,
     /// The colour category its flags hold ([FlagTable::with_category]), for an item alone.
@@ -437,11 +443,15 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
     )]
     let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
     let (mut leaves, stopped) = read::row(reads, range, window, budget)?;
+    let view = merge::View {
+        along: &along,
+        ordinals: reads.lower_bound(lo.0)?..reads.lower_bound(hi.0.saturating_add(1))?,
+    };
     let read = leaves.len();
     if let Some(s) = &stopped {
         leaves.extend(read::errors_past(reads, s.ordinals().start, hi.0, input.flags.masks())?);
     }
-    let (normal, errors) = merge::passes(&leaves, read, &along, input.flags.masks());
+    let (normal, errors) = merge::passes(&leaves, read, &view, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
         marks.push(merge::mark(m, input.flags.category(m.flags), input));

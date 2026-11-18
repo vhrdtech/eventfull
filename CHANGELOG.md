@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Event row: the decoder gives labels only, asked where a label fits; colour categories come from flag bits (TL-43).
+- Event row on the store's overview segments: end blocks clipped, counted whole with "~"; unread flags hatched, "?" (TL-65).
 
 ### Fixed
 

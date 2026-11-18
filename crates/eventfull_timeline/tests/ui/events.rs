@@ -15,7 +15,7 @@ use eventfull_samples::can::{
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler};
-use eventfull_view::events::{CategoryBits, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::events::{CategoryBits, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -66,7 +66,7 @@ fn panel(
     o: Orientation,
     origin: egui::Pos2,
     (run, start_s, span_s): (&EventsRun, f64, f64),
-    glyph: GroupGlyph,
+    (glyph, unread): (GroupGlyph, bool),
 ) -> EventRow {
     let thick = ruler::thickness(theme, RulerStyle::Compact, o);
     let (row_px, head_px) = match o {
@@ -126,9 +126,25 @@ fn panel(
         line_px: events::line_px(theme),
         look: &look,
     };
-    let row = eventfull_view::events::layout(&reads, &input).expect("a row");
+    let mut row = eventfull_view::events::layout(&reads, &input).expect("a row");
+    if unread {
+        flags_unread(&mut row);
+    }
     events::paint(p, body, o, theme, &row);
     row
+}
+
+/// `row` as if the store had given each of its groups from a chunk's directory entry alone, flags unknown: a sample
+/// run always reads its item tree, so the store gives none such ([eventfull_store::Segment::Entries]).
+fn flags_unread(row: &mut EventRow) {
+    let (normal, _) = row.marks.split_at_mut(row.errors_from);
+    for m in normal.iter_mut().filter(|m| matches!(m.glyph, Glyph::Group(_))) {
+        m.flags_known = false;
+        let texts = count_texts(m.count);
+        for l in row.labels.iter_mut().filter(|l| l.kind == LabelKind::Count && texts.contains(&l.text)) {
+            l.text = format!("{} ?", l.text);
+        }
+    }
 }
 
 /// Each panel's thickness across, with its caption.
@@ -165,7 +181,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     for (k, z) in frame2_zooms(2).iter().enumerate() {
         let origin = caption(&p, theme, o, k, &format!("Zoom {}", k + 1));
-        let row = panel(&p, theme, o, origin, (frame2(), z.start_s, z.span_s), GroupGlyph::Histogram);
+        let row = panel(&p, theme, o, origin, (frame2(), z.start_s, z.span_s), (GroupGlyph::Histogram, false));
         assert!(row.truncated_at.is_none(), "zoom {}: read whole", k + 1);
     }
 }
@@ -180,7 +196,21 @@ fn glyphs(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), glyph);
+        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false));
+    }
+}
+
+/// The group glyph board with every group's flags unread, in the three glyphs: hatched as unknown, "?" by the count.
+fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
+    let Some(p) = background(ui, theme) else { return };
+    let boards = [
+        (GroupGlyph::Histogram, "A flags unread"),
+        (GroupGlyph::Block, "B flags unread"),
+        (GroupGlyph::Hatched, "C flags unread"),
+    ];
+    for (k, (glyph, text)) in boards.into_iter().enumerate() {
+        let origin = caption(&p, theme, o, k, text);
+        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true));
     }
 }
 
@@ -229,6 +259,20 @@ fn frame2_zooms_v_dark() {
 #[test]
 fn frame2_glyphs_h_light() {
     glyphs_board(Theme::LIGHT, Orientation::Horizontal, "frame2_glyphs_h_light");
+}
+
+#[test]
+fn frame2_unread_flags_h_light() {
+    snapshot("frame2_unread_flags_h_light", extent(&Theme::LIGHT, Orientation::Horizontal, 3), |ui| {
+        unread(ui, &Theme::LIGHT, Orientation::Horizontal);
+    });
+}
+
+#[test]
+fn frame2_unread_flags_v_dark() {
+    snapshot("frame2_unread_flags_v_dark", extent(&Theme::DARK, Orientation::Vertical, 3), |ui| {
+        unread(ui, &Theme::DARK, Orientation::Vertical);
+    });
 }
 
 #[test]

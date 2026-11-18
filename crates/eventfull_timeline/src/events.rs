@@ -137,6 +137,16 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
     if m.severity == Severity::Warning {
         painter.rect_filled(f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), CornerRadius::ZERO, theme.colors.warn);
     }
+    // items whose flags were not read may hold errors: hatched as unknown, as the row past its read bound is
+    if !m.flags_known {
+        hatch(painter, r, theme.colors.ink4);
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(1),
+            Stroke::new(theme.sizes.hairline_px, theme.colors.ink4),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 /// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a

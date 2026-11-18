@@ -154,7 +154,16 @@ impl Panel {
             Some(Err(e)) => format!("refused: {e}"),
             Some(Ok(r)) => {
                 let stop = r.truncated_at.map_or_else(String::new, |a| format!(" · stopped at {a:.0} pt"));
-                format!("{} marks · {} labels · {} segments read{stop}", r.marks.len(), r.labels.len(), r.segments_read)
+                let unread = match r.marks.iter().filter(|m| !m.flags_known).count() {
+                    0 => String::new(),
+                    n => format!(" · {n} with flags unread"),
+                };
+                format!(
+                    "{} marks{unread} · {} labels · {} segments read{stop}",
+                    r.marks.len(),
+                    r.labels.len(),
+                    r.segments_read
+                )
             }
         };
         format!("{} · {window} · {row}", self.name)

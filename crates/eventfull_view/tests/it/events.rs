@@ -8,7 +8,7 @@ use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
     self, CategoryBits, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, LabelKind, Mark,
-    SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits,
+    SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -124,6 +124,23 @@ fn count_label_texts() {
     assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
     assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
     assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
+    assert_eq!(group_texts(23_430, false, true), count_texts(23_430), "a count of the window");
+    assert_eq!(
+        group_texts(290_857, true, true),
+        ["~×290\u{202F}857", "~290\u{202F}857", "~291k"],
+        "a whole block reaching past the window"
+    );
+    assert_eq!(
+        group_texts(4_096, false, false),
+        [
+            "×4\u{202F}096 \u{b7} flags unread",
+            "×4\u{202F}096 ?",
+            "4\u{202F}096 ?",
+            "~4.1k ?",
+            "?"
+        ],
+        "a chunk whose flags were not read"
+    );
 }
 
 /// Frame 2, zoom 1, 2 min visible: the two busy stretches as two groups with warnings ORed in, the 35 heartbeats
@@ -543,4 +560,86 @@ fn an_error_past_the_read_bound_is_marked() {
         );
     }
     assert!(r.labels.iter().any(|l| l.severity == Severity::Error && l.text.contains("fault")), "{}", show(&r));
+}
+
+/// Zoomed out, the store gives whole blocks of [LEAF_ITEMS] or more, the first and the last reaching past the window:
+/// the row clips them to its length and counts each block whole, so the counts never drop an item that starts in view,
+/// and a group counting items outside the window says so: "~".
+/// Over random pans and zooms of a busy bus of [BUSY_ITEMS] frames, from one leaf block a point to a few hundred
+/// items a point.
+#[test]
+fn zoomed_out_end_blocks_are_clipped_and_counted_whole() {
+    let run = busy();
+    let reads = run.reads().expect("reads");
+    let end_s = reads.get(run.len() - 1).expect("a read").expect("the last item").start as f64 / 1e9;
+    let flags = can();
+    let mut rng = eventfull_datagen::Rng::new(8);
+    let mut marked = 0;
+    for k in 0..60 {
+        let span = end_s * (0.05 + 0.95 * rng.unit());
+        let start = rng.unit() * (end_s - span);
+        let len = 150.0 + 1000.0 * rng.unit();
+        let o = if k % 2 == 0 {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        };
+        let a = axis(run.clock(), start, span, len);
+        let r = row(run, &a, o, ROW_PX, GroupGlyph::Histogram, &flags);
+        let at = format!("{start} s + {span} s over {len:.0} {o:?}");
+        for m in r.marks.iter().filter(|m| matches!(m.glyph, Glyph::Group(_) | Glyph::Span)) {
+            assert!(m.along0 >= 0.0, "{at}: {m:?}");
+            assert!(m.along1 <= len.max(m.along0 + events::GROUP_MIN_PX), "{at}: {m:?}");
+        }
+        let anchor = a.anchor();
+        let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Floor).expect("a tick");
+        let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Ceil).expect("a tick");
+        let range = eventfull_time::TickSpan::new(lo, hi).expect("a span");
+        let starting = reads.lower_bound(hi.0 + 1).expect("a bound") - reads.lower_bound(lo.0).expect("a bound");
+        let reaching = reads
+            .segments(range, 0)
+            .expect("segments")
+            .map(|s| s.expect("a segment"))
+            .filter(|s| s.start() < lo.0)
+            .count();
+        let counted: u64 = r.marks.iter().map(|m| m.count).sum();
+        let (first, past) = (reads.lower_bound(lo.0).expect("a bound"), reads.lower_bound(hi.0 + 1).expect("a bound"));
+        for m in &r.marks {
+            let Glyph::Group(g) = &m.glyph else { continue };
+            // an item alone before the window reaches into it; one starting after the window is outside it
+            if m.severity != Severity::Error
+                && (m.ordinals.end > past || m.count > m.ordinals.end.min(past) - m.ordinals.start.max(first) + reaching as u64)
+            {
+                assert!(g.beyond, "{at}: a group past the window: {m:?}");
+            }
+        }
+        // a group counted whole past the window is never labelled with a bare count
+        for m in r.marks.iter().filter(|m| matches!(&m.glyph, Glyph::Group(g) if g.beyond)) {
+            let bare: Vec<String> = count_texts(m.count).into_iter().filter(|t| !t.starts_with('~')).collect();
+            assert!(!r.labels.iter().any(|l| bare.contains(&l.text)), "{at}: {m:?}");
+            let texts = group_texts(m.count, true, m.flags_known);
+            marked += r.labels.iter().filter(|l| texts.contains(&l.text)).count();
+        }
+        assert!(counted >= starting, "{at}: {counted} counted, {starting} start in view");
+        if counted > starting + reaching as u64 {
+            assert!(
+                r.marks.iter().any(|m| matches!(&m.glyph, Glyph::Group(g) if g.beyond)),
+                "{at}: {counted} counted, {starting} start in view"
+            );
+        }
+    }
+    assert!(marked > 0, "some whole end block labelled");
+}
+
+/// Frames of the busy bus [busy] writes.
+const BUSY_ITEMS: usize = 1_000_000;
+
+/// A busy CAN bus of [BUSY_ITEMS] frames, as the event-row bench writes it but without errors, whose labels would win
+/// the room of the counts.
+fn busy() -> &'static EventsRun {
+    static RUN: OnceLock<EventsRun> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let frames = eventfull_datagen::can::busy(10, 0.002, 12.0, 0.0).take(BUSY_ITEMS);
+        eventfull_samples::can::stream(frames.map(|f| eventfull_samples::can::item(&f))).expect("the busy run")
+    })
 }
