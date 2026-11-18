@@ -129,6 +129,7 @@ impl ViewContext {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
+        // spirit-level: allow(lock-unwrap) the context's only lock, taken here alone; a poisoned lock panics by policy
         self.inner.lock().expect("a view context's lock is never held across a panic")
     }
 }
