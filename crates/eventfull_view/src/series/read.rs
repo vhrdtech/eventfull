@@ -28,7 +28,7 @@ fn steps_floor(period: Ratio64, t0: i64, t: i64) -> Option<i64> {
 }
 
 /// The index of the sample of `s` at or before tick `t`, held to the stretch.
-fn index_at(s: &SeriesStretch, period: Ratio64, t: i64) -> u64 {
+pub(super) fn index_at(s: &SeriesStretch, period: Ratio64, t: i64) -> u64 {
     let Some(k) = steps_floor(period, s.grid.grid_tick, t) else {
         return if t < s.grid.grid_tick { s.first_item } else { last(s) };
     };

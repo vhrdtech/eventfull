@@ -8,7 +8,7 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 use eventfull_view::Orientation;
-use eventfull_view::series::{EdgeMark, Envelope, Off, SeriesRow, Trace, ValueMap};
+use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Envelope, Off, SeriesRow, Trace, ValueMap};
 
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Theme};
@@ -36,6 +36,8 @@ const NO_DATA_ROOM_PX: f32 = 12.0;
 /// An edge mark's bar: its thickness inward from the lane's edge and its least length, in points.
 const EDGE_MARK_PX: f32 = 3.0;
 const EDGE_MARK_MIN_PX: f64 = 3.0;
+/// Between the cursor's line and its values, in points.
+const CURSOR_TEXT_GAP_PX: f32 = 4.0;
 /// Between an edge mark's bar and its text, and between its text and the next mark, in points.
 const EDGE_TEXT_GAP_PX: f32 = 2.0;
 
@@ -111,6 +113,9 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
         } - 2.0 * PILL_INSET_PX;
         pill(&painter, &f, theme, w.along, &w.texts, room);
     }
+    if let Some(c) = &row.cursor {
+        cursor_value(&painter, &f, theme, row, c);
+    }
     if let Some(at) = row.truncated_at {
         painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);
     }
@@ -183,6 +188,49 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &E
         (Orientation::Vertical, false) => at - vec2(size.x, 0.0),
     };
     painter.galley(top_left, text, colour);
+}
+
+/// The cursor's line across the row and, beside it at the top of each lane, its channels' values in their colours,
+/// one under the other: on the side with more room, the line dashed where the cursor lies between two samples.
+fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, c: &CursorValue) {
+    let thick = f.thick();
+    let (a, b) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
+    match c.at {
+        CursorSample::Exact(_) => {
+            painter.line_segment([a, b], Stroke::new(1.0, theme.colors.accent));
+        }
+        CursorSample::Between(..) | CursorSample::NoData => dashed(painter, a, b, theme.colors.accent),
+    }
+    let after = c.along <= f.len() / 2.0;
+    for l in &row.lanes {
+        // one value under the other on screen: across a horizontal row, along a vertical one
+        let (mut across, mut down) = (l.across0 as f32 + PILL_INSET_PX, 0.0_f32);
+        for ch in l.channels.clone() {
+            let Some(text) = c.texts.get(ch) else { continue };
+            let colour = if c.at == CursorSample::NoData {
+                theme.colors.ink3
+            } else {
+                colour(theme, ch)
+            };
+            let g = painter.layout_no_wrap(text.clone(), theme.tick_font(), colour);
+            let size = g.size();
+            let gap = f64::from(CURSOR_TEXT_GAP_PX);
+            let at = f.pt(if after { c.along + gap } else { c.along - gap }, across) + vec2(0.0, down);
+            // after the line along the axis, or before it
+            let top_left = match (f.o, after) {
+                (_, true) => at,
+                (Orientation::Horizontal, false) => at - vec2(size.x, 0.0),
+                (Orientation::Vertical, false) => at - vec2(0.0, size.y),
+            };
+            let r = Rect::from_min_size(top_left, size).expand(1.0);
+            painter.rect_filled(r, CornerRadius::same(2), theme.colors.bg);
+            painter.galley(top_left, g, colour);
+            match f.o {
+                Orientation::Horizontal => across += size.y,
+                Orientation::Vertical => down += if after { size.y } else { -size.y },
+            }
+        }
+    }
 }
 
 fn across(map: &ValueMap, v: f64) -> f32 {

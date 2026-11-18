@@ -6,6 +6,7 @@ use egui::{Modifiers, Pos2, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_gallery::{Orientation, Settings};
 
+use crate::panel::click;
 use crate::{WINDOW, gallery};
 
 type H = egui_kittest::Harness<'static, eventfull_gallery::Gallery>;
@@ -75,15 +76,6 @@ fn drag(h: &mut H, from: Pos2, to: Pos2, modifiers: Modifiers) {
         h.run();
     }
     button(h, to, false, Modifiers::NONE);
-    h.run_steps(3);
-}
-
-fn click(h: &mut H, at: Pos2) {
-    h.hover_at(at);
-    h.run();
-    h.drag_at(at);
-    h.run();
-    h.drop_at(at);
     h.run_steps(3);
 }
 

@@ -7,11 +7,12 @@ use eventfull_datagen::series::Stretch;
 use eventfull_samples::series::{GROWING_HALF, SeriesRun, frame4_mic_run, frame4_phase_run, growing_count, stretches_run};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::series::{
-    self, Channels, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange,
-    round_up,
+    self, Channels, CursorSample, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesRow, SeriesRowInput, SeriesTrack,
+    TracePoint, ValueRange, round_up, value_text,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
+use ww_tape::Element;
 
 /// Frame 4's panels, points long.
 const PANEL_PX: f64 = 1320.0;
@@ -50,6 +51,7 @@ fn row(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels
         across_px: ROW_PX,
         channels,
         unit,
+        cursor: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a row")
 }
@@ -219,6 +221,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             across_px: 150.0,
             channels: Channels::Overlay,
             unit: "A",
+            cursor: None,
         };
         let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a row");
         assert_eq!(overlay.lanes.len(), 1);
@@ -256,6 +259,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 across_px: 20.0 + 80.0 * rng.unit(),
                 channels: ch,
                 unit: "V",
+                cursor: None,
             };
             let r = series::layout(p.0.chain(), &p.1, &input).expect("a row");
             let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
@@ -453,4 +457,75 @@ fn a_fixed_range_marks_samples_past_it() {
     assert_eq!(count(Off::Above), Some(want(|c| c > 1000)));
     assert_eq!(count(Off::Below), Some(want(|c| c < -1000)));
     assert!(zoomed.traces.iter().flat_map(|t| &t.points).any(|q| q.value > 1.0), "drawn, clipped by the painter");
+}
+
+/// `run`'s row over `a` with the cursor at `t`.
+fn row_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesRow {
+    let input = SeriesRowInput {
+        axis: a,
+        clock: run.0.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: ROW_PX,
+        channels: Channels::Overlay,
+        unit: "A",
+        cursor: Some(Tick(t)),
+    };
+    series::layout(run.0.chain(), &run.1, &input).expect("a row")
+}
+
+/// The value at the cursor: the sample on its tick exactly, written exactly; between two samples both, marked as
+/// between; in a restart's gap no data; off the axis none.
+#[test]
+fn the_value_at_the_cursor_is_a_sample_or_between_two() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let zoomed = row(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    let milli = Magnitude::ratio(1, 1000);
+    let text = |q: &TracePoint| value_text(Element::I16, (q.value * 1000.0).round(), milli, "A");
+    let on = |k: usize| zoomed.traces.iter().map(|t| *t.points.get(k).expect("a point")).collect::<Vec<_>>();
+    let (q, next) = (on(10), on(11));
+    let first = *q.first().expect("channel 0");
+    let r = row_at(p, &a, first.tick);
+    let c = r.cursor.expect("on the axis");
+    assert_eq!(c.at, CursorSample::Exact(first.index));
+    assert_eq!(c.texts, q.iter().map(text).collect::<Vec<_>>());
+    assert!((c.along - first.along).abs() < 1e-9);
+    assert!(c.texts.iter().all(|t| t.ends_with(" A") && !t.contains('~')), "{:?}", c.texts);
+    let r = row_at(p, &a, first.tick + 1);
+    let c = r.cursor.expect("on the axis");
+    assert_eq!(c.at, CursorSample::Between(first.index, first.index + 1));
+    let between: Vec<String> = q.iter().zip(&next).map(|(x, y)| format!("{} \u{2026} {}", text(x), text(y))).collect();
+    assert_eq!(c.texts, between);
+    let wide = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
+    let gap = row_at(p, &wide, 11_000_000_000);
+    let c = gap.cursor.expect("on the axis");
+    assert_eq!((c.at, c.texts), (CursorSample::NoData, vec!["no data".to_owned(); 3]));
+    assert_eq!(row_at(p, &a, 1_000_000_000).cursor, None, "off the axis");
+}
+
+/// Over random windows and cursors on four clocks: a cursor on the axis always gets a value per channel, between two
+/// consecutive samples or on one, and the same value wherever the window sits.
+#[test]
+fn the_cursor_value_holds_over_random_windows() {
+    let mut rng = eventfull_datagen::Rng::new(77);
+    for (k, p) in clock_runs().iter().enumerate() {
+        for _ in 0..60 {
+            let span = 120.0 * 10f64.powf(-4.0 * rng.unit());
+            let start = rng.unit() * 130.0 - span / 2.0;
+            let (n, d) = p.0.clock().ticks_per_second().parts();
+            let ticks = |s: f64| (s * n as f64 / d as f64).round() as i64;
+            let t = ticks(start + span * rng.unit());
+            let a = axis(p.0.clock(), start, span, 800.0);
+            let Some(c) = row_at(p, &a, t).cursor else { continue };
+            let at = format!("clock {k}: {start} s + {span} s, cursor {t}");
+            assert_eq!(c.texts.len(), 2, "{at}");
+            if let CursorSample::Between(x, y) = c.at {
+                assert_eq!(y, x + 1, "{at}");
+            }
+            let moved = axis(p.0.clock(), start - span / 3.0, span, 800.0);
+            if let Some(m) = row_at(p, &moved, t).cursor {
+                assert_eq!((m.at, &m.texts), (c.at, &c.texts), "{at}: a pan changes no value");
+            }
+        }
+    }
 }

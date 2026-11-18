@@ -5,12 +5,13 @@ use std::ops::Range;
 
 use eventfull_store::{ChainReader, PieceSources, StoreError};
 use exact_units::Magnitude;
+use shrink_wrap::prelude::*;
 use ww_tape::SeriesStretch;
 
 use super::{SeriesRowError, SeriesTrack, ValueRange, read, stretch_extent};
 
-/// How a growing track's value range follows samples past it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// How a growing track's value range follows samples past it, saved per row ([crate::RowDef]).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum RangeRule {
     /// The range widens to take them, never narrows, and the row marks the sample where it widened.
     #[default]

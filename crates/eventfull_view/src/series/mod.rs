@@ -18,6 +18,7 @@
 //! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the row, higher values
 //! up a horizontal row and to the right in a vertical one; a painter maps both by [Orientation].
 
+mod cursor;
 mod range;
 mod read;
 mod scale;
@@ -28,11 +29,13 @@ use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources, StoreError};
 use eventfull_time::{Clock, Rounding, Tick};
 use exact_units::Magnitude;
+use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
 use crate::ruler::fmt_hz;
 
+pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
 pub use scale::{ROUND_SLACK, ROUND_TENTHS, Round, ValueMap, ValueRange, round_up};
 
@@ -57,8 +60,8 @@ pub const LANE_TICKS_MIN_PX: f64 = 36.0;
 /// ... in a vertical row, where the ticks' texts lie side by side across the lane.
 pub const LANE_TICKS_MIN_V_PX: f64 = 120.0;
 
-/// How a row draws its channels (S5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// How a row draws its channels (S5), saved per row ([crate::RowDef]).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum Channels {
     /// Lanes from [LANES_FROM_CHANNELS] channels, overlaid below (the design's pick).
     #[default]
@@ -73,7 +76,7 @@ impl Channels {
     /// Whether a track of `channels` channels draws one lane each.
     pub fn lanes(self, channels: usize) -> bool {
         match self {
-            Channels::Auto => channels >= LANES_FROM_CHANNELS,
+            Channels::Auto | Channels::Unknown(_) => channels >= LANES_FROM_CHANNELS,
             Channels::Overlay => false,
             Channels::Lanes => true,
         }
@@ -282,6 +285,8 @@ pub struct SeriesRowInput<'a> {
     pub channels: Channels,
     /// The values' unit, for the value ticks and pills: "A", or empty.
     pub unit: &'a str,
+    /// The cursor, whose value the row gives when it lies on the axis.
+    pub cursor: Option<Tick>,
 }
 
 /// A value tick on a lane's axis.
@@ -464,6 +469,8 @@ pub struct SeriesRow {
     pub marks: Vec<EdgeMark>,
     /// Where a growing track's range widened ([RangeRule::Widen]).
     pub widenings: Vec<RangeMark>,
+    /// The value at the cursor, when the cursor lies on the axis.
+    pub cursor: Option<CursorValue>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
     /// Stretches named.
@@ -657,6 +664,14 @@ pub fn layout<P: PieceSources>(
         }
     }
     row.truncated_at = stop;
+    if let Some(t) = input.cursor {
+        let a = along(t.0);
+        if (0.0..=axis.len_px()).contains(&a) {
+            let at = cursor::locate(track, t.0);
+            let texts = cursor::texts(chain, track, at, input.unit)?;
+            row.cursor = Some(CursorValue { along: a, at: at.0, texts });
+        }
+    }
     Ok(row)
 }
 

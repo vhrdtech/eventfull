@@ -4,6 +4,7 @@ use core::fmt::Debug;
 
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
+use eventfull_view::series::{Channels, RangeRule};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned, LayoutsOwned, RowDef, SavedWindow, WindowError};
 use shrink_wrap::prelude::*;
 
@@ -23,6 +24,8 @@ fn layout(name: &str) -> LayoutOwned {
     l.row_mut(TrackId(3)).across_px = Some(48);
     l.row_mut(TrackId(1)).hidden = true;
     l.row_mut(TrackId(2)).pinned = true;
+    l.row_mut(TrackId(3)).channels = Channels::Lanes;
+    l.row_mut(TrackId(4)).range = RangeRule::Fixed;
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true);
@@ -55,7 +58,7 @@ fn named_layouts_round_trip() {
 fn row_settings_keep_their_order() {
     let l = layout("x");
     let order: Vec<TrackId> = l.rows.iter().map(|r| r.track).collect();
-    assert_eq!(order, [TrackId(3), TrackId(1), TrackId(2)]);
+    assert_eq!(order, [TrackId(3), TrackId(1), TrackId(2), TrackId(4)]);
     let mut l = l;
     assert!(!l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true), "already folded");
     assert!(l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, false));

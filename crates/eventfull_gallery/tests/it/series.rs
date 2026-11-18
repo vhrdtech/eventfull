@@ -6,7 +6,7 @@ use egui::{Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_gallery::{Orientation, Settings};
 
-use crate::panel::{H, drag_back, label, scroll_on, span_s, window};
+use crate::panel::{H, click, drag_back, label, scroll_on, span_s, window};
 use crate::{WINDOW, gallery};
 
 /// The panels' names in their status lines, in order.
@@ -128,5 +128,22 @@ fn the_range_switch_decides_the_grown_track() {
             grown.contains(" over, ") && grown.contains(" under") && !grown.contains("widened"),
             "{o:?}: {grown}"
         );
+    }
+}
+
+/// A click on a row puts the cursor there: the row gives the value of each channel under it, exact or between two
+/// samples, and a click elsewhere moves it.
+#[test]
+fn a_click_puts_the_cursor_and_its_value() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        assert!(!status(&h, "in").contains(" · cursor "), "{o:?}: no cursor yet");
+        let at = on_panel(&h, "Zoomed in: samples", o);
+        click(&mut h, at);
+        let s = status(&h, "in");
+        let values = s.split(" · cursor ").nth(1).unwrap_or_else(|| panic!("{o:?}: a cursor value: {s}"));
+        assert_eq!(values.split(" | ").count(), 3, "{o:?}: one per channel: {values}");
+        assert!(values.split(" | ").all(|v| v.ends_with(" A") && !v.contains('~')), "{o:?}: exact: {values}");
+        assert!(!status(&h, "out").contains(" · cursor "), "{o:?}: only the clicked panel");
     }
 }

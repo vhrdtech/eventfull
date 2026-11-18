@@ -24,6 +24,16 @@ pub fn span_s(s: &str) -> f64 {
     w.rsplit(" + ").next().and_then(|x| x.trim_start_matches('~').parse().ok()).expect("a span")
 }
 
+/// A click at `at`.
+pub fn click(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run();
+    h.drag_at(at);
+    h.run();
+    h.drop_at(at);
+    h.run_steps(3);
+}
+
 /// A drag from `from` 150 points back along the axis.
 pub fn drag_back(h: &mut H, from: Pos2, o: Orientation) {
     let to = match o {

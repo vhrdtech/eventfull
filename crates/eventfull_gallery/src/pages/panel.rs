@@ -1,7 +1,7 @@
 //! What the element pages share: panels of a ruler over a row, each with a caption, panned and zoomed alone.
 
 use egui::{Align2, Label, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use eventfull_time::Clock;
+use eventfull_time::{Clock, Rounding};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
@@ -52,7 +52,16 @@ pub(super) fn pan_and_zoom(ui: &Ui, hit: Rect, o: Orientation, vp: Viewport, vie
             Orientation::Vertical => p.y - hit.top(),
         })
     };
-    let response = ui.interact(hit, ui.id().with("event-panel-body"), Sense::drag());
+    let response = ui.interact(hit, ui.id().with("event-panel-body"), Sense::click_and_drag());
+    if response.clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        // a click puts the cursor on the tick nearest the pointer
+        let w = view.window();
+        let s = w.start_s() + along(p) / vp.len_px() * w.span_s();
+        let t = w.anchor().tick_at(view.clock(), s, Rounding::NearestEven);
+        view.set_cursor(t);
+    }
     if response.dragged() {
         let d = response.drag_delta();
         let d = match o {
@@ -207,7 +216,7 @@ pub(super) fn ruler_band(
     let input = RulerInput {
         style: RulerStyle::Compact,
         clock: &clock,
-        cursor: None,
+        cursor: view.cursor(),
         selection: None,
         markers: &[],
         data: NO_SPANS,

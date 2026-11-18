@@ -852,9 +852,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `RAW_SAMPLES_PER_PX_MAX`. A column is a fixed set of samples counted from its stretch's first, so a pan never
   changes it. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
   lane's edge (`EdgeMark`). Each lane clips what it draws and marks samples past its range. A growing track's range
-  follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
-  orientations; the gallery's Series row page shows frame 4 live. Hover, the header axis as a control and
-  the other rules are not done.
+  follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get
+  a lane each (S5). The value at the cursor is the sample on its tick, or the two it lies between, marked, written
+  exactly (`CursorValue`). `eventfull_timeline::series` paints it in both orientations; the gallery's Series row
+  page shows frame 4 live. Hover, the header axis as a control and the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
   equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to
@@ -1272,7 +1273,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   automatically from what a capture contains (PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles,
   rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
   *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): rows by
-  track id, heights, hidden and pinned rows, groups, depth limit, reference clock, zoom; round-trips in
+  track id, heights, hidden and pinned rows, a row's channels (S5) and range rule, groups, depth
+  limit, reference clock, zoom; round-trips in
   `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. Formats,
   colour rules, markers and picking a layout by content are not yet in it.
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an

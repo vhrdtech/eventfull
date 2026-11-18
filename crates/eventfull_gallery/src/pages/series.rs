@@ -78,7 +78,7 @@ impl Data {
             (Data::Phase, _) => &s.phase,
             (Data::Mic, _) => &s.mic,
             (Data::NonFinite, _) => &s.non_finite,
-            (Data::Grown, RangeRule::Widen) => &s.grown_widen,
+            (Data::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
             (Data::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
     }
@@ -172,7 +172,8 @@ impl Panel {
                 let level = r.level.map_or_else(|| "samples".to_owned(), |l| format!("level {l}"));
                 let stop = r.truncated_at.map_or_else(String::new, |a| format!(" · stopped at {a:.0} pt"));
                 let marks = marks(r);
-                format!("{lanes} · {level} · {} nodes · {} samples read{marks}{stop}", r.nodes_read, r.samples_read)
+                let cursor = r.cursor.as_ref().map_or_else(String::new, |c| format!(" · cursor {}", c.texts.join(" | ")));
+                format!("{lanes} · {level} · {} nodes · {} samples read{marks}{cursor}{stop}", r.nodes_read, r.samples_read)
             }
         };
         format!("{} · {window} · {row}", self.name)
@@ -226,7 +227,7 @@ impl SeriesPage {
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let t = &g.theme;
         ui.label(
-            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · wheel: scroll the panels · each panel moves alone")
+            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · click: the cursor and its value · wheel: scroll the panels · each panel moves alone")
                 .font(t.ui_font())
                 .color(t.colors.ink2),
         );
@@ -324,6 +325,7 @@ fn show_panel(
         across_px: f64::from(bands.row_px),
         channels,
         unit,
+        cursor: view.cursor(),
     };
     let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
     if let Ok(r) = &row {

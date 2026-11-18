@@ -2,7 +2,8 @@
 //!
 //! Put each PNG beside the frame's: `frame4_series_h_*` ↔ `04-series-wide-*` (panels Zoomed out, Zoomed in, Change
 //! of rate and of scale, N channels B); the `_v_` ones are the same rows with time running down, as `v05-series-*`.
-//! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge.
+//! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge;
+//! `frame4_cursor_*` the value at the cursor.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
 use std::sync::OnceLock;
@@ -79,6 +80,8 @@ struct Panel {
     unit: &'static str,
     window_s: (f64, f64),
     channels: Channels,
+    /// The cursor, seconds from the run's start.
+    cursor_s: Option<f64>,
 }
 
 const PANELS: [Panel; 4] = [
@@ -89,6 +92,7 @@ const PANELS: [Panel; 4] = [
         unit: "A",
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Overlay,
+        cursor_s: None,
     },
     Panel {
         caption: "Zoomed in: samples",
@@ -97,6 +101,7 @@ const PANELS: [Panel; 4] = [
         unit: "A",
         window_s: (14.4512, 0.003),
         channels: Channels::Overlay,
+        cursor_s: None,
     },
     Panel {
         caption: "Change of scale",
@@ -105,6 +110,7 @@ const PANELS: [Panel; 4] = [
         unit: "",
         window_s: (0.0, 0.09),
         channels: Channels::Auto,
+        cursor_s: None,
     },
     Panel {
         caption: "N channels: one lane per channel",
@@ -113,6 +119,7 @@ const PANELS: [Panel; 4] = [
         unit: "A",
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
+        cursor_s: None,
     },
 ];
 
@@ -125,6 +132,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         unit: "V",
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
+        cursor_s: None,
     },
     Panel {
         caption: "Zoomed in: the line breaks at NaN",
@@ -133,6 +141,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         unit: "V",
         window_s: (4.99, 0.02),
         channels: Channels::Overlay,
+        cursor_s: None,
     },
     Panel {
         caption: "Growing past its range, fixed: clipped and marked",
@@ -141,6 +150,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         unit: "V",
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
+        cursor_s: None,
     },
     Panel {
         caption: "Growing past its range, widen: marked where it widened",
@@ -149,6 +159,38 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         unit: "V",
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
+        cursor_s: None,
+    },
+];
+
+/// Panels past frame 4: the value at the cursor, between two samples, over lanes, and on NaN.
+const CURSOR_PANELS: [Panel; 3] = [
+    Panel {
+        caption: "The value at the cursor: between two samples",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (14.4512, 0.003),
+        channels: Channels::Overlay,
+        cursor_s: Some(14.452_51),
+    },
+    Panel {
+        caption: "Zoomed out, a lane each: the sample under the cursor",
+        track: phase,
+        name: "phase.current",
+        unit: "A",
+        window_s: (0.0, FRAME4_SPAN_S),
+        channels: Channels::Auto,
+        cursor_s: Some(3.0),
+    },
+    Panel {
+        caption: "On NaN",
+        track: non_finite,
+        name: "v",
+        unit: "V",
+        window_s: (14.0, 3.0),
+        channels: Channels::Overlay,
+        cursor_s: Some(15.5),
     },
 ];
 
@@ -206,6 +248,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: 
         across_px: f64::from(row_px),
         channels: panel.channels,
         unit: panel.unit,
+        cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
     };
     let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
     assert!(row.truncated_at.is_none(), "{}: read whole", panel.caption);
@@ -278,4 +321,14 @@ fn frame4_off_range_h_light() {
 #[test]
 fn frame4_off_range_v_dark() {
     snapshot(Theme::DARK, Orientation::Vertical, "frame4_off_range_v_dark", &OFF_RANGE_PANELS);
+}
+
+#[test]
+fn frame4_cursor_h_light() {
+    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light", &CURSOR_PANELS);
+}
+
+#[test]
+fn frame4_cursor_v_dark() {
+    snapshot(Theme::DARK, Orientation::Vertical, "frame4_cursor_v_dark", &CURSOR_PANELS);
 }

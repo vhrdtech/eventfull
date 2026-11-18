@@ -6,6 +6,7 @@ use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 
 use crate::ruler::RulerStyle;
+use crate::series::{Channels, RangeRule};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -64,6 +65,10 @@ pub struct RowDef {
     pub hidden: bool,
     /// Kept at the start of its lane group, out of any group.
     pub pinned: bool,
+    /// A series row's channels: overlaid or a lane each (S5).
+    pub channels: Channels,
+    /// How a growing series track's value range follows its samples.
+    pub range: RangeRule,
 }
 
 /// A group a person made: a name and its members.
@@ -102,7 +107,14 @@ pub struct Layouts<'i> {
 impl RowDef {
     /// A row with no settings changed.
     pub fn new(track: TrackId) -> RowDef {
-        RowDef { track, across_px: None, hidden: false, pinned: false }
+        RowDef {
+            track,
+            across_px: None,
+            hidden: false,
+            pinned: false,
+            channels: Channels::Auto,
+            range: RangeRule::Widen,
+        }
     }
 }
 
