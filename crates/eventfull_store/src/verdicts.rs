@@ -24,21 +24,32 @@
 //! bytes that went bad after a good read move their verdict forward to failed, and every read answers damage from
 //! then on.
 //!
-//! A verdict judges a chunk's bytes against its entry in the index: the readers of one table read one index. Two
-//! readers of a run on one backing hold the same entries, the writer's own while it writes and the index it wrote
-//! after; they differ only when the index on disk changed under a reader that read it before (damage, or a run
-//! written again from outside the store). The first entry a chunk's verdict is judged by is kept: a reader whose entry
-//! says other things of the chunk is refused ([Refused::EntriesDiffer](crate::Refused::EntriesDiffer)), never judged
-//! by the other entry's verdict. A salvaging reader takes its entries from the blocks, so it keeps a table of its own;
-//! a store's readers all read by the index, so a store's table holds unverified, intact and failed verdicts only. A
-//! salvaging reader sharing a store's table would leave salvaged and damaged ones there, which a store's reads would
-//! take as damage like a failed one, and its entries, from the blocks, would be refused wherever the index differs.
+//! A run's verdicts are of the piece files they were read from. A reader opened on a run's folder takes its
+//! files as they are (device, inode, size and change time of each piece file): while those files are there, grown
+//! or renamed, every reader shares one generation of the run's verdicts and entry marks, its writer's and followers'
+//! included. Once one is gone, replaced or written again in place, the next reader opened starts a new generation,
+//! unverified, and a store closes the old files it kept open: a run restored from a
+//! backup, or replaced by another recording of the same id, is read as it is now. A reader opened before keeps the
+//! generation of the files it read: it judges other bytes. Bit rot changes bytes and not the change time, so a check
+//! finds the same generation's chunk bad. A file put back byte for byte with its old size and change time can't be
+//! told from the one read: [VerdictTable::forget] is how an application says it restored the run.
 //!
-//! Verdicts are kept in memory only, never written to a file, for every chunk any reader saw, until the run is
-//! deleted, collected or straightened, or its folder is made again ([VerdictTable::forget]). [VerdictTable::run]
-//! reads those of a run, and [ChunkVerdict::record] gives the typed record an application may append to a track of
-//! its own. Two chunks claiming the same first item (a copy damage left in a chain) share one verdict: a check of
-//! either moves it, so a bad one marks both bad, and the good one is read around too.
+//! A verdict judges a chunk's bytes against its entry in the index: the readers of one generation of a run's files read
+//! one index. Two readers of a run on one backing hold the same entries, the writer's own while it writes and the index
+//! it wrote after; they differ only when the index on disk changed without its file changing (damage). The first entry
+//! a chunk's verdict is judged by is kept: a reader whose entry says other things of the chunk is refused
+//! ([Refused::EntriesDiffer](crate::Refused::EntriesDiffer)), never judged by the other entry's verdict. A salvaging
+//! reader takes its entries from the blocks, so it keeps a table of its own; a store's readers all read by the index,
+//! so a store's table holds unverified, intact and failed verdicts only. A salvaging reader sharing a store's table
+//! would leave salvaged and damaged ones there, which a store's reads would take as damage like a failed one, and its
+//! entries, from the blocks, would be refused wherever the index differs.
+//!
+//! Verdicts are kept in memory only, never written to a file, for every chunk any reader saw, about 21 bytes each (its
+//! verdict, its entry's mark, its first item), until the run is deleted, collected or straightened, or its folder is
+//! made again ([VerdictTable::forget]); a root's table goes once its path names another folder. [VerdictTable::run]
+//! reads those of a run, and [ChunkVerdict::record] gives the typed record an application may append to a track of its
+//! own. Two chunks claiming the same first item (a copy damage left in a chain) share one verdict: a check of either
+//! moves it, so a bad one marks both bad, and the good one is read around too.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -150,6 +161,74 @@ struct TrackKey {
     run: RunId,
     track: TrackId,
     backing: Backing,
+    /// The generation of the piece files the verdicts are of, see [VerdictTable::generation]
+    generation: u64,
+}
+
+/// What tells one file from another: its device and inode where the system has them, which a rename keeps; else
+/// its final name, a partial piece's suffix left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileKey {
+    #[cfg(unix)]
+    Inode { dev: u64, ino: u64 },
+    #[cfg(not(unix))]
+    Name(std::ffi::OsString),
+}
+
+impl FileKey {
+    fn of(path: &Path, m: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let _ = path;
+            Some(FileKey::Inode { dev: m.dev(), ino: m.ino() })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = m;
+            let name = path.file_name()?.to_string_lossy();
+            Some(FileKey::Name(name.strip_suffix(".partial").unwrap_or(&name).into()))
+        }
+    }
+}
+
+/// A piece file as a chain's verdicts know it: which file, and its size and change time when last looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PieceId {
+    key: FileKey,
+    size_bytes: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl PieceId {
+    /// The piece file at `path` as it is now; None when it can't be looked at (a read of it will say why).
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(PieceId {
+            key: FileKey::of(path, &m)?,
+            size_bytes: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+
+    /// Whether `m`, an open file's metadata, is of this file, written again or not.
+    pub(crate) fn is_file(&self, path: &Path, m: &std::fs::Metadata) -> bool {
+        FileKey::of(path, m).is_some_and(|k| k == self.key)
+    }
+
+    /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, longer, or as
+    /// long and unchanged since.
+    fn grown_to(&self, now: &PieceId) -> bool {
+        self.key == now.key && (now.size_bytes > self.size_bytes || (now.size_bytes == self.size_bytes && now.modified == self.modified))
+    }
+}
+
+/// The piece files of each chain of a run, as the last reader opened on them found them, and their generation.
+#[derive(Debug, Default)]
+struct Chains {
+    by_chain: BTreeMap<(RunId, std::ffi::OsString), (u64, Vec<PieceId>)>,
+    /// The generation the next set of replaced files takes
+    next: u64,
 }
 
 /// Which run root a table is of: the runs folder's device and inode where the system has them, which a bind mount
@@ -178,16 +257,18 @@ impl RootKey {
     }
 }
 
-/// The table of each run root opened in this process, kept for the process's life; its one owner is
+/// The table of each run root opened in this process, with the path it was opened by; its one owner is
 /// [VerdictTable::of_root]. Verdicts are facts of a file's bytes, so two stores of one root in one process (an
 /// application's recorder and viewer, or a test playing two processes) and readers opened on its runs alone share
-/// them, and a bad verdict outlives every store and reader of the root.
-static ROOTS: Mutex<BTreeMap<RootKey, Arc<VerdictTable>>> = Mutex::new(BTreeMap::new());
+/// them, and a bad verdict outlives every store and reader of the root. A table stays while its path names its
+/// root: once the path names another folder or none, the next open of a root drops it.
+static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> = Mutex::new(BTreeMap::new());
 
 /// The verdicts of a run root, see the [module docs](self).
 #[derive(Debug, Default)]
 pub struct VerdictTable {
     tracks: Mutex<BTreeMap<TrackKey, Arc<TrackVerdicts>>>,
+    chains: Mutex<Chains>,
 }
 
 impl VerdictTable {
@@ -203,8 +284,15 @@ impl VerdictTable {
         let Ok(key) = RootKey::of(root) else {
             return VerdictTable::new();
         };
-        let mut roots = ROOTS.lock().expect("no panic holds the roots' tables");
-        Arc::clone(roots.entry(key).or_default())
+        let lock = || ROOTS.lock().expect("no panic holds the roots' tables");
+        let known: Vec<(RootKey, std::path::PathBuf)> = lock().iter().map(|(k, (p, _))| (k.clone(), p.clone())).collect();
+        // looked at without the lock: a root whose path names another folder now, or none, is gone
+        let gone: Vec<RootKey> = known.into_iter().filter(|(k, p)| RootKey::of(p).ok().as_ref() != Some(k)).map(|(k, _)| k).collect();
+        let mut roots = lock();
+        for k in gone.iter().filter(|k| **k != key) {
+            roots.remove(k);
+        }
+        Arc::clone(&roots.entry(key).or_insert_with(|| (root.to_path_buf(), VerdictTable::new())).1)
     }
 
     /// The table of the run root holding run folder `dir`.
@@ -219,9 +307,15 @@ impl VerdictTable {
         self.tracks.lock().expect("no panic holds the verdict table")
     }
 
-    /// The verdicts of track `track` of run `run`, primary backing.
+    /// The verdicts of track `track` of run `run`, primary backing, as its writer and its followers keep them: of
+    /// the run's first generation of files.
     pub(crate) fn track(&self, run: RunId, track: TrackId) -> Arc<TrackVerdicts> {
-        let key = TrackKey { run, track, backing: Backing::PRIMARY };
+        self.track_in(run, 0, track)
+    }
+
+    /// The verdicts of track `track` of run `run`, primary backing, files of generation `generation`.
+    pub(crate) fn track_in(&self, run: RunId, generation: u64, track: TrackId) -> Arc<TrackVerdicts> {
+        let key = TrackKey { run, track, backing: Backing::PRIMARY, generation };
         let mut t = self.lock();
         Arc::clone(
             t.entry(key)
@@ -229,16 +323,49 @@ impl VerdictTable {
         )
     }
 
-    /// The verdicts known of run `run`'s chunks, unverified ones left out, by track, first item and backing.
+    /// The verdicts known of run `run`'s chunks, of the files last opened, unverified ones left out, by track, first
+    /// item and backing.
     pub fn run(&self, run: RunId) -> Vec<ChunkVerdict> {
-        let range = TrackKey { run, track: TrackId(0), backing: Backing(0) }..;
-        let held: Vec<_> = self.lock().range(range).take_while(|(k, _)| k.run == run).map(|(_, v)| Arc::clone(v)).collect();
-        held.iter().flat_map(|v| v.known()).collect()
+        let range = TrackKey { run, track: TrackId(0), backing: Backing(0), generation: 0 }..;
+        let mut held: Vec<(TrackKey, Arc<TrackVerdicts>)> = Vec::new();
+        for (k, v) in self.lock().range(range).take_while(|(k, _)| k.run == run) {
+            match held.last_mut() {
+                // a later generation of the track's files: the earlier one's verdicts are of files replaced since
+                Some((l, lv)) if (l.track, l.backing) == (k.track, k.backing) => (*l, *lv) = (*k, Arc::clone(v)),
+                _ => held.push((*k, Arc::clone(v))),
+            }
+        }
+        held.iter().flat_map(|(_, v)| v.known()).collect()
     }
 
-    /// Drop the verdicts of run `run`, deleted or replaced; readers holding some keep theirs.
-    pub(crate) fn forget(&self, run: RunId) {
+    /// The generation of the files `pieces` of run `run`'s chain in folder `chain` (its name): the one the chain's
+    /// readers took while these are the files they read, grown or renamed since; a new one, whose verdicts start
+    /// unverified, once one of them is gone, replaced or written again. A run's first files, which its writer and
+    /// followers judge, are generation 0.
+    pub(crate) fn generation(&self, run: RunId, chain: &std::ffi::OsStr, pieces: Vec<PieceId>) -> u64 {
+        let mut c = self.chains.lock().expect("no panic holds the chains' files");
+        let Chains { by_chain, next } = &mut *c;
+        match by_chain.entry((run, chain.to_owned())) {
+            std::collections::btree_map::Entry::Vacant(v) => v.insert((0, pieces)).0,
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                let (generation, known) = o.get_mut();
+                if !known.iter().all(|k| pieces.iter().any(|p| k.grown_to(p))) {
+                    *next += 1;
+                    *generation = *next;
+                }
+                *known = pieces;
+                *generation
+            }
+        }
+    }
+
+    /// Drop the verdicts of run `run`, and what the table knows of its files: what the store does when it deletes,
+    /// collects or straightens the run or makes its folder again, and what an application does that put back the
+    /// run's files the store can't tell from the ones it read (restored from a backup in place, bytes for bytes).
+    /// Readers holding some keep theirs.
+    pub fn forget(&self, run: RunId) {
         self.lock().retain(|k, _| k.run != run);
+        self.chains.lock().expect("no panic holds the chains' files").by_chain.retain(|(r, _), _| *r != run);
     }
 }
 
@@ -561,6 +688,23 @@ mod tests {
         t.cell(10).advance(Verdict::Damaged);
         assert_eq!(t.cells_of([10]), vec![2]);
         assert_eq!(t.cell(10).get(), Verdict::Damaged);
+    }
+
+    #[cfg(unix)]
+    /// A root made again at its path, the old folder moved away (so its inode can't be taken again), is another
+    /// root: its table is another, and the moved one's is dropped, its path naming another folder. Fails with roots
+    /// keyed by path, and with tables kept past their path.
+    #[test]
+    fn a_root_made_again_in_its_place_is_another_root() {
+        let base = tempfile::tempdir().expect("scratch");
+        let (root, moved) = (base.path().join("root"), base.path().join("moved"));
+        std::fs::create_dir(&root).expect("mk");
+        let t = VerdictTable::of_root(&root);
+        std::fs::rename(&root, &moved).expect("move");
+        std::fs::create_dir(&root).expect("mk");
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_root(&root)), "the folder at the path is another one");
+        assert!(!Arc::ptr_eq(&t, &VerdictTable::of_root(&moved)), "the moved folder's table went with its path");
+        assert!(Arc::ptr_eq(&VerdictTable::of_root(&root), &VerdictTable::of_root(&root)));
     }
 
     #[cfg(unix)]

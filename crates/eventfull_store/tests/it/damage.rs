@@ -242,8 +242,8 @@ pub(crate) mod agreement {
         drop(snap);
     }
 
-    /// Probe P5: two stores opened on one folder in one process share the folder's verdicts: damage one found stays
-    /// for the other, after the bytes read well again.
+    /// Probe P5: two stores opened on one folder in one process share the folder's verdicts: damage one found is the
+    /// other's too, and stays for a reader of the bytes found bad after the file is written again.
     #[test]
     fn two_stores_of_one_folder_share_verdicts() {
         let root = tempfile::tempdir().expect("scratch");
@@ -260,11 +260,16 @@ pub(crate) mod agreement {
         let whole = std::fs::read(&piece).expect("piece");
         let mut bad = whole.clone();
         bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+        // bit rot: the bytes change, the file's change time doesn't
+        let was = std::fs::metadata(&piece).expect("piece").modified().expect("mtime");
         std::fs::write(&piece, &bad).expect("write");
+        std::fs::File::options().write(true).open(&piece).expect("piece").set_modified(was).expect("mtime");
         assert!(damaged(ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a finds it")));
-        std::fs::write(&piece, &whole).expect("write");
         let rb = b.read_run(id).expect("b reads");
-        assert!(damaged(rb.events.event_reads(track_id()).expect("reads").get(5).expect_err("b knows")));
+        // an overview reads no chunk: b gives the damage only as a found it
+        let overview = rb.events.event_reads(track_id()).expect("reads").node(0..200);
+        assert!(damaged(overview.expect_err("b knows")));
+        std::fs::write(&piece, &whole).expect("write");
         assert!(damaged(ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a still knows")));
     }
 

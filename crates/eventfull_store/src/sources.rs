@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use ww_tape::ByteSource;
 
 use crate::error::{StoreError, io};
+use crate::verdicts::PieceId;
 
 /// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
 pub const OPEN_FILES_MAX: NonZeroUsize = NonZeroUsize::new(64).expect("64 is not 0");
@@ -149,6 +150,27 @@ impl OpenFiles {
         };
         drop(evicted);
         Ok(file)
+    }
+
+    /// The piece file at `path` as it is now, for its chain's verdicts; a file kept open that is no longer the one at
+    /// `path` (replaced from outside) is closed first, so reads from now on open the one there. None when the file
+    /// can't be looked at.
+    pub(crate) fn look(&self, path: &Path) -> Option<PieceId> {
+        let now = PieceId::of(path)?;
+        let kept = self.lock().iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
+        if let Some(kept) = kept
+            && !kept.file.metadata().is_ok_and(|m| now.is_file(path, &m))
+        {
+            let mut gone = None;
+            {
+                let mut open = self.lock();
+                if let Some(at) = open.iter().position(|(_, f)| Arc::ptr_eq(f, &kept)) {
+                    gone = open.remove(at);
+                }
+            }
+            drop(gone);
+        }
+        Some(now)
     }
 
     /// Close every file under folder `dir` that no read holds: its files were removed, and a file written again at

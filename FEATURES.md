@@ -442,40 +442,44 @@ the note says so.
   and inode, kept for the process's life (`verdicts.rs`, `VerdictTable::of_root`, `Store::verdicts`), keyed by run,
   track, first item and backing, shared by every store of the root, every reader by the index (`RunReader::open` in
   Prefix and `RunFollower::new` alone too), snapshot and opened run, across a live run's hand-over to its files; a
-  salvaging reader and a `ChainReader` of bytes keep a table of their own. The readers of one table read one index: a
-  verdict keeps the entry it was first judged by, and a reader whose entry differs is refused
-  (`Refused::EntriesDiffer`). A copy that fails is let go (`check::Keep`: a verify keeps no copy) and the piece read
-  once more; a read not made is no damage. A failing check that doesn't salvage records failed; a salvaging read records
-  salvaged, or damaged when nothing was salvageable. What a read answers follows from the verdict and its mode alone
-  (`Verdict::answer`: prefix reads stop at failed and past, salvaging reads only at damaged), so the order of reads
-  never changes an answer. A damaged verdict is final; damaged bytes stay in the file as they are: the store never
-  repairs, rewrites, truncates or drops a damaged chunk; it reports it and reads around it. Verdicts are in memory only,
-  kept for every chunk seen until the run is deleted, collected or straightened or its folder is made again
-  (`VerdictTable::forget`): `VerdictTable::run` lists a run's, and `ChunkVerdict::record` gives
-  `eventfull_core::ChunkVerdictRecord` for an application's own track. Two chunks claiming one first item share a
-  verdict. The rule: a query says of a chunk only what reads found out about it, never something that depends on its
-  range; damage once found shows at every zoom and in every reader of the table. `ChunkChecks::Overview` (default) takes
-  unverified chunks, a chunk written here too, from the nodes, counted in `EventSummary::unread` and
-  `EventCount::unread` (`EventReads::count` follows `node`'s rule); `ChunkChecks::Strict` checks the unverified ones
-  first; `EventReads::verify` is a check now: it reads every chunk of a range again from its backing, an intact one too,
-  so bytes gone bad after a good read are found, keeping nothing parsed (`check::Copy::Backing`). `len`, `extent`,
-  `latest_end` and the ordinals are index facts, read from entries alone. Iterators, `scan` and the timeline cursor look
-  at a held chunk's verdict again at each batch (a decode group of 128 items for the cursor). `items()` and column reads
-  take the chunk directory without its leaf nodes, built at the first `node`. Ranges of chunks are judged a segment of
-  64 verdicts at a time from per-segment counts. A snapshot copies only the open items changed since a copy no snapshot
-  holds, and a seal drops the copies (`live.rs` `OpenCopy`). Memory per chunk of 4096 items: a 64 B entry, 20 B of
-  place, items and verdict cell, 2-3 leaf nodes of 48 B, and 21 B in the table for the process's life. Left: segment
-  edges are set by time, so each reads its chunk; new reads over a finished run check those chunks again (no parsed
-  cache on `ChainReader`); a short run of payloads in the middle of a chunk is looked up item by item, as ww_tape's
-  payloads walk only from the first item; series chunks and series summaries have no verdicts yet (P2555#18nov-0854).
-  Tested: `tests/it/damage.rs` (`agreement`: the review's probes, held chunks, verify and the cache, two stores of one
-  folder), `tests/it/verdicts.rs` (the fourth review's probes: unread counts, tables outliving stores, readers on a
-  folder alone, a symlinked root, a run folder made again, bit rot found by verify), `tests/it/live.rs`,
-  `tests/it/store.rs` (damage kept across hand-over and reopen), `read/events/tests.rs` (proptests: every query shape
-  against every other, a mode per reader, wrong entries in real index bytes, a store's run through snapshot, hand-over
-  and reopen; walks holding a chunk while another reader finds it bad; prefix and salvage reads in either order;
-  transient failures; damage final), `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`,
-  `read/chunk.rs`, `write.rs`, `live.rs`; timed by `eventfull_benchmarks read-path`.
+  salvaging reader and a `ChainReader` of bytes keep a table of their own. Verdicts are of the piece files read: a
+  reader takes each piece file's device, inode, size and change time at open, and files replaced, gone or written again
+  in place start a new generation of verdicts and marks, unverified, the store's stale open files closed
+  (`VerdictTable::generation`, `OpenFiles::look`); a reader opened before keeps its own, and `VerdictTable::forget` is
+  public for a restore byte for byte. The readers of one generation read one index: a verdict keeps the entry it was
+  first judged by, and a reader whose entry differs is refused (`Refused::EntriesDiffer`). A copy that fails is let go
+  (`check::Keep`: a verify keeps no copy) and the piece read once more; a read not made is no damage. A failing check
+  that doesn't salvage records failed; a salvaging read records salvaged, or damaged when nothing was salvageable. What
+  a read answers follows from the verdict and its mode alone (`Verdict::answer`: prefix reads stop at failed and past,
+  salvaging reads only at damaged), so the order of reads never changes an answer. A damaged verdict is final; damaged
+  bytes stay in the file as they are: the store never repairs, rewrites, truncates or drops a damaged chunk; it reports
+  it and reads around it. Verdicts are in memory only, kept for every chunk seen until the run is deleted, collected or
+  straightened or its folder is made again (`VerdictTable::forget`): `VerdictTable::run` lists a run's, and
+  `ChunkVerdict::record` gives `eventfull_core::ChunkVerdictRecord` for an application's own track. Two chunks claiming
+  one first item share a verdict. The rule: a query says of a chunk only what reads found out about it, never something
+  that depends on its range; damage once found shows at every zoom and in every reader of the table.
+  `ChunkChecks::Overview` (default) takes unverified chunks, a chunk written here too, from the nodes, counted in
+  `EventSummary::unread` and `EventCount::unread` (`EventReads::count` follows `node`'s rule); `ChunkChecks::Strict`
+  checks the unverified ones first; `EventReads::verify` is a check now: it reads every chunk of a range again from its
+  backing, an intact one too, so bytes gone bad after a good read are found, keeping nothing parsed
+  (`check::Copy::Backing`). `len`, `extent`, `latest_end` and the ordinals are index facts, read from entries alone.
+  Iterators look at a held chunk's verdict before each item, `scan` at each batch, the timeline cursor at each decode
+  group of 128 items. `items()` and column reads take the chunk directory without its leaf nodes, built at the first
+  `node`. Ranges of chunks are judged a segment of 64 verdicts at a time from per-segment counts. A snapshot copies only
+  the open items changed since a copy no snapshot holds, and a seal drops the copies (`live.rs` `OpenCopy`). Memory per
+  chunk of 4096 items: a 64 B entry, 20 B of place, items and verdict cell, 2-3 leaf nodes of 48 B, and 21 B in the
+  table until the run is forgotten; a root's table goes once its path names another folder. Left: segment edges are set
+  by time, so each reads its chunk; new reads over a finished run check those chunks again (no parsed cache on
+  `ChainReader`); a short run of payloads in the middle of a chunk is looked up item by item, as ww_tape's payloads walk
+  only from the first item; series chunks and series summaries have no verdicts yet (P2555#18nov-0854). Tested:
+  `tests/it/damage.rs` (`agreement`: the review's probes, held chunks, verify and the cache, two stores of one folder),
+  `tests/it/verdicts.rs` (the fourth review's probes: unread counts, tables outliving stores, readers on a folder alone,
+  a symlinked root, a run folder made again, bit rot found by verify), `tests/it/live.rs`, `tests/it/store.rs` (damage
+  kept across hand-over and reopen), `read/events/tests.rs` (proptests: every query shape against every other, a mode
+  per reader, wrong entries in real index bytes, a store's run through snapshot, hand-over and reopen; walks holding a
+  chunk while another reader finds it bad; prefix and salvage reads in either order; transient failures; damage final),
+  `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`, `read/chunk.rs`, `write.rs`, `live.rs`; timed
+  by `eventfull_benchmarks read-path`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

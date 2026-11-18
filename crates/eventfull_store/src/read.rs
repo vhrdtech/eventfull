@@ -180,9 +180,10 @@ pub struct ChainReader<P: PieceSources> {
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
-    /// Where the chunks' verdicts are kept, and the run they are kept as
+    /// Where the chunks' verdicts are kept, the run they are kept as, and the generation of its files read
     verdicts: Arc<VerdictTable>,
     run: RunId,
+    generation: u64,
 }
 
 /// A series track's timeline as a reader built it, see [ChainReader::series_timeline].
@@ -295,6 +296,7 @@ impl<P: PieceSources> ChainReader<P> {
             directories: Mutex::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
+            generation: 0,
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -460,11 +462,13 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(())
     }
 
-    /// The reader with its chunks' verdicts kept in `table` as run `run`'s, shared with every other reader of the
-    /// table: a reader opened alone keeps them in a table of its own, which no other reader sees.
-    pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId) -> Self {
+    /// The reader with its chunks' verdicts kept in `table` as run `run`'s, files of generation `generation`
+    /// ([VerdictTable::generation]), shared with every other reader of the table and those files: a reader opened
+    /// alone keeps them in a table of its own, which no other reader sees.
+    pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId, generation: u64) -> Self {
         self.verdicts = table;
         self.run = run;
+        self.generation = generation;
         self.directories = Mutex::default();
         self
     }
@@ -549,7 +553,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((open, suspect)) = self.state_part(track) {
             let fetch: events::Fetch<'_> = Box::new(|_, _, _| unreachable!("a state track has no chunks"));
             let open = OpenItems { chunk: Arc::new(open), first: 0, suspect };
-            let dir = Directory::new(self.verdicts.track(self.run, track));
+            let dir = Directory::new(self.verdicts.track_in(self.run, self.generation, track));
             return EventReads::new(track, Arc::new(dir), fetch, open, false);
         }
         let chunks = self.chunks(track);
@@ -599,7 +603,7 @@ impl<P: PieceSources> ChainReader<P> {
             return Arc::clone(d);
         }
         let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
-        let d = Arc::new(Directory::build(self.verdicts.track(self.run, track), entries));
+        let d = Arc::new(Directory::build(self.verdicts.track_in(self.run, self.generation, track), entries));
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
     }
 
@@ -1312,7 +1316,13 @@ impl RunReader {
     /// share. Fails only when the run's folder can't be listed.
     pub(crate) fn open_in(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>, verdicts: &Arc<VerdictTable>) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
-        let chain = |files: PieceFiles| ChainReader::open(files, mode).map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id()));
+        let chain = |files: PieceFiles| {
+            // the files as they are before the read: replaced ones start a generation of verdicts of their own
+            let folder = files.paths().first().and_then(|p| p.parent()?.file_name()).map(ToOwned::to_owned);
+            let pieces = files.paths().iter().filter_map(|p| open.look(p)).collect();
+            let generation = folder.map_or(0, |f| verdicts.generation(dir.id(), &f, pieces));
+            ChainReader::open(files, mode).map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation))
+        };
         let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(&open)));
         let events_dir = dir.events();
         let opened = if events_dir.is_dir() {

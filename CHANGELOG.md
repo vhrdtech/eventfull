@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChunkChecks` (`Overview` default, `Strict`) and `EventReads::with_checks`: what `node` checks before using leaf nodes (CORE-79).
 - `EventReads::verify` and `Verified`: read a range of chunks again now, intact ones too, keeping nothing parsed (CORE-79).
 - `Refused::EntriesDiffer`: a reader whose index says other things of a chunk than another reader's (CORE-79).
+- `VerdictTable::forget`, public: an application that restored a run's files byte for byte drops their verdicts (CORE-79).
 - `EventSummary::unread` and `Segment::Group::unread`: chunks taken from leaf nodes unchecked; breaks struct literals (CORE-79).
 
 ### Changed
@@ -37,6 +38,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Deleting, collecting or straightening a run, or making its folder again, drops its verdicts (CORE-79).
 - `EventReads::count` returns `EventCount` and gives known damage like `node`; breaks callers using its `u64` (CORE-79).
 - Iterators look at a held chunk's verdict before each item, `scan` each batch, the cursor every 128 items (CORE-79).
+- Verdicts belong to the piece files read: replaced or rewritten files start unverified; open stale files close (CORE-79).
+- A run root's verdict table goes once its path names another folder or none (CORE-79).
 - `EventReads::verify` over a snapshot leaves the chunk cache as it was (CORE-79).
 - `items()` and column reads no longer build the chunk directory's leaf nodes (CORE-79).
 

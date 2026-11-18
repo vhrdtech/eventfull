@@ -266,7 +266,7 @@ fn prefix_and_salvage_reads_agree_in_either_order() {
         let open = |mode| {
             ChainReader::from_bytes(vec![bytes.clone()], mode)
                 .expect("open")
-                .with_verdicts(Arc::clone(&table), run)
+                .with_verdicts(Arc::clone(&table), run, 0)
         };
         let (p, s) = (open(ReadMode::Prefix), open(ReadMode::Salvage));
         let (pr, sr) = (p.event_reads(id).expect("reads"), s.event_reads(id).expect("reads"));
@@ -1008,7 +1008,7 @@ mod every_shape {
         let mode = if salvage { ReadMode::Salvage } else { ReadMode::Prefix };
         ChainReader::from_bytes(vec![bytes.to_vec()], mode)
             .expect("open")
-            .with_verdicts(Arc::clone(table), run)
+            .with_verdicts(Arc::clone(table), run, 0)
     }
 
     /// Ask `q` of `reads`, and of `r` for the chain reader's own shapes.
@@ -1319,7 +1319,10 @@ mod every_shape {
             let piece = crate::layout::piece_files(&run.events()).expect("pieces")[c.piece].clone();
             let mut bytes = std::fs::read(&piece).expect("the piece");
             bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
+            // bit rot: the bytes change, the file's change time doesn't (else it is a file written again)
+            let was = std::fs::metadata(&piece).expect("the piece").modified().expect("mtime");
             std::fs::write(&piece, bytes).expect("the piece");
+            std::fs::File::options().write(true).open(&piece).expect("the piece").set_modified(was).expect("mtime");
             let other = store.read_run(run.id()).expect("read");
             let found = other.events.event_reads(id).expect("reads").verify(c.first_item..c.end_item()).expect("verify");
             prop_assert_eq!(found.damaged.len(), 1, "found bad: {:?}", found);
