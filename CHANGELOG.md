@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Gallery Theme page: the 1 px checkerboard draws its ink cells at every scale; before, egui dropped them (TL-63).
+
 ## [0.12.11] - 2026-11-18
 
 ### Added

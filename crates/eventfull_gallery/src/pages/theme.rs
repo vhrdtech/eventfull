@@ -1,7 +1,7 @@
 //! The theme page (E1): the swatch board live, every font at its sizes, and a pixel grid to judge crispness.
 
 use egui::epaint::PathStroke;
-use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX};
 use eventfull_timeline::theme::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, Theme};
 
@@ -143,17 +143,29 @@ fn pixel_grid(ui: &mut Ui, g: &Globals) {
         let (name_rect, _) = ui.allocate_exact_size(vec2(NAME_PT, 28.0), Sense::hover());
         ui.painter()
             .text(name_rect.left_center(), Align2::LEFT_CENTER, "checkerboard, 1 px cells", g.theme.ui_font(), c.ink2);
-        let edge = CHECKER_PX as f32 * px;
-        let (rect, _) = ui.allocate_exact_size(vec2(edge, edge), Sense::hover());
-        let o = snap(rect.min, ppp);
-        let p = ui.painter();
-        p.rect_filled(Rect::from_min_size(o, vec2(edge, edge)), 0.0, c.bg);
-        for y in 0..CHECKER_PX {
-            for x in (y % 2..CHECKER_PX).step_by(2) {
-                p.rect_filled(Rect::from_min_size(o + vec2(x as f32, y as f32) * px, vec2(px, px)), 0.0, c.ink);
-            }
-        }
+        checkerboard(ui, c.ink, c.bg);
     });
+}
+
+/// A [CHECKER_PX] square of 1 px cells, `ink` where column plus row is even, `bg` elsewhere; its rect.
+fn checkerboard(ui: &mut Ui, ink: Color32, bg: Color32) -> Rect {
+    let ppp = ui.ctx().pixels_per_point();
+    let px = 1.0 / ppp;
+    let edge = CHECKER_PX as f32 * px;
+    let (rect, _) = ui.allocate_exact_size(vec2(edge, edge) + Vec2::splat(px), Sense::hover());
+    let o = snap(rect.min + Vec2::splat(px), ppp);
+    let square = Rect::from_min_size(o, vec2(edge, edge));
+    // One mesh, not rect shapes: epaint draws a rect thinner than two feather widths as a line segment, which
+    // for a 1 px square covers no pixel centre. A mesh is not feathered; its edges on pixel edges cover whole pixels.
+    let mut mesh = Mesh::default();
+    mesh.add_colored_rect(square, bg);
+    for y in 0..CHECKER_PX {
+        for x in (y % 2..CHECKER_PX).step_by(2) {
+            mesh.add_colored_rect(Rect::from_min_size(o + vec2(x as f32, y as f32) * px, vec2(px, px)), ink);
+        }
+    }
+    ui.painter().add(Shape::mesh(mesh));
+    square
 }
 
 /// `p` moved down to a whole physical pixel.
@@ -201,5 +213,68 @@ impl Sample {
                 p.rect_filled(Rect::from_two_pos(a, a + cross * len_pt + dir * px), 0.0, fill);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Color32, Rect, vec2};
+    use egui_kittest::Harness;
+
+    use super::{CHECKER_PX, checkerboard};
+
+    const INK: Color32 = Color32::from_rgb(0x10, 0x20, 0x30);
+    const BG: Color32 = Color32::from_rgb(0xf0, 0xe0, 0xd0);
+
+    /// The checkerboard rendered at `ppp`, a fraction of a point off the pixel grid: every cell is one physical
+    /// pixel of exactly ink or bg, alternating.
+    fn alternates_at(ppp: f32) {
+        let mut h = Harness::builder().with_size(vec2(80.0, 80.0)).with_pixels_per_point(ppp).build_ui_state(
+            |ui, rect: &mut Rect| {
+                ui.add_space(3.3);
+                ui.horizontal(|ui| {
+                    ui.add_space(5.7);
+                    *rect = checkerboard(ui, INK, BG);
+                });
+            },
+            Rect::NOTHING,
+        );
+        h.run();
+        let rect = *h.state();
+        let img = h.render().expect("render with wgpu (software renderer is fine)");
+        let (x0, y0) = ((rect.min.x * ppp).round() as u32, (rect.min.y * ppp).round() as u32);
+        let mut wrong = Vec::new();
+        for y in 0..CHECKER_PX as u32 {
+            for x in 0..CHECKER_PX as u32 {
+                let px = img.get_pixel(x0 + x, y0 + y).0;
+                let want = if (x + y) % 2 == 0 { INK } else { BG };
+                if Color32::from_rgb(px[0], px[1], px[2]) != want {
+                    wrong.push((x, y, px));
+                }
+            }
+        }
+        let first: Vec<_> = wrong.iter().take(6).collect();
+        assert!(
+            wrong.is_empty(),
+            "at {ppp} px/pt, {} of {} cells off, first {first:?}",
+            wrong.len(),
+            CHECKER_PX * CHECKER_PX
+        );
+    }
+
+    #[test]
+    fn checkerboard_alternates_at_scale_1() {
+        alternates_at(1.0);
+    }
+
+    #[test]
+    fn checkerboard_alternates_at_scale_2() {
+        alternates_at(2.0);
+    }
+
+    #[test]
+    fn checkerboard_alternates_at_fractional_scales() {
+        alternates_at(1.25);
+        alternates_at(1.5);
     }
 }
