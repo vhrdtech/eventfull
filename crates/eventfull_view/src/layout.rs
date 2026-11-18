@@ -3,20 +3,20 @@
 use shrink_wrap::prelude::*;
 
 use eventfull_core::TrackId;
-use eventfull_time::{ClockKey, TickSpan};
+use eventfull_time::{ClockKey, Tick};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
 
 /// One view's layout: what rows show in which order, how they group, and where the view looks.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Layout<'i> {
     /// The name a person picks it by among [Layouts].
     pub name: &'i str,
     /// The clock the view's axis counts; none picks the first track's.
     pub reference: Option<ClockKey>,
-    /// The visible window on the reference clock; none fits everything.
-    pub window: Option<TickSpan>,
+    /// The visible window on the reference clock, as the view held it; none leaves the view where it is.
+    pub window: Option<SavedWindow>,
     /// Rows a person has placed or changed, in display order; tracks not listed follow in identity order.
     pub rows: RefVec<'i, RowDef>,
     /// Groups a person made, in order; a track sits in the first that names it.
@@ -25,6 +25,17 @@ pub struct Layout<'i> {
     pub collapsed: RefVec<'i, GroupKey<'i>>,
     /// Levels of default groups made from the path prefix; 0 makes none.
     pub depth_max: u8,
+}
+
+/// A view's window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct SavedWindow {
+    /// The tick of the reference clock the offsets count from.
+    pub anchor: Tick,
+    /// Seconds from the anchor to the window's start.
+    pub start_s: f64,
+    /// The visible span in seconds.
+    pub span_s: f64,
 }
 
 /// One row's settings, by the identity of its track.
@@ -58,7 +69,7 @@ pub enum GroupKey<'i> {
 }
 
 /// Named layouts of one capture or project, one of them in use.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Layouts<'i> {
     pub active: &'i str,
     pub layouts: RefVec<'i, Layout<'i>>,

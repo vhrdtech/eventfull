@@ -25,7 +25,9 @@ mod window;
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use intent::{EditIntent, IntentError, OpStamp};
-pub use layout::{DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef};
+pub use layout::{
+    DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef, SavedWindow,
+};
 pub use state::{LinkError, Selection, ViewState};
 pub use window::{
     FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError, ZOOM_STEP_DEFAULT,

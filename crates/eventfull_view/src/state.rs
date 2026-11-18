@@ -8,6 +8,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
 use std::sync::Arc;
 
 use crate::context::{Hover, Shared, ViewContext, ViewId};
+use crate::layout::{LayoutOwned, SavedWindow};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 /// Selected items and a selected range on the reference clock.
@@ -225,6 +226,30 @@ impl ViewState {
     fn clock_range_s(&self, anchor: AxisAnchor) -> (f64, f64) {
         let at = |t| anchor.seconds(&self.clock, Tick(t)).expect("the anchor is on the view's clock");
         (at(i64::MIN), at(i64::MAX))
+    }
+
+    /// Writes the view's reference clock and exact window into `layout`.
+    pub fn to_layout(&self, layout: &mut LayoutOwned) {
+        layout.reference = Some(self.clock.key());
+        layout.window = Some(SavedWindow {
+            anchor: self.window.anchor().tick,
+            start_s: self.window.start_s(),
+            span_s: self.window.span_s(),
+        });
+    }
+
+    /// Shows the window `layout` saved, exactly, with no fit margin; a layout without one leaves the window as it is.
+    /// Refused when the layout counts another reference clock.
+    pub fn apply_layout(&mut self, layout: &LayoutOwned) -> Result<(), WindowError> {
+        if let Some(r) = layout.reference
+            && r != self.clock.key()
+        {
+            return Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r });
+        }
+        match layout.window {
+            Some(w) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
+            None => Ok(()),
+        }
     }
 
     /// Centres the window on `t`, keeping the zoom.
