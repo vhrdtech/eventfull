@@ -627,7 +627,10 @@ the storage.
   CPU times, fixed-width, refreshed 10 times a second: `frames.rs`) with a switch to repaint continuously. Pages: Theme
   (the swatch board, every font at its sizes, a 1 px grid and a 1 px checkerboard, checked by pixels read back at
   1, 1.25, 1.5 and 2 pixels per point and at every zoom on native 1 and 2: `pages/theme.rs` tests), View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks) and
-  Ruler (TL-47 live: styles, idle modes, offsets reference, a device comb through its map).
+  Ruler (TL-47 live, `pages/ruler/`): a ladder of twelve rungs from the wall scale alone through cursor, selection,
+  markers, the other styles, a mapped and an own-origin clock, folded and true-time idle and extreme clocks to a device
+  drifting through a map of 480 segments (its rate in ppm on a strip, magnified 1x, 100x or 10 000x); style, dates,
+  the ruler's size, the fade and the fold knobs apply to all, pan and zoom linked or each alone, only rungs in view laid out.
   Switches, page and window size are kept between runs.
 - 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
   groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer

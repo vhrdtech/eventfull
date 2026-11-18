@@ -1,36 +1,44 @@
-//! The ruler page (E2, frame 12): the time ruler live over a minute of synthetic data, with its style switch, idle
-//! folded or in true time, a device clock's comb through its map and the offsets' reference (S26).
+//! The uler page (E2, frame 12): a ladder of rulers from the wall scale alone to drifting clocks, one caption
+//! each, under the page's switches: style, dates, the ruler's size (S30), pan and zoom linked or each alone, the
+//! fade, the fold knobs (rungs 9 and 10) and the drift's (rung 12). Only the rungs in view are laid out.
 
-use egui::{Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
+mod drift;
+mod rungs;
+
+use egui::{Label, Rect, RichText, Sense, Slider, Ui, UiBuilder, pos2, vec2};
+use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_timeline::ruler;
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
-use eventfull_view::{IdleMode, Selection, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
-use exact_units::Magnitude;
+use eventfull_timeline::theme::Theme;
+use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale};
+use eventfull_view::{FOLD_ALONG_PX, FoldOptions, IdleMode, NO_SPANS, Selection, TimeAxis, ViewState, Viewport, WindowError};
 
 use crate::{Globals, Orientation, Page, PageEntry};
+use drift::{Drift, DriftKnobs, Exaggeration};
+use rungs::{Kind, Row, Rung, World};
 
 inventory::submit! { PageEntry { name: "Ruler", group: "Elements", make: || Box::new(RulerPage::new()) } }
 
 /// 18 Nov 2026 12:03:14 UTC in ns since the Unix epoch: the data's start.
 const BASE: i64 = 1_795_003_394_000_000_000;
-/// Seconds of synthetic data.
-const DATA_S: i64 = 60;
-/// Bursts of data repeat every this many ns, each half as long, except in the idle stretch.
-const BURST_NS: i64 = 2_000_000_000;
-/// The long idle stretch: from 10 s to 44.7 s.
-const IDLE_NS: (i64, i64) = (10_000_000_000, 44_700_000_000);
 /// The head cell's length along a horizontal ruler, and its height above a vertical one.
 const HEAD_H_PT: f32 = 200.0;
 const HEAD_V_PT: f32 = 64.0;
-/// The data band's thickness.
-const DATA_PT: f32 = 14.0;
-/// The device comb's width across a vertical ruler.
+/// A device comb's width across a vertical ruler, at the design's size.
 const COMB_V_PT: f32 = 84.0;
-/// Zoom per point of wheel scroll: e raised to this times the scroll.
-const ZOOM_PER_PT: f64 = 0.004;
+/// The map strip's thickness, at the design's size.
+const STRIP_PT: f32 = 22.0;
+/// A rung's caption: its height over horizontal rulers, over vertical ones (it wraps), and a vertical rung's
+/// narrowest width.
+const CAPTION_H_PT: f32 = 20.0;
+const CAPTION_V_PT: f32 = 64.0;
+const CAPTION_V_W_PT: f32 = 170.0;
+/// Room between rungs, and between rulers of one rung.
+const RUNG_GAP_PT: f32 = 14.0;
+const ROW_GAP_PT: f32 = 6.0;
+/// Room left for the scroll bar.
+const SCROLL_BAR_PT: f32 = 14.0;
 
-/// What a drag on the ruler does.
+/// What a drag on a ruler does.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
     Pan,
@@ -40,221 +48,179 @@ enum Drag {
     },
 }
 
-/// One ruler over a view of a UTC host clock, a device clock mapped to it, and synthetic data with a long idle
-/// stretch.
-struct RulerPage {
-    view: ViewState,
+/// What the pointer did on a ruler.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Pan(f64),
+    Zoom { along: f64, factor: f64 },
+    Cursor(Tick),
+    Select(TickSpan),
+}
+
+/// The switches every ruler of the page honours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
     style: RulerStyle,
     /// How dates read (S29, an app setting; the page holds it until the app has its settings).
     date: DateStyle,
-    comb: bool,
-    host: Clock,
-    device: Clock,
-    map: ClockMap,
-    data: Spans,
-    idle: Spans,
-    markers: [(Tick, u32); 2],
-    drag: Option<Drag>,
-    /// The last call the view refused, shown until the next succeeds.
-    error: Option<WindowError>,
+    /// The ruler's size (S30, an app setting).
+    size: RulerSize,
+    reference: OffsetReference,
+    fade_px: f64,
+    /// Rungs 9 and 10: idle stretches fold at all.
+    folding: bool,
+    folds: FoldOptions,
+    /// Rungs 9 and 10: lines at each fold's and skipped stretch's ends.
+    bounds: bool,
 }
 
-/// Bursts of data every [BURST_NS] over [DATA_S] seconds, none in [IDLE_NS]; the idle stretches are the gaps.
-fn synthetic() -> (Spans, Spans) {
-    let mut data = Vec::new();
-    let mut t = 0;
-    while t < DATA_S * 1_000_000_000 {
-        if t + BURST_NS / 2 <= IDLE_NS.0 || t >= IDLE_NS.1 {
-            data.extend(TickSpan::new(Tick(BASE + t), Tick(BASE + t + BURST_NS / 2)));
+impl Look {
+    /// The fold options of rungs 9 and 10: none fold with folding off.
+    fn fold_options(&self) -> FoldOptions {
+        match self.folding {
+            true => self.folds,
+            false => FoldOptions { min_px: f64::INFINITY, ..self.folds },
         }
-        t += if t < IDLE_NS.0 && t + BURST_NS >= IDLE_NS.0 {
-            IDLE_NS.1 - t
-        } else {
-            BURST_NS
-        };
     }
-    let idle = data
-        .windows(2)
-        .filter_map(|w| match w {
-            [a, b] => TickSpan::new(a.end(), b.start()),
-            _ => None,
-        })
-        .collect();
-    (Spans::new(data), idle)
+}
+
+struct RulerPage {
+    world: World,
+    rungs: Vec<Rung>,
+    look: Look,
+    /// Pan and zoom move every ruler together.
+    linked: bool,
+    drift_knobs: DriftKnobs,
+    /// Rung 12's map, built from its knobs.
+    drift: Result<Drift, String>,
+    /// The last call the view refused, shown until the next succeeds.
+    error: Option<WindowError>,
+    /// The rungs laid out last frame: those in view.
+    shown: Vec<usize>,
 }
 
 impl RulerPage {
     fn new() -> RulerPage {
-        let host = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::UnixEpoch, Rate::new(Magnitude::pow10(9)), "host".to_owned())
-            .expect("a 1 GHz UTC clock is valid");
-        let device = Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev0".to_owned())
-            .expect("a 1 GHz boot clock is valid");
-        // device 1234 s at host BASE; 50 s on, the device reads 1.8 ms more
-        let (d0, cut) = (1_234_000_000_000i64, 1_284_000_000_000i64);
-        let s1 = MapSegment::new(Tick(d0), Some(Tick(cut)), Tick(BASE), Ratio64::new(1, 1).expect("1/1 is a ratio"), 0)
-            .expect("a segment of 50 s");
-        let s2 = MapSegment::offset(Tick(cut + 1_800_000), Tick(BASE + 50_000_000_000));
-        let map = ClockMap::new(device.key(), host.key(), vec![s1, s2]).expect("two segments in order");
-        let (data, idle) = synthetic();
-        let w = Window::new(AxisAnchor::new(host.key(), Tick(BASE)), -1.0, 62.0).expect("a 62 s window is valid");
-        let mut view = ViewState::new(host.clone(), w).expect("the window counts the host clock");
-        view.set_cursor(Some(Tick(BASE + 5_452_837_400)));
+        let world = World::new();
+        let rungs = rungs::ladder(&world);
+        let drift_knobs = DriftKnobs::default();
         RulerPage {
-            view,
-            style: RulerStyle::Instrument,
-            date: DateStyle::default(),
-            comb: true,
-            host,
-            device,
-            map,
-            data,
-            idle,
-            markers: [(Tick(BASE + 3_000_000_000), 1), (Tick(BASE + 52_250_000_000), 2)],
-            drag: None,
+            drift: Drift::new(world.host.key(), &drift_knobs).map_err(|e| e.to_string()),
+            world,
+            rungs,
+            look: Look {
+                style: RulerStyle::Instrument,
+                date: DateStyle::default(),
+                size: RulerSize::default(),
+                reference: OffsetReference::CursorElseStart,
+                fade_px: eventfull_view::ruler::LABEL_FADE_PX,
+                folding: true,
+                folds: FoldOptions::default(),
+                bounds: false,
+            },
+            linked: true,
+            drift_knobs,
             error: None,
+            shown: Vec::new(),
         }
     }
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let t = &g.theme;
-        ui.label(
-            RichText::new("Drag: pan · wheel: zoom about the pointer · click: cursor · Shift+drag: selection")
-                .font(t.ui_font())
-                .color(t.colors.ink2),
+        let note = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(t.ui_font()).color(t.colors.ink2));
+        note(
+            ui,
+            "Drag: pan · Ctrl+wheel: zoom about the pointer · click: cursor · Shift+drag: selection · wheel: scroll the ladder",
         );
-        ui.horizontal(|ui| {
+        let l = &mut self.look;
+        ui.horizontal_wrapped(|ui| {
             ui.label("Style");
             for s in RulerStyle::ALL {
-                ui.selectable_value(&mut self.style, s, s.letter());
+                ui.selectable_value(&mut l.style, s, s.letter());
             }
-            ui.separator();
-            ui.label("Idle");
-            let mut idle = self.view.idle();
-            ui.selectable_value(&mut idle, IdleMode::Folded, "folded");
-            ui.selectable_value(&mut idle, IdleMode::TrueTime, "true time");
-            self.view.set_idle(idle);
-            ui.separator();
-            ui.label("Offsets from");
-            let mut r = self.view.offset_reference();
-            ui.selectable_value(&mut r, OffsetReference::CursorElseStart, "cursor, else start");
-            ui.selectable_value(&mut r, OffsetReference::WindowStart, "window start");
-            let cursor = self.view.cursor();
-            let pinned = matches!(r, OffsetReference::Pinned(_));
-            let pin = ui
-                .add_enabled(cursor.is_some(), egui::Button::selectable(pinned, "pin at cursor"))
-                .on_disabled_hover_text("Needs a cursor: click on the ruler to set one.");
-            if pin.clicked()
-                && let Some(c) = cursor
-            {
-                r = OffsetReference::Pinned(c);
-            }
-            self.view.set_offset_reference(r);
             ui.separator();
             ui.label("Dates");
-            ui.selectable_value(&mut self.date, DateStyle::DayMonthYear, "18 Nov 2026");
-            ui.selectable_value(&mut self.date, DateStyle::Iso, "2026-11-18");
+            ui.selectable_value(&mut l.date, DateStyle::DayMonthYear, "18 Nov 2026");
+            ui.selectable_value(&mut l.date, DateStyle::Iso, "2026-11-18");
             ui.separator();
-            ui.checkbox(&mut self.comb, "device comb");
+            ui.label("Ruler size %").on_hover_text("The ruler's own size (S30), apart from the app's zoom");
+            for s in RulerSize::ALL {
+                ui.selectable_value(&mut l.size, s, s.percent().to_string());
+            }
+            ui.separator();
+            ui.label("Offsets from");
+            ui.selectable_value(&mut l.reference, OffsetReference::CursorElseStart, "cursor, else start");
+            ui.selectable_value(&mut l.reference, OffsetReference::WindowStart, "window start");
+            ui.separator();
+            ui.label("Pan and zoom");
+            ui.selectable_value(&mut self.linked, true, "linked");
+            ui.selectable_value(&mut self.linked, false, "each alone");
+            ui.separator();
+            ui.add(Slider::new(&mut l.fade_px, 0.0..=80.0).text("pt fade"))
+                .on_hover_text("Labels fade over this distance near an end or taken room");
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Folds (9, 10)");
+            ui.checkbox(&mut l.folding, "folding");
+            ui.add_enabled_ui(l.folding, |ui| {
+                ui.add(Slider::new(&mut l.folds.min_px, FOLD_ALONG_PX..=300.0).text("pt to fold"));
+                ui.add(Slider::new(&mut l.folds.ramp_px, 0.0..=300.0).text("pt ramp"));
+                ui.add(Slider::new(&mut l.folds.stretch_max, 1.0..=20.0).text("x stretch"));
+                ui.add(Slider::new(&mut l.folds.share_max, 0.05..=0.95).text("share"));
+            })
+            .response
+            .on_disabled_hover_text("Turn folding on to change how folds close");
+            ui.checkbox(&mut l.bounds, "fold boundaries");
+        });
+        note(
+            ui,
+            "A fold squeezes an idle stretch, where no track has data, into a 22 pt band with its length, so the time around it \
+             gets more room. As the stretch slides into view the fold closes with it and the scale widens; nothing moves while \
+             the view is still.",
+        );
+        let before = self.drift_knobs;
+        let k = &mut self.drift_knobs;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Drift (12)");
+            ui.add(Slider::new(&mut k.amplitude_ppm, 10.0..=500.0).text("ppm"));
+            ui.add(Slider::new(&mut k.period_s, 2.0..=60.0).text("s period"));
+            for x in Exaggeration::ALL {
+                ui.selectable_value(&mut k.exaggeration, x, x.label());
+            }
+            ui.checkbox(&mut k.jump, "jump");
+        });
+        if self.drift_knobs != before {
+            self.drift = Drift::new(self.world.host.key(), &self.drift_knobs).map_err(|e| e.to_string());
+        }
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
         let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// The page's state in one line: "ruler · style A · idle folded · window -1 s + 62 s · cursor 5452837400".
+    /// The page's state in one line: "ruler · style A · dates day month year · size 100 % · linked · laid out 1–4 of 12".
     fn readout(&self) -> String {
-        let w = self.view.window();
-        let idle = match self.view.idle() {
-            IdleMode::Folded => "folded",
-            IdleMode::TrueTime => "true time",
-        };
-        let reference = match self.view.offset_reference() {
-            OffsetReference::CursorElseStart => "cursor".to_owned(),
-            OffsetReference::WindowStart => "start".to_owned(),
-            OffsetReference::Pinned(t) => format!("pinned {}", t.0 - BASE),
-        };
-        let date = match self.date {
+        let l = &self.look;
+        let date = match l.date {
             DateStyle::DayMonthYear => "day month year",
             DateStyle::Iso => "ISO",
         };
-        let cursor = self.view.cursor().map_or_else(|| "none".to_owned(), |t| (t.0 - BASE).to_string());
-        let sel = self
-            .view
-            .selection()
-            .range()
-            .map_or_else(|| "none".to_owned(), |r| format!("{} ns", r.end().0 - r.start().0));
-        format!(
-            "ruler · style {} · idle {idle} · offsets from {reference} · dates {date} · window {:.6} s + {:.6} s · cursor {cursor} · selection {sel}",
-            self.style.letter(),
-            w.start_s() + (w.anchor().tick.0 - BASE) as f64 * 1e-9,
-            w.span_s()
-        )
-    }
-
-    /// Pan, zoom, cursor and selection from the pointer over `body`.
-    fn interact(&mut self, ui: &Ui, body: Rect, o: Orientation, vp: Viewport) {
-        let along = |p: egui::Pos2| {
-            f64::from(match o {
-                Orientation::Horizontal => p.x - body.left(),
-                Orientation::Vertical => p.y - body.top(),
-            })
+        let reference = match l.reference {
+            OffsetReference::CursorElseStart => "cursor",
+            _ => "start",
         };
-        let response = ui.interact(body, ui.id().with("ruler-body"), Sense::click_and_drag());
-        let mut result: Result<(), WindowError> = Ok(());
-        if response.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(body.center());
-            self.drag = Some(if ui.input(|i| i.modifiers.shift) {
-                match self.view.tick_at_px(along(origin), vp, Rounding::NearestEven) {
-                    Ok(from) => Drag::Select { from },
-                    Err(e) => {
-                        result = Err(e);
-                        Drag::Pan
-                    }
-                }
-            } else {
-                Drag::Pan
-            });
-        }
-        if response.dragged()
-            && let Some(drag) = self.drag
-        {
-            result = match drag {
-                Drag::Pan => {
-                    let d = response.drag_delta();
-                    let d_along = match o {
-                        Orientation::Horizontal => d.x,
-                        Orientation::Vertical => d.y,
-                    };
-                    self.view.pan_px(-f64::from(d_along), vp)
-                }
-                Drag::Select { from } => match response.interact_pointer_pos() {
-                    Some(p) => self.view.tick_at_px(along(p), vp, Rounding::NearestEven).map(|to| {
-                        let (a, b) = if to < from { (to, from) } else { (from, to) };
-                        if let Some(span) = TickSpan::new(a, b) {
-                            self.view.select(Selection::range_only(span));
-                        }
-                    }),
-                    None => Ok(()),
-                },
-            };
-        }
-        if response.drag_stopped() {
-            self.drag = None;
-        }
-        if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            result = self.view.tick_at_px(along(p), vp, Rounding::NearestEven).map(|t| self.view.set_cursor(Some(t)));
-        }
-        if let Some(p) = response.hover_pos() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y);
-            if wheel != 0.0 {
-                result = self.view.zoom_about_px(along(p), (f64::from(wheel) * ZOOM_PER_PT).exp(), vp);
-            }
-        }
-        if response.drag_started() || response.dragged() || response.clicked() || result.is_err() {
-            self.error = result.err();
-        }
+        let laid = match (self.shown.first(), self.shown.last()) {
+            (Some(a), Some(b)) => format!("{}–{}", a + 1, b + 1),
+            _ => "none".to_owned(),
+        };
+        format!(
+            "ruler · style {} · dates {date} · size {} % · offsets from {reference} · {} · fade {:.0} pt · folds {} · laid out {laid} of {}",
+            l.style.letter(),
+            l.size.percent(),
+            if self.linked { "linked" } else { "each alone" },
+            l.fade_px,
+            if l.folding { "on" } else { "off" },
+            self.rungs.len()
+        )
     }
 }
 
@@ -265,42 +231,448 @@ fn view_orientation(o: Orientation) -> eventfull_view::Orientation {
     }
 }
 
-/// The rectangles of the head, the ruler, the device comb's head and body, and the data band, from `at`.
-struct Places {
-    head: Rect,
-    body: Rect,
-    comb_head: Rect,
-    comb: Rect,
-    data: Rect,
+/// The ruler's style for a row of `kind` under the page's `style`.
+fn row_style(kind: Kind, style: RulerStyle) -> RulerStyle {
+    match kind {
+        Kind::Other(n) => RulerStyle::ALL.into_iter().filter(|s| *s != style).nth(n).unwrap_or(style),
+        _ => style,
+    }
 }
 
-fn places(at: egui::Pos2, room: Vec2, thick: f32, comb_px: f32, o: Orientation) -> Places {
+/// A row's thickness across: its ruler, then what comes under it (combs, the map strip).
+fn across(kind: Kind, look: &Look, sized: &Theme, o: Orientation) -> (f32, Vec<f32>) {
+    let thick = ruler::thickness(sized, row_style(kind, look.style), view_orientation(o));
+    let k = look.size.factor() as f32;
+    let comb = match o {
+        Orientation::Horizontal => sized.sizes.clock_comb_px,
+        Orientation::Vertical => (COMB_V_PT * k).round(),
+    };
+    let extras = match kind {
+        Kind::Mapped | Kind::Own => vec![comb],
+        Kind::Drift => vec![(STRIP_PT * k).round(), comb],
+        _ => Vec::new(),
+    };
+    (thick, extras)
+}
+
+/// The head and body of a band `across` thick at `across0` from a row's `origin`.
+fn cells(o: Orientation, origin: egui::Pos2, across0: f32, across: f32, body_len: f32) -> (Rect, Rect) {
+    match o {
+        Orientation::Horizontal => (
+            Rect::from_min_size(origin + vec2(0.0, across0), vec2(HEAD_H_PT, across)),
+            Rect::from_min_size(origin + vec2(HEAD_H_PT, across0), vec2(body_len, across)),
+        ),
+        Orientation::Vertical => (
+            Rect::from_min_size(origin + vec2(across0, 0.0), vec2(across, HEAD_V_PT)),
+            Rect::from_min_size(origin + vec2(across0, HEAD_V_PT), vec2(across, body_len)),
+        ),
+    }
+}
+
+/// Pan, zoom, cursor and selection from the pointer over `body`.
+fn interact(ui: &Ui, body: Rect, o: Orientation, vp: Viewport, row: &mut Row) -> (Vec<Op>, Option<WindowError>) {
+    let along = |p: egui::Pos2| {
+        f64::from(match o {
+            Orientation::Horizontal => p.x - body.left(),
+            Orientation::Vertical => p.y - body.top(),
+        })
+    };
+    let response = ui.interact(body, ui.id().with("ruler-body"), Sense::click_and_drag());
+    let (mut ops, mut error) = (Vec::new(), None);
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(body.center());
+        row.drag = Some(if ui.input(|i| i.modifiers.shift) {
+            match row.view.tick_at_px(along(origin), vp, Rounding::NearestEven) {
+                Ok(from) => Drag::Select { from },
+                Err(e) => {
+                    error = Some(e);
+                    Drag::Pan
+                }
+            }
+        } else {
+            Drag::Pan
+        });
+    }
+    if response.dragged()
+        && let Some(drag) = row.drag
+    {
+        match drag {
+            Drag::Pan => {
+                let d = response.drag_delta();
+                ops.push(Op::Pan(-f64::from(match o {
+                    Orientation::Horizontal => d.x,
+                    Orientation::Vertical => d.y,
+                })));
+            }
+            Drag::Select { from } => {
+                if let Some(p) = response.interact_pointer_pos() {
+                    match row.view.tick_at_px(along(p), vp, Rounding::NearestEven) {
+                        Ok(to) => ops.extend(TickSpan::new(from.min(to), from.max(to)).map(Op::Select)),
+                        Err(e) => error = Some(e),
+                    }
+                }
+            }
+        }
+    }
+    if response.drag_stopped() {
+        row.drag = None;
+    }
+    if response.clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        match row.view.tick_at_px(along(p), vp, Rounding::NearestEven) {
+            Ok(t) => ops.push(Op::Cursor(t)),
+            Err(e) => error = Some(e),
+        }
+    }
+    if let Some(p) = response.hover_pos() {
+        let zoom = ui.input(|i| i.zoom_delta());
+        if zoom != 1.0 {
+            ops.push(Op::Zoom { along: along(p), factor: f64::from(zoom) });
+        }
+    }
+    (ops, error)
+}
+
+/// Applies a pan or zoom to `v`.
+fn move_view(v: &mut ViewState, op: Op, vp: Viewport) -> Result<(), WindowError> {
+    match op {
+        Op::Pan(d) => v.pan_px(d, vp),
+        Op::Zoom { along, factor } => v.zoom_about_px(along, factor, vp),
+        Op::Cursor(_) | Op::Select(_) => Ok(()),
+    }
+}
+
+/// What a row painted, for its rung's status line.
+struct Painted {
+    style: Option<RulerStyle>,
+    /// What the status adds: the folds and skips of rungs 9 and 10.
+    note: String,
+    ops: Vec<Op>,
+    error: Option<WindowError>,
+}
+
+/// Everything a row needs besides itself.
+struct Ctx<'a> {
+    world: &'a World,
+    look: &'a Look,
+    drift: Option<&'a Drift>,
+    theme: &'a Theme,
+    o: Orientation,
+    body_len: f32,
+}
+
+/// Lays out and paints `row` from `origin`, and reads the pointer on it.
+fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
+    let (o, vo, look, w) = (cx.o, view_orientation(cx.o), cx.look, cx.world);
+    let k = look.size.factor();
+    let sized = cx.theme.ruler_sized(k);
+    let (thick, extras) = across(row.kind, look, &sized, o);
+    let (head, body) = cells(o, origin, 0.0, thick, cx.body_len);
+    let mut out = Painted { style: None, note: String::new(), ops: Vec::new(), error: None };
+    let Some(vp) = Viewport::new(f64::from(cx.body_len)) else {
+        return out;
+    };
+    let band = |i: usize| {
+        let at = thick + extras.iter().take(i).sum::<f32>();
+        cells(o, origin, at, extras.get(i).copied().unwrap_or_default(), cx.body_len)
+    };
+    // the pointer works on the ruler's body and the bands under it
+    let hit = (0..extras.len()).fold(body, |r, i| r.union(band(i).1));
+    (out.ops, out.error) = interact(ui, hit, o, vp, row);
+    let clock = row.view.clock().clone();
+    let axis = match row.kind {
+        Kind::Idle(mode) => TimeAxis::with_folds(&clock, row.view.window(), vp, &w.idle, mode, &look.fold_options()),
+        _ => TimeAxis::new(&clock, row.view.window(), vp, NO_SPANS, IdleMode::TrueTime),
+    };
+    let axis = match axis {
+        Ok(a) => a,
+        Err(e) => {
+            out.error = Some(e);
+            return out;
+        }
+    };
+    let kind = row.kind;
+    let input = RulerInput {
+        style: row_style(kind, look.style),
+        clock: &clock,
+        cursor: row.view.cursor().filter(|_| kind.cursor()),
+        selection: row.view.selection().range().filter(|_| kind.selection()),
+        markers: if kind.markers() { &w.markers } else { &[] },
+        data: if kind.markers() { &w.data } else { NO_SPANS },
+        idle: if matches!(kind, Kind::Idle(_)) { &w.idle } else { NO_SPANS },
+        reference: look.reference,
+        date: look.date,
+    };
+    let painter = ui.painter();
+    let width = ruler::tick_width(painter, &sized);
+    let fit = LabelFit { scale: k, fade_px: look.fade_px, ..LabelFit::new(vo, &width) };
+    let mut layout = eventfull_view::ruler::layout(&axis, &input, &fit);
+    if kind == Kind::Host(1) {
+        wall_alone(&mut layout);
+    }
+    ruler::paint(painter, body, cx.theme, &layout);
+    out.style = ruler::show_head(ui, head, cx.theme, &layout, row.name);
+    if look.bounds && matches!(kind, Kind::Idle(_)) {
+        paint_bounds(painter, body, o, cx.theme, &axis, &layout);
+    }
+    if matches!(kind, Kind::Idle(_)) {
+        let folds = axis.folds().iter().filter(|f| f.closed > 0.0).count();
+        out.note = format!(" · folds {folds} · skips {}", layout.skips.len());
+    }
+    match kind {
+        Kind::Mapped => {
+            let comb = eventfull_view::ruler::mapped_comb(&axis, &clock, &w.device, &w.map, &fit);
+            comb_band(painter, band(0), o, cx.theme, &comb, ("dev0 · boot", "through its map"));
+        }
+        Kind::Own => {
+            let own = row.own.as_ref().map(|v| TimeAxis::new(&w.rf, v.window(), vp, NO_SPANS, IdleMode::TrueTime));
+            if let Some(Ok(a)) = own {
+                let comb = eventfull_view::ruler::own_comb(&a, &w.rf, &fit);
+                comb_band(painter, band(0), o, cx.theme, &comb, ("rf0 · capture", "no map · own origin"));
+            }
+        }
+        Kind::Drift => {
+            if let Some(d) = cx.drift {
+                let comb = eventfull_view::ruler::mapped_comb(&axis, &clock, &d.device, &d.map, &fit);
+                let (strip_head, strip) = band(0);
+                drift::paint_strip(painter, strip, vo, cx.theme, &comb, d.ppm_max);
+                let name = format!("map · rate {}", drift::scale_text(d.ppm_max));
+                let way = match o {
+                    Orientation::Horizontal => "device fast: up",
+                    Orientation::Vertical => "device fast: right",
+                };
+                ruler::paint_clock_head(painter, strip_head, cx.theme, &name, way);
+                comb_band(painter, band(1), o, cx.theme, &comb, ("dev1 · boot", "through its drifting map"));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Rung 1: the wall scale alone, the offsets' comb, labels and reference left out.
+fn wall_alone(layout: &mut RulerLayout) {
+    layout.ticks.retain(|t| t.scale == Scale::Wall);
+    layout.labels.retain(|l| l.scale == Scale::Wall);
+    layout.reference_along = None;
+}
+
+/// A second clock's comb over `cells` with its head cell `names`.
+fn comb_band(painter: &egui::Painter, (head, body): (Rect, Rect), o: Orientation, theme: &Theme, comb: &ClockComb, names: (&str, &str)) {
+    ruler::paint_clock_comb(painter, body, view_orientation(o), theme, comb);
+    ruler::paint_clock_head(painter, head, theme, names.0, names.1);
+}
+
+/// Dashed lines across `body` at each fold's ends and each skipped stretch's.
+fn paint_bounds(painter: &egui::Painter, body: Rect, o: Orientation, theme: &Theme, axis: &TimeAxis, layout: &RulerLayout) {
+    let stroke = egui::Stroke::new(theme.sizes.hairline_px, theme.colors.accent);
+    let ends = axis
+        .folds()
+        .iter()
+        .flat_map(|f| [f.along0, f.along1])
+        .chain(layout.skips.iter().flat_map(|s| [s.along0, s.along1]));
+    for a in ends {
+        let a = a.round() as f32 + 0.5;
+        let line = match o {
+            Orientation::Horizontal => [pos2(body.left() + a, body.top()), pos2(body.left() + a, body.bottom())],
+            Orientation::Vertical => [pos2(body.left(), body.top() + a), pos2(body.right(), body.top() + a)],
+        };
+        painter.extend(egui::Shape::dashed_line(&line, stroke, 3.0, 3.0));
+    }
+}
+
+/// A rung's status: its first ruler's window, cursor and selection in seconds from where it starts; rung 12 adds the
+/// drift at the cursor and the selection on both clocks.
+fn status(n: usize, row: &Row, drift: Option<&Drift>) -> String {
+    let v = &row.view;
+    let w = v.window();
+    let base = w.seconds_of(v.clock(), row.base).unwrap_or_default();
+    let secs = |t: Tick| w.seconds_of(v.clock(), t).map_or_else(|_| "?".to_owned(), |s| format!("{:.9}", s - base));
+    let cursor = v.cursor().filter(|_| row.kind.cursor()).map_or_else(|| "none".to_owned(), secs);
+    let sel = v.selection().range().filter(|_| row.kind.selection());
+    let len = match sel.map(|r| (w.seconds_of(v.clock(), r.start()), w.seconds_of(v.clock(), r.end()))) {
+        None => "none".to_owned(),
+        Some((Ok(a), Ok(b))) => format!("{:.9} s", b - a),
+        Some(_) => "?".to_owned(),
+    };
+    let mut out = format!(
+        "r{} · window {} s + {} s · cursor {cursor} · selection {len}",
+        n + 1,
+        w.start_s() - base,
+        w.span_s()
+    );
+    if let Some(d) = drift.filter(|_| row.kind == Kind::Drift) {
+        if let Some(off) = v.cursor().and_then(|c| d.offset_at(c)) {
+            out.push_str(&format!(" · dev1 − host at cursor {off}"));
+        }
+        if let Some(both) = sel.and_then(|s| d.both(s)) {
+            out.push_str(&format!(" · selection {both}"));
+        }
+        if d.capped {
+            out.push_str(" · rates held to ±50 %");
+        }
+    }
+    out
+}
+
+impl RulerPage {
+    /// The ladder in a scroll area: down for time across, across for time down; only rungs in view are laid out.
+    fn ladder(&mut self, ui: &mut Ui, g: &Globals) {
+        let o = g.orientation;
+        let sized = g.theme.ruler_sized(self.look.size.factor());
+        let room = ui.available_size();
+        let body_len = match o {
+            Orientation::Horizontal => room.x - HEAD_H_PT - SCROLL_BAR_PT,
+            Orientation::Vertical => room.y - CAPTION_V_PT - HEAD_V_PT - SCROLL_BAR_PT,
+        }
+        .max(40.0);
+        // each rung's extent along the scroll and its rows' thickness
+        let extents: Vec<f32> = self
+            .rungs
+            .iter()
+            .map(|r| {
+                let rows: f32 = r
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let (t, e) = across(row.kind, &self.look, &sized, o);
+                        t + e.iter().sum::<f32>()
+                    })
+                    .sum::<f32>()
+                    + ROW_GAP_PT * r.rows.len().saturating_sub(1) as f32;
+                match o {
+                    Orientation::Horizontal => CAPTION_H_PT + rows + RUNG_GAP_PT,
+                    Orientation::Vertical => rows.max(CAPTION_V_W_PT) + RUNG_GAP_PT,
+                }
+            })
+            .collect();
+        let total: f32 = extents.iter().sum();
+        let area = match o {
+            Orientation::Horizontal => egui::ScrollArea::vertical(),
+            Orientation::Vertical => egui::ScrollArea::horizontal(),
+        };
+        let source = egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() };
+        area.scroll_source(source).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+            let top_left = ui.max_rect().min;
+            let size = match o {
+                Orientation::Horizontal => vec2(room.x - SCROLL_BAR_PT, total),
+                Orientation::Vertical => vec2(total, room.y - SCROLL_BAR_PT),
+            };
+            ui.allocate_rect(Rect::from_min_size(top_left, size), Sense::hover());
+            self.rungs_in(ui, g, viewport, top_left, &extents, body_len);
+        });
+    }
+
+    /// Lays out and paints the rungs of `extents` that reach into `viewport`, and applies what the pointer did.
+    fn rungs_in(&mut self, ui: &mut Ui, g: &Globals, viewport: Rect, top_left: egui::Pos2, extents: &[f32], body_len: f32) {
+        let o = g.orientation;
+        let sized = g.theme.ruler_sized(self.look.size.factor());
+        let mut at = 0.0;
+        let mut shown = Vec::new();
+        let mut ops = Vec::new();
+        let mut style = None;
+        let cx = Ctx {
+            world: &self.world,
+            look: &self.look,
+            drift: self.drift.as_ref().ok(),
+            theme: &g.theme,
+            o,
+            body_len,
+        };
+        for (n, (rung, extent)) in self.rungs.iter_mut().zip(extents).enumerate() {
+            let span = match o {
+                Orientation::Horizontal => Rect::from_min_size(pos2(0.0, at), vec2(viewport.width(), *extent)),
+                Orientation::Vertical => Rect::from_min_size(pos2(at, 0.0), vec2(*extent, viewport.height())),
+            };
+            let origin = top_left + span.min.to_vec2();
+            at += extent;
+            if !span.intersects(viewport) {
+                continue;
+            }
+            shown.push(n);
+            let caption = match o {
+                Orientation::Horizontal => Rect::from_min_size(origin, vec2(span.width(), CAPTION_H_PT)),
+                Orientation::Vertical => Rect::from_min_size(origin, vec2(extent - RUNG_GAP_PT, CAPTION_V_PT)),
+            };
+            let mut row_at = match o {
+                Orientation::Horizontal => origin + vec2(0.0, CAPTION_H_PT),
+                Orientation::Vertical => origin + vec2(0.0, CAPTION_V_PT),
+            };
+            let mut note = String::new();
+            for (j, row) in rung.rows.iter_mut().enumerate() {
+                let child = ui.new_child(UiBuilder::new().id_salt(("ruler-row", n, j)).max_rect(ui.max_rect()));
+                let painted = show_row(&child, row_at, row, &cx);
+                if j == 0 {
+                    note = painted.note;
+                }
+                style = style.or(painted.style);
+                ops.extend(painted.ops.into_iter().map(|op| (n, j, op)));
+                if painted.error.is_some() {
+                    self.error = painted.error;
+                }
+                let (t, e) = across(row.kind, &self.look, &sized, o);
+                let step = t + e.iter().sum::<f32>() + ROW_GAP_PT;
+                row_at += match o {
+                    Orientation::Horizontal => vec2(0.0, step),
+                    Orientation::Vertical => vec2(step, 0.0),
+                };
+            }
+            let status = rung.rows.first().map(|r| status(n, r, cx.drift)).unwrap_or_default() + &note;
+            caption_ui(ui, caption, &g.theme, rung.caption, &status, o);
+        }
+        if let Some(s) = style {
+            self.look.style = s;
+        }
+        self.shown = shown;
+        let vp = Viewport::new(f64::from(body_len));
+        for (n, j, op) in ops {
+            if let Some(vp) = vp {
+                self.apply(n, j, op, vp);
+            }
+        }
+    }
+
+    /// Applies `op` from row `j` of rung `n`: a pan or zoom to every row when linked, else to that row; a cursor or
+    /// selection to that row.
+    fn apply(&mut self, n: usize, j: usize, op: Op, vp: Viewport) {
+        let linked = self.linked;
+        let mut result = Ok(());
+        for (rn, rung) in self.rungs.iter_mut().enumerate() {
+            for (rj, row) in rung.rows.iter_mut().enumerate() {
+                let this = rn == n && rj == j;
+                match op {
+                    Op::Pan(_) | Op::Zoom { .. } if linked || this => {
+                        result = result.and(move_view(&mut row.view, op, vp));
+                        if let Some(own) = row.own.as_mut() {
+                            result = result.and(move_view(own, op, vp));
+                        }
+                    }
+                    Op::Cursor(t) if this => row.view.set_cursor(Some(t)),
+                    Op::Select(s) if this => row.view.select(Selection::range_only(s)),
+                    _ => {}
+                }
+            }
+        }
+        self.error = result.err();
+    }
+}
+
+/// A rung's caption and, beside or under it, its status in the faint ink.
+fn caption_ui(ui: &mut Ui, rect: Rect, theme: &Theme, caption: &str, status: &str, o: Orientation) {
+    let text = RichText::new(caption).font(theme.ui_font()).color(theme.colors.ink);
+    let faint = RichText::new(status).font(theme.ui_font()).color(theme.colors.ink4);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("caption", caption)));
     match o {
         Orientation::Horizontal => {
-            let len = (room.x - HEAD_H_PT).max(1.0);
-            let row = |y: f32, h: f32| {
-                (
-                    Rect::from_min_size(pos2(at.x, y), vec2(HEAD_H_PT, h)),
-                    Rect::from_min_size(pos2(at.x + HEAD_H_PT, y), vec2(len, h)),
-                )
-            };
-            let (head, body) = row(at.y, thick);
-            let (comb_head, comb) = row(at.y + thick, comb_px);
-            let (_, data) = row(at.y + thick + comb_px + 4.0, DATA_PT);
-            Places { head, body, comb_head, comb, data }
+            child.horizontal(|ui| {
+                ui.add(Label::new(text).truncate());
+                ui.add(Label::new(faint).truncate());
+            });
         }
         Orientation::Vertical => {
-            let len = (room.y - HEAD_V_PT).max(1.0);
-            let col = |x: f32, w: f32| {
-                (
-                    Rect::from_min_size(pos2(x, at.y), vec2(w, HEAD_V_PT)),
-                    Rect::from_min_size(pos2(x, at.y + HEAD_V_PT), vec2(w, len)),
-                )
-            };
-            let (head, body) = col(at.x, thick);
-            let (comb_head, comb) = col(at.x + thick, comb_px);
-            let (_, data) = col(at.x + thick + comb_px + 4.0, DATA_PT);
-            Places { head, body, comb_head, comb, data }
+            child.add(Label::new(text).wrap());
+            child.add(Label::new(faint).truncate());
         }
     }
 }
@@ -308,83 +680,9 @@ fn places(at: egui::Pos2, room: Vec2, thick: f32, comb_px: f32, o: Orientation) 
 impl Page for RulerPage {
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
         self.controls(ui, g);
-        let theme = &g.theme;
-        let o = view_orientation(g.orientation);
-        let thick = ruler::thickness(theme, self.style, o);
-        let comb_px = if self.comb {
-            match g.orientation {
-                Orientation::Horizontal => theme.sizes.clock_comb_px,
-                Orientation::Vertical => COMB_V_PT,
-            }
-        } else {
-            0.0
-        };
-        let room = ui.available_size();
-        let p = places(ui.cursor().min, room, thick, comb_px, g.orientation);
-        let len = match g.orientation {
-            Orientation::Horizontal => p.body.width(),
-            Orientation::Vertical => p.body.height(),
-        };
-        let Some(vp) = Viewport::new(f64::from(len)) else { return };
-        ui.allocate_rect(p.head.union(p.body).union(p.data), Sense::hover());
-        self.interact(ui, p.body.union(p.comb), g.orientation, vp);
-
-        let Ok(axis) = TimeAxis::new(&self.host, self.view.window(), vp, &self.idle, self.view.idle()) else {
-            return;
-        };
-        let input = RulerInput {
-            style: self.style,
-            clock: &self.host,
-            cursor: self.view.cursor(),
-            selection: self.view.selection().range(),
-            markers: &self.markers,
-            data: &self.data,
-            idle: &self.idle,
-            reference: self.view.offset_reference(),
-            date: self.date,
-        };
-        let painter = ui.painter();
-        let width = ruler::tick_width(painter, theme);
-        let fit = LabelFit::new(o, &width);
-        let layout = eventfull_view::ruler::layout(&axis, &input, &fit);
-        ruler::paint(painter, p.body, theme, &layout);
-        if let Some(s) = ruler::show_head(ui, p.head, theme, &layout, "host · wall UTC") {
-            self.style = s;
+        for row in self.rungs.iter_mut().flat_map(|r| r.rows.iter_mut()) {
+            row.view.set_offset_reference(self.look.reference);
         }
-        if self.comb {
-            let comb = eventfull_view::ruler::mapped_comb(&axis, &self.host, &self.device, &self.map, &fit);
-            ruler::paint_clock_comb(painter, p.comb, o, theme, &comb);
-            ruler::paint_clock_head(painter, p.comb_head, theme, "dev0 · boot", "through its map");
-        }
-        // the data band: where some track has data, on the axis
-        painter.rect_filled(p.data, 0.0, theme.colors.surface);
-        for d in self.data.as_slice() {
-            let (Some(a), Some(b)) = (axis.seconds_of(&self.host, d.start()), axis.seconds_of(&self.host, d.end())) else {
-                continue;
-            };
-            let (xa, xb) = (axis.along_clamped(a) as f32, axis.along_clamped(b) as f32);
-            if xb <= xa {
-                continue;
-            }
-            let r = match g.orientation {
-                Orientation::Horizontal => Rect::from_x_y_ranges(p.data.left() + xa..=p.data.left() + xb, p.data.y_range()),
-                Orientation::Vertical => Rect::from_x_y_ranges(p.data.x_range(), p.data.top() + xa..=p.data.top() + xb),
-            };
-            painter.rect_filled(r, 0.0, theme.colors.ink3);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synthetic_data_leaves_one_long_idle_stretch() {
-        let (data, idle) = synthetic();
-        assert!(data.as_slice().windows(2).all(|w| matches!(w, [a, b] if a.end() < b.start())), "sorted and apart");
-        assert_eq!(idle.len(), data.len() - 1);
-        let longest = idle.as_slice().iter().map(|s| s.end().0 - s.start().0).max();
-        assert_eq!(longest, Some(IDLE_NS.1 - IDLE_NS.0 + BURST_NS / 2));
+        self.ladder(ui, g);
     }
 }

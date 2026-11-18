@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- The gallery's Ruler page is a ladder of twelve rulers, simplest to drifting clocks, with fold and drift knobs (TL-47).
 - Ruler labels and landmarks fade with their distance from the ends and from taken room; nothing pops while panning (TL-47).
 - Folds close in proportion to their idle stretch in view, so the scale beside a fold never jumps (TL-50).
 - A device comb keeps one tick level across map segments and shows only real jumps; `ClockComb::rates` (TL-47).
