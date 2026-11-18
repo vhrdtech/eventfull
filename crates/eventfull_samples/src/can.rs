@@ -60,7 +60,7 @@ pub fn frame2_run(seed: u64) -> Result<EventsRun, SampleError> {
     run(&traffic(seed))
 }
 
-/// The labels of a frame from its payload: "0x123 [8] 11 22 ..", "0x123 [8]", "123"; an error frame names its
+/// The labels of a frame from its payload: `0x123 [8] 11 22 ..`, `0x123 [8]`, `123`; an error frame names its
 /// error. A payload too short for a frame is named "?".
 pub fn name(payload: &[u8]) -> Named {
     let (Some(head), Some(data)) = (payload.get(..HEAD_BYTES), payload.get(HEAD_BYTES..)) else {
