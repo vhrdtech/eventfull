@@ -1,0 +1,239 @@
+//! Reads of one series track by its chunks' verdicts: samples, summary nodes and checks answer from what reads found
+//! of each chunk's bytes, as event reads do ([verdicts](crate::verdicts)).
+//!
+//! Samples are read chunk by chunk through the one check ([read_checked](super::check::read_checked)); a chunk whose
+//! verdict answers damage gives it without a read. Summary nodes come from the summary blocks, which the writer made
+//! from the samples as they were written: a node over a chunk found bad would say what the bytes no longer hold. A
+//! query judges only the chunks of its range, at every level, as a read of its samples would: the damage it gives is
+//! theirs, as reads found it; an overview reads no chunk. A node over a chunk found bad (its bytes, its head, or a
+//! refusal by the series timeline, recorded when a timeline is built) is left out wherever that chunk lies, its
+//! part of the range uncovered for the caller to read. Chunks of the range under its nodes that no read checked yet
+//! are counted ([SummaryRead::unread]): [ChunkChecks::Overview] takes them so, unread; [ChunkChecks::Strict] checks
+//! them first. [SeriesReads::verify] reads a range of chunks again now.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use eventfull_core::TrackId;
+use ww_tape::Sample;
+
+use super::directory::Directory;
+use super::series_summaries::SummaryRead;
+use super::{ChainReader, ChunkChecks, ReadMode, SamplesRead, Verified};
+use crate::error::StoreError;
+use crate::sources::PieceSources;
+use crate::verdicts::{Answer, Verdict};
+
+/// Reads of series track `track` of a chain, see the [module docs](self).
+pub struct SeriesReads<'a, P: PieceSources> {
+    chain: &'a ChainReader<P>,
+    track: TrackId,
+    dir: Arc<Directory>,
+    salvage: bool,
+    checks: ChunkChecks,
+}
+
+impl<'a, P: PieceSources> SeriesReads<'a, P> {
+    pub(super) fn new(chain: &'a ChainReader<P>, track: TrackId) -> Self {
+        SeriesReads {
+            chain,
+            track,
+            dir: chain.directory_kept(track),
+            salvage: chain.mode == ReadMode::Salvage,
+            checks: ChunkChecks::default(),
+        }
+    }
+
+    /// These reads checking the chunks under a summary as `checks` says.
+    #[must_use]
+    pub fn with_checks(mut self, checks: ChunkChecks) -> Self {
+        self.checks = checks;
+        self
+    }
+
+    /// Samples whose indexes are in `range` (all of them for None), see [ChainReader::samples].
+    pub fn samples<T: Sample>(&self, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
+        self.chain.samples(self.track, range)
+    }
+
+    /// The summary nodes at `level` that cover samples `range`, see [ChainReader::series_summaries], by the
+    /// verdicts of the chunks under them; only the chunks of the range are judged, at every level, as a read of its
+    /// samples judges them, and reads no chunk in [ChunkChecks::Overview]: summary blocks and verdicts only. A
+    /// [ReadMode::Prefix] read stops at the first chunk of the range whose verdict answers damage: the nodes before it, and its
+    /// damage as [SummaryRead::stopped]. A [ReadMode::Salvage] read gives the damage of the range's chunks it can't
+    /// salvage in [SummaryRead::skipped] and goes on. A node over a chunk found bad, salvaged ones too (a refusal by
+    /// the series timeline and a bad head are found bad), says what the bytes no longer hold, wherever the chunk lies, even past the range at its edge: it is left out
+    /// and its part of the range is in [SummaryRead::uncovered], for the caller to read the samples there. Nodes and
+    /// uncovered parts tile the range, up to a stop. Chunks of the range under the nodes no read checked yet are
+    /// counted in [SummaryRead::unread], or checked first in [ChunkChecks::Strict].
+    pub fn summaries(&self, level: u8, range: Range<u64>) -> Result<SummaryRead, StoreError> {
+        let mut read = self.chain.stored_series_summaries(self.track, level, range.clone())?;
+        let chunks = self.chunks_in(&range);
+        if self.checks == ChunkChecks::Strict {
+            self.check_unverified(chunks.clone())?;
+            // a chunk's grid is judged against the chunks before it: their heads, none of their bodies
+            self.chain.series_read_to(self.track, range.end)?;
+        }
+        let answer = |ci: usize| self.dir.answer(ci, self.salvage);
+        let mut end = range.end;
+        match self.salvage {
+            false => {
+                if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
+                    let e = self.dir.entry(ci).expect("ci names a chunk");
+                    end = e.first_item.max(range.start);
+                    read.stopped.get_or_insert(e.at);
+                }
+            }
+            true => {
+                let skipped = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
+                read.skipped.extend(skipped.map(|ci| self.dir.entry(ci).expect("ci names a chunk").at));
+            }
+        }
+        let any_bad = self.dir.verdicts().any_bad();
+        // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
+        // chunks by their blocks, found the chunks of all its samples
+        let holds = |span: &Range<u64>| {
+            if !any_bad && !self.salvage {
+                return true;
+            }
+            let under = self.chunks_in(span);
+            let good = !any_bad || under.clone().all(|ci| !self.dir.verdict(ci).is_bad());
+            good && (!self.salvage || self.held(under, span))
+        };
+        let mut lost = cut(&read.uncovered, end..u64::MAX);
+        read.nodes.retain(|n| {
+            let span = n.first_item..n.first_item.saturating_add(n.items);
+            let part = span.start.max(range.start)..span.end.min(end);
+            if part.is_empty() {
+                return false;
+            }
+            let keep = holds(&span);
+            if !keep {
+                lost.push(part);
+            }
+            keep
+        });
+        read.uncovered = joined(lost);
+        read.unread = self.unread_under(&read, &(range.start..end));
+        Ok(read)
+    }
+
+    /// Check now the blocks of the chunks holding samples `range`, as [EventReads::verify](super::EventReads::verify)
+    /// does: each chunk whose verdict doesn't answer damage already is read again from its backing, an intact one
+    /// too, and what was found recorded for every reader of the track's verdicts. The series timeline judges a chunk by
+    /// the chunks before it, so verify also builds it up to the range's end: the heads of the chunks before the range,
+    /// never their bodies, once per reader ([ChainReader::series_timeline] gives the cost); a refusal is recorded as
+    /// the chunk failing.
+    pub fn verify(&self, range: Range<u64>) -> Result<Verified, StoreError> {
+        let chunks = self.chunks_in(&range);
+        let mut checked = 0;
+        for ci in chunks.clone() {
+            if self.dir.answer(ci, self.salvage) == Answer::Read {
+                self.check_only(ci)?;
+                checked += 1;
+            }
+        }
+        self.chain.series_read_to(self.track, range.end)?;
+        let damaged = chunks
+            .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage)
+            .map(|ci| self.dir.entry(ci).expect("ci names a chunk").at)
+            .collect();
+        Ok(Verified { checked, damaged })
+    }
+
+    /// Whether chunks `under` of the directory hold every sample of `span`, end to end.
+    fn held(&self, under: Range<usize>, span: &Range<u64>) -> bool {
+        let mut next = span.start;
+        for (_, e) in self.dir.entries_from(under.start).take(under.len()) {
+            if e.first_item > next {
+                return false;
+            }
+            next = next.max(e.end_item());
+        }
+        next >= span.end
+    }
+
+    /// Chunks of `range` under the nodes of `read` whose verdict is still unverified, each once.
+    fn unread_under(&self, read: &SummaryRead, range: &Range<u64>) -> u32 {
+        let mut unread = 0;
+        let mut past = 0;
+        let spans = read
+            .nodes
+            .iter()
+            .map(|n| n.first_item.max(range.start)..n.first_item.saturating_add(n.items).min(range.end));
+        for run in joined(spans.collect()) {
+            let chunks = self.chunks_in(&run);
+            let from = chunks.start.max(past);
+            if from < chunks.end {
+                unread += self.dir.unverified(from..chunks.end);
+            }
+            past = past.max(chunks.end);
+        }
+        u32::try_from(unread).unwrap_or(u32::MAX)
+    }
+
+    /// Check each chunk of `chunks` no read checked yet, and in a salvaging read each one failed that no salvage
+    /// tried.
+    fn check_unverified(&self, chunks: Range<usize>) -> Result<(), StoreError> {
+        let mut at = chunks.start;
+        while let Some(ci) = self.dir.first_unverified(at..chunks.end) {
+            self.check_only(ci)?;
+            at = ci + 1;
+        }
+        if self.salvage && self.dir.verdicts().any_bad() {
+            for ci in chunks.filter(|ci| self.dir.verdict(*ci) == Verdict::Failed) {
+                self.check_only(ci)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check chunk `ci` of the directory from its backing, keeping nothing: what was found moves its verdict.
+    fn check_only(&self, ci: usize) -> Result<(), StoreError> {
+        let c = self
+            .chain
+            .chunks(self.track)
+            .get(self.dir.given(ci))
+            .expect("the directory was made of the chain's chunks");
+        self.chain.parsed_chunk(self.track, c).map(drop)
+    }
+
+    /// The chunks holding samples `range`.
+    fn chunks_in(&self, range: &Range<u64>) -> Range<usize> {
+        if range.is_empty() || self.dir.len() == 0 {
+            return 0..0;
+        }
+        let first = self.dir.ending_after(range.start);
+        let last = self.dir.ending_after(range.end - 1);
+        let past = last + usize::from(self.dir.entry(last).is_some_and(|e| e.first_item < range.end));
+        first..past.max(first)
+    }
+}
+
+/// `ranges`, ascending, with `cut` taken out.
+fn cut(ranges: &[Range<u64>], cut: Range<u64>) -> Vec<Range<u64>> {
+    let mut out = Vec::new();
+    for r in ranges {
+        if r.start < cut.start {
+            out.push(r.start..r.end.min(cut.start));
+        }
+        if r.end > cut.end {
+            out.push(r.start.max(cut.end)..r.end);
+        }
+    }
+    out
+}
+
+/// `ranges` sorted, those that touch or overlap joined, empty ones left out.
+fn joined(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<u64>> = Vec::new();
+    for r in ranges {
+        match out.last_mut() {
+            Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}

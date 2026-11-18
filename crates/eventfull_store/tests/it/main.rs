@@ -20,6 +20,7 @@ mod runs;
 mod salvage;
 mod segments;
 mod series;
+mod series_verdicts;
 mod store;
 mod straighten;
 mod timeline;

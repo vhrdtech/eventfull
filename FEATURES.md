@@ -473,15 +473,30 @@ the note says so.
   table until the run is forgotten; a root's table goes once its path names another folder. Left: segment edges are set
   by time, so each reads its chunk; new reads over a finished run check those chunks again (no parsed cache on
   `ChainReader`); a short run of payloads in the middle of a chunk is looked up item by item, as ww_tape's payloads walk
-  only from the first item; series chunks and series summaries have no verdicts yet (P2555#18nov-0854). Tested:
+  only from the first item. Series reads answer by the same verdicts (`read/series_reads.rs`, `SeriesReads`): `samples`
+  go through the one check, which for a series chunk wants a samples column; summaries judge only the chunks of their
+  range, at every level, as samples do: a stop where samples stop, the unread ones counted (`SummaryRead::unread`) or
+  checked first (`Strict`); a node over a chunk found bad (salvaged too) or refused by the timeline is left out
+  wherever the chunk lies, its part of the range uncovered, so nodes and uncovered parts tile the range; an overview
+  reads no chunk, heads included: summary blocks and verdicts only. Samples, `Strict` and `verify` read their range's
+  chunks and build the timeline up to the range's end (the heads before it, never their bodies; a grid is judged
+  against the chunks before it), each head once per reader; `verify` checks now. The timeline records its findings as
+  verdicts: a head that doesn't parse and a refusal of one, the chunk's bytes through the one check first, fail the
+  chunk for every shape and reader, so a range strict or verify found clean stays clean until its bytes change. A salvaging summary covers only samples a
+  chunk it found holds. `series_timeline` damage is of heads alone. Tested:
   `tests/it/damage.rs` (`agreement`: the review's probes, held chunks, verify and the cache, two stores of one folder),
   `tests/it/verdicts.rs` (the fourth review's probes: unread counts, tables outliving stores, readers on a folder alone,
-  a symlinked root, a run folder made again, bit rot found by verify), `tests/it/live.rs`, `tests/it/store.rs` (damage
+  a symlinked root, a run folder made again, bit rot found by verify), `tests/it/series_verdicts.rs` (summaries and
+  samples agreeing, strict, verify, a lost head, a chunk a salvaging reader finds damaged, a restored copy, the sixth
+  review's edge nodes, salvaged chunks, heads hurt in flight, refused chunks, no samples column, a run written again,
+  three channels; the seventh's overview reading no chunk, refusals and bad heads unread until found; the eighth's
+  strict and verify finding a refusal before any samples read; a proptest of every series shape, a refused chunk and
+  clean ranges staying clean), `tests/it/live.rs`, `tests/it/store.rs` (damage
   kept across hand-over and reopen), `read/events/tests.rs` (proptests: every query shape against every other, a mode
   per reader, wrong entries in real index bytes, a store's run through snapshot, hand-over and reopen; walks holding a
   chunk while another reader finds it bad; prefix and salvage reads in either order; transient failures; damage final),
   `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`, `read/chunk.rs`, `write.rs`, `live.rs`; timed
-  by `eventfull_benchmarks read-path`.
+  by `eventfull_benchmarks read-path` and `series-read`.
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

@@ -45,8 +45,11 @@ pub struct SummaryRead {
     pub blocks: usize,
     /// Bad summary blocks passed over by a [ReadMode::Salvage] read.
     pub skipped: Vec<Damage>,
-    /// The first bad block, where a [ReadMode::Prefix] read stopped; None when it did not stop.
+    /// The first bad block or chunk, where a [ReadMode::Prefix] read stopped; None when it did not stop.
     pub stopped: Option<Damage>,
+    /// Chunks under the nodes that no read checked yet: what the nodes say of them is the writer's, not yet found
+    /// in their bytes ([ChunkChecks::Overview](crate::read::ChunkChecks::Overview)).
+    pub unread: u32,
 }
 
 /// Keep one summary block of each first item: the one covering the most samples, so a block a resumed piece wrote
@@ -93,8 +96,15 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The summary nodes of `track` at `level` that cover samples `range`, in order; a stretch without nodes at
-    /// `level` gives those of its highest level below it. Nodes at the ends may reach past the range.
+    /// `level` gives those of its highest level below it. Nodes at the ends may reach past the range. The chunks under
+    /// them answer by their verdicts ([SeriesReads::summaries](super::SeriesReads::summaries)): found damage stops a
+    /// prefix read there, and chunks no read checked are counted unread.
     pub fn series_summaries(&self, track: TrackId, level: u8, range: Range<u64>) -> Result<SummaryRead, StoreError> {
+        self.series_reads(track)?.summaries(level, range)
+    }
+
+    /// [Self::series_summaries] as the summary blocks say, the chunks' verdicts not asked.
+    pub(super) fn stored_series_summaries(&self, track: TrackId, level: u8, range: Range<u64>) -> Result<SummaryRead, StoreError> {
         let spec = self.summary_spec(track)?;
         let Some(spec) = spec else {
             return Ok(SummaryRead { uncovered: vec![range], ..SummaryRead::default() });
@@ -112,6 +122,7 @@ impl<P: PieceSources> ChainReader<P> {
             blocks: r.blocks,
             skipped: r.skipped,
             stopped: r.stopped,
+            unread: 0,
         })
     }
 

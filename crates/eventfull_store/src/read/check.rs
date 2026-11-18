@@ -1,5 +1,5 @@
-//! The one check of a chunk, used by every read that takes a chunk's items: the block's CRCs (or a salvage), its head
-//! against the chunk's entry, its columns. What it finds moves the chunk's verdict forward
+//! The one check of a chunk, events or series, used by every read that takes a chunk's items or samples: the block's
+//! CRCs (or a salvage), its head against the chunk's entry, its columns. What it finds moves the chunk's verdict forward
 //! ([verdicts](crate::verdicts)), and the verdict decides what the read answers ([Verdict::answer]).
 //!
 //! A chunk whose verdict answers damage gives it without a fetch. A copy that fails (a cached one, or bytes just read)
@@ -55,23 +55,27 @@ pub(crate) struct Good {
     pub parses: usize,
 }
 
-/// Whether parsed chunk `p` is chunk `e` of events track `track`: its head says what the entry says and its columns
-/// read.
+/// Whether parsed chunk `p` is chunk `e` of track `track`: its head says what the entry says and its columns read,
+/// an events chunk's times and payloads, a series chunk's samples column.
 pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
     let Some(h) = p.head() else { return false };
-    let same = h.kind == BlockKind::Events
-        && h.track_id == track.0
+    let same = h.track_id == track.0
         && h.first_item == e.first_item
         && u64::from(h.count) == e.count
         && h.first_tick == e.first_tick
         && h.last_tick == e.last_tick
         && h.latest_end == e.latest_end;
-    let readable =
-        || p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok());
+    let readable = || match h.kind {
+        BlockKind::Events => {
+            p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok())
+        }
+        BlockKind::Series => p.samples().is_some(),
+        _ => false,
+    };
     same && readable()
 }
 
-/// Chunk `e` of events track `track`, fetched by `fetch`, checked, a salvage taken in a `salvage` read; its damage
+/// Chunk `e` of track `track`, fetched by `fetch`, checked, a salvage taken in a `salvage` read; its damage
 /// when it doesn't read or its verdict answers damage. What was found moves `verdict` forward.
 pub(crate) fn read_checked(
     track: TrackId,
@@ -121,5 +125,52 @@ fn found(verdict: &dyn VerdictCell, v: Verdict, salvage: bool, e: &Entry, good: 
     match verdict.get().answer(salvage) {
         Answer::Read => Ok(good),
         Answer::Damage => Err(e.at),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ww_tape::{BlockId, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, Magnitude, SeriesGrid, SessionTag};
+
+    use super::*;
+
+    /// A series chunk of 4 samples of track 7 whose one column is of `kind`, parsed.
+    fn series_chunk(kind: ColumnKind) -> ParsedChunk {
+        let head = ChunkHead {
+            kind: BlockKind::Series,
+            track_id: 7,
+            track_number: 1,
+            first_item: 0,
+            count: 4,
+            first_tick: 0,
+            last_tick: 3,
+            latest_end: 3,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+            grid: Some(SeriesGrid { grid_index: 0, grid_tick: 0, scale: Magnitude::ONE }),
+        };
+        let column = [1u8, 0, 2, 0, 3, 0, 4, 0];
+        let spec = ColumnSpec { kind, codec: Codec::RAW, param: 0, len: column.len() };
+        let mut buf = vec![0; 4096];
+        let id = BlockId::new(SessionTag::writable(1), 0);
+        let len = ww_tape::chunk::write_chunk(&mut buf, id, &head, &[(spec, &column[..])], 0).expect("a chunk");
+        buf.truncate(len);
+        ParsedChunk::parse(Arc::from(buf), false).expect("it parses")
+    }
+
+    /// A series chunk is the entry's only with a samples column: a block whose head says all the entry says but whose
+    /// column is another is no chunk of the series to read samples from.
+    #[test]
+    fn a_series_chunk_without_samples_is_not_the_entry() {
+        let e = Entry {
+            at: Damage { source: 0, offset: 0, len: 0 },
+            first_item: 0,
+            count: 4,
+            first_tick: 0,
+            last_tick: 3,
+            latest_end: 3,
+        };
+        assert!(matches(&series_chunk(ColumnKind::Samples), TrackId(7), &e));
+        assert!(!matches(&series_chunk(ColumnKind::Other(200)), TrackId(7), &e));
     }
 }

@@ -26,6 +26,9 @@ struct Columns<'b> {
     payload_bytes: usize,
     /// The bytes an lz4 payloads column decodes to; 0 for a raw one or none
     lz4_bytes: usize,
+    /// A series chunk's samples column, and whether a salvage left bytes of it bad; None for an events chunk or a
+    /// series one without the column
+    samples: Option<(ww_tape::chunk::Column<'b>, bool)>,
 }
 
 /// A block read from its bytes, checked or salvaged.
@@ -105,6 +108,12 @@ impl ParsedChunk {
         self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))
     }
 
+    /// A series chunk's samples column and whether its bytes may be wrong (a salvage left some bad); None for a block
+    /// that is not a chunk or a chunk without the column.
+    pub(crate) fn samples(&self) -> Option<(ww_tape::chunk::Column<'_>, bool)> {
+        self.views().columns.as_ref().and_then(|c| c.samples)
+    }
+
     /// The payload columns (None inside: the chunk has none); None for a block that is not a chunk.
     pub(crate) fn payloads(&self) -> Option<Result<Option<&Payloads<'_>>, PayloadsError>> {
         self.views().columns.as_ref().map(|c| c.payloads.as_ref().map(Option::as_ref).map_err(|e| *e))
@@ -134,6 +143,10 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
                 None => 0,
             },
             lz4_bytes,
+            samples: chunk
+                .columns()
+                .find(|c| c.kind == ww_tape::ColumnKind::Samples)
+                .map(|c| (c, !intact && chunk.column_damaged(&c))),
         }
     });
     Views { columns, intact }

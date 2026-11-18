@@ -10,6 +10,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `SeriesReads` and `ChainReader::series_reads`: a series track's samples, summaries and `verify` by chunk verdicts (CORE-79).
+- `SummaryRead::unread`: chunks under the nodes no read checked yet; breaks struct literals (CORE-79).
+
+### Changed
+
+- Series samples go through the one chunk check; summaries judge their range's chunks as samples do (CORE-79).
+- Summary nodes over a chunk found bad or salvaged are left out, their part uncovered (CORE-79).
+- A series overview reads no chunk; strict and verify build the timeline to their range's end (CORE-79).
+- Timeline refusals and bad series heads become `Failed` verdicts once a read finds them (CORE-79).
+
+### Fixed
+
+- A salvaging summary no longer gives nodes over samples no chunk holds (CORE-79).
+
 ## [0.12.13] - 2026-11-18
 
 ### Changed

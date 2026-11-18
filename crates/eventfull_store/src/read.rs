@@ -28,8 +28,8 @@ use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::ChainReport;
 use ww_tape::{
-    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, ColumnKind, FileBlocks, FileError, FinishState, ItemHash, PieceInfo,
-    Recovery, Sample, SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, FinishState, ItemHash, PieceInfo, Recovery, Sample,
+    SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
 
 use crate::describe::Described;
@@ -45,6 +45,7 @@ mod directory;
 mod event_tree;
 mod events;
 mod segments;
+mod series_reads;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub(crate) use check::{Copy, Fetched, Keep};
@@ -57,6 +58,7 @@ pub use events::{
 };
 pub(crate) use events::{Fetch, OpenItems};
 pub use segments::{Segment, Segments};
+pub use series_reads::SeriesReads;
 pub use series_summaries::{SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
@@ -175,7 +177,8 @@ pub struct ChainReader<P: PieceSources> {
     lost_states: LostStates,
     /// Sources that didn't open or hold no tape ww_tape reads, with why
     unread: Vec<(usize, StoreError)>,
-    /// Each series track's timeline, built from its chunk heads once per reader: the chain doesn't change after open
+    /// Each series track's timeline, built from its chunk heads as far as reads needed, each head once per reader: the
+    /// chain doesn't change after open
     timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
@@ -186,14 +189,17 @@ pub struct ChainReader<P: PieceSources> {
     generation: u64,
 }
 
-/// A series track's timeline as a reader built it, see [ChainReader::series_timeline].
-#[derive(Debug)]
+/// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
+/// first sample, as far as a read needed.
+#[derive(Debug, Clone)]
 struct SeriesRead {
     timeline: SeriesTimeline,
     /// The chunks whose head doesn't read or that the timeline refused, in order found
     damage: Vec<Damage>,
     /// The same chunks by (source, offset)
     refused: BTreeSet<(usize, u64)>,
+    /// Chunks pushed, of the track's by first sample
+    built: usize,
 }
 
 /// State records a read didn't get, for [ChainReader::state_at].
@@ -603,7 +609,12 @@ impl<P: PieceSources> ChainReader<P> {
             return Arc::clone(d);
         }
         let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
-        let d = Arc::new(Directory::build(self.verdicts.track_in(self.run, self.generation, track), entries));
+        let verdicts = self.verdicts.track_in(self.run, self.generation, track);
+        let series = self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)));
+        let d = Arc::new(match series {
+            true => Directory::build_series(verdicts, entries),
+            false => Directory::build(verdicts, entries),
+        });
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
     }
 
@@ -768,9 +779,12 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The grids of series track `track` from the heads of its chunks alone, checked between neighbours
     /// ([SeriesTimeline::from_chunks]); each chunk whose head doesn't read, or that the timeline refused (off its grid,
-    /// overlapping another, a new grid too close), is damage naming it, beside the timeline.
+    /// overlapping another, a new grid too close), is damage naming it, beside the timeline. That damage is of heads
+    /// alone, no clean bill for the samples: a chunk whose samples are bad is found by the reads of them
+    /// ([Self::samples], [SeriesReads]).
     ///
-    /// The first call for a track reads the head of every chunk of it, and the reader keeps the result. At the default
+    /// The first call for a track reads the head of every chunk of it, and the reader keeps the result; a samples read,
+    /// a strict summary and a verify build it up to their range's end alone. At the default
     /// [chunk_bytes](crate::RunOptions::chunk_bytes) that is one head per MiB of samples: about 300 bytes each in the
     /// shared chain, about 4 KiB each in an aligned chain of its own. An hour of 48 kHz `i32` (660 chunks) in its own
     /// chain reads about 2.6 MiB of heads.
@@ -779,34 +793,82 @@ impl<P: PieceSources> ChainReader<P> {
         Ok((read.timeline.clone(), read.damage.clone()))
     }
 
-    /// The timeline of series track `track`, built on the first call ([Self::series_timeline]).
+    /// Reads of series track `track` by its chunks' verdicts: summaries, checks and verify ([SeriesReads]).
+    pub fn series_reads(&self, track: TrackId) -> Result<SeriesReads<'_, P>, StoreError> {
+        self.series_def(track)?;
+        Ok(SeriesReads::new(self, track))
+    }
+
+    /// The timeline of series track `track`, all of it ([Self::series_timeline]).
     fn series_read(&self, track: TrackId) -> Result<Arc<SeriesRead>, StoreError> {
+        self.series_read_to(track, u64::MAX)
+    }
+
+    /// The timeline of series track `track` up to sample `end`: of every chunk starting before it. A chunk's grid is
+    /// judged against the chunks before it, back to the track's first, so a read of a range takes the heads of all
+    /// chunks before the range's end, never a body outside it. The reader keeps what it built and goes on from there.
+    fn series_read_to(&self, track: TrackId, end: u64) -> Result<Arc<SeriesRead>, StoreError> {
         let lock = || self.timelines.lock().expect("no panic holds the timelines");
-        if let Some(read) = lock().get(&track) {
+        let mut order: Vec<&ChunkRef> = self.chunks(track).iter().collect();
+        order.sort_by_key(|c| c.first_item);
+        let upto = order.partition_point(|c| c.first_item < end);
+        let had = lock().get(&track).cloned();
+        if let Some(read) = had.as_ref().filter(|r| r.built >= upto) {
             return Ok(Arc::clone(read));
         }
-        // built without the lock: two threads may build it at once, the first one kept
-        let (_, _, period) = self.series_def(track)?;
+        // built on without the lock: two threads may build at once, the one built furthest kept
+        let mut read = match had {
+            Some(r) => (*r).clone(),
+            None => {
+                let (_, _, period) = self.series_def(track)?;
+                SeriesRead {
+                    timeline: SeriesTimeline::new(period),
+                    damage: Vec::new(),
+                    refused: BTreeSet::new(),
+                    built: 0,
+                }
+            }
+        };
         let mut buf = Vec::new();
-        let mut heads = Vec::new();
-        let mut damage = Vec::new();
-        for c in self.chunks(track) {
-            match self.chunk_head(c, &mut buf)? {
-                Ok(h) => heads.push((h, self.chunk_damage(c))),
-                Err(d) => damage.push(d),
+        for &c in order.get(read.built..upto).unwrap_or_default() {
+            let head = match self.chunk_head(c, &mut buf)? {
+                Ok(h) => Some(h),
+                // bytes that read and are no chunk head: the one check reads the chunk, from its backing again before
+                // it records anything, so a failure that passes leaves no verdict and the head read then counts
+                Err(_) => match self.parsed_chunk(track, c)? {
+                    ChunkParsed::Read(chunk) => chunk.head(),
+                    ChunkParsed::Skip | ChunkParsed::Stop(_) => None,
+                },
+            };
+            let d = self.chunk_damage(c);
+            let refused = match head {
+                Some(h) => {
+                    let refused = read.timeline.push_chunk(&h).is_err();
+                    // the one check reads the chunk from its backing first: a refusal of the head there, not of one
+                    // read in flight, fails the chunk for every reader, so every series read gives it from then on
+                    if refused
+                        && let ChunkParsed::Read(chunk) = self.parsed_chunk(track, c)?
+                        && chunk.head() == Some(h)
+                    {
+                        self.chunk_failed(track, c);
+                    }
+                    refused
+                }
+                None => true,
+            };
+            if refused {
+                read.damage.push(d);
+                read.refused.insert((d.source, d.offset));
             }
         }
-        // sorted by first sample, as from_chunks pushes them, so a refused head is known by its place
-        heads.sort_by_key(|(h, _)| h.first_item);
-        let mut timeline = SeriesTimeline::new(period);
-        for (h, d) in heads {
-            if timeline.push_chunk(&h).is_err() {
-                damage.push(d);
-            }
+        read.built = upto;
+        let read = Arc::new(read);
+        let mut held = lock();
+        let kept = held.entry(track).or_insert_with(|| Arc::clone(&read));
+        if kept.built < read.built {
+            *kept = Arc::clone(&read);
         }
-        let refused = damage.iter().map(|d| (d.source, d.offset)).collect();
-        let read = Arc::new(SeriesRead { timeline, damage, refused });
-        Ok(Arc::clone(lock().entry(track).or_insert(read)))
+        Ok(Arc::clone(kept))
     }
 
     /// Where chunk `c` lies, as damage names it.
@@ -841,14 +903,13 @@ impl<P: PieceSources> ChainReader<P> {
     /// builds its timeline from every chunk head, whatever the range: [Self::series_timeline] says what that costs.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
         let (_, shape, _) = self.series_def(track)?;
-        let series = self.series_read(track)?;
+        let range = range.unwrap_or(0..u64::MAX);
+        let series = self.series_read_to(track, range.end)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
             .ok_or(StoreError::Codec(CodecError::Samples(ww_tape::SampleError::BadShape)))?;
-        let range = range.unwrap_or(0..u64::MAX);
         let mut runs: Vec<SampleRun<T>> = Vec::new();
-        let mut buf = Vec::new();
         let mut next = range.start;
         for c in self.chunks(track) {
             let from = c.first_item.max(next);
@@ -863,12 +924,12 @@ impl<P: PieceSources> ChainReader<P> {
                     ReadMode::Salvage => continue,
                 }
             }
-            let block = match self.read_block(c, &mut buf)? {
-                ChunkBlock::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),
-                ChunkBlock::Skip => continue,
-                ChunkBlock::Read(block) => block,
+            let chunk = match self.parsed_chunk(track, c)? {
+                ChunkParsed::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),
+                ChunkParsed::Skip => continue,
+                ChunkParsed::Read(chunk) => chunk,
             };
-            let Some((values, suspect)) = read_samples::<T>(&block, self.mode, shape, lanes, from - c.first_item, to - from)? else {
+            let Some((values, suspect)) = read_samples::<T>(&chunk, self.mode, shape, lanes, from - c.first_item, to - from)? else {
                 continue;
             };
             match runs.last_mut() {
@@ -908,6 +969,18 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Chunk `c` of events track `track` read and checked ([read_checked](check::read_checked)), salvaged in
     /// [ReadMode::Salvage]; what was found moves its verdict forward.
+    /// Record that chunk `c` of track `track`, whose bytes passed the one check, fails it: the series timeline refused
+    /// its head. The cell is the one [Self::parsed_chunk] records in.
+    fn chunk_failed(&self, track: TrackId, c: &ChunkRef) {
+        use crate::verdicts::{Verdict, VerdictCell};
+        let d = self.directory_kept(track);
+        let i = d.ending_after(c.first_item);
+        match d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+            true => d.cell(i).advance(Verdict::Failed),
+            false => d.verdicts().cell(c.first_item).advance(Verdict::Failed),
+        }
+    }
+
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
         let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);
@@ -952,9 +1025,10 @@ enum ChunkParsed {
     Stop(Damage),
 }
 
-/// `count` samples from sample `skip` of chunk block `block`; None for a chunk a salvaging read can't decode.
+/// `count` samples from sample `skip` of series chunk `chunk`, checked; None for a chunk a salvaging read can't
+/// decode.
 fn read_samples<T: Sample>(
-    block: &Block<'_>,
+    chunk: &ParsedChunk,
     mode: ReadMode,
     shape: SampleShape,
     lanes: usize,
@@ -962,17 +1036,17 @@ fn read_samples<T: Sample>(
     count: u64,
 ) -> Result<Option<(Vec<T>, bool)>, StoreError> {
     let salvage = mode == ReadMode::Salvage;
-    let Some(chunk) = block.chunk() else { return Ok(None) };
     let samples_err = |e| StoreError::Codec(CodecError::Samples(e));
-    let Some(column) = chunk.columns().find(|col| col.kind == ColumnKind::Samples) else {
+    // the check took only chunks with a samples column
+    let (Some(head), Some((column, damaged))) = (chunk.head(), chunk.samples()) else {
         return if salvage {
             Ok(None)
         } else {
             Err(samples_err(ww_tape::SampleError::BadLength { len: 0 }))
         };
     };
-    let suspect = !block.is_intact() || chunk.column_damaged(&column);
-    let total = usize::try_from(chunk.head().count).expect("a chunk counts at most u32::MAX samples");
+    let suspect = !chunk.is_intact() || damaged;
+    let total = usize::try_from(head.count).expect("a chunk counts at most u32::MAX samples");
     let decoded = Samples::of(&column, shape, total).and_then(|samples| {
         let n = usize::try_from(count).map_err(|_e| ww_tape::SampleError::OutOfRange)?;
         let first = usize::try_from(skip).map_err(|_e| ww_tape::SampleError::OutOfRange)?;

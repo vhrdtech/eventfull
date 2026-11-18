@@ -1,0 +1,946 @@
+//! Series chunks by their verdicts (CORE-79): samples, summary nodes, strict checks and verify answer from what reads
+//! found of each chunk's bytes, shared by every reader of the run root, as event reads do. Each test is one rule.
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use eventfull_store::{ChainReader, ChunkChecks, Damage, ReadMode, RunFinished, RunOptions, RunReader, SummaryRead};
+use eventfull_time::Tick;
+use exact_units::{Magnitude, Ratio64};
+use ww_tape::{Element, SampleShape};
+
+use crate::common;
+use crate::series::{id, series_track, wave_i32};
+
+/// Samples written.
+const SAMPLES: usize = 6000;
+
+fn volts() -> ww_tape::TrackDefOwned {
+    series_track(
+        10,
+        1,
+        "adc.v",
+        SampleShape::scalar(Element::I32),
+        Ratio64::new(1000, 1).expect("positive"),
+        Magnitude::ONE,
+    )
+}
+
+/// A run of one i32 series of [SAMPLES] samples in its own chain, chunks of about 500 samples, summary nodes of 64
+/// samples at level 0, 1024 at level 1.
+fn write(root: &std::path::Path, seed: u64) -> RunFinished {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    let mut w = common::start(root, seed, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    for part in wave_i32(SAMPLES, 1).chunks(700) {
+        w.push_samples(10, part).expect("samples");
+    }
+    w.finish().expect("finish")
+}
+
+fn open(done: &RunFinished, mode: ReadMode) -> RunReader {
+    RunReader::open(&done.dir, mode).expect("open")
+}
+
+fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
+    &r.series[&id(&volts())]
+}
+
+/// Flip a byte `from_end` bytes before the end of chunk `k`'s block (a large one: in its head), keeping the file's
+/// change time as bit rot does; the chunk's first sample and its damage.
+fn rot(done: &RunFinished, k: usize, from_end: bool) -> (u64, Damage) {
+    let r = open(done, ReadMode::Prefix);
+    let c = chain(&r).chunks(id(&volts()))[k];
+    let at = chain(&r).pieces()[c.piece];
+    let path = &done.series[&id(&volts())][at.source].path;
+    let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
+    let mut bytes = std::fs::read(path).expect("piece");
+    let byte = if from_end { c.offset + u64::from(c.len) - 8 } else { c.offset + 12 };
+    bytes[byte as usize] ^= 0x20;
+    std::fs::write(path, bytes).expect("write");
+    std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
+    (c.first_item, Damage { source: at.source, offset: c.offset, len: u64::from(c.len) })
+}
+
+fn summaries(r: &RunReader, checks: ChunkChecks) -> SummaryRead {
+    chain(r)
+        .series_reads(id(&volts()))
+        .expect("a series")
+        .with_checks(checks)
+        .summaries(0, 0..SAMPLES as u64)
+        .expect("summaries")
+}
+
+fn chunks(r: &RunReader) -> u32 {
+    chain(r).chunks(id(&volts())).len() as u32
+}
+
+/// A summary before any read takes every chunk under it unread; a samples read that finds a chunk bad stops there,
+/// and from then on the summary gives the damage at every level, for this reader and a new one on the root, without
+/// reading a chunk. Fails with summaries not asking the verdicts, or unread not counted.
+#[test]
+fn a_summary_gives_the_damage_samples_found() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 1);
+    let (first, bad) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Prefix);
+    let before = summaries(&r, ChunkChecks::Overview);
+    assert_eq!((before.stopped, before.unread), (None, chunks(&r)), "nothing read yet");
+    let read = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
+    assert_eq!(read.stopped, Some(bad));
+    let after = summaries(&r, ChunkChecks::Overview);
+    assert_eq!(after.stopped, Some(bad));
+    assert!(after.nodes.iter().all(|n| n.first_item + n.items <= first), "no node over the chunk found bad");
+    assert_eq!(after.unread, 0, "the chunks before it were read");
+    let level1 = chain(&r).series_summaries(id(&volts()), 1, 0..SAMPLES as u64).expect("level 1");
+    assert_eq!(level1.stopped, Some(bad), "at every level");
+    let again = open(&done, ReadMode::Prefix);
+    assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, Some(bad), "a new reader of the root");
+}
+
+/// A strict summary checks the chunks under it first: the damage at once, nothing unread. Fails with Strict not
+/// checking.
+#[test]
+fn a_strict_summary_checks_its_chunks_first() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 2);
+    let (_, bad) = rot(&done, 5, true);
+    let r = open(&done, ReadMode::Prefix);
+    let strict = summaries(&r, ChunkChecks::Strict);
+    assert_eq!((strict.stopped, strict.unread), (Some(bad), 0));
+}
+
+/// A verify is a check now: chunks read well before are read again from their file, so bytes gone bad since are
+/// found, and samples and summaries give the damage after. Fails with verify reading only unverified chunks.
+#[test]
+fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 3);
+    let r = open(&done, ReadMode::Prefix);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
+    assert_eq!(summaries(&r, ChunkChecks::Overview).unread, 0, "every chunk read");
+    let (_, bad) = rot(&done, 2, true);
+    let reads = chain(&r).series_reads(id(&volts())).expect("a series");
+    let v = reads.verify(0..SAMPLES as u64).expect("verify");
+    assert_eq!((v.checked, v.damaged), (chunks(&r) as usize, vec![bad]));
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, Some(bad));
+}
+
+/// Chunk `bad` (samples `held`), bad in a way only a read finds: unread to an overview of a fresh reader, which reads
+/// no chunk; damage to every shape of that reader once `find` read it, and to a second reader without a read.
+fn unread_until_found(done: &RunFinished, held: &Range<u64>, bad: Damage, find: impl Fn(&RunReader)) {
+    let all = 0..SAMPLES as u64;
+    let r = open(done, ReadMode::Prefix);
+    for level in 0..2 {
+        let s = summ(&r, level, all.clone(), ChunkChecks::Overview);
+        assert_eq!(s.stopped, None, "level {level}: no read found it yet");
+        assert_eq!(s.unread, chunks(&r), "level {level}: every chunk unread");
+    }
+    find(&r);
+    let r2 = open(done, ReadMode::Prefix);
+    for (who, r) in [("the finder", &r), ("a second reader", &r2)] {
+        for level in 0..2 {
+            for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+                let s = summ(r, level, all.clone(), checks);
+                assert_eq!(s.stopped, Some(bad), "{who} level {level} {checks:?}");
+                assert!(!over(&s, held), "{who} level {level}");
+            }
+        }
+        let reads = chain(r).series_reads(id(&volts())).expect("a series");
+        assert_eq!(reads.verify(held.clone()).expect("verify").damaged, vec![bad], "{who}");
+        assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad), "{who}");
+    }
+}
+
+/// A chunk whose head doesn't read is unread to an overview until a read finds it; the timeline a samples read builds
+/// does, through the one check, and every shape and reader gives it after. Fails with the timeline's finding not
+/// recorded.
+#[test]
+fn a_head_the_timeline_finds_bad_shows_in_summaries() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 4);
+    let (_, bad) = rot(&done, 4, false);
+    let c = chain(&open(&done, ReadMode::Prefix)).chunks(id(&volts()))[4];
+    let held = c.first_item..c.first_item + c.count;
+    unread_until_found(&done, &held, bad, |r| {
+        assert_eq!(chain(r).series_timeline(id(&volts())).expect("timeline").1, [bad]);
+    });
+}
+
+/// A salvaging read finds chunks by their blocks: one whose head went bad is none it can read, and the nodes over its
+/// samples are left out with them, uncovered; the nodes around it stay. Fails with a salvaging summary keeping nodes
+/// over samples no chunk holds.
+#[test]
+fn a_salvaging_summary_reads_around_a_lost_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 5);
+    let (first, _) = rot(&done, 4, false);
+    let r = open(&done, ReadMode::Salvage);
+    let read = chain(&r).samples::<i32>(id(&volts()), None).expect("samples");
+    assert!(
+        read.runs
+            .iter()
+            .all(|run| run.first_index + run.values.len() as u64 <= first || run.first_index > first)
+    );
+    let s = summaries(&r, ChunkChecks::Overview);
+    assert!(s.uncovered.iter().any(|u| u.contains(&first)), "{:?}", s.uncovered);
+    assert!(s.nodes.iter().all(|n| !(n.first_item..n.first_item + n.items).contains(&first)));
+    assert!(s.nodes.iter().any(|n| n.first_item > first), "the nodes past it stay");
+}
+
+/// A salvaging reader that listed a chunk whose head then went bad finds nothing to salvage: the chunk is damaged, its
+/// nodes left out, its samples uncovered and its damage skipped. Fails with salvaging summaries not leaving out the
+/// nodes over damaged chunks.
+#[test]
+fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 7);
+    let r = open(&done, ReadMode::Salvage);
+    assert!(summaries(&r, ChunkChecks::Overview).skipped.is_empty());
+    let (first, bad) = rot(&done, 4, false);
+    let s = summaries(&r, ChunkChecks::Strict);
+    assert_eq!(s.skipped, vec![bad]);
+    assert!(s.uncovered.iter().any(|u| u.contains(&first)), "{:?}", s.uncovered);
+    assert!(s.nodes.iter().all(|n| !(n.first_item..n.first_item + n.items).contains(&first)));
+    assert!(s.nodes.iter().any(|n| n.first_item > first), "the nodes past it stay");
+    assert_eq!(s.unread, 0);
+}
+
+/// The rule holds per piece-file generation: a run whose series files are replaced by a good copy is read anew,
+/// samples and summaries alike. Fails with series verdicts kept past their files.
+#[test]
+fn a_series_restored_from_a_good_copy_is_read_anew() {
+    let (root, other) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let done = write(root.path(), 6);
+    let (_, bad) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Prefix);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    let good = write(other.path(), 6);
+    let from = &good.series[&id(&volts())];
+    let to = &done.series[&id(&volts())];
+    for (f, t) in from.iter().zip(to) {
+        let aside = t.path.with_extension("tmp");
+        std::fs::copy(&f.path, &aside).expect("copy");
+        std::fs::rename(&aside, &t.path).expect("rename");
+    }
+    let again = open(&done, ReadMode::Prefix);
+    assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, None);
+    assert_eq!(chain(&again).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
+    assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, Some(bad), "the reader of the old files keeps theirs");
+}
+
+/// The summaries of `range` at `level`.
+fn summ(r: &RunReader, level: u8, range: Range<u64>, checks: ChunkChecks) -> SummaryRead {
+    chain(r)
+        .series_reads(id(&volts()))
+        .expect("a series")
+        .with_checks(checks)
+        .summaries(level, range)
+        .expect("summaries")
+}
+
+/// Whether the nodes of `s`, cut to `range`, and its uncovered parts tile `range` end to end, none twice.
+fn tiles(s: &SummaryRead, range: &Range<u64>) -> bool {
+    let mut parts: Vec<Range<u64>> = s
+        .nodes
+        .iter()
+        .map(|n| n.first_item.max(range.start)..(n.first_item + n.items).min(range.end))
+        .chain(s.uncovered.iter().cloned())
+        .collect();
+    parts.sort_by_key(|p| p.start);
+    let mut at = range.start;
+    for p in parts {
+        if p.start != at {
+            return false;
+        }
+        at = p.end;
+    }
+    at == range.end
+}
+
+/// Whether a node of `s` lies over samples `bad`.
+fn over(s: &SummaryRead, bad: &Range<u64>) -> bool {
+    s.nodes.iter().any(|n| n.first_item < bad.end && bad.start < n.first_item + n.items)
+}
+
+/// Write chunk `k` again as `change` makes its head and the kind of its samples column, its length and CRCs good
+/// and the file's change time kept: bytes that pass their check and say something else. The chunk's samples and
+/// damage.
+fn rewrite(done: &RunFinished, k: usize, change: impl FnOnce(&mut ww_tape::ChunkHead, &mut ww_tape::ColumnKind)) -> (Range<u64>, Damage) {
+    let r = open(done, ReadMode::Prefix);
+    let c = chain(&r).chunks(id(&volts()))[k];
+    let at = chain(&r).pieces()[c.piece];
+    let path = &done.series[&id(&volts())][at.source].path;
+    let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
+    let mut bytes = std::fs::read(path).expect("piece");
+    let place = c.offset as usize..(c.offset + u64::from(c.len)) as usize;
+    let old = bytes[place.clone()].to_vec();
+    let block = ww_tape::Block::read(&old).expect("a good block");
+    let chunk = block.chunk().expect("a chunk");
+    let mut head = chunk.head();
+    let mut kind = ww_tape::ColumnKind::Samples;
+    change(&mut head, &mut kind);
+    let columns: Vec<(ww_tape::ColumnSpec, &[u8])> = chunk
+        .columns()
+        .map(|col| {
+            let k = if col.kind == ww_tape::ColumnKind::Samples { kind } else { col.kind };
+            (
+                ww_tape::ColumnSpec {
+                    kind: k,
+                    codec: col.codec,
+                    param: col.param,
+                    len: col.bytes.len(),
+                },
+                col.bytes,
+            )
+        })
+        .collect();
+    let specs: Vec<ww_tape::ColumnSpec> = columns.iter().map(|(spec, _)| *spec).collect();
+    let padding = old.len() - ww_tape::chunk::chunk_len(&head, &specs, 0);
+    let mut new = vec![0; old.len()];
+    let id_ = ww_tape::BlockId::new(block.session, block.seq);
+    assert_eq!(ww_tape::chunk::write_chunk(&mut new, id_, &head, &columns, padding).expect("written"), old.len());
+    bytes[place].copy_from_slice(&new);
+    std::fs::write(path, bytes).expect("write");
+    std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
+    (
+        c.first_item..c.first_item + c.count,
+        Damage { source: at.source, offset: c.offset, len: u64::from(c.len) },
+    )
+}
+
+/// Round 6, S1: a query judges only the chunks of its range, at every level. Chunk 3's samples found bad, the
+/// ranges ending where it starts and starting where it ends read whole: no stop, as samples there give none, the
+/// edge node over chunk 3 left out and its part of the range uncovered. Fails with summaries judging the chunks
+/// under the whole span of their nodes.
+#[test]
+fn an_edge_node_over_damage_past_the_range_gives_its_part_uncovered() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 21);
+    let (first, bad) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Prefix);
+    let end = first + chain(&r).chunks(id(&volts()))[3].count;
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(first..end)).expect("samples").stopped, Some(bad));
+    for range in [first.saturating_sub(600)..first, end..end + 600] {
+        assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples").stopped, None);
+        for level in 0..2 {
+            let s = summ(&r, level, range.clone(), ChunkChecks::Overview);
+            assert_eq!(s.stopped, None, "{range:?} level {level}");
+            assert!(tiles(&s, &range), "{range:?} level {level}: {s:?}");
+            assert!(!over(&s, &(first..end)), "{range:?} level {level}");
+        }
+    }
+    let s = summ(&r, 1, first.saturating_sub(600)..first, ChunkChecks::Overview);
+    assert!(!s.uncovered.is_empty(), "the level 1 node over chunk 3 reaches into the range");
+}
+
+/// Round 6, S2: a salvaging read leaves out the nodes over a chunk it salvaged, as event reads do: they show the
+/// writer's summary of samples the bytes no longer hold whole. Fails with salvaging summaries keeping nodes over
+/// salvaged chunks.
+#[test]
+fn a_salvaging_summary_leaves_out_nodes_over_a_salvaged_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 22);
+    let (first, _) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Salvage);
+    let end = first + chain(&r).chunks(id(&volts()))[3].count;
+    let read = chain(&r).samples::<i32>(id(&volts()), Some(first..end)).expect("samples");
+    assert!(read.runs.iter().any(|run| run.suspect), "salvaged");
+    for range in [first.saturating_sub(600)..first, 0..SAMPLES as u64] {
+        for level in 0..2 {
+            let s = summ(&r, level, range.clone(), ChunkChecks::Overview);
+            assert!(!over(&s, &(first..end)), "{range:?} level {level}");
+            assert!(tiles(&s, &range), "{range:?} level {level}: {s:?}");
+            assert!(s.skipped.is_empty(), "a salvaged chunk is no damage");
+        }
+    }
+}
+
+/// Round 6, S5: a salvaging read with a damaged chunk just past its range gives no damage and the range tiled,
+/// the edge node's part uncovered. Fails with the uncovered part of an edge node taken from the damaged chunk.
+#[test]
+fn a_damaged_chunk_past_a_salvaging_range_leaves_it_tiled() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 23);
+    let r = open(&done, ReadMode::Salvage);
+    let (first, bad) = rot(&done, 3, false);
+    let end = first + chain(&r).chunks(id(&volts()))[3].count;
+    let v = chain(&r).series_reads(id(&volts())).expect("a series").verify(first..end).expect("verify");
+    assert_eq!(v.damaged, vec![bad]);
+    let range = first.saturating_sub(600)..first;
+    let s = summ(&r, 1, range.clone(), ChunkChecks::Overview);
+    assert!(s.skipped.is_empty(), "the damage is past the range");
+    assert!(tiles(&s, &range), "{s:?}");
+    assert!(!s.uncovered.is_empty() && !over(&s, &(first..end)));
+}
+
+/// The piece files of the volts chain, read into memory, chunk `k`'s head hurt in the next `hurt` reads that
+/// cover it: bytes bad in flight, good on the disk.
+struct Flaky {
+    pieces: Vec<Arc<[u8]>>,
+    at: (usize, u64),
+    hurt: Arc<AtomicUsize>,
+}
+
+struct FlakySource {
+    bytes: Arc<[u8]>,
+    at: Option<u64>,
+    hurt: Arc<AtomicUsize>,
+}
+
+impl ww_tape::reader::ByteSource for FlakySource {
+    type Error = std::io::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        let from = offset as usize;
+        buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+        // one reader at a time in the test: a load and a sub are one step
+        if let Some(at) = self.at.filter(|at| (offset..offset + buf.len() as u64).contains(at))
+            && self.hurt.load(Ordering::Relaxed) > 0
+        {
+            self.hurt.fetch_sub(1, Ordering::Relaxed);
+            buf[(at - offset) as usize] ^= 0x20;
+        }
+        Ok(())
+    }
+}
+
+impl eventfull_store::PieceSources for Flaky {
+    type Error = std::io::Error;
+    type Source = FlakySource;
+
+    fn count(&self) -> usize {
+        self.pieces.len()
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<FlakySource>, eventfull_store::StoreError> {
+        Ok(Arc::new(FlakySource {
+            bytes: Arc::clone(&self.pieces[i]),
+            at: (self.at.0 == i).then_some(self.at.1),
+            hurt: Arc::clone(&self.hurt),
+        }))
+    }
+}
+
+/// Round 6, S3: a chunk head that doesn't read while the timeline is built goes through the one check, which reads
+/// the chunk again before it records anything: a head hurt in flight leaves no verdict and the timeline takes the
+/// head; one bad on the disk is Failed. Fails with the timeline recording Failed from its own read.
+#[test]
+fn a_head_hurt_in_flight_is_no_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 24);
+    let r = open(&done, ReadMode::Prefix);
+    let c = chain(&r).chunks(id(&volts()))[3];
+    let at = chain(&r).pieces()[c.piece];
+    let files = &done.series[&id(&volts())];
+    let hurt = Arc::new(AtomicUsize::new(0));
+    let flaky = Flaky {
+        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        at: (at.source, c.offset + 12),
+        hurt: Arc::clone(&hurt),
+    };
+    let reader = ChainReader::open(flaky, ReadMode::Prefix).expect("open");
+    hurt.store(2, Ordering::Relaxed);
+    let (_, damage) = reader.series_timeline(id(&volts())).expect("timeline");
+    assert!(hurt.load(Ordering::Relaxed) < 2, "the head read was hurt");
+    assert_eq!(damage, vec![], "read again, the head is good");
+    let s = reader
+        .series_reads(id(&volts()))
+        .expect("a series")
+        .summaries(0, 0..SAMPLES as u64)
+        .expect("summaries");
+    assert_eq!(s.stopped, None);
+    assert_eq!(reader.samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
+}
+
+/// Round 6, S4 and round 7: a chunk the series timeline refuses (here a grid that is not its neighbours') is a
+/// verdict like any other: unread to an overview, which reads no chunk, until a timeline is built for a samples read;
+/// the refusal, the chunk's bytes checked first, then fails it for every shape and reader. Fails with the refusal not
+/// recorded, or with summaries building the timeline.
+#[test]
+fn a_chunk_the_timeline_refuses_is_damage_to_every_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 25);
+    let (held, bad) = rewrite(&done, 3, |head, _| {
+        let g = head.grid.as_mut().expect("a series chunk has a grid");
+        g.grid_tick += 1;
+    });
+    unread_until_found(&done, &held, bad, |r| {
+        assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    });
+}
+
+/// Round 7: an overview of a fresh reader over the whole track, at either level, reads no byte of any chunk: summary
+/// blocks and verdicts only, however long the track; a strict summary and a verify of one chunk's samples read that
+/// chunk and the heads before it (the timeline to the range's end), no other body and nothing after. Fails with an
+/// overview reading chunk heads or bodies, or strict or verify reading bodies past their range.
+#[test]
+fn an_overview_reads_no_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 29);
+    let r = open(&done, ReadMode::Prefix);
+    let refs = chain(&r).chunks(id(&volts())).to_vec();
+    let pieces = chain(&r).pieces().to_vec();
+    let files = &done.series[&id(&volts())];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Counted {
+        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        chunks: Arc::new(Mutex::new(
+            refs.iter().map(|c| (pieces[c.piece].source, c.offset..c.offset + u64::from(c.len))).collect(),
+        )),
+        reads: Arc::clone(&reads),
+    };
+    let counted_chunks = Arc::clone(&counted.chunks);
+    let reader = ChainReader::open(counted, ReadMode::Prefix).expect("open");
+    reads.store(0, Ordering::Relaxed);
+    for level in 0..2 {
+        let s = reader
+            .series_reads(id(&volts()))
+            .expect("a series")
+            .summaries(level, 0..SAMPLES as u64)
+            .expect("summaries");
+        assert!(!s.nodes.is_empty());
+        assert_eq!(s.unread as usize, refs.len());
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "chunk reads made by an overview");
+    // counted now: the bodies of the chunks before 5 (their heads judge 5's grid) and all of each chunk after it
+    let bytes: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(&f.path).expect("piece")).collect();
+    let outside: Vec<(usize, Range<u64>)> = refs
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != 5)
+        .map(|(k, c)| {
+            let source = pieces[c.piece].source;
+            let at = c.offset as usize;
+            let head = ww_tape::ChunkHead::head_len(&bytes[source][at..at + ww_tape::CHUNK_HEAD_PREFIX]).expect("a head") as u64;
+            let from = if k < 5 { c.offset + head } else { c.offset };
+            (source, from..c.offset + u64::from(c.len))
+        })
+        .collect();
+    *counted_chunks.lock().expect("no panic holds it") = outside;
+    let five = refs[5].first_item..refs[5].first_item + refs[5].count;
+    let strict = reader
+        .series_reads(id(&volts()))
+        .expect("a series")
+        .with_checks(ChunkChecks::Strict)
+        .summaries(0, five.clone());
+    assert_eq!(strict.expect("summaries").unread, 0);
+    let v = reader.series_reads(id(&volts())).expect("a series").verify(five).expect("verify");
+    assert_eq!(v.checked, 1);
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        0,
+        "bytes past the range read by strict or verify, heads before it aside"
+    );
+    *counted_chunks.lock().expect("no panic holds it") =
+        refs.iter().map(|c| (pieces[c.piece].source, c.offset..c.offset + u64::from(c.len))).collect();
+    reader.samples::<i32>(id(&volts()), Some(0..10)).expect("samples");
+    assert!(reads.load(Ordering::Relaxed) > 0, "the count sees chunk reads");
+}
+
+/// The chunks whose reads are counted: (source, bytes).
+type Watched = Arc<Mutex<Vec<(usize, Range<u64>)>>>;
+
+/// Piece files read into memory, counting the reads that touch a chunk's bytes.
+struct Counted {
+    pieces: Vec<Arc<[u8]>>,
+    chunks: Watched,
+    reads: Arc<AtomicUsize>,
+}
+
+struct CountedSource {
+    bytes: Arc<[u8]>,
+    source: usize,
+    chunks: Watched,
+    reads: Arc<AtomicUsize>,
+}
+
+impl ww_tape::reader::ByteSource for CountedSource {
+    type Error = std::io::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        let from = offset as usize;
+        buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+        let end = offset + buf.len() as u64;
+        let chunks = self.chunks.lock().expect("no panic holds it");
+        if chunks.iter().any(|(s, c)| *s == self.source && c.start < end && offset < c.end) {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+impl eventfull_store::PieceSources for Counted {
+    type Error = std::io::Error;
+    type Source = CountedSource;
+
+    fn count(&self) -> usize {
+        self.pieces.len()
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<CountedSource>, eventfull_store::StoreError> {
+        Ok(Arc::new(CountedSource {
+            bytes: Arc::clone(&self.pieces[i]),
+            source: i,
+            chunks: Arc::clone(&self.chunks),
+            reads: Arc::clone(&self.reads),
+        }))
+    }
+}
+
+/// Round 8: a strict summary or a verify pays for what its range needs, the timeline up to its end included: over a
+/// chunk the timeline refuses (good CRCs, grid off), before any samples read, it gives the damage, and every later
+/// read agrees. Fails with strict or verify not building the timeline.
+#[test]
+fn strict_and_verify_find_a_refusal_before_any_samples_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 30);
+    let (held, bad) = rewrite(&done, 3, |head, _| {
+        let g = head.grid.as_mut().expect("a series chunk has a grid");
+        g.grid_tick += 1;
+    });
+    let r = open(&done, ReadMode::Prefix);
+    let s = summ(&r, 0, held.clone(), ChunkChecks::Strict);
+    assert_eq!(s.stopped, Some(bad), "strict finds the refusal");
+    assert_eq!(summ(&r, 1, 0..SAMPLES as u64, ChunkChecks::Overview).stopped, Some(bad), "and it is kept");
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), Some(held.clone())).expect("samples").stopped, Some(bad));
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 31);
+    let (held, bad) = rewrite(&done, 3, |head, _| {
+        let g = head.grid.as_mut().expect("a series chunk has a grid");
+        g.grid_tick += 1;
+    });
+    let r = open(&done, ReadMode::Prefix);
+    let v = chain(&r).series_reads(id(&volts())).expect("a series").verify(held.clone()).expect("verify");
+    assert_eq!(v.damaged, vec![bad], "verify finds the refusal");
+    assert_eq!(
+        summ(&open(&done, ReadMode::Prefix), 0, held, ChunkChecks::Overview).stopped,
+        Some(bad),
+        "a second reader"
+    );
+}
+
+/// A series chunk whose bytes pass their check but hold no samples column is not the index's chunk: samples stop
+/// there, and summaries give it once a read found it. Fails with the check taking any series chunk.
+#[test]
+fn a_series_chunk_without_a_samples_column_is_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 26);
+    let (held, bad) = rewrite(&done, 3, |_, kind| *kind = ww_tape::ColumnKind::Other(200));
+    let r = open(&done, ReadMode::Prefix);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    let s = summ(&r, 1, 0..SAMPLES as u64, ChunkChecks::Overview);
+    assert_eq!(s.stopped, Some(bad));
+    assert!(!over(&s, &held));
+}
+
+/// A run found damaged, then its folder deleted and the run written again: the new files are read as they are.
+/// Fails with series verdicts kept past a run folder made again.
+#[test]
+fn a_series_run_written_again_starts_without_verdicts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 27);
+    let (_, bad) = rot(&done, 3, true);
+    let r = open(&done, ReadMode::Prefix);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
+    drop(r);
+    std::fs::remove_dir_all(done.dir.path()).expect("rm");
+    let again = write(root.path(), 27);
+    assert_eq!(again.dir.id(), done.dir.id(), "the same run");
+    let r = open(&again, ReadMode::Prefix);
+    assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, None);
+    assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
+}
+
+/// Three channels per sample: a chunk whose samples went bad stops samples and summaries alike, at the chunk
+/// verify finds. Fails with lanes miscounted in the chunks' samples.
+#[test]
+fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let def = series_track(
+        10,
+        1,
+        "adc.xyz",
+        SampleShape::new(Element::I32, 3),
+        Ratio64::new(1000, 1).expect("positive"),
+        Magnitude::ONE,
+    );
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    let mut w = common::start(root.path(), 28, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    let values = wave_i32(3 * 2000, 3);
+    for part in values.chunks(3 * 300) {
+        w.push_samples(10, part).expect("samples");
+    }
+    let done = w.finish().expect("finish");
+    fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::PieceFiles> {
+        &r.series[&id(def)]
+    }
+    let r = open(&done, ReadMode::Prefix);
+    let c = chain(&r, &def).chunks(id(&def))[2];
+    let at = chain(&r, &def).pieces()[c.piece];
+    let bad = Damage { source: at.source, offset: c.offset, len: u64::from(c.len) };
+    let path = &done.series[&id(&def)][at.source].path;
+    let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
+    let mut bytes = std::fs::read(path).expect("piece");
+    bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
+    std::fs::write(path, bytes).expect("write");
+    std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
+    let r = open(&done, ReadMode::Prefix);
+    let read = chain(&r, &def).samples::<i32>(id(&def), None).expect("samples");
+    assert_eq!(read.stopped, Some(bad));
+    let got: Vec<i32> = read.runs.iter().flat_map(|run| run.values.clone()).collect();
+    assert_eq!(&got[..], &values[..3 * c.first_item as usize], "every channel of the samples before it");
+    let reads = chain(&r, &def).series_reads(id(&def)).expect("a series");
+    assert_eq!(reads.summaries(0, 0..2000).expect("summaries").stopped, Some(bad));
+    assert_eq!(reads.verify(0..2000).expect("verify").damaged, vec![bad]);
+}
+
+mod every_shape {
+    //! Every series query shape against a model that knows only which chunks' bytes are bad and which chunks a read
+    //! checked, independent of the verdict table.
+
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// A query of the sequence, by a reader of the two.
+    #[derive(Debug, Clone)]
+    enum Op {
+        Samples(Range<u64>),
+        Summaries {
+            level: u8,
+            range: Range<u64>,
+            strict: bool,
+        },
+        Verify(Range<u64>),
+        /// Bit rot in chunk `k`: its bytes go bad, the file's change time stays
+        Rot(usize),
+        /// The reader opened again on the root
+        Reopen,
+    }
+
+    fn range() -> impl Strategy<Value = Range<u64>> {
+        (0..SAMPLES as u64, 1..SAMPLES as u64).prop_map(|(a, n)| a..(a + n).min(SAMPLES as u64))
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => range().prop_map(Op::Samples),
+            4 => (0u8..2, range(), any::<bool>()).prop_map(|(level, range, strict)| Op::Summaries { level, range, strict }),
+            2 => range().prop_map(Op::Verify),
+            2 => (0usize..12).prop_map(Op::Rot),
+            1 => Just(Op::Reopen),
+        ]
+    }
+
+    /// What the model knows: the chunks (first item, end, damage), whose bytes are bad, which a read found bad, which
+    /// a read checked and found good.
+    struct Model {
+        chunks: Vec<(u64, u64, Damage)>,
+        rotten: BTreeSet<usize>,
+        found: BTreeSet<usize>,
+        good: BTreeSet<usize>,
+        /// The chunk the timeline refuses, its bytes good: found by a timeline built past its start
+        refused: Option<usize>,
+    }
+
+    impl Model {
+        fn overlapping(&self, r: &Range<u64>) -> Vec<usize> {
+            (0..self.chunks.len()).filter(|&k| self.chunks[k].0 < r.end && r.start < self.chunks[k].1).collect()
+        }
+
+        /// A timeline built up to sample `end`: it finds the refused chunk if that starts before.
+        fn timeline_to(&mut self, end: u64) {
+            if let Some(k) = self.refused.filter(|&k| self.chunks[k].0 < end) {
+                self.found.insert(k);
+                self.good.remove(&k);
+            }
+        }
+
+        /// Whether a strict summary or a verify found `range` clean, with no bit rot since.
+        fn cleared(clean: &[(Range<u64>, usize)], range: &Range<u64>, rots: usize) -> bool {
+            clean.iter().any(|(r, at)| *at == rots && r.start <= range.start && range.end <= r.end)
+        }
+
+        /// A read of chunk `k`'s bytes, unless found bad already: what it finds.
+        fn read(&mut self, k: usize) {
+            if self.found.contains(&k) {
+                return;
+            }
+            if self.rotten.contains(&k) {
+                self.found.insert(k);
+                self.good.remove(&k);
+            } else {
+                self.good.insert(k);
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+        /// Samples (stopping at the first chunk found bad, its samples before it as written), summaries of two levels
+        /// in either check mode (judging only the range's chunks: stopping there too, a strict one where samples do;
+        /// no node over a chunk found bad, wherever it lies; nodes and uncovered parts tiling the range to the stop;
+        /// unread the range's chunks under the nodes no read checked), verify (every chunk read again) and bit rot between them, over two readers of one root and
+        /// readers opened again: each answer is the model's, whichever reader asks and in whatever order. Fails with
+        /// summaries not asking verdicts, unread miscounted, strict not checking, verify skipping intact chunks, or
+        /// readers of one root not sharing, or summaries judging chunks past the range. A chunk the timeline refuses
+        /// (good bytes, grid off) is found by any timeline built past it: samples, strict, verify. After a strict
+        /// summary or a verify finds a range clean, no read over it gives damage unless bytes rotted since they were
+        /// last checked.
+        #[test]
+        fn every_series_shape_answers_as_the_model(
+            ops in prop::collection::vec((0usize..2, op()), 1..24),
+            refused in proptest::option::of(0usize..64),
+        ) {
+            let root = tempfile::tempdir().expect("scratch");
+            let done = write(root.path(), 40);
+            // a chunk the timeline refuses, its bytes good
+            let refused = refused.map(|k| k % chunks(&open(&done, ReadMode::Prefix)) as usize);
+            if let Some(k) = refused {
+                rewrite(&done, k, |head, _| head.grid.as_mut().expect("a grid").grid_tick += 1);
+            }
+            let mut readers = [open(&done, ReadMode::Prefix), open(&done, ReadMode::Prefix)];
+            let refs = chain(&readers[0]).chunks(id(&volts())).to_vec();
+            let pieces = chain(&readers[0]).pieces().to_vec();
+            let mut m = Model {
+                chunks: refs
+                    .iter()
+                    .map(|c| {
+                        let at = pieces[c.piece];
+                        (c.first_item, c.first_item + c.count, Damage { source: at.source, offset: c.offset, len: u64::from(c.len) })
+                    })
+                    .collect(),
+                rotten: refused.into_iter().collect(),
+                found: BTreeSet::new(),
+                good: BTreeSet::new(),
+                refused,
+            };
+            // ranges a strict summary or a verify found clean, and the bit rots before
+            let mut clean: Vec<(Range<u64>, usize)> = Vec::new();
+            let mut rots = 0;
+            let wave = wave_i32(SAMPLES, 1);
+            for (who, op) in ops {
+                let r = &readers[who];
+                match op {
+                    Op::Samples(range) => {
+                        let got = chain(r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
+                        m.timeline_to(range.end);
+                        let mut stop = None;
+                        for k in m.overlapping(&range) {
+                            m.read(k);
+                            if m.found.contains(&k) {
+                                stop = Some(k);
+                                break;
+                            }
+                        }
+                        prop_assert_eq!(got.stopped, stop.map(|k| m.chunks[k].2), "{:?}", range);
+                        prop_assert!(got.stopped.is_none() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
+                        let end = stop.map_or(range.end, |k| m.chunks[k].0.max(range.start));
+                        let values: Vec<i32> = got.runs.iter().flat_map(|r| r.values.clone()).collect();
+                        prop_assert_eq!(&values[..], &wave[range.start as usize..end as usize]);
+                    }
+                    Op::Summaries { level, range, strict } => {
+                        let checks = if strict { ChunkChecks::Strict } else { ChunkChecks::Overview };
+                        let got = chain(r)
+                            .series_reads(id(&volts()))
+                            .expect("a series")
+                            .with_checks(checks)
+                            .summaries(level, range.clone())
+                            .expect("summaries");
+                        let under = m.overlapping(&range);
+                        if strict {
+                            for &k in &under {
+                                if !m.good.contains(&k) {
+                                    m.read(k);
+                                }
+                            }
+                            m.timeline_to(range.end);
+                        }
+                        // only the chunks of the range are judged
+                        let stop = under.iter().copied().find(|k| m.found.contains(k));
+                        prop_assert_eq!(got.stopped, stop.map(|k| m.chunks[k].2), "{:?}", range);
+                        prop_assert!(got.stopped.is_none() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
+                        // strict takes a chunk read good as good: clean only of bytes as they were checked
+                        let stale = under.iter().any(|k| m.good.contains(k) && m.rotten.contains(k));
+                        if strict && got.stopped.is_none() && !stale {
+                            clean.push((range.clone(), rots));
+                        }
+                        let end = stop.map_or(range.end, |k| m.chunks[k].0.max(range.start));
+                        // no node over a chunk found bad, wherever it lies; nodes and uncovered tile the range to the stop
+                        for &k in &m.found {
+                            let (a, b, _) = m.chunks[k];
+                            prop_assert!(!over(&got, &(a..b)), "{:?} level {} over {}", range, level, k);
+                        }
+                        prop_assert!(tiles(&got, &(range.start..end)), "{:?} level {}: {:?}", range, level, got);
+                        let parts: Vec<Range<u64>> =
+                            got.nodes.iter().map(|n| n.first_item.max(range.start)..(n.first_item + n.items).min(end)).collect();
+                        let unread = under
+                            .iter()
+                            .filter(|k| !m.good.contains(k) && !m.found.contains(k))
+                            .filter(|&&k| parts.iter().any(|s| m.chunks[k].0 < s.end && s.start < m.chunks[k].1))
+                            .count();
+                        prop_assert_eq!(got.unread as usize, unread, "{:?} strict {}", range, strict);
+                        if strict {
+                            prop_assert_eq!(got.unread, 0);
+                            // samples read the bytes again; strict checks what no read checked: they agree but over
+                            // a chunk gone bad after a good read
+                            let samples = chain(r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
+                            let unseen = under.iter().any(|k| m.good.contains(k) && m.rotten.contains(k));
+                            for &k in &under {
+                                m.read(k);
+                                if m.found.contains(&k) {
+                                    break;
+                                }
+                            }
+                            if !unseen {
+                                prop_assert_eq!(samples.stopped, got.stopped, "a strict summary is damaged as samples are");
+                            }
+                        }
+                    }
+                    Op::Verify(range) => {
+                        let got = chain(r).series_reads(id(&volts())).expect("a series").verify(range.clone()).expect("verify");
+                        let under = m.overlapping(&range);
+                        let checked = under.iter().filter(|k| !m.found.contains(k)).count();
+                        for &k in &under {
+                            m.read(k);
+                        }
+                        m.timeline_to(range.end);
+                        let damaged: Vec<Damage> = under.iter().filter(|k| m.found.contains(k)).map(|&k| m.chunks[k].2).collect();
+                        prop_assert!(damaged.is_empty() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
+                        if damaged.is_empty() {
+                            clean.push((range.clone(), rots));
+                        }
+                        prop_assert_eq!((got.checked, got.damaged), (checked, damaged));
+                    }
+                    Op::Rot(k) => {
+                        let k = k % m.chunks.len();
+                        if m.rotten.insert(k) {
+                            rots += 1;
+                            rot(&done, k, true);
+                        }
+                    }
+                    Op::Reopen => readers[who] = open(&done, ReadMode::Prefix),
+                }
+            }
+        }
+    }
+}
