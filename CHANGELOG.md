@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.7] - 2026-11-18
+
 ### Added
 
 - `ChunkCache::checks` and `EventReads::parses`: how many chunk blocks were checked (CORE-79).
