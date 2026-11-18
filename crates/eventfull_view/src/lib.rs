@@ -12,6 +12,8 @@
 //! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
 //!   direction: painters map along and across by [Orientation].
 //! - [ruler]: the time ruler's layout (frame 12) in its three styles, and a second clock's comb.
+//! - [series]: a series row's layout (frame 4) from a store track's summaries and samples: min-max envelopes with a
+//!   mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
 //! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
@@ -27,6 +29,7 @@ mod intent;
 mod layout;
 pub mod rows;
 pub mod ruler;
+pub mod series;
 mod spans;
 mod state;
 mod window;

@@ -85,23 +85,23 @@ fn magnitude((num, den): (u32, u32)) -> Magnitude {
     Magnitude::ratio(u64::from(num), u64::from(den))
 }
 
-/// The ticks of `s` seconds on the 1 GHz host clock.
-fn ns(s: f64) -> Tick {
-    Tick((s * 1e9).round() as i64)
+/// The tick of `clock` nearest `s` seconds.
+fn tick_of(clock: &Clock, s: f64) -> Tick {
+    let (n, d) = clock.ticks_per_second().parts();
+    Tick((s * n as f64 / d as f64).round() as i64)
 }
 
-/// A finished run of the series track `label` on the 1 GHz host clock, `channels` per sample at `rate_hz`, from the
-/// blocks `fill` gives in order: a block starting a new stretch (its start in seconds and its scale given) follows
-/// a restart.
+/// A finished run of the series track `label` on `clock`, `channels` per sample at `rate_hz`, from the blocks `fill`
+/// gives in order: a block starting a new stretch (its start in seconds and its scale given) follows a restart.
 fn series_run(
+    clock: Clock,
     label: &str,
-    channels: usize,
-    rate_hz: u32,
+    (channels, rate_hz): (usize, u32),
     mut fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[i16]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<SeriesRun, SampleError> {
-    let clock = ns_clock()?;
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
-    let period = Ratio64::new(1_000_000_000, u64::from(rate_hz)).ok_or(SampleError::Empty)?;
+    let (n, d) = clock.ticks_per_second().parts();
+    let period = d.checked_mul(u64::from(rate_hz)).and_then(|den| Ratio64::new(n, den)).ok_or(SampleError::Empty)?;
     let dir = tempfile::tempdir()?;
     let mut w = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
     let number = w.add_clock(&clock)?;
@@ -113,12 +113,11 @@ fn series_run(
             match writer.as_mut() {
                 None => {
                     let d = def(label, number, channels, period, magnitude(per_count))?;
-                    writer = Some(w.add_series_track(&d, ns(start_s), None, SeriesChain::Own)?);
+                    writer = Some(w.add_series_track(&d, tick_of(&clock, start_s), None, SeriesChain::Own)?);
                     track_def = Some(d);
                 }
                 Some(s) => {
-                    s.gap(ns(start_s))?;
-                    s.rescale(magnitude(per_count))?;
+                    s.restart(tick_of(&clock, start_s), magnitude(per_count))?;
                 }
             }
             started = true;
@@ -142,9 +141,9 @@ fn series_run(
     })
 }
 
-/// A finished run of `stretches`, `channels` per sample at `rate_hz`.
-pub fn stretches_run(label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
-    series_run(label, channels, rate_hz, |push| {
+/// A finished run of `stretches` on `clock`, `channels` per sample at `rate_hz`.
+pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
+    series_run(clock, label, (channels, rate_hz), |push| {
         for s in stretches {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -154,18 +153,18 @@ pub fn stretches_run(label: &str, channels: usize, rate_hz: u32, stretches: &[St
 
 /// Frame 4's phase currents of `seed` as `phase.current`, three channels at 48 kHz with a restart.
 pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
-    stretches_run("phase.current", PHASE_CHANNELS, PHASE_RATE_HZ, &frame4_phase(seed))
+    stretches_run(ns_clock()?, "phase.current", PHASE_CHANNELS, PHASE_RATE_HZ, &frame4_phase(seed))
 }
 
 /// Frame 4's microphone level as `mic.level`, one channel at 48 kHz, rescaled after a restart.
 pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
-    stretches_run("mic.level", 1, MIC_RATE_HZ, &frame4_mic())
+    stretches_run(ns_clock()?, "mic.level", 1, MIC_RATE_HZ, &frame4_mic())
 }
 
 /// `hours` of the phase currents of `seed` without a restart, streamed in blocks: the bench's long run.
 pub fn long_phase_run(seed: u64, hours: f64) -> Result<SeriesRun, SampleError> {
     let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
-    series_run("phase.current", PHASE_CHANNELS, PHASE_RATE_HZ, |push| {
+    series_run(ns_clock()?, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
         let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
         let mut at = 0;
         while at < total {

@@ -837,7 +837,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the widget draws the longest that fits, more detail as the event gets wider; the full text is always on hover;
   one key cycles the amount of text on the canvas: none, labels, labels and values (Tracy name shortening, Sonic
   Visualiser; Perfetto #142 is the complaint). Needs CORE-59. *expected*
-- 📋 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
+- 🚧 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
   with a dot per sample once samples are about 4 px apart (the dots say "these are real samples"); hover reads
   min / mean / max of the bucket when zoomed out. Step or linear interpolation, a gap policy (connect never,
   always, under a threshold), Y range that follows the visible window or is locked, log scale, reference lines,
@@ -846,6 +846,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   unlinked. Stack and fit commands, a normalised overlay, a derivative view, a min / max band (Audacity,
   Joulescope, Vivado, iZotope RX, Vampir, Grafana, asammdf, After Effects). The drawing side of TL-20; data from
   CORE-50. *expected*
+  Series rows (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
+  min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
+  cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
+  `RAW_SAMPLES_PER_PX_MAX`. Channels overlay or get a lane each (S5). Hover, the header axis as a control and the
+  other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
   equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to

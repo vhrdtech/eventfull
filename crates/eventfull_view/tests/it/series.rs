@@ -1,0 +1,259 @@
+//! The series row's layout (E4, frame 4): envelopes and lines, restarts, rescales, value ticks, lanes and the cost
+//! bound, over runs written to the real store.
+
+use std::sync::OnceLock;
+
+use eventfull_datagen::series::Stretch;
+use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, stretches_run};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
+use eventfull_view::series::{
+    self, Channels, NODES_PER_PX_MAX, RAW_SAMPLES_PER_PX_MAX, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange, round_up,
+};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use exact_units::Magnitude;
+
+/// Frame 4's panels, points long.
+const PANEL_PX: f64 = 1320.0;
+/// Frame 4's rows, points thick.
+const ROW_PX: f64 = 72.0;
+
+fn phase() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = frame4_phase_run(4).expect("frame 4's phase run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, track)
+    })
+}
+
+fn mic() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = frame4_mic_run().expect("frame 4's microphone run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, track)
+    })
+}
+
+/// The axis over `len` points of `c` from `start_s` for `span_s` seconds, anchored at tick 0.
+fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
+    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), start_s, span_s).expect("a window");
+    TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
+}
+
+fn row(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels: Channels, unit: &str) -> SeriesRow {
+    let input = SeriesRowInput {
+        axis,
+        clock: run.0.clock(),
+        orientation: o,
+        across_px: ROW_PX,
+        channels,
+        unit,
+    };
+    series::layout(run.0.chain(), &run.1, &input).expect("a row")
+}
+
+fn tick_texts(r: &SeriesRow) -> Vec<Vec<&str>> {
+    r.lanes.iter().map(|l| l.ticks.iter().map(|t| t.text.as_str()).collect()).collect()
+}
+
+/// Round bounds are written exactly, a true minus sign before a negative one.
+#[test]
+fn round_bounds() {
+    let r = |x: f64| round_up(x).map(|r| r.text());
+    assert_eq!(r(11.15).as_deref(), Some("12"));
+    assert_eq!(r(1.0).as_deref(), Some("1"));
+    assert_eq!(r(30_000.0 * 1e-5).as_deref(), Some("0.3"), "a few ulps past 0.3 stay 0.3");
+    assert_eq!(r(0.000_012_1).as_deref(), Some("0.000015"));
+    assert_eq!(r(2600.0).as_deref(), Some("3000"));
+    assert_eq!(r(0.0), None);
+    assert_eq!(Round { mantissa: -25, exp10: -1 }.text(), "\u{2212}2.5");
+    let around = |a: f64, b: f64| {
+        let v = ValueRange::around(a, b);
+        (v.lo.text(), v.hi.text())
+    };
+    assert_eq!(around(-11.1, 11.2), ("\u{2212}12".into(), "12".into()));
+    assert_eq!(around(1.0, 4.4), ("0".into(), "5".into()), "near zero: from zero");
+    assert_eq!(around(-90.0, -40.0), ("\u{2212}100".into(), "0".into()), "nearer zero than its span: to zero");
+    assert_eq!(
+        around(-91.0, -80.5),
+        ("\u{2212}100".into(), "\u{2212}80".into()),
+        "far from zero: steps of half the span"
+    );
+    assert_eq!(around(1000.0, 1010.0), ("1000".into(), "1010".into()));
+    assert_eq!(ValueRange::around(-0.29, 0.3).text("A"), "\u{b1}0.3 A");
+    assert_eq!(ValueRange::around(1.0, 4.4).text(""), "0 to 5");
+}
+
+/// Frame 4, zoomed out: 20 s of three phase currents as envelopes from summaries, the restart from 10.7 to 11.9 s
+/// cut, the value ticks of the ±12 A range, an envelope wide in a load step and narrow at rest.
+#[test]
+fn frame4_zoomed_out_h() {
+    let p = phase();
+    let a = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
+    let r = row(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    assert!(r.level.is_some(), "zoomed out reads summaries");
+    assert!(r.traces.is_empty());
+    assert_eq!(tick_texts(&r), [["12 A", "0", "\u{2212}12"]]);
+    assert_eq!(r.cuts.len(), 1);
+    let cut = r.cuts.first().expect("the restart");
+    let px = |s: f64| s / 20.0 * PANEL_PX;
+    assert!((cut.along0 - px(10.7)).abs() < 0.1 && (cut.along1 - px(11.9)).abs() < 1e-6, "{cut:?}");
+    assert!(r.pills.is_empty(), "one scale: no pills");
+    let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| e.columns.iter());
+    for c in 0..3 {
+        assert!(columns(c).all(|k| k.along <= cut.along0 || k.along >= cut.along1), "nothing drawn in the restart");
+        let at = |s: f64| columns(c).find(|k| (k.along - px(s)).abs() <= 0.5).expect("a column");
+        assert!(at(3.0).max - at(3.0).min > 15.0, "a load step: {:?}", at(3.0));
+        assert!(at(1.0).max < 5.0 && at(1.0).min > -5.0 && at(1.0).max - at(1.0).min > 5.0, "at rest: {:?}", at(1.0));
+        assert!(columns(c).all(|k| k.min <= k.mean && k.mean <= k.max));
+    }
+    assert_eq!(r.envelopes.len(), 6, "a channel's envelope per stretch");
+    assert!(r.nodes_read as f64 <= PANEL_PX * NODES_PER_PX_MAX * 2.0);
+}
+
+/// Frame 4, zoomed in: 3 ms is 144 samples, a line through each with a dot, values as written.
+#[test]
+fn frame4_zoomed_in_h() {
+    let p = phase();
+    let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
+    let r = row(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+    assert_eq!(r.level, None);
+    assert!(r.dots, "{} points apart", 1.0 / r.samples_per_px);
+    assert_eq!(r.traces.len(), 3);
+    let t = r.traces.first().expect("channel 0");
+    assert_eq!(t.points.len(), 146, "144 samples and one past each end");
+    let first = t.points.first().expect("a point");
+    assert!(first.along <= 0.0 && t.points.get(1).is_some_and(|q| q.along > 0.0));
+    let mut want = Vec::new();
+    eventfull_datagen::series::phase_currents(4, first.index - 513_600 + 571_200, 1, &mut want);
+    assert!((first.value - f64::from(*want.first().expect("a count")) / 1000.0).abs() < 1e-12);
+    assert_eq!(r.samples_read, 146);
+}
+
+/// The microphone's restart rescales: each stretch drawn on its own range and named by a pill.
+#[test]
+fn frame4_rescale_h() {
+    let m = mic();
+    let a = axis(m.0.clock(), 0.0, 0.09, PANEL_PX);
+    let r = row(m, &a, Orientation::Horizontal, Channels::Auto, "");
+    let pills: Vec<&str> = r.pills.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(pills, ["segment 1 \u{b7} 48 kHz \u{b7} \u{b1}1", "segment 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3"]);
+    assert_eq!(r.pills.first().map(|p| p.along), Some(0.0));
+    assert!(r.pills.get(1).is_some_and(|p| (p.along - 0.05 / 0.09 * PANEL_PX).abs() < 1e-6));
+    assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
+    let ranges: Vec<String> = r.envelopes.iter().map(|e| e.map.range.text("")).collect();
+    assert_eq!(ranges, ["\u{b1}1", "\u{b1}0.3"]);
+    // both stretches fill the lane: the tone's peaks reach the top in each
+    for e in &r.envelopes {
+        let top = e.columns.iter().map(|k| e.map.across(k.max)).fold(f64::INFINITY, f64::min);
+        assert!((top - e.map.across_hi).abs() < 1.0, "{top} vs {}", e.map.across_hi);
+    }
+}
+
+/// Channels: lanes from three by default, one lane each named and without ticks when thin; overlay on demand.
+#[test]
+fn frame4_lanes_and_overlay_both_orientations() {
+    let p = phase();
+    let a = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let lanes = row(p, &a, o, Channels::Auto, "A");
+        let names: Vec<_> = lanes.lanes.iter().map(|l| l.name.as_deref()).collect();
+        assert_eq!(names, [Some("[0]"), Some("[1]"), Some("[2]")]);
+        assert!(lanes.lanes.iter().all(|l| l.ticks.is_empty()), "lanes of 21 points carry no ticks");
+        assert!(lanes.envelopes.iter().all(|e| e.lane == e.channel));
+        let overlay = row(p, &a, o, Channels::Overlay, "A");
+        assert_eq!(overlay.lanes.len(), 1);
+        assert!(overlay.envelopes.iter().all(|e| e.lane == 0));
+        let hi = overlay.lanes.first().and_then(|l| l.ticks.first()).expect("the upper tick").across;
+        let lo = overlay.lanes.first().and_then(|l| l.ticks.last()).expect("the lower tick").across;
+        match o {
+            Orientation::Horizontal => assert!(hi < lo, "higher values up"),
+            Orientation::Vertical => assert!(hi > lo, "higher values to the right"),
+        }
+    }
+}
+
+/// Over random windows on four clocks, both orientations and all channel settings: the reads within their bounds,
+/// nothing drawn inside a restart, columns and points in order inside the row, every value inside its range.
+#[test]
+fn rows_hold_their_rules_over_random_windows() {
+    let mut rng = eventfull_datagen::Rng::new(4);
+    let mut stretch = |start_s: f64, n: usize, per_count: (u32, u32)| {
+        let counts = (0..n * 2).map(|_| (rng.unit() * 2000.0 - 1000.0) as i16).collect();
+        Stretch { start_s, per_count, counts }
+    };
+    let stretches = [
+        stretch(0.0, 4000, (1, 1000)),
+        stretch(45.0, 3500, (1, 1000)),
+        stretch(85.0, 3500, (1, 100)),
+    ];
+    let mut rng = eventfull_datagen::Rng::new(5);
+    for (k, rate) in [
+        Magnitude::pow10(9),
+        Magnitude::pow10(6),
+        Magnitude::ratio(32_768, 1),
+        Magnitude::pow10(3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let clock = eventfull_samples::clock(ClockKey(0x4057), rate, "dev").expect("a clock");
+        let run = stretches_run(clock, "v", 2, 100, &stretches).expect("a run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
+        let p = (run, track);
+        for i in 0..150 {
+            let span = 120.0 * 10f64.powf(-4.0 * rng.unit());
+            let start = rng.unit() * 130.0 - span / 2.0;
+            let len = 150.0 + 1850.0 * rng.unit();
+            let o = if i % 2 == 0 {
+                Orientation::Horizontal
+            } else {
+                Orientation::Vertical
+            };
+            let ch = [Channels::Auto, Channels::Overlay, Channels::Lanes].get(i % 3).copied().unwrap_or_default();
+            let a = axis(p.0.clock(), start, span, len);
+            let input = SeriesRowInput {
+                axis: &a,
+                clock: p.0.clock(),
+                orientation: o,
+                across_px: 20.0 + 80.0 * rng.unit(),
+                channels: ch,
+                unit: "V",
+            };
+            let r = series::layout(p.0.chain(), &p.1, &input).expect("a row");
+            let at = format!("clock {k}, {start} s + {span} s over {len:.0} {o:?} {ch:?}");
+            assert!(r.nodes_read as f64 <= (len * NODES_PER_PX_MAX).ceil() * 3.0, "{at}: {}", r.nodes_read);
+            assert!(r.samples_read as f64 <= (len * RAW_SAMPLES_PER_PX_MAX).ceil() + 6.0, "{at}: {}", r.samples_read);
+            let inside_cut = |x: f64| r.cuts.iter().any(|c| x > c.along0 + 1e-6 && x < c.along1 - 1e-6);
+            for e in &r.envelopes {
+                assert!(e.columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
+                for c in &e.columns {
+                    assert!(c.along >= 0.0 && c.along < len + 1.0, "{at}: {c:?}");
+                    assert!(c.min <= c.mean + 1e-9 && c.mean <= c.max + 1e-9, "{at}: {c:?}");
+                    assert!(
+                        c.min >= e.map.range.lo.value() && c.max <= e.map.range.hi.value(),
+                        "{at}: {c:?} in {:?}",
+                        e.map.range
+                    );
+                    if c.along > 1.0 && c.along < len - 1.0 {
+                        assert!(!inside_cut(c.along), "{at}: a column inside a restart: {c:?}");
+                    }
+                }
+            }
+            for t in &r.traces {
+                assert!(
+                    t.points.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along && b.index == a.index + 1)),
+                    "{at}"
+                );
+                assert!(t.points.iter().all(|q| !inside_cut(q.along)), "{at}");
+            }
+            assert!(r.pills.iter().all(|p| p.along >= 0.0), "{at}");
+            assert_eq!(
+                r.pills.len(),
+                r.pills.iter().map(|p| p.segment).collect::<std::collections::BTreeSet<_>>().len(),
+                "{at}"
+            );
+        }
+    }
+}

@@ -14,11 +14,16 @@ wire = "w0.0"
 
 [dependencies]
 eventfull_core = { workspace = true }
+# The series row reads through ChainReader (series timeline, levels, summaries, samples), SummaryNode and StoreError
+eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-exact_units = { workspace = true }
+eventfull_datagen = { workspace = true }
+eventfull_samples = { workspace = true }
 wire_weaver_evolution = { workspace = true }
 
 [lints]

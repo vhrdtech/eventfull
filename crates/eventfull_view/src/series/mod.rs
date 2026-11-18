@@ -1,0 +1,659 @@
+//! The series row's layout (E4, frame 4): a series track's samples along the axis as a min-max envelope with a mean
+//! line where samples share a point, or a line through each sample, with a dot once samples are [DOTS_FROM_PX]
+//! apart.
+//!
+//! A track is opened once ([SeriesTrack::open]): its stretches between restarts and rescales, its summary levels,
+//! and a round value range per scale from its top summaries. Each frame, the window becomes a range of samples per
+//! stretch, each stretch on its own grid and period. Zoomed out, the row reads the summary level whose nodes hold at
+//! most a point's samples (`series_summaries`) and folds the nodes into columns a point wide; parts no node covers
+//! are read raw. Zoomed in, it reads the samples. A gap never draws as data: a restart cuts every line and band and
+//! is marked as a [Cut]; where the track's scale changes, each stretch gets a [Pill] naming it, and its values are
+//! drawn on its own range.
+//!
+//! What a frame reads is bounded by the row's length: at most [NODES_PER_PX_MAX] nodes and [RAW_SAMPLES_PER_PX_MAX]
+//! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the row says where it stopped
+//! ([SeriesRow::truncated_at]).
+//!
+//! Channels share one lane (overlay) or get one lane each (lanes): a setting per row (S5), lanes from
+//! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the row, higher values
+//! up a horizontal row and to the right in a vertical one; a painter maps both by [Orientation].
+
+mod read;
+mod scale;
+
+use std::ops::Range;
+
+use eventfull_core::TrackId;
+use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_time::{Clock, Rounding, Tick};
+use exact_units::Magnitude;
+use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
+
+use crate::axis::{Orientation, TimeAxis};
+use crate::ruler::fmt_hz;
+
+pub use scale::{ROUND_SLACK, ROUND_TENTHS, Round, ValueMap, ValueRange, round_up};
+
+/// More samples than this per point draw as an envelope, fewer as a line through each sample.
+pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
+/// Samples this many points apart or more get a dot each.
+pub const DOTS_FROM_PX: f64 = 6.0;
+/// The most summary nodes a row reads per point of its length.
+pub const NODES_PER_PX_MAX: f64 = 16.0;
+/// The most raw samples a row reads per point of its length: where no summary level is fine enough, or none covers.
+pub const RAW_SAMPLES_PER_PX_MAX: f64 = 64.0;
+/// The most stretches a row draws per point of its length.
+pub const STRETCHES_PER_PX_MAX: f64 = 1.0;
+/// Channels from which a row draws one lane per channel by default (S5, OQ5).
+pub const LANES_FROM_CHANNELS: usize = 3;
+/// Between two lanes, in points.
+pub const LANE_GAP_PX: f64 = 4.0;
+/// Values keep this clear of a lane's edges, in points.
+pub const VALUE_PAD_PX: f64 = 3.0;
+/// A lane this thick or more carries its value ticks, in points.
+pub const LANE_TICKS_MIN_PX: f64 = 36.0;
+
+/// How a row draws its channels (S5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Channels {
+    /// Lanes from [LANES_FROM_CHANNELS] channels, overlaid below (the design's pick).
+    #[default]
+    Auto,
+    /// All channels in one lane on one scale.
+    Overlay,
+    /// One lane per channel, each on the same scale.
+    Lanes,
+}
+
+impl Channels {
+    /// Whether a track of `channels` channels draws one lane each.
+    pub fn lanes(self, channels: usize) -> bool {
+        match self {
+            Channels::Auto => channels >= LANES_FROM_CHANNELS,
+            Channels::Overlay => false,
+            Channels::Lanes => true,
+        }
+    }
+}
+
+/// Why a series row could not be laid out.
+#[derive(Debug)]
+pub enum SeriesRowError {
+    /// The store failed a read.
+    Store(StoreError),
+    /// The track's clock is not the axis' clock.
+    OtherClock,
+    /// The track is not a series track of the chain.
+    NotSeries,
+    /// Samples of this element are not drawn as a line: complex and bit samples.
+    Element(Element),
+}
+
+impl std::fmt::Display for SeriesRowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SeriesRowError::Store(e) => write!(f, "store: {e}"),
+            SeriesRowError::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+            SeriesRowError::NotSeries => write!(f, "not a series track of the chain"),
+            SeriesRowError::Element(e) => write!(f, "{e:?} samples are not drawn as a line"),
+        }
+    }
+}
+
+impl std::error::Error for SeriesRowError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SeriesRowError::Store(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<StoreError> for SeriesRowError {
+    fn from(e: StoreError) -> SeriesRowError {
+        SeriesRowError::Store(e)
+    }
+}
+
+/// What a series track's rows need of it beyond a frame: opened once, read by every frame.
+#[derive(Debug, Clone)]
+pub struct SeriesTrack {
+    track: TrackId,
+    timeline: SeriesTimeline,
+    element: Element,
+    channels: usize,
+    levels: Vec<(u8, u64)>,
+    ranges: Vec<(Magnitude, ValueRange)>,
+}
+
+impl SeriesTrack {
+    /// Opens series track `track` of `chain`: its stretches, levels, and a value range per scale from its top
+    /// summary level, or the element's whole range where it keeps no summaries.
+    pub fn open<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<SeriesTrack, SeriesRowError> {
+        let def = chain.described().track_by_id(track).ok_or(SeriesRowError::NotSeries)?;
+        let TrackKindOwned::Series(s) = &def.kind else {
+            return Err(SeriesRowError::NotSeries);
+        };
+        let element = s.shape.element;
+        if element.parts() != 1 || element == Element::Bool {
+            return Err(SeriesRowError::Element(element));
+        }
+        let channels = usize::try_from(s.shape.channels.0).map_err(|_| SeriesRowError::Element(element))?;
+        let (timeline, _) = chain.series_timeline(track)?;
+        let mut levels = chain.series_levels(track)?;
+        levels.sort_unstable();
+        let mut extents: Vec<(Magnitude, f64, f64)> = Vec::new();
+        for st in timeline.stretches() {
+            let (lo, hi) = match levels.len().checked_sub(1) {
+                Some(top) => stretch_extent(chain, (track, element), st, (&levels, top))?,
+                None => element_extent(element, st.grid.scale.to_f64()),
+            };
+            match extents.iter_mut().find(|(m, ..)| *m == st.grid.scale) {
+                Some(e) => {
+                    e.1 = e.1.min(lo);
+                    e.2 = e.2.max(hi);
+                }
+                None => extents.push((st.grid.scale, lo, hi)),
+            }
+        }
+        let ranges = extents.into_iter().map(|(m, lo, hi)| (m, ValueRange::around(lo, hi))).collect();
+        Ok(SeriesTrack { track, timeline, element, channels, levels, ranges })
+    }
+
+    /// The track.
+    pub fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// Channels per sample.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The stretches between restarts and rescales.
+    pub fn timeline(&self) -> &SeriesTimeline {
+        &self.timeline
+    }
+
+    /// The value range drawn for samples at `scale`.
+    pub fn range_of(&self, scale: Magnitude) -> ValueRange {
+        self.ranges.iter().find(|(m, _)| *m == scale).map_or(ValueRange::UNIT, |(_, r)| *r)
+    }
+
+    /// Where in [Self::levels] the highest summary level is whose nodes hold at most `samples` samples.
+    fn level_for(&self, samples: f64) -> Option<usize> {
+        #[expect(clippy::cast_precision_loss, reason = "node sizes against a drawn scale")]
+        self.levels.iter().rposition(|(_, n)| (*n as f64) <= samples)
+    }
+}
+
+/// The lowest minimum and highest maximum over every channel of stretch `s`, in the unit: from its nodes at summary
+/// level `levels[top]`, the level below at its ends, and its samples under level 0.
+fn stretch_extent<P: PieceSources>(
+    chain: &ChainReader<P>,
+    (track, element): (TrackId, Element),
+    s: &ww_tape::SeriesStretch,
+    (levels, top): (&[(u8, u64)], usize),
+) -> Result<(f64, f64), StoreError> {
+    let all = s.first_item..s.end_item;
+    let mut pieces = Vec::new();
+    read::pieces(chain, track, (levels, top), all.clone(), &all, &mut pieces)?;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut take = |a: f64, b: f64| {
+        if a <= b {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+    };
+    for p in pieces {
+        match p {
+            read::Piece::Node(n) => {
+                let k = n.node.scale.to_f64();
+                for c in &n.node.channels {
+                    take(c.min[0].as_f64() * k, c.max[0].as_f64() * k);
+                }
+            }
+            read::Piece::Raw(r) => {
+                let k = s.grid.scale.to_f64();
+                for (_, values) in read::samples(chain, track, element, r)? {
+                    for v in values {
+                        take(v * k, v * k);
+                    }
+                }
+            }
+        }
+    }
+    Ok((lo, hi))
+}
+
+/// The whole range of `element` at `scale`, in the unit; -1 to 1 for floats.
+fn element_extent(element: Element, scale: f64) -> (f64, f64) {
+    let (lo, hi) = match element {
+        Element::I8 => (f64::from(i8::MIN), f64::from(i8::MAX)),
+        Element::I16 => (f64::from(i16::MIN), f64::from(i16::MAX)),
+        Element::I32 => (f64::from(i32::MIN), f64::from(i32::MAX)),
+        Element::U8 => (0.0, f64::from(u8::MAX)),
+        Element::U16 => (0.0, f64::from(u16::MAX)),
+        Element::U32 => (0.0, f64::from(u32::MAX)),
+        _ => (-1.0, 1.0),
+    };
+    (lo * scale, hi * scale)
+}
+
+/// What a series row is laid out from, besides the track.
+pub struct SeriesRowInput<'a> {
+    /// The view's axis.
+    pub axis: &'a TimeAxis,
+    /// The track's clock, the axis' clock.
+    pub clock: &'a Clock,
+    /// Which way time runs.
+    pub orientation: Orientation,
+    /// The row's thickness across the axis, in points.
+    pub across_px: f64,
+    /// How channels are drawn.
+    pub channels: Channels,
+    /// The values' unit, for the value ticks and pills: "A", or empty.
+    pub unit: &'a str,
+}
+
+/// A value tick on a lane's axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueTick {
+    /// Its point across.
+    pub across: f64,
+    /// Its text, exact: the upper bound carries the unit.
+    pub text: String,
+}
+
+/// A lane across the row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    /// Its extent across, from.
+    pub across0: f64,
+    /// ... to.
+    pub across1: f64,
+    /// The channels drawn in it.
+    pub channels: Range<usize>,
+    /// Its name, in lanes: `[0]`.
+    pub name: Option<String>,
+    /// Its value ticks, for the range at the row's start; none on a lane under [LANE_TICKS_MIN_PX].
+    pub ticks: Vec<ValueTick>,
+}
+
+/// One column a point wide of an envelope, in the unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    /// Its middle along the axis.
+    pub along: f64,
+    /// The lowest value in it.
+    pub min: f64,
+    /// The highest.
+    pub max: f64,
+    /// The mean of its samples.
+    pub mean: f64,
+}
+
+/// A channel's envelope over a run of columns without a gap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Envelope {
+    /// The channel.
+    pub channel: usize,
+    /// Its lane.
+    pub lane: usize,
+    /// Where its values fall across.
+    pub map: ValueMap,
+    /// The columns, in along order.
+    pub columns: Vec<Column>,
+}
+
+/// A sample on a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TracePoint {
+    /// Along the axis.
+    pub along: f64,
+    /// Its value, in the unit.
+    pub value: f64,
+    /// Its index in the track.
+    pub index: u64,
+    /// Its tick.
+    pub tick: i64,
+}
+
+/// A channel's line through consecutive samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trace {
+    /// The channel.
+    pub channel: usize,
+    /// Its lane.
+    pub lane: usize,
+    /// Where its values fall across.
+    pub map: ValueMap,
+    /// The samples, from the last at or before the window to the first after it.
+    pub points: Vec<TracePoint>,
+}
+
+/// A restart: no samples between its last sample before and its first after, along the axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// The last sample before it.
+    pub along0: f64,
+    /// The first sample after it.
+    pub along1: f64,
+}
+
+/// A stretch named where the track's scale changes: "segment 2 · 48 kHz · ±0.3".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pill {
+    /// Where it starts along the axis: its stretch's start, or the row's.
+    pub along: f64,
+    /// The stretch's number, from 1.
+    pub segment: usize,
+    /// Its text: number, rate and value range, the rate with "~" where not exact.
+    pub text: String,
+}
+
+/// A series row laid out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SeriesRow {
+    /// The lanes across the row.
+    pub lanes: Vec<Lane>,
+    /// Envelopes, zoomed out.
+    pub envelopes: Vec<Envelope>,
+    /// Lines through samples, zoomed in.
+    pub traces: Vec<Trace>,
+    /// Whether each sample of a trace gets a dot.
+    pub dots: bool,
+    /// Restarts in or touching the window.
+    pub cuts: Vec<Cut>,
+    /// Stretches named.
+    pub pills: Vec<Pill>,
+    /// Samples per point of true time.
+    pub samples_per_px: f64,
+    /// The summary level read; None when samples were read.
+    pub level: Option<u8>,
+    /// Summary nodes read.
+    pub nodes_read: usize,
+    /// Raw samples read.
+    pub samples_read: usize,
+    /// Where along the axis the row stopped at a bound: nothing past it is drawn.
+    pub truncated_at: Option<f64>,
+}
+
+/// Points along `axis` at `s` seconds, outside the axis on its scale: a sample before or after the window still
+/// gets the place a line to it needs.
+fn along_ext(axis: &TimeAxis, s: f64) -> f64 {
+    if s < axis.start_s() {
+        (s - axis.start_s()) / axis.s_per_px()
+    } else if s > axis.end_s() {
+        axis.len_px() + (s - axis.end_s()) / axis.s_per_px()
+    } else {
+        axis.along_clamped(s)
+    }
+}
+
+/// The lanes of a row `across_px` thick for `channels` channels, one per channel or one for all.
+fn lanes(across_px: f64, channels: usize, each: bool) -> Vec<Lane> {
+    let n = if each { channels.max(1) } else { 1 };
+    #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
+    let nf = n as f64;
+    let h = ((across_px - LANE_GAP_PX * (nf - 1.0)) / nf).max(1.0);
+    (0..n)
+        .map(|i| {
+            #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
+            let a = i as f64 * (h + LANE_GAP_PX);
+            Lane {
+                across0: a,
+                across1: a + h,
+                channels: if each { i..i + 1 } else { 0..channels },
+                name: each.then(|| format!("[{i}]")),
+                ticks: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The value ticks of `map`: its upper bound with `unit`, zero inside it, its lower bound.
+fn ticks(map: &ValueMap, unit: &str) -> Vec<ValueTick> {
+    let r = map.range;
+    let mut out = vec![ValueTick {
+        across: map.across(r.hi.value()),
+        text: scale::with_unit(r.hi.text(), unit),
+    }];
+    if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
+        out.push(ValueTick { across: map.across(0.0), text: "0".into() });
+    }
+    out.push(ValueTick { across: map.across(r.lo.value()), text: r.lo.text() });
+    out
+}
+
+/// A bound from the row's length: `per_px` of a thing per point.
+fn budget(len_px: f64, per_px: f64) -> usize {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a bound from a drawn length")]
+    let n = (len_px.max(1.0) * per_px).ceil() as usize;
+    n
+}
+
+/// Lays out the row of `track` from `chain` over `input.axis`.
+pub fn layout<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: &SeriesTrack,
+    input: &SeriesRowInput<'_>,
+) -> Result<SeriesRow, SeriesRowError> {
+    let axis = input.axis;
+    let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesRowError::OtherClock)?;
+    let anchor = axis.anchor();
+    let each = input.channels.lanes(track.channels);
+    let mut row = SeriesRow {
+        lanes: lanes(input.across_px, track.channels, each),
+        ..SeriesRow::default()
+    };
+    let (Some(lo), Some(hi)) = (
+        anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
+        anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
+    ) else {
+        return Ok(row);
+    };
+    let period = track.timeline.period();
+    let (pn, pd) = period.parts();
+    #[expect(clippy::cast_precision_loss, reason = "a drawn scale")]
+    let sample_s = pn as f64 / pd as f64 * aff.per_tick;
+    row.samples_per_px = axis.s_per_px() / sample_s;
+    let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
+    let stretches = track.timeline.stretches();
+    let (visible, cut_at) = read::visible(stretches, period, lo.0, hi.0, budget(axis.len_px(), STRETCHES_PER_PX_MAX));
+    let range_at_start = visible
+        .first()
+        .and_then(|v| stretches.get(v.stretch))
+        .or(stretches.first())
+        .map_or(ValueRange::UNIT, |s| track.range_of(s.grid.scale));
+    for l in &mut row.lanes {
+        if l.across1 - l.across0 >= LANE_TICKS_MIN_PX {
+            l.ticks = ticks(&ValueMap::new(range_at_start, (l.across0, l.across1), VALUE_PAD_PX, input.orientation), input.unit);
+        }
+    }
+    let envelope = row.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
+    row.dots = !envelope && 1.0 / row.samples_per_px >= DOTS_FROM_PX;
+    let level = if envelope { track.level_for(row.samples_per_px) } else { None };
+    row.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
+    let mut reads = Reads {
+        nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
+        raw_left: budget(axis.len_px(), RAW_SAMPLES_PER_PX_MAX),
+        stop: cut_at.map(along),
+        ..Reads::default()
+    };
+    let lane_of = |c: usize| if each { c } else { 0 };
+    for v in &visible {
+        let Some(s) = stretches.get(v.stretch) else { continue };
+        let maps: Vec<ValueMap> = row
+            .lanes
+            .iter()
+            .map(|l| ValueMap::new(track.range_of(s.grid.scale), (l.across0, l.across1), VALUE_PAD_PX, input.orientation))
+            .collect();
+        let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
+        if envelope {
+            let runs = fold_stretch(chain, track, (s, v.range.clone()), level, &at, axis.len_px(), &mut reads)?;
+            for (c, runs) in runs.into_iter().enumerate() {
+                let Some(map) = maps.get(lane_of(c)).copied() else { continue };
+                let lane = lane_of(c);
+                row.envelopes.extend(
+                    runs.into_iter()
+                        .filter(|r| !r.is_empty())
+                        .map(|columns| Envelope { channel: c, lane, map, columns }),
+                );
+            }
+        } else {
+            let r = reads.clip_raw(v.range.clone(), &at);
+            let runs = read::samples(chain, track.track, track.element, r)?;
+            reads.took_raw(runs.iter().map(|(_, v)| v.len() / track.channels.max(1)).sum());
+            for (c, traces) in read::points(&runs, track.channels, s.grid.scale.to_f64(), &at).into_iter().enumerate() {
+                let Some(map) = maps.get(lane_of(c)).copied() else { continue };
+                let lane = lane_of(c);
+                row.traces.extend(traces.into_iter().map(|points| Trace { channel: c, lane, map, points }));
+            }
+        }
+    }
+    row.nodes_read = reads.nodes;
+    row.samples_read = reads.samples;
+    let stop = reads.stop;
+    row.cuts = cuts(&track.timeline, &along, axis.len_px(), visible.first().map(|v| v.stretch));
+    if track.ranges.len() > 1 {
+        let (tn, td) = input.clock.ticks_per_second().parts();
+        let rate = fmt_hz(i128::from(pn) * i128::from(td), i128::from(pd) * i128::from(tn));
+        for v in &visible {
+            let Some(s) = stretches.get(v.stretch) else { continue };
+            let a = read::tick(s, period, s.first_item).map_or(0.0, |t| along(t).max(0.0));
+            let range = track.range_of(s.grid.scale).text(input.unit);
+            row.pills.push(Pill {
+                along: a,
+                segment: v.stretch + 1,
+                text: format!("segment {} \u{b7} {rate} \u{b7} {range}", v.stretch + 1),
+            });
+        }
+    }
+    row.truncated_at = stop;
+    Ok(row)
+}
+
+/// What a frame may still read and what it read.
+#[derive(Debug, Default)]
+struct Reads {
+    nodes_left: usize,
+    raw_left: usize,
+    nodes: usize,
+    samples: usize,
+    /// Where along the axis a bound stopped the reads, the first stop.
+    stop: Option<f64>,
+}
+
+impl Reads {
+    /// `r` cut to `most` samples; where it was cut goes to [Self::stop].
+    fn clip(&mut self, mut r: Range<u64>, most: u64, at: &dyn Fn(u64) -> Option<(f64, i64)>) -> Range<u64> {
+        if r.end - r.start > most {
+            r.end = r.start + most;
+            self.stop = self.stop.or_else(|| at(r.end).map(|(a, _)| a));
+        }
+        r
+    }
+
+    /// `r` cut to the raw samples left.
+    fn clip_raw(&mut self, r: Range<u64>, at: &dyn Fn(u64) -> Option<(f64, i64)>) -> Range<u64> {
+        let most = u64::try_from(self.raw_left).unwrap_or(u64::MAX);
+        self.clip(r, most, at)
+    }
+
+    fn took_raw(&mut self, n: usize) {
+        self.raw_left = self.raw_left.saturating_sub(n);
+        self.samples += n;
+    }
+
+    fn took_nodes(&mut self, n: usize) {
+        self.nodes_left = self.nodes_left.saturating_sub(n);
+        self.nodes += n;
+    }
+}
+
+/// Folds samples `range` of stretch `s` into columns a point wide per channel: from summary level `track.levels[at]`
+/// down, or raw where no level is given, within what `reads` has left.
+fn fold_stretch<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: &SeriesTrack,
+    (s, range): (&ww_tape::SeriesStretch, Range<u64>),
+    level: Option<usize>,
+    at: &dyn Fn(u64) -> Option<(f64, i64)>,
+    len_px: f64,
+    reads: &mut Reads,
+) -> Result<Vec<Vec<Vec<Column>>>, StoreError> {
+    let channels = track.channels.max(1);
+    let mut cols = read::Columns::new(len_px, track.channels);
+    let mut pieces = Vec::new();
+    match level {
+        Some(i) => {
+            let size = track.levels.get(i).map_or(1, |(_, n)| *n);
+            let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
+            let r = reads.clip(range, most, at);
+            let n = read::pieces(chain, track.track, (&track.levels, i), r, &(s.first_item..s.end_item), &mut pieces)?;
+            reads.took_nodes(n);
+            pieces.sort_by_key(read::Piece::start);
+        }
+        None => pieces.push(read::Piece::Raw(range)),
+    }
+    let scale = s.grid.scale.to_f64();
+    for p in pieces {
+        match p {
+            read::Piece::Node(n) => {
+                let (Some((a0, _)), Some((a1, _))) = (at(n.first_item), at(n.first_item + n.items - 1)) else {
+                    continue;
+                };
+                let k = n.node.scale.to_f64();
+                #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
+                let items = n.items as f64;
+                for (c, st) in n.node.channels.iter().enumerate() {
+                    let (mn, mx) = (st.min[0].as_f64() * k, st.max[0].as_f64() * k);
+                    if mn <= mx {
+                        cols.add((a0, a1), c, (mn, mx, st.sum[0] * k, items));
+                    }
+                }
+            }
+            read::Piece::Raw(r) => {
+                let r = reads.clip_raw(r, at);
+                let runs = read::samples(chain, track.track, track.element, r)?;
+                for (first, values) in &runs {
+                    reads.took_raw(values.len() / channels);
+                    for (j, sample) in (0u64..).zip(values.chunks_exact(channels)) {
+                        let Some((a, _)) = at(first + j) else { continue };
+                        for (c, x) in sample.iter().enumerate() {
+                            let x = x * scale;
+                            cols.add((a, a), c, (x, x, x, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cols.end_runs();
+    Ok(cols.runs)
+}
+
+/// The restarts of `timeline` that touch a row `len_px` long, looked for from stretch `from` on, or all.
+fn cuts(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, from: Option<usize>) -> Vec<Cut> {
+    let period = timeline.period();
+    let s = timeline.stretches();
+    let mut out = Vec::new();
+    for k in from.unwrap_or(1).max(1)..s.len() {
+        let (Some(b), Some(a)) = (s.get(k - 1), s.get(k)) else { continue };
+        if !timeline.gap_before(k) {
+            continue;
+        }
+        let (Some(t0), Some(t1)) = (read::tick(b, period, read::last(b)), read::tick(a, period, a.first_item)) else {
+            continue;
+        };
+        let (along0, along1) = (along(t0), along(t1));
+        if along0 > len_px {
+            break;
+        }
+        if along1 >= 0.0 {
+            out.push(Cut { along0, along1 });
+        }
+    }
+    out
+}

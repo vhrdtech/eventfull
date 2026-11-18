@@ -8,6 +8,7 @@ mod intents;
 mod layout;
 mod rows;
 mod ruler;
+mod series;
 mod window;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
