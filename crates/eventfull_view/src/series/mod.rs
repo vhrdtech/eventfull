@@ -198,7 +198,7 @@ fn stretch_extent<P: PieceSources>(
     (levels, top): (&[(u8, u64)], usize),
 ) -> Result<(f64, f64), StoreError> {
     let all = s.first_item..s.end_item;
-    let mut pieces = Vec::new();
+    let mut pieces = read::Pieces::default();
     read::pieces(chain, track, (levels, top), all.clone(), &all, &mut pieces)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |a: f64, b: f64| {
@@ -207,7 +207,7 @@ fn stretch_extent<P: PieceSources>(
             hi = hi.max(b);
         }
     };
-    for p in pieces {
+    for p in pieces.in_order() {
         match p {
             read::Piece::Node(n) => {
                 let k = n.node.scale.to_f64();
@@ -596,7 +596,7 @@ fn fold_stretch<P: PieceSources>(
 ) -> Result<Vec<Vec<Vec<Column>>>, StoreError> {
     let channels = track.channels.max(1);
     let mut cols = read::Columns::new(len_px, track.channels);
-    let mut pieces = Vec::new();
+    let mut pieces = read::Pieces::default();
     match level {
         Some(i) => {
             let size = track.levels.get(i).map_or(1, |(_, n)| *n);
@@ -604,12 +604,11 @@ fn fold_stretch<P: PieceSources>(
             let r = reads.clip(range, most, at);
             let n = read::pieces(chain, track.track, (&track.levels, i), r, &(s.first_item..s.end_item), &mut pieces)?;
             reads.took_nodes(n);
-            pieces.sort_by_key(read::Piece::start);
         }
-        None => pieces.push(read::Piece::Raw(range)),
+        None => pieces.raw_range(range),
     }
     let scale = s.grid.scale.to_f64();
-    for p in pieces {
+    for p in pieces.in_order() {
         match p {
             read::Piece::Node(n) => {
                 let (Some((a0, _)), Some((a1, _))) = (at(n.first_item), at(n.first_item + n.items - 1)) else {

@@ -296,20 +296,38 @@ pub(super) fn last(s: &SeriesStretch) -> u64 {
 
 /// A part of a stretch's samples to fold: a summary node inside the stretch, or samples to read raw.
 #[derive(Debug, Clone)]
+#[expect(clippy::large_enum_variant, reason = "made one at a time while folding, never stored")]
 pub(super) enum Piece {
     /// A node, all its samples in the stretch.
-    Node(Box<SummaryNode>),
+    Node(SummaryNode),
     /// Samples no node of the stretch alone covers.
     Raw(Range<u64>),
 }
 
-impl Piece {
-    /// Its first sample.
-    pub fn start(&self) -> u64 {
-        match self {
-            Piece::Node(n) => n.first_item,
-            Piece::Raw(r) => r.start,
-        }
+/// The pieces of a stretch's samples, nodes and raw ranges apart.
+#[derive(Debug, Default)]
+pub(super) struct Pieces {
+    nodes: Vec<SummaryNode>,
+    raw: Vec<Range<u64>>,
+}
+
+impl Pieces {
+    /// Adds samples `r` to read raw.
+    pub fn raw_range(&mut self, r: Range<u64>) {
+        self.raw.push(r);
+    }
+
+    /// The pieces in sample order.
+    pub fn in_order(mut self) -> impl Iterator<Item = Piece> {
+        self.nodes.sort_by_key(|n| n.first_item);
+        self.raw.sort_by_key(|r| r.start);
+        let mut nodes = self.nodes.into_iter().peekable();
+        let mut raw = self.raw.into_iter().peekable();
+        std::iter::from_fn(move || match (nodes.peek(), raw.peek()) {
+            (Some(n), Some(r)) if r.start < n.first_item => raw.next().map(Piece::Raw),
+            (Some(_), _) => nodes.next().map(Piece::Node),
+            (None, _) => raw.next().map(Piece::Raw),
+        })
     }
 }
 
@@ -322,19 +340,19 @@ pub(super) fn pieces<P: PieceSources>(
     (levels, at): (&[(u8, u64)], usize),
     range: Range<u64>,
     stretch: &Range<u64>,
-    out: &mut Vec<Piece>,
+    out: &mut Pieces,
 ) -> Result<usize, StoreError> {
     let Some((level, _)) = levels.get(at) else {
-        out.push(Piece::Raw(range));
+        out.raw.push(range);
         return Ok(0);
     };
     let read = chain.series_summaries(track, *level, range.clone())?;
     let mut nodes = read.nodes.len();
-    out.extend(read.uncovered.into_iter().map(Piece::Raw));
+    out.raw.extend(read.uncovered);
     for n in read.nodes {
         let end = n.first_item + n.items;
         if n.first_item >= stretch.start && end <= stretch.end {
-            out.push(Piece::Node(Box::new(n)));
+            out.nodes.push(n);
             continue;
         }
         let part = n.first_item.max(range.start).max(stretch.start)..end.min(range.end).min(stretch.end);
@@ -343,7 +361,7 @@ pub(super) fn pieces<P: PieceSources>(
         }
         match at.checked_sub(1) {
             Some(below) => nodes += pieces(chain, track, (levels, below), part, stretch, out)?,
-            None => out.push(Piece::Raw(part)),
+            None => out.raw.push(part),
         }
     }
     Ok(nodes)
