@@ -38,9 +38,7 @@ fn every_scale_applies() {
     for scale in Scale::ALL {
         let mut h = gallery(Settings { page: "Theme".to_owned(), scale, ..Settings::default() });
         h.run_steps(3);
-        if let Some(ppp) = scale.pixels_per_point() {
-            assert_eq!(h.ctx.pixels_per_point(), ppp, "{scale:?}");
-        }
+        assert_eq!(h.ctx.pixels_per_point(), scale.zoom_factor(), "{scale:?}");
     }
 }
 

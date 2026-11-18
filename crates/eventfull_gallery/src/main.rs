@@ -53,9 +53,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "eventfull-gallery",
         options,
-        Box::new(|cc| {
-            let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
-            Ok(Box::new(App { gallery: Gallery::new(settings) }))
-        }),
+        Box::new(|cc| Ok(Box::new(App { gallery: Gallery::new(Settings::restore(cc.storage)) }))),
     )
 }

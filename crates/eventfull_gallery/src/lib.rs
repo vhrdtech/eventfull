@@ -2,7 +2,8 @@
 //!
 //! The [Gallery] is plain egui: the `eventfull-gallery` binary runs it in an eframe window, the tests in egui_kittest.
 //! A left list holds the pages, a top bar the switches every page honours ([Globals]): light or dark theme,
-//! horizontal or vertical time axis, the UI scale, and a frame-time readout with a switch to repaint continuously.
+//! horizontal or vertical time axis, the UI zoom on the display's native scale, and a frame-time readout with a
+//! switch to repaint continuously.
 //!
 //! Pages register themselves with [inventory]: a page is a struct implementing [Page] and one
 //! `inventory::submit!` of a [PageEntry] beside it, so adding a page edits no list here. The switches and the

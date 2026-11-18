@@ -59,45 +59,72 @@ impl Orientation {
     }
 }
 
-/// The UI scale: egui's pixels per point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The UI zoom: a factor on the display's native pixels per point (egui's zoom factor), so 100 % is what the
+/// display asks for at every native scale.
+///
+/// Kept between runs as its percentage; a saved value not in [Scale::ALL] reads back as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scale {
-    /// What the display asks for.
+    /// The display's native pixels per point.
     #[default]
-    Native,
-    /// 1 pixel per point.
-    P100,
-    /// 1.25 pixels per point.
-    P125,
-    /// 1.5 pixels per point.
-    P150,
-    /// 2 pixels per point.
-    P200,
+    Z100,
+    /// 1.25 times native.
+    Z125,
+    /// 1.5 times native.
+    Z150,
+    /// 2 times native.
+    Z200,
 }
 
 impl Scale {
     /// Every value, in the switch's order.
-    pub const ALL: [Scale; 5] = [Scale::Native, Scale::P100, Scale::P125, Scale::P150, Scale::P200];
+    pub const ALL: [Scale; 4] = [Scale::Z100, Scale::Z125, Scale::Z150, Scale::Z200];
 
-    /// Pixels per point; none for the display's own.
-    pub fn pixels_per_point(self) -> Option<f32> {
+    /// The zoom in percent of native.
+    pub fn percent(self) -> u16 {
         match self {
-            Scale::Native => None,
-            Scale::P100 => Some(1.0),
-            Scale::P125 => Some(1.25),
-            Scale::P150 => Some(1.5),
-            Scale::P200 => Some(2.0),
+            Scale::Z100 => 100,
+            Scale::Z125 => 125,
+            Scale::Z150 => 150,
+            Scale::Z200 => 200,
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Scale::Native => "native",
-            Scale::P100 => "1",
-            Scale::P125 => "1.25",
-            Scale::P150 => "1.5",
-            Scale::P200 => "2",
+    /// egui's zoom factor: pixels per point over the display's native pixels per point.
+    pub fn zoom_factor(self) -> f32 {
+        f32::from(self.percent()) / 100.0
+    }
+
+    /// The value of `percent`; none when the switch does not offer it.
+    pub fn from_percent(percent: u16) -> Option<Scale> {
+        Scale::ALL.into_iter().find(|s| s.percent() == percent)
+    }
+
+    fn label(self) -> String {
+        format!("{} %", self.percent())
+    }
+}
+
+impl Serialize for Scale {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u16(self.percent())
+    }
+}
+
+impl<'de> Deserialize<'de> for Scale {
+    /// A percentage of [Scale::ALL]; anything else, a number off the set or an older form such as `Native`, is the
+    /// default.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Scale, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Percent(u16),
+            Other(serde::de::IgnoredAny),
         }
+        Ok(match Saved::deserialize(d)? {
+            Saved::Percent(p) => Scale::from_percent(p).unwrap_or_default(),
+            Saved::Other(_) => Scale::default(),
+        })
     }
 }
 
@@ -111,10 +138,17 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Which way time runs.
     pub orientation: Orientation,
-    /// The UI scale.
+    /// The UI zoom, relative to the display's native scale.
     pub scale: Scale,
     /// Repaint every frame, so the frame-time readout shows the full frame rate.
     pub continuous: bool,
+}
+
+impl Settings {
+    /// The settings saved in `storage` under eframe's app key; the defaults when there are none or they do not read.
+    pub fn restore(storage: Option<&dyn eframe::Storage>) -> Settings {
+        storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default()
+    }
 }
 
 /// The switches as a page sees them.
@@ -136,8 +170,6 @@ struct Slot {
 pub struct Gallery {
     settings: Settings,
     slots: Vec<Slot>,
-    /// The scale last applied to the context; none before the first frame.
-    applied_scale: Option<Scale>,
     /// The frame interval and CPU time readout.
     frames: FrameTimes,
 }
@@ -146,12 +178,7 @@ impl Gallery {
     /// A gallery showing `settings`.
     pub fn new(settings: Settings) -> Gallery {
         let slots = entries().into_iter().map(|entry| Slot { entry, page: None }).collect();
-        Gallery {
-            settings,
-            slots,
-            applied_scale: None,
-            frames: FrameTimes::default(),
-        }
+        Gallery { settings, slots, frames: FrameTimes::default() }
     }
 
     /// The switches and the chosen page.
@@ -215,15 +242,20 @@ impl Gallery {
             });
     }
 
-    fn apply_scale(&mut self, ctx: &Context) {
-        if self.applied_scale == Some(self.settings.scale) {
-            return;
+    /// Keeps egui's zoom factor on the switch. It is relative to the native pixels per point, so a native scale
+    /// that changes (a Wayland display reports its own after the first frames) needs nothing redone. A zoom that
+    /// differs (the first frame, a zoom egui restored from its own memory, a click) applies from the next pass, so
+    /// this pass is discarded: the frame painted already has the chosen zoom. Keyboard zoom is off, the switch is the
+    /// only zoom.
+    fn apply_scale(&self, ctx: &Context) {
+        let zoom = self.settings.scale.zoom_factor();
+        if ctx.options(|o| o.zoom_with_keyboard) {
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
         }
-        match self.settings.scale.pixels_per_point() {
-            Some(ppp) => ctx.set_pixels_per_point(ppp),
-            None => ctx.set_zoom_factor(1.0),
+        if ctx.zoom_factor() != zoom {
+            ctx.set_zoom_factor(zoom);
+            ctx.request_discard("the gallery's zoom changed");
         }
-        self.applied_scale = Some(self.settings.scale);
     }
 
     fn switches(&mut self, ui: &mut Ui) {
@@ -239,17 +271,19 @@ impl Gallery {
                 ui.selectable_value(&mut s.orientation, o, o.label());
             }
             ui.separator();
-            ui.label("Scale");
+            ui.label("Zoom");
+            let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
             for sc in Scale::ALL {
+                let ppp = native * sc.zoom_factor();
                 ui.selectable_value(&mut s.scale, sc, sc.label())
-                    .on_hover_text(format!("pixels per point: {}", sc.label()));
+                    .on_hover_text(format!("{} of the display's native scale: {ppp:.2} pixels per point", sc.label()));
             }
+            let ppp = ui.ctx().pixels_per_point();
+            ui.label(RichText::new(format!("{ppp:.2} px/pt")).monospace())
+                .on_hover_text(format!("Pixels per point now; the display's native scale is {native:.2}"));
             ui.separator();
             ui.checkbox(&mut s.continuous, "Repaint continuously")
                 .on_hover_text("Repaint every frame, so the frame times show the full frame rate");
-            ui.separator();
-            let ppp = ui.ctx().pixels_per_point();
-            ui.label(RichText::new(format!("{ppp:.2} px/pt")).monospace());
             ui.separator();
             ui.label(RichText::new(self.frames.text()).monospace()).on_hover_text(format!(
                 "Of the last {} frames (up to {FRAMES_MAX}): last is the most recent frame, median the middle one (half \

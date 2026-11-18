@@ -222,6 +222,7 @@ mod tests {
     use egui_kittest::Harness;
 
     use super::{CHECKER_PX, checkerboard};
+    use crate::Scale;
 
     const INK: Color32 = Color32::from_rgb(0x10, 0x20, 0x30);
     const BG: Color32 = Color32::from_rgb(0xf0, 0xe0, 0xd0);
@@ -276,5 +277,14 @@ mod tests {
     fn checkerboard_alternates_at_fractional_scales() {
         alternates_at(1.25);
         alternates_at(1.5);
+    }
+
+    #[test]
+    fn checkerboard_alternates_at_every_zoom_on_native_1_and_2() {
+        for native in [1.0, 2.0] {
+            for scale in Scale::ALL {
+                alternates_at(native * scale.zoom_factor());
+            }
+        }
     }
 }

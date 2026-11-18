@@ -1,6 +1,7 @@
 //! eventfull_gallery's tests: one binary, a module per part.
 
 mod pages;
+mod scale;
 mod view_model;
 
 use egui::vec2;

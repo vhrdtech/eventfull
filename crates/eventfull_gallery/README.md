@@ -13,7 +13,8 @@ eventfull-gallery --version  # version, git SHA, commit time
 - **Switches** on top; every page honours them:
   - theme: light or dark (`eventfull_timeline::theme::Theme`), egui's own widgets follow;
   - orientation: time running left to right or top to bottom;
-  - scale: the display's own, or 1, 1.25, 1.5 or 2 pixels per point;
+  - zoom: 100 %, 125 %, 150 % or 200 % of the display's native scale (100 % by default), the resulting pixels per
+    point beside it; keyboard zoom is off;
   - repaint continuously: a frame every vsync, so the frame times show the full frame rate.
 - **Frame times**: last, median and worst of the last 240 frames, as time between frames and as eframe's CPU time
   of a frame (the app plus tessellation). Without continuous repaint, idle time between events counts as frame

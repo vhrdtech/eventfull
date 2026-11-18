@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Gallery zoom switch: 100 %, 125 %, 150 %, 200 % of the display's native scale, pixels per point beside it (TL-63).
+
+### Fixed
+
+- Gallery no longer starts at 4 px/pt on a HiDPI display; the first frame has the saved zoom (TL-63).
+
 ## [0.12.12] - 2026-11-18
 
 ### Added
