@@ -3,14 +3,17 @@
 //!
 //! The store gives segments of about a pixel ([EventReads::segments]); the layout merges neighbours whose gap is
 //! under [MERGE_GAP_PX] when one of them is under [MERGE_NARROW_PX] wide. Errors never merge into normal items
-//! (TL-42): a store group holding an error is read again at finer windows until its errors stand apart, and the
-//! errors merge only with errors. A lone item never disappears: an instant is a diamond of a fixed size (TL-44).
-//! A group carries its count, its flags ORed and its true extent; one wide enough gets a density histogram from a
-//! second read at the width of a bar, [BIN_PX]: a finer read would leave alone every item longer than its window.
-//! Labels are the longest text that fits (TL-43); error labels win.
+//! (TL-42): a segment whose flags hold an error goes to the errors' pass, which merges only errors and is drawn on
+//! top. The store's flags say only that a group holds an error, so such a group, a point wide at most, is an error
+//! mark whose count of errors is unknown ([GroupMark::exact]); zooming in tells its items apart. A lone item never
+//! disappears: an instant is a diamond of a fixed size (TL-44). A group carries its count, its flags ORed and its
+//! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] from the counts of the segments it
+//! merged. Labels are the longest text that fits (TL-43); error labels win.
 //!
-//! Every read counts against [SEGMENTS_PER_PX_MAX] segments per point of the row, so the cost follows the pixels,
-//! never the track's length; past it the row says where it stopped ([EventRow::truncated_at]).
+//! What a frame asks the store: one [EventReads::segments] call over the window at the ticks of a point, and the
+//! payload of each item drawn alone whose label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per
+//! point of the row, so the cost follows the pixels, never the track's length; past it the row says where it
+//! stopped ([EventRow::truncated_at]).
 //!
 //! The layout answers along the axis and across the row, as the ruler does: a painter maps both by
 //! [Orientation]. Glyphs turn with the axis, text never does.
@@ -50,8 +53,6 @@ pub const LEVEL_FULL_COUNT: f64 = 10_000.0;
 pub const LEVEL_MIN: f64 = 0.3;
 /// The most segments a row reads per point of its length: the row's cost bound.
 pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
-/// A store group holding an error is read again at windows this many times finer, until its errors stand apart.
-pub const REFINE_FACTOR: u64 = 16;
 /// Between a glyph and its label, and between a label and the next glyph, in points.
 pub const LABEL_GAP_PX: f64 = 4.0;
 /// Labels keep this clear of the row's edges, along and across, in points.
@@ -155,7 +156,8 @@ pub struct GroupMark {
     /// The histogram's bars, one per [BIN_PX] from its start, each a share of the band (0 for an empty bin); empty
     /// unless the shape is [GroupShape::Histogram].
     pub bins: Vec<f64>,
-    /// Whether the count is known: an error group the row's budget left unresolved also holds normal items.
+    /// Whether the count is known: a store group holding an error also holds normal items, and its errors are not
+    /// counted.
     pub exact: bool,
 }
 
@@ -199,7 +201,8 @@ pub struct Mark {
     pub end: Tick,
     /// The ordinals of its items.
     pub ordinals: Range<u64>,
-    /// Items it stands for.
+    /// Items it stands for; an error mark counts only the errors it knows of, none of a store group holding one,
+    /// whose items the normal glyph under it counts.
     pub count: u64,
     /// Its items' flags, ORed.
     pub flags: u32,
@@ -337,8 +340,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         reason = "the budget from the row's length"
     )]
     let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
-    let mut r = read::Reader::new(reads, input.masks, budget);
-    let (leaves, stopped) = r.row(range, window)?;
+    let (leaves, stopped) = read::row(reads, range, window, budget)?;
     let (normal, errors) = merge::passes(&leaves, &along, input.masks);
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     let mut looks = Vec::with_capacity(marks.capacity());
@@ -348,13 +350,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         looks.push(look.map(|l| l.labels));
     }
     let errors_from = normal.len();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a window of ticks from a drawn scale, at least 1"
-    )]
-    let bin_window = (axis.s_per_px() * BIN_PX / aff.per_tick).floor().max(1.0) as u64;
-    read::histograms(&mut r, &mut marks, &along, bin_window)?;
+    read::histograms(&mut marks, &normal, &leaves, input.masks, &along);
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, &looks, input, band)
@@ -367,6 +363,6 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         errors_from,
         labels,
         truncated_at: stopped.map(along),
-        segments_read: r.read(),
+        segments_read: leaves.len(),
     })
 }

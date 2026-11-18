@@ -846,9 +846,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   group zooms to fit it (Tracy, Perfetto, Saleae, Vampir, vis-timeline). Supersedes the ad-hoc part of TL-30 and
   TL-3. *expected*
   Event rows (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
-  4 px, reads groups holding errors again until the errors stand apart, draws errors in their own pass, and gives
-  wide groups a density histogram from a read at its bars' 2 px, a block or a hatch (OQ1, a setting); reads are bounded
-  by `SEGMENTS_PER_PX_MAX`. `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its
+  4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
+  pixel, its count of errors unknown, while the normal glyph under it counts its items. Wide groups get a density
+  histogram from the counts of the segments they merged, a block or a hatch (OQ1, a setting). A frame makes one
+  `EventReads::segments` call at a point's ticks, bounded by `SEGMENTS_PER_PX_MAX`, and reads the payloads of the
+  items it labels. `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its
   Event row page. Holds and double-click to fit are not done.
 - 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
   zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
@@ -915,9 +917,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   (`the_labelled_level_holds_while_panning`).
 - 🐛 **TL-65 event-row-cost**: an event row of 10 M items misses its 2 ms budget for 2000 points zoomed out
   (`eventfull_benchmarks event-row`, 18 Nov 2026: whole run 1.3 to 1.5 s, 1/100 of it 250 to 420 ms; 1/10 000 and
-  closer under 1 ms). Two causes: `EventReads::segments` bisects with `node` calls that walk items, about 240 us a
-  segment where most groups' last item ends past the window; and the view reads every store group holding an error
-  again, so 500 errors take the row's whole read budget of `SEGMENTS_PER_PX_MAX`.
+  closer under 1 ms). Two causes. The view read every store group holding an error again, so 500 errors took the
+  row's whole read budget of `SEGMENTS_PER_PX_MAX`: fixed, a frame makes one segments read and finds errors from the
+  groups' flags. Left: `EventReads::segments` bisects with `node` calls that walk items, about 240 us a segment where
+  most groups' last item ends past the window; the row now costs what that one call costs (whole run 450 to 510 ms).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

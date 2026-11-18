@@ -1,5 +1,7 @@
 //! The merge rule: segments into glyphs, one pass for normal items and one for errors.
 
+use std::ops::Range;
+
 use eventfull_store::Segment;
 use eventfull_time::Tick;
 
@@ -19,6 +21,8 @@ pub(super) struct Merged {
     past: u64,
     count: u64,
     pub(super) flags: u32,
+    /// The indices of the row's segments it took in, first to last; those of the other pass among them are not its.
+    pub(super) leaves: Range<usize>,
     /// The ordinal of an item alone.
     pub(super) single: Option<u64>,
     exact: bool,
@@ -30,7 +34,7 @@ impl Merged {
         self.single.is_none() || self.a1 - self.a0 < MERGE_NARROW_PX
     }
 
-    fn of(s: &Segment, along: &dyn Fn(i64) -> f64, error: bool) -> Merged {
+    fn of(s: &Segment, at: usize, along: &dyn Fn(i64) -> f64, error: bool) -> Merged {
         let (a0, a1) = (along(s.start()), along(s.end()));
         let ords = s.ordinals();
         let single = match s {
@@ -44,10 +48,12 @@ impl Merged {
             end: s.end(),
             first: ords.start,
             past: ords.end,
-            count: s.count(),
+            // an error mark counts the errors it knows: none of a store group's, whose items the normal pass counts
+            count: if error && single.is_none() { 0 } else { s.count() },
             flags: s.flags().unwrap_or(0),
+            leaves: at..at + 1,
             single,
-            // an error group left whole also holds normal items: its errors are not counted
+            // a store group holding an error also holds normal items: its errors are not counted
             exact: !(error && single.is_none()),
             error,
         }
@@ -65,22 +71,34 @@ impl Merged {
         self.past = self.past.max(n.past);
         self.count += n.count;
         self.flags |= n.flags;
+        self.leaves.end = n.leaves.end;
         self.single = None;
         self.exact &= n.exact;
         true
     }
 }
 
+/// Whether `s` belongs to the normal pass: all but an error alone. A group holding an error is in both passes: its
+/// items count in the normal glyph and the error's mark is drawn on top of it.
+pub(super) fn normal(s: &Segment, masks: FlagMasks) -> bool {
+    matches!(s, Segment::Group { .. }) || s.flags().unwrap_or(0) & masks.error == 0
+}
+
 /// The segments of a row merged in two passes, normal items and errors, each in along order.
 pub(super) fn passes(leaves: &[Segment], along: &dyn Fn(i64) -> f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
     let mut normal: Vec<Merged> = Vec::new();
     let mut errors: Vec<Merged> = Vec::new();
-    for s in leaves {
-        let error = s.flags().unwrap_or(0) & masks.error != 0;
-        let pass = if error { &mut errors } else { &mut normal };
-        let m = Merged::of(s, along, error);
+    let push = |pass: &mut Vec<Merged>, m: Merged| {
         if !pass.last_mut().is_some_and(|l| l.absorb(&m)) {
             pass.push(m);
+        }
+    };
+    for (at, s) in leaves.iter().enumerate() {
+        if s.flags().unwrap_or(0) & masks.error != 0 {
+            push(&mut errors, Merged::of(s, at, along, true));
+        }
+        if self::normal(s, masks) {
+            push(&mut normal, Merged::of(s, at, along, false));
         }
     }
     (normal, errors)
@@ -88,7 +106,12 @@ pub(super) fn passes(leaves: &[Segment], along: &dyn Fn(i64) -> f64, masks: Flag
 
 /// The glyph of `m`.
 pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) -> Mark {
-    let severity = if m.error { Severity::Error } else { input.masks.severity(m.flags) };
+    // a normal glyph holding an error is drawn with the error's own mark on top of it
+    let severity = if m.error {
+        Severity::Error
+    } else {
+        input.masks.severity(m.flags & !input.masks.error)
+    };
     let (along0, along1, glyph) = if m.single.is_some() {
         if m.a1 - m.a0 < INSTANT_BELOW_PX {
             let half_px = if m.error { INSTANT_ERROR_HALF_PX } else { INSTANT_HALF_PX };

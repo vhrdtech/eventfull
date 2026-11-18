@@ -7,7 +7,7 @@ use eventfull_samples::can::{FLAG_ERROR, FLAG_WARNING, frame2_run, name};
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, Glyph, GroupGlyph, GroupShape, ItemLook, LabelKind, SEGMENTS_PER_PX_MAX,
+    self, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, Glyph, GroupGlyph, GroupShape, ItemLook, LabelKind, Mark, SEGMENTS_PER_PX_MAX,
     Severity, count_texts, group_digits,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -121,7 +121,8 @@ fn count_label_texts() {
 }
 
 /// Frame 2, zoom 1, 2 min visible: the two busy stretches as two groups with warnings ORed in, the 35 heartbeats
-/// as diamonds, the CRC error on its own and the three form errors as "3 errors"; every frame counted once.
+/// as diamonds, every frame counted in them; the CRC error and the three form errors each marked on their pixel,
+/// their counts unknown at 90 ms a point, so "errors".
 #[test]
 fn frame2_zoom1_whole_run() {
     let run = frame2();
@@ -135,7 +136,7 @@ fn frame2_zoom1_whole_run() {
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), run.len());
     assert_eq!(errors.len(), 2, "{}", show(&r));
     let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(all, ["×27\u{202F}171", "×56\u{202F}461", "CRC", "3 errors"], "{}", show(&r));
+    assert_eq!(all, ["×27\u{202F}172", "×56\u{202F}464", "errors", "errors"], "{}", show(&r));
     assert!(r.truncated_at.is_none());
 }
 
@@ -264,20 +265,21 @@ fn a_lone_instant_never_disappears() {
     }
 }
 
-/// An error among 100 000 items within one pixel is read apart from them: one error, exact counts both sides.
+/// An error among 100 000 items within one pixel is marked on that pixel from the store group's flags, its count
+/// unknown, over the normal group that counts all 100 000; one read of a segment, none again.
 #[test]
-fn an_error_in_a_dense_pixel_stands_alone() {
+fn an_error_in_a_dense_pixel_is_marked_on_it() {
     let items: Vec<(i64, i64, u32)> = (0..100_000).map(|i| (px(500.0) + i / 200, px(500.0) + i / 200, u32::from(i == 61_234))).collect();
     let r = khz_row(&items, GroupGlyph::Histogram);
     let (normal, errors) = r.marks.split_at(r.errors_from);
-    assert_eq!(
-        errors.iter().map(|m| (m.count, m.ordinals.clone())).collect::<Vec<_>>(),
-        [(1, 61_234..61_235)],
-        "{}",
-        show(&r)
-    );
-    assert_eq!(normal.iter().map(|m| m.count).sum::<u64>(), 99_999, "{}", show(&r));
-    assert!(r.segments_read <= 1000 * SEGMENTS_PER_PX_MAX as usize);
+    let inexact = |m: &Mark| matches!(&m.glyph, Glyph::Group(g) if !g.exact);
+    assert_eq!(errors.len(), 1, "{}", show(&r));
+    assert!(errors.iter().all(|m| m.count == 0 && inexact(m) && m.ordinals.contains(&61_234)), "{}", show(&r));
+    assert!(errors.iter().all(|m| m.along0 >= 499.0 && m.along1 <= 503.0), "on its pixel: {}", show(&r));
+    assert_eq!(normal.iter().map(|m| m.count).sum::<u64>(), 100_000, "{}", show(&r));
+    assert!(normal.iter().all(|m| m.severity == Severity::Normal), "{}", show(&r));
+    assert_eq!(texts(&r, Severity::Error), ["errors"], "{}", show(&r));
+    assert_eq!(r.segments_read, 1, "{}", show(&r));
 }
 
 /// The group glyph setting: a histogram (default) with a bar per 2 px, a block or a hatched block; a group under
@@ -407,7 +409,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), want, "{at}");
             }
             let (normal, errors) = r.marks.split_at(r.errors_from);
-            assert!(normal.iter().all(|m| m.flags & 1 == 0), "{at}");
+            assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
             assert!(errors.iter().all(|m| m.flags & 1 != 0), "{at}");
             for m in &r.marks {
                 if let Glyph::Instant { half_px } = m.glyph {
