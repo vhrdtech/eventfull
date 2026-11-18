@@ -1,7 +1,10 @@
 //! CAN frames as an events track: each frame an item with its id, fault and data in the payload, errors and
-//! warnings in the flags; and a decoder that names a frame in labels from longest to shortest.
+//! warnings in the flags; a decoder that names a frame in labels from longest to shortest; frame 2's zooms and its
+//! group glyph board.
 
+use eventfull_datagen::Rng;
 use eventfull_datagen::can::{Fault, Frame, IDS, traffic};
+use eventfull_store::{EventReads, StoreError};
 use eventfull_time::Tick;
 
 use crate::{EventsRun, Item, SampleError, events_run, ns_clock};
@@ -95,4 +98,88 @@ pub fn name(payload: &[u8]) -> Named {
         }
     };
     Named { labels, category }
+}
+
+/// The name of item `ordinal` of `reads`, a track [run] wrote; "?" for an item without a payload.
+pub fn name_of(reads: &EventReads<'_>, ordinal: u64) -> Result<Named, StoreError> {
+    Ok(name(&reads.payload(ordinal)?.unwrap_or_default()))
+}
+
+/// One of frame 2's zooms: a window and what it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    /// Seconds from tick 0 at the window's start.
+    pub start_s: f64,
+    /// The window's span, seconds.
+    pub span_s: f64,
+    /// What it shows, the frame's caption.
+    pub what: &'static str,
+}
+
+/// The seconds of the CRC error in frame 2's run of `seed`, the centre of zooms 2 to 5.
+pub fn frame2_error_s(seed: u64) -> f64 {
+    let v = traffic(seed);
+    let at = v.iter().find(|f| matches!(f.fault, Fault::Crc { .. })).map_or(0, |f| f.start);
+    at as f64 / 1e9
+}
+
+/// Frame 2's five zooms of the run of `seed`: the whole run, then 2 s, 100 ms, 6 ms and 1.4 ms around its CRC error.
+pub fn frame2_zooms(seed: u64) -> [Zoom; 5] {
+    let te = frame2_error_s(seed);
+    [
+        Zoom {
+            start_s: 0.0,
+            span_s: 120.0,
+            what: "whole run: two busy stretches as groups, idle heartbeats stay single",
+        },
+        Zoom {
+            start_s: te - 1.0,
+            span_s: 2.0,
+            what: "bursts as groups of 5 to 12, one with an error",
+        },
+        Zoom {
+            start_s: te - 0.05,
+            span_s: 0.1,
+            what: "the transition: frames 3 to 4 px wide merge when the gap is under 3 px",
+        },
+        Zoom {
+            start_s: te - 0.0025,
+            span_s: 0.006,
+            what: "single frames with short labels",
+        },
+        Zoom {
+            start_s: te - 0.0006,
+            span_s: 0.0014,
+            what: "single frames with full labels; the error has its own",
+        },
+    ]
+}
+
+/// The span of [glyph_board], seconds from tick 0.
+pub const BOARD_SPAN_S: f64 = 1.0;
+
+/// Frame 2's group glyph board over [BOARD_SPAN_S]: a frame alone, groups of 10, 100 and 10 000, a group with a
+/// warning ORed in, two errors beside the big group that merge with each other, and an error alone.
+pub fn glyph_board() -> Vec<Frame> {
+    let frame = |t: f64, len: f64, id: u16, fault: Fault| Frame {
+        start: (t * 1e9) as i64,
+        end: ((t + len) * 1e9) as i64,
+        id,
+        data: vec![0x11, 0x22],
+        fault,
+    };
+    let mut v = vec![frame(0.02, 0.002, 0x123, Fault::None)];
+    // 10 and 100 about a millisecond apart, so they merge; 10 000 denser toward their start
+    for (a, n) in [(0.12, 10u32), (0.27, 100)] {
+        let mut r = Rng::new(u64::from(n));
+        v.extend((0..n).map(|k| frame(a + 0.001 * (f64::from(k) + 0.5 * r.unit()), 0.0005, 0x2A0, Fault::None)));
+    }
+    let mut r = Rng::new(10_000);
+    v.extend((0..10_000).map(|_| frame(0.50 + 0.2 * r.unit().powf(1.6), 0.0005, 0x2A0, Fault::None)));
+    v.extend((0..20).map(|k| frame(0.78 + f64::from(k) * 0.002, 0.0005, 0x301, if k == 7 { Fault::Warning } else { Fault::None })));
+    for t in [0.715, 0.717, 0.93] {
+        v.push(frame(t, 0.0005, 0x0C4, Fault::Crc { stuff_bit: 41 }));
+    }
+    v.sort_by_key(|f| f.start);
+    v
 }

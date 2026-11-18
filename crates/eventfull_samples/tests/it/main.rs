@@ -30,6 +30,17 @@ fn can_labels() {
     assert_eq!(name(&[1]).labels, ["?"]);
 }
 
+/// Frame 2's zooms centre on its CRC error; the board holds 10 136 frames, 3 of them errors.
+#[test]
+fn frame2_zooms_and_the_glyph_board() {
+    let z = eventfull_samples::can::frame2_zooms(2);
+    let te = eventfull_samples::can::frame2_error_s(2);
+    assert!(z.iter().skip(1).all(|z| z.start_s < te && te < z.start_s + z.span_s));
+    let b = eventfull_samples::can::glyph_board();
+    assert_eq!(b.len(), 1 + 10 + 100 + 10_000 + 20 + 3);
+    assert!(b.is_sorted_by_key(|f| f.start));
+}
+
 /// Frame 4's phase currents read back: two stretches cut at the restart, each sample's exact tick on the 48 kHz grid,
 /// summaries at every level tiling the run, and the samples as written.
 #[test]
