@@ -1,19 +1,166 @@
-//! Items of one chunk block decoded into columns, for reads that hand items out in order.
+//! A chunk block parsed once, and its items decoded into columns for reads that hand items out in order.
+//!
+//! [ParsedChunk::parse] checks a block (every CRC: [Block::read]) or salvages it, and parses its times and payload
+//! columns in place over its bytes. A [ChunkCache](crate::ChunkCache) keeps chunks in this form, so a chunk it holds
+//! is checked once however many snapshots read it.
+
+use std::sync::Arc;
 
 use eventfull_time::TickSpan;
-use ww_tape::Block;
-use ww_tape::payloads::Payloads;
-use ww_tape::times::EventTimes;
+use ww_tape::payloads::{Payloads, PayloadsError};
+use ww_tape::times::{EventTimes, TimesError};
+use ww_tape::{Block, ChunkHead};
 
 use super::{EventItem, overlaps};
 use crate::error::{CodecError, StoreError};
 
-/// The items of chunk block `block` from item `skip` on that overlap `range`, into `out`.
-pub(crate) fn read_items(block: &Block<'_>, skip: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) -> Result<(), StoreError> {
+/// The columns of a chunk block, parsed over its bytes.
+struct Columns<'b> {
+    head: ChunkHead,
+    times: Result<EventTimes<'b>, TimesError>,
+    /// None when the chunk has no payload columns: every payload is empty
+    payloads: Result<Option<Payloads<'b>>, PayloadsError>,
+    /// The payloads' bytes, decoded: an lz4 column's decoded length, a raw one's length
+    payload_bytes: usize,
+    /// The bytes an lz4 payloads column decodes to; 0 for a raw one or none
+    lz4_bytes: usize,
+}
+
+/// A block read from its bytes, checked or salvaged.
+#[derive(yoke::Yokeable)]
+struct Views<'b> {
+    /// None for a block that is not a chunk this reader reads
+    columns: Option<Columns<'b>>,
+    /// False for a block a salvage took: its items may be suspect
+    intact: bool,
+}
+
+/// A chunk block, checked (or salvaged) once and its columns parsed in place over its bytes, held side by side.
+pub(crate) struct ParsedChunk(yoke::Yoke<Views<'static>, Arc<[u8]>>);
+
+impl core::fmt::Debug for ParsedChunk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ParsedChunk")
+            .field("bytes", &self.bytes_len())
+            .field("intact", &self.is_intact())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ParsedChunk {
+    /// Check block `bytes` and parse its columns; a block that fails its check is salvaged with `salvage`. None when
+    /// it doesn't read.
+    pub(crate) fn parse(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
+        yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| {
+            let block = match Block::read(b) {
+                Ok(block) => block,
+                Err(_) if salvage => Block::salvage(b).map_err(|_e| ())?,
+                Err(_) => return Err(()),
+            };
+            Ok(views(&block))
+        })
+        .ok()
+        .map(ParsedChunk)
+    }
+
+    /// `bytes` as a block that is not a chunk, not checked: for tests of what holds chunks.
+    #[cfg(test)]
+    pub(crate) fn bare(bytes: Arc<[u8]>) -> Self {
+        ParsedChunk(yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true }))
+    }
+
+    fn views(&self) -> &Views<'_> {
+        self.0.get()
+    }
+
+    /// Bytes of the block.
+    pub(crate) fn bytes_len(&self) -> usize {
+        self.0.backing_cart().len()
+    }
+
+    /// False for a block a salvage took.
+    pub(crate) fn is_intact(&self) -> bool {
+        self.views().intact
+    }
+
+    /// The chunk's head; None for a block that is not a chunk.
+    pub(crate) fn head(&self) -> Option<ChunkHead> {
+        self.views().columns.as_ref().map(|c| c.head)
+    }
+
+    /// The times column; None for a block that is not a chunk.
+    pub(crate) fn times(&self) -> Option<Result<&EventTimes<'_>, TimesError>> {
+        self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))
+    }
+
+    /// The payload columns (None inside: the chunk has none); None for a block that is not a chunk.
+    pub(crate) fn payloads(&self) -> Option<Result<Option<&Payloads<'_>>, PayloadsError>> {
+        self.views().columns.as_ref().map(|c| c.payloads.as_ref().map(Option::as_ref).map_err(|e| *e))
+    }
+}
+
+/// The views of `block`: its chunk's columns, parsed as checked or salvaged.
+fn views<'b>(block: &Block<'b>) -> Views<'b> {
+    let intact = block.is_intact();
+    let columns = block.chunk().map(|chunk| {
+        let lz4_bytes = lz4_bytes(&chunk);
+        Columns {
+            head: chunk.head(),
+            times: if intact {
+                EventTimes::read(&chunk)
+            } else {
+                EventTimes::salvage(&chunk)
+            },
+            payloads: if intact {
+                Payloads::read(&chunk)
+            } else {
+                Payloads::salvage(&chunk)
+            },
+            payload_bytes: match chunk.columns().find(|c| c.kind == ww_tape::ColumnKind::Payloads) {
+                Some(c) if c.codec == ww_tape::Codec::LZ4 => lz4_bytes,
+                Some(c) => c.bytes.len(),
+                None => 0,
+            },
+            lz4_bytes,
+        }
+    });
+    Views { columns, intact }
+}
+
+/// The bytes an lz4 payloads column of `chunk` decodes to; 0 for a raw one, read in place, or none.
+fn lz4_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
+    chunk
+        .columns()
+        .find(|c| c.kind == ww_tape::ColumnKind::Payloads && c.codec == ww_tape::Codec::LZ4)
+        // a length that doesn't read decodes nothing: the read refuses the column, a salvage marks it suspect
+        .and_then(|c| ww_tape::lz4::lz4_decoded_len(c.bytes).ok())
+        .unwrap_or(0)
+}
+
+/// Where decoded items go.
+pub(crate) trait ItemSink {
+    /// Room for `items` more items holding `payload_bytes` more payload bytes.
+    fn reserve(&mut self, items: usize, payload_bytes: usize);
+
+    /// Item at place `place` of its chunk.
+    fn push(&mut self, place: usize, item: (u64, i64, i64, u32), suspect: bool, payload: &[u8]);
+}
+
+impl ItemSink for Vec<EventItem> {
+    fn reserve(&mut self, items: usize, _payload_bytes: usize) {
+        Vec::reserve(self, items);
+    }
+
+    fn push(&mut self, _place: usize, item: (u64, i64, i64, u32), suspect: bool, payload: &[u8]) {
+        let (ordinal, start, end, flags) = item;
+        Vec::push(self, EventItem { ordinal, start, end, flags, payload: payload.to_vec(), suspect });
+    }
+}
+
+/// The items of chunk `parsed` from item `skip` on that overlap `range`, into `out`.
+pub(crate) fn read_items(parsed: &ParsedChunk, skip: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) -> Result<(), StoreError> {
     let from = usize::try_from(skip).unwrap_or(usize::MAX);
-    let items = decode_items(block, from, range, &|_| true)?;
-    out.extend((0..items.len()).map(|i| items.item(i)));
-    Ok(())
+    decode_into(parsed, from, range, &|_| true, out)
 }
 
 /// Some items of one chunk as columns, in order: a part of a read decoded once, each item made when handed out
@@ -150,32 +297,57 @@ impl ItemColumns {
     }
 }
 
-/// The items of chunk block `block` from its item `from` on that overlap `range` and whose start `shows`, as
-/// columns. Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`,
-/// found by binary search where its ends allow, and left at the first starting past it; a payload is read only for
-/// an item kept. An lz4 payloads column is still decoded whole: its bytes count in [ItemColumns::decode_bytes]. Each
-/// column is allocated once, for every item up to the first past the range; most of it unused, it is shrunk.
+impl ItemSink for ItemColumns {
+    fn reserve(&mut self, items: usize, payload_bytes: usize) {
+        self.reserve_exact(items, payload_bytes);
+    }
+
+    fn push(&mut self, place: usize, item: (u64, i64, i64, u32), suspect: bool, payload: &[u8]) {
+        let (ordinal, start, end, flags) = item;
+        ItemColumns::push(self, place, ordinal, start, end, flags, suspect, payload);
+    }
+}
+
+/// The items of chunk `parsed` from its item `from` on that overlap `range` and whose start `shows`, as columns.
+/// Only those items are decoded: an intact chunk is entered at the first item that may overlap `range`, found by
+/// binary search where its ends allow, and left at the first starting past it; a payload is read only for an item
+/// kept. An lz4 payloads column was decoded whole when the chunk was parsed:
+/// its bytes count in [ItemColumns::decode_bytes]. Each column is allocated once, for every item up to the first past
+/// the range; most of it unused, it is shrunk.
 pub(crate) fn decode_items(
-    block: &Block<'_>,
+    parsed: &ParsedChunk,
     from: usize,
     range: Option<TickSpan>,
     shows: &dyn Fn(i64) -> bool,
 ) -> Result<ItemColumns, StoreError> {
-    let Some(chunk) = block.chunk() else {
-        return Ok(ItemColumns::default());
-    };
-    let intact = block.is_intact();
-    let first_item = chunk.head().first_item;
     let mut out = ItemColumns::default();
-    let times = if intact {
-        EventTimes::read(&chunk)
-    } else {
-        EventTimes::salvage(&chunk)
-    };
-    let times = match times {
+    decode_into(parsed, from, range, shows, &mut out)?;
+    // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
+    // counts about what it holds
+    if out.bytes() > 2 * out.used_bytes() {
+        out.shrink();
+    }
+    out.lz4_bytes = parsed.views().columns.as_ref().map_or(0, |c| c.lz4_bytes);
+    Ok(out)
+}
+
+/// The items of chunk `parsed` from its item `from` on that overlap `range` and whose start `shows`, into `out`, see
+/// [decode_items].
+fn decode_into(
+    parsed: &ParsedChunk,
+    from: usize,
+    range: Option<TickSpan>,
+    shows: &dyn Fn(i64) -> bool,
+    out: &mut impl ItemSink,
+) -> Result<(), StoreError> {
+    let v = parsed.views();
+    let Some(c) = &v.columns else { return Ok(()) };
+    let intact = v.intact;
+    let first_item = c.head.first_item;
+    let times = match &c.times {
         Ok(t) => t,
-        Err(_) if !intact => return Ok(out),
-        Err(e) => return Err(StoreError::Codec(CodecError::TimesRead(e))),
+        Err(_) if !intact => return Ok(()),
+        Err(e) => return Err(StoreError::Codec(CodecError::TimesRead(*e))),
     };
     let n = times.len();
     let mut at = from.min(n);
@@ -192,14 +364,10 @@ pub(crate) fn decode_items(
         at = at.max(first);
     }
     // None when the payload columns don't read in a salvaged chunk: every item suspect, no payload
-    let payloads = match if intact {
-        Payloads::read(&chunk)
-    } else {
-        Payloads::salvage(&chunk)
-    } {
-        Ok(p) => Some(p),
+    let payloads = match &c.payloads {
+        Ok(p) => Some(p.as_ref()),
         Err(_) if !intact => None,
-        Err(e) => return Err(StoreError::Codec(CodecError::PayloadsRead(e))),
+        Err(e) => return Err(StoreError::Codec(CodecError::PayloadsRead(*e))),
     };
     // the items kept end at the first starting past the range, found by binary search in an intact chunk
     let past = |r: TickSpan| {
@@ -213,52 +381,31 @@ pub(crate) fn decode_items(
         Some(Some(tick)) => times.starts().lower_bound(tick).max(at),
         Some(None) | None => n,
     };
-    let payload_of = |i: usize| match &payloads {
-        Some(Some(p)) => match p.get(i) {
-            Some(bytes) => (bytes, p.is_suspect(i)),
-            // a chunk whose payload columns hold fewer items than its times
-            None => (&[][..], true),
-        },
-        Some(None) => (&[][..], false),
-        None => (&[][..], true),
-    };
     // room for every item up to `to`, each with its share of the chunk's payload bytes: an ordered read keeps them
     // all, and no column grows or is copied
     let span = to - at;
-    let payload_share = payload_column_bytes(&chunk).checked_mul(span).map_or(0, |b| b.checked_div(n).unwrap_or(0));
-    out.reserve_exact(span, payload_share);
+    let payload_share = c.payload_bytes.checked_mul(span).map_or(0, |b| b.checked_div(n).unwrap_or(0));
+    out.reserve(span, payload_share);
     for i in at..to {
         let (start, end) = (times.start(i), times.end(i));
         if !overlaps(start, end, range) || !shows(start) {
             continue;
         }
-        let (payload, payload_suspect) = payload_of(i);
-        out.push(i, first_item + i as u64, start, end, times.flag(i), times.is_suspect(i) || payload_suspect, payload);
+        let (payload, payload_suspect) = match payloads {
+            Some(Some(p)) => match p.get(i) {
+                Some(bytes) => (bytes, p.is_suspect(i)),
+                // a chunk whose payload columns hold fewer items than its times
+                None => (&[][..], true),
+            },
+            Some(None) => (&[][..], false),
+            None => (&[][..], true),
+        };
+        out.push(
+            i,
+            (first_item + i as u64, start, end, times.flag(i)),
+            times.is_suspect(i) || payload_suspect,
+            payload,
+        );
     }
-    // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
-    // counts about what it holds
-    if out.bytes() > 2 * out.used_bytes() {
-        out.shrink();
-    }
-    out.lz4_bytes = lz4_bytes(&chunk);
-    Ok(out)
-}
-
-/// The bytes of `chunk`'s payloads, decoded: an lz4 column's decoded length, a raw one's length, 0 for none.
-fn payload_column_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
-    match chunk.columns().find(|c| c.kind == ww_tape::ColumnKind::Payloads) {
-        Some(c) if c.codec == ww_tape::Codec::LZ4 => lz4_bytes(chunk),
-        Some(c) => c.bytes.len(),
-        None => 0,
-    }
-}
-
-/// The bytes an lz4 payloads column of `chunk` decodes to; 0 for a raw one, read in place, or none.
-fn lz4_bytes(chunk: &ww_tape::Chunk<'_>) -> usize {
-    chunk
-        .columns()
-        .find(|c| c.kind == ww_tape::ColumnKind::Payloads && c.codec == ww_tape::Codec::LZ4)
-        // a length that doesn't read decodes nothing: the read refuses the column, a salvage marks it suspect
-        .and_then(|c| ww_tape::lz4::lz4_decoded_len(c.bytes).ok())
-        .unwrap_or(0)
+    Ok(())
 }

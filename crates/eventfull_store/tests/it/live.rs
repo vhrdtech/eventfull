@@ -196,6 +196,30 @@ fn a_snapshot_is_read_while_the_writer_goes_on() {
     assert_snapshot(&snap, &before, &self::cache());
 }
 
+/// A sealed chunk is checked once, when the cache reads it, however many snapshots read it and by which path
+/// (CORE-79).
+#[test]
+fn a_cached_chunk_is_checked_once_across_snapshots() {
+    let root = tempfile::tempdir().expect("scratch");
+    let cache = cache();
+    let mut w = writer(root.path(), 5, options(100, 0));
+    for i in 0..350i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+    }
+    let live = w.live();
+    for _ in 0..5 {
+        let snap = live.snapshot();
+        let t = snap.tracks.get(&track_id()).expect("the track");
+        assert_eq!(t.items(None, &cache).expect("items").items.len(), 350);
+        let reads = t.reads(Arc::clone(&cache)).expect("reads");
+        let payloads: Vec<u8> = reads.iter_items(0..350).map(|i| i.expect("an item").payload[0]).collect();
+        assert_eq!(payloads, (0..350).map(|i| i as u8).collect::<Vec<_>>());
+        assert_eq!(reads.parses(), 0, "the reads take the chunks the cache checked");
+    }
+    assert_eq!(cache.checks(), 3, "3 sealed chunks, each checked once");
+    w.finish().expect("finish");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 

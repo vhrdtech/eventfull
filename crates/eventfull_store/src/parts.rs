@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::Block;
 
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
@@ -429,12 +428,11 @@ fn open_first(sealed: Option<i64>, open: Option<i64>) -> bool {
 /// A sealed chunk of a snapshot read through `cache` as a part, decoded again the same way when let go.
 fn snap_chunk(cache: &Arc<ChunkCache>, c: &ChunkLoc, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
     let read = |cache: &ChunkCache, c: &ChunkLoc, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
-        let Some(bytes) = cache.chunk(c)? else {
+        let Some(parsed) = cache.chunk(c)? else {
             let damage = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
             return Ok(filter.damaged(c.first_tick, c.last_tick, damage));
         };
-        let block = Block::read(&bytes).map_err(StoreError::Block)?;
-        let items = decode_items(&block, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
+        let items = decode_items(&parsed, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
         Ok(Loaded::Items { items, open: None, again: None })
     };
     let mut loaded = read(cache, c, filter, 0)?;

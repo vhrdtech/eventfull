@@ -5,7 +5,8 @@
 //! and the items no chunk holds yet (a writer's open chunk, or a stopped writer's live log), and nothing decoded.
 //! A query searches the directory, then the chunk in place through ww_tape's codecs: the group headers of the
 //! starts column, one load per item. A chunk's block is checked and parsed once, the first time a query reaches it,
-//! and kept parsed while the reads live, up to a byte budget; past it a chunk is parsed for the call and let go.
+//! and kept parsed while the reads live, up to a byte budget; past it a chunk is parsed for the call and let go. A
+//! snapshot's reads take chunks a [ChunkCache](crate::ChunkCache) checked and parsed already.
 //!
 //! Item numbers are the track's ordinals: a chunk's items are numbered from its first item, the open items after
 //! the last sealed one. Ordinals that no chunk holds (chunks a reader passed over or lost) are skipped by
@@ -26,15 +27,15 @@ use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
 use eventfull_time::TickSpan;
+use ww_tape::BlockKind;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::Payloads;
 use ww_tape::summary::EventNode;
 use ww_tape::times::EventTimes;
-use ww_tape::{Block, BlockKind};
 
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
-use crate::read::{Damage, EventItem};
+use crate::read::{Damage, EventItem, ParsedChunk};
 
 /// Default of [EventReads::with_budget]: 64 MiB of parsed chunk bytes kept.
 pub const PARSED_BYTES_DEFAULT: usize = 64 << 20;
@@ -84,8 +85,10 @@ impl Entry {
 
 /// What a fetch of a chunk's bytes gives.
 pub(crate) enum Fetched {
-    /// The block's bytes.
+    /// The block's bytes, not checked yet.
     Bytes(Arc<[u8]>),
+    /// The block, checked and parsed already.
+    Parsed(Arc<ParsedChunk>),
     /// The block doesn't read, and where it is.
     Bad(Damage),
 }
@@ -93,36 +96,58 @@ pub(crate) enum Fetched {
 /// Fetches the bytes of chunk `i` of the directory as given to [EventReads::new].
 pub(crate) type Fetch<'a> = Box<dyn Fn(usize) -> Result<Fetched, StoreError> + Send + Sync + 'a>;
 
-/// A chunk's columns, parsed in place over its bytes.
-#[derive(yoke::Yokeable)]
-struct Views<'b> {
-    times: EventTimes<'b>,
-    /// None when the chunk has no payload columns: every payload is empty
-    payloads: Option<Payloads<'b>>,
-    /// Read by salvage: items may be suspect
-    salvaged: bool,
-}
-
-/// A chunk's bytes and its columns parsed over them, held side by side (no second allocation).
-struct Parsed(yoke::Yoke<Views<'static>, Arc<[u8]>>);
+/// A chunk whose head says what its directory entry says and whose columns read: what queries take.
+struct Parsed(Arc<ParsedChunk>);
 
 impl Parsed {
+    /// `p` as chunk `e` of track `track`; None when its head says otherwise or its columns don't read.
+    fn new(p: Arc<ParsedChunk>, track: TrackId, e: &Entry) -> Option<Self> {
+        let h = p.head()?;
+        let same = h.kind == BlockKind::Events
+            && h.track_id == track.0
+            && h.first_item == e.first_item
+            && u64::from(h.count) == e.count
+            && h.first_tick == e.first_tick
+            && h.last_tick == e.last_tick
+            && h.latest_end == e.latest_end;
+        let times = p.times()?.ok()?;
+        let readable = times.len() as u64 == e.count && p.payloads()?.is_ok();
+        (same && readable).then_some(Parsed(p))
+    }
+
     fn times(&self) -> &EventTimes<'_> {
-        &self.0.get().times
+        match self.0.times() {
+            Some(Ok(t)) => t,
+            _ => unreachable!("Parsed::new checked that the times read"),
+        }
+    }
+
+    /// None when the chunk has no payload columns: every payload is empty.
+    fn payloads(&self) -> Option<&Payloads<'_>> {
+        match self.0.payloads() {
+            Some(Ok(p)) => p,
+            _ => unreachable!("Parsed::new checked that the payloads read"),
+        }
+    }
+
+    /// Whether a salvage took the chunk: its items may be suspect.
+    fn salvaged(&self) -> bool {
+        !self.0.is_intact()
     }
 
     /// Item `i`'s payload, and whether it may be wrong.
     fn payload(&self, i: usize) -> (&[u8], bool) {
-        let v = self.0.get();
-        let (payload, suspect) = match &v.payloads {
+        let salvaged = self.salvaged();
+        let (payload, suspect) = match self.payloads() {
             Some(p) => match p.get(i) {
-                Some(bytes) => (bytes, p.is_suspect(i)),
+                // an intact chunk's payloads are never suspect
+                Some(bytes) => (bytes, salvaged && p.is_suspect(i)),
                 // a salvaged chunk whose payload columns hold fewer items than its times
                 None => (&[][..], true),
             },
             None => (&[][..], false),
         };
-        (payload, suspect || (v.salvaged && v.times.is_suspect(i)))
+        (payload, suspect || (salvaged && self.times().is_suspect(i)))
     }
 
     fn item_times(&self, i: usize, ordinal: u64) -> ItemTimes {
@@ -134,7 +159,7 @@ impl Parsed {
 /// A parsed chunk: kept by the reads, or parsed for one call past the budget.
 enum Held<'r> {
     Kept(&'r Parsed),
-    Own(Box<Parsed>),
+    Own(Parsed),
 }
 
 impl core::ops::Deref for Held<'_> {
@@ -182,6 +207,8 @@ pub struct EventReads<'a> {
     /// Each chunk once parsed, while within the budget
     parsed: Vec<OnceLock<Parsed>>,
     parsed_bytes: AtomicUsize,
+    /// Blocks checked and parsed by these reads, not those a cache gave
+    parses: AtomicUsize,
     budget: usize,
     /// Items after the sealed ones, sorted by start
     open: Arc<OpenChunk>,
@@ -278,6 +305,7 @@ impl<'a> EventReads<'a> {
             given,
             parsed,
             parsed_bytes: AtomicUsize::new(0),
+            parses: AtomicUsize::new(0),
             budget: PARSED_BYTES_DEFAULT,
             open,
             open_first,
@@ -296,6 +324,11 @@ impl<'a> EventReads<'a> {
 
     pub fn track(&self) -> TrackId {
         self.track
+    }
+
+    /// Blocks these reads checked and parsed themselves: 0 for a snapshot's reads, whose chunks its cache checked.
+    pub fn parses(&self) -> usize {
+        self.parses.load(Ordering::Relaxed)
     }
 
     /// The ordinal past the last item: the number of items when no chunk was lost.
@@ -337,15 +370,17 @@ impl<'a> EventReads<'a> {
         if let Some(p) = slot.get() {
             return Ok(Held::Kept(p));
         }
-        let bytes = match (self.fetch)(*self.given.get(i).expect("i names a chunk of the directory"))? {
-            Fetched::Bytes(bytes) => bytes,
+        let e = self.dir.get(i).expect("i names a chunk of the directory");
+        let p = match (self.fetch)(*self.given.get(i).expect("i names a chunk of the directory"))? {
+            Fetched::Bytes(bytes) => {
+                self.parses.fetch_add(1, Ordering::Relaxed);
+                Arc::new(ParsedChunk::parse(bytes, self.salvage).ok_or(StoreError::Damaged(e.at))?)
+            }
+            Fetched::Parsed(p) => p,
             Fetched::Bad(d) => return Err(StoreError::Damaged(d)),
         };
-        let len = bytes.len();
-        let e = self.dir.get(i).expect("i names a chunk of the directory");
-        let parsed = yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| parse(b, self.salvage, self.track, e).ok_or(()))
-            .map(Parsed)
-            .map_err(|()| StoreError::Damaged(e.at))?;
+        let len = p.bytes_len();
+        let parsed = Parsed::new(p, self.track, e).ok_or(StoreError::Damaged(e.at))?;
         Ok(self.hold(slot, parsed, len))
     }
 
@@ -353,7 +388,7 @@ impl<'a> EventReads<'a> {
     fn hold<'r>(&'r self, slot: &'r OnceLock<Parsed>, parsed: Parsed, len: usize) -> Held<'r> {
         if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) > self.budget {
             self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
-            return Held::Own(Box::new(parsed));
+            return Held::Own(parsed);
         }
         if slot.set(parsed).is_err() {
             // a race kept another copy first: either is the same, and only that one is held
@@ -739,43 +774,6 @@ fn open_times(open: &OpenChunk, at: usize, ordinal: u64) -> Option<ItemTimes> {
     })
 }
 
-/// The columns of chunk block `bytes` of track `track`, checked, its head equal to entry `e`; salvaged when the
-/// check fails and `salvage`. None when it doesn't read or its head says other than `e`.
-fn parse<'b>(bytes: &'b [u8], salvage: bool, track: TrackId, e: &Entry) -> Option<Views<'b>> {
-    let block = match Block::read(bytes) {
-        Ok(b) => b,
-        Err(_) if salvage => Block::salvage(bytes).ok()?,
-        Err(_) => return None,
-    };
-    let chunk = block.chunk()?;
-    let h = chunk.head();
-    let same = h.kind == BlockKind::Events
-        && h.track_id == track.0
-        && h.first_item == e.first_item
-        && u64::from(h.count) == e.count
-        && h.first_tick == e.first_tick
-        && h.last_tick == e.last_tick
-        && h.latest_end == e.latest_end;
-    if !same {
-        return None;
-    }
-    let intact = block.is_intact();
-    let times = match intact {
-        true => EventTimes::read(&chunk),
-        false => EventTimes::salvage(&chunk),
-    }
-    .ok()?;
-    if times.len() as u64 != e.count {
-        return None;
-    }
-    let payloads = match intact {
-        true => Payloads::read(&chunk),
-        false => Payloads::salvage(&chunk),
-    }
-    .ok()?;
-    Some(Views { times, payloads, salvaged: !intact })
-}
-
 /// The times of consecutive items, numbered from `first`: one decoded group, or open items.
 #[derive(Debug, Clone, Copy)]
 pub struct TimesBatch<'b> {
@@ -1079,7 +1077,7 @@ mod tests {
             panic!("past a budget of 0")
         };
         let slot = reads.parsed.first().expect("chunk 0");
-        assert!(matches!(reads.hold(slot, *copy, kept), Held::Kept(_)));
+        assert!(matches!(reads.hold(slot, copy, kept), Held::Kept(_)));
         assert_eq!(reads.parsed_bytes.load(Ordering::Relaxed), kept);
     }
 

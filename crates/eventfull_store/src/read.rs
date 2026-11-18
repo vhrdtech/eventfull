@@ -44,7 +44,7 @@ mod events;
 mod segments;
 mod series_summaries;
 use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
-pub(crate) use chunk::{ItemColumns, decode_items, read_items};
+pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Entry, Fetch, Fetched, OpenItems};
 pub use events::{EventReads, EventSummary, ItemTimes, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter};
@@ -547,10 +547,8 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let fetch: events::Fetch<'_> = Box::new(move |i| {
             let c = chunks.get(i).expect("the directory is made of these chunks");
-            let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
-            let src = self.sources.open(at.source)?;
-            let mut buf = vec![0u8; c.len as usize];
-            src.read_at(c.offset, &mut buf).map_err(source_err)?;
+            let mut buf = Vec::new();
+            self.chunk_bytes(c, &mut buf)?;
             Ok(Fetched::Bytes(Arc::from(buf)))
         });
         let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
@@ -580,7 +578,6 @@ impl<P: PieceSources> ChainReader<P> {
             by_start.chunks()
         };
         let mut items = Vec::new();
-        let mut buf = Vec::new();
         let mut next_item = None;
         for c in chunks {
             if let Some(r) = range
@@ -594,15 +591,15 @@ impl<P: PieceSources> ChainReader<P> {
             } else {
                 0
             };
-            match self.read_block(c, &mut buf)? {
-                ChunkBlock::Stop(d) => {
+            match self.parsed_chunk(c)? {
+                ChunkParsed::Stop(d) => {
                     if !ordered {
                         ordered_prefix(&mut items, Some(c.first_tick));
                     }
                     return Ok(ItemsRead { items, stopped: Some(d) });
                 }
-                ChunkBlock::Skip => {}
-                ChunkBlock::Read(block) => read_items(&block, skip, range, &mut items)?,
+                ChunkParsed::Skip => {}
+                ChunkParsed::Read(parsed) => read_items(&parsed, skip, range, &mut items)?,
             }
             next_item = Some(next_item.map_or(c.end_item(), |n: u64| n.max(c.end_item())));
         }
@@ -621,13 +618,12 @@ impl<P: PieceSources> ChainReader<P> {
         range: Option<TickSpan>,
         shows: &dyn Fn(i64) -> bool,
     ) -> Result<Result<ItemColumns, Damage>, StoreError> {
-        let mut buf = Vec::new();
-        let mut items = match self.read_block(c, &mut buf)? {
-            ChunkBlock::Stop(d) => return Ok(Err(d)),
-            ChunkBlock::Skip => ItemColumns::default(),
-            ChunkBlock::Read(block) => decode_items(&block, from, range, shows)?,
+        let (mut items, block_bytes) = match self.parsed_chunk(c)? {
+            ChunkParsed::Stop(d) => return Ok(Err(d)),
+            ChunkParsed::Skip => (ItemColumns::default(), c.len as usize),
+            ChunkParsed::Read(parsed) => (decode_items(&parsed, from, range, shows)?, parsed.bytes_len()),
         };
-        items.block_bytes = buf.capacity();
+        items.block_bytes = block_bytes;
         Ok(Ok(items))
     }
 
@@ -802,18 +798,33 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(SamplesRead { runs, stopped: None })
     }
 
-    /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage].
-    fn read_block<'b>(&self, c: &ChunkRef, buf: &'b mut Vec<u8>) -> Result<ChunkBlock<'b>, StoreError> {
+    /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.
+    fn chunk_bytes(&self, c: &ChunkRef, buf: &mut Vec<u8>) -> Result<(), StoreError> {
         let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
         let src = self.sources.open(at.source)?;
         buf.resize(c.len as usize, 0);
-        src.read_at(c.offset, buf).map_err(source_err)?;
-        drop(src);
+        src.read_at(c.offset, buf).map_err(source_err)
+    }
+
+    /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage].
+    fn read_block<'b>(&self, c: &ChunkRef, buf: &'b mut Vec<u8>) -> Result<ChunkBlock<'b>, StoreError> {
+        self.chunk_bytes(c, buf)?;
         match (Block::read(buf), self.mode) {
             (Ok(b), _) => Ok(ChunkBlock::Read(b)),
             (Err(_), ReadMode::Salvage) => Ok(Block::salvage(buf).map_or(ChunkBlock::Skip, ChunkBlock::Read)),
-            (Err(_), ReadMode::Prefix) => Ok(ChunkBlock::Stop(Damage { source: at.source, offset: c.offset, len: u64::from(c.len) })),
+            (Err(_), ReadMode::Prefix) => Ok(ChunkBlock::Stop(self.chunk_damage(c))),
         }
+    }
+
+    /// Chunk `c` read, checked or salvaged in [ReadMode::Salvage], and parsed.
+    fn parsed_chunk(&self, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
+        let mut buf = Vec::new();
+        self.chunk_bytes(c, &mut buf)?;
+        Ok(match (ParsedChunk::parse(Arc::from(buf), self.mode == ReadMode::Salvage), self.mode) {
+            (Some(p), _) => ChunkParsed::Read(Box::new(p)),
+            (None, ReadMode::Salvage) => ChunkParsed::Skip,
+            (None, ReadMode::Prefix) => ChunkParsed::Stop(self.chunk_damage(c)),
+        })
     }
 }
 
@@ -821,6 +832,16 @@ impl<P: PieceSources> ChainReader<P> {
 enum ChunkBlock<'b> {
     /// Checked, or salvaged ([Block::is_intact] says which).
     Read(Block<'b>),
+    /// Not even salvaged: a salvaging read goes on without it.
+    Skip,
+    /// Bad: a prefix read stops here.
+    Stop(Damage),
+}
+
+/// A chunk as a read of items takes it.
+enum ChunkParsed {
+    /// Checked, or salvaged ([ParsedChunk::is_intact] says which), and parsed.
+    Read(Box<ParsedChunk>),
     /// Not even salvaged: a salvaging read goes on without it.
     Skip,
     /// Bad: a prefix read stops here.

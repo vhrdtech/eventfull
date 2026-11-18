@@ -7,23 +7,25 @@
 //! segments, not the chunks) and the open chunk (shared until the track changes). It takes the tracks no writer holds
 //! first, without waiting ([LiveTrack::try_snapshot]), and waits only for the busy ones, each for its open-chunk lock
 //! alone; the encoding and writing of a seal happen outside that lock. Queries on a [RunSnapshot] take
-//! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache] of chunk bytes as read.
+//! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache], which checks each chunk
+//! once and keeps it parsed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
-use ww_tape::{Block, ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
+use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
 
 use crate::error::{StoreError, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
-use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ordered_prefix, overlaps, read_items};
+use crate::read::{Damage, Entry, EventItem, EventReads, Fetched, ItemsRead, OpenItems, ParsedChunk, ordered_prefix, overlaps, read_items};
 use crate::sources::{OpenFiles, PieceFile};
 
 /// Chunks in one shared segment of a track's list of sealed chunks: a seal copies at most this many entries.
@@ -545,7 +547,7 @@ impl TrackSnapshot {
         let fetch: crate::read::Fetch<'static> = Box::new(move |i| {
             let c = locs.get(i).expect("the directory is made of these chunks");
             Ok(match cache.chunk(c)? {
-                Some(bytes) => Fetched::Bytes(bytes),
+                Some(parsed) => Fetched::Parsed(parsed),
                 None => Fetched::Bad(Damage { source: 0, offset: c.offset, len: u64::from(c.len) }),
             })
         });
@@ -587,7 +589,7 @@ impl TrackSnapshot {
                     continue;
                 }
             }
-            let Some(bytes) = cache.chunk(c)? else {
+            let Some(parsed) = cache.chunk(c)? else {
                 let stopped = Damage { source: 0, offset: c.offset, len: u64::from(c.len) };
                 if !sorted {
                     self.open.items(self.sealed.items(), range, &mut items);
@@ -595,8 +597,7 @@ impl TrackSnapshot {
                 }
                 return Ok(ItemsRead { items, stopped: Some(stopped) });
             };
-            let block = Block::read(&bytes).map_err(StoreError::Block)?;
-            read_items(&block, 0, range, &mut items)?;
+            read_items(&parsed, 0, range, &mut items)?;
         }
         self.open.items(self.sealed.items(), range, &mut items);
         if !sorted {
@@ -726,12 +727,15 @@ impl LiveRun {
     }
 }
 
-/// Chunk bytes as read from their pieces, the least recently used dropped past a byte budget; shared by readers.
+/// Chunks read from their pieces, each checked once and kept parsed, the least recently used dropped past a byte
+/// budget; shared by readers.
 #[derive(Debug)]
 pub struct ChunkCache {
     budget_bytes: usize,
     files: Arc<OpenFiles>,
     inner: Mutex<CacheInner>,
+    /// Blocks checked
+    checks: AtomicU64,
 }
 
 /// A chunk's place, as the cache keys it.
@@ -739,8 +743,8 @@ type ChunkKey = (RunId, u64, u64, u64);
 
 #[derive(Debug, Default)]
 struct CacheInner {
-    /// Each chunk's bytes and the use that last read them
-    chunks: BTreeMap<ChunkKey, (Arc<[u8]>, u64)>,
+    /// Each chunk and the use that last read it
+    chunks: BTreeMap<ChunkKey, (Arc<ParsedChunk>, u64)>,
     /// Chunks by their last use, least recent first
     order: BTreeMap<u64, ChunkKey>,
     /// Counts uses
@@ -749,8 +753,8 @@ struct CacheInner {
 }
 
 impl CacheInner {
-    /// The bytes of `key` when cached, now used last.
-    fn hit(&mut self, key: &ChunkKey) -> Option<Arc<[u8]>> {
+    /// Chunk `key` when cached, now used last.
+    fn hit(&mut self, key: &ChunkKey) -> Option<Arc<ParsedChunk>> {
         self.uses += 1;
         let (bytes, used) = self.chunks.get_mut(key)?;
         self.order.remove(used);
@@ -759,29 +763,34 @@ impl CacheInner {
         Some(Arc::clone(bytes))
     }
 
-    /// Keep `bytes` as chunk `key`, unless another reader did first (its bytes are returned then), and drop the least
+    /// Keep `chunk` as chunk `key`, unless another reader did first (its chunk is returned then), and drop the least
     /// recently used past `budget_bytes`.
-    fn insert(&mut self, key: ChunkKey, bytes: Arc<[u8]>, budget_bytes: usize) -> Arc<[u8]> {
-        if let Some(b) = self.hit(&key) {
-            return b;
+    fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>, budget_bytes: usize) -> Arc<ParsedChunk> {
+        if let Some(c) = self.hit(&key) {
+            return c;
         }
-        self.bytes += bytes.len();
-        self.chunks.insert(key, (Arc::clone(&bytes), self.uses));
+        self.bytes += chunk.bytes_len();
+        self.chunks.insert(key, (Arc::clone(&chunk), self.uses));
         self.order.insert(self.uses, key);
         while self.bytes > budget_bytes
             && let Some((_, old)) = self.order.pop_first()
         {
-            let (b, _) = self.chunks.remove(&old).expect("order and chunks hold the same keys");
-            self.bytes -= b.len();
+            let (c, _) = self.chunks.remove(&old).expect("order and chunks hold the same keys");
+            self.bytes -= c.bytes_len();
         }
-        bytes
+        chunk
     }
 }
 
 impl ChunkCache {
     /// A cache of at most `budget_bytes` of chunk bytes, its pieces opened through `files`.
     pub fn new(budget_bytes: usize, files: Arc<OpenFiles>) -> Arc<Self> {
-        Arc::new(ChunkCache { budget_bytes, files, inner: Mutex::default() })
+        Arc::new(ChunkCache {
+            budget_bytes,
+            files,
+            inner: Mutex::default(),
+            checks: AtomicU64::new(0),
+        })
     }
 
     pub fn budget_bytes(&self) -> usize {
@@ -797,13 +806,30 @@ impl ChunkCache {
         self.inner.lock().expect("a reader that panicked holding the cache leaves it in no state to trust")
     }
 
-    /// The bytes of chunk `c`'s block, read from its piece unless cached; None when they are not a good block (one
-    /// longer than a block can be is not read).
-    pub fn chunk(&self, c: &ChunkLoc) -> Result<Option<Arc<[u8]>>, StoreError> {
+    /// Blocks the cache checked: one per chunk it read and kept, whatever the reads of it since; a chunk that failed
+    /// its check is read and checked again by the next read.
+    pub fn checks(&self) -> u64 {
+        self.checks.load(Ordering::Relaxed)
+    }
+
+    /// Chunk `c`, read from its piece, checked and parsed unless cached; None when it is not a good block (one longer
+    /// than a block can be is not read).
+    pub(crate) fn chunk(&self, c: &ChunkLoc) -> Result<Option<Arc<ParsedChunk>>, StoreError> {
         let key = (c.piece.run, c.piece.chain, c.piece.seq, c.offset);
-        if let Some(bytes) = self.lock().hit(&key) {
-            return Ok(Some(bytes));
+        if let Some(chunk) = self.lock().hit(&key) {
+            return Ok(Some(chunk));
         }
+        let Some(bytes) = self.fetch(c)? else { return Ok(None) };
+        self.checks.fetch_add(1, Ordering::Relaxed);
+        let Some(parsed) = ParsedChunk::parse(Arc::from(bytes), false) else {
+            return Ok(None);
+        };
+        Ok(Some(self.lock().insert(key, Arc::new(parsed), self.budget_bytes)))
+    }
+
+    /// The bytes of chunk `c`'s block, read from its piece: where the cache's chunk bytes are fetched. None for one
+    /// longer than a block can be.
+    fn fetch(&self, c: &ChunkLoc) -> Result<Option<Vec<u8>>, StoreError> {
         let len = c.len as usize;
         if len > MAX_BLOCK_LEN {
             return Ok(None);
@@ -811,17 +837,17 @@ impl ChunkCache {
         let file = c.piece.open(&self.files)?;
         let mut buf = vec![0u8; len];
         file.read_at(c.offset, &mut buf).map_err(|e| StoreError::Read(Box::new(e)))?;
-        drop(file);
-        if Block::read(&buf).is_err() {
-            return Ok(None);
-        }
-        Ok(Some(self.lock().insert(key, Arc::from(buf), self.budget_bytes)))
+        Ok(Some(buf))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bare(len: usize) -> Arc<ParsedChunk> {
+        Arc::new(ParsedChunk::bare(Arc::from(vec![0u8; len])))
+    }
 
     fn piece() -> Arc<PieceLoc> {
         Arc::new(PieceLoc {
@@ -890,9 +916,9 @@ mod tests {
     fn a_chunk_two_readers_read_is_held_and_counted_once() {
         let mut c = CacheInner::default();
         let key = (piece().run, 0, 0, 0);
-        let first = c.insert(key, Arc::from(vec![1u8; 10]), 100);
-        let second = c.insert(key, Arc::from(vec![2u8; 10]), 100);
-        assert_eq!(second, first, "the first reader's bytes are kept");
+        let first = c.insert(key, bare(10), 100);
+        let second = c.insert(key, bare(10), 100);
+        assert!(Arc::ptr_eq(&second, &first), "the first reader's chunk is kept");
         assert_eq!(c.bytes, 10);
         assert_eq!((c.chunks.len(), c.order.len()), (1, 1));
     }
@@ -901,10 +927,10 @@ mod tests {
     fn the_least_recently_used_chunk_goes_first() {
         let mut c = CacheInner::default();
         let key = |n| (piece().run, 0, 0, n);
-        c.insert(key(1), Arc::from(vec![0u8; 10]), 20);
-        c.insert(key(2), Arc::from(vec![0u8; 10]), 20);
+        c.insert(key(1), bare(10), 20);
+        c.insert(key(2), bare(10), 20);
         assert!(c.hit(&key(1)).is_some());
-        c.insert(key(3), Arc::from(vec![0u8; 10]), 20);
+        c.insert(key(3), bare(10), 20);
         assert!(c.hit(&key(2)).is_none(), "2 was used least recently");
         assert!(c.hit(&key(1)).is_some());
         assert!(c.hit(&key(3)).is_some());
