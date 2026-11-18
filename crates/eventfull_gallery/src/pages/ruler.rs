@@ -159,7 +159,6 @@ impl RulerPage {
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
         let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
-        ui.add_space(6.0);
     }
 
     /// The page's state in one line: "ruler · style A · idle folded · window -1 s + 62 s · cursor 5452837400".
