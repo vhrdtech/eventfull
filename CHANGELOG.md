@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.20] - 2026-11-19
+
 ### Added
 
 - `EventReads::pieces_taken`, `EventReads::checks` and `Segments::visits` count and show what summaries and cuts take (CORE-81).
