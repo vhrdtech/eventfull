@@ -8,6 +8,7 @@
 //! - snapshots: `LiveRun::snapshot` after each track took 1000 items, with N busy tracks, as a widget at 60 Hz
 //!   would take it; dropping the last snapshot first, or holding it.
 //! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
+//! - nodes: 1600 `EventReads::node` over 10 M items per frame, as a zoomed-out row asks them.
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
 
@@ -59,7 +60,7 @@ fn def(n: u32) -> TrackDefOwned {
         item: None,
         label: "rx".into(),
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+        kind: TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
     }
 }
 
@@ -299,6 +300,55 @@ fn snapshots(scratch: &str) -> Res<()> {
     Ok(())
 }
 
+/// 160 and 1600 nodes over equal slices of 10 M items, as a zoomed-out row of a widget asks them each frame: new
+/// reads per frame, from a finished run and from a snapshot.
+fn nodes(scratch: &str) -> Res<()> {
+    let n = 2442 * 4096i64;
+    println!("== nodes over equal slices of {n} items, chunk 4096, new reads per frame");
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = open(dir.path(), 1)?;
+    let (mut w, mut hs) = begin(&store, 1)?;
+    let h = hs.first_mut().ok_or("a track")?;
+    for i in 0..n {
+        let flags = if i % 9973 == 0 { 1 << (i % 5) } else { 0 };
+        h.push(Tick(i * STEP), Tick(i * STEP), flags, &[])?;
+    }
+    let frame = |reads: &eventfull_store::EventReads<'_>, slices: u64| -> Res<u64> {
+        let end = reads.end_ordinal();
+        let mut k = 0u64;
+        for s in 0..slices {
+            let (a, b) = (end * s / slices, end * (s + 1) / slices);
+            k += reads.node(a..b)?.map_or(0, |n| u64::from(n.flags));
+        }
+        Ok(k)
+    };
+    let live = w.live();
+    let cache = Arc::clone(store.cache());
+    let mut snap_ns = Vec::new();
+    for slices in [160, 1600] {
+        snap_ns.push(
+            timed(20, || {
+                let snap = live.snapshot();
+                let t = snap.tracks.values().next().ok_or("a track")?;
+                frame(&t.reads(Arc::clone(&cache))?, slices)
+            })?
+            .0,
+        );
+    }
+    drop(hs);
+    let done = w.finish()?;
+    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    for (slices, snap_ns) in [160, 1600].into_iter().zip(snap_ns) {
+        let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, slices))?;
+        println!(
+            "{slices:>5} nodes: snapshot {:8.2} ms per frame, finished run {:8.2} ms per frame",
+            snap_ns / 1e6,
+            chain_ns / 1e6
+        );
+    }
+    Ok(())
+}
+
 /// Read `cursor` to its end: items and ns per item.
 fn drain(mut cursor: Cursor) -> Res<(u64, f64)> {
     let t0 = Instant::now();
@@ -366,12 +416,13 @@ fn timeline(scratch: &str) -> Res<()> {
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let only = std::env::var("CASE").ok();
     type Case = fn(&str) -> Res<()>;
-    let cases: [(&str, Case); 5] = [
+    let cases: [(&str, Case); 6] = [
         ("newest", newest),
         ("sealed20", sealed_20),
         ("iter", iter_past_budget),
         ("snapshots", snapshots),
         ("timeline", timeline),
+        ("nodes", nodes),
     ];
     for (name, f) in cases {
         if only.as_deref().is_none_or(|o| o == name) {
