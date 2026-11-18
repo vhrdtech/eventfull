@@ -22,6 +22,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `iter_items` past the parse budget takes each chunk once per batch: 4854 -> 32 ns/item (CORE-79).
 - Snapshots copy only changed open items: 256 tracks at 100 items/frame 1856 -> 146 us/frame (CORE-79).
 - `EventReads` share their chunk directory instead of copying it per call (CORE-79).
+- `EventReads::node` takes whole chunks' flags from the directory: 160 nodes over 10 M items 7.5 -> 0.7 ms (CORE-79).
+- `EventReads::node` no longer reports damage of a whole chunk whose flags the directory knows (CORE-79).
+- `ChunkLoc` has a new field `flags`: the OR of the chunk's flags when known (CORE-79).
 
 ### Removed
 
