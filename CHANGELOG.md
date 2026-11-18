@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.15] - 2026-11-18
+
 ### Added
 
 - `eventfull_view::TimeAxis`: true-time pieces and folded idle stretches along an undirected axis; `IdleMode` in `ViewState` (TL-50).
