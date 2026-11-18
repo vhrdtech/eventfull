@@ -5,7 +5,7 @@ use eventfull_timeline::theme::{self, Mode, Theme};
 use serde::{Deserialize, Serialize};
 use ve_basics::{build_info, build_info_label};
 
-use crate::frames::{FRAMES_MAX, FrameTimes, READOUT_PERIOD_S};
+use crate::frames::{self, FrameTimes};
 use crate::registry::{Page, PageEntry, entries};
 
 /// Light or dark, as the theme switch shows it.
@@ -285,13 +285,7 @@ impl Gallery {
             ui.checkbox(&mut s.continuous, "Repaint continuously")
                 .on_hover_text("Repaint every frame, so the frame times show the full frame rate");
             ui.separator();
-            ui.label(RichText::new(self.frames.text()).monospace()).on_hover_text(format!(
-                "Of the last {} frames (up to {FRAMES_MAX}): last is the most recent frame, median the middle one (half \
-                 were faster), worst the slowest. Interval: time from one frame to the next; waiting for input counts \
-                 unless repainting continuously. CPU: time the gallery and egui spent on a frame, as eframe measures \
-                 it. The numbers refresh every {READOUT_PERIOD_S} s.",
-                self.frames.frames()
-            ));
+            frames::readout(ui, &self.frames);
         });
     }
 

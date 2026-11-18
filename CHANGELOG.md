@@ -13,6 +13,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Gallery zoom switch: 100 %, 125 %, 150 %, 200 % of the display's native scale, pixels per point beside it (TL-63).
+- Gallery frame-time readout refreshes 10 times a second, was every 0.5 s (TL-63).
 
 ### Fixed
 

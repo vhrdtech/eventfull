@@ -599,7 +599,7 @@ the storage.
   vertical time, UI zoom (100, 125, 150, 200 % of the display's native scale, applied from the first frame; the
   pixels per point beside it), the build badge (version, SHA, debug or
   release; `ve_basics::build_info_label`), and frame times (last, median, worst of the last 240 frame intervals and
-  CPU times, fixed-width, refreshed every 0.5 s: `frames.rs`) with a switch to repaint continuously. Pages: Theme
+  CPU times, fixed-width, refreshed 10 times a second: `frames.rs`) with a switch to repaint continuously. Pages: Theme
   (the swatch board, every font at its sizes, a 1 px grid and a 1 px checkerboard, checked by pixels read back at
   1, 1.25, 1.5 and 2 pixels per point and at every zoom on native 1 and 2: `pages/theme.rs` tests) and View model (two `ViewState`s linked by one `ViewContext`, driven by the mouse, printed in exact ticks).
   Switches, page and window size are kept between runs.

@@ -2,11 +2,16 @@
 
 use std::collections::VecDeque;
 
-/// How many frames the readout covers.
-pub(crate) const FRAMES_MAX: usize = 240;
+use egui::{RichText, Ui};
 
-/// How often the readout's numbers change, in seconds: slow enough to read them.
-pub(crate) const READOUT_PERIOD_S: f64 = 0.5;
+/// How many frames the readout covers.
+const FRAMES_MAX: usize = 240;
+
+/// How often the readout's numbers change, per second: fast enough to follow, slow enough to read.
+const READOUT_HZ: f64 = 10.0;
+
+/// Time between two refreshes of the readout, in seconds.
+const READOUT_PERIOD_S: f64 = 1.0 / READOUT_HZ;
 
 /// Width of one number in the readout, in characters: up to `9999.9`.
 const FIELD_CHARS: usize = 6;
@@ -60,8 +65,8 @@ pub(crate) struct FrameTimes {
     cpu_s: Ring,
     /// The readout as last refreshed.
     text: String,
-    /// When `text` was refreshed, in egui's input time; none before the first frame.
-    text_at_s: Option<f64>,
+    /// When `text` is next refreshed, in egui's input time; none before the first frame.
+    next_text_at_s: Option<f64>,
 }
 
 impl FrameTimes {
@@ -71,9 +76,9 @@ impl FrameTimes {
         if let Some(c) = cpu_s {
             self.cpu_s.push(c);
         }
-        if self.text_at_s.is_none_or(|at| now_s - at >= READOUT_PERIOD_S) {
+        if self.next_text_at_s.is_none_or(|at| now_s >= at) {
             self.text = format!("interval ms {}   CPU ms {}", fields(self.interval_s.stats()), fields(self.cpu_s.stats()));
-            self.text_at_s = Some(now_s);
+            self.next_text_at_s = Some(now_s + READOUT_PERIOD_S);
         }
     }
 
@@ -86,6 +91,17 @@ impl FrameTimes {
     pub(crate) fn frames(&self) -> usize {
         self.interval_s.len()
     }
+}
+
+/// The readout of `t` as one fixed-width label, its meaning on hover.
+pub(crate) fn readout(ui: &mut Ui, t: &FrameTimes) {
+    ui.label(RichText::new(t.text()).monospace()).on_hover_text(format!(
+        "Of the last {} frames (up to {FRAMES_MAX}): last is the most recent frame, median the middle one (half were \
+         faster), worst the slowest. Interval: time from one frame to the next; waiting for input counts unless \
+         repainting continuously. CPU: time the gallery and egui spent on a frame, as eframe measures it. The numbers \
+         refresh {READOUT_HZ} times a second.",
+        t.frames()
+    ));
 }
 
 /// `last  16.7 median  16.7 worst  33.4`, each number [FIELD_CHARS] wide.
