@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.5] - 2026-11-18
+
 ### Added
 
 - `EventReads`: lower bound, last at or before, get, counts, iteration and `scan` on packed event chunks (CORE-77, CORE-55).
