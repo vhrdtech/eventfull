@@ -1196,3 +1196,44 @@ fn the_labelled_level_holds_while_panning() {
         }
     }
 }
+
+/// TL-64 over random scales, rooms and clocks (a free origin at 1 GHz and 32 768 Hz, a 48 kHz Unix clock, UTC):
+/// each window slid over 30 spans in 97 steps from a random place on the clock keeps one wall level. Hour counts
+/// since a free origin gain digits as they grow; the fit measures the widest the clock writes.
+#[test]
+fn the_labelled_level_holds_anywhere_on_the_clock() {
+    let mut rng = eventfull_datagen::Rng::new(0x5555_1234);
+    let clocks = [
+        utc(),
+        clock(ClockOrigin::Free, 1_000_000_000, 1),
+        clock(ClockOrigin::UnixEpoch, 48_000, 1),
+        clock(ClockOrigin::Free, 32_768, 1),
+    ];
+    for i in 0..400 {
+        let c = clocks.get(i % clocks.len()).expect("a clock");
+        let span_s = 10f64.powf(-6.0 + 14.0 * rng.unit());
+        let len = 300.0 + 1700.0 * rng.unit();
+        let o = if i % 2 == 0 {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        };
+        let start = ((rng.unit() - 0.5) * 3e18) as i64;
+        let (num, den) = c.ticks_per_second().parts();
+        let ticks_per_s = num as f64 / den as f64;
+        let mut seen: Vec<(Option<Rung>, i64)> = Vec::new();
+        for k in 0..97 {
+            let centre = start.saturating_add((k as f64 * span_s * 30.0 / 97.0 * ticks_per_s) as i64);
+            let l = ruler::layout(&axis_on(c, centre, span_s, len), &plain(c), &fit(o));
+            if !seen.iter().any(|(r, _)| *r == l.wall_level) {
+                seen.push((l.wall_level, centre));
+            }
+        }
+        assert!(
+            seen.len() <= 1,
+            "{o:?}, {span_s:e} s over {len:.0} pt, {:?} {:?}: {seen:?}",
+            c.ticks_per_second().parts(),
+            c.origin()
+        );
+    }
+}

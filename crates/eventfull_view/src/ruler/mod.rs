@@ -629,21 +629,29 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let (first, last) = (runs.first()?.lo, runs.last()?.hi);
     let g = st.grid;
     // the wall sample: windows of this span across the boundary of each rung whose period holds at most
-    // CROSSING_SPANS_MAX spans, the longest label of their steps past the prefix they share; what the fit measures
-    // depends on the scale alone, never on where the window sits (TL-64)
+    // CROSSING_SPANS_MAX spans, near both ends of the clock's ticks, where counts that grow (hours since a free
+    // origin, years) are widest; the longest label of their steps past the prefix they share. What the fit measures
+    // depends on the scale, the room and the clock, never on where the window sits (TL-64)
     let span_s = g.seconds(last, first);
     let zero = Instant { sec: 0, sub: 0 };
     let half = g.offset(zero, span_s / 2.0, false);
     let whole = g.offset(zero, span_s, false);
     let beyond = st.ladder.iter().find(|r| r.nominal_s() > span_s * CROSSING_SPANS_MAX);
+    let (clock_lo, clock_hi) = (g.tick(Tick(i64::MIN)), g.tick(Tick(i64::MAX)));
+    #[expect(clippy::cast_precision_loss, reason = "a small count of steps")]
+    let steps = CROSSING_STEPS_MAX as f64 + 2.0;
     let windows: Vec<(Instant, Instant)> = st
         .ladder
         .iter()
         .filter(|r| r.nominal_s() > span_s && r.nominal_s() <= span_s * CROSSING_SPANS_MAX)
-        .map(|r| {
+        .flat_map(|r| {
+            let back = g.offset(zero, r.nominal_s() * steps + span_s, false);
+            [g.add(clock_lo, back), g.sub(clock_hi, back)].map(|a| (*r, a))
+        })
+        .map(|(r, a)| {
             // a boundary of this rung that is none of the first rung past the range: a longer one is crossed in
-            // so few places that sampling it would hang on where the window sits
-            let mut b = r.floor(first, st.origin, g);
+            // so few places that sampling it would hang on where it is
+            let mut b = r.floor(a, st.origin, g);
             for _ in 0..CROSSING_STEPS_MAX {
                 if beyond.is_none_or(|x| x.floor(b, st.origin, g) != b) {
                     break;
@@ -657,7 +665,11 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let sample = |l: &Level| -> Option<String> {
         if let Some(w) = spec.wall {
             let mut longest: Option<String> = None;
-            for (from, to) in windows.iter().copied().chain([(first, last)].into_iter().filter(|_| windows.is_empty())) {
+            for (from, to) in windows.iter().copied().chain(
+                [(clock_lo, g.add(clock_lo, whole)), (g.sub(clock_hi, whole), clock_hi)]
+                    .into_iter()
+                    .filter(|_| windows.is_empty()),
+            ) {
                 let s0 = st.first(l.rung, from);
                 let s1 = l.rung.floor(to, st.origin, g).max(s0);
                 let ends = [(spec.text)(s0, l.rung)?, (spec.text)(s1, l.rung)?];
