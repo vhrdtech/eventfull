@@ -14,6 +14,8 @@
 //! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
 //! a saved snapshot.
 
+#![warn(missing_docs)]
+
 mod command;
 mod context;
 mod intent;

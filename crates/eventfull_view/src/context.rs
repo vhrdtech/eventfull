@@ -28,6 +28,7 @@ pub struct Shared {
     pub cursor: Option<Tick>,
     /// The item under the pointer in any linked view.
     pub hover: Option<Hover>,
+    /// The selected items and range.
     pub selection: Selection,
     /// The window unpinned views show; none until a view or the host sets one.
     pub window: Option<Window>,
@@ -36,6 +37,10 @@ pub struct Shared {
 /// A shared, versioned [Shared] on one reference clock; clones point at the same state.
 ///
 /// Each change that alters the state raises [ViewContext::version] by one, so a view repaints only when it moved.
+///
+/// It is `Send` and `Sync`: views on several threads, the host and agents may share clones. Every call takes one
+/// lock for its own duration only; [ViewContext::update] runs the caller's closure under that lock, so the closure
+/// must not call this context (or a clone of it), or the thread deadlocks.
 #[derive(Debug, Clone)]
 pub struct ViewContext {
     clock: ClockKey,
@@ -74,6 +79,8 @@ impl ViewContext {
 
     /// Changes the state by `f`, as the host or an agent does; refuses a window on another clock, changing nothing.
     /// Returns the version after.
+    ///
+    /// `f` runs under the context's lock: it must not call this context or a clone of it, which would deadlock.
     pub fn update(&self, f: impl FnOnce(&mut Shared)) -> Result<u64, WindowError> {
         let mut g = self.lock();
         let mut next = g.shared.clone();
@@ -125,3 +132,8 @@ impl ViewContext {
         self.inner.lock().expect("a view context's lock is never held across a panic")
     }
 }
+
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<ViewContext>();
+};

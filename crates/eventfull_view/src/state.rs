@@ -58,7 +58,12 @@ impl Selection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
     /// The context counts another clock than the view's reference clock.
-    ClockMismatch { view: ClockKey, context: ClockKey },
+    ClockMismatch {
+        /// The view's reference clock.
+        view: ClockKey,
+        /// The context's clock.
+        context: ClockKey,
+    },
 }
 
 impl fmt::Display for LinkError {

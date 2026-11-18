@@ -13,20 +13,30 @@ use crate::window::WindowError;
 /// The kind of one argument of a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgKind {
+    /// A tick of the view's reference clock.
     Tick,
+    /// A track by identity.
     Track,
+    /// Free text.
     Text,
+    /// On or off.
     Bool,
+    /// A group key.
     Group,
 }
 
 /// One argument value, as a palette or a script passes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandArg {
+    /// A tick of the view's reference clock.
     Tick(Tick),
+    /// A track by identity.
     Track(TrackId),
+    /// Free text.
     Text(String),
+    /// On or off.
     Bool(bool),
+    /// A group key.
     Group(GroupKeyOwned),
 }
 
@@ -136,7 +146,9 @@ commands! {
 /// Which way to step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
+    /// Toward later time.
     Forward,
+    /// Toward earlier time.
     Backward,
 }
 
@@ -159,6 +171,7 @@ pub enum CommandError {
     UnknownId(String),
     /// The arguments do not match the command's [CommandSpec].
     Arguments {
+        /// The command's id.
         id: &'static str,
     },
     /// Nothing to fit: no data.
@@ -169,6 +182,7 @@ pub enum CommandError {
     NoItem,
     /// An empty pattern, which every row would match.
     EmptyPattern,
+    /// The view refused the window the command asked for.
     Window(WindowError),
 }
 

@@ -16,26 +16,36 @@ use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 pub enum EditIntent {
     /// A new marker at the anchor's place.
     CreateMarker {
+        /// Where it sits.
         anchor: AnchorOwned,
+        /// Its name, colour, note and kind.
         marker: MarkerOwned,
     },
     /// A new label on the anchor's place or item.
     Label {
+        /// What it labels.
         anchor: AnchorOwned,
+        /// Its text.
         label: LabelOwned,
     },
-    /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock. It no longer sits on an exact derived
-    /// item, so the anchor's `item` and `field` are dropped; its track stays.
+    /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock.
+    /// It no longer sits on an exact derived item, so the anchor's `item` and `field` are dropped; its track stays.
     Move {
+        /// The item as it is now.
         item: UserItemOwned,
+        /// Where it goes.
         to: Place,
     },
     /// A span item given a new span on its anchor's clock.
     Resize {
+        /// The item as it is now.
         item: UserItemOwned,
+        /// Its new span.
         span: TickSpan,
     },
+    /// A user item deleted.
     Delete {
+        /// The item as it is now, kept in the inverse.
         item: UserItemOwned,
     },
 }
@@ -43,8 +53,11 @@ pub enum EditIntent {
 /// What the store's session gives a new op: its id, Lamport clock and wall time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpStamp {
+    /// The op's id, from the session.
     pub id: OpId,
+    /// The Lamport clock that orders ops across actors.
     pub lamport: u64,
+    /// Wall time when the op was made.
     pub wall: Tick,
 }
 

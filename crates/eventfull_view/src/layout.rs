@@ -41,18 +41,22 @@ pub struct SavedWindow {
 /// One row's settings, by the identity of its track.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
 pub struct RowDef {
+    /// The track the row shows.
     pub track: TrackId,
     /// Size across the time axis in points; none is the widget's default.
     pub across_px: Option<u16>,
+    /// Left out of the rows and listed among the hidden.
     pub hidden: bool,
-    /// Kept at the top of its lane group, out of any group.
+    /// Kept at the start of its lane group, out of any group.
     pub pinned: bool,
 }
 
 /// A group a person made: a name and its members.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
 pub struct GroupDef<'i> {
+    /// The name it shows and is keyed by.
     pub name: &'i str,
+    /// The tracks in it, in the order made.
     pub members: RefVec<'i, TrackId>,
 }
 
@@ -61,9 +65,12 @@ pub struct GroupDef<'i> {
 pub enum GroupKey<'i> {
     /// The readable path segments every member's path starts with.
     Path {
+        /// The segments, outermost first.
         segments: RefVec<'i, &'i str>,
     },
+    /// A group a person made.
     User {
+        /// Its name.
         name: &'i str,
     },
 }
@@ -71,7 +78,9 @@ pub enum GroupKey<'i> {
 /// Named layouts of one capture or project, one of them in use.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Layouts<'i> {
+    /// The name of the layout in use.
     pub active: &'i str,
+    /// Every layout, names unique.
     pub layouts: RefVec<'i, Layout<'i>>,
 }
 

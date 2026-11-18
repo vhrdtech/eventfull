@@ -133,7 +133,12 @@ pub enum WindowError {
     /// A span or a zoom factor that is not above zero.
     NotPositive,
     /// A window or tick on another clock than the view's reference clock.
-    ClockMismatch { expected: ClockKey, got: ClockKey },
+    ClockMismatch {
+        /// The view's reference clock.
+        expected: ClockKey,
+        /// The clock given.
+        got: ClockKey,
+    },
     /// A tick past what `i64` holds.
     Overflow,
     /// A span too short for f64 to tell the window's end from its start, so far from the anchor.

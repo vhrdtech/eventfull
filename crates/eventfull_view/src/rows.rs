@@ -14,6 +14,7 @@ use crate::layout::{GroupKeyOwned, LayoutOwned, RowDef};
 /// What the rows are made from: one track's identity, readable path and clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackInfo {
+    /// The track's identity.
     pub id: TrackId,
     /// Readable segments of the track's name path (`link[1]`, `rx`, `frames`); the last names the track.
     pub path: Vec<String>,
@@ -24,16 +25,22 @@ pub struct TrackInfo {
 /// One line of a lane: a group header or a track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
+    /// A group header.
     Group {
+        /// Which group, for folding.
         key: GroupKeyOwned,
+        /// The name shown.
         label: String,
         /// Groups around this one.
         depth: u8,
+        /// Whether it is folded: then its members show as one summary row.
         collapsed: bool,
         /// Every track inside, at any depth, for a folded group's summary row (TRK-11).
         members: Vec<TrackId>,
     },
+    /// A track's row.
     Track {
+        /// The track it shows.
         track: TrackId,
         /// Groups around this row.
         depth: u8,
@@ -49,8 +56,9 @@ pub struct Lane {
     pub clock: ClockKey,
     /// Whether this is the main lane, on the view's axis.
     pub main: bool,
-    /// Pinned rows, kept at the top of the lane.
+    /// Pinned rows, kept at the start of the lane.
     pub pinned: Vec<Entry>,
+    /// The other rows and group headers, in order.
     pub entries: Vec<Entry>,
 }
 
