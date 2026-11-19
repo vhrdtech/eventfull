@@ -7,8 +7,10 @@
 //! and renames it into place, which is atomic: a folder under its final name is always whole, ending with its
 //! [COMPLETE] mark. A process that loses the race to rename removes its own copy and opens the winner's. Nothing is
 //! kept per process, so nothing leaks: the cache holds one folder per run asked for. On its first use a process
-//! removes the folders of other generations and versions, and temporary siblings older than [TEMP_STALE_S] (left
-//! by a process killed while writing); an error doing so is returned, never dropped.
+//! marks its generation's folder as in use (the time of its [LAST_USED] file) and removes the folders of other
+//! generations and versions not used for [GENERATION_STALE_S], so sessions and gates on other versions keep theirs
+//! while they run, and temporary siblings older than [TEMP_STALE_S] (left by a process killed while writing); an
+//! error doing so is returned, never dropped.
 
 use std::fs;
 use std::io;
@@ -28,6 +30,10 @@ pub const CACHE_DIR: &str = "eventfull-samples";
 pub const COMPLETE: &str = "COMPLETE";
 /// A temporary sibling this old is left by a process that ended while writing, in seconds.
 pub const TEMP_STALE_S: u64 = 3600;
+/// A generation's folder whose [LAST_USED] mark is this old is no longer used by any process, in seconds: a day.
+pub const GENERATION_STALE_S: u64 = 86_400;
+/// The file in a generation's folder whose modification time is when a process last began to use it.
+pub const LAST_USED: &str = "LAST-USED";
 /// The start of a temporary sibling's name.
 const TEMP_PREFIX: &str = ".tmp-";
 
@@ -137,31 +143,61 @@ pub fn run_dir(dir: &Path) -> Result<RunDir, SampleError> {
 fn prune_once(generation: &Path) -> Result<(), SampleError> {
     static PRUNED: OnceLock<Result<(), String>> = OnceLock::new();
     PRUNED
-        .get_or_init(|| prune(generation, Duration::from_secs(TEMP_STALE_S)).map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            mark_used(generation)
+                .and_then(|()| prune(generation, Duration::from_secs(TEMP_STALE_S), Duration::from_secs(GENERATION_STALE_S)))
+                .map_err(|e| e.to_string())
+        })
         .clone()
         .map_err(|e| SampleError::Io(io::Error::other(format!("pruning the sample cache: {e}"))))
 }
 
-/// Removes the folders beside `generation` (other generations and versions) and the temporary siblings in it older
-/// than `stale`.
-pub fn prune(generation: &Path, stale: Duration) -> io::Result<()> {
+/// Marks `generation`'s folder as used now: its [LAST_USED] file's time.
+pub fn mark_used(generation: &Path) -> io::Result<()> {
+    fs::File::create(generation.join(LAST_USED))?.set_modified(SystemTime::now())
+}
+
+/// When `dir`, a generation's folder, was last used: its [LAST_USED] mark's time, or the folder's own without one.
+fn last_used(dir: &Path) -> io::Result<SystemTime> {
+    match fs::metadata(dir.join(LAST_USED)) {
+        Ok(m) => m.modified(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::metadata(dir)?.modified(),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the folders beside `generation` (other generations and versions) not used for `generation_stale`, and the
+/// temporary siblings in it older than `temp_stale`. A folder in use by a process of another version stays.
+pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration) -> io::Result<()> {
     let Some(root) = generation.parent() else { return Ok(()) };
+    let now = SystemTime::now();
+    let older = |t: SystemTime, age: Duration| now.duration_since(t).is_ok_and(|a| a > age);
     for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if entry.path() != generation {
-            remove(&entry.path()).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.path().display())))?;
+        let path = entry?.path();
+        if path == generation || !path.is_dir() {
+            continue;
+        }
+        match last_used(&path) {
+            Ok(t) if older(t, generation_stale) => remove(&path).map_err(|e| at(&path, e))?,
+            Ok(_) => {}
+            // removed by another process meanwhile
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(at(&path, e)),
         }
     }
-    let now = SystemTime::now();
     for entry in fs::read_dir(generation)? {
         let entry = entry?;
         let temp = entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX));
-        let age = entry.metadata()?.modified().ok().and_then(|m| now.duration_since(m).ok());
-        if temp && age.is_some_and(|a| a > stale) {
-            remove(&entry.path()).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.path().display())))?;
+        if temp && entry.metadata()?.modified().is_ok_and(|t| older(t, temp_stale)) {
+            remove(&entry.path()).map_err(|e| at(&entry.path(), e))?;
         }
     }
     Ok(())
+}
+
+/// Error `e` naming `path`.
+fn at(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 /// Removes `path`, a folder or a file; one gone already is no error (another process pruned it first).

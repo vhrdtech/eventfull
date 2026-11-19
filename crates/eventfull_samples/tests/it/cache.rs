@@ -85,11 +85,14 @@ fn result(child: Child) -> (String, String) {
     (field("FOLDER "), field("DIGEST "))
 }
 
-/// Every entry under `dir` with its size and modification time.
+/// Every entry under `dir` with its size and modification time, the generations' use marks left out.
 fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).expect("a folder") {
         let p = e.expect("an entry").path();
+        if p.file_name().is_some_and(|n| n == cache::LAST_USED) {
+            continue;
+        }
         let m = std::fs::metadata(&p).expect("metadata");
         out.push((p.clone(), m.len(), m.modified().expect("a time")));
         if m.is_dir() {
@@ -98,6 +101,15 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     }
     out.sort();
     out
+}
+
+/// The names in generation folder `dir`, runs and temporary siblings, its use mark left out.
+fn runs(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("the cache")
+        .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n != cache::LAST_USED)
+        .collect()
 }
 
 /// The generation folder under `tmp`.
@@ -114,10 +126,7 @@ fn racing_processes_share_one_run_and_a_later_one_writes_nothing() {
     let (a, b) = (spawn(tmp.path(), "write"), spawn(tmp.path(), "write"));
     let (a, b) = (result(a), result(b));
     assert_eq!(a, b, "one folder, the same bytes");
-    let entries: Vec<_> = std::fs::read_dir(generation(tmp.path()))
-        .expect("the cache")
-        .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
-        .collect();
+    let entries = runs(&generation(tmp.path()));
     assert_eq!(entries, [key().folder_name()], "one folder and no temporary one left");
     let before = listing(tmp.path());
     let c = result(spawn(tmp.path(), "write"));
@@ -142,10 +151,7 @@ fn a_write_killed_halfway_is_never_used() {
     let generation = generation(tmp.path());
     let target = generation.join(key().folder_name());
     assert!(!target.exists(), "no folder under the final name");
-    let names: Vec<String> = std::fs::read_dir(&generation)
-        .expect("the cache")
-        .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
-        .collect();
+    let names = runs(&generation);
     assert_eq!(names.len(), 1, "one entry: {names:?}");
     assert!(names.iter().all(|n| n.starts_with(".tmp-")), "only the temporary sibling: {names:?}");
     let (folder, digest) = result(spawn(tmp.path(), "write"));
@@ -167,15 +173,28 @@ fn a_folder_without_its_mark_is_replaced() {
     assert_eq!(std::fs::read(target.join("part0")).expect("a file").len(), FILE_BYTES, "written whole");
 }
 
-/// The first use removes folders of other generations and versions; a recent temporary sibling stays.
+/// A generation folder of another version marked as used `age` ago, holding a run.
+fn other_generation(tmp: &Path, name: &str, age: std::time::Duration) -> PathBuf {
+    let dir = tmp.join(cache::CACHE_DIR).join(name);
+    std::fs::create_dir_all(dir.join("frame4_phase-0000000000000000")).expect("a folder");
+    let mark = std::fs::File::create(dir.join(cache::LAST_USED)).expect("a mark");
+    mark.set_modified(std::time::SystemTime::now() - age).expect("the mark's time");
+    dir
+}
+
+/// The first use marks this generation as used and removes another generation only when its mark is older than
+/// [cache::GENERATION_STALE_S]: one a process of another version uses now stays; a recent temporary sibling stays.
 #[test]
-fn other_generations_are_removed_at_first_use() {
+fn other_generations_are_removed_only_when_unused() {
     let tmp = tempfile::tempdir().expect("a folder");
-    let old = tmp.path().join(cache::CACHE_DIR).join("g0-v0.0.0");
-    std::fs::create_dir_all(old.join("frame4_phase-0000000000000000")).expect("a folder");
+    let day = std::time::Duration::from_secs(cache::GENERATION_STALE_S);
+    let unused = other_generation(tmp.path(), "g0-v0.0.0", day * 2);
+    let in_use = other_generation(tmp.path(), "g1-v0.0.1", std::time::Duration::from_secs(60));
     let fresh = generation(tmp.path()).join(".tmp-cache-test-0000000000000007-x");
     std::fs::create_dir_all(&fresh).expect("a folder");
     result(spawn(tmp.path(), "write"));
-    assert!(!old.exists(), "another generation removed");
+    assert!(!unused.exists(), "a generation unused for two days is removed");
+    assert!(in_use.join("frame4_phase-0000000000000000").exists(), "a generation in use stays whole");
     assert!(fresh.exists(), "a recent temporary sibling stays: a live writer's");
+    assert!(generation(tmp.path()).join(cache::LAST_USED).is_file(), "this generation is marked as used");
 }
