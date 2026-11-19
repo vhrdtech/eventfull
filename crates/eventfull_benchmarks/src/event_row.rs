@@ -1,10 +1,10 @@
-//! The event row's layout, timed: what a frame pays to lay out a 2000 point row of a 10 M event track read through
-//! the store (E3, budget 2 ms).
+//! The event row's layout, timed: what a frame pays to lay out a 2000 point row of an event track read through the
+//! store (E3, budget 2 ms), in every regime of items per point.
 //!
 //! The track is a busy CAN bus (`eventfull_datagen::can::busy`): bursts every 2 ms of about 12 frames, a CRC error
-//! in 20 000. Windows: the whole run, then zooms by 100 down to single frames, each at a random start of a fixed
-//! seed, both orientations, each group glyph; the median and the slowest of [FRAMES] layouts, and the segments
-//! read. Labels are on and their widths are 6.5 points a character, so no font is involved; the decoder reads each
+//! in 20 000; [EVENTS_DEFAULT] of them, so the window of the densest case fits. Windows: [ITEMS_PER_PX] items a
+//! point, from single frames to whole summary blocks, each at a random start of a fixed seed, both orientations, each
+//! group glyph; the median and the slowest of [FRAMES] layouts, and the segments read. Labels are on and their widths are 6.5 points a character, so no font is involved; the decoder reads each
 //! labelled frame's payload, as the widget's does.
 
 use std::time::Instant;
@@ -18,8 +18,8 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Items in the track unless the command line asks for another count.
-const EVENTS_DEFAULT: usize = 10_000_000;
+/// Items in the track unless the command line asks for another count: the densest case's window and a margin.
+const EVENTS_DEFAULT: usize = 120_000_000;
 /// The row's length, in points.
 const ROW_PX: f64 = 2000.0;
 /// Layouts timed per case, at most.
@@ -30,10 +30,9 @@ const FRAMES_MIN: usize = 5;
 const CASE_S_MAX: f64 = 1.0;
 /// The frame budget of a layout, in milliseconds.
 const BUDGET_MS: f64 = 2.0;
-/// Each window is this many times shorter than the one before.
-const ZOOM_STEP: f64 = 100.0;
-/// Windows timed: the whole run and this many zooms in.
-const ZOOMS: i32 = 4;
+/// The windows timed, by the items they hold per point of the row: single items, merged items, a leaf block of 2048
+/// items a point and the summaries above it.
+const ITEMS_PER_PX: [f64; 7] = [1.0, 10.0, 100.0, 500.0, 2000.0, 5000.0, 50_000.0];
 
 /// The median and the slowest of [FRAMES] runs of `f`, fewer past [CASE_S_MAX], in milliseconds.
 fn time(mut f: impl FnMut()) -> (f64, f64) {
@@ -71,15 +70,22 @@ pub fn run(events: Option<usize>) -> Res<()> {
     let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let mut worst: f64 = 0.0;
-    for z in 0..=ZOOMS {
-        let span_s = end_s / ZOOM_STEP.powi(z);
-        let start_s = if z == 0 { 0.0 } else { r.unit() * (end_s - span_s) };
+    println!("items/pt      window      items  store | horizontal A B C | vertical A B C");
+    for per_px in ITEMS_PER_PX {
+        let want = per_px * ROW_PX;
+        if want > run.len() as f64 {
+            println!("{per_px:>9.0}  skipped: needs {want:.0} items, the track holds {}", run.len());
+            continue;
+        }
+        let span_s = end_s * want / run.len() as f64;
+        let start_s = r.unit() * (end_s - span_s);
         let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
-        let mut line = format!("{span_s:>12.6} s");
         // the store's segments at a point's window alone: what the row's reads cost at least
         let t0 = (start_s * 1e9) as i64;
         let range = TickSpan::new(Tick(t0), Tick(t0 + (span_s * 1e9) as i64)).ok_or("an empty window")?;
+        let items = reads.lower_bound(range.end().0)? - reads.lower_bound(t0)?;
+        let mut line = format!("{per_px:>9.0}  {span_s:>10.4} s  {items:>9}");
         let window = (span_s * 1e9 / ROW_PX) as u64;
         let mut n = 0;
         let (median, slowest) = time(|| {
@@ -111,7 +117,6 @@ pub fn run(events: Option<usize>) -> Res<()> {
         }
         println!("{line}");
     }
-    println!("columns: the store's segments alone, then the row horizontal A B C, vertical A B C");
     println!("worst median {worst:.3} ms against a budget of {BUDGET_MS} ms");
     Ok(())
 }

@@ -10,7 +10,7 @@ cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- ruler
-cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
+TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
 cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- simd
@@ -41,6 +41,27 @@ single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant
 bytes almost for free, so `dd` of zeros is no measure of it; the plain-write rows use random bytes for that reason.
 With one piece and no sync until the finish, the pushes take 2.1 s for 2 GiB and the final sync takes 10 s.
+
+`event-row [EVENTS]` times the event row's layout (eventfull_view, frame 2's glyphs) on a 2000 point row of a busy
+CAN bus, 120 M frames by default, against a budget of 2 ms. Windows hold 1, 10, 100, 500, 2000, 5000 and 50 000
+frames a point, so every regime of the store's segments is timed: single items, merged items, leaf blocks read from
+their chunks, and summaries. The run is written in a temporary folder: give `TMPDIR` a folder on disk, never
+`/tmp` (about 200 s to write).
+
+Measured on build-1, 19 Nov 2026, median ms of the store's segments alone and of the row (horizontal histogram):
+
+| Items a point | Window | Store | Row |
+|---|---|---|---|
+| 1 | 1.06 s | 1.97 | 2.29 |
+| 10 | 10.6 s | 0.71 | 0.92 |
+| 100 | 106 s | 5.75 | 6.81 |
+| 500 | 530 s | 11.3 | 11.8 |
+| 2000 | 2122 s | 76.5 | 76.2 |
+| 5000 | 5304 s | 2.03 | 2.50 |
+| 50 000 | 53 045 s | 3.73 | 4.08 |
+
+The row adds about 0.3 to 1 ms to the store's read. Between a leaf block a point and single items the store reads
+every chunk of the window (TL-65).
 
 `ruler` times the time ruler's layout (eventfull_view, frame 12) per frame: each style in both orientations at the
 five zooms of frame 12 on a 2000 point ruler, and a true-time window over 100 000 idle and data stretches, against a

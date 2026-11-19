@@ -916,12 +916,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the length, and the sample is the longest label of windows across the boundaries of every rung up to
   `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
   (`the_labelled_level_holds_while_panning`).
-- ✅ **TL-65 event-row-cost**: an event row of 10 M items holds its 2 ms budget for 2000 points at every zoom
-  (`eventfull_benchmarks event-row`, 19 Nov 2026: worst median 1.65 ms, the whole run 1.3 to 1.4 ms, 1/100 of it 1.3
-  to 1.7 ms; 18 Nov: 1.3 to 1.5 s). A frame makes one segments read and finds errors from the groups' flags. The
-  store's overview segments read no chunk zoomed out: whole blocks of `LEAF_ITEMS` or more, the end ones clipped to
-  the row and counted whole, their count marked "~" (`GroupMark::beyond`); a chunk known from its directory alone is
-  hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`).
+- 🐛 **TL-65 event-row-cost**: an event row misses its 2 ms budget for 2000 points between about 100 and 2000 items
+  a point (`eventfull_benchmarks event-row`, 19 Nov 2026, 120 M frames: 6.8 ms at 100, 11.8 ms at 500, 76 ms at
+  2000; 0.9 to 2.5 ms at 1, 10 and 5000; 4.1 ms at 50 000). The store's segments read alone takes nearly all of
+  it: there it reads every chunk of the window. The row makes one segments read a frame and finds errors from the
+  groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more, the
+  end ones clipped to the row and counted whole, their count marked "~" (`GroupMark::beyond`); a chunk known from
+  its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
