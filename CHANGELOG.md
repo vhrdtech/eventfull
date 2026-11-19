@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.40] - 2026-11-19
+
 ### Added
 
 - `RunWriter::open_input` and `InputReader`: a run reads its inputs by ordinal, up to their final items by default (CORE-87).
