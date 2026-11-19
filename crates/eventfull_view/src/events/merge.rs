@@ -23,6 +23,8 @@ pub(super) struct Merged {
     pub(super) flags: u32,
     /// Whether every segment taken in said its flags: a chunk known from its directory alone does not.
     flags_known: bool,
+    /// Chunks of its items no read has checked ([Segment::Group]'s `unread`).
+    unread: u32,
     /// The indices of the row's segments it took in, first to last; those of the other pass among them are not its.
     pub(super) leaves: Range<usize>,
     /// The ordinal of an item alone.
@@ -56,6 +58,10 @@ impl Merged {
             count: if error && single.is_none() { 0 } else { s.count() },
             flags: s.flags().unwrap_or(0),
             flags_known: s.flags().is_some(),
+            unread: match s {
+                Segment::Single { .. } => 0,
+                Segment::Group { unread, .. } | Segment::Entries { unread, .. } => *unread,
+            },
             leaves: at..at + 1,
             single,
             // a store group holding an error also holds normal items: its errors are not counted
@@ -79,6 +85,7 @@ impl Merged {
         self.count += n.count;
         self.flags |= n.flags;
         self.flags_known &= n.flags_known;
+        self.unread = self.unread.saturating_add(n.unread);
         self.leaves.end = n.leaves.end;
         self.single = None;
         self.exact &= n.exact;
@@ -219,6 +226,7 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
         count: m.count,
         flags: m.flags,
         flags_known: m.flags_known,
+        unread: m.unread,
         severity,
         category: if m.single.is_some() { category } else { None },
         glyph,

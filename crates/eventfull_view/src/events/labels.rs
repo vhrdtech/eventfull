@@ -5,7 +5,7 @@
 use crate::axis::Orientation;
 use crate::digits::group_digits;
 
-use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
+use super::{COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
 
 /// `n` in thousands or millions: "23k", "~2.3k"; `~` when rounded; `None` under 1000.
 #[expect(clippy::cast_precision_loss, reason = "a short count, marked ~ when rounded")]
@@ -34,8 +34,9 @@ pub fn count_texts(count: u64) -> Vec<String> {
 }
 
 /// A group's count texts, longest first, marked: "~" when the count holds items outside the window ("~×290 857");
-/// "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?").
-pub fn group_texts(count: u64, beyond: bool, flags_known: bool) -> Vec<String> {
+/// "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"),
+/// "unchecked" when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
+pub fn group_texts(count: u64, beyond: bool, checked: Checked) -> Vec<String> {
     let mut v = count_texts(count);
     if beyond {
         for t in &mut v {
@@ -44,11 +45,13 @@ pub fn group_texts(count: u64, beyond: bool, flags_known: bool) -> Vec<String> {
             }
         }
     }
-    if flags_known {
-        return v;
-    }
+    let why = match checked {
+        Checked::Read => return v,
+        Checked::Unchecked => "unchecked",
+        Checked::FlagsUnread => "flags unread",
+    };
     let mut out = Vec::with_capacity(v.len() + 2);
-    out.extend(v.first().map(|t| format!("{t} \u{b7} flags unread")));
+    out.extend(v.first().map(|t| format!("{t} \u{b7} {why}")));
     out.extend(v.iter().map(|t| format!("{t} ?")));
     out.push("?".to_owned());
     out
@@ -220,7 +223,7 @@ fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<S
         Glyph::Group(g) if m.severity == Severity::Error => {
             (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
         }
-        Glyph::Group(g) => (group_texts(m.count, g.beyond, m.flags_known), LabelKind::Count),
+        Glyph::Group(g) => (group_texts(m.count, g.beyond, m.checked()), LabelKind::Count),
         _ if room() => ((input.look)(m.ordinals.start, m.flags), LabelKind::Item),
         _ => (Vec::new(), LabelKind::Item),
     }

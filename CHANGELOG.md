@@ -35,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An event group's histogram bars use the fixed log scale of counts, so a pan never changes them (TL-42).
 - An event row past its read bound still marks its errors, from one summary per block of items (TL-42).
 - An event group cut by the row's edge merges whole, keeping its count, marked "~", while panning (TL-42).
+- An event group counted from chunks no read checked is hatched and labelled "unchecked"; `Mark::unread`, `Checked` (TL-65).
 
 ## [0.12.31] - 2026-11-19
 

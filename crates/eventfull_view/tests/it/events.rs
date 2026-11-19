@@ -7,8 +7,8 @@ use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NA
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, CategoryBits, CountScale, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, LabelKind,
-    Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
+    self, CategoryBits, Checked, CountScale, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
+    LabelKind, Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -125,14 +125,14 @@ fn count_label_texts() {
     assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
     assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
     assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
-    assert_eq!(group_texts(23_430, false, true), count_texts(23_430), "a count of the window");
+    assert_eq!(group_texts(23_430, false, Checked::Read), count_texts(23_430), "a count of the window");
     assert_eq!(
-        group_texts(290_857, true, true),
+        group_texts(290_857, true, Checked::Read),
         ["~×290\u{202F}857", "~290\u{202F}857", "~291k"],
         "a whole block reaching past the window"
     );
     assert_eq!(
-        group_texts(4_096, false, false),
+        group_texts(4_096, false, Checked::FlagsUnread),
         [
             "×4\u{202F}096 \u{b7} flags unread",
             "×4\u{202F}096 ?",
@@ -141,6 +141,17 @@ fn count_label_texts() {
             "?"
         ],
         "a chunk whose flags were not read"
+    );
+    assert_eq!(
+        group_texts(4_096, false, Checked::Unchecked),
+        [
+            "×4\u{202F}096 \u{b7} unchecked",
+            "×4\u{202F}096 ?",
+            "4\u{202F}096 ?",
+            "~4.1k ?",
+            "?"
+        ],
+        "a count from chunks no read has checked"
     );
 }
 
@@ -653,7 +664,7 @@ fn zoomed_out_end_blocks_are_clipped_and_counted_whole() {
         for m in r.marks.iter().filter(|m| matches!(&m.glyph, Glyph::Group(g) if g.beyond)) {
             let bare: Vec<String> = count_texts(m.count).into_iter().filter(|t| !t.starts_with('~')).collect();
             assert!(!r.labels.iter().any(|l| bare.contains(&l.text)), "{at}: {m:?}");
-            let texts = group_texts(m.count, true, m.flags_known);
+            let texts = group_texts(m.count, true, m.checked());
             marked += r.labels.iter().filter(|l| texts.contains(&l.text)).count();
         }
         assert!(counted >= starting, "{at}: {counted} counted, {starting} start in view");
@@ -757,4 +768,38 @@ fn group_heights_rise_at_every_decade() {
         }
         assert_eq!(events::level(scale.full_count() * 100, scale), 1.0, "{scale:?}: held at the top");
     }
+}
+
+/// Zoomed out on a reader that has read nothing, the store counts whole blocks from its item tree without checking
+/// their chunks: such a group says so, drawn as unknown and labelled "unchecked" or "?", never as a verified count.
+#[test]
+fn a_count_from_unchecked_chunks_is_marked() {
+    let run = busy();
+    let (t0, t1) = extent(run);
+    let reader = run.reopen().expect("a new reader");
+    let reads = reader.event_reads(run.track()).expect("reads");
+    let a = axis(run.clock(), t0, t1 - t0, PANEL_PX);
+    let flags = can();
+    let look = |_: u64, _: u32| Vec::new();
+    let input = EventRowInput {
+        axis: &a,
+        clock: run.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: ROW_PX,
+        flags: &flags,
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: true,
+        width: &width,
+        line_px: LINE_PX,
+        look: &look,
+    };
+    let r = events::layout(&reads, &input).expect("a row");
+    let unchecked: Vec<&Mark> = r.marks.iter().filter(|m| m.unread > 0).collect();
+    assert!(!unchecked.is_empty(), "the whole run on a new reader is counted from its tree:\n{}", show(&r));
+    for m in &unchecked {
+        assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{m:?}");
+    }
+    let labelled: Vec<&str> = r.labels.iter().filter(|l| l.kind == LabelKind::Count).map(|l| l.text.as_str()).collect();
+    assert!(labelled.iter().any(|t| t.ends_with('?') || t.ends_with("unchecked")), "{labelled:?}");
 }

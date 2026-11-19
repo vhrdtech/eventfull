@@ -6,7 +6,7 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 use eventfull_view::Orientation;
-use eventfull_view::events::{BIN_PX, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
+use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
 
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Colors, Theme};
@@ -137,8 +137,9 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
     if m.severity == Severity::Warning {
         painter.rect_filled(f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), CornerRadius::ZERO, theme.colors.warn);
     }
-    // items whose flags were not read may hold errors: hatched as unknown, as the row past its read bound is
-    if !m.flags_known {
+    // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
+    // hatched as unknown, as the row past its read bound is
+    if m.checked() != Checked::Read {
         hatch(painter, r, theme.colors.ink4);
         painter.rect_stroke(
             r,

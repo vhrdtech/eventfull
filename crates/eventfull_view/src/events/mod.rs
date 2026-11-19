@@ -338,12 +338,39 @@ pub struct Mark {
     /// Whether every item's flags are known: a chunk the store gives from its directory alone, unread
     /// ([eventfull_store::Segment::Entries]), has none, and is drawn without them.
     pub flags_known: bool,
+    /// Chunks of its items no read has checked: their count and flags come from the stored item tree, unverified
+    /// ([eventfull_store::EventSummary::unread]). Drawn as unknown, as unread flags are.
+    pub unread: u32,
     /// The worst of them.
     pub severity: Severity,
     /// The colour category its flags hold ([FlagTable::with_category]), for an item alone.
     pub category: Option<u8>,
     /// What is drawn.
     pub glyph: Glyph,
+}
+
+/// How far a mark's items were read: what its glyph and label say of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Checked {
+    /// Every item read and checked.
+    Read,
+    /// Flags known, but some chunks counted from the stored item tree with no read having checked them.
+    Unchecked,
+    /// Some items' flags unknown: a chunk known from its directory alone.
+    FlagsUnread,
+}
+
+impl Mark {
+    /// How far its items were read.
+    pub fn checked(&self) -> Checked {
+        if !self.flags_known {
+            Checked::FlagsUnread
+        } else if self.unread > 0 {
+            Checked::Unchecked
+        } else {
+            Checked::Read
+        }
+    }
 }
 
 /// What a label names.

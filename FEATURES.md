@@ -927,7 +927,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   (P2555#19nov-0709), warm at 2000 a point it takes 57 ms, 4 M items in the window. The row makes one segments read a frame and finds errors from the
   groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more, the
   end ones clipped to the row and counted whole, their count marked "~" (`GroupMark::beyond`); a chunk known from
-  its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`).
+  its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`),
+  as is a count from chunks no read has checked, "unchecked" (`Mark::unread`, `Mark::checked`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
