@@ -35,25 +35,38 @@ fn holding(h: &H, part: &str, shown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The ruler ladder in both orientations: each text cut with an ellipsis (a clock's name, the prefix the labels leave
-/// out) answers the pointer with its full form, a text that was not there before and holds what it shows.
+/// The ruler ladder and the event and series lane pages, in both orientations: each text cut with an ellipsis (a
+/// clock's name, the prefix the labels leave out) lies clear of the ruler style switch and answers the pointer with
+/// its full form, a text that was not there before and holds what it shows.
 #[test]
 fn every_cut_text_on_the_rulers_shows_its_full_form() {
-    for o in Orientation::ALL {
-        let mut h = page("Ruler", o);
-        let found = cuts(&h);
-        assert!(!found.is_empty(), "{o:?}: the heads' prefixes end in an ellipsis");
-        for (shown, rect) in found {
-            let part = shown.trim_end_matches('\u{2026}').trim_end();
-            // the pointer off every text first, so no tooltip of the last one stays
-            h.hover_at(egui::pos2(2.0, 2.0));
-            h.run_steps(3);
-            let before = holding(&h, part, &shown);
-            h.hover_at(rect.center());
-            // a tooltip shows once the pointer has rested past egui's tooltip delay
-            h.run_steps(TOOLTIP_STEPS);
-            let new: Vec<String> = holding(&h, part, &shown).into_iter().filter(|t| !before.contains(t)).collect();
-            assert!(!new.is_empty(), "{o:?}: hovering {shown:?} shows its full form");
+    for name in ["Ruler", "Event row", "Series row"] {
+        for o in Orientation::ALL {
+            let mut h = page(name, o);
+            let found = cuts(&h);
+            if name == "Ruler" {
+                assert!(!found.is_empty(), "{o:?}: the heads' prefixes end in an ellipsis");
+            }
+            let cells: Vec<Rect> = h.query_all_by_label_contains("ruler style ").map(|n| n.rect()).collect();
+            for (shown, rect) in found {
+                // a text's box holds its line spacing: a point of it may touch a cell
+                for cell in &cells {
+                    assert!(
+                        !rect.shrink(1.0).intersects(*cell),
+                        "{name} {o:?}: {shown:?} at {rect:?} under a switch cell {cell:?}"
+                    );
+                }
+                let part = shown.trim_end_matches('\u{2026}').trim_end();
+                // the pointer off every text first, so no tooltip of the last one stays
+                h.hover_at(egui::pos2(2.0, 2.0));
+                h.run_steps(3);
+                let before = holding(&h, part, &shown);
+                h.hover_at(rect.center());
+                // a tooltip shows once the pointer has rested past egui's tooltip delay
+                h.run_steps(TOOLTIP_STEPS);
+                let new: Vec<String> = holding(&h, part, &shown).into_iter().filter(|t| !before.contains(t)).collect();
+                assert!(!new.is_empty(), "{name} {o:?}: hovering {shown:?} shows its full form");
+            }
         }
     }
 }

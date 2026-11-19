@@ -395,12 +395,21 @@ fn head_cell(
         cuts.push(Cut { rect, shown: name, full: clock.to_owned() });
     }
     y += u(15.0);
+    // the switch at the foot takes the hover there: no text reaches under it
+    let switch_top = head.bottom() - u(17.0);
+    let foot = if switch && at_foot { switch_top - 2.0 } else { head.bottom() };
     if !ruler.prefix.is_empty() {
-        // what every wall label leaves out, with the first of them in full on hover
+        // what every wall label leaves out, with the first of them in full on hover; dropped where it would reach the
+        // switch, as the wall labels name the date and time themselves
         let font = theme.label_bold_font();
         let (pre, _) = cut::fit(painter, &format!("{}{}", ruler.prefix, cut::ELLIPSIS), &font, room);
-        let rect = painter.text(pos2(left, y), Align2::LEFT_CENTER, &pre, font, c.ink);
-        cuts.push(Cut { rect, shown: pre, full: ruler.prefix_full.clone() });
+        let galley = painter.layout_no_wrap(pre.clone(), font, c.ink);
+        if y + galley.size().y / 2.0 <= foot {
+            let at = pos2(left, y - galley.size().y / 2.0);
+            let rect = Rect::from_min_size(at, galley.size());
+            painter.galley(at, galley, c.ink);
+            cuts.push(Cut { rect, shown: pre, full: ruler.prefix_full.clone() });
+        }
     }
     if ruler.style.known() != RulerStyle::Compact {
         let what = match ruler.reference {
@@ -409,14 +418,17 @@ fn head_cell(
             Reference::Pinned => "offset from reference",
         };
         let galley = painter.layout_no_wrap(what.to_owned(), theme.ui_font(), c.ink3);
-        if galley.size().x <= room && head.height() >= u(44.0) {
-            painter.galley(pos2(left, head.bottom() - 6.0 - galley.size().y), galley, c.ink3);
+        let top = foot - 6.0 - galley.size().y;
+        // over the switch at the foot only where it keeps below the prefix
+        let clear = !(switch && at_foot) || top >= y + u(8.0);
+        if galley.size().x <= room && head.height() >= u(44.0) && clear {
+            painter.galley(pos2(left, top), galley, c.ink3);
         }
     }
     let cells = switch.then(|| {
         let cells = switch_cells(head, k);
         let cells = if at_foot {
-            cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), head.bottom() - u(17.0) - r.top())), s))
+            cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), switch_top - r.top())), s))
         } else {
             cells
         };
