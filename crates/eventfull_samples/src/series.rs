@@ -151,7 +151,7 @@ fn series_run<T: Sample + Send + 'static>(
 
 /// A finished run of `stretches` on `clock`, `channels` per sample at `rate_hz`.
 pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
-    series_run(tempfile::tempdir()?, clock, label, (channels, rate_hz), |push| {
+    series_run(crate::scratch()?, clock, label, (channels, rate_hz), |push| {
         for s in stretches {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -162,7 +162,7 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
 /// A finished run of one stretch of `values` from 0 s on `clock`, `channels` per sample at `rate_hz`, each value
 /// worth itself: f32 samples, NaN and infinities kept as written.
 pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[f32]) -> Result<SeriesRun, SampleError> {
-    series_run(tempfile::tempdir()?, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
+    series_run(crate::scratch()?, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
 }
 
 /// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it

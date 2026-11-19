@@ -18,7 +18,7 @@ fn readout(h: &H) -> String {
 
 /// Panel `name`'s status: its window, lanes, level and reads.
 fn status(h: &H, name: &str) -> String {
-    label(h, &format!("{name} · ")).unwrap_or_else(|| panic!("{name}'s status"))
+    label(h, &format!("{name} · ")).unwrap_or_else(|| panic!("{name}'s status; the page: {:?}", label(h, "No sample data")))
 }
 
 fn page(o: Orientation) -> H {
