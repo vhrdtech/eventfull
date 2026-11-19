@@ -10,6 +10,9 @@
 //! [RELATION_SCAN_CHUNKS_MAX] chunks per part, refused past it before a chunk is read, never answered in part. The open
 //! items are scanned; they are at most a chunk and the window.
 //!
+//! A lookup names each item it found as a read does ([ItemName]): an item of a sealed chunk by its
+//! [ItemRef], an open one provisionally, as an item that comes later may still move it.
+//!
 //! A damaged chunk or a value a salvage could not vouch for is [StoreError::Damaged]: an answer is exact or refused.
 //! A chain read in [ReadMode::Salvage](super::ReadMode::Salvage) lists no chunk it could not salvage: its lookups
 //! cover the chunks it holds.
@@ -19,14 +22,15 @@ use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::times::{RelationColumn, StoredRelations};
 use ww_tape::{RelationTarget, TrackDefOwned};
 
 use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, RunReader, StateAt, read_items};
 use crate::error::{CodecError, Refused, StoreError};
-use crate::live::{ChunkCache, ChunkLoc, OpenChunk, RunSnapshot, TrackSnapshot};
+use crate::item_name::{ItemName, ProvisionalItem};
+use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, RunSnapshot, TrackSnapshot};
 use crate::relations::{StoredValues, backfill_def};
 use crate::sources::PieceSources;
 
@@ -130,13 +134,14 @@ pub struct Scanned {
     pub items: u64,
 }
 
-/// The items a lookup by relation value found.
+/// The items a lookup by relation value found: an item of a sealed chunk by its [ItemRef](eventfull_core::ItemRef),
+/// an open one provisionally ([ItemName]), as its ordinal may still move.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Related {
-    /// Ordinals of the items in the track's own run, ascending.
-    pub items: Vec<u64>,
-    /// Ordinals of late items, in the backfill run's copy of the track, ascending.
-    pub late: Vec<u64>,
+    /// The items in the track's own run, by ordinal.
+    pub items: Vec<ItemName>,
+    /// Late items, in the backfill run's copy of the track, by ordinal.
+    pub late: Vec<ItemName>,
     /// What was scanned of the backfill run; None when the run has none.
     pub late_scanned: Option<Scanned>,
     /// Items in the span lie in more than one stretch between breaks of the run's track: its values start again
@@ -144,7 +149,8 @@ pub struct Related {
     pub break_in_span: bool,
 }
 
-/// Where an item is: in the track's own run, or late, in its backfill run's copy.
+/// An item of the view a [Relations] reads by its ordinal there: in the track's own run, or late, in its backfill
+/// run's copy; [Relations::name] names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Placed {
     Run(u64),
@@ -175,6 +181,8 @@ type LearnBounds<'a> = Box<dyn Fn(usize, u16, (u64, u64)) + 'a>;
 
 /// One part of a lookup: the track in its run, or its backfill copy.
 struct Part<'a> {
+    run: RunId,
+    track: TrackId,
     stored: StoredValues,
     tape: StoredRelations,
     chunks: Vec<Meta>,
@@ -220,6 +228,33 @@ impl Part<'_> {
             return Some(r);
         }
         (self.known)(i, self.stored.0.get(k).expect("a stored relation's place").index)
+    }
+
+    /// Names of the items `ordinals` (ascending) of this part: sealed ones by reference, open ones provisionally.
+    fn names(&self, ordinals: &[u64]) -> Vec<ItemName> {
+        let open = OpenPart { first_ordinal: self.open_first, chunk: Arc::clone(&self.open) };
+        ordinals
+            .iter()
+            .filter_map(|o| match o.checked_sub(self.open_first) {
+                None => Some(ItemName::Sealed(ItemRef { run: self.run, track: self.track, ordinal: *o })),
+                Some(at) => {
+                    let item = self.open.item(self.open_first, usize::try_from(at).ok()?)?;
+                    Some(ItemName::Provisional(ProvisionalItem::new(self.run, self.track, &item, &open)))
+                }
+            })
+            .collect()
+    }
+
+    /// The ordinal here of item `name`; None for one of another run or track, or not held: a sealed one past the
+    /// sealed items, a provisional one not among the open items as its read saw them.
+    fn ordinal_of(&self, name: &ItemName) -> Option<u64> {
+        if name.run() != self.run || name.track() != self.track {
+            return None;
+        }
+        match name {
+            ItemName::Sealed(r) => (r.ordinal < self.open_first).then_some(r.ordinal),
+            ItemName::Provisional(p) => p.ordinal_in(&OpenPart { first_ordinal: self.open_first, chunk: Arc::clone(&self.open) }),
+        }
     }
 
     /// The value of the relation at place `k` of item `ordinal`; None for an item the part doesn't hold.
@@ -416,7 +451,7 @@ fn meta(c: &ChunkLoc) -> Meta {
 
 /// A part over the sealed chunks and open items of snapshot `t`, read through `cache`, which keeps the bounds a read
 /// learns.
-fn snapshot_part<'a>(t: &'a TrackSnapshot, stored: StoredValues, cache: &'a ChunkCache) -> Part<'a> {
+fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cache: &'a ChunkCache) -> Part<'a> {
     let locs: Arc<[&'a ChunkLoc]> = t.sealed.iter().collect();
     let chunks = locs.iter().map(|c| meta(c)).collect();
     let id = t.id;
@@ -428,6 +463,8 @@ fn snapshot_part<'a>(t: &'a TrackSnapshot, stored: StoredValues, cache: &'a Chun
     });
     let (known, learn) = (at(Arc::clone(&locs)), at(locs));
     Part {
+        run,
+        track: id,
         tape: stored.tape(),
         stored,
         chunks,
@@ -473,6 +510,8 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         None => (refs.last().map_or(0, |c| c.first_item.saturating_add(c.count)), OpenChunk::default()),
     };
     Part {
+        run: r.run,
+        track,
         tape: stored.tape(),
         stored,
         chunks,
@@ -494,9 +533,12 @@ impl<'a> Relations<'a> {
         let backfill = run
             .backfill
             .as_ref()
-            .and_then(|b| b.tracks.get(&id))
-            .map(|b| snapshot_part(b, StoredValues::of(&backfill_def(def)), cache));
-        Ok(Relations { def: def.clone(), run: snapshot_part(t, stored, cache), backfill })
+            .and_then(|b| b.tracks.get(&id).map(|t| snapshot_part(b.run, t, StoredValues::of(&backfill_def(def)), cache)));
+        Ok(Relations {
+            def: def.clone(),
+            run: snapshot_part(run.run, t, stored, cache),
+            backfill,
+        })
     }
 
     /// The lookups of events track `track` of chain `run`, its backfill copy from chain `backfill`, the backfill run's
@@ -539,12 +581,32 @@ impl<'a> Relations<'a> {
             .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.0, relation }))
     }
 
-    /// The value of relation `relation` (its place in the definition) of item `item`; None for an item not held.
-    pub fn value(&self, item: Placed, relation: u16) -> Result<Option<u64>, StoreError> {
+    /// The part an item of run `run` is in: the track's own or its backfill copy.
+    fn part(&self, run: RunId) -> Option<&Part<'a>> {
+        match run == self.run.run {
+            true => Some(&self.run),
+            false => self.backfill.as_ref().filter(|b| b.run == run),
+        }
+    }
+
+    /// The name of item `item` of this view: its [ItemRef](eventfull_core::ItemRef) when its chunk is sealed, else
+    /// provisional. None for an item the view doesn't hold.
+    pub fn name(&self, item: Placed) -> Option<ItemName> {
+        let (part, o) = match item {
+            Placed::Run(o) => (Some(&self.run), o),
+            Placed::Late(o) => (self.backfill.as_ref(), o),
+        };
+        part?.names(&[o]).pop()
+    }
+
+    /// The value of relation `relation` (its place in the definition) of item `item`. None for an item this view
+    /// doesn't hold: of another run or track, sealed after this view, or provisional and named by a read whose open
+    /// items began elsewhere ([Store::resolve](crate::Store::resolve) names it again).
+    pub fn value(&self, item: &ItemName, relation: u16) -> Result<Option<u64>, StoreError> {
         let k = self.stored_place(relation)?;
-        match item {
-            Placed::Run(o) => self.run.value(o, k),
-            Placed::Late(o) => self.backfill.as_ref().map_or(Ok(None), |b| b.value(o, k)),
+        match self.part(item.run()).and_then(|p| Some((p, p.ordinal_of(item)?))) {
+            Some((part, o)) => part.value(o, k),
+            None => Ok(None),
         }
     }
 
@@ -556,20 +618,24 @@ impl<'a> Relations<'a> {
             return Ok(out);
         }
         let monotone = self.run.stored.0.get(k).is_some_and(|s| s.monotone);
+        let mut found = Vec::new();
         if monotone {
-            out.break_in_span = self.run.search(k, (lo, hi), &mut out.items)? > 1;
+            out.break_in_span = self.run.search(k, (lo, hi), &mut found)? > 1;
         } else {
-            self.run.scan(k, (lo, hi), &mut out.items)?;
+            self.run.scan(k, (lo, hi), &mut found)?;
         }
+        out.items = self.run.names(&found);
         if let Some(b) = &self.backfill {
-            out.late_scanned = Some(b.scan(k, (lo, hi), &mut out.late)?);
+            found.clear();
+            out.late_scanned = Some(b.scan(k, (lo, hi), &mut found)?);
+            out.late = b.names(&found);
         }
         Ok(out)
     }
 
-    /// The parent of item `item`: its [PARENT] value, the parent item's ordinal in the relation's target track.
-    /// Refused for a track without a [PARENT] relation that carries values.
-    pub fn parent_item(&self, item: Placed) -> Result<Option<u64>, StoreError> {
+    /// The parent of item `item`: its [PARENT] value, the parent item's ordinal in the relation's target track; None
+    /// as [Self::value] says. Refused for a track without a [PARENT] relation that carries values.
+    pub fn parent_item(&self, item: &ItemName) -> Result<Option<u64>, StoreError> {
         let relation = self
             .relation(PARENT)
             .ok_or(StoreError::Refused(Refused::NoRelationValues { track: self.def.number.0, relation: u16::MAX }))?;
@@ -587,12 +653,12 @@ impl<'a> Relations<'a> {
     /// The item of this track enclosing `span` by time ([EventReads::enclosing]), late ones included: of those that
     /// enclose it, the one with the newest start; of one start, the run's last written before any late one, and of
     /// late ones the last sealed. `reads` are the reads of this track in its run. What was scanned of the backfill run
-    /// comes with it.
-    pub fn enclosing(&self, reads: &EventReads<'_>, span: TickSpan) -> Result<(Option<Placed>, Option<Scanned>), StoreError> {
+    /// comes with it, and the item is named as [Related] names items.
+    pub fn enclosing(&self, reads: &EventReads<'_>, span: TickSpan) -> Result<(Option<ItemName>, Option<Scanned>), StoreError> {
         let (start, end) = (span.start().0, span.end().0);
         let run = reads.enclosing(span)?;
         let Some(b) = &self.backfill else {
-            return Ok((run.map(Placed::Run), None));
+            return Ok((run.and_then(|o| self.name(Placed::Run(o))), None));
         };
         let (late, scanned) = b.enclosing((start, end))?;
         let run_start = match run {
@@ -605,7 +671,7 @@ impl<'a> Relations<'a> {
             (Some(o), _, None) => Some(Placed::Run(o)),
             (None, _, None) => None,
         };
-        Ok((pick, Some(scanned)))
+        Ok((pick.and_then(|p| self.name(p)), Some(scanned)))
     }
 }
 

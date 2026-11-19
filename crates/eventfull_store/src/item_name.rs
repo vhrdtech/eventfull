@@ -120,6 +120,20 @@ impl ProvisionalItem {
         self.run
     }
 
+    /// Its ordinal among the open items `open`, when they begin where those of the read that named it began: by its
+    /// start, its place among the open items with that start, and its check. None when they begin elsewhere (an item
+    /// was sealed since: [Store::resolve] names it again) or it is not there.
+    pub(crate) fn ordinal_in(&self, open: &OpenPart) -> Option<u64> {
+        if open.first_ordinal != self.first_open {
+            return None;
+        }
+        let c = &open.chunk;
+        let from = c.starts.partition_point(|s| *s < self.start);
+        let at = from.checked_add(usize::try_from(self.rank).ok()?)?;
+        let item = c.item(open.first_ordinal, at).filter(|i| i.start == self.start)?;
+        (check(item.end, item.flags, &item.payload) == self.check).then_some(item.ordinal)
+    }
+
     /// The track the item is of.
     pub fn track(&self) -> TrackId {
         self.track
@@ -128,6 +142,11 @@ impl ProvisionalItem {
     /// The item's start, ticks of the track's clock.
     pub fn start(&self) -> i64 {
         self.start
+    }
+
+    /// Its ordinal in the read that named it: another read may number it otherwise, or give another item this one.
+    pub fn seen_ordinal(&self) -> u64 {
+        self.ordinal
     }
 }
 

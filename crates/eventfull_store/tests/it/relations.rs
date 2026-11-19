@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use eventfull_core::{EventsDef, TrackId};
+use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, EventItem, ItemRule, LiveClock, LiveLog, OpenFiles, Placed, ReadMode, Refused, Related, Relations, RunFollower, RunOptions,
-    RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
+    ChunkCache, EventItem, ItemName, ItemRule, LiveClock, LiveLog, OpenFiles, Placed, ReadMode, Refused, Related, Relations, RunFollower,
+    RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -89,15 +89,49 @@ fn parent_of(start: i64) -> u64 {
     u64::try_from(start / 7).expect("starts are not negative")
 }
 
+/// The ordinal an item name gives in the view that named it.
+fn ord(name: &ItemName) -> u64 {
+    match name {
+        ItemName::Sealed(r) => r.ordinal,
+        ItemName::Provisional(p) => p.seen_ordinal(),
+    }
+}
+
+/// The payload id of item `o` of `items`.
+fn id_of(items: &[EventItem], o: u64) -> u32 {
+    let i = items.iter().find(|i| i.ordinal == o).unwrap_or_else(|| panic!("no item {o}"));
+    u32::from_le_bytes(i.payload[..4].try_into().expect("4 bytes"))
+}
+
 /// Ids of the items a lookup found, read through the items of the run's track and its backfill copy.
 fn ids(found: &Related, run: &[EventItem], late: &[EventItem]) -> Vec<u32> {
-    let id = |items: &[EventItem], o: u64| {
-        let i = items.iter().find(|i| i.ordinal == o).unwrap_or_else(|| panic!("no item {o}"));
-        u32::from_le_bytes(i.payload[..4].try_into().expect("4 bytes"))
-    };
-    let mut out: Vec<u32> = found.items.iter().map(|o| id(run, *o)).chain(found.late.iter().map(|o| id(late, *o))).collect();
+    let mut out: Vec<u32> = found
+        .items
+        .iter()
+        .map(|n| id_of(run, ord(n)))
+        .chain(found.late.iter().map(|n| id_of(late, ord(n))))
+        .collect();
     out.sort_unstable();
     out
+}
+
+/// Every exact name lookups gave, with the id of the item it named: it must name that item in every later view.
+type Exact = BTreeMap<ItemRef, u32>;
+
+/// Keep the exact names of `found`, and check every name kept against the items of this view: `run` of run `run_id`,
+/// `late` of its backfill run.
+fn check_exact(exact: &mut Exact, found: &Related, (run_id, run): (RunId, &[EventItem]), late: &[EventItem]) -> Result<(), TestCaseError> {
+    for (names, items) in [(&found.items, run), (&found.late, late)] {
+        for r in names.iter().filter_map(ItemName::sealed) {
+            let id = id_of(items, r.ordinal);
+            prop_assert_eq!(*exact.entry(r).or_insert(id), id, "an exact name gave two items");
+        }
+    }
+    for (r, id) in exact.iter() {
+        let items = if r.run == run_id { run } else { late };
+        prop_assert_eq!(id_of(items, r.ordinal), *id, "an exact name named another item later");
+    }
+    Ok(())
 }
 
 /// What a plain scan of every item pushed finds: ids whose value of `relation` lies in `lo..=hi`.
@@ -111,13 +145,29 @@ fn naive(model: &[Pushed], relation: u16, lo: u64, hi: u64) -> Vec<u32> {
     out
 }
 
+/// Items in sealed chunks of the related track in the part of `snap` that holds `name`.
+fn sealed_items(snap: &RunSnapshot, name: &ItemName) -> u64 {
+    let part = if name.run() == snap.run {
+        Some(snap)
+    } else {
+        snap.backfill.as_deref()
+    };
+    part.and_then(|p| p.tracks.get(&related_id())).map_or(0, |t| t.sealed.items())
+}
+
 /// Every item of a track snapshot, read through `cache`.
 fn all_items(t: Option<&TrackSnapshot>, cache: &ChunkCache) -> Vec<EventItem> {
     t.map(|t| t.items(None, cache).expect("items").items).unwrap_or_default()
 }
 
 /// Check the lookups of snapshot `snap` against `model` at spans `asks`, and every item's values.
-fn check_snapshot(snap: &RunSnapshot, model: &[Pushed], asks: &[(u64, u64)], cache: &ChunkCache) -> Result<(), TestCaseError> {
+fn check_snapshot(
+    snap: &RunSnapshot,
+    model: &[Pushed],
+    asks: &[(u64, u64)],
+    cache: &ChunkCache,
+    exact: &mut Exact,
+) -> Result<(), TestCaseError> {
     let rel = Relations::of_snapshot(snap, &related_def(), cache).expect("relations");
     let run = all_items(snap.tracks.get(&related_id()), cache);
     let late = all_items(snap.backfill.as_ref().and_then(|b| b.tracks.get(&related_id())), cache);
@@ -127,8 +177,9 @@ fn check_snapshot(snap: &RunSnapshot, model: &[Pushed], asks: &[(u64, u64)], cac
         let found = rel.find(PARENT, *lo, hi).expect("find parent");
         prop_assert_eq!(found.late_scanned.is_some(), snap.backfill.is_some(), "the result says when it scanned late items");
         prop_assert!(!found.break_in_span, "no break was accepted");
-        prop_assert!(found.items.windows(2).all(|w| w[0] < w[1]), "ordinals ascending");
+        prop_assert!(found.items.windows(2).all(|w| ord(&w[0]) < ord(&w[1])), "ordinals ascending");
         prop_assert_eq!(ids(&found, &run, &late), naive(model, PARENT, *lo, hi), "parent in {}..={}", lo, hi);
+        check_exact(exact, &found, (snap.run, &run), &late)?;
         let found = rel.find(KEY, *lo % 8, *lo % 8 + span % 3).expect("find key");
         prop_assert_eq!(ids(&found, &run, &late), naive(model, KEY, *lo % 8, *lo % 8 + span % 3), "key");
         let children = rel.children(*lo).expect("children");
@@ -138,8 +189,10 @@ fn check_snapshot(snap: &RunSnapshot, model: &[Pushed], asks: &[(u64, u64)], cac
     for (items, place) in [(&run, Placed::Run as fn(u64) -> Placed), (&late, Placed::Late)] {
         for i in items {
             let p = by_id[&u32::from_le_bytes(i.payload[..4].try_into().expect("4 bytes"))];
-            prop_assert_eq!(rel.parent_item(place(i.ordinal)).expect("parent"), Some(p.parent));
-            prop_assert_eq!(rel.value(place(i.ordinal), KEY).expect("key"), Some(p.key));
+            let name = rel.name(place(i.ordinal)).expect("held");
+            prop_assert_eq!(name.is_provisional(), i.ordinal >= sealed_items(snap, &name), "open items are provisional");
+            prop_assert_eq!(rel.parent_item(&name).expect("parent"), Some(p.parent));
+            prop_assert_eq!(rel.value(&name, KEY).expect("key"), Some(p.key));
         }
     }
     Ok(())
@@ -162,6 +215,7 @@ proptest! {
         let (w, mut h) = related_writer(root.path(), 31, options(chunk, window));
         let live = w.live();
         let mut model = Vec::new();
+        let mut exact = Exact::new();
         let mut in_run = 0u32;
         for (i, (jitter, key, op, free)) in steps.iter().enumerate() {
             // past W + 1 items in the run one is final, at a start of 0 or more: a negative start is late, and its
@@ -179,11 +233,11 @@ proptest! {
             model.push(p);
             match op {
                 0 => h.seal().expect("seal"),
-                1 => check_snapshot(&live.snapshot(), &model, &asks, &cache)?,
+                1 => check_snapshot(&live.snapshot(), &model, &asks, &cache, &mut exact)?,
                 _ => {}
             }
         }
-        check_snapshot(&live.snapshot(), &model, &asks, &cache)?;
+        check_snapshot(&live.snapshot(), &model, &asks, &cache, &mut exact)?;
         drop(h);
         let done = w.finish().expect("finish");
         let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
@@ -196,6 +250,8 @@ proptest! {
             let found = rel.find(PARENT, *lo, lo + span).expect("find");
             prop_assert_eq!(found.late_scanned.is_some(), back.is_some());
             prop_assert_eq!(ids(&found, &run, &late), naive(&model, PARENT, *lo, lo + span), "finished, parent");
+            prop_assert!(found.items.iter().chain(&found.late).all(|n| !n.is_provisional()), "a finished run's items are sealed");
+            check_exact(&mut exact, &found, (done.dir.id(), &run), &late)?;
             let found = rel.find(KEY, *lo % 8, *lo % 8).expect("find");
             prop_assert_eq!(ids(&found, &run, &late), naive(&model, KEY, *lo % 8, *lo % 8), "finished, key");
         }
@@ -218,7 +274,7 @@ fn late_values_that_decrease_read_back() {
     }
     h.seal().expect("seal");
     let asks = [(0, 100), (5, 0), (30, 15), (41, 3)];
-    check_snapshot(&w.live().snapshot(), &model, &asks, &cache).expect("live");
+    check_snapshot(&w.live().snapshot(), &model, &asks, &cache, &mut Exact::new()).expect("live");
     drop(h);
     let done = w.finish().expect("finish");
     let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
@@ -231,7 +287,8 @@ fn late_values_that_decrease_read_back() {
         assert_eq!(ids(&found, &run, &late), naive(&model, PARENT, lo, lo + span), "parent in {lo}..={}", lo + span);
     }
     for i in &late {
-        assert!(rel.value(Placed::Late(i.ordinal), PARENT).expect("value").is_some());
+        let name = rel.name(Placed::Late(i.ordinal)).expect("held");
+        assert!(rel.value(&name, PARENT).expect("value").is_some());
     }
 }
 
@@ -321,8 +378,8 @@ fn values_of(snap: &RunSnapshot, cache: &ChunkCache) -> Vec<(EventItem, u64, u64
     all_items(snap.tracks.get(&related_id()), cache)
         .into_iter()
         .map(|i| {
-            let o = Placed::Run(i.ordinal);
-            let v = (rel.value(o, PARENT).expect("parent"), rel.value(o, KEY).expect("key"));
+            let o = rel.name(Placed::Run(i.ordinal)).expect("held");
+            let v = (rel.value(&o, PARENT).expect("parent"), rel.value(&o, KEY).expect("key"));
             (i, v.0.expect("held"), v.1.expect("held"))
         })
         .collect()
@@ -344,8 +401,8 @@ fn read_values(dir: &eventfull_store::RunDir) -> Vec<(EventItem, u64, u64)> {
     items
         .into_iter()
         .map(|i| {
-            let o = Placed::Run(i.ordinal);
-            let v = (rel.value(o, PARENT).expect("parent"), rel.value(o, KEY).expect("key"));
+            let o = rel.name(Placed::Run(i.ordinal)).expect("held");
+            let v = (rel.value(&o, PARENT).expect("parent"), rel.value(&o, KEY).expect("key"));
             (i, v.0.expect("held"), v.1.expect("held"))
         })
         .collect()
@@ -419,8 +476,10 @@ fn a_follower_reads_the_values_of_logged_items() {
     let snap = f.snapshot();
     let cache = cache();
     let rel = Relations::of_snapshot(&snap, &related_def(), &cache).expect("relations");
-    assert_eq!(rel.value(Placed::Run(3), KEY).expect("key"), Some(43));
-    assert_eq!(rel.children(2).expect("children").items, [2]);
+    let third = rel.name(Placed::Run(3)).expect("held");
+    assert!(third.is_provisional(), "a logged item is open");
+    assert_eq!(rel.value(&third, KEY).expect("key"), Some(43));
+    assert_eq!(rel.children(2).expect("children").items.iter().map(ord).collect::<Vec<_>>(), [2]);
     drop(h);
     w.finish().expect("finish");
 }
@@ -434,8 +493,10 @@ fn a_reader_beside_the_writer_sees_lookups_equal_to_the_items_pushed_so_far() {
     let (to_writer, acks) = std::sync::mpsc::sync_channel::<Result<(), String>>(0);
     let reader = std::thread::spawn(move || {
         let cache = cache();
+        let mut exact = Exact::new();
         while let Ok(model) = steps.recv() {
-            let checked = check_snapshot(&live.snapshot(), &model, &[(0, 3), (5, 0), (9, 40)], &cache).map_err(|e| e.to_string());
+            let checked =
+                check_snapshot(&live.snapshot(), &model, &[(0, 3), (5, 0), (9, 40)], &cache, &mut exact).map_err(|e| e.to_string());
             to_writer.send(checked).expect("the writer waits");
         }
     });
@@ -543,9 +604,9 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     let r = RunReader::open(&dir, ReadMode::Salvage).expect("open");
     let rel = Relations::of_chain(&r.events, None, id).expect("relations");
     let across = rel.find(0, 12, 19).expect("find across the break");
-    assert_eq!((across.items, across.break_in_span), (vec![2, 3, 8, 9], true));
+    assert_eq!((across.items.iter().map(ord).collect(), across.break_in_span), (vec![2, 3, 8, 9], true));
     let after = rel.find(0, 18, 19).expect("find after the break");
-    assert_eq!((after.items, after.break_in_span), (vec![8, 9], false));
+    assert_eq!((after.items.iter().map(ord).collect(), after.break_in_span), (vec![8, 9], false));
 }
 
 #[test]
@@ -635,9 +696,9 @@ proptest! {
             prop_assert_eq!(scanned.is_some(), snap.backfill.is_some());
             let encloses = |(ps, pe): (i64, i64)| if ps == pe { *s == ps && s + len == ps } else { ps <= *s && s + len <= pe && *s < pe };
             let want = pushed.iter().copied().filter(|p| encloses(*p)).map(|p| p.0).max();
-            let got = found.map(|f| match f {
-                Placed::Run(o) => run.iter().find(|i| i.ordinal == o).expect("held").start,
-                Placed::Late(o) => late.iter().find(|i| i.ordinal == o).expect("held").start,
+            let got = found.map(|f| {
+                let items = if f.run() == snap.run { &run } else { &late };
+                items.iter().find(|i| i.ordinal == ord(&f)).expect("held").start
             });
             prop_assert_eq!(got, want, "span {}..{}", s, s + len);
         }
@@ -702,7 +763,8 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     let done = w.finish().expect("finish");
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
-    assert_eq!(rel.find(PARENT, 0, 5).expect("find").items, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(rel.find(PARENT, 0, 5).expect("find").items.iter().map(ord).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    let second = rel.name(Placed::Run(1)).expect("held");
     crate::damage::agreement::hurt_file(&first, u64::from(first.len) / 2);
     // another read of the chunk finds it bad
     let read = r.events.items(related_id(), None).expect("items");
@@ -711,6 +773,9 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
         matches!(rel.find(PARENT, 0, 5), Err(StoreError::Damaged(_))),
         "the verdict is asked before each read"
     );
-    assert!(matches!(rel.value(Placed::Run(1), KEY), Err(StoreError::Damaged(_))));
-    assert_eq!(rel.find(PARENT, 4, 5).expect("a chunk not reached").items, [4, 5]);
+    assert!(matches!(rel.value(&second, KEY), Err(StoreError::Damaged(_))));
+    assert_eq!(
+        rel.find(PARENT, 4, 5).expect("a chunk not reached").items.iter().map(ord).collect::<Vec<_>>(),
+        [4, 5]
+    );
 }

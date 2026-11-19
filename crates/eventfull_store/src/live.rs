@@ -434,6 +434,20 @@ impl OpenChunk {
     }
 
     /// The items overlapping `range` (all for None), numbered from `first_ordinal`.
+    /// Item `i` of these, numbered from `first_ordinal`; None past the last.
+    pub(crate) fn item(&self, first_ordinal: u64, i: usize) -> Option<EventItem> {
+        let (start, end, flags, len) = (self.starts.get(i)?, self.ends.get(i)?, self.flags.get(i)?, self.lengths.get(i)?);
+        let from: usize = self.lengths.get(..i)?.iter().map(|l| *l as usize).sum();
+        Some(EventItem {
+            ordinal: first_ordinal + i as u64,
+            start: *start,
+            end: *end,
+            flags: *flags,
+            payload: self.payload.get(from..from + *len as usize)?.to_vec(),
+            suspect: false,
+        })
+    }
+
     pub fn items(&self, first_ordinal: u64, range: Option<TickSpan>, out: &mut Vec<EventItem>) {
         for (i, payload) in self.payloads().enumerate() {
             let (Some(&start), Some(&end), Some(&flags)) = (self.starts.get(i), self.ends.get(i), self.flags.get(i)) else {

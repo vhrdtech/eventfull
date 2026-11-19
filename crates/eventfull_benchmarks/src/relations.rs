@@ -10,7 +10,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{Placed, ReadMode, Relations, RunOptions, RunReader, RunWriter};
+use eventfull_store::{ItemName, Placed, ReadMode, Relations, RunOptions, RunReader, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -128,14 +128,16 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let items: Vec<u64> = (0..QUERIES).map(|_| rng.next_u64() % n as u64).collect();
     for p in parents.iter().take(QUERIES / 16) {
         let found = rel.children(*p)?;
-        assert_eq!(found.items, (p * CHILDREN..(p + 1) * CHILDREN).collect::<Vec<_>>(), "children of {p}");
+        let got: Vec<u64> = found.items.iter().filter_map(|n| n.sealed()).map(|r| r.ordinal).collect();
+        assert_eq!(got, (p * CHILDREN..(p + 1) * CHILDREN).collect::<Vec<_>>(), "children of {p}");
     }
-    for o in items.iter().take(QUERIES / 16) {
-        assert_eq!(rel.value(Placed::Run(*o), parent)?, Some(o / CHILDREN), "parent of {o}");
-        assert_eq!(rel.value(Placed::Run(*o), key)?, Some(key_of(*o)), "key of {o}");
+    let names: Vec<ItemName> = items.iter().map(|o| rel.name(Placed::Run(*o)).ok_or("held")).collect::<Result<_, _>>()?;
+    for (o, n) in items.iter().zip(&names).take(QUERIES / 16) {
+        assert_eq!(rel.value(n, parent)?, Some(o / CHILDREN), "parent of {o}");
+        assert_eq!(rel.value(n, key)?, Some(key_of(*o)), "key of {o}");
     }
     let children_ns = ns_per(QUERIES, |i| rel.children(parents[i]).map_or(0, |f| f.items.len() as u64));
-    let value_ns = ns_per(QUERIES, |i| rel.value(Placed::Run(items[i]), parent).ok().flatten().unwrap_or(0));
+    let value_ns = ns_per(QUERIES, |i| rel.value(&names[i], parent).ok().flatten().unwrap_or(0));
     let t0 = Instant::now();
     let scanned = rel.find(key, 7, 7)?;
     let scan_ms = t0.elapsed().as_secs_f64() * 1e3;

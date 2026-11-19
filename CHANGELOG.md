@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventsWriter::push_related`: one value per stored relation of the track, kept in chunks and the live log (CORE-53).
 - A monotone relation's value is refused against both neighbours at the item's place: `ItemRule::RelationDecrease` (CORE-53).
 - `Relations`: lookups by relation value over a run and its backfill run, `Store::read_relations` (CORE-53).
+- Lookups name items as reads do: `ItemRef` for sealed chunks, provisional for open items; `ProvisionalItem::seen_ordinal` (CORE-53).
 - `ChunkLoc` and `ChunkRef` carry the chunk's range and relation break from its index entry (CORE-53).
 - `ChunkLoc::values`: each stored relation's bounds per chunk, from the seal; lookups skip chunks outside the asked values (CORE-53).
 - `read::target_run` and `TARGET_RUN_LEN`: the run bytes a relation target names, the run record's hash (CORE-53).
