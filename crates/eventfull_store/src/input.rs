@@ -4,29 +4,39 @@
 //! [InputReader] hands out the source's items in order of ordinal, up to the source's final items
 //! ([TrackSnapshot::stable_items](crate::TrackSnapshot::stable_items)), whose ordinals never change. Reading past them
 //! is an option ([InputOptions::past_stable]), refused for a run whose tracks keep relation values pointing into
-//! that source: a reference is exact or absent.
+//! that source (stored or for an index only: both name items by ordinal): a reference is exact or absent.
 //!
 //! The run keeps its lineage ([RunOptions::lineage](crate::RunOptions::lineage), on by default): the store-owned
-//! events track [LINEAGE_TRACK] gets an [InputCheckpoint] per input with something new, at every piece cut of the
-//! run's shared chain (so each piece carries the lineage of what it holds), after
-//! [LineageOptions::checkpoint_chunks] source chunks read whole, after [LineageOptions::checkpoint_interval] of the
-//! writer's clock, and at the finish. A checkpoint names the source's chunks read whole since the input's last
-//! checkpoint, `first..end`, and their range hash from `TrackHash::START`: ww_tape's `TapeReader::range_hash`, folded
-//! from the unit hashes the source's index entries state, a chunk whose entry states none read and hashed. It is
-//! written only from a fold that skipped no bytes and met no piece without its head (D6), so `end` may stay behind the
-//! items read: the rest goes into a later checkpoint. The hash is the source writer's statement, which only a verify
-//! read of the source proves.
+//! events track [LINEAGE_TRACK] gets an [InputCheckpoint] per reader with something new at every piece cut of the
+//! run's shared chain, after [LineageOptions::checkpoint_chunks] source chunks read whole (and at least
+//! [CHECKPOINT_ITEMS_MIN] items), after [LineageOptions::checkpoint_interval] of the writer's clock, and at the finish,
+//! whose checkpoint is marked [InputCheckpoint::at_finish]. A run that reads inputs without its lineage says so in its
+//! files ([LineageOff](eventfull_core::LineageOff)): its reads are unknown, never taken for none.
 //!
-//! A reader past the final items also records how many items it read past the hashed range and the start of the last
-//! one ([OpenRead]). When a later checkpoint hashes that stretch, the items of the source from the old end that start
-//! at or before that start are counted: more than were read means late items went in among them, recorded as
-//! [InputCheckpoint::late]. Fewer can't come from a writer that keeps its rules; a verification of the lineage finds
-//! either from the checkpoints and the source.
+//! A checkpoint states what was READ, never what the run's output was derived from: reading more than was used is
+//! harmless. It names the source's chunks read whole since the reader's last checkpoint, `first..end`, and their range
+//! hash from `TrackHash::START`: ww_tape's `TapeReader::range_hash`, from the unit hashes the source's index entries
+//! state (the writer's statement, which only a verify read proves) or from chunks read and hashed, how many of each
+//! said ([RangeHashed](eventfull_core::RangeHashed)). A fold over a finished source piece that meets bytes it can't
+//! vouch for gives a range without a hash and why; one over the source's piece still written stops there and waits.
+//! The items read past `end`, final ones not hashed yet or open ones, are the checkpoint's tail. After a crash, the
+//! run's output may rest on reads past its last checkpoint: [run_lineage] says how far each reader is covered and
+//! that the rest is unknown.
+//!
+//! The fold reads the source's index: it runs when a checkpoint is due, never at a cut (under the run's shared lock,
+//! no file is read), so a cut's checkpoint names in its tail what was read since. It opens each source piece again,
+//! which walks a piece still written from its newest index checkpoint: a source chunk's stated unit hash is not kept
+//! with its place yet ([range_hash] is the one place that changes when it is).
+//!
+//! A reader past the final items also records the start of the last item it read past the hashed range. When a later
+//! fold hashes that stretch, the items of the source from the old end that start at or before that start are counted:
+//! more than were read means late items went in among them ([InputCheckpoint::late]). Items the source's writer sent
+//! to its backfill run, which no reader of the track sees, are counted in [InputCheckpoint::source_late].
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use eventfull_core::{InputCheckpoint, OpenRead, RunId, TrackId};
+use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -37,8 +47,8 @@ use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::live::{ChunkCache, ChunkLoc, LiveRun, OpenChunk, TrackSnapshot};
 use crate::livelog::LiveClock;
-use crate::read::{EventItem, TARGET_RUN_LEN};
-use crate::sources::OpenFiles;
+use crate::read::{ChainReader, EventItem, TARGET_RUN_LEN};
+use crate::sources::{OpenFiles, PieceSources};
 use crate::write::{Core, Shared};
 
 /// The number of the lineage track of a run: owned by the store, refused as a producer's track number.
@@ -55,6 +65,9 @@ pub const CHECKPOINT_CHUNKS_MAX: u32 = 1 << 16;
 pub const CHECKPOINT_INTERVAL_DEFAULT: Duration = Duration::from_secs(10);
 /// Longest [LineageOptions::checkpoint_interval].
 pub const CHECKPOINT_INTERVAL_MAX: Duration = Duration::from_secs(3600);
+/// Fewest source items a checkpoint by chunks covers: with small chunks a checkpoint per few items would cost more
+/// than the items (about 100 bytes each).
+pub const CHECKPOINT_ITEMS_MIN: u64 = 1024;
 /// Most inputs a run opens: each gives a checkpoint at every piece cut.
 pub const INPUTS_MAX: usize = 1024;
 
@@ -149,55 +162,189 @@ impl core::fmt::Debug for InputSource {
     }
 }
 
-/// What an input read since its last checkpoint, shared by its reader and the run's writer.
-#[derive(Debug)]
+/// A stretch of whole source chunks folded, not written yet.
+#[derive(Debug, Clone, Copy)]
+struct Folded {
+    first: u64,
+    end: u64,
+    hash: RangeHashed,
+}
+
+/// What a reader read since its last checkpoint, shared by the reader and the run's writer.
 pub(crate) struct InputState {
     pub run: RunId,
     pub track: TrackId,
+    reader: u32,
     pub past_stable: bool,
-    /// The first item of the next checkpoint's hashed range
-    first: u64,
-    /// The end of the whole chunks hashed
+    source: InputSource,
+    cache: Arc<ChunkCache>,
+    /// The next item the reader hands out, and the start of the last one handed out
+    next: u64,
+    last_start: Option<i64>,
+    /// Stretches folded since the last checkpoint, in order; the last one may grow
+    folded: Vec<Folded>,
+    /// The end of the whole chunks folded, and how many chunks of the source's list that is
     end: u64,
-    /// The range hash of `first..end`, from [TrackHash::START]
-    hash: TrackHash,
-    /// Chunks hashed since the last checkpoint
-    chunks: u32,
-    /// Items read past `end` and the start of the last of them; None when none was
-    open: Option<OpenRead>,
-    /// The open read the last checkpoint carried, past its `end`: counted again once hashed
+    end_chunk: usize,
+    /// The first item of the next checkpoint
+    first: u64,
+    /// The tail the last checkpoint carried past its `end`, for a reader past the final items: counted once folded
     counted: Option<(u64, OpenRead)>,
     /// Late items found since the last checkpoint
     late: u64,
+    /// What the last checkpoint said of the tail and of the source's late items: one saying the same is not written
+    /// again
+    written: (Option<OpenRead>, u64),
     /// Where the clock stood at the last checkpoint
     last_at: Duration,
 }
 
-impl InputState {
-    /// The checkpoint of what is new since the last one, which it starts again from; None when nothing is.
-    pub(crate) fn take(&mut self, now: Duration) -> Option<InputCheckpoint> {
-        if self.end == self.first && self.open.is_none() && self.late == 0 {
-            return None;
-        }
-        let c = InputCheckpoint {
-            run: self.run,
-            track: self.track,
-            first: self.first,
-            end: self.end,
-            range_hash: self.hash.0,
-            open: self.open,
-            late: self.late,
-        };
-        // the oldest open read not counted yet stays: it holds the earliest items read before they were final
-        let open = self.open.take().map(|o| (self.end, o));
-        self.counted = self.counted.or(open);
-        self.first = self.end;
-        self.hash = TrackHash::START;
-        self.chunks = 0;
-        self.late = 0;
-        self.last_at = now;
-        Some(c)
+impl core::fmt::Debug for InputState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("InputState")
+            .field("run", &self.run)
+            .field("track", &self.track)
+            .field("reader", &self.reader)
+            .field("next", &self.next)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
     }
+}
+
+impl InputState {
+    fn snapshot(&self) -> Result<TrackSnapshot, StoreError> {
+        self.source
+            .live
+            .track_snapshot(self.track)
+            .ok_or(StoreError::Refused(Refused::Input(InputRefused::NoTrack { track: self.track })))
+    }
+
+    /// The items read past the folded chunks; None when none was.
+    fn tail(&self) -> Option<OpenRead> {
+        (self.next > self.end).then(|| OpenRead {
+            count: self.next - self.end,
+            last_start: self.last_start.unwrap_or(i64::MIN),
+        })
+    }
+
+    /// Source chunks read whole and not folded yet, and their items, from the source's list in `snap`.
+    fn unfolded(&self, snap: &TrackSnapshot) -> (usize, u64) {
+        let mut chunks = 0;
+        let mut end = self.end;
+        while let Some(c) = snap.sealed.get(self.end_chunk + chunks)
+            && c.first_item.saturating_add(c.count) <= self.next
+        {
+            end = c.first_item.saturating_add(c.count);
+            chunks += 1;
+        }
+        (chunks, end - self.end)
+    }
+
+    /// Fold the source chunks read whole since the last fold, piece by piece, see the [module docs](self).
+    fn fold(&mut self) -> Result<(), StoreError> {
+        let snap = self.snapshot()?;
+        let (n, _) = self.unfolded(&snap);
+        let whole: Vec<&ChunkLoc> = (self.end_chunk..self.end_chunk + n).filter_map(|i| snap.sealed.get(i)).collect();
+        let mut at = 0;
+        while let Some(first) = whole.get(at) {
+            let same = whole.iter().skip(at).take_while(|c| c.piece == first.piece).count();
+            let piece = whole.get(at..at + same).expect("the chunks of one piece");
+            let end = piece.last().map_or(self.end, |c| c.first_item.saturating_add(c.count));
+            // a stretch hashed whole goes on from the one before when that one is hashed too
+            let from = match self.folded.last() {
+                Some(Folded { end, hash: RangeHashed::Folded { hash, .. }, .. }) if *end == self.end => TrackHash(*hash),
+                _ => TrackHash::START,
+            };
+            match range_hash(piece, self.track, self.cache.files(), from)? {
+                PieceFold::Wait => break,
+                PieceFold::Hashed { hash, stated, read } => match self.folded.last_mut() {
+                    Some(Folded {
+                        end: e,
+                        hash: RangeHashed::Folded { hash: h, stated: s, read: r },
+                        ..
+                    }) if *e == self.end => {
+                        (*h, *s, *r, *e) = (hash.0, *s + stated, *r + read, end);
+                    }
+                    _ => self.folded.push(Folded {
+                        first: self.end,
+                        end,
+                        hash: RangeHashed::Folded { hash: hash.0, stated, read },
+                    }),
+                },
+                PieceFold::Unfolded(why) => self.folded.push(Folded { first: self.end, end, hash: RangeHashed::NotFolded { why } }),
+            }
+            self.end = end;
+            self.end_chunk += same;
+            at += same;
+        }
+        // the tail the last checkpoint carried past the final items, now hashed: the source's items starting at or
+        // before its last start, from where it began
+        if let Some((from, o)) = self.counted.filter(|(from, o)| from.saturating_add(o.count) <= self.end) {
+            let reads = snap.reads(Arc::clone(&self.cache))?;
+            let at_or_before = reads.lower_bound(o.last_start.saturating_add(1))?.saturating_sub(from);
+            self.late = self.late.saturating_add(at_or_before.saturating_sub(o.count));
+            self.counted = None;
+        }
+        Ok(())
+    }
+
+    /// The checkpoints of what is new since the last one, which they start again from: one per stretch folded, the
+    /// last with the tail; none when nothing is new, unless `at_finish`.
+    fn take(&mut self, now: Duration, at_finish: bool) -> Vec<InputCheckpoint> {
+        let tail = self.tail();
+        let source_late = self.source.live.track_snapshot(self.track).map_or(0, |t| t.late_items());
+        let mut stretches = std::mem::take(&mut self.folded);
+        if stretches.is_empty() {
+            // nothing hashed since: a checkpoint of the tail alone
+            if !at_finish && (tail, source_late) == self.written && self.late == 0 {
+                return Vec::new();
+            }
+            stretches.insert(0, Folded { first: self.first, end: self.first, hash: empty_hash() });
+        }
+        let last = stretches.len() - 1;
+        let out = stretches
+            .iter()
+            .enumerate()
+            .map(|(i, s)| InputCheckpoint {
+                run: self.run,
+                track: self.track,
+                reader: self.reader,
+                first: s.first,
+                end: s.end,
+                hash: s.hash,
+                tail: if i == last { tail } else { None },
+                past_final: self.past_stable,
+                late: if i == last { self.late } else { 0 },
+                source_late,
+                at_finish: at_finish && i == last,
+            })
+            .collect();
+        if self.past_stable
+            && self.counted.is_none()
+            && let Some(t) = tail
+        {
+            // the oldest tail not counted yet stays: it holds the earliest items read before they were final
+            self.counted = Some((self.end, t));
+        }
+        self.first = self.end;
+        self.late = 0;
+        self.written = (tail, source_late);
+        self.last_at = now;
+        out
+    }
+
+    /// Whether a checkpoint is due by chunks (with [CHECKPOINT_ITEMS_MIN]) or by time under `o`.
+    fn due(&self, o: &LineageOptions) -> Result<bool, StoreError> {
+        let (chunks, items) = self.unfolded(&self.snapshot()?);
+        let by_chunks = chunks >= o.checkpoint_chunks as usize && items >= CHECKPOINT_ITEMS_MIN;
+        let new = items > 0 || self.tail() != self.written.0;
+        Ok(by_chunks || o.checkpoint_interval.is_some_and(|i| new && o.clock.now().saturating_sub(self.last_at) >= i))
+    }
+}
+
+/// The hash of no chunks: the start.
+fn empty_hash() -> RangeHashed {
+    RangeHashed::Folded { hash: TrackHash::START.0, stated: 0, read: 0 }
 }
 
 /// The lineage track of a run, kept under the run's shared lock, and the clock of its ticks.
@@ -207,9 +354,9 @@ pub(crate) struct LineageCore {
 }
 
 impl LineageCore {
-    /// Write the checkpoint of every input of `inputs` with something new into the lineage track, under the shared
-    /// lock `core`: one item each, at the clock's tick, never before the last one written.
-    pub(crate) fn write(&mut self, core: &mut Core, inputs: &[Arc<Mutex<InputState>>]) -> Result<(), StoreError> {
+    /// Write the checkpoints of every input of `inputs` with something new into the lineage track, under the shared
+    /// lock `core`, at the clock's tick, never before the last one written; every input's, `at_finish`.
+    pub(crate) fn write(&mut self, core: &mut Core, inputs: &[Arc<Mutex<InputState>>], at_finish: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
         // nanoseconds of a monotonic clock fit an i64 for 292 years
         let tick = i64::try_from(now.as_nanos())
@@ -217,19 +364,28 @@ impl LineageCore {
             .max(self.track.final_last.unwrap_or(i64::MIN));
         let mut batch = OpenChunk::default();
         for i in inputs {
-            let Some(c) = lock(i).take(now) else { continue };
-            let bytes = c.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            batch.starts.push(tick);
-            batch.ends.push(tick);
-            batch.flags.push(0);
-            batch.lengths.push(u32::try_from(bytes.len()).expect("a checkpoint is about 100 bytes"));
-            batch.payload.extend_from_slice(&bytes);
+            for c in lock(i).take(now, at_finish) {
+                let bytes = c.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+                batch.starts.push(tick);
+                batch.ends.push(tick);
+                batch.flags.push(0);
+                batch.lengths.push(u32::try_from(bytes.len()).expect("a checkpoint is about 100 bytes"));
+                batch.payload.extend_from_slice(&bytes);
+            }
         }
         if batch.is_empty() {
             return Ok(());
         }
         self.track.write_now(core, &batch)
     }
+}
+
+/// Fold what every input of `inputs` read whole: before the finish, outside the shared lock.
+pub(crate) fn fold_all(inputs: &[Arc<Mutex<InputState>>]) -> Result<(), StoreError> {
+    for i in inputs {
+        lock(i).fold()?;
+    }
+    Ok(())
 }
 
 /// The first of `inputs` read past its final items whose run's record is among `targets`: a track pointing into it
@@ -256,7 +412,7 @@ pub(crate) fn open(
         return refused(InputRefused::NoTrack { track });
     }
     let run = source.run();
-    {
+    let reader = {
         let core = shared.core();
         if options.past_stable
             && let Some((number, _)) = core.targets.iter().find(|(_, r)| *r == run.record)
@@ -266,24 +422,48 @@ pub(crate) fn open(
         if core.inputs.len() >= INPUTS_MAX {
             return refused(InputRefused::InputsAboveMax { max: INPUTS_MAX });
         }
-    }
+        u32::try_from(core.inputs.len()).expect("at most INPUTS_MAX inputs")
+    };
     let lineage = shared.options.lineage.as_ref();
-    let state = new_state(run, track, options, lineage.map_or(Duration::ZERO, |l| l.clock.now()));
-    if let Some(l) = lineage
-        && shared.core().lineage.is_none()
-    {
-        let clock = shared.add_clock(&lineage_clock())?;
-        shared.core().adding_lineage = true;
-        let added = EventsWriter::add(shared, &lineage_def(clock), None, 0);
-        shared.core().adding_lineage = false;
-        let track = added?.into_track();
-        let mut core = shared.core();
-        core.lineage = Some(LineageCore { track, clock: l.clock.clone() });
-        // the track is known in the current piece before its first checkpoint, which a cut may write
-        core.flush_describe()?;
+    let state = Arc::new(Mutex::new(InputState {
+        run,
+        track,
+        reader,
+        past_stable: options.past_stable,
+        source: source.clone(),
+        cache: Arc::clone(cache),
+        next: 0,
+        last_start: None,
+        folded: Vec::new(),
+        end: 0,
+        end_chunk: 0,
+        first: 0,
+        counted: None,
+        late: 0,
+        written: (None, 0),
+        last_at: lineage.map_or(Duration::ZERO, |l| l.clock.now()),
+    }));
+    match lineage {
+        Some(l) if shared.core().lineage.is_none() => {
+            let clock = shared.add_clock(&lineage_clock())?;
+            shared.core().adding_lineage = true;
+            let added = EventsWriter::add(shared, &lineage_def(clock), None, 0);
+            shared.core().adding_lineage = false;
+            let track = added?.into_track();
+            let mut core = shared.core();
+            core.lineage = Some(LineageCore { track, clock: l.clock.clone() });
+            // the track is known in the current piece before its first checkpoint, which a cut may write
+            core.flush_describe()?;
+        }
+        None if reader == 0 => {
+            let mut core = shared.core();
+            core.describe.add_lineage_off(&LineageOff { run, track })?;
+            core.flush_describe()?;
+        }
+        _ => {}
     }
     shared.core().inputs.push(Arc::clone(&state));
-    Ok(InputReader::new(Arc::clone(shared), source.clone(), track, state, Arc::clone(cache)))
+    Ok(InputReader { shared: Arc::clone(shared), state })
 }
 
 fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
@@ -324,171 +504,215 @@ pub(crate) fn lineage_clock() -> Clock {
 /// The reader of one input: the source's items in order of ordinal, see the [module docs](self).
 pub struct InputReader {
     shared: Arc<Shared>,
-    source: InputSource,
-    track: TrackId,
     state: Arc<Mutex<InputState>>,
-    cache: Arc<ChunkCache>,
-    /// The next item to hand out
-    next: u64,
 }
 
 impl core::fmt::Debug for InputReader {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("InputReader")
-            .field("run", &self.source.run())
-            .field("track", &self.track)
-            .field("next", &self.next)
-            .finish_non_exhaustive()
+        f.debug_struct("InputReader").field("state", &*lock(&self.state)).finish_non_exhaustive()
     }
 }
 
 impl InputReader {
-    fn new(shared: Arc<Shared>, source: InputSource, track: TrackId, state: Arc<Mutex<InputState>>, cache: Arc<ChunkCache>) -> Self {
-        InputReader { shared, source, track, state, cache, next: 0 }
-    }
-
     /// The source run.
     pub fn run(&self) -> RunId {
-        self.source.run()
+        lock(&self.state).run
     }
 
     /// The source track.
     pub fn track(&self) -> TrackId {
-        self.track
+        lock(&self.state).track
+    }
+
+    /// Which reader of the run this is: the order of [RunWriter::open_input](crate::RunWriter::open_input), from 0.
+    pub fn reader(&self) -> u32 {
+        lock(&self.state).reader
     }
 
     /// The next item [Self::read] hands out.
     pub fn next_item(&self) -> u64 {
-        self.next
+        lock(&self.state).next
     }
 
     /// Up to `max` items from [Self::next_item] on, in order of ordinal: as far as the source's final items, or its
-    /// open items too for a reader past them. Empty when nothing new is there yet. Writes a checkpoint when one is
-    /// due.
+    /// open items too for a reader past them. Empty when nothing new is there yet. With the lineage kept, folds and
+    /// writes a checkpoint when one is due.
     pub fn read(&mut self, max: usize) -> Result<Vec<EventItem>, StoreError> {
         self.shared.check_open()?;
-        let snap = self.snapshot()?;
-        let past_stable = lock(&self.state).past_stable;
-        let limit = if past_stable { snap.len() } else { snap.stable_items() };
-        let to = limit.min(self.next.saturating_add(max as u64));
+        let mut s = lock(&self.state);
+        let snap = s.snapshot()?;
+        let limit = if s.past_stable { snap.len() } else { snap.stable_items() };
+        let to = limit.min(s.next.saturating_add(max as u64));
         let mut items = Vec::new();
-        if to > self.next {
-            let reads = snap.reads(Arc::clone(&self.cache))?;
-            for i in reads.iter_items(self.next..to) {
+        if to > s.next {
+            let reads = snap.reads(Arc::clone(&s.cache))?;
+            for i in reads.iter_items(s.next..to) {
                 items.push(i?);
             }
-            self.next = to;
+            s.next = to;
+            s.last_start = items.last().map(|i| i.start).or(s.last_start);
         }
-        self.fold(&snap, items.last().map(|i| i.start))?;
-        if self.due() {
-            self.shared.checkpoint()?;
+        let Some(o) = self.shared.options.lineage.as_ref() else {
+            return Ok(items);
+        };
+        if !s.due(o)? {
+            return Ok(items);
         }
+        s.fold()?;
+        drop(s);
+        self.shared.checkpoint()?;
         Ok(items)
     }
-
-    fn snapshot(&self) -> Result<TrackSnapshot, StoreError> {
-        self.source
-            .live
-            .track_snapshot(self.track)
-            .ok_or(StoreError::Refused(Refused::Input(InputRefused::NoTrack { track: self.track })))
-    }
-
-    /// Fold the chunks read whole since the hashed range's end into it; the open read past it, the last item read
-    /// starting at `last_start`.
-    fn fold(&self, snap: &TrackSnapshot, last_start: Option<i64>) -> Result<(), StoreError> {
-        let end = lock(&self.state).end;
-        let whole: Vec<&ChunkLoc> = snap
-            .sealed
-            .iter()
-            .filter(|c| c.first_item >= end && c.first_item.saturating_add(c.count) <= self.next)
-            .collect();
-        let folded = range_hash(&whole, self.track, self.cache.files(), lock(&self.state).hash)?;
-        let mut s = lock(&self.state);
-        if let Some((hash, to, chunks)) = folded {
-            s.hash = hash;
-            s.end = to;
-            s.chunks = s.chunks.saturating_add(chunks);
-            // the open read the last checkpoint carried, now hashed: items starting at or before its last start
-            if let Some((from, o)) = s.counted.filter(|(from, o)| *from + o.count <= to) {
-                let reads = snap.reads(Arc::clone(&self.cache))?;
-                let at_or_before = reads.lower_bound(o.last_start.saturating_add(1))?.saturating_sub(from);
-                s.late = s.late.saturating_add(at_or_before.saturating_sub(o.count));
-                s.counted = None;
-            }
-        }
-        if s.past_stable && self.next > s.end {
-            s.open = Some(OpenRead {
-                count: self.next - s.end,
-                last_start: last_start.or(s.open.map(|o| o.last_start)).unwrap_or(i64::MIN),
-            });
-        } else {
-            s.open = None;
-        }
-        Ok(())
-    }
-
-    /// Whether a checkpoint is due by chunks or by time.
-    fn due(&self) -> bool {
-        let Some(o) = self.shared.options.lineage.as_ref() else {
-            return false;
-        };
-        let s = lock(&self.state);
-        s.chunks >= o.checkpoint_chunks
-            || o.checkpoint_interval
-                .is_some_and(|i| s.end > s.first && o.clock.now().saturating_sub(s.last_at) >= i)
-    }
 }
 
-/// The range hash of `chunks` (consecutive, in order) of track `track`, folded from `from` over their pieces as the
-/// pieces' indexes state them: the hash, the end of the last chunk folded and how many. None when there are none,
-/// and where a fold skipped bytes or met a piece without its head (D6): the chunks from there wait.
+/// What a fold over one piece's chunks gave.
+enum PieceFold {
+    /// The hash after the chunks, folded from the hash given, and how many chunks were stated and read.
+    Hashed { hash: TrackHash, stated: u64, read: u64 },
+    /// A finished piece that gives no hash, and why.
+    Unfolded(Unfolded),
+    /// The piece is still written and gives no hash yet: the chunks wait for a later fold.
+    Wait,
+}
+
+/// The range hash of `chunks`, whole chunks of track `track` in one piece, consecutive and in order, folded from
+/// `from` as the piece's index states them ([TapeReader::range_hash]).
 ///
-/// Each piece is opened again for its fold: a source chunk's stated unit hash is not kept with its place yet.
-fn range_hash(
-    chunks: &[&ChunkLoc],
-    track: TrackId,
-    files: &OpenFiles,
-    from: TrackHash,
-) -> Result<Option<(TrackHash, u64, u32)>, StoreError> {
-    let mut hash = from;
-    let mut done: Option<(u64, u32)> = None;
-    let mut at = 0;
-    while let Some(first) = chunks.get(at) {
-        let same = chunks
-            .iter()
-            .skip(at)
-            .take_while(|c| Arc::ptr_eq(&c.piece, &first.piece) || c.piece == first.piece)
-            .count();
-        let last = chunks.get(at + same - 1).expect("the chunks of one piece");
-        let file = first.piece.open(files)?;
-        let reader = TapeReader::open(&*file).map_err(crate::read::read_err)?;
-        let items = first.first_item..last.first_item.saturating_add(last.count);
-        let r = reader
-            .range_hash(track.0, ww_tape::OwnerId([0; 32]), items.clone(), hash)
-            .map_err(crate::read::read_err)?;
-        if r.skipped != 0 || r.headless != 0 || r.items != items {
-            break;
-        }
-        hash = r.hash;
-        done = Some((items.end, done.map_or(0, |d| d.1).saturating_add(same as u32)));
-        at += same;
-    }
-    Ok(done.map(|(end, n)| (hash, end, n)))
+/// It opens the piece again: a source chunk's stated unit hash is not kept with its place ([ChunkLoc]) yet. When it is,
+/// this folds those in memory.
+fn range_hash(chunks: &[&ChunkLoc], track: TrackId, files: &OpenFiles, from: TrackHash) -> Result<PieceFold, StoreError> {
+    let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
+        return Ok(PieceFold::Hashed { hash: from, stated: 0, read: 0 });
+    };
+    let finished = first.piece.dir.join(ww_tape_fs::piece_name(first.piece.seq)).exists();
+    let file = first.piece.open(files)?;
+    let items = first.first_item..last.first_item.saturating_add(last.count);
+    let folded = TapeReader::open(&*file).and_then(|t| t.range_hash(track.0, ww_tape::OwnerId([0; 32]), items.clone(), from));
+    judge(folded, &items, finished)
 }
 
-/// A new input's state, for `run`'s `track`.
-fn new_state(run: RunId, track: TrackId, options: InputOptions, now: Duration) -> Arc<Mutex<InputState>> {
-    Arc::new(Mutex::new(InputState {
-        run,
-        track,
-        past_stable: options.past_stable,
-        first: 0,
-        end: 0,
-        hash: TrackHash::START,
-        chunks: 0,
-        open: None,
-        counted: None,
-        late: 0,
-        last_at: now,
-    }))
+/// What a fold over the chunks of `items` gave, `finished` saying whether their piece is: a hash only from a fold that
+/// skipped no bytes, met no piece without its head and folded the chunks asked (D6); else why, or, for a piece still
+/// written, a wait.
+fn judge<E: core::fmt::Debug + Send + Sync + 'static>(
+    folded: Result<ww_tape::RangeHash, ww_tape::ReadError<E>>,
+    items: &core::ops::Range<u64>,
+    finished: bool,
+) -> Result<PieceFold, StoreError> {
+    Ok(match folded {
+        Err(ww_tape::ReadError::Source(e)) => return Err(crate::read::read_err(ww_tape::ReadError::Source(e))),
+        Ok(r) if r.skipped == 0 && r.headless == 0 && r.items == *items => {
+            PieceFold::Hashed { hash: r.hash, stated: r.stated(), read: r.read }
+        }
+        _ if !finished => PieceFold::Wait,
+        Ok(r) if r.skipped != 0 => PieceFold::Unfolded(Unfolded::Skipped { bytes: r.skipped }),
+        Ok(r) if r.headless != 0 => PieceFold::Unfolded(Unfolded::Headless { pieces: r.headless }),
+        _ => PieceFold::Unfolded(Unfolded::Unreadable),
+    })
+}
+
+/// What the lineage of a run says, read from its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunLineage {
+    /// The run opened no input: it read nothing through the store.
+    NoInputs,
+    /// The run read inputs and kept no lineage: what it read is not known.
+    NotKept(LineageOff),
+    /// Each reader's checkpoints, in the order the run opened them.
+    Kept(Vec<ReaderLineage>),
+}
+
+/// One reader's lineage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReaderLineage {
+    pub run: RunId,
+    pub track: TrackId,
+    pub reader: u32,
+    pub checkpoints: Vec<InputCheckpoint>,
+    /// The end of the whole chunks the checkpoints name, from 0
+    pub covered: u64,
+    /// The last checkpoint's tail: read past `covered`, not hashed
+    pub tail: Option<OpenRead>,
+    pub after: ReadsAfter,
+}
+
+/// What a run read after a reader's last checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadsAfter {
+    /// Nothing: the last checkpoint was written at the run's finish.
+    Nothing,
+    /// Not known: the run stopped without its finish (a crash, then a recovery), and its output may rest on reads no
+    /// checkpoint names.
+    Unknown,
+}
+
+/// The lineage of the run whose events chain is `chain`: what its lineage track and describe set say.
+pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<RunLineage, StoreError> {
+    if let Some(off) = chain.described().lineage_off {
+        return Ok(RunLineage::NotKept(off));
+    }
+    let Some(def) = chain.described().tracks.get(&LINEAGE_TRACK) else {
+        return Ok(RunLineage::NoInputs);
+    };
+    let id = crate::describe::track_def_id(def);
+    let mut readers: Vec<ReaderLineage> = Vec::new();
+    for item in chain.items(id, None)?.items {
+        let c = InputCheckpoint::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?;
+        let at = c.reader as usize;
+        while readers.len() <= at {
+            readers.push(ReaderLineage {
+                run: c.run,
+                track: c.track,
+                reader: u32::try_from(readers.len()).expect("at most INPUTS_MAX readers"),
+                checkpoints: Vec::new(),
+                covered: 0,
+                tail: None,
+                after: ReadsAfter::Unknown,
+            });
+        }
+        let r = readers.get_mut(at).expect("made above");
+        (r.run, r.track) = (c.run, c.track);
+        r.covered = c.end;
+        r.tail = c.tail;
+        r.after = if c.at_finish { ReadsAfter::Nothing } else { ReadsAfter::Unknown };
+        r.checkpoints.push(c);
+    }
+    Ok(RunLineage::Kept(readers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hashed(skipped: u64, headless: u64, items: core::ops::Range<u64>) -> Result<ww_tape::RangeHash, ww_tape::ReadError<std::io::Error>> {
+        Ok(ww_tape::RangeHash {
+            hash: TrackHash([1; 32]),
+            items,
+            chunks: 4,
+            read: 1,
+            skipped,
+            headless,
+        })
+    }
+
+    fn judged(r: Result<ww_tape::RangeHash, ww_tape::ReadError<std::io::Error>>, finished: bool) -> String {
+        match judge(r, &(0..16), finished).expect("no source error") {
+            PieceFold::Hashed { stated, read, .. } => format!("hashed {stated} {read}"),
+            PieceFold::Unfolded(why) => format!("{why:?}"),
+            PieceFold::Wait => "wait".to_owned(),
+        }
+    }
+
+    /// A hash only from a clean fold of the chunks asked; a finished piece's damage named, a written piece waited for.
+    #[test]
+    fn a_fold_gives_a_hash_only_when_nothing_was_skipped() {
+        assert_eq!(judged(hashed(0, 0, 0..16), true), "hashed 3 1", "three stated, one read");
+        assert_eq!(judged(hashed(5, 0, 0..16), true), "Skipped { bytes: 5 }");
+        assert_eq!(judged(hashed(0, 1, 0..16), true), "Headless { pieces: 1 }");
+        assert_eq!(judged(hashed(0, 0, 0..12), true), "Unreadable", "chunks missing from the range");
+        assert_eq!(judged(Err(ww_tape::ReadError::Overlap { offset: 0, end: 4 }), true), "Unreadable");
+        for r in [hashed(5, 0, 0..16), hashed(0, 1, 0..16), hashed(0, 0, 0..12)] {
+            assert_eq!(judged(r, false), "wait", "a piece still written");
+        }
+    }
 }

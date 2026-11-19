@@ -70,9 +70,13 @@ pub struct TrackRead<'i> {
 }
 
 /// One input of a run read up to a point: an item of the run's lineage track, written as the run goes, so a run that
-/// never finishes, or whose old pieces are removed, still says what it read. The checkpoints of one input follow
+/// never finishes, or whose old pieces are removed, still says what it read. The checkpoints of one reader follow
 /// each other without gaps or overlaps; a gap is a range the run skipped, named as such by the next checkpoint's
 /// [Self::first].
+///
+/// A checkpoint states what was READ, never what the run's output was derived from: reading more than was used is
+/// harmless. After a crash the output that survives may rest on reads past the last checkpoint written; those reads
+/// are not known, and a run whose reader has no checkpoint with [Self::at_finish] says so.
 ///
 /// It names the source track by run and track id, as a relation target does (ww_tape `RelationTarget`): exact for
 /// runs eventfull writes, whose tracks have their piece's owner (zeros). In a ww_tape file whose tracks carry owners
@@ -82,29 +86,68 @@ pub struct TrackRead<'i> {
 pub struct InputCheckpoint {
     pub run: RunId,
     pub track: TrackId,
-    /// The first source item read whole since the input's last checkpoint: the first item of a whole chunk.
+    /// Which reader of the run: its place in the order the run opened its inputs, from 0. One input read twice has
+    /// two readers, each with its own checkpoints.
+    pub reader: u32,
+    /// The first source item read whole since the reader's last checkpoint: the first item of a whole chunk.
     pub first: u64,
     /// The end of the items read whole: the end of the last whole chunk read; [Self::first] when none was.
     pub end: u64,
-    /// The source track's range hash over the chunks of `first..end`: ww_tape's `TapeReader::range_hash` from
-    /// `TrackHash::START`, folded from the unit hashes the source's index entries state. It is the same in any file
-    /// holding the same chunks, and is checked alone, without the checkpoints before it.
-    pub range_hash: [u8; 32],
-    /// Items read past `end`, before they were sealed in the source, by a reader allowed to read past the final
-    /// items; None for a reader that reads only final items.
-    pub open: Option<OpenRead>,
-    /// Late items found in the source among those the checkpoint before read past its hashed range ([OpenRead]): the
-    /// items read were read before them.
+    /// The hash of the chunks of `first..end`, or why there is none.
+    pub hash: RangeHashed,
+    /// Items read past `end`: final items whose chunks were not hashed yet, or, for a reader past the final items,
+    /// open items; None when none was.
+    pub tail: Option<OpenRead>,
+    /// The reader reads past the source's final items, whose ordinals may still change.
+    pub past_final: bool,
+    /// Late items found in the source among those an earlier checkpoint's tail read past the final items: the items
+    /// read were read before them.
     pub late: u64,
+    /// The source track's items that came late and went to its backfill run, as its writer counted them when this
+    /// checkpoint was written: a reader of the track's own items never sees them.
+    pub source_late: u64,
+    /// Written at the run's finish: the reader's reads end here, every one named.
+    pub at_finish: bool,
 }
 
-/// What a reader read of a source past the items it hashed: how many, and the start of the last one. When a later
-/// checkpoint hashes that stretch, more source items starting at or before `last_start` than `count` means late
-/// items went in among those read.
+/// The range hash of a checkpoint's whole chunks: ww_tape's `TapeReader::range_hash` from `TrackHash::START`, the same
+/// in any file holding the same chunks, checked alone, without the checkpoints before it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum RangeHashed {
+    /// Folded over every chunk of the range: `stated` chunks by the unit hash their index entry states, the writer's
+    /// statement that only a verify read proves; `read` chunks read and hashed.
+    Folded { hash: [u8; 32], stated: u64, read: u64 },
+    /// No hash: a fold over a finished source piece met what it can't vouch for.
+    NotFolded { why: Unfolded },
+}
+
+/// Why a checkpoint's range has no hash.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum Unfolded {
+    /// Bytes of the source's pieces walked without their index that no block explains: chunks of the range may be lost.
+    Skipped { bytes: u64 },
+    /// Pieces whose head doesn't read: no head vouches for the track's number there.
+    Headless { pieces: u64 },
+    /// The source's pieces don't read as the range needs: an index that names other chunks, overlapping chunks.
+    Unreadable,
+}
+
+/// What a reader read past the items it hashed: how many, and the start of the last one. For a reader past the final
+/// items, when a later checkpoint hashes that stretch, more source items starting at or before `last_start` than
+/// `count` means late items went in among those read.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct OpenRead {
     pub count: u64,
     pub last_start: i64,
+}
+
+/// A run that read inputs and kept no lineage of them (eventfull_store's `RunOptions::lineage` off): a typed describe
+/// item written when it opens its first input, so what it read is known to be unknown, never taken for nothing read.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct LineageOff {
+    /// The first input opened: its run and track.
+    pub run: RunId,
+    pub track: TrackId,
 }
 
 /// Why a producer stopped a run early: a typed describe item written just before ww_tape's finish block in state

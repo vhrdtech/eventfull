@@ -49,8 +49,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `RunWriter::open_input` and `InputReader`: a run reads its inputs by ordinal, up to their final items by default (CORE-87).
-- `RunOptions::lineage`: an `InputCheckpoint` per input at piece cuts, every 64 source chunks, every 10 s and at the finish (CORE-87).
-
+- `RunOptions::lineage`: an `InputCheckpoint` per reader at piece cuts, every 64 source chunks, every 10 s and at the finish (CORE-87).
+- `run_lineage`: each reader's checkpoints, how far reads are covered, and whether reads after the last are known (CORE-87).
+- `LineageOff` in a run's describe set: a run that read inputs without its lineage says so (CORE-87).
 - `EventsWriter::push_related`: one value per stored relation of the track, kept in chunks and the live log (CORE-53).
 - A monotone relation's value is refused against both neighbours at the item's place: `ItemRule::RelationDecrease`, naming the `Neighbour` (CORE-53).
 - `Relations`: lookups by relation value over a run and its backfill run, `Store::read_relations` (CORE-53).
@@ -64,6 +65,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `InputCheckpoint`: a reader number, `RangeHashed` (stated and read chunks, or why no hash), the tail, the source's late count, `at_finish` (CORE-87).
 - `EventsWriter::push` is refused on a track with stored relation values: `ItemRule::RelationValues` (CORE-53).
 - A backfill run's copy of a track keeps its relations without the monotone rule and the range index (CORE-53).
 - Recovery refuses a track whose newest monotone relation values don't read: `Refused::RelationUnread` (CORE-53).

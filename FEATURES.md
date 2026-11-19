@@ -456,10 +456,12 @@ the note says so.
   `read/events.rs`) was the same code, no longer inlined once the crate graph changed (bisected to c5514b6); marked
   `#[inline]`: 21 to 25 ns/item against 41 to 50 before and 15 to 24 on v0.12.17 (A/B, load 28, 19 Nov 2026).
 - 🚧 **CORE-83 relation-contract**: eventfull_core's part (R2) of the relations design (tpm
-  `prj/P2555-eventfull/design/relations-format.md`, rev 3). `InputCheckpoint` (with `OpenRead`): one input of a run
-  read up to a point, an item of the run's lineage track: the source run and track id, the whole chunks read
-  (`first..end`), their range hash (ww_tape `TapeReader::range_hash` from `TrackHash::START`), what a reader read past
-  them and the late items found there. `RunRecord::aliases`: the ids a copied run had, a `#[default]` trailing field,
+  `prj/P2555-eventfull/design/relations-format.md`, rev 3). `InputCheckpoint` (with `OpenRead`, `RangeHashed`): one
+  reader of a run's input read up to a point, an item of the run's lineage track: the source run and track id, the
+  reader's number, the whole chunks read (`first..end`), their range hash (ww_tape `TapeReader::range_hash` from
+  `TrackHash::START`, with the chunks stated and read, or why none), the tail read past them, the late items found
+  there and the source's own, whether it was written at the finish (CORE-87). `LineageOff`: a run that read inputs
+  without its lineage. `RunRecord::aliases`: the ids a copied run had, a `#[default]` trailing field,
   so older records read with none. A checkpoint or relation target names `(run, track id)`: exact for runs eventfull
   writes (owner zeros), absent for a ww_tape file whose tracks carry owners (a typed error when resolved, R3). Late
   notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/round_trip.rs`
@@ -467,17 +469,25 @@ the note says so.
   `stable_items`, relation values and breaks, range-index search, lineage track and checkpoints, late notices).
 - 🚧 **CORE-87 input-lineage**: a producer reads its inputs through its run's writer and the run keeps their lineage
   as it goes (R3-3, relations-format.md *Lineage as the decoder goes*). `RunWriter::open_input` gives an
-  `InputReader`: the source's items by ordinal up to its final items, past them only with
-  `InputOptions::past_stable`, which a run whose relation values point into that source is refused
-  (`InputRefused::PastStable`, either order). `RunOptions::lineage` (on by default): the store-owned events track
-  `LINEAGE_TRACK` gets an `InputCheckpoint` per input with something new at every piece cut, after
-  `checkpoint_chunks` source chunks (64), after `checkpoint_interval` of the writer's clock (10 s) and at the finish:
-  whole chunks `first..end` one range after the other, their range hash folded by `TapeReader::range_hash` from the
-  unit hashes the source's index states, written only when no bytes were skipped and every piece had its head;
-  `OpenRead` and the late items counted for a reader past the final items. Code: `crates/eventfull_store/src/input.rs`,
-  `write.rs` (`Core::write_checkpoints`). Tested: `tests/it/input.rs`. The fold reopens each source piece per read
-  (ww_tape's `Placed` gives no unit hash yet). Next: verification (stated against proven), the reverse lineage map,
-  aliases (R3-3b).
+  `InputReader` (a reader number per call): the source's items by ordinal up to its final items, past them only with
+  `InputOptions::past_stable`, which a run whose relation values (stored or for an index only) point into that source
+  is refused (`InputRefused::PastStable`, either order). `RunOptions::lineage` (on by default): the store-owned events
+  track `LINEAGE_TRACK` gets an `InputCheckpoint` per reader with something new at every piece cut, after
+  `checkpoint_chunks` source chunks (64, at least `CHECKPOINT_ITEMS_MIN` items), after `checkpoint_interval` of the
+  writer's clock (10 s), and at the finish (`at_finish`). A checkpoint states what was read, never what output was
+  derived from: whole chunks `first..end`, their hash (`RangeHashed::Folded` with the chunks stated by the source's
+  index and read, or `NotFolded` and why for a finished piece that can't vouch for them), the tail read past them,
+  the late items found and the source's own late count. Off, the run notes `LineageOff` when it opens an input.
+  `run_lineage` reads it back: per reader how far it is covered and whether reads after are known
+  (`ReadsAfter::Unknown` after a crash). Code: `crates/eventfull_store/src/input.rs`, `write.rs`
+  (`Core::write_checkpoints`). Tested: `tests/it/input.rs`, `input::tests`. The fold reopens the source's piece:
+  reads 64 items at a time stay flat without lineage; with it they grow with the source for chunks of 64 items and
+  less (bench `inputs`) until a chunk's stated unit hash comes with its place (ww_tape `Placed`). Next: verification
+  (stated against proven), the reverse lineage map, aliases (R3-3b).
+- 🐛 **CORE-88 index-only-late-refusal**: an events track with a relation whose values feed an index only
+  (`RelationValues::IndexOnly`, not built until R4) is added without a refusal; the next describe flush of the chain
+  fails with `DescribeError::RelationNotBuilt` and every later write with it. Seen in
+  `tests/it/input.rs` (`a_read_past_the_final_items_and_references_into_its_source_exclude_each_other`).
 - 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
   test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
   (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix

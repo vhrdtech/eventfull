@@ -20,6 +20,8 @@ use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 pub const RUN_RECORD_PATH: &str = "RunRecord";
 /// Path of the abort reason in `eventfull_core`'s bundle.
 pub const ABORT_PATH: &str = "Abort";
+/// Path of [LineageOff](eventfull_core::LineageOff): a run that read inputs and kept no lineage.
+pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 /// Path of the run manifest in `eventfull_core`'s bundle.
 pub const MANIFEST_PATH: &str = "RunManifest";
 /// Path of a store note in `eventfull_core`'s bundle.
@@ -399,6 +401,12 @@ impl DescribeState {
         Ok(())
     }
 
+    /// Note that the run reads inputs and keeps no lineage of them, `off` naming the first.
+    pub fn add_lineage_off(&mut self, off: &eventfull_core::LineageOff) -> Result<(), StoreError> {
+        let value = off.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push_item(LINEAGE_OFF_PATH, value)
+    }
+
     /// Add the reason of an aborted run.
     pub fn add_abort(&mut self, reason: &str) -> Result<(), StoreError> {
         let value = AbortOwned { reason: reason.to_owned() }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
@@ -526,6 +534,8 @@ pub struct Described {
     pub run: Option<RunRecordOwned>,
     /// Some when the run was aborted.
     pub abort: Option<AbortOwned>,
+    /// Some when the run read inputs and kept no lineage: what it read is not known.
+    pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// Hashes of the API bundles.
@@ -595,6 +605,10 @@ impl Described {
             && let Ok(abort) = AbortOwned::from_ww_bytes_owned(&item.value)
         {
             self.abort = Some(abort);
+        } else if is_eventfull(&item, LINEAGE_OFF_PATH)
+            && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
+        {
+            self.lineage_off = Some(off);
         } else if is_eventfull(&item, MANIFEST_PATH)
             && let Ok(m) = RunManifestOwned::from_ww_bytes_owned(&item.value)
         {

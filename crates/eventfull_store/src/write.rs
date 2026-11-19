@@ -317,10 +317,10 @@ impl Core {
     }
 
     /// Write a checkpoint of every input with something new, into the lineage track: room for them made by the caller.
-    pub(crate) fn write_checkpoints(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn write_checkpoints(&mut self, at_finish: bool) -> Result<(), StoreError> {
         let Some(mut lineage) = self.lineage.take() else { return Ok(()) };
         let inputs = std::mem::take(&mut self.inputs);
-        let written = lineage.write(self, &inputs);
+        let written = lineage.write(self, &inputs, at_finish);
         self.inputs = inputs;
         self.lineage = Some(lineage);
         written
@@ -345,7 +345,7 @@ impl Core {
     /// again.
     pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
         // the piece ends with the lineage of what it holds
-        self.write_checkpoints()?;
+        self.write_checkpoints(false)?;
         self.end_summaries()?;
         self.chain.cut()?;
         self.chain.sync(&self.describe)?;
@@ -507,7 +507,7 @@ impl Shared {
             return Ok(());
         }
         core.before_chunk(self, LINEAGE_TRACK)?;
-        core.write_checkpoints()
+        core.write_checkpoints(false)
     }
 
     /// Track `number`'s writer goes back to the run.
@@ -603,10 +603,13 @@ impl Shared {
         if core.ids.contains(&id) || reserved {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
-        let targets: Vec<_> = crate::relations::StoredValues::of(def)
-            .0
+        // values stored or for an index only both name items of the target by ordinal; a relation without values
+        // (a context) names no item
+        let targets: Vec<_> = def
+            .relations
             .iter()
-            .filter_map(|r| def.relations.get(usize::from(r.index)).and_then(|d| d.target.as_ref()).map(|t| t.run))
+            .filter(|r| r.values != ww_tape::RelationValues::None)
+            .filter_map(|r| r.target.as_ref().map(|t| t.run))
             .collect();
         if let Some((run, track)) = crate::input::past_stable_into(&core.inputs, &targets) {
             return Err(StoreError::Refused(Refused::Input(InputRefused::PastStable { run, track, number: def.number.0 })));
@@ -695,6 +698,11 @@ impl Shared {
     /// with what it sealed and refuses every later call.
     pub(crate) fn end(&self, state: FinishState, reason: Option<&str>) -> Result<RunFinished, StoreError> {
         self.check_open()?;
+        if self.options.lineage.is_some() {
+            // the last fold reads the sources' files: outside the shared lock
+            let inputs = self.core().inputs.clone();
+            crate::input::fold_all(&inputs)?;
+        }
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
         let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
         if reason.is_none() {
@@ -734,7 +742,7 @@ impl Shared {
         if core.lineage.is_some() {
             core.make_room(Some(LINEAGE_TRACK))?;
             core.flush_describe()?;
-            core.write_checkpoints()?;
+            core.write_checkpoints(true)?;
         }
         core.end_summaries()?;
         if let Some(reason) = reason {

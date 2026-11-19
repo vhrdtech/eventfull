@@ -213,22 +213,38 @@ fn a_run_record_reads_across_its_aliases() {
     assert_ne!(copied.run_id(0), record.run_id(0), "a copy's id differs from the original's");
 }
 
-/// A checkpoint of an input round-trips, read past its hashed range or not.
+/// A checkpoint of an input round-trips, hashed or not, read past its hashed range or not; so does the note of a run
+/// that kept no lineage.
 #[test]
 fn input_checkpoints() {
     let mut c = InputCheckpoint {
         run: run(2),
         track: TrackId(9),
+        reader: 3,
         first: 4096,
         end: 12288,
-        range_hash: [7; 32],
-        open: None,
+        hash: RangeHashed::Folded { hash: [7; 32], stated: 2, read: 0 },
+        tail: None,
+        past_final: false,
         late: 0,
+        source_late: 5,
+        at_finish: false,
     };
     rt(&c);
-    c.open = Some(OpenRead { count: 64, last_start: -5 });
+    c.tail = Some(OpenRead { count: 64, last_start: -5 });
+    c.past_final = true;
     c.late = 3;
+    c.at_finish = true;
     rt(&c);
+    for why in [
+        Unfolded::Skipped { bytes: 9 },
+        Unfolded::Headless { pieces: 1 },
+        Unfolded::Unreadable,
+    ] {
+        c.hash = RangeHashed::NotFolded { why };
+        rt(&c);
+    }
+    rt(&LineageOff { run: run(2), track: TrackId(9) });
 }
 
 #[test]
