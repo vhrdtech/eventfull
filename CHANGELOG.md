@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.37] - 2026-11-19
+
 ### Added
 
 - `eventfull_benchmarks blocking`: p50 to max of every push, read and wake, seals and syncs included (CORE-92).
