@@ -164,14 +164,19 @@ fn the_watcher_thread_finds_a_new_run_by_itself() {
     for i in 0..4i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    // waits for the watcher's raise: the hour is never reached
-    loop {
-        let changes = sub.wait(Duration::from_secs(3600));
-        if changes.iter().any(|c| matches!(c, Change::Track { run, .. } if *run == id)) {
-            break;
-        }
+    // the watcher raises a change for each thing it finds, the run's empty track before the chunk of its items: wait
+    // for the items, woken by its raises; the hour is never reached
+    let held = || {
+        reading
+            .snapshot()
+            .expect("snapshot")
+            .runs
+            .get(&id)
+            .and_then(|r| r.tracks.get(&track_id()).map(|t| t.len()))
+    };
+    while held() != Some(4) {
+        sub.wait(Duration::from_secs(3600));
     }
-    assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 4);
     w.finish().expect("finish");
     reading.close().expect("close");
 }
