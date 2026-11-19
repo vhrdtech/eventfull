@@ -204,19 +204,24 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// One writer, no reader: the reorder window's cases. W = 0 on items in order, W = 64 on the little disorder above,
-/// and the late path: every 50th item starts a second before the newest, so it goes to the backfill run. Then the
+/// steady disorder of up to 2048 places at W = 64 (most of it late) and at W = 4096 (none late), and the late path:
+/// every 50th item starts a second before the newest, so it goes to the backfill run. Then the
 /// cost of a snapshot of the track and its `stable_items()`.
 fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::Error>> {
     println!("== reorder window, one writer, no reader");
     let mut sorted = disordered.to_vec();
     sorted.sort_unstable();
+    // steady disorder up to 2048 places: each block of 2048 arrives reversed
+    let blocks: Vec<i64> = sorted.chunks(2048).flat_map(|b| b.iter().rev().copied()).collect();
     let late: Vec<i64> = sorted.iter().enumerate().map(|(i, x)| if i % 50 == 49 { x - 1_000_000_000 } else { *x }).collect();
-    let cases: [(&str, u32, &[i64]); 5] = [
+    let cases: [(&str, u32, &[i64]); 7] = [
         ("in order", 0, &sorted),
         ("in order", 64, &sorted),
         ("disorder", 64, disordered),
         ("2 % late", 0, &late),
         ("2 % late", 64, &late),
+        ("2048 back", 64, &blocks),
+        ("2048 back", 4096, &blocks),
     ];
     for (name, window, arrivals) in cases {
         let dir = tempfile::tempdir_in(scratch)?;
@@ -244,7 +249,7 @@ fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::
         lat.sort_unstable();
         let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
         println!(
-            "{name} W {window:>2}: append {per_item:6.1} ns/item, p99 {p99_ns:>6} ns; late {late_items:>6}; snapshot + stable_items {stable_ns:7.1} ns ({stable} stable)"
+            "{name} W {window:>4}: append {per_item:6.1} ns/item, p99 {p99_ns:>6} ns; late {late_items:>6}; snapshot + stable_items {stable_ns:7.1} ns ({stable} stable)"
         );
     }
     Ok(())
