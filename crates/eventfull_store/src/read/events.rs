@@ -161,11 +161,25 @@ pub struct EventCount {
     pub unread: u32,
     /// Lost ordinals whose items start in the range for certain: those between two held items inside it.
     pub lost: u64,
-    /// The stretches of [Self::lost], in order.
+    /// The stretches of [Self::lost].
+    pub lost_stretches: u64,
+    /// The first [LOST_SPANS_MAX] stretches of [Self::lost], in order.
     pub lost_spans: Vec<Range<u64>>,
     /// Lost stretches at the range's ends, at most two, in order: their items may start in the range or outside it,
     /// how many of each is unknown.
-    pub lost_at_ends: Vec<Range<u64>>,
+    pub lost_at_ends: Vec<LostSpan>,
+}
+
+/// Most stretches [EventCount::lost_spans] lists.
+pub const LOST_SPANS_MAX: usize = 64;
+
+/// Lost ordinals at an end of a track's held items or of a range: from `first`, before `past` where known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostSpan {
+    pub first: u64,
+    /// None past the last held item when the items lost there are not counted anywhere: damage follows the last
+    /// held chunk, and no summary says where the track ends.
+    pub past: Option<u64>,
 }
 
 /// What [EventReads::verify] found.
@@ -338,6 +352,8 @@ pub struct EventReads<'a> {
     open_suspect: Vec<u64>,
     /// Whether a block that fails its check is salvaged instead of refused
     salvage: bool,
+    /// Ordinals lost past the last chunk, with no open items after them
+    lost_tail: Option<LostSpan>,
     /// What holds the chunks in memory besides these reads
     ram: Ram<'a>,
 }
@@ -414,8 +430,17 @@ impl<'a> EventReads<'a> {
             open_payload_ends,
             open_suspect,
             salvage,
+            lost_tail: None,
             ram: Ram::Own,
         })
+    }
+
+    /// Items lost past the last chunk from ordinal `tail.first`: what [Self::count] says of a range reaching past the
+    /// last chunk's last start, when there are no open items. A reader knows them from its item tree or the damage
+    /// that follows the chunk; the directory alone does not.
+    pub(crate) fn with_lost_tail(mut self, tail: Option<LostSpan>) -> Self {
+        self.lost_tail = tail.filter(|_| self.open.is_empty());
+        self
     }
 
     /// Keep at most `bytes` of parsed chunk bytes (default [PARSED_BYTES_DEFAULT]).
@@ -768,38 +793,65 @@ impl<'a> EventReads<'a> {
     }
 
     /// The lost stretches whose items may start in `range` into `count`, from the directory alone: a stretch's items
-    /// start from the last start of the chunk before it to the first start of the one after.
+    /// start from the last start of the chunk before it to the first start of the one after. Gaps strictly between
+    /// the first chunk starting in the range and the last reaching it lie inside it: counted, not walked.
     fn lost_in(&self, range: TickSpan, count: &mut EventCount) {
         let (t0, instant) = (range.start().0, range.is_instant());
         // items starting before `t1`, or at the instant
         let t1 = if instant { t0 } else { range.end().0 };
         let before = |t: i64| if instant { t <= t1 } else { t < t1 };
         let n = self.dir.len();
-        let open = (!self.open.is_empty() && n > 0 && self.dir.entry(n - 1).is_some_and(|l| self.open_first > l.end_item())).then_some(n);
         let past = if instant { t0.checked_add(1) } else { Some(t1) };
         let last = past.map_or(n, |p| self.dir.reaching_start(p).min(n));
-        let first = self.dir.starting_from(t0);
-        let gaps = self.dir.gaps_in(first..last + 1).iter().copied().chain(open.filter(|o| (first..=last).contains(o)));
-        for i in gaps {
-            let (prev, next) = (i.checked_sub(1).and_then(|p| self.dir.entry(p)), self.dir.entry(i));
-            let (lo, from) = match prev {
-                Some(p) => (Some(p.last_tick), p.end_item()),
-                None => (None, 0),
-            };
-            let (hi, to) = match (next, self.open.starts.first()) {
-                (Some(e), _) => (e.first_tick, e.first_item),
-                (None, Some(s)) => (*s, self.open_first),
-                (None, None) => continue,
-            };
-            if hi < t0 || lo.is_some_and(|l| !before(l)) {
-                continue;
+        let first = self.dir.starting_from(t0).min(last);
+        // gap `i`, before chunk `i` (`n`: past the last chunk): the last start before it, its ordinals and the first
+        // start after it, where known
+        let gap = |i: usize| -> Option<(Option<i64>, LostSpan, Option<i64>)> {
+            let prev = i.checked_sub(1).and_then(|p| self.dir.entry(p));
+            let (lo, from) = prev.map_or((None, 0), |p| (Some(p.last_tick), p.end_item()));
+            match (self.dir.entry(i), self.open.starts.first()) {
+                (Some(e), _) => Some((lo, LostSpan { first: from, past: Some(e.first_item) }, Some(e.first_tick))),
+                (None, Some(s)) => {
+                    (self.open_first > from).then_some((lo, LostSpan { first: from, past: Some(self.open_first) }, Some(*s)))
+                }
+                (None, None) => self.lost_tail.map(|t| (lo, t, None)),
             }
-            if lo.is_some_and(|l| l >= t0) && before(hi) {
-                count.lost += to - from;
-                count.lost_spans.push(from..to);
-            } else {
-                count.lost_at_ends.push(from..to);
+        };
+        let edge = |i: usize, count: &mut EventCount| {
+            let Some((lo, span, hi)) = gap(i).filter(|_| i == n || self.dir.gaps_in(i..i + 1).len() == 1) else {
+                return;
+            };
+            if hi.is_some_and(|h| h < t0) || lo.is_some_and(|l| !before(l)) {
+                return;
             }
+            match (lo, hi, span.past) {
+                (Some(l), Some(h), Some(p)) if l >= t0 && before(h) => {
+                    count.lost += p - span.first;
+                    count.lost_stretches += 1;
+                    if count.lost_spans.len() < LOST_SPANS_MAX {
+                        count.lost_spans.push(span.first..p);
+                    }
+                }
+                _ => count.lost_at_ends.push(span),
+            }
+        };
+        edge(first, count);
+        // between: every gap there lies inside the range
+        if first + 1 < last {
+            let inner = self.dir.gaps_in(first + 1..last);
+            let (a, b) = (self.dir.entry(first).expect("first < n"), self.dir.entry(last - 1).expect("last <= n"));
+            let held = self.dir.held_before(last) - self.dir.held_before(first);
+            count.lost += b.end_item() - a.first_item - held;
+            count.lost_stretches += inner.len() as u64;
+            for i in inner.iter().take(LOST_SPANS_MAX.saturating_sub(count.lost_spans.len())) {
+                let (Some(p), Some(e)) = (self.dir.entry(i - 1), self.dir.entry(*i)) else {
+                    continue;
+                };
+                count.lost_spans.push(p.end_item()..e.first_item);
+            }
+        }
+        if last != first {
+            edge(last, count);
         }
     }
 

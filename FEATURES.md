@@ -472,10 +472,14 @@ the note says so.
 - ✅ **CORE-86 count-over-lost-chunk**: `EventReads::count` says lost chunks' ordinals apart from `items`, the
   items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
   `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory
-  keeps its gaps, `read/directory.rs` `gaps_in`). Count reads at most the two end chunks and a damaged one fails it with
+  keeps its gaps, `read/directory.rs` `gaps_in`, and counts those between the range's end chunks without a walk;
+  `lost_stretches` is exact, `lost_spans` lists the first `LOST_SPANS_MAX`). A lost last chunk, which leaves no gap,
+  comes from the reader: a `LostSpan` to where the item tree ends, else open-ended (`past: None`) when damage follows
+  the track's last chunk (`ChainReader::lost_tail`). Count reads at most the two end chunks and a damaged one fails it with
   its damage, whose `ordinals` name the chunk's items (`Damage::with_ordinals`, set where a chunk entry is known; the
   directory keeps its 64 B entry by building the damage on demand); `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
-  `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `count_and_node_read_only_the_end_chunks`,
+  `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `a_lost_last_chunk_is_never_a_smaller_count`,
+  `lost_spans_are_bounded_and_counted`, `count_and_node_read_only_the_end_chunks`,
   `a_damaged_end_chunk_fails_count_and_node`.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,

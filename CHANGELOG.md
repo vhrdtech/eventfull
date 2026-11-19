@@ -12,7 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- `EventCount` says lost ordinals apart: `lost`, `lost_spans`, `lost_at_ends`; no longer `Copy` (CORE-86).
+- `EventCount` says lost ordinals apart: `lost`, `lost_stretches`, `lost_spans`, `lost_at_ends` (`LostSpan`); no longer `Copy` (CORE-86).
 - `Damage` names a chunk's items (`ordinals`); breaking: construct it with `Damage::new` (CORE-86).
 
 ## [0.12.26] - 2026-11-19

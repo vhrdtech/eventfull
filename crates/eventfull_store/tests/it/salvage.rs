@@ -38,7 +38,8 @@ fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     }
 
     let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
-    assert!(!r.damage().is_empty());
+    let salvaged = Damage::new(0, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count);
+    assert_eq!(r.damage(), [salvaged], "the salvaged chunk, its items named");
     let items = r.items(id, None).expect("items").items;
     assert_eq!(items.len(), w.items.len(), "every item still there");
     let suspect: Vec<_> = items.iter().filter(|it| it.suspect).collect();
@@ -181,8 +182,9 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     bytes[at as usize..at as usize + n].copy_from_slice(&block);
 
     let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("a conflict is no failed read");
-    assert!(r.damage().contains(&Damage::new(0, hit.offset, u64::from(hit.len))), "{:?}", r.damage());
-    assert!(r.damage().contains(&Damage::new(0, at, u64::from(copy.len))), "{:?}", r.damage());
+    let items = |d: Damage| d.with_ordinals(hit.first_item, hit.first_item + hit.count);
+    assert!(r.damage().contains(&items(Damage::new(0, hit.offset, u64::from(hit.len)))), "{:?}", r.damage());
+    assert!(r.damage().contains(&items(Damage::new(0, at, u64::from(copy.len)))), "{:?}", r.damage());
     assert!(r.chunks(id).iter().all(|c| c.offset != hit.offset && c.offset != at), "neither chunk is taken");
     let outside = |c: eventfull_store::ChunkRef| {
         move |it: &&eventfull_store::EventItem| it.ordinal < c.first_item || it.ordinal >= c.first_item + c.count

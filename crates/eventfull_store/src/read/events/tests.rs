@@ -908,8 +908,9 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         items,
         unread: 0,
         lost,
+        lost_stretches: spans.len() as u64,
         lost_spans: spans.to_vec(),
-        lost_at_ends: ends.to_vec(),
+        lost_at_ends: ends.iter().map(|e| LostSpan { first: e.start, past: Some(e.end) }).collect(),
     };
     for (span, want) in [
         (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
@@ -934,10 +935,72 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         let c = reads.count(span).expect("count");
         let walk = reads.iter_times(reads.span_ordinals(span).expect("ordinals")).count() as u64;
         assert_eq!(c.items, walk, "{a}..{b}");
-        let ends: u64 = c.lost_at_ends.iter().map(|e| e.end - e.start).sum();
+        let ends: u64 = c.lost_at_ends.iter().map(|e| e.past.expect("a gap the directory sees") - e.first).sum();
         assert!(c.items + c.lost <= b - a && b - a <= c.items + c.lost + ends, "{a}..{b}: {c:?}");
         assert_eq!(c.lost, c.lost_spans.iter().map(|s| s.end - s.start).sum::<u64>());
     }
+}
+
+/// More lost stretches than [LOST_SPANS_MAX] in a range: all counted, the first listed.
+#[test]
+fn lost_spans_are_bounded_and_counted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 10, 3000);
+    // every other chunk lost, from chunk 1: 150 stretches of 10
+    static LOST: std::sync::LazyLock<Vec<usize>> = std::sync::LazyLock::new(|| (1..300).step_by(2).collect());
+    let reads = with_lost(&r, &LOST);
+    let c = reads.count(TickSpan::new(Tick(0), Tick(30_000)).expect("a span")).expect("count");
+    assert_eq!((c.items, c.lost, c.lost_stretches), (1500, 1490, 149), "{c:?}");
+    assert_eq!(c.lost_spans.len(), LOST_SPANS_MAX);
+    assert!(
+        c.lost_spans.iter().enumerate().all(|(k, s)| *s == (20 * k as u64 + 10..20 * k as u64 + 20)),
+        "{:?}",
+        c.lost_spans
+    );
+    // chunk 299 is lost past the last chunk the directory holds: no reader said so to these reads
+    assert!(c.lost_at_ends.is_empty(), "{:?}", c.lost_at_ends);
+}
+
+/// A track's last chunk lost to a salvaging read leaves no gap the directory sees: the reader says it from the item
+/// tree, which covers the lost items, or, without a tree, from the damage after the last chunk, the end unknown.
+#[test]
+fn a_lost_last_chunk_is_never_a_smaller_count() {
+    let root = tempfile::tempdir().expect("scratch");
+    drop(run_with(root.path(), 50, 1000));
+    let run = std::fs::read_dir(root.path())
+        .expect("the root")
+        .filter_map(Result::ok)
+        .next()
+        .expect("a run folder");
+    let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&run.path()).expect("a run").events()).expect("pieces");
+    let clean = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
+    let id = crate::describe::track_def_id(&def());
+    let r = ChainReader::from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
+    let last = *r.chunks(id).last().expect("chunks");
+    let tree: Vec<crate::ChunkRef> = r.summaries.range((id.0, 0)..=(id.0, u8::MAX)).flat_map(|(_, v)| v.clone()).collect();
+    assert!(!tree.is_empty(), "the run has an item tree");
+    // the block of the last chunk, items 950 to 999, no longer reads
+    let mut hurt = clean.clone();
+    hurt[(last.offset + 12) as usize] ^= 0x5a;
+    let tail = |bytes: Vec<u8>| {
+        let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
+        assert_eq!(r.chunks(id).last().map(crate::ChunkRef::end_item), Some(950), "the last chunk lost");
+        let reads = r.event_reads(id).expect("reads");
+        let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
+        let c = reads.count(span(9_000, 9_800)).expect("count");
+        let quiet = reads.count(span(1_000, 2_000)).expect("count");
+        assert!(quiet.lost_at_ends.is_empty() && quiet.lost == 0, "{quiet:?}");
+        (c.items, c.lost_at_ends)
+    };
+    assert_eq!(
+        tail(hurt.clone()),
+        (50, vec![LostSpan { first: 950, past: Some(1000) }]),
+        "the item tree says where the track ends"
+    );
+    for t in &tree {
+        hurt[(t.offset + 12) as usize] ^= 0x5a;
+    }
+    assert_eq!(tail(hurt), (50, vec![LostSpan { first: 950, past: None }]), "without a tree: the end unknown");
 }
 
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,

@@ -57,8 +57,8 @@ pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub use events::{
-    ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LeafNode,
-    PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
+    ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX, LeafNode,
+    LostSpan, PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
 };
 pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
@@ -475,17 +475,29 @@ impl<P: PieceSources> ChainReader<P> {
                         // both are damage. Records it held stay taken; state reads say they may be unsure.
                         let first = info.start + first;
                         let mut first_len = 0;
-                        for refs in self.chunks.values_mut().chain(self.summaries.values_mut()) {
+                        // the first block's items, when it was a chunk
+                        let mut items = None;
+                        for (refs, chunk) in
+                            self.chunks.values_mut().map(|r| (r, true)).chain(self.summaries.values_mut().map(|r| (r, false)))
+                        {
                             refs.retain(|c| {
                                 let other = c.offset != first;
                                 if !other {
                                     first_len = u64::from(c.len);
+                                    items = items.or(chunk.then(|| (c.first_item, c.end_item())));
                                 }
                                 other
                             });
                         }
-                        self.damage.push(Damage::new(at.source, first, first_len));
-                        self.damage.push(Damage::new(at.source, info.start + o, block.len() as u64));
+                        let d = Damage::new(at.source, first, first_len);
+                        self.damage.push(items.map_or(d, |(a, b)| d.with_ordinals(a, b)));
+                        let d = Damage::new(at.source, info.start + o, block.len() as u64);
+                        let items = Block::read(&block)
+                            .ok()
+                            .and_then(|b| IndexEntry::of_block(o, &b))
+                            .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
+                            .map(|e| (e.first_item, e.first_item.saturating_add(e.count)));
+                        self.damage.push(items.map_or(d, |(a, b)| d.with_ordinals(a, b)));
                         self.lost_states.unknown = true;
                         last_chunk = None;
                         continue;
@@ -497,7 +509,12 @@ impl<P: PieceSources> ChainReader<P> {
                 last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;
                 if !block.is_intact() {
-                    self.damage.push(Damage::new(at.source, offset, block.len() as u64));
+                    let d = Damage::new(at.source, offset, block.len() as u64);
+                    // a salvaged chunk's head names its items
+                    let items = IndexEntry::of_block(offset - info.start, &block)
+                        .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
+                        .map(|e| (e.first_item, e.first_item.saturating_add(e.count)));
+                    self.damage.push(items.map_or(d, |(a, b)| d.with_ordinals(a, b)));
                     self.lost_states.unknown = true;
                 }
                 match block.kind {
@@ -663,7 +680,28 @@ impl<P: PieceSources> ChainReader<P> {
         } else {
             events::Ram::Own
         };
-        Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?.with_ram(ram))
+        let tail = self.lost_tail(track);
+        Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
+            .with_ram(ram)
+            .with_lost_tail(tail))
+    }
+
+    /// Items of events track `track` lost past its last chunk: to where its item tree ends, when that is further; else
+    /// from the last chunk on, end unknown, when damage follows the track's last chunk and summary block.
+    fn lost_tail(&self, track: TrackId) -> Option<LostSpan> {
+        let chunks = self.chunks(track);
+        let held = chunks.last().map_or(0, ChunkRef::end_item);
+        let tree: Vec<&ChunkRef> = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).filter_map(|(_, v)| v.last()).collect();
+        let tree_end = tree.iter().map(|c| c.end_item()).max();
+        if let Some(end) = tree_end.filter(|e| *e > held) {
+            return Some(LostSpan { first: held, past: Some(end) });
+        }
+        let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
+        let after = chunks.last().into_iter().chain(tree).filter_map(place).max();
+        self.damage
+            .iter()
+            .any(|d| after.is_none_or(|a| (d.source, d.offset) > a))
+            .then_some(LostSpan { first: held, past: None })
     }
 
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
