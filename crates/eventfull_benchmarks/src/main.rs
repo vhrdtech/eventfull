@@ -8,6 +8,8 @@
 //!   kernels (8 and 16 lanes, horizontal) and hand-written AVX2 horizontal kernels on groups stored back to back,
 //!   where the CPU has the features.
 //!   On aarch64, hand-written NEON kernels (horizontal, interleaved) instead.
+//! - `blocking [SCRATCH]`: latency of every push, read and wake, p50 to max, with seals, syncs and cuts in them
+//!   (`N=` sets the pushes, default 10 M).
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
@@ -24,6 +26,7 @@
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 
 mod bits;
+mod blocking;
 mod codec;
 mod data;
 mod event_reads;
@@ -401,6 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
         }
         Some("summary-kernel") => summary_kernel::run(),
+        Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
         Some("relations") => relations::run(args.get(2).map_or(".", String::as_str))?,

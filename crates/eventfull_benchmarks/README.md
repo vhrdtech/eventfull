@@ -8,6 +8,7 @@ timeline row. Workloads come from `eventfull_datagen`; real captures are read fr
 ```sh
 cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
+cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- ruler
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
@@ -25,6 +26,12 @@ over 8 lanes) instead.
 
 Every codec is checked against the raw sequence before it is timed; `cargo test -p eventfull_benchmarks` runs the
 same checks on small workloads.
+
+`blocking SCRATCH` times every push of an event and of a series batch alone, 10 M a case (`N=` sets it), and
+prints the 50th to 99.99th percentile, the longest and the time spent in pushes over 10 us, so the seals, syncs and
+piece cuts inside some pushes show; then a reader's snapshot and reads beside a writer, the time from a push to a
+waiting reader's wake, and what a push pays per subscriber. A baseline of timed calls that do nothing shows the
+machine's own preemption. The scratch folder decides what a sync costs (tmpfs: nothing).
 
 `series-ingest SCRATCH` times one high-rate series through its `SeriesWriter` (complex i16 and i32, raw and delta
 codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the
