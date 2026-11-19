@@ -27,7 +27,7 @@ use ww_tape::{RelationTarget, TrackDefOwned};
 use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, RunReader, StateAt, read_items};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, RunSnapshot, TrackSnapshot};
-use crate::relations::StoredValues;
+use crate::relations::{StoredValues, backfill_def};
 use crate::sources::PieceSources;
 
 /// The name of the relation whose values are the ordinal of each item's parent item in its target track.
@@ -446,7 +446,7 @@ impl<'a> Relations<'a> {
             .backfill
             .as_ref()
             .and_then(|b| b.tracks.get(&id))
-            .map(|b| snapshot_part(b, stored.clone(), cache));
+            .map(|b| snapshot_part(b, StoredValues::of(&backfill_def(def)), cache));
         Ok(Relations { def: def.clone(), run: snapshot_part(t, stored, cache), backfill })
     }
 
@@ -467,7 +467,7 @@ impl<'a> Relations<'a> {
         let stored = StoredValues::of(&def);
         let backfill = backfill
             .filter(|b| b.described.track_by_id(track).is_some())
-            .map(|b| chain_part(b, track, stored.clone()));
+            .map(|b| chain_part(b, track, StoredValues::of(&backfill_def(&def))));
         Ok(Relations { run: chain_part(run, track, stored), def, backfill })
     }
 

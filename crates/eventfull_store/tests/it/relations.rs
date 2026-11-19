@@ -154,7 +154,7 @@ proptest! {
     fn lookups_equal_a_scan_of_every_item_pushed(
         chunk in 1u32..9,
         window in 0u32..6,
-        steps in prop::collection::vec((0i64..40, 0u64..8, 0u8..12), 1..160),
+        steps in prop::collection::vec((0i64..40, 0u64..8, 0u8..12, 0u64..60), 1..160),
         asks in prop::collection::vec((0u64..60, 0u64..6), 1..6),
     ) {
         let root = tempfile::tempdir().expect("scratch");
@@ -162,10 +162,20 @@ proptest! {
         let (w, mut h) = related_writer(root.path(), 31, options(chunk, window));
         let live = w.live();
         let mut model = Vec::new();
-        for (i, (jitter, key, op)) in steps.iter().enumerate() {
-            let start = (i as i64 * 4 - jitter).max(0);
-            let p = Pushed { start, parent: parent_of(start), key: *key, id: i as u32 };
-            h.push_related(Tick(start), Tick(start), 0, &p.id.to_le_bytes(), &[p.parent, p.key]).expect("push");
+        let mut in_run = 0u32;
+        for (i, (jitter, key, op, free)) in steps.iter().enumerate() {
+            // past W + 1 items in the run one is final, at a start of 0 or more: a negative start is late, and its
+            // parent any value, as the backfill run keeps no order of values
+            let late = *op == 2 && in_run > window + 1;
+            let p = match late {
+                true => Pushed { start: -1 - jitter, parent: *free, key: *key, id: i as u32 },
+                false => {
+                    let start = (i as i64 * 4 - jitter).max(0);
+                    Pushed { start, parent: parent_of(start), key: *key, id: i as u32 }
+                }
+            };
+            h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key]).expect("push");
+            in_run += u32::from(!late);
             model.push(p);
             match op {
                 0 => h.seal().expect("seal"),
@@ -189,6 +199,39 @@ proptest! {
             let found = rel.find(KEY, *lo % 8, *lo % 8).expect("find");
             prop_assert_eq!(ids(&found, &run, &late), naive(&model, KEY, *lo % 8, *lo % 8), "finished, key");
         }
+    }
+}
+
+/// Late items whose parent values decrease, sealed into one backfill chunk: every lookup reads them back.
+#[test]
+fn late_values_that_decrease_read_back() {
+    let root = tempfile::tempdir().expect("scratch");
+    let cache = cache();
+    let (w, mut h) = related_writer(root.path(), 36, options(4, 0));
+    h.push_related(Tick(1000), Tick(1000), 0, &0u32.to_le_bytes(), &[100, 0]).expect("push");
+    let mut model = vec![Pushed { start: 1000, parent: 100, key: 0, id: 0 }];
+    for (i, parent) in [40u64, 5, 30, 1, 45].into_iter().enumerate() {
+        let p = Pushed { start: i as i64, parent, key: i as u64, id: i as u32 + 1 };
+        h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key])
+            .expect("late");
+        model.push(p);
+    }
+    h.seal().expect("seal");
+    let asks = [(0, 100), (5, 0), (30, 15), (41, 3)];
+    check_snapshot(&w.live().snapshot(), &model, &asks, &cache).expect("live");
+    drop(h);
+    let done = w.finish().expect("finish");
+    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let back = RunReader::open(&done.backfill.as_ref().expect("late items").dir, ReadMode::Prefix).expect("open backfill");
+    let rel = Relations::of_chain(&main.events, Some(&back.events), related_id()).expect("relations");
+    let run = main.events.items(related_id(), None).expect("items").items;
+    let late = back.events.items(related_id(), None).expect("items").items;
+    for (lo, span) in asks {
+        let found = rel.find(PARENT, lo, lo + span).expect("find");
+        assert_eq!(ids(&found, &run, &late), naive(&model, PARENT, lo, lo + span), "parent in {lo}..={}", lo + span);
+    }
+    for i in &late {
+        assert!(rel.value(Placed::Late(i.ordinal), PARENT).expect("value").is_some());
     }
 }
 
