@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `RepeatFinder::steps`: the finder's work in steps; tests bound it instead of wall time (CORE-7).
+
 ## [0.12.33] - 2026-11-19
 
 ### Changed

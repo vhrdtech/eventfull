@@ -280,6 +280,8 @@ pub struct RepeatFinder {
     sure: (u64, usize),
     last_start: Option<i64>,
     limit_decisions: u64,
+    /// Steps taken so far: see [Self::steps].
+    steps: std::cell::Cell<u64>,
     found: VecDeque<Repeat>,
 }
 
@@ -310,6 +312,7 @@ impl RepeatFinder {
             sure: (0, 0),
             last_start: None,
             limit_decisions: 0,
+            steps: std::cell::Cell::new(0),
             found: VecDeque::new(),
         })
     }
@@ -335,6 +338,7 @@ impl RepeatFinder {
         let k = self.next;
         let len = k - self.front;
         let floor = self.front + self.sure.0.max(1);
+        self.step((self.options.depth as u64).min(len));
         for p in 1..=(self.options.depth as u64).min(len) {
             if self.id_at(k - p) != id {
                 self.miss(p, k, floor);
@@ -403,6 +407,16 @@ impl RepeatFinder {
         self.limit_decisions
     }
 
+    /// The work done so far, in steps: each payload compared, each sequence length looked at and each miss dropped.
+    /// Passing over an item takes O(depth) steps, so a test bounds the work by this count, not by the clock.
+    pub fn steps(&self) -> u64 {
+        self.steps.get()
+    }
+
+    fn step(&self, n: u64) {
+        self.steps.set(self.steps.get() + n);
+    }
+
     /// The payload id of the window's item `at`.
     fn id_at(&self, at: u64) -> u32 {
         let off = at - self.front;
@@ -435,6 +449,7 @@ impl RepeatFinder {
     fn best(&self) -> (u64, usize) {
         let mut best = (0, 0);
         let started = (self.options.depth as u64).min(self.next - self.front);
+        self.step(started);
         for (i, m) in self.misses.iter().take(started as usize).enumerate() {
             let len = i as u64 + 1;
             let along = m.first.unwrap_or(self.next) - (self.front + len);
@@ -458,10 +473,12 @@ impl RepeatFinder {
         // misses before `floor` are kept only from a front of `front + 1` on, which keeps none
         let floor = self.front + self.sure.0;
         if self.sure.0 > 1 {
+            self.step(self.misses.len() as u64);
             for (i, m) in self.misses.iter_mut().enumerate() {
                 while m.later.front().is_some_and(|k| *k < floor + i as u64 + 1) {
                     m.later.pop_front();
                     self.later_count -= 1;
+                    self.steps.set(self.steps.get() + 1);
                 }
             }
         }
@@ -538,12 +555,14 @@ impl RepeatFinder {
             self.payloads.retain(m.id);
         }
         self.dead = 0;
+        self.step(self.misses.len() as u64);
         for (i, m) in self.misses.iter_mut().enumerate() {
             let from = self.front + i as u64 + 1;
             if m.first.is_some_and(|k| k < from) {
                 m.first = None;
                 while let Some(k) = m.later.pop_front() {
                     self.later_count -= 1;
+                    self.steps.set(self.steps.get() + 1);
                     if k >= from {
                         m.first = Some(k);
                         break;
@@ -1098,10 +1117,10 @@ mod tests {
         }
     }
 
-    /// R9: a repeat of 10 M items stays within a few records held and goes through in a time budget.
+    /// R9: a repeat of 10 M items stays within a few records held and takes O(depth) steps an item; its time is the
+    /// bench's (`eventfull_benchmarks repeating`).
     #[test]
     fn repeat_ten_million_items_held_bounded() {
-        let started = std::time::Instant::now();
         let o = RepeatOptions { propagate_flags: true, ..RepeatOptions::new(4) };
         let mut finder = RepeatFinder::new(o).expect("depth above 0");
         let mut it = item(0, vec![0; 8]);
@@ -1114,6 +1133,7 @@ mod tests {
             bytes_max = bytes_max.max(finder.held_bytes());
             items_max = items_max.max(finder.held_items());
         }
+        let steps = finder.steps();
         let out = finder.finish();
         let sequence = (0..3).map(|b| vec![b, 0, 0, 0, 0, 0, 0, 0]).collect();
         let want = Repeat {
@@ -1127,14 +1147,14 @@ mod tests {
         assert_eq!(out, vec![want]);
         assert!(items_max <= 8, "{items_max} records held");
         assert!(bytes_max <= 512, "{bytes_max} bytes held");
-        let took = started.elapsed();
-        assert!(took < std::time::Duration::from_secs(120), "took {took:?}");
+        // 10.3 steps an item at depth 4
+        assert!(steps <= 8 * 4 * n as u64, "{steps} steps for {n} items at depth 4");
     }
 
-    /// B2: passing over items costs O(depth) each, not O(depth squared): 10 M random items at depth 64.
+    /// B2: passing over items costs O(depth) each, not O(depth squared): 10 M random items at depth 64, counted in
+    /// the finder's steps; its time is the bench's (`eventfull_benchmarks repeating`).
     #[test]
-    fn repeat_depth_64_on_10m_random_items_in_budget() {
-        let started = std::time::Instant::now();
+    fn repeat_depth_64_on_10m_random_items_takes_depth_steps_an_item() {
         let mut finder = RepeatFinder::new(RepeatOptions::new(64)).expect("depth above 0");
         let mut it = item(0, vec![0; 8]);
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -1148,10 +1168,11 @@ mod tests {
             finder.push(&it).expect("in order");
             repeats += finder.drain().count();
         }
+        let steps = finder.steps();
         repeats += finder.finish().len();
         assert!(repeats > 10_000, "pairs of equal bytes repeat: {repeats}");
-        let took = started.elapsed();
-        assert!(took < std::time::Duration::from_secs(60), "took {took:?}");
+        // 382 steps an item at depth 64; O(depth squared) would take thousands
+        assert!(steps <= 8 * 64 * 10_000_000, "{steps} steps for 10 M items at depth 64");
     }
 
     #[test]

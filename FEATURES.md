@@ -71,7 +71,8 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
   cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
   (`eventfull_core::RepeatedSequence`); held payload bytes are bounded by `RepeatOptions::history_bytes_max`, past
-  which the finder decides early and marks the repeat (`RepeatEnd::Limit`). O(depth) per item; `push_gap` and
+  which the finder decides early and marks the repeat (`RepeatEnd::Limit`). O(depth) per item, counted by
+  `RepeatFinder::steps` (tests bound the steps; the time budget is bench `repeating`); `push_gap` and
   suspect items as gaps end the open repeat, `peek` shows it. The search is greedy from the left (module docs).
   `find_repeats` and `write_repeats` wrap it; a bad depth, items out of order or a destination that can't take spans
   are `Refused::Repeat`.

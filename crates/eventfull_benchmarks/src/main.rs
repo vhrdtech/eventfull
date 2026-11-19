@@ -14,6 +14,7 @@
 //! - `series-row [SCRATCH [HOURS]]`: a series row's layout over a 10 h, 48 kHz, three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
+//! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
@@ -28,6 +29,7 @@ mod event_row;
 mod live;
 mod read_path;
 mod render;
+mod repeating;
 mod ruler;
 mod series_ingest;
 mod series_read;
@@ -383,6 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("render") => render::run(),
+        Some("repeating") => repeating::run()?,
         Some("ruler") => ruler::run()?,
         Some("event-row") => event_row::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
