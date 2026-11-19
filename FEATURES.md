@@ -483,10 +483,12 @@ the note says so.
   (`Core::write_checkpoints`). Tested: `tests/it/input.rs`, `input::tests`. The fold reopens the source's piece:
   reads 64 items at a time stay flat without lineage; with it they grow with the source for chunks of 64 items and
   less (bench `inputs`) until a chunk's stated unit hash comes with its place (ww_tape `Placed`). The reverse lineage
-  map and aliases (`claims.rs`): `Store::read_by` gives the runs whose records name a run's track as an input, by its
-  id or an alias; `Store::claim` and `claim_record` give the run claiming an id or a target's record, `Claim::None`
-  or `Claim::Ambiguous` with every claimant, never one picked. Learned from run records at registration and, once per
-  run, for the runs the journal names; no run folder is listed per query. Tested: `tests/it/claims.rs`. Verification (`checkpoints.rs`):
+  map and aliases (`claims.rs`): `Store::read_by` gives the runs whose lineage names a run's track as read (a run
+  begun here from each input it opens, `StoreWriter::open_input`), by its id or an alias, and apart the runs whose
+  records only declare it; `Store::claim` and `claim_record` give the run claiming an id or a target's record,
+  `Claim::None` or `Claim::Ambiguous`, never one picked. Learned at registration and, once per run, for the runs the
+  journal names (a run another process writes again until it finishes); no run folder is listed per query. Tested:
+  `tests/it/claims.rs`. Verification (`checkpoints.rs`):
   `Store::verify_lineage(run, ChunkChecks)` checks each checkpoint against the run claiming its source: `StatedEqual`
   by the source's index (`Overview`), `ProvenEqual` once each unit hash is proven from its bytes (`Strict` verifies
   the source's pieces whole), `Changed { proven }`, `Damaged` (a piece that doesn't verify, a chain with a piece

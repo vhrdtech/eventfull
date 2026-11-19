@@ -37,10 +37,11 @@ use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, Ses
 use ww_tape_fs::FileSink;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
-use crate::claims::{Claim, ReadBy};
+use crate::claims::{Claim, ReadBy, Reads};
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
 use crate::holds::{Hold, Holds, StoreLock};
+use crate::input::RunLineage;
 use crate::journal::{JOURNAL_CLOCK, JOURNAL_DIR, JOURNAL_TRACK, JournalRead, JournalState, journal_name, read_journals};
 use crate::layout::RunDir;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveRun, RunSnapshot};
@@ -369,7 +370,9 @@ impl Store {
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
-            self.inner.lock_index().learn(*id, run);
+            let mut index = self.inner.lock_index();
+            index.learn(*id, run);
+            index.own(*id);
         }
         // inputs are held before they are checked: gc claims only runs nobody holds
         let mut inputs = Vec::new();
@@ -827,6 +830,8 @@ impl Inner {
         if all {
             ids.extend(self.lock_runs().keys().copied());
         }
+        // runs learned by their records elsewhere (a timeline, gc) since
+        ids.extend(self.lock_index().unlearned());
         if let Some(id) = named
             && RunDir::new(&self.roots.runs, id).path().is_dir()
         {
@@ -834,13 +839,33 @@ impl Inner {
         }
         let unknown: Vec<RunId> = {
             let index = self.lock_index();
-            ids.into_iter().filter(|id| !index.knows(*id)).collect()
+            ids.into_iter().filter(|id| index.needs(*id)).collect()
         };
         for id in unknown {
             match self.record_of(id) {
                 Some(r) => self.learn_record(id, &r),
-                None => self.lock_index().learn_id(id),
+                None => {
+                    self.lock_index().learn_id(id);
+                    continue;
+                }
             }
+            // what it read, from its lineage track; a run that doesn't read now is learned again later
+            let Ok(index) = self.run_index(id) else { continue };
+            let events = &index.reader.events;
+            let reads = if events.finish_state().is_some() {
+                Reads::Final
+            } else {
+                Reads::Open
+            };
+            let read = match crate::input::run_lineage(events) {
+                Ok(RunLineage::Kept { readers, .. }) => {
+                    readers.iter().filter(|r| !r.checkpoints.is_empty()).map(|r| (r.run, r.track)).collect()
+                }
+                Ok(RunLineage::NotKept(off)) => vec![(off.run, off.track)],
+                Ok(RunLineage::NoInputs) => Vec::new(),
+                Err(_) => continue,
+            };
+            self.lock_index().learn_reads(id, read, reads);
         }
         if all {
             self.lock_index().learned_version = Some(version);
@@ -1168,6 +1193,19 @@ impl core::ops::DerefMut for StoreWriter {
 }
 
 impl StoreWriter {
+    /// [RunWriter::open_input], the input learned at once as one this run reads ([Store::read_by]).
+    pub fn open_input(
+        &mut self,
+        source: &crate::InputSource,
+        track: TrackId,
+        options: crate::InputOptions,
+        cache: &Arc<ChunkCache>,
+    ) -> Result<crate::InputReader, StoreError> {
+        let reader = self.writer.open_input(source, track, options, cache)?;
+        self.inner.lock_index().add_read(self.writer.dir().id(), (source.run(), track));
+        Ok(reader)
+    }
+
     /// [RunWriter::finish], journalled; refused as it is while a handle is out, the run still registered as
     /// being written.
     pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
