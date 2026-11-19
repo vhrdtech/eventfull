@@ -12,7 +12,8 @@
 
 pub use eventfull_store::{Answered, StretchKind};
 use eventfull_store::{
-    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EventReads, PieceSources, ReadCounters, Residency, StoreError,
+    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, Residency,
+    StoreError,
 };
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 
@@ -325,10 +326,18 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
             continue;
         }
         let n = st.ordinals.end - st.ordinals.start;
-        let mut texts = match st.kind {
-            StretchKind::Unread => vec![format!("unread {} items", group_digits(n)), "unread".to_owned()],
-            StretchKind::Lost => vec![format!("lost {} items", group_digits(n)), "lost".to_owned()],
-            StretchKind::Damaged => vec![format!("damaged {} items", group_digits(n)), "damaged".to_owned()],
+        let name = match st.kind {
+            StretchKind::Unread => "unread",
+            StretchKind::Lost => "lost",
+            StretchKind::Damaged => "damaged",
+        };
+        // the stretches past the explain's list, joined: the band covers them and what lies between
+        let mut texts = match st.stretches {
+            1 => vec![format!("{name} {} items", group_digits(n)), name.to_owned()],
+            k => vec![
+                format!("and {} more {name} stretches", group_digits(k as u64)),
+                format!("+{} {name}", group_digits(k as u64)),
+            ],
         };
         if let Some(p) = &st.place {
             let head = texts.first().cloned().unwrap_or_default();
@@ -344,13 +353,18 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
             texts,
         });
     }
-    out.texts.push(format!(
-        "unread {} chunks \u{b7} lost {} items in {} stretches \u{b7} damaged {} chunks",
+    let mut line = format!(
+        "unread {} chunks in {} stretches \u{b7} lost {} items in {} stretches \u{b7} damaged {} chunks",
         group_digits(e.unread as u64),
+        group_digits(e.unread_stretches as u64),
         group_digits(e.lost),
         group_digits(e.lost_stretches as u64),
         group_digits(e.damaged as u64)
-    ));
+    );
+    if e.stretches.iter().any(|s| s.stretches > 1) {
+        line.push_str(&format!(" \u{b7} past {EXPLAIN_STRETCHES_MAX} of a kind joined in one band"));
+    }
+    out.texts.push(line);
 }
 
 /// The chunk and piece lines with the chunks' labels, the open items' band, and the row's line of chunks.
@@ -486,6 +500,37 @@ mod tests {
     fn the_overlay_is_off_by_default_with_its_parts_on() {
         let s = OverlaySettings::default();
         assert!(!s.on && s.boundaries && s.levels && s.timings && s.damage);
+    }
+
+    /// Stretches past the explain's list come joined in one: its band says how many it stands for, the facts line
+    /// gives the counts of all of them.
+    #[test]
+    fn joined_stretches_say_how_many_more() {
+        let one = |a: u64, b: u64, k: usize| eventfull_store::Stretch {
+            kind: StretchKind::Unread,
+            ordinals: a..b,
+            ticks: (i64::try_from(a).expect("small"), i64::try_from(b).expect("small")),
+            place: None,
+            stretches: k,
+        };
+        let e = ChunksExplain {
+            unread: 300,
+            unread_stretches: 200,
+            stretches: vec![one(0, 10, 1), one(20, 1000, 136)],
+            ..ChunksExplain::default()
+        };
+        let mut out = RowOverlay::default();
+        stretches(&mut out, &e, &|t| t as f64, 2000.0);
+        let texts: Vec<_> = out.bands.iter().filter_map(|b| b.texts.first().cloned()).collect();
+        assert_eq!(texts, ["and 136 more unread stretches"], "the short one has no room for a label");
+        assert_eq!(out.bands.len(), 2);
+        assert!(
+            out.texts
+                .first()
+                .is_some_and(|l| l.starts_with("unread 300 chunks in 200 stretches") && l.contains("joined")),
+            "{:?}",
+            out.texts
+        );
     }
 
     #[test]

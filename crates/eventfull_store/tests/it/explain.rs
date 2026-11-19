@@ -1,7 +1,7 @@
 //! Explains (P2555#19nov-1515b): the chunks of a range, their state and codec, the unread and damaged stretches, from
 //! what reads found, reading nothing and counting nothing.
 
-use eventfull_store::{Answered, ReadMode, Residency, RunReader, StretchKind};
+use eventfull_store::{Answered, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, StretchKind};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::live::{options, track_id, writer};
@@ -90,4 +90,86 @@ fn segments_say_which_level_answered() {
     assert!(levels(200).contains(&Answered::Sums128), "{:?}", levels(200));
     assert!(levels(20).contains(&Answered::Sums16), "{:?}", levels(20));
     assert_eq!(levels(0), vec![Answered::Items]);
+}
+
+/// 10 000 items in chunks of 256, chunk 5's block zeroed (lost to a salvaging read) and chunk 12 rotted: every
+/// chunk's facts equal the reader's own chunk list and the starts written; the lost and damaged stretches lie where
+/// they are, the damaged one with its place.
+#[test]
+fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 7, options(256, 0));
+    let mut t = 0i64;
+    let mut starts = Vec::new();
+    for i in 0..10_000u64 {
+        t += 3 + (i as i64 * 7919) % 41;
+        starts.push(t);
+        w.push(1, Tick(t), Tick(t), u32::from(i % 97 == 0), &[(i % 251) as u8; 24]).expect("push");
+    }
+    let done = w.finish().expect("finish");
+    crate::residency::rot(&done, 12);
+    let r0 = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let c5 = r0.events.chunks(track_id())[5];
+    let path = done.events[r0.events.pieces()[c5.piece].source].path.clone();
+    let mut bytes = std::fs::read(&path).expect("piece");
+    bytes[c5.offset as usize..c5.offset as usize + c5.len as usize].fill(0);
+    std::fs::write(&path, &bytes).expect("zero chunk 5");
+    drop(r0);
+    let r = RunReader::open(&done.dir, ReadMode::Salvage).expect("open salvage");
+    let refs: Vec<_> = r.events.chunks(track_id()).to_vec();
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    let all = span(0, i64::MAX / 4);
+    let e = reads.explain(all);
+    assert_eq!((e.total, e.items, e.lost, e.lost_stretches), (refs.len(), 9744, 256, 1));
+    for (f, c) in e.chunks.iter().zip(&refs) {
+        assert_eq!(f.ordinals, (c.first_item, c.first_item + c.count));
+        assert_eq!((f.ticks, f.latest_end), ((c.first_tick, c.last_tick), c.latest_end));
+        assert_eq!((f.source, f.offset, f.bytes), (r.events.pieces()[c.piece].source, c.offset, u64::from(c.len)));
+        assert_eq!(f.ticks, (starts[f.ordinals.0 as usize], starts[f.ordinals.1 as usize - 1]));
+    }
+    let kinds: Vec<_> = e.stretches.iter().map(|s| (s.kind, s.ordinals.clone(), s.stretches)).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (StretchKind::Unread, 0..1280, 1),
+            (StretchKind::Lost, 1280..1536, 1),
+            (StretchKind::Unread, 1536..10_000, 1)
+        ]
+    );
+    // a salvaging read takes the rotted chunk's salvage: the chunk is found bad either way
+    drop(reads.get(12 * 256 + 3));
+    let e = reads.explain(all);
+    let bad: Vec<_> = e.stretches.iter().filter(|s| s.kind == StretchKind::Damaged).collect();
+    assert_eq!(bad.len(), 1);
+    assert_eq!(bad[0].ordinals, 3072..3328);
+    assert!(bad[0].place.is_some());
+    assert_eq!(e.unread_stretches, 3, "the damaged chunk cuts the run: {:?}", e.stretches);
+}
+
+/// 20 000 chunks of 16 items, every other one of the first 400 read: 200 unread stretches. The explain counts them
+/// all, lists the first [EXPLAIN_STRETCHES_MAX] and joins the rest into one that reaches the last unread chunk and
+/// says how many it stands for: no unread item lies outside a listed stretch.
+#[test]
+fn a_cut_stretch_list_counts_and_covers_the_rest() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 8, options(16, 0));
+    for i in 0..320_000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
+    }
+    let done = w.finish().expect("finish");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    for k in 0..200u64 {
+        reads.get(k * 32 + 1).expect("an item");
+    }
+    let e = reads.explain(span(0, i64::MAX / 4));
+    assert_eq!((e.total, e.unread), (20_000, 19_800));
+    assert_eq!(e.unread_stretches, 200);
+    let unread: Vec<_> = e.stretches.iter().filter(|s| s.kind == StretchKind::Unread).collect();
+    assert_eq!(unread.len(), EXPLAIN_STRETCHES_MAX + 1);
+    assert_eq!(unread.iter().map(|s| s.stretches).sum::<usize>(), 200);
+    let rest = unread.last().expect("the rest");
+    assert_eq!((rest.stretches, rest.ordinals.end), (200 - EXPLAIN_STRETCHES_MAX, 320_000));
+    let covered: u64 = unread.iter().map(|s| s.ordinals.end - s.ordinals.start).sum();
+    assert!(covered >= 19_800 * 16, "every unread item under a listed stretch: {covered}");
 }

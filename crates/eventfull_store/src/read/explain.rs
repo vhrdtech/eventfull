@@ -5,7 +5,9 @@
 //! verdict and nothing a cache holds.
 //!
 //! Lists are cut at [EXPLAIN_CHUNKS_MAX] and [EXPLAIN_STRETCHES_MAX]; every list comes with its full count beside
-//! it, so a cut list never reads as a smaller count.
+//! it, so a cut list never reads as a smaller count. The stretches of a kind past the cut are joined into one last
+//! stretch of that kind, from the first left out to the last, that says how many it stands for
+//! ([Stretch::stretches]): every unread, lost or damaged part of the range lies under a listed stretch.
 
 use std::ops::Range;
 
@@ -16,8 +18,8 @@ use super::segments::Segment;
 
 /// The most chunks an explain lists; [ChunksExplain::total] counts them all.
 pub const EXPLAIN_CHUNKS_MAX: usize = 256;
-/// The most stretches of each kind an explain lists; [ChunksExplain::unread], [ChunksExplain::lost_stretches] and
-/// [ChunksExplain::damaged] count them all.
+/// The most stretches of each kind an explain lists one by one, the rest joined into one more;
+/// [ChunksExplain::unread_stretches], [ChunksExplain::lost_stretches] and [ChunksExplain::damaged] count them all.
 pub const EXPLAIN_STRETCHES_MAX: usize = 64;
 /// Bytes an event item's times and flags take unpacked: a start, an end and the flags.
 pub const RAW_ITEM_BYTES: u64 = 8 + 8 + 4;
@@ -108,8 +110,9 @@ pub struct ChunkFacts {
     pub ticks: (i64, i64),
     /// The latest end of its items.
     pub latest_end: i64,
-    /// The source (piece) its block is in, and where.
+    /// The source (piece) its block is in.
     pub source: usize,
+    /// Where its block starts in the source, in bytes.
     pub offset: u64,
     /// The block's bytes.
     pub bytes: u64,
@@ -147,6 +150,7 @@ pub enum StretchKind {
 /// An unread, lost or damaged stretch of a range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stretch {
+    /// What it is.
     pub kind: StretchKind,
     /// Its ordinals.
     pub ordinals: Range<u64>,
@@ -154,6 +158,9 @@ pub struct Stretch {
     pub ticks: (i64, i64),
     /// Where the bytes are, for a damaged chunk.
     pub place: Option<Damage>,
+    /// Stretches of its kind it stands for: 1, or more for the stretches past [EXPLAIN_STRETCHES_MAX] joined, from
+    /// the first left out to the last; such a stretch holds the parts between them too.
+    pub stretches: usize,
 }
 
 /// The chunks of a range of a track and what is wrong with them, see the [module docs](self).
@@ -171,13 +178,16 @@ pub struct ChunksExplain {
     pub states: ResidencyColumn,
     /// Chunks of the range no read checked yet.
     pub unread: usize,
+    /// Stretches of them: runs of unread chunks, cut where ordinals are lost.
+    pub unread_stretches: usize,
     /// Ordinals between the range's chunks that no chunk holds.
     pub lost: u64,
     /// Stretches of them.
     pub lost_stretches: usize,
     /// Chunks of the range a read found bad.
     pub damaged: usize,
-    /// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind, in order of ordinals.
+    /// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind, then the rest of that kind joined in one, in order
+    /// of ordinals.
     pub stretches: Vec<Stretch>,
     /// The open items, not in a chunk yet: their count and first and last start.
     pub open: Option<(u64, i64, i64)>,
@@ -188,6 +198,7 @@ pub struct ChunksExplain {
 /// A series track's summary blocks of one level over a range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SummaryBlocks {
+    /// The summary level.
     pub level: u8,
     /// Blocks reaching into the range.
     pub blocks: usize,
@@ -262,7 +273,7 @@ pub(crate) fn chunks(dir: &Directory, chunks: Range<usize>, holding: &Holding<'_
     };
     let tally = dir.tally(chunks.clone());
     (out.unread, out.damaged) = (tally.unverified, tally.bad);
-    stretches(dir, chunks, gaps, &mut out.stretches);
+    out.unread_stretches = stretches(dir, chunks, gaps, &mut out.stretches);
     out
 }
 
@@ -289,50 +300,100 @@ fn facts(e: &Entry, state: Residency, codec: Option<ChunkCodec>) -> ChunkFacts {
     }
 }
 
-/// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind of chunks `chunks`, `gaps` the chunks after a lost
-/// stretch: runs of unread chunks joined, each damaged chunk alone.
-fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) {
-    let span = |a: &Entry, b: &Entry| (a.first_item..b.end_item(), (a.first_tick, b.last_tick));
+/// The stretches of chunks `chunks`, `gaps` the chunks after a lost stretch, in order: runs of unread chunks joined
+/// (a lost stretch cuts a run), each damaged chunk alone; of each kind the first [EXPLAIN_STRETCHES_MAX], then the
+/// rest joined in one. Returns the unread stretches counted.
+fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) -> usize {
+    let entry = |i: usize| dir.entry(i).expect("a chunk of the range");
+    let mut list = Listed::default();
     let mut at = chunks.start;
-    let mut n = 0;
-    while n < EXPLAIN_STRETCHES_MAX
-        && let Some(i) = dir.first_unverified(at..chunks.end)
-    {
-        let mut j = i + 1;
-        while j < chunks.end && dir.verdict(j) == Verdict::Unverified && !gaps.contains(&j) {
-            j += 1;
-        }
-        let (a, b) = (dir.entry(i).expect("a chunk of the range"), dir.entry(j - 1).expect("a chunk of the range"));
-        let (ordinals, ticks) = span(a, b);
-        out.push(Stretch { kind: StretchKind::Unread, ordinals, ticks, place: None });
-        (at, n) = (j, n + 1);
+    while let Some(i) = dir.first_unverified(at..chunks.end) {
+        let checked = dir.first_verified(i + 1..chunks.end).unwrap_or(chunks.end);
+        let gap = gaps.iter().copied().find(|g| *g > i).unwrap_or(chunks.end);
+        let j = checked.min(gap);
+        let (a, b) = (entry(i), entry(j - 1));
+        list.add(
+            out,
+            Stretch {
+                kind: StretchKind::Unread,
+                ordinals: a.first_item..b.end_item(),
+                ticks: (a.first_tick, b.last_tick),
+                place: None,
+                stretches: 1,
+            },
+        );
+        at = j;
     }
-    for &g in gaps.iter().take(EXPLAIN_STRETCHES_MAX) {
+    let unread = list.finish(out);
+    for &g in gaps {
         let (Some(a), Some(b)) = (g.checked_sub(1).and_then(|p| dir.entry(p)), dir.entry(g)) else {
             continue;
         };
-        out.push(Stretch {
-            kind: StretchKind::Lost,
-            ordinals: a.end_item()..b.first_item,
-            ticks: (a.last_tick, b.first_tick),
-            place: None,
-        });
+        list.add(
+            out,
+            Stretch {
+                kind: StretchKind::Lost,
+                ordinals: a.end_item()..b.first_item,
+                ticks: (a.last_tick, b.first_tick),
+                place: None,
+                stretches: 1,
+            },
+        );
     }
-    let (mut at, mut n) = (chunks.start, 0);
-    while n < EXPLAIN_STRETCHES_MAX
-        && let Some(i) = dir.first_bad(at..chunks.end)
-    {
-        let e = dir.entry(i).expect("a chunk of the range");
-        let (ordinals, ticks) = span(e, e);
-        out.push(Stretch {
-            kind: StretchKind::Damaged,
-            ordinals,
-            ticks,
-            place: Some(e.damage()),
-        });
-        (at, n) = (i + 1, n + 1);
+    list.finish(out);
+    let mut at = chunks.start;
+    while let Some(i) = dir.first_bad(at..chunks.end) {
+        let e = entry(i);
+        list.add(
+            out,
+            Stretch {
+                kind: StretchKind::Damaged,
+                ordinals: e.first_item..e.end_item(),
+                ticks: (e.first_tick, e.last_tick),
+                place: Some(e.damage()),
+                stretches: 1,
+            },
+        );
+        at = i + 1;
     }
+    list.finish(out);
     out.sort_by_key(|s| (s.ordinals.start, s.kind as u8));
+    unread
+}
+
+/// The stretches of one kind as they are found: the first [EXPLAIN_STRETCHES_MAX] listed, the rest joined.
+#[derive(Default)]
+struct Listed {
+    listed: usize,
+    rest: Option<Stretch>,
+}
+
+impl Listed {
+    fn add(&mut self, out: &mut Vec<Stretch>, s: Stretch) {
+        if self.listed < EXPLAIN_STRETCHES_MAX {
+            out.push(s);
+            self.listed += 1;
+            return;
+        }
+        match &mut self.rest {
+            Some(r) => {
+                r.ordinals.end = s.ordinals.end;
+                r.ticks.1 = s.ticks.1;
+                r.place = None;
+                r.stretches += 1;
+            }
+            None => self.rest = Some(s),
+        }
+    }
+
+    /// The kind is done: its joined rest goes out; the stretches of the kind counted.
+    fn finish(&mut self, out: &mut Vec<Stretch>) -> usize {
+        let rest = self.rest.take();
+        let n = self.listed + rest.as_ref().map_or(0, |r| r.stretches);
+        out.extend(rest);
+        *self = Listed::default();
+        n
+    }
 }
 
 #[cfg(test)]

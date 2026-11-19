@@ -583,6 +583,11 @@ impl Directory {
         self.find(chunks, |seg| seg.known() as usize == CELLS, |v| v == Verdict::Unverified)
     }
 
+    /// The first chunk of `chunks` some read checked, whatever it found.
+    pub(crate) fn first_verified(&self, chunks: Range<usize>) -> Option<usize> {
+        self.find(chunks, |seg| seg.known() == 0, |v| v != Verdict::Unverified)
+    }
+
     /// Chunks of `chunks` no read checked yet: what an overview counts unread, written here or not.
     pub(crate) fn unverified(&self, chunks: Range<usize>) -> usize {
         let chunks = chunks.start..chunks.end.min(self.len());

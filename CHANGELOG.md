@@ -13,6 +13,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `EventReads::explain`, `SeriesReads::explain`: a range's chunks, states, codecs and bad stretches, reading nothing (CORE-94).
+- `ChunksExplain::unread_stretches`, `Stretch::stretches`: stretches past the list are counted and joined in one (CORE-94).
 - `EventReads::counters`, `Answered`: read counters per frame and the store level that answered a segment or column (CORE-94).
 - `eventfull_view::overlay`: the debug overlay's layout from a row and the store's explain; off by default, parts switch separately (TL-68).
 - `eventfull_timeline::overlay`: the debug overlay's painter, both orientations; snapshots `overlay_*` (TL-68).
