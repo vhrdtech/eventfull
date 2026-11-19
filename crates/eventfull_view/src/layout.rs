@@ -5,7 +5,7 @@ use shrink_wrap::prelude::*;
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 
-use crate::events::GroupGlyph;
+use crate::events::{CountScale, GroupGlyph};
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, RangeRule};
 
@@ -72,6 +72,8 @@ pub struct RowDef {
     pub glyph: GroupGlyph,
     /// How a growing series track's value range follows its samples.
     pub range: RangeRule,
+    /// The count an event row's group draws at full height (S31).
+    pub scale: CountScale,
 }
 
 /// A group a person made: a name and its members.
@@ -118,6 +120,7 @@ impl RowDef {
             channels: Channels::Auto,
             glyph: GroupGlyph::Histogram,
             range: RangeRule::Widen,
+            scale: CountScale::To1M,
         }
     }
 }

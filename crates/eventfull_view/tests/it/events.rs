@@ -7,8 +7,8 @@ use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NA
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, CategoryBits, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, LabelKind, Mark,
-    SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
+    self, CategoryBits, CountScale, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape, LabelKind,
+    Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -66,6 +66,7 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
         across_px: across,
         flags,
         glyph,
+        scale: CountScale::default(),
         labels: true,
         width: &width,
         line_px: LINE_PX,
@@ -557,6 +558,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             across_px: ROW_PX,
             flags: &flags,
             glyph: GroupGlyph::Histogram,
+            scale: CountScale::default(),
             labels,
             width: &width,
             line_px: LINE_PX,
@@ -734,5 +736,25 @@ fn a_group_cut_by_the_edge_keeps_its_count_while_panning() {
         }
         assert!(seen >= 100, "{name}: edge groups on most steps, {seen}");
         assert!(changed * 8 <= steps, "{name}: an edge count changed on {changed} of {steps} steps");
+    }
+}
+
+/// A group's height rises at every decade of its count, from one item at [events::LEVEL_MIN] to the scale's full
+/// count at 1 (S31): on the default scale 1, 10, ..., 10^6 each draw higher, a tenth of the band apart at least.
+#[test]
+fn group_heights_rise_at_every_decade() {
+    assert_eq!(CountScale::default(), CountScale::To1M, "the default spans 1 to 10^6");
+    for scale in [CountScale::To10k, CountScale::To1M, CountScale::To1G] {
+        let decades: Vec<u64> = (0..).map(|k| 10u64.pow(k)).take_while(|&c| c <= scale.full_count()).collect();
+        let levels: Vec<f64> = decades.iter().map(|&c| events::level(c, scale)).collect();
+        assert_eq!(levels.first().copied(), Some(events::LEVEL_MIN), "{scale:?}: one item");
+        assert_eq!(levels.last().copied(), Some(1.0), "{scale:?}: the full count");
+        for w in levels.windows(2) {
+            if let [a, b] = w {
+                assert!(b > a, "{scale:?}: rising, {levels:?}");
+                assert!(scale != CountScale::To1M || b - a >= 0.1, "a visible step: {levels:?}");
+            }
+        }
+        assert_eq!(events::level(scale.full_count() * 100, scale), 1.0, "{scale:?}: held at the top");
     }
 }

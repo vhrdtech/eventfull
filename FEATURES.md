@@ -849,7 +849,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
   pixel, labelled by the names of the error bits in its flags ("CRC, form", `FlagTable`), counted only where its
   items were read, while the normal glyph under it counts its items. Wide groups get a density
-  histogram from the counts of the segments they merged, a block or a hatch (OQ1, a setting). A frame makes one
+  histogram from the counts of the segments they merged, a block or a hatch (OQ1, a setting). Heights rise by the
+  log of the count, one item lowest, a step each decade up to the row's `CountScale` (S31: 10^4, 10^6 the pick,
+  10^9), saved in `RowDef::scale`. A frame makes one
   `EventReads::segments` call at a point's ticks, bounded by `SEGMENTS_PER_PX_MAX`, and reads the payloads of the
   items it labels. The call reaches `READ_MARGIN_PX` (64) past each edge, so a group the edge cuts merges whole
   and keeps its count, marked "~", while a pan moves its items across; one longer than that counts the aligned

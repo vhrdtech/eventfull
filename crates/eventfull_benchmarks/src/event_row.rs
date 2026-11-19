@@ -13,7 +13,7 @@ use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
-use eventfull_view::events::{CategoryBits, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
+use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::timing::{FRAMES, time};
@@ -86,6 +86,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     across_px: if o == Orientation::Horizontal { 40.0 } else { 110.0 },
                     flags: &flags,
                     glyph,
+                    scale: CountScale::default(),
                     labels: true,
                     width: &width,
                     line_px: 14.0,
@@ -112,6 +113,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 across_px: 40.0,
                 flags: &flags,
                 glyph: GroupGlyph::Histogram,
+                scale: CountScale::default(),
                 labels: true,
                 width: &width,
                 line_px: 14.0,

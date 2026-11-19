@@ -51,9 +51,8 @@ pub const GROUP_MIN_PX: f64 = 2.0;
 pub const HISTOGRAM_MIN_PX: f64 = 4.0;
 /// One bar of a group's density histogram, in points.
 pub const BIN_PX: f64 = 2.0;
-/// A group of this many items draws at full height; fewer draw lower by the log of the count.
-pub const LEVEL_FULL_COUNT: f64 = 10_000.0;
-/// The lowest a group or a histogram bar with items draws, as a share of the band.
+/// The height of a group or a histogram bar of one item, as a share of the band; more items draw higher by the log
+/// of the count, up to 1 at the [CountScale]'s full count.
 pub const LEVEL_MIN: f64 = 0.3;
 /// The most segments a row reads per point of its length: the row's cost bound.
 pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
@@ -221,6 +220,30 @@ pub enum GroupGlyph {
     Hatched,
 }
 
+/// The count a group draws at full height (S31), saved per row ([crate::RowDef]): a group of one item draws at
+/// [LEVEL_MIN], each decade above it higher by the same step, a count past the full one at the top.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum CountScale {
+    /// Full at 10^4 items: a step of 0.175 a decade.
+    To10k,
+    /// Full at 10^6 items: a step of about 0.117 a decade (the pick).
+    #[default]
+    To1M,
+    /// Full at 10^9 items: a step of about 0.078 a decade.
+    To1G,
+}
+
+impl CountScale {
+    /// The count drawn at full height; the default's for a scale this build does not know.
+    pub fn full_count(self) -> u64 {
+        match self {
+            CountScale::To10k => 10_000,
+            CountScale::To1M | CountScale::Unknown(_) => 1_000_000,
+            CountScale::To1G => 1_000_000_000,
+        }
+    }
+}
+
 /// What an event row is laid out from, besides the track's reads.
 pub struct EventRowInput<'a> {
     /// The view's axis.
@@ -235,6 +258,8 @@ pub struct EventRowInput<'a> {
     pub flags: &'a FlagTable,
     /// How groups are drawn.
     pub glyph: GroupGlyph,
+    /// The count a group draws at full height.
+    pub scale: CountScale,
     /// Whether to lay out labels.
     pub labels: bool,
     /// A label's width in points, in the label font.
@@ -252,7 +277,7 @@ pub struct EventRowInput<'a> {
 pub struct GroupMark {
     /// How it is drawn.
     pub shape: GroupShape,
-    /// Its height as a share of the band, the log of its count: [LEVEL_MIN] to 1.
+    /// Its height as a share of the band, the log of its count on the row's [CountScale]: [LEVEL_MIN] to 1.
     pub level: f64,
     /// The histogram's bars, one per [BIN_PX] from its start, each a share of the band (0 for an empty bin); empty
     /// unless the shape is [GroupShape::Histogram].
@@ -416,10 +441,12 @@ pub fn band(across_px: f64) -> (f64, f64) {
     (pad, (across_px - pad).max(pad))
 }
 
-/// The height share of a group of `count` items: the log of the count, [LEVEL_MIN] to 1.
+/// The height share of a group of `count` items on `scale`: [LEVEL_MIN] for one item, rising by the log of the count
+/// to 1 at the scale's full count, held there past it.
 #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
-pub fn level(count: u64) -> f64 {
-    ((count as f64).log10() / LEVEL_FULL_COUNT.log10()).clamp(LEVEL_MIN, 1.0)
+pub fn level(count: u64, scale: CountScale) -> f64 {
+    let share = (count.max(1) as f64).log10() / (scale.full_count() as f64).log10();
+    LEVEL_MIN + (1.0 - LEVEL_MIN) * share.clamp(0.0, 1.0)
 }
 
 /// Lays out the row of the events track `reads` over `input.axis`.
@@ -492,7 +519,14 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         marks.push(merge::mark(m, input.flags.category(m.flags), input));
     }
     let errors_from = normal.len();
-    read::histograms(&mut marks, &normal, leaves.get(..read).unwrap_or_default(), input.flags.masks(), (&along_read, len));
+    read::histograms(
+        &mut marks,
+        &normal,
+        leaves.get(..read).unwrap_or_default(),
+        input.flags.masks(),
+        (&along_read, len),
+        input.scale,
+    );
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, input, band)

@@ -5,7 +5,7 @@ use eventfull_store::{EventReads, Segment, StoreError};
 use eventfull_time::TickSpan;
 
 use super::merge::{self, Merged};
-use super::{BIN_PX, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
+use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
 /// The segments of `range` at `window`, at most `budget` of them, in order; and the first segment the budget left
 /// out.
@@ -64,6 +64,7 @@ pub(super) fn histograms(
     leaves: &[Segment],
     masks: FlagMasks,
     (along, len): (&dyn Fn(i64) -> f64, f64),
+    scale: CountScale,
 ) {
     let mut counts: Vec<(usize, Vec<u64>)> = Vec::new();
     for (i, (m, merged)) in marks.iter().zip(normal).enumerate() {
@@ -86,7 +87,7 @@ pub(super) fn histograms(
     }
     for (i, b) in counts {
         if let Some(Glyph::Group(g)) = marks.get_mut(i).map(|m| &mut m.glyph) {
-            let bar = |c: u64| if c == 0 { 0.0 } else { super::level(c) };
+            let bar = |c: u64| if c == 0 { 0.0 } else { super::level(c, scale) };
             g.bins = b.into_iter().map(bar).collect();
         }
     }

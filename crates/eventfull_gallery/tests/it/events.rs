@@ -57,7 +57,7 @@ fn laid_out(h: &H) -> Vec<&'static str> {
 fn the_switches_apply_to_every_row() {
     let mut h = page(Orientation::Horizontal);
     let r = readout(&h);
-    assert!(r.starts_with("event row · glyph A · labels on · row 40 pt · laid out "), "{r}");
+    assert!(r.starts_with("event row · glyph A · full at 10^6 · labels on · row 40 pt · laid out "), "{r}");
     let z1 = status(&h, "z1").expect("z1");
     assert!(!z1.contains(" 0 labels"), "frame 2's whole run has labels: {z1}");
     for name in ["B", "labels", "64 pt"] {
@@ -65,7 +65,7 @@ fn the_switches_apply_to_every_row() {
         h.run_steps(2);
     }
     let r = readout(&h);
-    assert!(r.starts_with("event row · glyph B · labels off · row 64 pt · "), "{r}");
+    assert!(r.starts_with("event row · glyph B · full at 10^6 · labels off · row 64 pt · "), "{r}");
     for p in laid_out(&h) {
         let s = status(&h, p).expect("a status");
         assert!(s.contains(" · 0 labels · "), "labels off on every row: {s}");

@@ -15,7 +15,9 @@ use eventfull_samples::can::{
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler};
-use eventfull_view::events::{CategoryBits, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts};
+use eventfull_view::events::{
+    CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts,
+};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -121,6 +123,7 @@ fn panel(
         across_px: f64::from(row_px),
         flags: can(),
         glyph,
+        scale: CountScale::default(),
         labels: true,
         width: &width,
         line_px: events::line_px(theme),

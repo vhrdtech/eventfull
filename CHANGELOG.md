@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Event row on the store's overview segments: end blocks clipped, counted whole with "~"; unread flags hatched, "?" (TL-65).
 - `eventfull_benchmarks event-row` sweeps 1 to 50 000 items a point over 120 M frames (TL-65).
 - `RowDef` keeps an event row's group glyph (OQ1); struct literals need the field (API-2).
+- Event group heights rise every decade up to `CountScale` (S31, default 10^6); `RowDef::scale`, `EventRowInput::scale` added (TL-42).
 
 ### Fixed
 

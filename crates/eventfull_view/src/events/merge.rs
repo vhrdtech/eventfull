@@ -203,7 +203,7 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
         };
         let g = GroupMark {
             shape,
-            level: level(m.count),
+            level: level(m.count, input.scale),
             bins: Vec::new(),
             exact: m.exact,
             beyond: m.beyond,

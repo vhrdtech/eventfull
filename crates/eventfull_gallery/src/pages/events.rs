@@ -13,7 +13,7 @@ use eventfull_samples::can::{
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::events::{CategoryBits, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::events::{CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, caption_ui, ruler_band, scroll, secs};
@@ -67,6 +67,9 @@ fn glyph_letter(g: GroupGlyph) -> &'static str {
         GroupGlyph::Hatched => "C",
     }
 }
+
+/// The count scales (S31), by the count drawn at full height.
+const SCALES: [(CountScale, &str); 3] = [(CountScale::To10k, "10^4"), (CountScale::To1M, "10^6"), (CountScale::To1G, "10^9")];
 
 const GLYPHS: [(GroupGlyph, &str); 3] = [
     (GroupGlyph::Histogram, "A density histogram"),
@@ -153,6 +156,7 @@ impl Panel {
 struct EventsPage {
     panels: Result<Vec<Panel>, String>,
     glyph: GroupGlyph,
+    scale: CountScale,
     labels: bool,
     thickness: Thickness,
     /// The last pan or zoom the view refused, shown until the next succeeds.
@@ -174,6 +178,7 @@ impl EventsPage {
         EventsPage {
             panels,
             glyph: GroupGlyph::default(),
+            scale: CountScale::default(),
             labels: true,
             thickness: Thickness::default(),
             error: None,
@@ -194,6 +199,12 @@ impl EventsPage {
                 ui.selectable_value(&mut self.glyph, glyph, glyph_letter(glyph)).on_hover_text(text);
             }
             ui.separator();
+            ui.label("Full height at")
+                .on_hover_text("The count a group draws at full height (S31); one item draws lowest");
+            for (scale, text) in SCALES {
+                ui.selectable_value(&mut self.scale, scale, text);
+            }
+            ui.separator();
             ui.checkbox(&mut self.labels, "labels");
             ui.separator();
             ui.label("Row");
@@ -206,8 +217,8 @@ impl EventsPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// The page's state in one line: "event row · glyph A · labels on · row 40 pt · laid out 3 of 8 · 2 410 segments
-    /// read".
+    /// The page's state in one line: "event row · glyph A · full at 10^6 · labels on · row 40 pt · laid out 3 of 8 ·
+    /// 2 410 segments read".
     fn readout(&self, o: Orientation) -> String {
         let (laid, read, total) = match &self.panels {
             Ok(p) => {
@@ -217,8 +228,9 @@ impl EventsPage {
             Err(_) => (0, 0, 0),
         };
         format!(
-            "event row · glyph {} · labels {} · row {} pt · laid out {laid} of {total} · {read} segments read",
+            "event row · glyph {} · full at {} · labels {} · row {} pt · laid out {laid} of {total} · {read} segments read",
             glyph_letter(self.glyph),
+            SCALES.iter().find(|(s, _)| *s == self.scale).map_or("10^6", |(_, t)| t),
             if self.labels { "on" } else { "off" },
             self.thickness.px(o),
         )
@@ -227,7 +239,7 @@ impl EventsPage {
     /// The panels in a scroll area; only panels in view are laid out.
     fn panels(&mut self, ui: &mut Ui, g: &Globals) {
         let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, self.thickness.px(g.orientation));
-        let (glyph, labels) = (self.glyph, self.labels);
+        let (glyph, scale, labels) = (self.glyph, self.scale, self.labels);
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;
@@ -243,7 +255,7 @@ impl EventsPage {
                 Data::Board(b) => (&samples.board, b),
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("event-panel", k)).max_rect(ui.max_rect()));
-            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, run, glyph, labels) {
+            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, run, (glyph, scale, labels)) {
                 error = Some(e);
             }
             caption_ui(ui, slot.caption, &g.theme, &panel.caption, &panel.status(), g.orientation);
@@ -254,8 +266,8 @@ impl EventsPage {
     }
 }
 
-/// Lays out and paints `panel` from `origin`: its ruler, then its row in `glyph`; pans and zooms it by the pointer.
-#[expect(clippy::too_many_arguments, reason = "one call site; the panel's parts")]
+/// Lays out and paints `panel` from `origin`: its ruler, then its row in `glyph` on `scale`; pans and zooms it by the
+/// pointer.
 fn show_panel(
     ui: &Ui,
     g: &Globals,
@@ -263,8 +275,7 @@ fn show_panel(
     bands: &Bands,
     panel: &mut Panel,
     run: &EventsRun,
-    glyph: GroupGlyph,
-    labels: bool,
+    look: (GroupGlyph, CountScale, bool),
 ) -> Result<(), WindowError> {
     let Ok(view) = panel.view.as_mut() else {
         return Ok(());
@@ -273,7 +284,7 @@ fn show_panel(
         return Ok(());
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
-    panel.row = Some(row(painter, theme, &band, run, (glyph, labels), vo));
+    panel.row = Some(row(painter, theme, &band, run, look, vo));
     if let Some(Ok(r)) = &panel.row {
         events::paint(painter, band.body, vo, theme, r);
     }
@@ -286,7 +297,7 @@ fn row(
     theme: &Theme,
     band: &Band,
     run: &EventsRun,
-    (glyph, labels): (GroupGlyph, bool),
+    (glyph, scale, labels): (GroupGlyph, CountScale, bool),
     vo: eventfull_view::Orientation,
 ) -> Result<EventRow, String> {
     let body = band.body;
@@ -304,6 +315,7 @@ fn row(
         across_px,
         flags: can(),
         glyph,
+        scale,
         labels,
         width: &width,
         line_px: events::line_px(theme),
