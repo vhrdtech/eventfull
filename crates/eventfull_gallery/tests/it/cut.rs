@@ -35,12 +35,12 @@ fn holding(h: &H, part: &str, shown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The ruler ladder and the event and series lane pages, in both orientations: each text cut with an ellipsis (a
-/// clock's name, the prefix the labels leave out) lies clear of the ruler style switch and answers the pointer with
-/// its full form, a text that was not there before and holds what it shows.
+/// The ruler ladder and the event row, series row and debug overlay lane pages, in both orientations: each text cut
+/// with an ellipsis (a clock's name, the prefix the labels leave out) lies clear of the ruler style switch and answers
+/// the pointer with its full form, a text that was not there before and holds what it shows.
 #[test]
 fn every_cut_text_on_the_rulers_shows_its_full_form() {
-    for name in ["Ruler", "Event row", "Series row"] {
+    for name in ["Ruler", "Event row", "Series row", "Debug overlay"] {
         for o in Orientation::ALL {
             let mut h = page(name, o);
             let found = cuts(&h);
