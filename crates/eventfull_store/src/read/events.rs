@@ -276,15 +276,15 @@ const SLOTS_PAGE: usize = 64;
 
 /// A slot per chunk for its parsed form, allocated a page at a time when a query first reaches one of its chunks: reads
 /// over many chunks that touch a few allocate a little.
-struct Slots {
-    pages: Vec<OnceLock<Box<[OnceLock<Parsed>]>>>,
+struct Slots<T = Parsed> {
+    pages: Vec<OnceLock<Box<[OnceLock<T>]>>>,
     /// Slots of each page holding a chunk
     held: Box<[AtomicU32]>,
     /// Chunks kept so far
     kept: AtomicU64,
 }
 
-impl Slots {
+impl<T> Slots<T> {
     fn new(chunks: usize) -> Self {
         let pages = chunks.div_ceil(SLOTS_PAGE);
         Slots {
@@ -316,7 +316,7 @@ impl Slots {
     }
 
     /// Chunk `i`'s slot.
-    fn slot(&self, i: usize) -> &OnceLock<Parsed> {
+    fn slot(&self, i: usize) -> &OnceLock<T> {
         let page = self.pages.get(i / SLOTS_PAGE).expect("i names a chunk of the directory");
         let page = page.get_or_init(|| (0..SLOTS_PAGE).map(|_| OnceLock::new()).collect());
         page.get(i % SLOTS_PAGE).expect("a page holds SLOTS_PAGE slots")
@@ -330,6 +330,8 @@ pub struct EventReads<'a> {
     fetch: Fetch<'a>,
     /// Each chunk once parsed, while within the budget
     parsed: Slots,
+    /// The sums kept apart of the chunks' blocks of 128 items, taken from the store once per reads
+    sums: Slots<Arc<ChunkSums>>,
     parsed_bytes: AtomicUsize,
     /// Blocks checked and parsed by these reads, not those a cache gave
     parses: AtomicUsize,
@@ -407,6 +409,7 @@ impl<'a> EventReads<'a> {
             return Err(StoreError::Refused(Refused::UnorderedTrack { id: track }));
         }
         let parsed = Slots::new(dir.len());
+        let sums = Slots::new(dir.len());
         let open_payload_ends = open
             .lengths
             .iter()
@@ -420,6 +423,7 @@ impl<'a> EventReads<'a> {
             dir,
             fetch,
             parsed,
+            sums,
             parsed_bytes: AtomicUsize::new(0),
             parses: AtomicUsize::new(0),
             pieces: AtomicUsize::new(0),
@@ -1477,7 +1481,14 @@ impl<'a> EventReads<'a> {
         if ci >= self.dir.len() || (self.checks == ChunkChecks::Strict && self.dir.verdict(ci) == Verdict::Unverified) {
             return Ok(None);
         }
-        let Some(kept) = self.dir.group_sums(ci) else { return Ok(None) };
+        let slot = self.sums.slot(ci);
+        let kept = match slot.get() {
+            Some(k) => Arc::clone(k),
+            None => {
+                let Some(k) = self.dir.group_sums(ci) else { return Ok(None) };
+                Arc::clone(slot.get_or_init(|| k))
+            }
+        };
         self.readable(ci)?;
         Ok(Some(kept))
     }
