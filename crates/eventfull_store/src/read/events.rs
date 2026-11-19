@@ -640,11 +640,13 @@ impl<'a> EventReads<'a> {
         self.in_chunk(ordinal, |c, i| c.payload(i).0.to_vec())
     }
 
+    #[inline]
     fn open_index(&self, ordinal: u64) -> Option<usize> {
         let at = usize::try_from(ordinal.checked_sub(self.open_first)?).ok()?;
         (at < self.open.len()).then_some(at)
     }
 
+    #[inline]
     fn open_payload(&self, at: usize) -> &[u8] {
         let from = at.checked_sub(1).map_or(0, |p| *self.open_payload_ends.get(p).expect("at is an open item"));
         let to = *self.open_payload_ends.get(at).expect("at is an open item");
@@ -652,17 +654,20 @@ impl<'a> EventReads<'a> {
     }
 
     /// Open item `at`, numbered `ordinal`.
+    #[inline]
     fn open_item(&self, at: usize, ordinal: u64) -> EventItem {
         let t = open_times(&self.open, at, ordinal).expect("at is an open item");
         item(t, self.open_payload(at), self.open_suspect.binary_search(&ordinal).is_ok())
     }
 
     /// Whether a chunk or open item holds `ordinal`.
+    #[inline]
     fn holds(&self, ordinal: u64) -> bool {
         self.open_index(ordinal).is_some() || self.chunk_of(ordinal).is_some()
     }
 
     /// The first ordinal at or after `o` an item has; None when none is.
+    #[inline]
     pub(super) fn next_held(&self, o: u64) -> Option<u64> {
         if self.holds(o) {
             return Some(o);
@@ -1386,6 +1391,7 @@ impl<'a> EventReads<'a> {
     }
 }
 
+#[inline]
 fn item(t: ItemTimes, payload: &[u8], suspect: bool) -> EventItem {
     EventItem {
         ordinal: t.ordinal,
@@ -1397,6 +1403,7 @@ fn item(t: ItemTimes, payload: &[u8], suspect: bool) -> EventItem {
     }
 }
 
+#[inline]
 fn open_times(open: &OpenChunk, at: usize, ordinal: u64) -> Option<ItemTimes> {
     Some(ItemTimes {
         ordinal,
@@ -1481,9 +1488,11 @@ impl ItemsIter<'_, '_> {
     }
 }
 
+// the open items' path is a few loads and an allocation an item: inlined, or each call costs as much again (CORE-82)
 impl Iterator for ItemsIter<'_, '_> {
     type Item = Result<EventItem, StoreError>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         if !self.fq.is_empty() {
             if let Err(e) = self.ask(self.fchunk.as_ref()) {
@@ -1526,6 +1535,7 @@ impl Iterator for ItemsIter<'_, '_> {
 }
 
 impl DoubleEndedIterator for ItemsIter<'_, '_> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         if !self.bq.is_empty() {
             if let Err(e) = self.ask(self.bchunk.as_ref()) {

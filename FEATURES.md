@@ -439,13 +439,12 @@ the note says so.
   (`a_run_whose_piece_does_not_verify_is_not_straightened`). Open: two chunks of the same items found twice are
   deduplicated by first item, the first kept, where ww_tape's range hash tells a copy from another chunk by its unit
   hash; a salvaged chunk's unit hash is not its intact copy's, so that check needs the chunk's intactness first.
-- 🐛 **CORE-82 open-chunk-reparse-check**: on ww_tape 046e724, `eventfull_benchmarks read-path` "newest 2000 items
-  from a new snapshot per frame", `reads().iter_items` over the open chunk costs 33 to 39 ns/item against 14.5 to
-  17.7 on v0.12.17 (A/B binaries run alternately, load 6 to 9, 18 Nov 2026); every other case is within noise.
-  Cause: ww_tape 3def4a7 decodes and checks every start group whenever a chunk's times are read, and a snapshot's
-  open chunk is encoded and read anew per snapshot (sealed chunks are parsed once and cached). Ways out: read the
-  open chunk the store just encoded without the check (a trusted read in ww_tape), or keep its parse across
-  snapshots until it grows.
+- ✅ **CORE-82 open-chunk-reparse-check**: on ww_tape 046e724, `eventfull_benchmarks read-path` "newest 2000 items
+  from a new snapshot per frame", `reads().iter_items` over the open chunk cost 33 to 39 ns/item against 14.5 to
+  17.7 on v0.12.17. Not a parse: the open chunk is columns in memory that no ww_tape read touches, and a snapshot and
+  its reads take about 2 us. The open items' path (`ItemsIter::next`, `next_held`, `open_item` and helpers in
+  `read/events.rs`) was the same code, no longer inlined once the crate graph changed (bisected to c5514b6); marked
+  `#[inline]`: 21 to 25 ns/item against 41 to 50 before and 15 to 24 on v0.12.17 (A/B, load 28, 19 Nov 2026).
 - 🚧 **CORE-83 relation-contract**: eventfull_core's part (R2) of the relations design (tpm
   `prj/P2555-eventfull/design/relations-format.md`, rev 3). `InputCheckpoint` (with `OpenRead`): one input of a run
   read up to a point, an item of the run's lineage track: the source run and track id, the whole chunks read

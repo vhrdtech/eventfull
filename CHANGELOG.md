@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Reads of the open chunk's items are twice as fast again: their path is inlined (CORE-82).
+
 ## [0.12.23] - 2026-11-19
 
 ### Added
