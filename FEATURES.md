@@ -484,10 +484,11 @@ the note says so.
   reads 64 items at a time stay flat without lineage; with it they grow with the source for chunks of 64 items and
   less (bench `inputs`) until a chunk's stated unit hash comes with its place (ww_tape `Placed`). Next: verification
   (stated against proven), the reverse lineage map, aliases (R3-3b).
-- 🐛 **CORE-88 index-only-late-refusal**: an events track with a relation whose values feed an index only
-  (`RelationValues::IndexOnly`, not built until R4) is added without a refusal; the next describe flush of the chain
-  fails with `DescribeError::RelationNotBuilt` and every later write with it. Seen in
-  `tests/it/input.rs` (`a_read_past_the_final_items_and_references_into_its_source_exclude_each_other`).
+- ✅ **CORE-88 index-only-late-refusal**: a track with a relation the store can't build yet (values for an index
+  only, `RelationValues::IndexOnly`, until R4) is refused when it is added, with `DescribeError::RelationNotBuilt`;
+  it was accepted and then failed the chain's next describe flush and every later write. Code:
+  `crates/eventfull_store/src/describe.rs` (`check_alone`). Tested: `tests/it/relations.rs`
+  (`a_relation_not_built_yet_is_refused_when_its_track_is_added`).
 - 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
   test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
   (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix

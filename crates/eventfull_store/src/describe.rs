@@ -457,7 +457,15 @@ impl DescribeState {
 /// resolution, a map's order.
 fn check_alone(bytes: &[u8]) -> Result<(), StoreError> {
     let d = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)?;
-    ww_tape::open::check_definition(&d).map_err(StoreError::Describe)
+    ww_tape::open::check_definition(&d).map_err(StoreError::Describe)?;
+    // a chain refuses to hold a relation it can't build yet (values for an index only, R4), and with it every later
+    // flush: refused here, before the track is added
+    match d {
+        Describe::Track(t) if !t.relations_built() => {
+            Err(StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track: t.number.0 }))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The encoded typed item of `eventfull_core`'s type at `path` with `value`.

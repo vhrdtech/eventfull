@@ -241,7 +241,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
         );
         drop(input);
         if values == RelationValues::IndexOnly {
-            // ww_tape builds no index for values alone yet (R4): such a track is refused once its chain takes it
+            // ww_tape builds no index for values alone yet (R4): such a track is refused when it is added
             continue;
         }
         let mut w2 = RunWriter::create(root.path(), &common::run_record(seed + 10), options(16, 0)).expect("create");

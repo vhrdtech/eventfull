@@ -353,6 +353,34 @@ fn a_state_track_takes_no_relation_values() {
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
 }
 
+/// A relation the store can't build yet (values for an index only) is refused when the track is added; the run goes
+/// on writing and finishes.
+#[test]
+fn a_relation_not_built_yet_is_refused_when_its_track_is_added() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::W::create(root.path(), &common::run_record(36), options(8, 2)).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let mut def = common::track(2, 1, "index only", "a", EventsDef::INSTANTS);
+    def.relations = vec![RelationDefOwned {
+        name: "parent".into(),
+        target: Some(RelationTarget { run: [7; 16], track: 99 }),
+        values: RelationValues::IndexOnly,
+        monotone: true,
+        index: RelationIndex::Range,
+    }];
+    let refused = w.add_events_track(&def).expect_err("refused at declaration");
+    assert!(
+        matches!(refused, StoreError::Describe(ww_tape::open::DescribeError::RelationNotBuilt { track: 2 })),
+        "{refused:?}"
+    );
+    let mut h = w.add_events_track(&related_def()).map(|()| w.events.remove(&1).expect("added")).expect("track");
+    for start in 0..20 {
+        h.push_related(Tick(start), Tick(start), 0, b"x", &[parent_of(start), 0]).expect("push");
+    }
+    drop(h);
+    w.finish().expect("finish");
+}
+
 const LATENCY: Duration = Duration::from_millis(50);
 
 /// Write `n` related items each logged before the next, stop without a finish; the items with their values.
