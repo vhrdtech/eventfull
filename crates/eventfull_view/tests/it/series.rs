@@ -1,6 +1,7 @@
 //! The series row's layout (E4, frame 4): envelopes and lines, restarts, rescales, value ticks, lanes and the cost
 //! bound, over runs written to the real store.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use eventfull_datagen::series::Stretch;
@@ -338,6 +339,128 @@ fn a_pan_never_changes_an_envelope_in_view() {
             }
         }
     }
+}
+
+/// Columns keyed by their first sample: (last sample, min, max, mean).
+type Inner = BTreeMap<u64, (u64, f64, f64, f64)>;
+
+/// Channel 0's columns of `r` keyed by their first sample, the first and last of each run and those within 3 points of
+/// the row's ends left out: (last sample, min, max, mean).
+fn inner_columns(r: &SeriesRow, len: f64) -> Inner {
+    r.envelopes
+        .iter()
+        .filter(|e| e.channel == 0)
+        .flat_map(|e| e.columns.iter().skip(1).take(e.columns.len().saturating_sub(2)))
+        .filter(|c| c.along > 3.0 && c.along < len - 3.0)
+        .map(|c| (c.first, (c.last, c.min, c.max, c.mean)))
+        .collect()
+}
+
+/// One-point slides at round scales, 2.5, 3.33, 36.36 and 100 samples a point of 48 kHz over 1320 points, where a
+/// column width kept as an f64 moves in its last bit with the window's start: a column met in two slides holds the
+/// same samples and values in both.
+#[test]
+fn a_one_point_slide_at_a_round_scale_moves_whole_columns() {
+    let p = phase();
+    let c = p.0.clock().clone();
+    for per in [2.5, 10.0 / 3.0, 400.0 / 11.0, 100.0] {
+        let span = per * PANEL_PX / 48_000.0;
+        let mut prev: Option<Inner> = None;
+        let mut met = 0;
+        for k in 0..100 {
+            let a = axis(&c, 0.3 + f64::from(k) * span / PANEL_PX, span, PANEL_PX);
+            let cols = inner_columns(&row(p, &a, Orientation::Horizontal, Channels::Overlay, "A"), PANEL_PX);
+            assert!(!cols.is_empty(), "per {per}: an envelope");
+            if let Some(pc) = &prev {
+                for (first, v) in &cols {
+                    if let Some(w) = pc.get(first) {
+                        met += 1;
+                        assert_eq!(v, w, "per {per}, slide {k}: the column from sample {first}");
+                    }
+                }
+            }
+            prev = Some(cols);
+        }
+        assert!(met > 1000, "per {per}: {met} columns met twice");
+    }
+}
+
+/// Zooming in step by step at one middle, through the switch from summaries to samples: every coarser column inside
+/// the finer row is exactly the finer columns under it, and its extremes are theirs.
+#[test]
+fn columns_nest_across_the_switch_from_summaries_to_samples() {
+    let p = phase();
+    let c = p.0.clock().clone();
+    let mut prev: Option<(Option<u8>, Inner)> = None;
+    let (mut checked, mut switches) = (0, 0);
+    for i in 0..120 {
+        let per = 2000.0 * (2.0_f64 / 2000.0).powf(f64::from(i) / 119.0);
+        let span = per * PANEL_PX / 48_000.0;
+        let r = row(p, &axis(&c, 1.0 - span / 2.0, span, PANEL_PX), Orientation::Horizontal, Channels::Overlay, "A");
+        let fine = inner_columns(&r, PANEL_PX);
+        let level = r.level;
+        if let Some((coarse_level, coarse)) = &prev {
+            if coarse_level.is_some() && level.is_none() {
+                switches += 1;
+            }
+            let (Some(lo), Some(hi)) = (fine.keys().next(), fine.values().map(|v| v.0).max()) else {
+                continue;
+            };
+            for (first, (last, mn, mx, _)) in coarse.range(*lo..).filter(|(_, v)| v.0 <= hi) {
+                let under: Vec<_> = fine.range(*first..=*last).collect();
+                let held: u64 = under.iter().map(|(f, v)| v.0 - **f + 1).sum();
+                assert_eq!(held, last - first + 1, "per {per:.2}: column {first}..={last} is the finer columns under it");
+                let fmn = under.iter().map(|(_, v)| v.1).fold(f64::INFINITY, f64::min);
+                let fmx = under.iter().map(|(_, v)| v.2).fold(f64::NEG_INFINITY, f64::max);
+                assert_eq!((fmn, fmx), (*mn, *mx), "per {per:.2}: column {first}..={last}'s extremes");
+                checked += 1;
+            }
+        }
+        prev = Some((level, fine));
+    }
+    assert!(checked > 10_000, "{checked} columns checked");
+    assert_eq!(switches, 1, "the steps cross from summaries to samples once");
+}
+
+/// The switch from an envelope to lines over one set of samples: the middle fifth of a window drawn at 1.9 samples
+/// a point, then from the same middle at 0.8; the lines through those samples reach the envelope's extremes exactly.
+#[test]
+fn the_switch_to_lines_keeps_the_extremes_of_the_same_samples() {
+    let p = phase();
+    let c = p.0.clock().clone();
+    let at = |per: f64| {
+        let span = per * PANEL_PX / 48_000.0;
+        row(p, &axis(&c, 3.1 - span / 2.0, span, PANEL_PX), Orientation::Horizontal, Channels::Overlay, "A")
+    };
+    let env = at(1.9);
+    let lines = at(0.8);
+    assert!(!env.envelopes.is_empty(), "an envelope at 1.9 samples a point");
+    assert!(lines.envelopes.is_empty() && !lines.traces.is_empty(), "lines at 0.8");
+    let middle: Vec<_> = inner_columns(&env, PANEL_PX)
+        .into_iter()
+        .filter(|(f, _)| {
+            env.envelopes
+                .iter()
+                .flat_map(|e| &e.columns)
+                .any(|c| c.first == *f && (c.along - PANEL_PX / 2.0).abs() < PANEL_PX / 10.0)
+        })
+        .collect();
+    let (Some(lo), Some(hi)) = (middle.first().map(|m| m.0), middle.last().map(|m| m.1.0)) else {
+        panic!("columns in the middle fifth")
+    };
+    let emn = middle.iter().map(|m| m.1.1).fold(f64::INFINITY, f64::min);
+    let emx = middle.iter().map(|m| m.1.2).fold(f64::NEG_INFINITY, f64::max);
+    let points: Vec<&TracePoint> = lines
+        .traces
+        .iter()
+        .filter(|t| t.channel == 0)
+        .flat_map(|t| &t.points)
+        .filter(|q| (lo..=hi).contains(&q.index))
+        .collect();
+    assert_eq!(points.len() as u64, hi - lo + 1, "every sample {lo}..={hi} on the lines");
+    let lmn = points.iter().map(|q| q.value).fold(f64::INFINITY, f64::min);
+    let lmx = points.iter().map(|q| q.value).fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!((lmn, lmx), (emn, emx), "samples {lo}..={hi}: the lines' extremes are the envelope's");
 }
 
 /// [eventfull_samples::series::non_finite_run]: a sine with NaN and infinities among its samples.

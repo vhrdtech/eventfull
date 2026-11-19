@@ -41,6 +41,9 @@ pub use scale::{ROUND_SLACK, ROUND_TENTHS, Round, ValueMap, ValueRange, round_up
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
+/// A scale this close under a power of two samples a point counts as that power: the scale's last bits move with
+/// where the window starts, and must not move a column's width ([column_width]).
+pub const COLUMN_WIDTH_SLACK: f64 = 1e-9;
 /// Samples this many points apart or more get a dot each.
 pub const DOTS_FROM_PX: f64 = 6.0;
 /// The most summary nodes a row reads per point of its length.
@@ -586,7 +589,9 @@ pub fn layout<P: PieceSources>(
     }
     let envelope = row.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     row.dots = !envelope && 1.0 / row.samples_per_px >= DOTS_FROM_PX;
-    let level = if envelope { track.level_for(row.samples_per_px) } else { None };
+    let width = column_width(row.samples_per_px);
+    #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
+    let level = if envelope { track.level_for(width as f64) } else { None };
     row.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
     let mut reads = Reads {
         nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
@@ -605,8 +610,7 @@ pub fn layout<P: PieceSources>(
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
         let edges = lane_edges(&row.lanes, &maps);
         if envelope {
-            let (runs, marks) =
-                fold_stretch(chain, track, (s, v.range.clone(), row.samples_per_px), level, &at, axis.len_px(), &mut reads)?;
+            let (runs, marks) = fold_stretch(chain, track, (s, v.range.clone(), width), level, &at, axis.len_px(), &mut reads)?;
             row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
             for (c, runs) in runs.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
@@ -756,20 +760,36 @@ fn lane_edges(lanes: &[Lane], maps: &[ValueMap]) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Folds samples `range` of stretch `s` into columns of `per` samples per channel, on the stretch's own column grid
-/// and read whole: from summary level `track.levels[at]` down, or raw where no level is given, within what `reads`
-/// has left. A node falls in the column of its middle sample.
+/// The samples of an envelope's column at `samples_per_px`: the largest power of two not above it, within
+/// [COLUMN_WIDTH_SLACK], and at least 1. The store's columns take the same, so the two grids are one.
+pub fn column_width(samples_per_px: f64) -> u64 {
+    let x = samples_per_px * (1.0 + COLUMN_WIDTH_SLACK);
+    if x.is_nan() || x < 2.0 {
+        return 1;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "at least 2, floored, held under 2^62"
+    )]
+    let n = x.min(4.6e18) as u64;
+    1 << n.ilog2()
+}
+
+/// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
+/// ([read::Grid]), read whole: from summary level `track.levels[at]` down, or raw where no level is given, within
+/// what `reads` has left. A node falls in the column of its middle sample.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
-    (s, range, per): (&ww_tape::SeriesStretch, Range<u64>, f64),
+    (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, u64),
     level: Option<usize>,
     at: &dyn Fn(u64) -> Option<(f64, i64)>,
     len_px: f64,
     reads: &mut Reads,
 ) -> Result<Folded, StoreError> {
     let channels = track.channels.max(1);
-    let mut grid = read::Grid { origin: s.first_item, per };
+    let mut grid = read::Grid { width };
     let along = |i: u64| at(i).map(|(a, _)| a);
     let values = track.range_of(s.grid.scale);
     let whole = grid.whole(range);
@@ -780,15 +800,13 @@ fn fold_stretch<P: PieceSources>(
             let size = track.levels.get(i).map_or(1, |(_, n)| *n);
             let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
             let r = reads.clip(range, most, at);
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "columns of a drawn row")]
-            let columns = ((r.end - r.start) as f64 / per).ceil().max(1.0) as usize;
+            // as many columns as make the store's width this one: its samples per column from [width, 2 width)
+            let columns = usize::try_from((r.end - r.start) / width.max(1)).unwrap_or(usize::MAX).max(1);
             let stretch = s.first_item..s.end_item;
             let n = match read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)? {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
                 Some((n, width)) => {
-                    #[expect(clippy::cast_precision_loss, reason = "a column's samples, a power of two")]
-                    let per = width as f64;
-                    grid = read::Grid { origin: 0, per };
+                    grid = read::Grid { width };
                     n
                 }
                 None => read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?,

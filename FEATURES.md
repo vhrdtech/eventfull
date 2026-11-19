@@ -849,9 +849,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   Series rows (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
   min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
   cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
-  `RAW_SAMPLES_PER_PX_MAX`. Zoomed out the columns are the store's (`ChainReader::series_columns`): its grid from
-  sample 0, a power of two wide, half a point to a point, drawn as given; zoomed in a column is a fixed set of
-  samples counted from its stretch's first. Either way a pan never changes a column. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
+  `RAW_SAMPLES_PER_PX_MAX`. Columns lie on one grid from sample 0, a power of two wide, half a point to a point
+  (`column_width`): the store's (`ChainReader::series_columns`) zoomed out, the same folded from samples below the
+  coarsest summary node, so a pan never changes a column and a coarser column is the finer ones under it. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
   lane's edge (`EdgeMark`). Each lane clips what it draws and marks samples past its range. A growing track's range
   follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get
   a lane each (S5). The value at the cursor is the sample on its tick, or the two it lies between, marked, written

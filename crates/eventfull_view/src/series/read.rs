@@ -164,40 +164,25 @@ fn mark(runs: &mut Vec<OffRun>, (off, count): (Off, Option<u64>), along: f64, k:
     runs.push(OffRun { off, along0: along, along1: along, count, next: k + 1 });
 }
 
-/// A stretch's samples in columns of `per` samples each, numbered from its sample `origin`: column `j` holds the
-/// samples from `origin + ceil(j * per)` up to the next column's first. The grid hangs only on the stretch and the
-/// scale, so a pan moves whole columns and never moves a sample from one column to another.
+/// Samples in columns of `width` samples, a power of two, counted from sample 0 of the track: column `j` holds the
+/// samples from `j * width` up to the next column's first. The store's columns lie on the same grid, so a pan moves
+/// whole columns and never a sample from one column to another, and a column of a coarser grid is exactly the columns
+/// of a finer one under it, whether samples or summaries were read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Grid {
-    /// The stretch's first sample.
-    pub origin: u64,
-    /// Samples per column, more than one.
-    pub per: f64,
+    /// Samples per column, a power of two.
+    pub width: u64,
 }
 
 impl Grid {
     /// The first sample of column `j`.
     fn start(self, j: u64) -> u64 {
-        #[expect(clippy::cast_precision_loss, reason = "a column number of a drawn row")]
-        let x = (j as f64 * self.per).ceil();
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a sample offset, not negative")]
-        let k = x as u64;
-        self.origin.saturating_add(k)
+        j.saturating_mul(self.width)
     }
 
-    /// The column holding sample `i`, at or after the origin.
+    /// The column holding sample `i`.
     fn of(self, i: u64) -> u64 {
-        #[expect(clippy::cast_precision_loss, reason = "a sample offset in a stretch")]
-        let x = (i.saturating_sub(self.origin) as f64 / self.per).floor();
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a column number, not negative")]
-        let mut j = x as u64;
-        while j > 0 && self.start(j) > i {
-            j -= 1;
-        }
-        while self.start(j + 1) <= i {
-            j += 1;
-        }
-        j
+        i / self.width.max(1)
     }
 
     /// The samples of the columns holding samples `r`, whole.
@@ -582,10 +567,11 @@ mod tests {
         for _ in 0..500 {
             let channels = 1 + (rng.next_u64() % 3) as usize;
             let m = 1 + (rng.next_u64() % 400) as usize;
-            let grid = Grid { origin: rng.next_u64() % 50, per: 1.0 + rng.unit() * 30.0 };
-            let first = grid.origin + rng.next_u64() % 100;
+            let grid = Grid { width: 1 << (rng.next_u64() % 6) };
+            let origin = rng.next_u64() % 50;
+            let first = origin + rng.next_u64() % 100;
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
-            let along = move |i: u64| Some(a0 + (i - grid.origin) as f64 * step);
+            let along = move |i: u64| Some(a0 + (i - origin) as f64 * step);
             let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
             let mut whole = Columns::new(grid, 300.0, channels, &along, (-1e9, 1e9));
             whole.add_samples(first, &block, channels, 0.5);
@@ -606,13 +592,13 @@ mod tests {
     fn the_grid_numbers_each_sample_once() {
         let mut rng = eventfull_datagen::Rng::new(12);
         for _ in 0..200 {
-            let grid = Grid { origin: rng.next_u64() % 1000, per: 1.0 + rng.unit() * 500.0 };
+            let grid = Grid { width: 1 << (rng.next_u64() % 10) };
             for j in 0..300 {
                 let (a, b) = (grid.start(j), grid.start(j + 1));
                 assert!(a < b, "{grid:?} column {j}");
                 assert_eq!((grid.of(a), grid.of(b - 1), grid.of(b)), (j, j, j + 1), "{grid:?} column {j}");
             }
-            let lo = grid.origin + rng.next_u64() % 10_000;
+            let lo = rng.next_u64() % 10_000;
             let r = lo..lo + 1 + rng.next_u64() % 10_000;
             let w = grid.whole(r.clone());
             assert!(w.start <= r.start && w.end >= r.end, "{grid:?} {r:?} {w:?}");
