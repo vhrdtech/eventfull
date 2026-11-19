@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.31] - 2026-11-19
+
 ### Added
 
 - `SeriesColumns::nodes`: nodes a columns read folds; bench `series-sweep` times it over every octave of window (CORE-50).
