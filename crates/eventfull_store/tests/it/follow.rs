@@ -181,3 +181,46 @@ fn a_follower_sees_a_state_tracks_items() {
     assert!(f.refresh().expect("refresh"), "a change");
     assert_eq!(state(&f), [(5, b"a".to_vec()), (20, b"b".to_vec())], "finished");
 }
+
+/// A track's last chunk lost to a follower, in the piece it walked: the walk stops there and the rest of the piece is
+/// damage no block is known to own. The count never says fewer items without saying so: it names that damage after
+/// the track's end, as a reader of the files does.
+#[test]
+fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let from = written(root.path(), 14, 4);
+    let read = RunReader::open(&from, ReadMode::Prefix).expect("open");
+    let last = *read.events.chunks(track_id()).last().expect("chunks");
+    let name = ww_tape_fs::piece_name(read.events.pieces()[last.piece].source as u64);
+    let at = (last.offset + 12) as usize;
+    let other = tempfile::tempdir().expect("scratch");
+    let to = RunDir::new(other.path(), from.id());
+    let mut f = RunFollower::new(&to, files());
+    let piece = to.events().join(&name);
+    let partial = ww_tape_fs::partial_name(&piece);
+    let len = std::fs::metadata(from.events().join(&name)).expect("len").len() as usize;
+    let mut broke = false;
+    grow(&from, &to, usize::MAX, |_| {
+        if !broke && partial.exists() && !piece.exists() {
+            let mut bytes = std::fs::read(&partial).expect("read");
+            if bytes.len() == len {
+                bytes[at] ^= 0x5a;
+                std::fs::write(&partial, &bytes).expect("write");
+                broke = true;
+            }
+        }
+        f.refresh().expect("refresh");
+    });
+    assert!(broke);
+    let snap = f.snapshot();
+    let reads = snap.tracks[&track_id()].reads(cache()).expect("reads");
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(600)).expect("a span");
+    let c = reads.count(all).expect("count");
+    assert!(c.items < 200, "the last chunk lost: {c:?}");
+    assert!(
+        c.tail_damage_places >= 1 && !c.tail_damage.is_empty(),
+        "the damage after the track's end is said: {c:?}"
+    );
+    let early = reads.count(eventfull_time::TickSpan::new(Tick(0), Tick(30)).expect("a span")).expect("count");
+    assert_eq!((early.items, early.tail_damage_places), (10, 0), "a range before the end says nothing of it");
+}

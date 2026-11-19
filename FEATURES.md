@@ -476,16 +476,20 @@ the note says so.
   `lost_stretches` is exact, `lost_spans` lists the first `LOST_SPANS_MAX`). A lost last chunk, which leaves no gap,
   comes from the reader (`ChainReader::lost_tail`): lost to the furthest end its item tree, an index entry or a chunk
   head names. Damage after the track's last chunk that no head or index ties to a block is `tail_damage`, apart: the
-  track may go on there, and it never counts as lost items. Count reads at most the two end chunks and a damaged one fails it with
+  track may go on there, and it never counts as lost items; `tail_damage_places` counts them all, the list holds the first
+  `LOST_SPANS_MAX`. A block that fails its whole-block check (an index, a summary) can't be tied to its kind: ww_tape
+  gives no read of such a block's head, so its bytes count as `tail_damage` unless an index lists them. Count reads at most the two end chunks and a damaged one fails it with
   its damage, whose `ordinals` name the chunk's items (`Damage::with_ordinals`, set where a chunk entry is known; the
   directory keeps its 64 B entry by building the damage on demand); `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
   `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `a_lost_last_chunk_is_never_a_smaller_count`,
   `lost_spans_are_bounded_and_counted`, `tests/it/salvage.rs` `another_tracks_lost_chunk_is_never_a_tracks_lost_items`,
+  `a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end`, `tail_damage_lists_the_first_places_and_counts_all`,
   `tests/it/recover.rs` `a_lost_last_chunk_before_the_live_log_costs_no_item`, `count_and_node_read_only_the_end_chunks`,
   `a_damaged_end_chunk_fails_count_and_node`.
-- 🐛 **CORE-89 follower-lost-tail**: a `RunFollower` snapshot's count says nothing of a track's last chunk lost in a
-  finished piece: snapshot reads take no lost tail and no `tail_damage` from the follower's damage (`follow.rs`),
-  which only `ChainReader` gives (CORE-86). A lost chunk between two held ones shows as a gap there too.
+- ✅ **CORE-89 follower-lost-tail**: a `RunFollower` snapshot's count says the follower's damage after a track's last
+  chunk as `tail_damage`, as a reader of the files does: the walk stops at a block that doesn't read and the rest of the
+  piece is damage no block is known to own; damage an index names (records) is not counted (`follow.rs`,
+  `TrackSnapshot::reads`). Tested: `tests/it/follow.rs` `a_followers_count_says_the_damage_after_a_lost_last_chunk`.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

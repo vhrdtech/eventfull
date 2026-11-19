@@ -33,6 +33,7 @@ use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSn
 use crate::livelog::LogReader;
 use crate::read::{
     Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, state_items, state_part, take_records, take_state,
+    unowned_after,
 };
 use crate::sources::OpenFiles;
 use crate::verdicts::VerdictTable;
@@ -75,6 +76,8 @@ pub struct RunFollower {
     /// How the chain ended, once a piece says it did
     finish: Option<FinishState>,
     damage: Vec<Damage>,
+    /// Places of [Self::damage] an index names as a block: the rest no block is known to own
+    attributed: BTreeSet<(usize, u64)>,
     /// State records of the run that didn't read
     lost_states: LostStates,
     empty: Arc<OpenChunk>,
@@ -102,6 +105,7 @@ impl RunFollower {
             walk: None,
             finish: None,
             damage: Vec::new(),
+            attributed: BTreeSet::new(),
             lost_states: LostStates::default(),
             empty: Arc::default(),
         }
@@ -184,6 +188,8 @@ impl RunFollower {
         let src = self.files.get(path)?;
         let source = seq as usize;
         let (infos, _, found) = find_pieces(&*src, source, true, &mut self.damage)?;
+        // damage from here on is of blocks the index names
+        let named = self.damage.len();
         for (info, found) in infos.iter().zip(&found) {
             let Some(found) = found else { continue };
             let into = Taken {
@@ -199,6 +205,7 @@ impl RunFollower {
                 take_chunk(tracks, (verdicts, run), &loc, info.start + e.offset, e)
             })?;
         }
+        self.attributed.extend(self.damage.iter().skip(named).map(|d| (d.source, d.offset)));
         Ok(infos.last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state))))
     }
 
@@ -296,21 +303,25 @@ impl RunFollower {
                 Some(items) => Arc::new(state_part(items).0),
                 None => self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
             };
+            let sealed = followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone());
+            let tail = unowned_after(&self.damage, &self.attributed, TrackSnapshot::last_place(&sealed));
             let snap = TrackSnapshot::followed(
                 id,
                 number,
                 self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
-                followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone()),
+                sealed,
                 open,
                 followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
+                tail,
             );
             tracks.insert(id, snap);
         }
         // chunks of tracks no describe record read names
         for (id, t) in &self.tracks {
-            tracks
-                .entry(*id)
-                .or_insert_with(|| TrackSnapshot::followed(*id, t.number, None, t.sealed.clone(), Arc::clone(&self.empty), t.version));
+            tracks.entry(*id).or_insert_with(|| {
+                let tail = unowned_after(&self.damage, &self.attributed, TrackSnapshot::last_place(&t.sealed));
+                TrackSnapshot::followed(*id, t.number, None, t.sealed.clone(), Arc::clone(&self.empty), t.version, tail)
+            });
         }
         RunSnapshot { run: self.run, tracks, backfill: None }
     }

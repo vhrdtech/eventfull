@@ -260,3 +260,53 @@ fn another_tracks_lost_chunk_is_never_a_tracks_lost_items() {
     assert_eq!((c.items, c.lost, &c.lost_at_ends), (w.items.len() as u64, 0, &vec![]), "{c:?}");
     assert!(!c.tail_damage.is_empty(), "the bytes no block owns after its end are said");
 }
+
+/// Another track's chunk salvaged in a later piece than a track's last chunk and item tree, no index left to list
+/// it: its head says whose its bytes are, so the track hears of no damage after its end.
+#[test]
+fn a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = eventfull_store::RunOptions::deterministic();
+    o.chunk_items = 64;
+    o.window = 0;
+    o.cut.chunks = 4;
+    // track 1 ends in two whole chunks early, track 2 goes on over later pieces
+    let mut w = common::W::create(root.path(), &common::run_record(5), o).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let kind = eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true };
+    let (short, long) = (common::track(1, 1, "a", "a", kind), common::track(2, 1, "b", "b", kind));
+    w.add_events_track(&short).expect("track");
+    w.add_events_track(&long).expect("track");
+    for i in 0..1000i64 {
+        if i < 128 {
+            w.push(1, eventfull_time::Tick(i * 10), eventfull_time::Tick(i * 10), 0, b"").expect("push");
+        }
+        w.push(2, eventfull_time::Tick(i * 10), eventfull_time::Tick(i * 10), 0, b"").expect("push");
+    }
+    let done = w.finish().expect("finish");
+    let clean: Vec<Vec<u8>> = done.events.iter().map(|p| std::fs::read(&p.path).expect("read")).collect();
+    let full = ChainReader::from_bytes(clean.clone(), ReadMode::Prefix).expect("open");
+    let (a, b) = (eventfull_store::describe::track_def_id(&short), eventfull_store::describe::track_def_id(&long));
+    let source = |c: &eventfull_store::ChunkRef| full.pieces()[c.piece].source;
+    let last = *full.chunks(a).last().expect("chunks");
+    let other = full
+        .chunks(b)
+        .iter()
+        .copied()
+        .find(|c| source(c) > source(&last))
+        .expect("a chunk of track 2 in a later piece");
+    let mut hurt = clean.clone();
+    let piece = &mut hurt[source(&other)];
+    piece[(other.offset + u64::from(other.len) - 40) as usize] ^= 0x10;
+    for (o, _) in blocks_of(&clean[source(&other)]).into_iter().filter(|(_, k)| *k == ww_tape::BlockKind::Index) {
+        piece[(o + 12) as usize] ^= 0x5a;
+    }
+    let r = ChainReader::from_bytes(hurt, ReadMode::Salvage).expect("open");
+    assert!(r.damage().iter().any(|d| d.offset == other.offset), "the chunk is salvaged: {:?}", r.damage());
+    let reads = r.event_reads(a).expect("reads");
+    let all = eventfull_time::TickSpan::new(eventfull_time::Tick(i64::MIN), eventfull_time::Tick(i64::MAX)).expect("a span");
+    let c = reads.count(all).expect("count");
+    assert_eq!((c.items, c.lost, c.lost_at_ends.len()), (128, 0, 0), "{c:?}");
+    assert!(c.tail_damage.iter().all(|d| d.offset != other.offset), "{c:?}");
+    assert_eq!(c.tail_damage_places, c.tail_damage.len() as u64);
+}

@@ -722,16 +722,16 @@ impl<P: PieceSources> ChainReader<P> {
         } else {
             events::Ram::Own
         };
-        let (lost, unknown) = self.lost_tail(track);
+        let (lost, unknown, places) = self.lost_tail(track);
         Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
             .with_ram(ram)
-            .with_lost_tail(lost, unknown))
+            .with_lost_tail(lost, unknown, places))
     }
 
     /// Items of events track `track` lost past its last chunk, to the furthest end its item tree, an index entry or
     /// a chunk head names; and the damage after its last chunk and tree blocks that nothing ties to a block, after
     /// which the track may go on.
-    fn lost_tail(&self, track: TrackId) -> (Option<Range<u64>>, Vec<Damage>) {
+    fn lost_tail(&self, track: TrackId) -> (Option<Range<u64>>, Vec<Damage>, u64) {
         let chunks = self.chunks(track);
         let held = chunks.last().map_or(0, ChunkRef::end_item);
         let tree: Vec<&ChunkRef> = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).filter_map(|(_, v)| v.last()).collect();
@@ -739,14 +739,8 @@ impl<P: PieceSources> ChainReader<P> {
         let lost = named.filter(|e| *e > held).map(|e| held..e);
         let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
         let after = chunks.last().into_iter().chain(tree).filter_map(place).max();
-        let unknown = self
-            .damage
-            .iter()
-            .filter(|d| !self.attributed.contains(&(d.source, d.offset)) && after.is_none_or(|a| (d.source, d.offset) > a))
-            .take(LOST_SPANS_MAX)
-            .copied()
-            .collect();
-        (lost, unknown)
+        let (unknown, places) = unowned_after(&self.damage, &self.attributed, after);
+        (lost, unknown, places)
     }
 
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
@@ -1268,6 +1262,23 @@ fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
         last_tick: e.last_tick,
         latest_end: e.latest_end,
     }
+}
+
+/// The places of `damage` after `after` (source, offset; all of them for None) that `attributed` does not tie to a
+/// block: the first [LOST_SPANS_MAX], and how many there are.
+pub(crate) fn unowned_after(damage: &[Damage], attributed: &BTreeSet<(usize, u64)>, after: Option<(usize, u64)>) -> (Vec<Damage>, u64) {
+    let mut places = 0;
+    let mut first = Vec::new();
+    for d in damage
+        .iter()
+        .filter(|d| !attributed.contains(&(d.source, d.offset)) && after.is_none_or(|a| (d.source, d.offset) > a))
+    {
+        places += 1;
+        if first.len() < LOST_SPANS_MAX {
+            first.push(*d);
+        }
+    }
+    (first, places)
 }
 
 /// Take `end` as the end of track `track`'s items in `ends` when it is further.

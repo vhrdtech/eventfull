@@ -798,6 +798,8 @@ impl LiveTrack {
             late: s.late,
             open,
             version: s.version,
+            tail_damage: Vec::new(),
+            tail_damage_places: 0,
         }
     }
 
@@ -833,6 +835,10 @@ pub struct TrackSnapshot {
     late: u64,
     /// Changes of the track up to this snapshot.
     pub version: u64,
+    /// A follower's damage after the track's last chunk that no block is known to own: the first places, and how
+    /// many ([EventCount::tail_damage](crate::EventCount::tail_damage))
+    tail_damage: Vec<Damage>,
+    tail_damage_places: u64,
 }
 
 impl TrackSnapshot {
@@ -858,6 +864,7 @@ impl TrackSnapshot {
         sealed: ChunkList,
         open: Arc<OpenChunk>,
         version: u64,
+        (tail_damage, tail_damage_places): (Vec<Damage>, u64),
     ) -> Self {
         TrackSnapshot {
             id,
@@ -869,7 +876,14 @@ impl TrackSnapshot {
             durable_open: 0,
             late: 0,
             version,
+            tail_damage,
+            tail_damage_places,
         }
+    }
+
+    /// Where the track's last sealed chunk lies, as damage names a place: (piece number, offset).
+    pub(crate) fn last_place(sealed: &ChunkList) -> Option<(usize, u64)> {
+        sealed.len().checked_sub(1).and_then(|i| sealed.get(i)).map(|c| (c.piece.seq as usize, c.offset))
     }
 
     /// Items whose ordinals are final: the sealed ones and the open ones past which the track's writer holds W later
@@ -934,7 +948,10 @@ impl TrackSnapshot {
             });
         });
         let ram = crate::read::Ram::Cache { cache: cache_for_held, held };
-        Ok(EventReads::new(self.id, dir, fetch, open, false)?.with_ram(ram))
+        let tail = (self.tail_damage.clone(), self.tail_damage_places);
+        Ok(EventReads::new(self.id, dir, fetch, open, false)?
+            .with_ram(ram)
+            .with_lost_tail(None, tail.0, tail.1))
     }
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read

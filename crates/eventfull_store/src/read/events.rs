@@ -171,6 +171,8 @@ pub struct EventCount {
     /// When the range reaches past the last held item's start: damage after the track's last chunk that nothing ties
     /// to a block of any track. The track may go on there, how far is unknown; at most [LOST_SPANS_MAX] places.
     pub tail_damage: Vec<Damage>,
+    /// The places of such damage: [Self::tail_damage] lists the first of them.
+    pub tail_damage_places: u64,
 }
 
 /// Most stretches [EventCount::lost_spans] lists, and most places [EventCount::tail_damage] does.
@@ -348,8 +350,10 @@ pub struct EventReads<'a> {
     salvage: bool,
     /// Ordinals lost past the last chunk, with no open items after them
     lost_tail: Option<Range<u64>>,
-    /// Damage past the last chunk no reader tied to a block, with no open items after it
+    /// Damage past the last chunk no reader tied to a block, with no open items after it: the first places, and
+    /// how many there are
     tail_damage: Vec<Damage>,
+    tail_damage_places: u64,
     /// What holds the chunks in memory besides these reads
     ram: Ram<'a>,
 }
@@ -428,17 +432,20 @@ impl<'a> EventReads<'a> {
             salvage,
             lost_tail: None,
             tail_damage: Vec::new(),
+            tail_damage_places: 0,
             ram: Ram::Own,
         })
     }
 
-    /// Items `lost` past the last chunk, and damage `unknown` after it that no block is known to own: what
+    /// Items `lost` past the last chunk, and damage after it that no block is known to own (`unknown`, the first
+    /// [LOST_SPANS_MAX] of `places`): what
     /// [Self::count] says of a range reaching past the last chunk's last start, when there are no open items. A reader
     /// knows them from its item tree, index entries and chunk heads; the directory alone does not.
-    pub(crate) fn with_lost_tail(mut self, lost: Option<Range<u64>>, unknown: Vec<Damage>) -> Self {
+    pub(crate) fn with_lost_tail(mut self, lost: Option<Range<u64>>, unknown: Vec<Damage>, places: u64) -> Self {
         if self.open.is_empty() {
             self.lost_tail = lost;
             self.tail_damage = unknown;
+            self.tail_damage_places = places;
         }
         self
     }
@@ -854,6 +861,7 @@ impl<'a> EventReads<'a> {
         // past the last held item: damage that may hide more of the track
         if n.checked_sub(1).and_then(|l| self.dir.entry(l)).is_none_or(|l| before(l.last_tick)) {
             count.tail_damage.clone_from(&self.tail_damage);
+            count.tail_damage_places = self.tail_damage_places;
         }
     }
 

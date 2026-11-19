@@ -912,6 +912,7 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         lost_spans: spans.to_vec(),
         lost_at_ends: ends.to_vec(),
         tail_damage: Vec::new(),
+        tail_damage_places: 0,
     };
     for (span, want) in [
         (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
@@ -962,16 +963,28 @@ fn lost_spans_are_bounded_and_counted() {
     assert!(c.lost_at_ends.is_empty(), "{:?}", c.lost_at_ends);
 }
 
-/// The blocks of a clean piece, back to back: offset and kind.
-fn blocks_of(piece: &[u8]) -> Vec<(u64, ww_tape::BlockKind)> {
+/// The blocks of a clean piece, back to back: offset, kind and length.
+fn blocks_of(piece: &[u8]) -> Vec<(u64, ww_tape::BlockKind, u64)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < piece.len() {
         let Ok(b) = ww_tape::Block::read(&piece[at..]) else { break };
-        out.push((at as u64, b.kind));
+        out.push((at as u64, b.kind, b.bytes().len() as u64));
         at += b.bytes().len();
     }
     out
+}
+
+/// Damage no block owns after a place: the first [LOST_SPANS_MAX] places listed, all of them counted.
+#[test]
+fn tail_damage_lists_the_first_places_and_counts_all() {
+    let damage: Vec<Damage> = (0..100).map(|k| Damage::new(0, 1000 + k * 10, 5)).collect();
+    let attributed = std::collections::BTreeSet::from([(0, 1200)]);
+    let (first, places) = crate::read::unowned_after(&damage, &attributed, Some((0, 1100)));
+    // after 1100: 1110 to 1990, 89 places, one of them a block's
+    assert_eq!(places, 88);
+    assert_eq!(first.len(), LOST_SPANS_MAX);
+    assert_eq!((first[0].offset, first[8].offset, first[9].offset), (1110, 1190, 1210));
 }
 
 /// A track's last chunk lost to a salvaging read leaves no gap the directory sees: the reader names the lost items
@@ -994,7 +1007,7 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let r = ChainReader::from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
     let last = *r.chunks(id).last().expect("chunks");
     let blocks = blocks_of(&clean);
-    let of = |kind: ww_tape::BlockKind| blocks.iter().filter(move |(_, k)| *k == kind).map(|(o, _)| *o);
+    let of = |kind: ww_tape::BlockKind| blocks.iter().filter(move |(_, k, _)| *k == kind).map(|(o, _, _)| *o);
     assert!(
         of(ww_tape::BlockKind::Summary).count() > 0 && of(ww_tape::BlockKind::Index).count() > 0,
         "a tree and an index"
@@ -1035,6 +1048,20 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let at = end.len() - 20;
     end[at] ^= 0x10;
     assert_eq!(tail(&end), (80, vec![], 0), "a byte of the last block");
+    // the index block after the track's tree fails its check: a walk passes over its bytes, whose head ww_tape gives
+    // no read of, so nothing ties them to a block. A range past the track's last item hears of them, as damage that
+    // may hide more of the track; never as lost items
+    let (ix_at, _, ix_len) = *blocks.iter().rev().find(|(_, k, _)| *k == ww_tape::BlockKind::Index).expect("an index block");
+    let mut index = clean.clone();
+    index[(ix_at + ix_len / 2) as usize] ^= 0x10;
+    let r = ChainReader::from_bytes(vec![index], ReadMode::Salvage).expect("open");
+    let c = r
+        .event_reads(id)
+        .expect("reads")
+        .count(TickSpan::new(Tick(9_000), Tick(20_000)).expect("a span"))
+        .expect("count");
+    assert_eq!((c.items, c.lost, c.lost_at_ends.len(), c.tail_damage_places), (100, 0, 0, 1), "{c:?}");
+    assert_eq!(c.tail_damage.first().map(|d| d.offset), Some(ix_at), "{c:?}");
 }
 
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,
