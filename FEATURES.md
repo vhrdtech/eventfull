@@ -461,12 +461,13 @@ the note says so.
   `fcntl_lock`, `F_SETLK`: pure Rust on Linux, libc on macOS, no `unsafe` in the store), with an in-process
   table so two holders in one process still exclude and the lock file is never opened while held (`recover.rs`
   `WriterLock`; `recover::tests::the_writer_lock_goes_with_its_holder_not_with_a_forked_childs_descriptors` forks a
-  child holding the descriptor with the test crate `eventfull_testfork`, fails on the old flock). Open: ww_tape's per-file writer lock on a piece (TAPE-8) is
-  a flock too, so `RunWriter::recover` right after a writer is dropped still meets `WriteError::Locked` while such a
-  child lives: ww_tape gets a sink that writes without its own file lock for a caller holding a named outer lock
-  (with its core split, S1), then the store's end-to-end test comes (P2555#18nov-2321); the store lock
-  (`holds.rs`) and the journal (ww_tape's writer lock) have the same exposure: a forked child makes a gc refuse
-  (`InUse`) or a journal open wait for its exec.
+  child holding the descriptor with the test crate `eventfull_testfork`, fails on the old flock). Fixed for pieces
+  and the journal by ww_tape 2bfdd07 (S1): its file sink locks `NAME.lock` beside the file with a record lock too,
+  removed when the writer lets go (a crash leaves it, taken as it is); no listing of a run takes it for a piece
+  (`layout::is_piece_name`), and a run's removal takes it with the folder. End to end:
+  `tests/it/recover.rs` `a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives` (P2555#18nov-2321).
+  Open: the store lock (`holds.rs`) is still std's flock, so a forked child makes a gc refuse (`InUse`) until its
+  exec.
 - 🐛 **CORE-86 count-over-lost-chunk**: `EventReads::count` over a range whose end falls in ordinals no chunk holds (a
   lost chunk) gives the items held alone, a smaller count with nothing said of the lost ordinals, whose items may start
   in the range (P2555#19nov-0157). Known-bug test `read::events::tests::a_lost_end_chunk_is_never_a_smaller_count`.
