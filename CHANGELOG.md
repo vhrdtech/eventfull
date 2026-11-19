@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.30] - 2026-11-19
+
 ### Added
 
 - Sums of 128-item blocks kept apart from chunk bodies: zoomed-in cuts read no chunk beyond the cache (CORE-91).
