@@ -23,7 +23,7 @@ use eventfull_store::layout::RunDir;
 use crate::SampleError;
 
 /// Bumped whenever a generator or the way runs are written changes, so a cached run is never one of an older form.
-pub const GENERATION: u32 = 1;
+pub const GENERATION: u32 = 2;
 /// The cache's folder under the system's temporary folder.
 pub const CACHE_DIR: &str = "eventfull-samples";
 /// The file a cached run's folder ends with: written last, before the folder takes its final name.
