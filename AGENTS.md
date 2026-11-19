@@ -79,7 +79,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
   eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
-- `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page: theme, view model, ruler).
+- `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page: theme, view model, ruler, series row; `panel.rs` what the element pages share).
 - `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
   pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`, `ruler.rs` (the time ruler's painter, both orientations), `series.rs` (the series row's painter), `theme/` (the new UI's colour
   tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).

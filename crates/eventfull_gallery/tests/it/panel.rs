@@ -1,0 +1,43 @@
+//! What the element pages' tests share: labels by their start, panel windows from status lines, drags and the wheel.
+
+use egui::{Pos2, pos2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use eventfull_gallery::Orientation;
+
+pub type H = egui_kittest::Harness<'static, eventfull_gallery::Gallery>;
+
+/// The first label whose text starts with `start`.
+pub fn label(h: &H, start: &str) -> Option<String> {
+    h.query_all_by_label_contains(start)
+        .filter_map(|n| n.accesskit_node().value())
+        .find(|l| l.starts_with(start))
+}
+
+/// "z2 · 58.2 s + 2 s" of a status.
+pub fn window(s: &str) -> String {
+    s.split(" s · ").next().unwrap_or_default().to_owned()
+}
+
+/// The span of a status' window, seconds.
+pub fn span_s(s: &str) -> f64 {
+    let w = window(s);
+    w.rsplit(" + ").next().and_then(|x| x.trim_start_matches('~').parse().ok()).expect("a span")
+}
+
+/// A drag from `from` 150 points back along the axis.
+pub fn drag_back(h: &mut H, from: Pos2, o: Orientation) {
+    let to = match o {
+        Orientation::Horizontal => pos2(from.x - 150.0, from.y),
+        Orientation::Vertical => pos2(from.x, from.y - 150.0),
+    };
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    for k in 1..=4 {
+        h.hover_at(from + (to - from) * (k as f32 / 4.0));
+        h.run();
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+}

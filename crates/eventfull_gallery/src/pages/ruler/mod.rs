@@ -224,7 +224,7 @@ impl RulerPage {
     }
 }
 
-fn view_orientation(o: Orientation) -> eventfull_view::Orientation {
+pub(super) fn view_orientation(o: Orientation) -> eventfull_view::Orientation {
     match o {
         Orientation::Horizontal => eventfull_view::Orientation::Horizontal,
         Orientation::Vertical => eventfull_view::Orientation::Vertical,

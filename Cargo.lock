@@ -930,6 +930,7 @@ dependencies = [
  "egui_kittest",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_samples",
  "eventfull_time",
  "eventfull_timeline",
  "eventfull_view",

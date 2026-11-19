@@ -13,6 +13,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_datagen::can`: seeded CAN traffic with ids, data, warnings and errors; frame 2's 120 s run (BUILD-5).
+- The gallery's Series row page: frame 4's four panels, with a channels switch; each panel pans and zooms (TL-45).
 - `eventfull_samples`: seeded runs written to a store: frame 2's CAN run and frame names, frame 4's series on any clock (BUILD-5).
 - `eventfull_view::series`: a series row's layout: summary envelopes, sample lines with dots, restarts, rescale pills, lanes (TL-45).
 - `eventfull_datagen::series`: frame 4's phase currents and microphone level as stretches; any block of a long run (BUILD-5).

@@ -850,8 +850,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
   cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
   `RAW_SAMPLES_PER_PX_MAX`. Channels overlay or get a lane each (S5). `eventfull_timeline::series` paints it in both
-  orientations. Hover, the header axis as a control and the
-  other rules are not done.
+  orientations; the gallery's Series row page shows frame 4 live. Hover, the header axis as a control and
+  the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
   equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to

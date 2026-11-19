@@ -1,0 +1,108 @@
+//! The series row page (frame 4, its Zoomed out, Zoomed in, Change of scale and N channels panels): the channels
+//! switch changes every row, the pointer pans and zooms one panel alone, and every row is read whole.
+
+use egui::{Pos2, pos2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use eventfull_gallery::{Orientation, Settings};
+
+use crate::panel::{H, drag_back, label, span_s, window};
+use crate::{WINDOW, gallery};
+
+/// The panels' names in their status lines, in order.
+const PANELS: [&str; 4] = ["out", "in", "scale", "lanes"];
+
+fn readout(h: &H) -> String {
+    label(h, "series row · channels").expect("the readout line")
+}
+
+/// Panel `name`'s status: its window, lanes, level and reads.
+fn status(h: &H, name: &str) -> String {
+    label(h, &format!("{name} · ")).unwrap_or_else(|| panic!("{name}'s status"))
+}
+
+fn page(o: Orientation) -> H {
+    let mut h = gallery(Settings {
+        page: "Series row".to_owned(),
+        orientation: o,
+        ..Settings::default()
+    });
+    h.run_steps(3);
+    h
+}
+
+/// A point on the row of the panel captioned `caption`: under it (horizontal), or in its column below the head.
+fn on_panel(h: &H, caption: &str, o: Orientation) -> Pos2 {
+    let c = h
+        .query_all_by_label_contains(caption)
+        .find(|node| node.accesskit_node().value().is_some_and(|l| l == caption))
+        .map(|node| node.rect())
+        .expect("the caption");
+    match o {
+        Orientation::Horizontal => pos2(WINDOW.x * 0.6, c.bottom() + 60.0),
+        Orientation::Vertical => pos2(c.left() + 60.0, WINDOW.y * 0.7),
+    }
+}
+
+#[test]
+fn the_channels_switch_applies_to_every_row() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        assert!(
+            readout(&h).starts_with("series row · channels as drawn · laid out 4 of 4 · "),
+            "{o:?}: {}",
+            readout(&h)
+        );
+        let lanes = |h: &H| PANELS.map(|p| status(h, p).split(" · ").nth(2).map(str::to_owned).expect("lanes"));
+        assert_eq!(lanes(&h), ["1 lane", "1 lane", "1 lane", "3 lanes"], "{o:?}: as frame 4 draws them");
+        h.get_by_label("lanes").click();
+        h.run_steps(2);
+        assert!(readout(&h).starts_with("series row · channels lanes · "), "{o:?}: {}", readout(&h));
+        assert_eq!(lanes(&h), ["3 lanes", "3 lanes", "1 lane", "3 lanes"], "{o:?}: the microphone has one channel");
+        h.get_by_label("overlay").click();
+        h.run_steps(2);
+        assert_eq!(lanes(&h), ["1 lane"; 4], "{o:?}");
+    }
+}
+
+#[test]
+fn every_row_is_read_whole_in_both_orientations() {
+    for o in Orientation::ALL {
+        let h = page(o);
+        for p in PANELS {
+            let s = status(&h, p);
+            assert!(s.ends_with(" samples read"), "{o:?}: read whole: {s}");
+        }
+        assert!(status(&h, "out").contains(" · level "), "{o:?}: zoomed out reads summaries");
+        assert!(status(&h, "in").contains(" · samples · 0 nodes · "), "{o:?}: zoomed in reads samples");
+    }
+}
+
+#[test]
+fn a_drag_pans_one_panel_alone() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        let before = (status(&h, "out"), status(&h, "scale"));
+        let at = on_panel(&h, "Change of scale", o);
+        drag_back(&mut h, at, o);
+        let after = (status(&h, "out"), status(&h, "scale"));
+        assert_ne!(window(&after.1), window(&before.1), "{o:?}: the microphone's panel moved");
+        assert_eq!(span_s(&after.1), span_s(&before.1), "{o:?}: a pan keeps the span");
+        assert_eq!(window(&after.0), window(&before.0), "{o:?}: zoomed out stayed");
+    }
+}
+
+#[test]
+fn ctrl_wheel_zooms_one_panel_alone() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        let before = (status(&h, "out"), status(&h, "lanes"));
+        let at = on_panel(&h, "Zoomed out: envelope from summaries", o);
+        h.hover_at(at);
+        h.run();
+        h.event(egui::Event::Zoom(2.0));
+        h.run_steps(3);
+        let after = (status(&h, "out"), status(&h, "lanes"));
+        assert!(span_s(&after.0) < span_s(&before.0), "{o:?}: zoomed in: {} to {}", before.0, after.0);
+        assert_eq!(window(&after.1), window(&before.1), "{o:?}: the lanes panel stayed");
+    }
+}
