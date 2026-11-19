@@ -93,6 +93,19 @@ fn can_traffic_of_frame_2() {
     assert_eq!(v.len(), 83_671);
 }
 
+/// A busy bus streamed: the same per seed, sorted across its stretches, errors near their share.
+#[test]
+fn can_busy_streams_in_order() {
+    use eventfull_datagen::can::{Fault, busy};
+    let take = |seed| busy(seed, 0.002, 12.0, 0.001).take(200_000).collect::<Vec<_>>();
+    let v = take(5);
+    assert_eq!(v, take(5));
+    assert!(v.is_sorted_by_key(|f| f.start), "starts in order across stretches");
+    assert!(v.last().is_some_and(|f| f.start > 20_000_000_000), "more than two stretches");
+    let errors = v.iter().filter(|f| matches!(f.fault, Fault::Crc { .. })).count();
+    assert!((150..250).contains(&errors), "{errors} errors of 200 000 at 0.1 %");
+}
+
 /// Frame 4's phase currents: two stretches around the restart, any block of a long run equal to the same samples made whole.
 #[test]
 fn phase_currents_stream_and_restart() {

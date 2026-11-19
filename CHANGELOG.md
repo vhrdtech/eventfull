@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::events`: an event row's layout from store segments, merge rule, errors' pass, labels (TL-42, TL-43, TL-44).
 - `eventfull_timeline::events`: the event row's painter, both orientations; frame 2 snapshots (TL-42, TL-44).
 - The gallery's Event row page: frame 2's five zooms and the glyph board, with glyph, label and row switches (TL-42).
+- `eventfull_datagen::can::busy`: a busy CAN bus streamed without end, for runs of millions of frames (BUILD-5).
 
 ### Fixed
 

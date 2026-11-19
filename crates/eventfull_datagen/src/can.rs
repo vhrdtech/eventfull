@@ -76,6 +76,27 @@ pub fn bursts(seed: u64, t0_s: f64, t1_s: f64, every_s: f64, per_burst: f64) -> 
     out
 }
 
+/// The stretch [busy] makes at a time, seconds.
+const BUSY_STRETCH_S: f64 = 10.0;
+
+/// A bus busy without end from 0 s: [bursts] every `every_s` of `per_burst` frames, made [BUSY_STRETCH_S] at a
+/// time; a share `error_share` of frames are CRC errors. Take as many frames as needed: memory stays one stretch.
+pub fn busy(seed: u64, every_s: f64, per_burst: f64, error_share: f64) -> impl Iterator<Item = Frame> {
+    let mut r = Rng::new(seed ^ 0xE77);
+    let mut t0_s = 0.0;
+    (0u64..).flat_map(move |k| {
+        let mut v = bursts(seed.wrapping_add(k), t0_s, t0_s + BUSY_STRETCH_S, every_s, per_burst);
+        for f in &mut v {
+            if r.unit() < error_share {
+                f.fault = Fault::Crc { stuff_bit: 41 };
+            }
+        }
+        // the next stretch starts after this one's last frame, so starts stay in order
+        t0_s = v.last().map_or(t0_s + BUSY_STRETCH_S, |f| (f.end as f64 / NS_PER_S).max(t0_s + BUSY_STRETCH_S));
+        v
+    })
+}
+
 /// The heartbeat: one frame each second from `t0_s` while before `t1_s`.
 pub fn heartbeat(t0_s: f64, t1_s: f64) -> Vec<Frame> {
     let mut out = Vec::new();

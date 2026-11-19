@@ -47,8 +47,8 @@ fn flags(f: &Frame) -> u32 {
     }
 }
 
-/// Frame `f` as an item: its ticks, flags and payload.
-fn item(f: &Frame) -> Item {
+/// `f` as an item of `can0.frames`, its payload the one [name] reads.
+pub fn item(f: &Frame) -> Item {
     Item {
         start: Tick(f.start),
         end: Tick(f.end),
@@ -62,10 +62,17 @@ pub fn run(frames: &[Frame]) -> Result<EventsRun, SampleError> {
     events_run(ns_clock()?, "can0.frames", frames.iter().map(item))
 }
 
+/// A finished run of `items`, in start order, as the 1 GHz track `can0.frames`; the frames need not all be in
+/// memory at once. Written into a scratch folder deleted with the run, never cached: not for a run kept to a
+/// process's end.
+pub fn stream(items: impl IntoIterator<Item = Item>) -> Result<EventsRun, SampleError> {
+    crate::events_scratch(ns_clock()?, "can0.frames", items)
+}
+
 /// Frame 2's run of `seed` (`eventfull_datagen::can::traffic`) as [run] writes it.
 pub fn frame2_run(seed: u64) -> Result<EventsRun, SampleError> {
     let key = crate::cache::Key::new("can.frame2").u64(seed);
-    crate::events_cached(&key, ns_clock()?, "can0.frames", || Ok(traffic(seed).iter().map(item).collect()))
+    crate::events_cached(&key, ns_clock()?, "can0.frames", || Ok(traffic(seed).iter().map(item).collect::<Vec<_>>()))
 }
 
 /// The labels of a frame from its payload: `0x123 [8] 11 22 ..`, `0x123 [8]`, `123`; an error frame names its

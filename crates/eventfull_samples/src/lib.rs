@@ -102,12 +102,13 @@ pub struct Item {
     pub payload: Vec<u8>,
 }
 
-/// A finished run of one events track, opened read-only from the [cache].
+/// A finished run of one events track, opened read-only from the [cache], or from a scratch folder deleted with it.
 pub struct EventsRun {
     reader: ChainReader<PieceFiles>,
     track: TrackId,
     clock: Clock,
     items: u64,
+    _dir: Option<tempfile::TempDir>,
 }
 
 impl EventsRun {
@@ -197,25 +198,42 @@ pub fn events_run(clock: Clock, label: &str, items: impl IntoIterator<Item = Ite
 }
 
 /// The events run of `key` from the [cache], written from what `items` gives when it is not there yet.
-pub(crate) fn events_cached(
+pub(crate) fn events_cached<I: IntoIterator<Item = Item>>(
     key: &cache::Key,
     clock: Clock,
     label: &str,
-    items: impl FnOnce() -> Result<Vec<Item>, SampleError>,
+    items: impl FnOnce() -> Result<I, SampleError>,
 ) -> Result<EventsRun, SampleError> {
-    let dir = cache::folder(key, |dir| {
-        let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
-        let number = w.add_clock(&clock)?;
-        let mut h = w.add_events_track(&def(label, number))?;
-        for it in items()? {
-            h.push(it.start, it.end, it.flags, &it.payload)?;
-        }
-        drop(h);
-        w.finish()?;
-        Ok(())
-    })?;
-    let reader = ChainReader::open_dir(&cache::run_dir(&dir)?.events(), ReadMode::Prefix)?;
+    let dir = cache::folder(key, |dir| write_events(dir, &clock, label, items()?))?;
+    open_events(&dir, clock, None)
+}
+
+/// Writes the events run of `items` into `dir`.
+fn write_events(dir: &std::path::Path, clock: &Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<(), SampleError> {
+    let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
+    let number = w.add_clock(clock)?;
+    let mut h = w.add_events_track(&def(label, number))?;
+    for it in items {
+        h.push(it.start, it.end, it.flags, &it.payload)?;
+    }
+    drop(h);
+    w.finish()?;
+    Ok(())
+}
+
+/// The events run in folder `dir`, opened read-only; `keep` is deleted with it.
+fn open_events(dir: &std::path::Path, clock: Clock, keep: Option<tempfile::TempDir>) -> Result<EventsRun, SampleError> {
+    let reader = ChainReader::open_dir(&cache::run_dir(dir)?.events(), ReadMode::Prefix)?;
     let track = reader.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
     let items = reader.event_reads(track)?.len();
-    Ok(EventsRun { reader, track, clock, items })
+    Ok(EventsRun { reader, track, clock, items, _dir: keep })
+}
+
+/// An events run of `items` streamed into a scratch folder in the system's temporary folder, deleted with the run:
+/// for runs too big to hash or cache, never one kept to a process's end.
+pub(crate) fn events_scratch(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<EventsRun, SampleError> {
+    let dir = tempfile::tempdir()?;
+    write_events(dir.path(), &clock, label, items)?;
+    let path = dir.path().to_path_buf();
+    open_events(&path, clock, Some(dir))
 }
