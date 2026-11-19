@@ -52,7 +52,9 @@ pub enum SpanCheck {
 pub enum Absent {
     /// The store knew the source, and it is gone.
     Gone(Gone),
-    /// No run of the store claims the source run's id, and its journal never named it: the source is not here.
+    /// No run of the store claims the source run's id, and its journal names no such run: the source is not here.
+    /// That is a run the store never held, or one collected before the journal was compacted, which leaves collected
+    /// runs out (CORE-90): never read as "never existed".
     Unresolved,
     /// Several runs claim the source run's id; none is picked. `claimants` lists at most
     /// [CLAIMANTS_LISTED_MAX](crate::claims::CLAIMANTS_LISTED_MAX) of them, `count` says how many.
