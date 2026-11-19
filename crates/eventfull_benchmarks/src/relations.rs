@@ -33,7 +33,7 @@ const SMALL_CACHE_BYTES: usize = 1 << 20;
 /// A chunk cache holding every chunk of 10 M items.
 const LARGE_CACHE_BYTES: usize = 256 << 20;
 
-fn def(number: u32, label: &str, relations: Vec<RelationDefOwned>) -> TrackDefOwned {
+pub(crate) fn def(number: u32, label: &str, relations: Vec<RelationDefOwned>) -> TrackDefOwned {
     TrackDefOwned {
         number: UNib32(number),
         key: ww_tape::track_key(0xbe7d, &[ww_tape::Segment::Name(label)]),

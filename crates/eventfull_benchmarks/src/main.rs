@@ -22,6 +22,8 @@
 //!   items and timed, 10 M events per workload (`N=` sets the count).
 //! - `relations [SCRATCH]`: relation values per push and lookups by value on a finished run, checked and timed,
 //!   10 M items (`N=` sets the count).
+//! - `inputs [SCRATCH]`: items read through a run's writer from a source in the same process, its lineage kept and
+//!   not, 2 M items (`N=` sets the count).
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 
@@ -31,6 +33,7 @@ mod codec;
 mod data;
 mod event_reads;
 mod event_row;
+mod inputs;
 mod live;
 mod read_path;
 mod relations;
@@ -407,6 +410,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("read-path") => read_path::run(args.get(2).map_or(".", String::as_str))?,
+        Some("inputs") => inputs::run(args.get(2).map_or(".", String::as_str))?,
         Some("relations") => relations::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
