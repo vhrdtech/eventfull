@@ -68,7 +68,7 @@ fn panel(
     o: Orientation,
     origin: egui::Pos2,
     (run, start_s, span_s): (&EventsRun, f64, f64),
-    (glyph, unread): (GroupGlyph, bool),
+    (glyph, unread, scale): (GroupGlyph, bool, CountScale),
 ) -> EventRow {
     let thick = ruler::thickness(theme, RulerStyle::Compact, o);
     let (row_px, head_px) = match o {
@@ -123,7 +123,7 @@ fn panel(
         across_px: f64::from(row_px),
         flags: can(),
         glyph,
-        scale: CountScale::default(),
+        scale,
         labels: true,
         width: &width,
         line_px: events::line_px(theme),
@@ -185,7 +185,14 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     for (k, z) in frame2_zooms(2).iter().enumerate() {
         let origin = caption(&p, theme, o, k, &format!("Zoom {}", k + 1));
-        let row = panel(&p, theme, o, origin, (frame2(), z.start_s, z.span_s), (GroupGlyph::Histogram, false));
+        let row = panel(
+            &p,
+            theme,
+            o,
+            origin,
+            (frame2(), z.start_s, z.span_s),
+            (GroupGlyph::Histogram, false, CountScale::default()),
+        );
         assert!(row.truncated_at.is_none(), "zoom {}: read whole", k + 1);
     }
 }
@@ -200,7 +207,7 @@ fn glyphs(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false));
+        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false, CountScale::default()));
     }
 }
 
@@ -214,8 +221,30 @@ fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true));
+        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true, CountScale::default()));
     }
+}
+
+/// Frame 2's whole run on the scale to 10^4, its groups past it chevroned; then a window from the middle of one of
+/// them, which the row's edge cuts: its chevron at the middle of the whole group, held to the part shown.
+fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
+    let Some(p) = background(ui, theme) else { return };
+    let z = &frame2_zooms(2)[0];
+    let origin = caption(&p, theme, o, 0, "Zoom 1, counts to 10^4: past it marked");
+    let row = panel(
+        &p,
+        theme,
+        o,
+        origin,
+        (frame2(), z.start_s, z.span_s),
+        (GroupGlyph::Histogram, false, CountScale::To10k),
+    );
+    let over = |m: &&eventfull_view::events::Mark| matches!(&m.glyph, Glyph::Group(g) if g.over);
+    let big = row.marks.iter().find(over).expect("a group past 10^4");
+    let mid_s = (big.start.0 + big.end.0) as f64 / 2e9;
+    let origin = caption(&p, theme, o, 1, "From the middle of one: the edge cuts it");
+    let cut = panel(&p, theme, o, origin, (frame2(), mid_s, z.span_s), (GroupGlyph::Histogram, false, CountScale::To10k));
+    assert!(cut.marks.iter().filter(over).any(|m| m.reach.0 < 0.0), "an over-full group cut by the edge");
 }
 
 fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2 {
@@ -305,5 +334,19 @@ fn frame2_unread_flags_h_dark() {
 fn frame2_unread_flags_v_light() {
     snapshot("frame2_unread_flags_v_light", extent(&Theme::LIGHT, Orientation::Vertical, 3), |ui| {
         unread(ui, &Theme::LIGHT, Orientation::Vertical);
+    });
+}
+
+#[test]
+fn frame2_over_full_h_light() {
+    snapshot("frame2_over_full_h_light", extent(&Theme::LIGHT, Orientation::Horizontal, 2), |ui| {
+        over_full(ui, &Theme::LIGHT, Orientation::Horizontal);
+    });
+}
+
+#[test]
+fn frame2_over_full_v_dark() {
+    snapshot("frame2_over_full_v_dark", extent(&Theme::DARK, Orientation::Vertical, 2), |ui| {
+        over_full(ui, &Theme::DARK, Orientation::Vertical);
     });
 }

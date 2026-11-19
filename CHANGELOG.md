@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
+
 ### Added
 
 - `eventfull_samples::StoredEvents`: an events run written and read through one store, its chunks unread until checked (BUILD-5).

@@ -204,9 +204,15 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
     }
 }
 
+/// Where along the axis the chevron of `m` sits: the middle of the whole glyph, so a pan never moves it against the
+/// group, held to the part of the glyph the row shows.
+pub(crate) fn over_at(m: &Mark) -> f64 {
+    ((m.reach.0 + m.reach.1) / 2.0).clamp(m.along0, m.along1)
+}
+
 /// A chevron past the band's top over a group whose count is past its scale's full count, drawn full height.
 fn over(painter: &Painter, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
-    let mid = (m.along0 + m.along1) / 2.0;
+    let mid = over_at(m);
     let (base, tip) = match f.o {
         Orientation::Horizontal => (band.0 - 1.0, band.0 - 1.0 - OVER_HIGH_PX),
         Orientation::Vertical => (band.1 + 1.0, band.1 + 1.0 + OVER_HIGH_PX),
@@ -247,4 +253,43 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) {
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);
     let p = painter.with_clip_rect(r.expand(BACKING_PAD_PX).intersect(painter.clip_rect()));
     p.text(whole.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_time::Tick;
+    use eventfull_view::events::{Glyph, Mark, Severity};
+
+    use super::over_at;
+
+    fn mark(reach: (f64, f64), len: f64) -> Mark {
+        Mark {
+            along0: reach.0.clamp(0.0, len),
+            along1: reach.1.clamp(0.0, len),
+            reach,
+            start: Tick(0),
+            end: Tick(1),
+            ordinals: 0..20_000,
+            count: 20_000,
+            flags: 0,
+            flags_known: true,
+            unread: 0,
+            severity: Severity::Normal,
+            category: None,
+            glyph: Glyph::Span,
+        }
+    }
+
+    /// A group the row's edge cuts keeps its chevron at the middle of the whole group while a pan moves it, and the
+    /// chevron stays on the part the row shows.
+    #[test]
+    fn the_chevron_moves_with_its_group() {
+        for d in 0..40 {
+            let shift = f64::from(d) * 0.5;
+            let m = mark((-30.0 - shift, 90.0 - shift), 400.0);
+            assert_eq!(over_at(&m), 30.0 - shift, "{m:?}");
+        }
+        let gone = mark((-200.0, 20.0), 400.0);
+        assert_eq!(over_at(&gone), 0.0, "held to the row: {gone:?}");
+    }
 }
