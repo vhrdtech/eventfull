@@ -282,3 +282,27 @@ fn frame2_unread_flags_v_dark() {
 fn frame2_glyphs_v_light() {
     glyphs_board(Theme::LIGHT, Orientation::Vertical, "frame2_glyphs_v_light");
 }
+
+#[test]
+fn frame2_glyphs_h_dark() {
+    glyphs_board(Theme::DARK, Orientation::Horizontal, "frame2_glyphs_h_dark");
+}
+
+#[test]
+fn frame2_glyphs_v_dark() {
+    glyphs_board(Theme::DARK, Orientation::Vertical, "frame2_glyphs_v_dark");
+}
+
+#[test]
+fn frame2_unread_flags_h_dark() {
+    snapshot("frame2_unread_flags_h_dark", extent(&Theme::DARK, Orientation::Horizontal, 3), |ui| {
+        unread(ui, &Theme::DARK, Orientation::Horizontal);
+    });
+}
+
+#[test]
+fn frame2_unread_flags_v_light() {
+    snapshot("frame2_unread_flags_v_light", extent(&Theme::LIGHT, Orientation::Vertical, 3), |ui| {
+        unread(ui, &Theme::LIGHT, Orientation::Vertical);
+    });
+}
