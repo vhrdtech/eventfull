@@ -28,7 +28,10 @@ fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     let prefix = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let read = prefix.items(id, None).expect("items");
     assert_eq!(read.items, w.items[..hit.first_item as usize]);
-    assert_eq!(read.stopped, Some(Damage { source: 0, offset: hit.offset, len: u64::from(hit.len) }));
+    assert_eq!(
+        read.stopped,
+        Some(Damage::new(0, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count))
+    );
     for w in &written[..2] {
         let read = prefix.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items");
         assert_eq!((read.items, read.stopped), (w.items.clone(), None), "another track reads whole");
@@ -92,7 +95,7 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
     for e in pick(&describe) {
         let offset = t.pieces()[0].start + e.offset;
         pieces[1][offset as usize + e.len as usize / 2] ^= 0x04;
-        damage.push(Damage { source: 1, offset, len: u64::from(e.len) });
+        damage.push(Damage::new(1, offset, u64::from(e.len)));
     }
     DamagedDescribe {
         _root: root,
@@ -178,12 +181,8 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     bytes[at as usize..at as usize + n].copy_from_slice(&block);
 
     let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("a conflict is no failed read");
-    assert!(
-        r.damage().contains(&Damage { source: 0, offset: hit.offset, len: u64::from(hit.len) }),
-        "{:?}",
-        r.damage()
-    );
-    assert!(r.damage().contains(&Damage { source: 0, offset: at, len: u64::from(copy.len) }), "{:?}", r.damage());
+    assert!(r.damage().contains(&Damage::new(0, hit.offset, u64::from(hit.len))), "{:?}", r.damage());
+    assert!(r.damage().contains(&Damage::new(0, at, u64::from(copy.len))), "{:?}", r.damage());
     assert!(r.chunks(id).iter().all(|c| c.offset != hit.offset && c.offset != at), "neither chunk is taken");
     let outside = |c: eventfull_store::ChunkRef| {
         move |it: &&eventfull_store::EventItem| it.ordinal < c.first_item || it.ordinal >= c.first_item + c.count

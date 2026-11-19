@@ -564,7 +564,7 @@ impl<'a> EventReads<'a> {
     fn readable(&self, i: usize) -> Result<(), StoreError> {
         match self.dir.answer(i, self.salvage) {
             Answer::Read => Ok(()),
-            Answer::Damage => Err(StoreError::Damaged(self.dir.entry(i).expect("i names a chunk of the directory").at)),
+            Answer::Damage => Err(StoreError::Damaged(self.dir.entry(i).expect("i names a chunk of the directory").damage())),
         }
     }
 
@@ -810,7 +810,7 @@ impl<'a> EventReads<'a> {
             self.check_unverified(chunks.clone())?;
         }
         match self.first_unreadable(chunks) {
-            Some(ci) => Err(StoreError::Damaged(self.dir.entry(ci).expect("ci names a chunk").at)),
+            Some(ci) => Err(StoreError::Damaged(self.dir.entry(ci).expect("ci names a chunk").damage())),
             None => Ok(()),
         }
     }
@@ -1334,7 +1334,7 @@ impl<'a> EventReads<'a> {
         let mut damaged = Vec::new();
         let mut at = chunks.start;
         while let Some(ci) = self.first_unreadable(at..chunks.end) {
-            damaged.push(self.dir.entry(ci).expect("ci names a chunk").at);
+            damaged.push(self.dir.entry(ci).expect("ci names a chunk").damage());
             at = ci + 1;
         }
         Ok(Verified { checked, damaged })

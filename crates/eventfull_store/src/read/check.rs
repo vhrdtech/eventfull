@@ -86,7 +86,7 @@ pub(crate) fn read_checked(
 ) -> Result<Result<Good, Damage>, StoreError> {
     let before = verdict.get();
     if before.answer(salvage) == Answer::Damage {
-        return Ok(Err(e.at));
+        return Ok(Err(e.damage()));
     }
     let mut parses = 0;
     let mut salvaged = None;
@@ -113,7 +113,7 @@ pub(crate) fn read_checked(
         Some(p) => found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p, parses }),
         None => {
             verdict.advance(if salvage { Verdict::Damaged } else { Verdict::Failed });
-            Err(e.at)
+            Err(e.damage())
         }
     })
 }
@@ -124,7 +124,7 @@ fn found(verdict: &dyn VerdictCell, v: Verdict, salvage: bool, e: &Entry, good: 
     verdict.advance(v);
     match verdict.get().answer(salvage) {
         Answer::Read => Ok(good),
-        Answer::Damage => Err(e.at),
+        Answer::Damage => Err(e.damage()),
     }
 }
 
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn a_series_chunk_without_samples_is_not_the_entry() {
         let e = Entry {
-            at: Damage { source: 0, offset: 0, len: 0 },
+            at: crate::read::directory::Place { source: 0, offset: 0, len: 0 },
             first_item: 0,
             count: 4,
             first_tick: 0,

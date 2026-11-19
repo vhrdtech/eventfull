@@ -137,6 +137,28 @@ pub struct Damage {
     pub offset: u64,
     /// Bytes passed over; for a salvaged chunk or a bad block its length.
     pub len: u64,
+    /// The ordinals of the chunk's items, where the damage is a chunk's and its entry is known; None for bytes a
+    /// scan passed over and blocks no entry names.
+    pub ordinals: Option<Ordinals>,
+}
+
+impl Damage {
+    /// `len` bytes at `offset` of source `source`, no ordinals known.
+    pub fn new(source: usize, offset: u64, len: u64) -> Self {
+        Damage { source, offset, len, ordinals: None }
+    }
+
+    /// The damage of a chunk holding items `first..past`.
+    pub fn with_ordinals(self, first: u64, past: u64) -> Self {
+        Damage { ordinals: Some(Ordinals { first, past }), ..self }
+    }
+}
+
+/// Ordinals of a track's items: from `first` to before `past`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ordinals {
+    pub first: u64,
+    pub past: u64,
 }
 
 /// The items a read found, and where a [ReadMode::Prefix] read stopped at damage.
@@ -427,7 +449,7 @@ impl<P: PieceSources> ChainReader<P> {
                 let bytes = match next {
                     Ok(bytes) => bytes,
                     Err(FileError::Bad { offset: o, skipped, .. }) => {
-                        self.damage.push(Damage { source: at.source, offset: info.start + o, len: skipped });
+                        self.damage.push(Damage::new(at.source, info.start + o, skipped));
                         self.lost_states.unknown = true;
                         continue;
                     }
@@ -436,7 +458,7 @@ impl<P: PieceSources> ChainReader<P> {
                         | FileError::Gap { offset: o, len }
                         | FileError::Stale { offset: o, len, .. },
                     ) => {
-                        self.damage.push(Damage { source: at.source, offset: info.start + o, len });
+                        self.damage.push(Damage::new(at.source, info.start + o, len));
                         self.lost_states.unknown = true;
                         continue;
                     }
@@ -462,12 +484,8 @@ impl<P: PieceSources> ChainReader<P> {
                                 other
                             });
                         }
-                        self.damage.push(Damage { source: at.source, offset: first, len: first_len });
-                        self.damage.push(Damage {
-                            source: at.source,
-                            offset: info.start + o,
-                            len: block.len() as u64,
-                        });
+                        self.damage.push(Damage::new(at.source, first, first_len));
+                        self.damage.push(Damage::new(at.source, info.start + o, block.len() as u64));
                         self.lost_states.unknown = true;
                         last_chunk = None;
                         continue;
@@ -479,7 +497,7 @@ impl<P: PieceSources> ChainReader<P> {
                 last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;
                 if !block.is_intact() {
-                    self.damage.push(Damage { source: at.source, offset, len: block.len() as u64 });
+                    self.damage.push(Damage::new(at.source, offset, block.len() as u64));
                     self.lost_states.unknown = true;
                 }
                 match block.kind {
@@ -690,7 +708,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Chunk `c` as the directory takes it.
     fn entry(&self, c: &ChunkRef) -> Entry {
         Entry {
-            at: self.chunk_damage(c),
+            at: self.chunk_damage(c).into(),
             first_item: c.first_item,
             count: c.count,
             first_tick: c.first_tick,
@@ -943,7 +961,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Where chunk `c` lies, as damage names it.
     fn chunk_damage(&self, c: &ChunkRef) -> Damage {
         let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
-        Damage { source: at.source, offset: c.offset, len: u64::from(c.len) }
+        Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.end_item())
     }
 
     /// The head of chunk `c`, its payload not read, using `buf`; damage when it doesn't read.
@@ -1195,7 +1213,7 @@ where
                 }
                 Err(_) => {
                     // an index that doesn't read: the piece gives nothing after its head
-                    damage.push(Damage { source, offset: info.start, len: info.end - info.start });
+                    damage.push(Damage::new(source, info.start, info.end - info.start));
                     entries.push(None);
                 }
             }
@@ -1249,14 +1267,14 @@ where
         let state = e.track_id == ww_tape::index::STATE_TRACK_ID;
         let offset = info.start + e.offset;
         if state && found.lost.contains(&e.offset) {
-            into.damage.push(Damage { source, offset, len: u64::from(e.len) });
+            into.damage.push(Damage::new(source, offset, u64::from(e.len)));
             into.lost_states.block(&found.entries, e.offset);
             continue;
         }
         buf.resize(e.len as usize, 0);
         src.read_at(offset, &mut buf).map_err(source_err)?;
         let Ok(block) = Block::read(&buf) else {
-            into.damage.push(Damage { source, offset, len: u64::from(e.len) });
+            into.damage.push(Damage::new(source, offset, u64::from(e.len)));
             if state {
                 into.lost_states.block(&found.entries, e.offset);
                 continue;

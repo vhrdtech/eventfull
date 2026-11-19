@@ -363,7 +363,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Where summary block `r` lies, as its damage.
     fn block_damage(&self, r: &ChunkRef) -> Damage {
         let at = self.pieces.get(r.piece).expect("summary refs name pieces of this reader");
-        Damage { source: at.source, offset: r.offset, len: u64::from(r.len) }
+        Damage::new(at.source, r.offset, u64::from(r.len))
     }
 
     /// Summary block `r` of a series at `level` read from its backing, checked and decoded; Err with where when it
@@ -467,7 +467,7 @@ impl<P: PieceSources> ChainReader<P> {
         out: &mut Vec<N>,
     ) -> Result<Result<(), Damage>, StoreError> {
         let at = self.pieces.get(r.piece).expect("summary refs name pieces of this reader");
-        let bad = Damage { source: at.source, offset: r.offset, len: u64::from(r.len) };
+        let bad = Damage::new(at.source, r.offset, u64::from(r.len));
         let block = match self.read_block(r, buf)? {
             ChunkBlock::Stop(d) => return Ok(Err(d)),
             ChunkBlock::Read(block) if block.is_intact() => block,

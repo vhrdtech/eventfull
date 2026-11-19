@@ -903,7 +903,7 @@ impl Segments<'_, '_> {
         let e = reads.chunk_entry(ci).expect("a unit is a chunk");
         if reads.known_damaged(ci) {
             return match reads.may_hold_ticks(ci, self.from, self.past) {
-                true => Err(StoreError::Damaged(e.at)),
+                true => Err(StoreError::Damaged(e.damage())),
                 false => Ok(None),
             };
         }

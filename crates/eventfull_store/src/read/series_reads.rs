@@ -102,12 +102,12 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
                 if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
                     let e = self.dir.entry(ci).expect("ci names a chunk");
                     end = e.first_item.max(range.start);
-                    stopped = Some(e.at);
+                    stopped = Some(e.damage());
                 }
             }
             true => {
                 let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
-                skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").at));
+                skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
             }
         }
         let any_bad = self.dir.verdicts().any_bad();
@@ -167,7 +167,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         self.chain.series_read_to(self.track, range.end)?;
         let mut damaged: Vec<Damage> = chunks
             .filter(|ci| self.dir.answer(*ci, self.salvage) == Answer::Damage)
-            .map(|ci| self.dir.entry(ci).expect("ci names a chunk").at)
+            .map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage())
             .collect();
         // the summary blocks over the range are data too: read again and checked now, what was found shared
         for (level, r) in self.chain.series_blocks_in(self.track, &range) {

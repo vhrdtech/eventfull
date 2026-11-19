@@ -589,7 +589,10 @@ fn a_backfill_run_with_a_bad_chunk_reads_the_items_starting_before_it_in_order()
         .expect("items");
     assert_eq!(
         got.stopped,
-        Some(eventfull_store::Damage { source: at.source, offset: hit.offset, len: u64::from(hit.len) })
+        Some(
+            eventfull_store::Damage::new(at.source, hit.offset, u64::from(hit.len))
+                .with_ordinals(hit.first_item, hit.first_item + hit.count)
+        )
     );
     let before: Vec<_> = want.items.iter().filter(|i| i.start < hit.first_tick).cloned().collect();
     assert!(!before.is_empty() && before.len() < want.items.len());

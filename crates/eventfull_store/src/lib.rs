@@ -61,7 +61,7 @@ pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{
     ChainReader, ChunkChecks, ChunkRef, ColumnStats, Damage, EventCount, EventItem, EventReads, EventSummary, ITEMS_BATCH,
-    ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, Residency,
+    ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, Residency,
     ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Segment, Segments,
     SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };

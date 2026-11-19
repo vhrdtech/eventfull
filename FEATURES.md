@@ -473,7 +473,8 @@ the note says so.
   items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
   `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory
   keeps its gaps, `read/directory.rs` `gaps_in`). Count reads at most the two end chunks and a damaged one fails it with
-  its damage; `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
+  its damage, whose `ordinals` name the chunk's items (`Damage::with_ordinals`, set where a chunk entry is known; the
+  directory keeps its 64 B entry by building the damage on demand); `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
   `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `count_and_node_read_only_the_end_chunks`,
   `a_damaged_end_chunk_fails_count_and_node`.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and

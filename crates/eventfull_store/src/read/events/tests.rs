@@ -118,7 +118,7 @@ fn changed<'r>(r: &'r ChainReader<PieceFiles>, change: impl FnOnce(&mut Vec<Entr
 
 /// Every query that reaches chunk 0 gives its damage; none hangs, ends early or says None.
 fn assert_chunk_0_damaged(reads: &EventReads<'_>) {
-    let at = reads.dir.first().expect("chunk 0").at;
+    let at = reads.dir.first().expect("chunk 0").damage();
     let damaged = |e: StoreError| matches!(e, StoreError::Damaged(d) if d == at);
     assert!(damaged(reads.get(20).expect_err("get")));
     assert!(damaged(reads.times(20).expect_err("times")));
@@ -140,7 +140,7 @@ fn an_entry_counting_more_items_than_its_chunk_is_damage() {
     .expect("reads");
     assert_chunk_0_damaged(&reads);
     // the next chunk's entry, renumbered, no longer matches its head either
-    let at = reads.dir.entry(1).expect("chunk 1").at;
+    let at = reads.dir.entry(1).expect("chunk 1").damage();
     assert!(matches!(reads.times(150), Err(StoreError::Damaged(d)) if d == at));
 }
 
@@ -835,8 +835,8 @@ fn count_and_node_read_only_the_end_chunks() {
     }
 }
 
-/// A chunk at a range's end that does not read fails the count and the node with its damage, typed, never a
-/// smaller count: the chunk's block fails its check, or its head says other than its entry to a salvaging read. One
+/// A chunk at a range's end that does not read fails the count and the node with its damage, typed, its items'
+/// ordinals in it, never a smaller count: the chunk's block fails its check, or its head says other than its entry to a salvaging read. One
 /// between the ends is counted from its entry in an overview, unread, and checked first in a strict read.
 #[test]
 fn a_damaged_end_chunk_fails_count_and_node() {
@@ -844,7 +844,11 @@ fn a_damaged_end_chunk_fails_count_and_node() {
     let r = run_with(root.path(), 1000, 6000);
     // items 1500 to 4499: chunks 1 to 4
     let span = TickSpan::new(Tick(15_000), Tick(45_000)).expect("a span");
-    let damaged = |got: Result<_, StoreError>, reads: &EventReads<'_>, ci: usize| matches!(got, Err(StoreError::Damaged(d)) if d == reads.dir.entry(ci).expect("a chunk").at);
+    let damaged = |got: Result<_, StoreError>, reads: &EventReads<'_>, ci: usize| {
+        let items = crate::Ordinals { first: ci as u64 * 1000, past: ci as u64 * 1000 + 1000 };
+        let entry = reads.dir.entry(ci).expect("a chunk").damage();
+        matches!(got, Err(StoreError::Damaged(d)) if d == entry && d.ordinals == Some(items))
+    };
     for ci in [1, 4] {
         let reads = fetched_by(&r, |i, copy, own| if i == ci { hurt(own(i, copy)) } else { own(i, copy) });
         assert!(damaged(reads.count(span).map(|_| ()), &reads, ci), "count, chunk {ci}");
@@ -1022,7 +1026,7 @@ mod damage_rule {
     fn expect_known(reads: &EventReads<'_>, range: &Range<u64>) -> Result<Option<EventSummary>, Damage> {
         let cs = chunks_of(reads, range);
         if let Some(ci) = cs.clone().find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage) {
-            return Err(reads.dir.entry(ci).expect("a chunk").at);
+            return Err(reads.dir.entry(ci).expect("a chunk").damage());
         }
         let unread = reads.dir.unverified(cs) as u32;
         Ok((!range.is_empty()).then(|| EventSummary { unread, ..naive_node(range.clone()) }))
@@ -1124,9 +1128,8 @@ mod damage_rule {
                     }
                     (Ok(got), None) => assert_eq!(got, want, "segments {r:?} at {w}"),
                     (Err(d), Some(_)) => assert!(
-                        (0..reads.dir.len())
-                            .any(|ci| reads.dir.entry(ci).is_some_and(|e| e.at == d)
-                                && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
+                        (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
+                            && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
                         "segments {r:?} at {w}: {d:?} not known damaged"
                     ),
                     (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
@@ -1153,9 +1156,8 @@ mod damage_rule {
                     }
                     // a lower bound past the range may meet a bad chunk first: any chunk known damaged
                     (Err(d), Some(_)) => assert!(
-                        (0..reads.dir.len())
-                            .any(|ci| reads.dir.entry(ci).is_some_and(|e| e.at == d)
-                                && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
+                        (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
+                            && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
                         "segments {r:?} at {w}: {d:?} not known damaged"
                     ),
                     (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
@@ -1297,7 +1299,7 @@ mod damage_rule {
                     Query::Node(r) | Query::Segments(r, _) => r.clone(),
                 };
                 let first_bad = chunks_of(&reads, &range).find(|ci| bad(&hurt, *ci, mode));
-                let damage = first_bad.map(|ci| reads.dir.entry(ci).expect("a chunk").at);
+                let damage = first_bad.map(|ci| reads.dir.entry(ci).expect("a chunk").damage());
                 match q {
                     Query::Node(r) => {
                         let want = match damage {
@@ -1610,7 +1612,7 @@ mod every_shape {
             let want: Vec<Damage> = reads
                 .chunks_in(rg)
                 .filter(|ci| hurt.bad(*ci, salvage))
-                .map(|ci| dir.entry(ci).expect("a chunk").at)
+                .map(|ci| dir.entry(ci).expect("a chunk").damage())
                 .collect();
             prop_assert_eq!(got, &Out::Value(format!("{want:?}")), "{:?} names every bad chunk", q);
             for ci in reads.chunks_in(rg).filter(|ci| hurt.bad(*ci, salvage)) {
@@ -1623,7 +1625,7 @@ mod every_shape {
         }
         match got {
             Out::Damaged(d) => {
-                let ci = (0..dir.len()).find(|ci| dir.entry(*ci).is_some_and(|e| e.at == *d));
+                let ci = (0..dir.len()).find(|ci| dir.entry(*ci).is_some_and(|e| e.damage() == *d));
                 prop_assert!(
                     ci.is_some_and(|ci| hurt.bad(ci, salvage)),
                     "{:?}: damage {:?} of a chunk good when salvage is {}",

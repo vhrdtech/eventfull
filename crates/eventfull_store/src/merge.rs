@@ -805,10 +805,7 @@ mod tests {
                 let (bad, asked) = (self.bad.clone(), self.bad.clone());
                 let again: Again = Box::new(move |_| {
                     assert!(bad.load(std::sync::atomic::Ordering::Relaxed), "decoded again only once found bad");
-                    Ok(Loaded::Damaged {
-                        spans: vec![span(0, last + 1)],
-                        damage: Damage { source: 0, offset: 0, len: 1 },
-                    })
+                    Ok(Loaded::Damaged { spans: vec![span(0, last + 1)], damage: Damage::new(0, 0, 1) })
                 });
                 Loaded::Items {
                     items: ItemColumns::from_items(items, 0),

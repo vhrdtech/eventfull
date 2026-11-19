@@ -156,7 +156,7 @@ impl RunFollower {
                         None => return Ok(self.changed(before)),
                         Some(Walked::End) if finished => finish_of(&done),
                         Some(Walked::Stopped { offset, len }) if finished => {
-                            self.damage.push(Damage { source: seq as usize, offset, len });
+                            self.damage.push(Damage::new(seq as usize, offset, len));
                             finish_of(&done)
                         }
                         Some(_) => return Ok(self.changed(before)),
@@ -247,7 +247,7 @@ impl RunFollower {
                     self.walk = Some(at + n);
                 }
                 Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
-                Err(FileError::Gap { offset, len }) => self.damage.push(Damage { source: seq as usize, offset, len }),
+                Err(FileError::Gap { offset, len }) => self.damage.push(Damage::new(seq as usize, offset, len)),
                 Err(FileError::Cut { offset, why: Cut::Truncated { len } } | FileError::Truncated { offset, len }) => {
                     self.walk = Some(offset);
                     return Ok(Some(Walked::Stopped { offset, len }));

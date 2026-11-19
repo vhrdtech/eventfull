@@ -62,7 +62,10 @@ fn rot(done: &RunFinished, k: usize, from_end: bool) -> (u64, Damage) {
     bytes[byte as usize] ^= 0x20;
     std::fs::write(path, bytes).expect("write");
     std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
-    (c.first_item, Damage { source: at.source, offset: c.offset, len: u64::from(c.len) })
+    (
+        c.first_item,
+        Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count),
+    )
 }
 
 fn summaries(r: &RunReader, checks: ChunkChecks) -> SummaryRead {
@@ -309,7 +312,7 @@ fn rewrite(done: &RunFinished, k: usize, change: impl FnOnce(&mut ww_tape::Chunk
     std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
     (
         c.first_item..c.first_item + c.count,
-        Damage { source: at.source, offset: c.offset, len: u64::from(c.len) },
+        Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count),
     )
 }
 
@@ -693,7 +696,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     let r = open(&done, ReadMode::Prefix);
     let c = chain(&r, &def).chunks(id(&def))[2];
     let at = chain(&r, &def).pieces()[c.piece];
-    let bad = Damage { source: at.source, offset: c.offset, len: u64::from(c.len) };
+    let bad = Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count);
     let path = &done.series[&id(&def)][at.source].path;
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
@@ -863,7 +866,7 @@ mod every_shape {
                     .iter()
                     .map(|c| {
                         let at = pieces[c.piece];
-                        (c.first_item, c.first_item + c.count, Damage { source: at.source, offset: c.offset, len: u64::from(c.len) })
+                        (c.first_item, c.first_item + c.count, Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count))
                     })
                     .collect(),
                 rotten: refused.into_iter().collect(),

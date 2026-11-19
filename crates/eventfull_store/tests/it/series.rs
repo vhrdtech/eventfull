@@ -390,7 +390,10 @@ fn damage_in_one_chain_hides_no_other() {
             suspect: false
         }]
     );
-    assert_eq!(read.stopped, Some(Damage { source: at.source, offset: hit.offset, len: u64::from(hit.len) }));
+    assert_eq!(
+        read.stopped,
+        Some(Damage::new(at.source, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count))
+    );
     let q = r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples");
     assert_eq!((q.runs[0].values.clone(), q.stopped), (iq_values, None));
     common::assert_items(&r.events, &written);

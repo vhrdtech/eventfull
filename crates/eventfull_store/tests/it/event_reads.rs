@@ -485,7 +485,7 @@ fn a_bad_chunk_is_damage_to_the_queries_that_reach_it() {
     let hit = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     let at = (hit.offset + u64::from(hit.len) - 40) as usize;
     bytes[at] ^= 0x10;
-    let bad = Damage { source: 0, offset: hit.offset, len: u64::from(hit.len) };
+    let bad = Damage::new(0, hit.offset, u64::from(hit.len)).with_ordinals(hit.first_item, hit.first_item + hit.count);
     let in_hit = hit.first_item + 5;
     let past_hit = hit.first_item + hit.count;
 

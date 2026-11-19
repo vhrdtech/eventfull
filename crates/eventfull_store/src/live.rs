@@ -83,13 +83,13 @@ impl ChunkLoc {
 
     /// Where the chunk lies, as damage names it.
     fn damage(&self) -> Damage {
-        Damage { source: 0, offset: self.offset, len: u64::from(self.len) }
+        Damage::new(0, self.offset, u64::from(self.len)).with_ordinals(self.first_item, self.end_item())
     }
 
     /// The chunk as a directory and a chunk check take it.
     fn entry(&self) -> Entry {
         Entry {
-            at: self.damage(),
+            at: self.damage().into(),
             first_item: self.first_item,
             count: self.count,
             first_tick: self.first_tick,

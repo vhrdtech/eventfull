@@ -34,8 +34,8 @@ const SEGMENT: usize = 64;
 /// One chunk of the directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Entry {
-    /// Where its block is, for the damage a bad one gives
-    pub at: Damage,
+    /// Where its block is, for the damage a bad one gives ([Self::damage])
+    pub at: Place,
     pub first_item: u64,
     pub count: u64,
     pub first_tick: i64,
@@ -43,7 +43,26 @@ pub(crate) struct Entry {
     pub latest_end: i64,
 }
 
+/// Where a chunk's block lies: [Damage] without the ordinals its entry holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub source: usize,
+    pub offset: u64,
+    pub len: u64,
+}
+
+impl From<Damage> for Place {
+    fn from(d: Damage) -> Self {
+        Place { source: d.source, offset: d.offset, len: d.len }
+    }
+}
+
 impl Entry {
+    /// The damage the chunk gives when it does not read: where it lies and its items.
+    pub(crate) fn damage(&self) -> Damage {
+        Damage::new(self.at.source, self.at.offset, self.at.len).with_ordinals(self.first_item, self.end_item())
+    }
+
     /// Past its last item; the directory refuses an entry where this overflows.
     pub(crate) fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
@@ -276,7 +295,7 @@ impl Directory {
             return;
         }
         if e.first_item.checked_add(e.count).is_none() || e.last_tick < e.first_tick {
-            self.failed = Some(Failed::Damaged(e.at));
+            self.failed = Some(Failed::Damaged(e.damage()));
             return;
         }
         let end = self.entries.last().map_or(0, Entry::end_item);
@@ -629,7 +648,7 @@ mod tests {
 
     fn entry(first_item: u64, count: u64) -> Entry {
         Entry {
-            at: Damage { source: 0, offset: first_item, len: 1 },
+            at: Place { source: 0, offset: first_item, len: 1 },
             first_item,
             count,
             first_tick: first_item as i64,
