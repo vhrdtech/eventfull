@@ -65,9 +65,9 @@ pub use read::{
     StretchKind, SummaryBlocks,
 };
 pub use read::{
-    ChainReader, ChunkChecks, ChunkRef, ColumnStats, Damage, EventCount, EventItem, EventReads, EventSummary, ITEMS_BATCH,
-    ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PARSED_BYTES_DEFAULT, PieceAt, Placed,
-    RELATION_SCAN_CHUNKS_MAX, ReadMode, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader,
+    CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,
+    ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PARSED_BYTES_DEFAULT, PieceAt,
+    Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader,
     SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Scanned, Segment, Segments, SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead,
     TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };

@@ -693,8 +693,9 @@ the storage.
   (`read/relations.rs`: `Relations::find`, `children`, `parent_item`, `value`, `enclosing`) cover the run and its
   backfill run, search a monotone relation per stretch between breaks and scan the rest up to
   `RELATION_SCAN_CHUNKS_MAX` chunks. Recovery refuses a track whose last chunk's monotone values don't read
-  (`Refused::RelationUnread`) unless the caller accepts a break (`recover::Breaks::Accept`, `recover.rs`). Next:
-  `context_at` on relations.
+  (`Refused::RelationUnread`) unless the caller accepts a break (`recover::Breaks::Accept`, `recover.rs`).
+  `RunReader::context_at` reads `context` relations (no values) in the run; a target in another run comes without
+  its state. Next: targets in other runs resolved through the store (lineage piece R3-3), the widget's nested rows.
 - 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
   ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
   Compass arrows; Tracy users have asked for it since #149). *differentiator*

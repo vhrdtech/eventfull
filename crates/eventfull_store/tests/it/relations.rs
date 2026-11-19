@@ -504,3 +504,97 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     let after = rel.find(0, 18, 19).expect("find after the break");
     assert_eq!((after.items, after.break_in_span), (vec![8, 9], false));
 }
+
+#[test]
+fn a_track_is_read_with_the_state_its_context_relations_name() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::W::create(root.path(), &common::run_record(40), options(8, 0)).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::state_track()).expect("state");
+    let here = RelationTarget { run: w.dir().id().record, track: common::state_id().0 };
+    let elsewhere = RelationTarget { run: [9; 16], track: 5 };
+    let context = |name: &str, target| RelationDefOwned {
+        name: name.into(),
+        target: Some(target),
+        values: RelationValues::None,
+        monotone: false,
+        index: RelationIndex::None,
+    };
+    let mut def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
+    def.relations = vec![
+        context("context.mode", here),
+        context("context.remote", elsewhere),
+        context("contextual", here),
+    ];
+    w.add_events_track(&def).expect("track");
+    for (t, mode) in [(10, b"idle"), (50, b"busy")] {
+        w.push(2, Tick(t), Tick(t), 0, mode).expect("put");
+    }
+    w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
+    let done = w.finish().expect("finish");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(&def);
+    let at = |t| {
+        let c = r.context_at(id, Tick(t)).expect("context");
+        assert_eq!(
+            c.iter().map(|c| (c.relation, c.target)).collect::<Vec<_>>(),
+            [(0, here), (1, elsewhere)],
+            "contextual is no context"
+        );
+        assert_eq!(c[1].state, None, "another run's state is the store's to read");
+        c[0].state.clone().and_then(common::whole).map(|i| i.payload)
+    };
+    assert_eq!(
+        [at(5), at(10), at(49), at(70)],
+        [None, Some(b"idle".to_vec()), Some(b"idle".to_vec()), Some(b"busy".to_vec())]
+    );
+}
+
+/// A spans track, number 1, with no relation: the parent rows by time.
+fn spans_def() -> TrackDefOwned {
+    common::track(1, 1, "spans", "a", EventsDef { ends: eventfull_core::Ends::Spans, flags: false })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    /// The item enclosing a span, of the run's items and the late ones, is the one a scan of every item pushed finds:
+    /// of those enclosing it, the newest start.
+    #[test]
+    fn the_enclosing_item_covers_late_items(
+        window in 0u32..4,
+        items in prop::collection::vec((0i64..30, 0i64..20, 0i64..12), 1..80),
+        asks in prop::collection::vec((0i64..400, 0i64..10), 1..8),
+    ) {
+        let root = tempfile::tempdir().expect("scratch");
+        let cache = cache();
+        let mut w = common::W::create(root.path(), &common::run_record(41), options(3, window)).expect("create");
+        w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+        w.add_events_track(&spans_def()).expect("track");
+        let mut pushed = Vec::new();
+        for (i, (jitter, len, _)) in items.iter().enumerate() {
+            let start = (i as i64 * 5 - jitter).max(0);
+            w.push(1, Tick(start), Tick(start + len), 0, b"").expect("push");
+            pushed.push((start, start + len));
+        }
+        let snap = w.live().snapshot();
+        let id = eventfull_store::describe::track_def_id(&spans_def());
+        let rel = Relations::of_snapshot(&snap, &spans_def(), &cache).expect("relations");
+        let reads = snap.tracks[&id].reads(Arc::clone(&cache)).expect("reads");
+        let late = all_items(snap.backfill.as_ref().and_then(|b| b.tracks.get(&id)), &cache);
+        let run = all_items(snap.tracks.get(&id), &cache);
+        for (s, len) in &asks {
+            let span = eventfull_time::TickSpan::new(Tick(*s), Tick(s + len)).expect("a span");
+            let (found, scanned) = rel.enclosing(&reads, span).expect("enclosing");
+            prop_assert_eq!(scanned.is_some(), snap.backfill.is_some());
+            let encloses = |(ps, pe): (i64, i64)| if ps == pe { *s == ps && s + len == ps } else { ps <= *s && s + len <= pe && *s < pe };
+            let want = pushed.iter().copied().filter(|p| encloses(*p)).map(|p| p.0).max();
+            let got = found.map(|f| match f {
+                Placed::Run(o) => run.iter().find(|i| i.ordinal == o).expect("held").start,
+                Placed::Late(o) => late.iter().find(|i| i.ordinal == o).expect("held").start,
+            });
+            prop_assert_eq!(got, want, "span {}..{}", s, s + len);
+        }
+        w.finish().expect("finish");
+    }
+}

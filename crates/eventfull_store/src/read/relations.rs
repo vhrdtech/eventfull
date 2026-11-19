@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::TrackDefOwned;
 use ww_tape::times::RelationColumn;
+use ww_tape::{RelationTarget, TrackDefOwned};
 
-use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, read_items};
+use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, RunReader, StateAt, read_items};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, RunSnapshot, TrackSnapshot};
 use crate::relations::StoredValues;
@@ -438,9 +438,10 @@ impl<'a> Relations<'a> {
         self.find(relation, parent, parent)
     }
 
-    /// The item of this track enclosing `span` by time ([EventReads::enclosing]), with the late ones: of those that
-    /// enclose it, the one with the newest start; of one start, the run's last written, then a late one. `reads` are
-    /// the reads of this track in its run. What was scanned of the backfill run comes with it.
+    /// The item of this track enclosing `span` by time ([EventReads::enclosing]), late ones included: of those that
+    /// enclose it, the one with the newest start; of one start, the run's last written before any late one, and of
+    /// late ones the last sealed. `reads` are the reads of this track in its run. What was scanned of the backfill run
+    /// comes with it.
     pub fn enclosing(&self, reads: &EventReads<'_>, span: TickSpan) -> Result<(Option<Placed>, Option<Scanned>), StoreError> {
         let (start, end) = (span.start().0, span.end().0);
         let run = reads.enclosing(span)?;
@@ -459,6 +460,62 @@ impl<'a> Relations<'a> {
             (None, _, None) => None,
         };
         Ok((pick, Some(scanned)))
+    }
+}
+
+/// The name of a relation without values naming a state track an item is read with; a track with several names
+/// each `context.<name>`.
+pub const CONTEXT: &str = "context";
+
+/// A context of a track at a tick, see [RunReader::context_at].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextAt {
+    /// The relation's place in the track's definition.
+    pub relation: u16,
+    pub target: RelationTarget,
+    /// The target's item in force; None for a target in another run, which only the store reads.
+    pub state: Option<StateAt>,
+}
+
+/// Whether `name` names a context relation ([CONTEXT]).
+fn is_context(name: &str) -> bool {
+    name == CONTEXT || name.strip_prefix(CONTEXT).is_some_and(|rest| rest.starts_with('.'))
+}
+
+impl RunReader {
+    /// What `track` is read with at tick `at`: each context relation of its definition ([CONTEXT], no values), in its
+    /// order, with the target state track's item in force there ([ChainReader::state_at]). A target in this run is
+    /// read from its shared chain; one in another run comes without a state. A late put stays in its state track's
+    /// run, so no backfill run changes the answer. Refuses a target this run doesn't hold or that is not a state
+    /// events track.
+    pub fn context_at(&self, track: TrackId, at: Tick) -> Result<Vec<ContextAt>, StoreError> {
+        let chain = self.chain_of(track);
+        let def = chain
+            .described
+            .track_by_id(track)
+            .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
+        let mut out = Vec::new();
+        for (i, r) in def.relations.iter().enumerate() {
+            let (true, ww_tape::RelationValues::None, Some(target)) = (is_context(&r.name), r.values, r.target) else {
+                continue;
+            };
+            let relation = u16::try_from(i).expect("a definition holds at most RELATIONS_MAX relations");
+            if target.run != self.events.run.record {
+                out.push(ContextAt { relation, target, state: None });
+                continue;
+            }
+            let id = TrackId(target.track);
+            let number = self
+                .events
+                .described
+                .track_by_id(id)
+                .ok_or(StoreError::Refused(Refused::UnknownTrackId { id }))?
+                .number
+                .0;
+            let state = self.events.state_at(id, at).ok_or(StoreError::Refused(Refused::WrongKind { number }))?;
+            out.push(ContextAt { relation, target, state: Some(state) });
+        }
+        Ok(out)
     }
 }
 

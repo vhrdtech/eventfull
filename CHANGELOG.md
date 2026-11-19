@@ -16,6 +16,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A monotone relation's value is refused against both neighbours at the item's place: `ItemRule::RelationDecrease` (CORE-53).
 - `Relations`: lookups by relation value over a run and its backfill run, `Store::read_relations` (CORE-53).
 - `ChunkLoc` and `ChunkRef` carry the chunk's range and relation break from its index entry (CORE-53).
+- `RunReader::context_at`: the state each `context` relation of a track names, at a tick (CORE-53).
+- `EventReads::enclosing` and `Relations::enclosing`: the item enclosing a span, late items included (CORE-53).
 - `RunWriter::recover_with` and `Store::recover_with` with `Breaks::Accept`: recover past a damaged last chunk's relation values (CORE-53).
 
 ### Changed
