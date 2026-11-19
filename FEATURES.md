@@ -1060,8 +1060,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   where Mesa's Vulkan CPU driver is installed (build-1), else the GPU (RADV on gpd-omarchy). A GPU rounds blending
   and edge coverage otherwise, so `frame4_series_h_light` and `_h_dark` (envelope columns blended over each other)
   and `frame2_unread_flags_h_dark` and `_v_dark` failed on gpd-omarchy. The harness takes a CPU rasteriser only,
-  llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1` in `.cargo/config.toml`), and fails without one (`tests/ui/main.rs`,
-  `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
+  llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
+  without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
