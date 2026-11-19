@@ -3,7 +3,7 @@
 //! group glyph board.
 
 use eventfull_datagen::Rng;
-use eventfull_datagen::can::{Fault, Frame, IDS, traffic};
+use eventfull_datagen::can::{Fault, Frame, IDS, busy, traffic};
 use eventfull_store::{EventReads, StoreError};
 use eventfull_time::Tick;
 
@@ -79,6 +79,20 @@ pub fn run(frames: &[Frame]) -> Result<EventsRun, SampleError> {
 /// process's end.
 pub fn stream(items: impl IntoIterator<Item = Item>) -> Result<EventsRun, SampleError> {
     crate::events_scratch(ns_clock()?, "can0.frames", items)
+}
+
+/// The first `frames` frames of `eventfull_datagen::can::busy(seed, every_s, per_burst, error_share)` as [run]
+/// writes them, from the [cache](crate::cache): streamed into it once, never held in memory.
+pub fn busy_run(seed: u64, (every_s, per_burst, error_share): (f64, f64, f64), frames: usize) -> Result<EventsRun, SampleError> {
+    let key = crate::cache::Key::new("can.busy")
+        .u64(seed)
+        .u64(every_s.to_bits())
+        .u64(per_burst.to_bits())
+        .u64(error_share.to_bits())
+        .u64(frames as u64);
+    crate::events_cached(&key, ns_clock()?, "can0.frames", || {
+        Ok(busy(seed, every_s, per_burst, error_share).take(frames).map(|f| item(&f)))
+    })
 }
 
 /// Frame 2's run of `seed` (`eventfull_datagen::can::traffic`) as [run] writes it.

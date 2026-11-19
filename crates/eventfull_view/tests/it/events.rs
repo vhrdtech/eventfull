@@ -638,8 +638,5 @@ const BUSY_ITEMS: usize = 1_000_000;
 /// the room of the counts.
 fn busy() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
-    RUN.get_or_init(|| {
-        let frames = eventfull_datagen::can::busy(10, 0.002, 12.0, 0.0).take(BUSY_ITEMS);
-        eventfull_samples::can::stream(frames.map(|f| eventfull_samples::can::item(&f))).expect("the busy run")
-    })
+    RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), BUSY_ITEMS).expect("the busy run"))
 }

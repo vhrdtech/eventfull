@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_benchmarks event-row`: an event row of 10 M CAN frames laid out at five zooms (TL-65).
 - `eventfull_view::events`: an event row's layout from one segments read a frame; error groups named by their flag bits (TL-42, TL-43).
 - `eventfull_samples`: seeded runs written to a store, frame 2's CAN run, its frame names and flag bit names (BUILD-5).
+- `eventfull_samples::can::busy_run`: a busy bus run cached by its parameters, streamed in once (BUILD-5).
 
 ### Changed
 
