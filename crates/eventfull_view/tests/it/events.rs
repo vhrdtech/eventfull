@@ -766,23 +766,29 @@ fn group_heights_rise_at_every_decade() {
     }
 }
 
-/// A glyph counted from chunks no read has checked says so: on a reader that has read nothing, in both orientations,
-/// every mark the store's segments call unread is drawn as unknown and labelled "unchecked" or "?", never with a
-/// bare count. The sums store checks a chunk's sums as it reads them, so an overview leaves few chunks unread: the
-/// mapping itself is pinned on a mark made by hand.
+/// A glyph counted from chunks no read has checked says so: on a run its store wrote and no read has checked, in
+/// both orientations on a store of its own, the overview's groups are counted over unread chunks, and every such mark
+/// is drawn as unknown and labelled "unchecked" or "?", never with a bare count. The mapping of a chunk known from its
+/// directory alone, whose flags are unread, is pinned on a mark made by hand.
 #[test]
 fn a_count_from_unchecked_chunks_is_marked() {
-    let run = busy();
-    let (t0, t1) = extent(run);
+    let c = eventfull_samples::clock(ClockKey(7), Magnitude::ratio(KHZ, 1), "c").expect("a clock");
+    let item = |i: i64| Item {
+        start: Tick(i),
+        end: Tick(i),
+        flags: u32::from(i % 997 == 0),
+        payload: vec![],
+    };
     let flags = can();
     let look = |_: u64, _: u32| Vec::new();
     for o in [Orientation::Horizontal, Orientation::Vertical] {
-        let reader = run.reopen().expect("a new reader");
-        let reads = reader.event_reads(run.track()).expect("reads");
-        let a = axis(run.clock(), t0, t1 - t0, PANEL_PX);
+        let run = eventfull_samples::StoredEvents::new(c.clone(), "t", (0..200_000).map(item)).expect("a run");
+        let reads = run.reads().expect("reads");
+        // 500 items a point: blocks from the sums the store kept, no chunk read
+        let a = axis(&c, 0.0, 400.0, PANEL_PX);
         let input = EventRowInput {
             axis: &a,
-            clock: run.clock(),
+            clock: &c,
             orientation: o,
             across_px: ROW_PX,
             flags: &flags,
@@ -795,12 +801,17 @@ fn a_count_from_unchecked_chunks_is_marked() {
             explain: false,
         };
         let r = events::layout(&reads, &input).expect("a row");
+        let unread = r.marks.iter().filter(|m| m.unread > 0).count();
+        assert!(unread > 0, "{o:?}: marks over unread chunks: {}", show(&r));
+        let mut labelled = 0;
         for m in r.marks.iter().filter(|m| m.unread > 0) {
             assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{o:?}: {m:?}");
             let bare = count_texts(m.count);
             let named = r.labels.iter().filter(|l| l.ordinals == m.ordinals);
             assert!(named.clone().all(|l| !bare.contains(&l.text)), "{o:?}: {m:?}");
+            labelled += named.count();
         }
+        assert!(labelled > 0, "{o:?}: labels on marks over unread chunks: {}", show(&r));
     }
     let mark = |unread: u32, flags_known: bool| Mark {
         along0: 0.0,

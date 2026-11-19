@@ -275,6 +275,47 @@ impl LiveEvents {
     }
 }
 
+/// A finished run of one events track written through a [Store](eventfull_store::Store) and read by the same
+/// store: no read has checked its chunks yet, so an overview counts them unread until one does. Written in a scratch
+/// folder deleted with it.
+pub struct StoredEvents {
+    run: eventfull_store::HeldRun,
+    track: TrackId,
+    clock: Clock,
+    _store: eventfull_store::Store,
+    _dir: tempfile::TempDir,
+}
+
+impl StoredEvents {
+    /// The run of one events track `label` on `clock` holding `items`, in start order.
+    pub fn new(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<StoredEvents, SampleError> {
+        use eventfull_store::{Store, StoreOptions, StoreRoots};
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
+        let mut w = store.begin_run(&record(), RunOptions::deterministic())?;
+        let number = w.add_clock(&clock)?;
+        let mut h = w.add_events_track(&def(label, number))?;
+        for it in items {
+            h.push(it.start, it.end, it.flags, &it.payload)?;
+        }
+        drop(h);
+        let id = w.finish()?.dir.id();
+        let run = store.read_run(id)?;
+        let track = run.events.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
+        Ok(StoredEvents { run, track, clock, _store: store, _dir: dir })
+    }
+
+    /// The track's reads; chunks a read checks stay checked for the store's other reads.
+    pub fn reads(&self) -> Result<EventReads<'_>, StoreError> {
+        self.run.events.event_reads(self.track)
+    }
+
+    /// The track's clock.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+}
+
 /// The events run in folder `dir`, opened read-only; `keep` is deleted with it.
 fn open_events(dir: &std::path::Path, clock: Clock, keep: Option<tempfile::TempDir>) -> Result<EventsRun, SampleError> {
     let chain = cache::run_dir(dir)?.events();
