@@ -27,6 +27,7 @@ use std::ops::Range;
 
 use eventfull_store::{EventReads, StoreError};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
 
@@ -202,8 +203,9 @@ pub enum Severity {
     Error,
 }
 
-/// How a group is drawn (OQ1); a group narrower than [HISTOGRAM_MIN_PX] is a solid bar in each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// How a group is drawn (OQ1), saved per row ([crate::RowDef]); a group narrower than [HISTOGRAM_MIN_PX] is a solid
+/// bar in each.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum GroupGlyph {
     /// A density histogram over the group's extent, a bar per [BIN_PX] (the design's pick).
     #[default]

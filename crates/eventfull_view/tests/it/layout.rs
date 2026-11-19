@@ -4,6 +4,7 @@ use core::fmt::Debug;
 
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
+use eventfull_view::events::GroupGlyph;
 use eventfull_view::series::{Channels, RangeRule};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned, LayoutsOwned, RowDef, SavedWindow, WindowError};
 use shrink_wrap::prelude::*;
@@ -25,6 +26,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.row_mut(TrackId(1)).hidden = true;
     l.row_mut(TrackId(2)).pinned = true;
     l.row_mut(TrackId(3)).channels = Channels::Lanes;
+    l.row_mut(TrackId(4)).glyph = GroupGlyph::Hatched;
     l.row_mut(TrackId(4)).range = RangeRule::Fixed;
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);

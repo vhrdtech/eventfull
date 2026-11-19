@@ -150,7 +150,7 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
             GroupShape::Solid
         } else {
             match input.glyph {
-                GroupGlyph::Histogram => GroupShape::Histogram,
+                GroupGlyph::Histogram | GroupGlyph::Unknown(_) => GroupShape::Histogram,
                 GroupGlyph::Block => GroupShape::Block,
                 GroupGlyph::Hatched => GroupShape::Hatched,
             }

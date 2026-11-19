@@ -5,6 +5,7 @@ use shrink_wrap::prelude::*;
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 
+use crate::events::GroupGlyph;
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, RangeRule};
 
@@ -67,6 +68,8 @@ pub struct RowDef {
     pub pinned: bool,
     /// A series row's channels: overlaid or a lane each (S5).
     pub channels: Channels,
+    /// An event row's groups: histogram, block or hatched (OQ1).
+    pub glyph: GroupGlyph,
     /// How a growing series track's value range follows its samples.
     pub range: RangeRule,
 }
@@ -113,6 +116,7 @@ impl RowDef {
             hidden: false,
             pinned: false,
             channels: Channels::Auto,
+            glyph: GroupGlyph::Histogram,
             range: RangeRule::Widen,
         }
     }

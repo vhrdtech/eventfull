@@ -72,7 +72,7 @@ impl Thickness {
 
 fn glyph_letter(g: GroupGlyph) -> &'static str {
     match g {
-        GroupGlyph::Histogram => "A",
+        GroupGlyph::Histogram | GroupGlyph::Unknown(_) => "A",
         GroupGlyph::Block => "B",
         GroupGlyph::Hatched => "C",
     }

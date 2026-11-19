@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Event row: the decoder gives labels only, asked where a label fits; colour categories come from flag bits (TL-43).
 - Event row on the store's overview segments: end blocks clipped, counted whole with "~"; unread flags hatched, "?" (TL-65).
 - `eventfull_benchmarks event-row` sweeps 1 to 50 000 items a point over 120 M frames (TL-65).
+- `RowDef` keeps an event row's group glyph (OQ1); struct literals need the field (API-2).
 
 ### Fixed
 
