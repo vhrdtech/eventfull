@@ -1040,6 +1040,17 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
   them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a row's 3.6 ms of shapes.
   `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a row (`gpu-rows`).
+- 🐛 **TL-70 point-columns-vanish**: an envelope column a point long can vanish. The painter widens a short column
+  to a point, but egui pulls a segment's ends in a quarter pixel and rounds them to pixel centres; a point long
+  segment can round to no length, and egui draws nothing for it. A flat stretch shows only its mean line there
+  (`frame4_cursor_h_light`, `frame4_off_range_h_light`). The painter keeps that picture until it is decided
+  (`series::quad`).
+- ✅ **TL-71 series-envelope-mesh**: a series row's envelope band is one egui mesh of a quad a column, where a
+  column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point); at other scales egui feathers the
+  stroke's edges and the columns stay line segments (`series::envelope`, `series::quad`). The picture is the
+  segments' pixel for pixel: every series snapshot at 1, 1.5 and 2 pixels a point, both orientations
+  (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
+  8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

@@ -1,12 +1,13 @@
 //! The series row's painter (E4, frame 4): draws a [SeriesRow] with time across or down.
 //!
 //! The layout answers along the axis and across the row; [Frame] turns both into screen points by [Orientation]. An
-//! envelope is a band of min-max strokes a point wide with its mean as a line; zoomed in, a line through the samples
+//! envelope is a band of min-max columns a point wide with its mean as a line; zoomed in, a line through the samples
 //! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; a
 //! rescaled stretch is named by a pill, and so is a growing track's range where it widened. Each lane clips what it
 //! draws; samples it cannot draw (NaN, infinities, values past its range) are a bar inside its edge with their count. The value axis is painted in the row's head ([paint_value_axis]).
 
-use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
+use egui::emath::GuiRounding as _;
+use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Envelope, Off, SeriesRow, Trace, ValueMap};
 
@@ -125,17 +126,69 @@ fn dashed(painter: &Painter, a: Pos2, b: Pos2, colour: Color32) {
     painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, colour), DASH_PX, DASH_GAP_PX));
 }
 
+/// An envelope: its band of a column a point wide each, then its mean line.
+///
+/// Where a column's stroke is a whole number of pixels wide, the band is one mesh of a quad a column ([quad]); its
+/// picture is egui's for the segments, and the tessellator is spared a stroke a column. Elsewhere egui feathers
+/// the stroke's edges, which a quad cannot, and the columns stay line segments.
 fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: &Envelope, alpha: f32) {
     let band = Stroke::new(1.0, colour.gamma_multiply(alpha));
+    let ppp = painter.pixels_per_point();
+    let width_px = band.width * ppp;
+    let whole_px = width_px >= 1.0 && (width_px - width_px.round()).abs() < WHOLE_PX_EPSILON;
+    let mut quads = Mesh::default();
+    if whole_px {
+        quads.reserve_vertices(4 * e.columns.len());
+        quads.reserve_triangles(2 * e.columns.len());
+    }
     let mut mean = Vec::with_capacity(e.columns.len());
     for c in &e.columns {
+        mean.push(f.pt(c.along, e.map.across(c.mean) as f32));
         let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
         // a column as short as a point still shows: half a point either side of its middle at least
         let (lo, hi) = (a.min(b).min((a + b) / 2.0 - 0.5), a.max(b).max((a + b) / 2.0 + 0.5));
-        painter.line_segment([f.pt(c.along, lo), f.pt(c.along, hi)], band);
-        mean.push(f.pt(c.along, e.map.across(c.mean) as f32));
+        if whole_px {
+            if let Some(q) = quad(f, ppp, band, c.along, (lo, hi)) {
+                quads.add_colored_rect(q, band.color);
+            }
+        } else {
+            painter.line_segment([f.pt(c.along, lo), f.pt(c.along, hi)], band);
+        }
+    }
+    if whole_px {
+        painter.add(Shape::mesh(quads));
     }
     painter.add(Shape::line(mean, Stroke::new(MEAN_PX, colour)));
+}
+
+/// How far from a whole number of pixels a stroke's width may be and still be drawn as quads.
+const WHOLE_PX_EPSILON: f32 = 1e-3;
+
+/// The pixels egui fills for `stroke` from `lo` to `hi` across at `along`, a whole number of pixels wide.
+///
+/// egui rounds the segment's centre as [Stroke::round_center_to_pixel], pulls its ends in a quarter pixel, rounds
+/// them to pixel centres and draws half a pixel past each. A segment whose ends round to one point has no
+/// direction: egui draws nothing, and so `None` (TL-70).
+fn quad(f: &Frame, ppp: f32, stroke: Stroke, along: f64, (lo, hi): (f32, f32)) -> Option<Rect> {
+    let (half_px, quarter_px) = (0.5 / ppp, 0.25 / ppp);
+    let (start, across_x) = match f.o {
+        Orientation::Horizontal => (f.rect.top(), false),
+        Orientation::Vertical => (f.rect.left(), true),
+    };
+    let lo = (start + lo + quarter_px).round_to_pixel_center(ppp) - half_px;
+    let hi = (start + hi - quarter_px).round_to_pixel_center(ppp) + half_px;
+    if hi - lo <= 2.0 * half_px {
+        return None;
+    }
+    let at = f.pt(along, 0.0);
+    let mut mid = if across_x { at.y } else { at.x };
+    stroke.round_center_to_pixel(ppp, &mut mid);
+    let half = stroke.width / 2.0;
+    Some(if across_x {
+        Rect::from_min_max(pos2(lo, mid - half), pos2(hi, mid + half))
+    } else {
+        Rect::from_min_max(pos2(mid - half, lo), pos2(mid + half, hi))
+    })
 }
 
 fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
