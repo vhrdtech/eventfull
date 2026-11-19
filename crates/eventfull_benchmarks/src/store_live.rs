@@ -50,7 +50,12 @@ struct Measured {
     ready_max_ns: u64,
 }
 
-fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
+fn make_run(
+    dir: &std::path::Path,
+    seed: u64,
+    writers: u32,
+    window: u32,
+) -> Result<(RunWriter, Vec<EventsWriter>), Box<dyn std::error::Error>> {
     let run = RunRecordOwned {
         producer: ProducerOwned {
             id: "bench".into(),
@@ -65,6 +70,7 @@ fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter
     };
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
+    o.window = window;
     let mut w = RunWriter::create(dir, &run, o)?;
     let rate = Rate::new(Magnitude::pow10(9));
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
@@ -92,7 +98,7 @@ fn make_run(dir: &std::path::Path, seed: u64, writers: u32) -> Result<(RunWriter
 
 /// Append `arrivals` on each of `writers` tracks from its own thread with `reader` beside them.
 fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Reader) -> Result<Measured, Box<dyn std::error::Error>> {
-    let (mut w, handles) = make_run(dir, u64::from(writers), writers)?;
+    let (mut w, handles) = make_run(dir, u64::from(writers), writers, 64)?;
     let live = w.live();
     let newest = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -193,6 +199,53 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
                 m.per_item, m.p99_ns, m.max_ns, m.frames, m.busy, m.wait_p99_ns, m.wait_max_ns, m.ready_max_ns
             );
         }
+    }
+    windows(scratch, &arrivals)
+}
+
+/// One writer, no reader: the reorder window's cases. W = 0 on items in order, W = 64 on the little disorder above,
+/// and the late path: every 50th item starts a second before the newest, so it goes to the backfill run. Then the
+/// cost of a snapshot of the track and its `stable_items()`.
+fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::Error>> {
+    println!("== reorder window, one writer, no reader");
+    let mut sorted = disordered.to_vec();
+    sorted.sort_unstable();
+    let late: Vec<i64> = sorted.iter().enumerate().map(|(i, x)| if i % 50 == 49 { x - 1_000_000_000 } else { *x }).collect();
+    let cases: [(&str, u32, &[i64]); 5] = [
+        ("in order", 0, &sorted),
+        ("in order", 64, &sorted),
+        ("disorder", 64, disordered),
+        ("2 % late", 0, &late),
+        ("2 % late", 64, &late),
+    ];
+    for (name, window, arrivals) in cases {
+        let dir = tempfile::tempdir_in(scratch)?;
+        let (mut w, mut handles) = make_run(dir.path(), 100 + u64::from(window), 1, window)?;
+        let mut h = handles.pop().ok_or("one track")?;
+        let mut lat = Vec::with_capacity(arrivals.len());
+        let start = Instant::now();
+        for &x in arrivals.iter() {
+            let t1 = Instant::now();
+            h.push(Tick(x), Tick(x), 0, &[0u8; 8])?;
+            lat.push(t1.elapsed().as_nanos() as u64);
+        }
+        let per_item = start.elapsed().as_nanos() as f64 / lat.len() as f64;
+        let live = h.live();
+        let calls = 10_000u32;
+        let t0 = Instant::now();
+        let mut stable = 0u64;
+        for _ in 0..calls {
+            stable = std::hint::black_box(live.snapshot().stable_items());
+        }
+        let stable_ns = t0.elapsed().as_nanos() as f64 / f64::from(calls);
+        let late_items = live.late_items();
+        drop(h);
+        w.finish()?;
+        lat.sort_unstable();
+        let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
+        println!(
+            "{name} W {window:>2}: append {per_item:6.1} ns/item, p99 {p99_ns:>6} ns; late {late_items:>6}; snapshot + stable_items {stable_ns:7.1} ns ({stable} stable)"
+        );
     }
     Ok(())
 }
