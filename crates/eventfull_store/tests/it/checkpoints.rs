@@ -399,6 +399,56 @@ fn a_source_piece_lost_mid_chain_is_damage() {
     assert!(got.iter().any(|(_, _, c)| *c == SpanCheck::Damaged), "{got:?}");
 }
 
+/// A source chunk damaged before the run reads it stops the read at the chunk: no checkpoint names it as read, the
+/// items read past the last whole chunk are its tail. The overview takes the source's index at its word; a strict check
+/// finds the damage in the piece the last range shares with the chunk.
+#[test]
+fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut src = source(root.path(), [0; 32]);
+    push_source(&mut src, 0, ITEMS, b"in");
+    let (piece, offset, len) = chunk_of(root.path(), src.dir().id(), 5 * 256 + 40);
+    flip(&piece, offset, len);
+    let mut o = options(16, 0);
+    o.lineage = Some(LineageOptions {
+        checkpoint_chunks: 1,
+        checkpoint_interval: None,
+        clock: LiveClock::Manual(Arc::default()),
+    });
+    let mut w = RunWriter::create(root.path(), &common::run_record(2), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
+    let mut read = 0;
+    let err = loop {
+        match input.read(100) {
+            Ok(v) => {
+                assert!(!v.is_empty(), "the read stops at the damage, never at the end");
+                read += v.len();
+            }
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(read, 1300, "items before the damaged chunk's 100");
+    let StoreError::Damaged(d) = err else { panic!("damaged: {err:?}") };
+    assert_eq!(d.ordinals.map(|o| (o.first, o.past)), Some((1312, 1328)), "{d:?}");
+    drop(input);
+    let run = w.dir().id();
+    w.finish().expect("finish");
+    src.finish().expect("finish source");
+    let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");
+    let RunLineage::Kept { readers, .. } = run_lineage(&r.events).expect("lineage") else {
+        panic!("kept")
+    };
+    let last = readers.iter().flat_map(|r| &r.checkpoints).max_by_key(|c| c.end).expect("a checkpoint");
+    assert_eq!((last.end, last.tail.map(|t| t.count)), (1296, Some(4)), "{last:?}");
+    // a checkpoint once 1024 items are read, at the read of 100 that passes them: whole chunks to 1088
+    let overview = spans(&checked(root.path(), run, ChunkChecks::Overview));
+    assert_eq!(overview, [(0, 1088, SpanCheck::StatedEqual), (1088, 1296, SpanCheck::StatedEqual)]);
+    // the piece of 1280..1536 holds the damaged chunk and the range's last chunks
+    let strict = spans(&checked(root.path(), run, ChunkChecks::Strict));
+    assert_eq!(strict, [(0, 1088, SpanCheck::ProvenEqual), (1088, 1296, SpanCheck::Damaged)]);
+}
+
 /// A source copied under a new id that names the old one as its alias stands for it once the original is gone.
 #[test]
 fn a_source_moved_under_an_alias_is_checked_through_it() {
