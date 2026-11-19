@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.24] - 2026-11-19
+
 ### Changed
 
 - Built on ww_tape 2bfdd07 (core split S1): `StoreError::Write` holds `WriteError<FsError>` (CORE-19).
