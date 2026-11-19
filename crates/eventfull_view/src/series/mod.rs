@@ -23,6 +23,7 @@ mod range;
 mod read;
 mod scale;
 
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
@@ -591,7 +592,7 @@ pub fn layout<P: PieceSources>(
     row.dots = !envelope && 1.0 / row.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(row.samples_per_px);
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
-    let level = if envelope { track.level_for(width as f64) } else { None };
+    let level = if envelope { track.level_for(width.get() as f64) } else { None };
     row.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
     let mut reads = Reads {
         nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
@@ -762,10 +763,10 @@ fn lane_edges(lanes: &[Lane], maps: &[ValueMap]) -> Vec<(f64, f64)> {
 
 /// The samples of an envelope's column at `samples_per_px`: the largest power of two not above it, within
 /// [COLUMN_WIDTH_SLACK], and at least 1. The store's columns take the same, so the two grids are one.
-pub fn column_width(samples_per_px: f64) -> u64 {
+pub fn column_width(samples_per_px: f64) -> NonZeroU64 {
     let x = samples_per_px * (1.0 + COLUMN_WIDTH_SLACK);
     if x.is_nan() || x < 2.0 {
-        return 1;
+        return NonZeroU64::MIN;
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -773,7 +774,8 @@ pub fn column_width(samples_per_px: f64) -> u64 {
         reason = "at least 2, floored, held under 2^62"
     )]
     let n = x.min(4.6e18) as u64;
-    1 << n.ilog2()
+    let two = NonZeroU64::MIN.saturating_add(1);
+    two.saturating_pow(n.ilog2())
 }
 
 /// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
@@ -782,7 +784,7 @@ pub fn column_width(samples_per_px: f64) -> u64 {
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
-    (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, u64),
+    (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
     level: Option<usize>,
     at: &dyn Fn(u64) -> Option<(f64, i64)>,
     len_px: f64,
@@ -801,7 +803,7 @@ fn fold_stretch<P: PieceSources>(
             let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
             let r = reads.clip(range, most, at);
             // as many columns as make the store's width this one: its samples per column from [width, 2 width)
-            let columns = usize::try_from((r.end - r.start) / width.max(1)).unwrap_or(usize::MAX).max(1);
+            let columns = usize::try_from((r.end - r.start) / width).unwrap_or(usize::MAX).max(1);
             let stretch = s.first_item..s.end_item;
             let n = match read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)? {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide

@@ -1,6 +1,7 @@
 //! A series row's reads: the window as sample ranges per stretch, summary nodes and raw samples folded into
 //! columns a point wide, raw samples as points.
 
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
@@ -170,19 +171,19 @@ fn mark(runs: &mut Vec<OffRun>, (off, count): (Off, Option<u64>), along: f64, k:
 /// of a finer one under it, whether samples or summaries were read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Grid {
-    /// Samples per column, a power of two.
-    pub width: u64,
+    /// Samples per column, a power of two ([super::column_width]).
+    pub width: NonZeroU64,
 }
 
 impl Grid {
     /// The first sample of column `j`.
     fn start(self, j: u64) -> u64 {
-        j.saturating_mul(self.width)
+        j.saturating_mul(self.width.get())
     }
 
     /// The column holding sample `i`.
     fn of(self, i: u64) -> u64 {
-        i / self.width.max(1)
+        i / self.width
     }
 
     /// The samples of the columns holding samples `r`, whole.
@@ -478,9 +479,11 @@ pub(super) fn column_pieces<P: PieceSources>(
     (range, columns): (Range<u64>, usize),
     stretch: &Range<u64>,
     out: &mut Pieces,
-) -> Result<Option<(usize, u64)>, StoreError> {
+) -> Result<Option<(usize, NonZeroU64)>, StoreError> {
     let read = chain.series_columns(track, range.clone(), columns)?;
-    let Some(level) = read.level else { return Ok(None) };
+    let (Some(level), Some(width)) = (read.level, NonZeroU64::new(read.width)) else {
+        return Ok(None);
+    };
     let Some(at) = levels.iter().position(|(l, _)| *l == level) else {
         return Ok(None);
     };
@@ -510,7 +513,7 @@ pub(super) fn column_pieces<P: PieceSources>(
             None => out.raw.push(part),
         }
     }
-    Ok(Some((nodes, read.width)))
+    Ok(Some((nodes, width)))
 }
 
 /// The pieces of samples `range` of the stretch holding samples `stretch`, from summary level `levels[at]` down
@@ -558,6 +561,8 @@ pub(super) fn pieces<P: PieceSources>(
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use super::{Columns, Grid};
 
     /// Folding a block column by column gives the columns of folding its samples one by one.
@@ -567,7 +572,9 @@ mod tests {
         for _ in 0..500 {
             let channels = 1 + (rng.next_u64() % 3) as usize;
             let m = 1 + (rng.next_u64() % 400) as usize;
-            let grid = Grid { width: 1 << (rng.next_u64() % 6) };
+            let grid = Grid {
+                width: NonZeroU64::MIN.saturating_add(1).saturating_pow((rng.next_u64() % 6) as u32),
+            };
             let origin = rng.next_u64() % 50;
             let first = origin + rng.next_u64() % 100;
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
@@ -592,7 +599,9 @@ mod tests {
     fn the_grid_numbers_each_sample_once() {
         let mut rng = eventfull_datagen::Rng::new(12);
         for _ in 0..200 {
-            let grid = Grid { width: 1 << (rng.next_u64() % 10) };
+            let grid = Grid {
+                width: NonZeroU64::MIN.saturating_add(1).saturating_pow((rng.next_u64() % 10) as u32),
+            };
             for j in 0..300 {
                 let (a, b) = (grid.start(j), grid.start(j + 1));
                 assert!(a < b, "{grid:?} column {j}");

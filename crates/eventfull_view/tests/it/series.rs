@@ -341,6 +341,21 @@ fn a_pan_never_changes_an_envelope_in_view() {
     }
 }
 
+/// A column's width: the largest power of two at or under the samples a point, a scale a last bit under a power of
+/// two counted as it, never less than one sample.
+#[test]
+fn column_widths_are_powers_of_two() {
+    let w = |x: f64| series::column_width(x).get();
+    assert_eq!(w(400.0 / 11.0), 32, "36.36 samples a point");
+    assert_eq!(w(2.5), 2, "2.5");
+    assert_eq!(w(64.0), 64, "a power of two");
+    assert_eq!(w(64.0 * (1.0 - 1e-15)), 64, "a last bit under a power of two");
+    assert_eq!(w(63.9), 32, "under 64");
+    assert_eq!(w(1.9), 1, "under 2");
+    assert_eq!(w(0.5), 1, "under one sample");
+    assert_eq!(w(f64::NAN), 1, "no scale");
+}
+
 /// Columns keyed by their first sample: (last sample, min, max, mean).
 type Inner = BTreeMap<u64, (u64, f64, f64, f64)>;
 
