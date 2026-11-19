@@ -1181,13 +1181,14 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, None)
+        self.parsed_chunk_in(track, c, &self.directory_kept(track), None)
     }
 
-    /// [Self::parsed_chunk], kept parsed for the relation lookups after it ([Self::relation_chunks]); the chunk's
-    /// verdict is asked on each read, as of a chunk a [ChunkCache](crate::ChunkCache) holds.
-    fn parsed_chunk_kept(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, Some(&self.relation_chunks))
+    /// [Self::parsed_chunk] with the track's directory `d`, kept parsed for the relation lookups after it
+    /// ([Self::relation_chunks]); the chunk's verdict is asked on each read, as of a chunk a
+    /// [ChunkCache](crate::ChunkCache) holds.
+    fn parsed_chunk_kept(&self, track: TrackId, c: &ChunkRef, d: &Directory) -> Result<ChunkParsed, StoreError> {
+        self.parsed_chunk_in(track, c, d, Some(&self.relation_chunks))
     }
 
     #[expect(clippy::type_complexity, reason = "the keep of relation lookups, named by its field")]
@@ -1195,18 +1196,21 @@ impl<P: PieceSources> ChainReader<P> {
         &self,
         track: TrackId,
         c: &ChunkRef,
+        d: &Directory,
         kept: Option<&Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>>,
     ) -> Result<ChunkParsed, StoreError> {
-        let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);
         let salvage = self.mode == ReadMode::Salvage;
         let key = (track, c.piece, c.offset);
         let keep = || kept.map(|k| k.lock().expect("no panic holds the chunks kept"));
+        let hit = std::cell::Cell::new(false);
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch = |copy| {
+            hit.set(false);
             match (copy, keep()) {
                 (Copy::Any, Some(mut k)) => {
                     if let Some(p) = k.get(&key) {
+                        hit.set(true);
                         return Ok(Fetched::Parsed(p));
                     }
                 }
@@ -1224,7 +1228,8 @@ impl<P: PieceSources> ChainReader<P> {
             false => check(&d.verdicts().cell(c.first_item)),
         };
         let read = read?;
-        if let Some(mut k) = keep() {
+        // a kept copy that read again is kept already, its use counted by the fetch
+        if let Some(mut k) = keep().filter(|_| !(hit.get() && read.is_ok())) {
             match &read {
                 Ok(good) => k.put(key, Arc::clone(&good.chunk), good.chunk.held_bytes()),
                 Err(_) => k.remove(&key),

@@ -208,7 +208,8 @@ impl Part<'_> {
         if column.len() as u64 != meta.count {
             return Err(bad());
         }
-        if column.suspect_items().next().is_some() {
+        // only a salvaged chunk holds suspect values
+        if !parsed.is_intact() && column.suspect_items().next().is_some() {
             return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
         }
         if self.known_bounds(i, k).is_none() {
@@ -497,9 +498,10 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         })
         .collect();
     let at = move |i: usize| refs.get(i).expect("a chunk of this part");
+    let dir = r.directory_kept(track);
     let fetch: FetchChunk<'_> = Box::new(move |i| {
         let c = at(i);
-        match r.parsed_chunk_kept(track, c)? {
+        match r.parsed_chunk_kept(track, c, &dir)? {
             ChunkParsed::Read(p) => Ok(p),
             ChunkParsed::Skip => Err(StoreError::Damaged(r.chunk_damage(c))),
             ChunkParsed::Stop(d) => Err(StoreError::Damaged(d)),
