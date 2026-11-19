@@ -24,17 +24,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Event row: the decoder gives labels only, asked where a label fits; colour categories come from flag bits (TL-43).
-- Event row on the store's overview segments: end blocks clipped, counted whole with "~"; unread flags hatched, "?" (TL-65).
+- Event row on the store's overview segments, blocks counted whole; unread flags hatched, "?" (TL-65).
 - `eventfull_benchmarks event-row` sweeps 1 to 50 000 items a point over 120 M frames (TL-65).
 - `RowDef` keeps an event row's group glyph (OQ1); struct literals need the field (API-2).
 - Event group heights rise every decade up to `CountScale` (S31, default 10^6); `RowDef::scale`, `EventRowInput::scale` added (TL-42).
+- Event groups never cross a cell of the item tree; `Mark::reach`, `Label::reach`, `GroupMark::over` added, `beyond` removed (TL-42).
 
 ### Fixed
 
 - The ruler's labelled level no longer flips while panning; it follows from the scale and the room (TL-64).
 - An event group's histogram bars use the fixed log scale of counts, so a pan never changes them (TL-42).
 - An event row past its read bound still marks its errors, from one summary per block of items (TL-42).
-- An event group cut by the row's edge merges whole, keeping its count, marked "~", while panning (TL-42).
+- Panning an event row never changes a group's count, flags, bars or label; cut groups count whole (TL-42).
+- Event glyphs and labels lie inside the row in the layout, cut at its edges as drawn (TL-42).
 - An event group counted from chunks no read checked is hatched and labelled "unchecked"; `Mark::unread`, `Checked` (TL-65).
 
 ## [0.12.31] - 2026-11-19

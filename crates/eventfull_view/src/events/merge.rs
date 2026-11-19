@@ -1,4 +1,7 @@
-//! The merge rule: segments into glyphs, one pass for normal items and one for errors.
+//! The merge rule: segments into glyphs, one pass for normal items and one for errors, never across a cell line.
+//!
+//! Every rule here is in ticks, against thresholds in points times the ticks of a point, so what merges and how it
+//! is drawn depends on the items and the scale alone, not on where the window starts.
 
 use std::ops::Range;
 
@@ -10,13 +13,14 @@ use super::{
     INSTANT_ERROR_HALF_PX, INSTANT_HALF_PX, MERGE_GAP_PX, MERGE_NARROW_PX, Mark, Severity, level,
 };
 
+/// A cell a segment belongs to that never merges: a segment read in only because it reaches into the cells read.
+pub(super) const ALONE: usize = usize::MAX;
+
 /// Segments merged into one glyph.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Merged {
-    a0: f64,
-    a1: f64,
-    start: i64,
-    end: i64,
+    pub(super) start: i64,
+    pub(super) end: i64,
     first: u64,
     past: u64,
     count: u64,
@@ -30,28 +34,36 @@ pub(super) struct Merged {
     /// The ordinal of an item alone.
     pub(super) single: Option<u64>,
     exact: bool,
-    /// Whether its count holds items outside the window: a whole block the store gave zoomed out.
-    beyond: bool,
     error: bool,
+    /// Its cell, [ALONE] for one that never merges.
+    pub(super) cell: usize,
+}
+
+/// Points as ticks: `px` times the ticks of a point.
+fn ticks(px: f64, tpp: f64) -> f64 {
+    px * tpp
+}
+
+/// A count of ticks, for comparing against [ticks].
+#[expect(clippy::cast_precision_loss, reason = "a span of ticks against a drawn scale")]
+fn span(a: i64, b: i64) -> f64 {
+    b.saturating_sub(a) as f64
 }
 
 impl Merged {
-    fn narrow(&self) -> bool {
-        self.single.is_none() || self.a1 - self.a0 < MERGE_NARROW_PX
+    fn narrow(&self, tpp: f64) -> bool {
+        self.single.is_none() || span(self.start, self.end) < ticks(MERGE_NARROW_PX, tpp)
     }
 
-    fn of(s: &Segment, at: usize, view: &View<'_>, error: bool) -> Merged {
-        let (a0, a1) = ((view.along)(s.start()), (view.along)(s.end()));
+    fn of(s: &Segment, at: usize, cell: usize, error: bool) -> Merged {
         let ords = s.ordinals();
         let single = match s {
             Segment::Single { ordinal, .. } => Some(*ordinal),
             Segment::Group { .. } | Segment::Entries { .. } => None,
         };
         Merged {
-            a0,
-            a1: a1.max(a0),
             start: s.start(),
-            end: s.end(),
+            end: s.end().max(s.start()),
             first: ords.start,
             past: ords.end,
             // an error mark counts the errors it knows: none of a store group's, whose items the normal pass counts
@@ -66,18 +78,19 @@ impl Merged {
             single,
             // a store group holding an error also holds normal items: its errors are not counted
             exact: !(error && single.is_none()),
-            // items starting past the window, or a group's items starting before it, which do not all reach in
-            beyond: single.is_none() && (ords.end > view.ordinals.end || ords.start < view.ordinals.start),
             error,
+            cell,
         }
     }
 
-    /// Takes `n` in when the gap to it is under [MERGE_GAP_PX] and one of the two is narrow.
-    fn absorb(&mut self, n: &Merged) -> bool {
-        if n.a0 - self.a1 >= MERGE_GAP_PX || !(self.narrow() || n.narrow()) {
+    /// Takes `n` in when both lie in one cell, the gap to it is under [MERGE_GAP_PX] and one of the two is narrow.
+    fn absorb(&mut self, n: &Merged, tpp: f64) -> bool {
+        if self.cell == ALONE || n.cell != self.cell {
             return false;
         }
-        self.a1 = self.a1.max(n.a1);
+        if span(self.end, n.start) >= ticks(MERGE_GAP_PX, tpp) || !(self.narrow(tpp) || n.narrow(tpp)) {
+            return false;
+        }
         self.start = self.start.min(n.start);
         self.end = self.end.max(n.end);
         self.first = self.first.min(n.first);
@@ -89,7 +102,6 @@ impl Merged {
         self.leaves.end = n.leaves.end;
         self.single = None;
         self.exact &= n.exact;
-        self.beyond |= n.beyond;
         true
     }
 }
@@ -106,100 +118,54 @@ pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
     s.flags().is_some_and(|f| f & masks.error != 0)
 }
 
-/// Where a row's segments are drawn, and which items start in its window.
-pub(super) struct View<'a> {
-    /// A tick along the axis, clamped to the row.
-    pub along: &'a dyn Fn(i64) -> f64,
-    /// The ordinals of the items starting in the range read.
-    pub ordinals: Range<u64>,
-}
-
-/// The segments of a row merged in two passes, normal items and errors, each in along order; segments from
-/// `errors_only` on go to the errors' pass alone.
-pub(super) fn passes(leaves: &[Segment], errors_only: usize, view: &View<'_>, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
+/// The segments of a row merged in two passes, normal items and errors, each in along order; `cells[i]` is the cell
+/// of `leaves[i]`, and segments from `errors_only` on go to the errors' pass alone. `tpp` is the ticks of a point.
+pub(super) fn passes(leaves: &[Segment], cells: &[usize], errors_only: usize, tpp: f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
     let mut normal: Vec<Merged> = Vec::new();
     let mut errors: Vec<Merged> = Vec::new();
     let push = |pass: &mut Vec<Merged>, m: Merged| {
-        if !pass.last_mut().is_some_and(|l| l.absorb(&m)) {
+        if !pass.last_mut().is_some_and(|l| l.absorb(&m, tpp)) {
             pass.push(m);
         }
     };
     for (at, s) in leaves.iter().enumerate() {
+        let cell = cells.get(at).copied().unwrap_or(ALONE);
         if error(s, masks) {
-            push(&mut errors, Merged::of(s, at, view, true));
+            push(&mut errors, Merged::of(s, at, cell, true));
         }
         if at < errors_only && self::normal(s, masks) {
-            push(&mut normal, Merged::of(s, at, view, false));
+            push(&mut normal, Merged::of(s, at, cell, false));
         }
     }
     (normal, errors)
 }
 
-/// The groups of `pass` the read's ends cut, `ends` along: one drawn within [MERGE_GAP_PX] of an end, where an item
-/// past it could merge in, unless it holds the track's first or last item (`items`). A row reads
-/// [READ_MARGIN_PX](super::READ_MARGIN_PX) past its edges, so only a group longer than that is cut. Each counts the
-/// whole aligned block of ordinals its cut end lies in, marked beyond the window, so a pan moving items across the
-/// end leaves its count until the cut end crosses into the next block. A block is the power of two at or above the
-/// group's count, clipped to the track; a group already counted whole (a store block zoomed out) stays.
-pub(super) fn whole_at_edges(pass: &mut [Merged], ends: (f64, f64), items: &Range<u64>) {
-    let last = pass.len().saturating_sub(1);
-    for i in std::iter::once(0).chain((last > 0).then_some(last)) {
-        let Some(m) = pass.get_mut(i) else { continue };
-        if m.single.is_some() || m.beyond {
-            continue;
-        }
-        let drawn = m.a1.max(m.a0 + GROUP_MIN_PX);
-        let left = i == 0 && m.a0 < ends.0 + MERGE_GAP_PX && m.first > items.start;
-        let right = i == last && drawn > ends.1 - MERGE_GAP_PX && m.past < items.end;
-        if !(left || right) {
-            continue;
-        }
-        let s = (m.past - m.first).max(1).next_power_of_two();
-        if left {
-            m.first = (m.first / s * s).max(items.start);
-        }
-        if right {
-            m.past = m.past.div_ceil(s).saturating_mul(s).min(items.end);
-        }
-        m.count = m.past - m.first;
-        m.beyond = true;
-    }
-}
-
-/// `pass` held to a row `len` long: what the read past its edges merged and lies wholly outside the row and the
-/// `window` ordinals (the items starting in its ticks, rounded outward) goes; a group reaching past an edge is drawn
-/// to it, its count holding items outside the window, marked beyond it. An item alone reaching in is drawn from the
-/// edge, as ever.
-pub(super) fn clip(pass: &mut Vec<Merged>, len: f64, window: &Range<u64>) {
-    pass.retain(|m| (m.a1 >= 0.0 && m.a0 <= len) || (m.first < window.end && m.past > window.start));
-    for m in pass.iter_mut() {
-        if m.single.is_none() && (m.first < window.start || m.past > window.end) {
-            m.beyond = true;
-        }
-        m.a0 = m.a0.clamp(0.0, len);
-        m.a1 = m.a1.clamp(m.a0, len);
-    }
-}
-
-/// The glyph of `m`.
-pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) -> Mark {
+/// The glyph of `m`, laid out whole along the axis by `along` (past the row's edges too), then held to a row `len`
+/// long: the glyph's size and shape come from its ticks and `tpp`, the ticks of a point, before it is held.
+pub(super) fn mark(
+    m: &Merged,
+    category: Option<u8>,
+    input: &EventRowInput<'_>,
+    (along, len, tpp): (&dyn Fn(i64) -> f64, f64, f64),
+) -> Mark {
     // a normal glyph holding an error is drawn with the error's own mark on top of it
     let severity = if m.error {
         Severity::Error
     } else {
         input.flags.masks().severity(m.flags & !input.flags.masks().error)
     };
-    let (along0, along1, glyph) = if m.single.is_some() {
-        if m.a1 - m.a0 < INSTANT_BELOW_PX {
+    let (a0, a1) = (along(m.start), along(m.end));
+    let width = span(m.start, m.end);
+    let (reach0, reach1, glyph) = if m.single.is_some() {
+        if width < ticks(INSTANT_BELOW_PX, tpp) {
             let half_px = if m.error { INSTANT_ERROR_HALF_PX } else { INSTANT_HALF_PX };
-            let mid = (m.a0 + m.a1) / 2.0;
+            let mid = (a0 + a1) / 2.0;
             (mid - half_px, mid + half_px, Glyph::Instant { half_px })
         } else {
-            (m.a0, m.a1, Glyph::Span)
+            (a0, a1, Glyph::Span)
         }
     } else {
-        let w = (m.a1 - m.a0).max(GROUP_MIN_PX);
-        let shape = if w < HISTOGRAM_MIN_PX {
+        let shape = if width < ticks(HISTOGRAM_MIN_PX, tpp) {
             GroupShape::Solid
         } else {
             match input.glyph {
@@ -211,15 +177,17 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
         let g = GroupMark {
             shape,
             level: level(m.count, input.scale),
+            over: m.count > input.scale.full_count(),
             bins: Vec::new(),
+            bins_from: a0,
             exact: m.exact,
-            beyond: m.beyond,
         };
-        (m.a0, m.a0 + w, Glyph::Group(g))
+        (a0, a1.max(a0 + GROUP_MIN_PX), Glyph::Group(g))
     };
     Mark {
-        along0,
-        along1,
+        along0: reach0.clamp(0.0, len),
+        along1: reach1.clamp(0.0, len),
+        reach: (reach0, reach1),
         start: Tick(m.start),
         end: Tick(m.end),
         ordinals: m.first..m.past,
@@ -237,7 +205,7 @@ pub(super) fn mark(m: &Merged, category: Option<u8>, input: &EventRowInput<'_>) 
 mod tests {
     use eventfull_store::Segment;
 
-    use super::{View, passes};
+    use super::{ALONE, passes};
     use crate::events::FlagMasks;
 
     const MASKS: FlagMasks = FlagMasks { error: 1, warning: 2 };
@@ -259,10 +227,7 @@ mod tests {
             Segment::Entries { first: 10, past: 20, count: 10, start: 10, end: 19, unread: 1 },
             Segment::Single { ordinal: 20, start: 100, end: 100, flags: 0 },
         ];
-        #[expect(clippy::cast_precision_loss, reason = "small test ticks")]
-        let along = |t: i64| t as f64;
-        let view = View { along: &along, ordinals: 0..21 };
-        let (normal, errors) = passes(&leaves, leaves.len(), &view, MASKS);
+        let (normal, errors) = passes(&leaves, &[0, 0, 0], leaves.len(), 1.0, MASKS);
         assert_eq!(normal.len(), 2, "{normal:?}");
         let joined = normal.first().expect("the merged groups");
         assert_eq!(joined.leaves, 0..2, "{joined:?}");
@@ -272,38 +237,16 @@ mod tests {
         assert!(errors.iter().all(|m| m.leaves == (0..1)), "{errors:?}");
     }
 
-    /// A group holding items that start outside the window is marked beyond it; an item alone reaching in is not.
+    /// Neighbours that would merge stay apart across a cell line, and a segment that only reaches in never merges.
     #[test]
-    fn a_group_past_the_window_is_marked() {
-        let leaves = [
-            Segment::Single { ordinal: 3, start: 0, end: 50, flags: 0 },
-            Segment::Group {
-                first: 4,
-                past: 30,
-                count: 26,
-                start: 40,
-                end: 60,
-                flags: 0,
-                unread: 0,
-            },
-            Segment::Group {
-                first: 100,
-                past: 140,
-                count: 40,
-                start: 200,
-                end: 400,
-                flags: 0,
-                unread: 0,
-            },
-        ];
-        #[expect(clippy::cast_precision_loss, reason = "small test ticks")]
-        let along = |t: i64| t as f64;
-        let view = View { along: &along, ordinals: 10..120 };
-        let (normal, _) = passes(&leaves, leaves.len(), &view, MASKS);
-        let beyond: Vec<bool> = normal.iter().map(|m| m.beyond).collect();
-        assert_eq!(beyond, [true, true], "{normal:?}");
-        let inside = View { along: &along, ordinals: 3..140 };
-        let (normal, _) = passes(&leaves, leaves.len(), &inside, MASKS);
-        assert!(normal.iter().all(|m| !m.beyond), "{normal:?}");
+    fn nothing_merges_across_a_cell_line() {
+        let one = |ordinal: u64, start: i64| Segment::Single { ordinal, start, end: start, flags: 0 };
+        let leaves = [one(0, 0), one(1, 1), one(2, 2), one(3, 3)];
+        let (normal, _) = passes(&leaves, &[0, 0, 1, 1], leaves.len(), 1.0, MASKS);
+        let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
+        assert_eq!(parts, [0..2, 2..4], "{normal:?}");
+        let (normal, _) = passes(&leaves, &[ALONE, 0, 0, 0], leaves.len(), 1.0, MASKS);
+        let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
+        assert_eq!(parts, [0..1, 1..4], "{normal:?}");
     }
 }

@@ -125,14 +125,9 @@ fn count_label_texts() {
     assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
     assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
     assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
-    assert_eq!(group_texts(23_430, false, Checked::Read), count_texts(23_430), "a count of the window");
+    assert_eq!(group_texts(23_430, Checked::Read), count_texts(23_430), "a whole group's count");
     assert_eq!(
-        group_texts(290_857, true, Checked::Read),
-        ["~×290\u{202F}857", "~290\u{202F}857", "~291k"],
-        "a whole block reaching past the window"
-    );
-    assert_eq!(
-        group_texts(4_096, false, Checked::FlagsUnread),
+        group_texts(4_096, Checked::FlagsUnread),
         [
             "×4\u{202F}096 \u{b7} flags unread",
             "×4\u{202F}096 ?",
@@ -143,7 +138,7 @@ fn count_label_texts() {
         "a chunk whose flags were not read"
     );
     assert_eq!(
-        group_texts(4_096, false, Checked::Unchecked),
+        group_texts(4_096, Checked::Unchecked),
         [
             "×4\u{202F}096 \u{b7} unchecked",
             "×4\u{202F}096 ?",
@@ -155,7 +150,7 @@ fn count_label_texts() {
     );
 }
 
-/// Frame 2, zoom 1, 2 min visible: the two busy stretches as two groups with warnings ORed in, the 35 heartbeats
+/// Frame 2, zoom 1, 2 min visible: the two busy stretches as groups of the cell grid, warnings ORed in, the 35 heartbeats
 /// as diamonds, every frame counted in them; the CRC error and the three form errors each marked on their pixel,
 /// named by their flag bits, "CRC" and "form", without a count at 90 ms a point.
 #[test]
@@ -165,13 +160,25 @@ fn frame2_zoom1_whole_run() {
     let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &can());
     let (normal, errors) = r.marks.split_at(r.errors_from);
     let groups: Vec<_> = normal.iter().filter(|m| matches!(m.glyph, Glyph::Group(_))).collect();
-    assert_eq!(groups.len(), 2, "{}", show(&r));
+    // the two busy stretches, each cut into the aligned blocks of the cell grid ([events::CELL_PX] wide at most)
+    let counts: Vec<u64> = groups.iter().map(|g| g.count).collect();
+    assert_eq!(counts, [8192, 8192, 8192, 2048, 548, 1465, 4096, 16_384, 16_384, 18_135], "{}", show(&r));
     assert!(groups.iter().all(|g| g.severity == Severity::Warning), "{}", show(&r));
     assert_eq!(normal.iter().filter(|m| matches!(m.glyph, Glyph::Instant { .. })).count(), 35, "{}", show(&r));
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), run.len());
     assert_eq!(errors.len(), 2, "{}", show(&r));
     let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(all, ["×27\u{202F}172", "×56\u{202F}464", "CRC", "form"], "{}", show(&r));
+    let want = [
+        "×8\u{202F}192",
+        "×8\u{202F}192",
+        "×8\u{202F}192",
+        "×16\u{202F}384",
+        "×16\u{202F}384",
+        "×18\u{202F}135",
+        "CRC",
+        "form",
+    ];
+    assert_eq!(all, want, "{}", show(&r));
     assert!(r.truncated_at.is_none());
 }
 
@@ -183,7 +190,8 @@ fn frame2_zooms_around_the_error() {
     let te = crc_s();
     let zooms: [(f64, f64, &[&str]); 4] = [
         (-1.0, 2.0, &["3", "4", "×15", "×7", "×9", "9", "4", "×9", "×6", "7", "×7", "5", "11", "!"]),
-        (-0.05, 0.1, &["~×9", "×5", "10", "8", "×5", "×10", "×12", "×10", "×9", "!"]),
+        // the group the left edge cuts has its label at its own start, out of view
+        (-0.05, 0.1, &["×5", "10", "8", "×5", "×10", "×12", "×10", "×9", "!"]),
         (-0.0025, 0.006, &["7DF", "0C4", "7DF", "301", "CRC"]),
         (
             -0.0006,
@@ -374,13 +382,47 @@ fn a_dense_group_of_short_spans_keeps_its_histogram() {
 fn the_cost_follows_the_pixels() {
     let spans: Vec<(i64, i64, u32)> = (0..200_000).map(|i| (i * 5, i * 5 + px(20.0), 0)).collect();
     let r = khz_row(&spans, GroupGlyph::Histogram);
-    assert!(r.segments_read <= 8000, "{}", r.segments_read);
+    let bound = 8000 + 2 * events::EDGE_SEGMENTS_MAX;
+    assert!(r.segments_read <= bound, "{}", r.segments_read);
     assert!(r.truncated_at.is_some_and(|a| a < 1000.0), "{:?}", r.truncated_at);
     let dense: Vec<(i64, i64, u32)> = (0..1_000_000).map(|i| (i, i, u32::from(i % 50_000 == 7) * 2)).collect();
     let r = khz_row(&dense, GroupGlyph::Histogram);
-    assert!(r.segments_read <= 8000, "{}", r.segments_read);
+    assert!(r.segments_read <= bound, "{}", r.segments_read);
     assert_eq!(r.truncated_at, None);
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), 1_000_000);
+}
+
+/// Every item of `reads` starting in ticks `window` (both ends in) is in a glyph of `r` and none is counted twice: the normal
+/// glyphs' ordinals never overlap, and the counts add up to at most the items the glyphs hold.
+fn counted_once(r: &EventRow, reads: &eventfull_store::EventReads<'_>, window: std::ops::Range<i64>, at: &str) {
+    let normal = r.marks.get(..r.errors_from).unwrap_or_default();
+    for w in normal.windows(2) {
+        if let [p, q] = w {
+            assert!(p.ordinals.end <= q.ordinals.start, "{at}: glyphs overlap: {p:?} {q:?}");
+        }
+    }
+    // the items in some glyph, each counted once: by its normal glyph, or by its error's own mark where the error
+    // was read alone
+    let mut spans: Vec<std::ops::Range<u64>> = r.marks.iter().map(|m| m.ordinals.clone()).collect();
+    spans.sort_by_key(|o| o.start);
+    let mut union = 0;
+    let mut reach = 0;
+    for o in spans {
+        let from = o.start.max(reach);
+        union += o.end.saturating_sub(from);
+        reach = reach.max(o.end);
+    }
+    // an error alone in the part of a group past the edge is not drawn, its mark outside the row
+    let counted: u64 = r.marks.iter().map(|m| m.count).sum();
+    assert!(counted <= union, "{at}: no item counted twice: {counted} of {union}");
+    let (o_lo, o_hi) = (
+        reads.lower_bound(window.start).expect("a bound"),
+        reads.lower_bound(window.end.saturating_add(1)).expect("a bound"),
+    );
+    for o in o_lo..o_hi {
+        let held = |m: &&Mark| m.ordinals.contains(&o);
+        assert!(r.marks.iter().any(|m| held(&m)), "{at}: item {o} in no glyph");
+    }
 }
 
 /// Over random windows on four clocks, both orientations and several row sizes: every item counted once, errors
@@ -437,48 +479,13 @@ fn rows_hold_their_rules_over_random_windows() {
             let a = axis(run.clock(), start, span, len);
             let r = row(&run, &a, o, across, glyph, &plain());
             let at = format!("{per_s} Hz, {start} s + {span} s over {len:.0} x {across:.0} {o:?}");
-            assert!(r.segments_read as f64 <= (len * SEGMENTS_PER_PX_MAX).ceil(), "{at}");
+            let bound = (len * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * events::EDGE_SEGMENTS_MAX;
+            assert!(r.segments_read <= bound, "{at}");
             if r.truncated_at.is_none() {
                 let anchor = a.anchor();
-                let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Floor).expect("a tick");
-                let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Ceil).expect("a tick");
-                let range = eventfull_time::TickSpan::new(lo, hi).expect("a span");
-                let mut segs: Vec<std::ops::Range<u64>> =
-                    reads.segments(range, 0).expect("segments").map(|s| s.expect("a segment").ordinals()).collect();
-                let want: u64 = segs.iter().map(|o| o.end - o.start).sum();
-                segs.sort_by_key(|o| o.start);
-                // a group the edge cuts counts its items past the edge too: at least the items the window holds of
-                // it; the rest add up exactly
-                let held = |m: &Mark| -> u64 {
-                    let from = segs.partition_point(|o| o.end <= m.ordinals.start);
-                    let rest = segs.get(from..).unwrap_or_default();
-                    rest.iter()
-                        .take_while(|o| o.start < m.ordinals.end)
-                        .map(|o| o.end.min(m.ordinals.end) - o.start.max(m.ordinals.start))
-                        .sum()
-                };
-                let (normal, errors) = r.marks.split_at(r.errors_from);
-                for m in normal.iter().filter(|m| is_beyond(m)) {
-                    // its errors alone are counted by their own marks
-                    let inside = |e: &&Mark| e.ordinals.start >= m.ordinals.start && e.ordinals.end <= m.ordinals.end;
-                    let errs: u64 = errors.iter().filter(inside).map(|e| e.count).sum();
-                    assert!(m.count + errs >= held(m), "{at}: a group past the edge counts its items in the window: {m:?}");
-                }
-                if !r.marks.iter().any(is_beyond) {
-                    let dbg: Vec<_> = r
-                        .marks
-                        .iter()
-                        .filter(|m| m.along0 < 3.0 || m.along1 > len - 3.0)
-                        .map(|m| (m.ordinals.clone(), m.count, m.along0, m.along1, m.start.0, m.end.0))
-                        .collect();
-                    assert_eq!(
-                        r.marks.iter().map(|m| m.count).sum::<u64>(),
-                        want,
-                        "{at}: {dbg:?} {:?} {:?} {range:?}",
-                        segs.first(),
-                        segs.last()
-                    );
-                }
+                let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Ceil).expect("a tick");
+                let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Floor).expect("a tick");
+                counted_once(&r, &reads, lo.0..hi.0, &at);
             }
             let (normal, errors) = r.marks.split_at(r.errors_from);
             assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
@@ -490,7 +497,9 @@ fn rows_hold_their_rules_over_random_windows() {
             }
             let mut boxes: Vec<_> = r.labels.iter().collect();
             for l in &boxes {
-                assert!(l.along0 >= EDGE_PAD_PX && l.along1 <= len - EDGE_PAD_PX, "{at}: {l:?}");
+                // along, a label is anchored to its glyph and cut by the row's ends as the glyph is
+                assert!(l.along0 >= 0.0 && l.along1 <= len && l.along0 < l.along1, "{at}: held to the row: {l:?}");
+                assert!(l.reach.0 <= l.along0 && l.reach.1 >= l.along1, "{at}: {l:?}");
                 assert!(l.across0 >= EDGE_PAD_PX && l.across1 <= across - EDGE_PAD_PX, "{at}: {l:?}");
             }
             boxes.sort_by(|p, q| p.along0.total_cmp(&q.along0));
@@ -609,22 +618,19 @@ fn an_error_past_the_read_bound_is_marked() {
     assert!(r.labels.iter().any(|l| l.severity == Severity::Error && l.text.contains("fault")), "{}", show(&r));
 }
 
-/// Zoomed out, the store gives whole blocks of [LEAF_ITEMS] or more, the first and the last reaching past the window:
-/// the row clips them to its length and counts each block whole, so the counts never drop an item that starts in view,
-/// and a group counting items outside the window says so: "~".
-/// Over random pans and zooms of a busy bus of [BUSY_ITEMS] frames, from one leaf block a point to a few hundred
-/// items a point.
+/// Every glyph is held to the row in the layout itself, a group's least width and an instant's diamond included,
+/// while its reach is the whole glyph; over random pans and zooms of a busy bus of [BUSY_ITEMS] frames, from items
+/// alone to a few hundred items a point, each item starting in view is counted once in a whole group.
 #[test]
-fn zoomed_out_end_blocks_are_clipped_and_counted_whole() {
+fn every_glyph_is_held_to_the_row() {
     let run = busy();
     let reads = run.reads().expect("reads");
-    let end_s = reads.get(run.len() - 1).expect("a read").expect("the last item").start as f64 / 1e9;
+    let (t0, t1) = extent(run);
     let flags = can();
     let mut rng = eventfull_datagen::Rng::new(8);
-    let mut marked = 0;
     for k in 0..60 {
-        let span = end_s * (0.05 + 0.95 * rng.unit());
-        let start = rng.unit() * (end_s - span);
+        let span = (t1 - t0) * 10f64.powf(-5.0 * rng.unit());
+        let start = t0 + rng.unit() * (t1 - t0 - span);
         let len = 150.0 + 1000.0 * rng.unit();
         let o = if k % 2 == 0 {
             Orientation::Horizontal
@@ -634,48 +640,18 @@ fn zoomed_out_end_blocks_are_clipped_and_counted_whole() {
         let a = axis(run.clock(), start, span, len);
         let r = row(run, &a, o, ROW_PX, GroupGlyph::Histogram, &flags);
         let at = format!("{start} s + {span} s over {len:.0} {o:?}");
-        for m in r.marks.iter().filter(|m| matches!(m.glyph, Glyph::Group(_) | Glyph::Span)) {
-            assert!(m.along0 >= 0.0, "{at}: {m:?}");
-            assert!(m.along1 <= len.max(m.along0 + events::GROUP_MIN_PX), "{at}: {m:?}");
+        for m in &r.marks {
+            assert!(m.along0 >= 0.0 && m.along1 <= len, "{at}: held to the row: {m:?}");
+            assert!(m.reach.0 <= m.along0 && m.reach.1 >= m.along1, "{at}: the reach holds the glyph: {m:?}");
+            assert!(m.reach.1 >= 0.0 && m.reach.0 <= len, "{at}: in the row: {m:?}");
         }
         let anchor = a.anchor();
-        let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Floor).expect("a tick");
-        let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Ceil).expect("a tick");
-        let range = eventfull_time::TickSpan::new(lo, hi).expect("a span");
-        let starting = reads.lower_bound(hi.0 + 1).expect("a bound") - reads.lower_bound(lo.0).expect("a bound");
-        let reaching = reads
-            .segments(range, 0)
-            .expect("segments")
-            .map(|s| s.expect("a segment"))
-            .filter(|s| s.start() < lo.0)
-            .count();
-        let counted: u64 = r.marks.iter().map(|m| m.count).sum();
-        let (first, past) = (reads.lower_bound(lo.0).expect("a bound"), reads.lower_bound(hi.0 + 1).expect("a bound"));
-        for m in &r.marks {
-            let Glyph::Group(g) = &m.glyph else { continue };
-            // an item alone before the window reaches into it; one starting after the window is outside it
-            if m.severity != Severity::Error
-                && (m.ordinals.end > past || m.count > m.ordinals.end.min(past) - m.ordinals.start.max(first) + reaching as u64)
-            {
-                assert!(g.beyond, "{at}: a group past the window: {m:?}");
-            }
-        }
-        // a group counted whole past the window is never labelled with a bare count
-        for m in r.marks.iter().filter(|m| matches!(&m.glyph, Glyph::Group(g) if g.beyond)) {
-            let bare: Vec<String> = count_texts(m.count).into_iter().filter(|t| !t.starts_with('~')).collect();
-            assert!(!r.labels.iter().any(|l| bare.contains(&l.text)), "{at}: {m:?}");
-            let texts = group_texts(m.count, true, m.checked());
-            marked += r.labels.iter().filter(|l| texts.contains(&l.text)).count();
-        }
-        assert!(counted >= starting, "{at}: {counted} counted, {starting} start in view");
-        if counted > starting + reaching as u64 {
-            assert!(
-                r.marks.iter().any(|m| matches!(&m.glyph, Glyph::Group(g) if g.beyond)),
-                "{at}: {counted} counted, {starting} start in view"
-            );
+        let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Ceil).expect("a tick");
+        let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Floor).expect("a tick");
+        if r.truncated_at.is_none() {
+            counted_once(&r, &reads, lo.0..hi.0, &at);
         }
     }
-    assert!(marked > 0, "some whole end block labelled");
 }
 
 /// Frames of the busy bus [busy] writes.
@@ -688,9 +664,10 @@ fn busy() -> &'static EventsRun {
     RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), BUSY_ITEMS).expect("the busy run"))
 }
 
-/// Whether `m` is a group counted past the window.
-fn is_beyond(m: &Mark) -> bool {
-    matches!(&m.glyph, Glyph::Group(g) if g.beyond)
+/// A busy bus with an error in 500 frames, in bursts of 200 every 10 ms.
+fn busy_errors() -> &'static EventsRun {
+    static RUN: OnceLock<EventsRun> = OnceLock::new();
+    RUN.get_or_init(|| eventfull_samples::can::busy_run(3, (0.01, 200.0, 0.002), 400_000).expect("the busy run"))
 }
 
 /// The first and last seconds of `run`'s items.
@@ -699,55 +676,72 @@ fn extent(run: &EventsRun) -> (f64, f64) {
     (a as f64 / 1e9, b as f64 / 1e9)
 }
 
-/// The groups of `r` at the row's edges, where an item past the edge could merge in, but for one holding the track's
-/// first or last item (`items`): their side, ordinals, count and whether they are marked as reaching past the window.
-fn edge_groups(r: &EventRow, len: f64, items: &std::ops::Range<u64>) -> Vec<(bool, std::ops::Range<u64>, u64, bool)> {
-    let normal = r.marks.get(..r.errors_from).unwrap_or_default();
-    let at = |left: bool, m: &Mark| match &m.glyph {
-        Glyph::Group(g)
-            if !(left && m.ordinals.start == items.start && !g.beyond) && !(!left && m.ordinals.end == items.end && !g.beyond) =>
-        {
-            Some((left, m.ordinals.clone(), m.count, g.beyond))
-        }
-        _ => None,
-    };
-    let left = normal.first().filter(|m| m.along0 < events::MERGE_GAP_PX).and_then(|m| at(true, m));
-    let right = normal.last().filter(|m| m.along1 > len - events::MERGE_GAP_PX).and_then(|m| at(false, m));
-    left.into_iter().chain(right).collect()
+/// What a glyph shows, by its ordinals and its pass (severity, shape): its count and flags, and its label's text if
+/// it has one.
+type Seen = (std::ops::Range<u64>, u64, u32, String, Option<String>);
+
+fn seen(r: &EventRow) -> Vec<Seen> {
+    r.marks
+        .iter()
+        .map(|m| {
+            // what the reader has checked changes as reads check chunks, a pan's among them: a glyph known as
+            // checked differs from the same unchecked
+            let shape = match &m.glyph {
+                Glyph::Group(g) => format!("{:?} {:?} {:?}", m.severity, g.shape, m.checked()),
+                g => format!("{:?} {g:?} {:?}", m.severity, m.checked()),
+            };
+            let label = r
+                .labels
+                .iter()
+                .find(|l| l.ordinals == m.ordinals && l.severity == m.severity)
+                .map(|l| l.text.clone());
+            (m.ordinals.clone(), m.count, m.flags, shape, label)
+        })
+        .collect()
 }
 
-/// A group the row's edge cuts counts the whole aligned block of ordinals its cut end lies in, marked "~": its count
-/// holds while a pan moves items across the edge, changing only where the cut end crosses into the next block
-/// (frame 2's whole run, where each one-point step moved about 120 items across; a busy bus at 1.68 s).
+/// The owner's rule: panning never changes what is shown of the same items. At scales from three times a run's
+/// length to a few items, one-point pans over three screens of frame 2 and two busy buses: every glyph in both rows
+/// has the same ordinals, count, flags and shape, and the same label where both rows draw one; a group the edge cuts
+/// counts the whole group, the cells at the edges read whole.
 #[test]
-fn a_group_cut_by_the_edge_keeps_its_count_while_panning() {
+fn a_pan_never_changes_a_glyph_or_its_label() {
     let flags = can();
-    let len = PANEL_PX;
-    for (name, run, span) in [("frame 2", frame2(), None), ("busy", busy(), Some(1.68))] {
+    let len = 400.0;
+    let mut rng = eventfull_datagen::Rng::new(19);
+    let mut total_labelled = 0;
+    for (name, run) in [("frame 2", frame2()), ("busy", busy()), ("busy with errors", busy_errors())] {
         let (t0, t1) = extent(run);
-        let span = span.unwrap_or(t1 - t0);
-        let base = t0 + (t1 - t0) * 0.37 - span / 2.0;
-        let (mut steps, mut changed, mut seen) = (0, 0, 0);
-        let mut prev: Vec<(bool, std::ops::Range<u64>, u64, bool)> = Vec::new();
-        for k in 0..100 {
-            let a = axis(run.clock(), base + f64::from(k) * span / len, span, len);
-            let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags);
-            let reads = run.reads().expect("reads");
-            let items = reads.first_ordinal().unwrap_or(0)..reads.end_ordinal();
-            let cur = edge_groups(&r, len, &items);
-            for g in &cur {
-                seen += 1;
-                assert!(!g.3 || g.2 == g.1.end - g.1.start, "{name}, step {k}: one past the edge counts its ordinals: {g:?}");
-                if let Some(p) = prev.iter().find(|p| p.0 == g.0) {
-                    steps += 1;
-                    changed += usize::from(p.2 != g.2);
+        // three times the run, the run, a tenth and a hundredth about 37 % in, then random scales and places
+        let fixed = [3.0, 1.0, 0.1, 0.01].map(|f| ((t1 - t0) * f, 0.37));
+        let random: Vec<(f64, f64)> = (0..3).map(|_| ((t1 - t0) * 3.0 * 10f64.powf(-6.0 * rng.unit()), rng.unit())).collect();
+        for (span, at) in fixed.into_iter().chain(random) {
+            let base = t0 + at * (t1 - t0) - span / 2.0;
+            let mut prev: Option<Vec<Seen>> = None;
+            let (mut compared, mut labelled) = (0, 0);
+            for k in 0..(3 * len as usize) {
+                let a = axis(run.clock(), base + k as f64 * span / len, span, len);
+                let cur = seen(&row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags));
+                if let Some(p) = &prev {
+                    for g in &cur {
+                        let Some(q) = p.iter().find(|q| q.0 == g.0 && q.3 == g.3) else {
+                            continue;
+                        };
+                        compared += 1;
+                        assert_eq!((&g.0, g.1, g.2), (&q.0, q.1, q.2), "{name}, span {span} s, step {k}");
+                        if let (Some(x), Some(y)) = (&g.4, &q.4) {
+                            labelled += 1;
+                            assert_eq!(x, y, "{name}, span {span} s, step {k}: {:?}", g.0);
+                        }
+                    }
                 }
+                prev = Some(cur);
             }
-            prev = cur;
+            assert!(compared > 0, "{name}, span {span} s: glyphs in view");
+            total_labelled += labelled;
         }
-        assert!(seen >= 100, "{name}: edge groups on most steps, {seen}");
-        assert!(changed * 8 <= steps, "{name}: an edge count changed on {changed} of {steps} steps");
     }
+    assert!(total_labelled > 1000, "labels compared: {total_labelled}");
 }
 
 /// A group's height rises at every decade of its count, from one item at [events::LEVEL_MIN] to the scale's full
@@ -770,36 +764,101 @@ fn group_heights_rise_at_every_decade() {
     }
 }
 
-/// Zoomed out on a reader that has read nothing, the store counts whole blocks from its item tree without checking
-/// their chunks: such a group says so, drawn as unknown and labelled "unchecked" or "?", never as a verified count.
+/// A glyph counted from chunks no read has checked says so: on a reader that has read nothing, in both orientations,
+/// every mark the store's segments call unread is drawn as unknown and labelled "unchecked" or "?", never with a
+/// bare count. The sums store checks a chunk's sums as it reads them, so an overview leaves few chunks unread: the
+/// mapping itself is pinned on a mark made by hand.
 #[test]
 fn a_count_from_unchecked_chunks_is_marked() {
     let run = busy();
     let (t0, t1) = extent(run);
-    let reader = run.reopen().expect("a new reader");
-    let reads = reader.event_reads(run.track()).expect("reads");
-    let a = axis(run.clock(), t0, t1 - t0, PANEL_PX);
     let flags = can();
     let look = |_: u64, _: u32| Vec::new();
-    let input = EventRowInput {
-        axis: &a,
-        clock: run.clock(),
-        orientation: Orientation::Horizontal,
-        across_px: ROW_PX,
-        flags: &flags,
-        glyph: GroupGlyph::Histogram,
-        scale: CountScale::default(),
-        labels: true,
-        width: &width,
-        line_px: LINE_PX,
-        look: &look,
-    };
-    let r = events::layout(&reads, &input).expect("a row");
-    let unchecked: Vec<&Mark> = r.marks.iter().filter(|m| m.unread > 0).collect();
-    assert!(!unchecked.is_empty(), "the whole run on a new reader is counted from its tree:\n{}", show(&r));
-    for m in &unchecked {
-        assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{m:?}");
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let reader = run.reopen().expect("a new reader");
+        let reads = reader.event_reads(run.track()).expect("reads");
+        let a = axis(run.clock(), t0, t1 - t0, PANEL_PX);
+        let input = EventRowInput {
+            axis: &a,
+            clock: run.clock(),
+            orientation: o,
+            across_px: ROW_PX,
+            flags: &flags,
+            glyph: GroupGlyph::Histogram,
+            scale: CountScale::default(),
+            labels: true,
+            width: &width,
+            line_px: LINE_PX,
+            look: &look,
+        };
+        let r = events::layout(&reads, &input).expect("a row");
+        for m in r.marks.iter().filter(|m| m.unread > 0) {
+            assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{o:?}: {m:?}");
+            let bare = count_texts(m.count);
+            let named = r.labels.iter().filter(|l| l.ordinals == m.ordinals);
+            assert!(named.clone().all(|l| !bare.contains(&l.text)), "{o:?}: {m:?}");
+        }
     }
-    let labelled: Vec<&str> = r.labels.iter().filter(|l| l.kind == LabelKind::Count).map(|l| l.text.as_str()).collect();
-    assert!(labelled.iter().any(|t| t.ends_with('?') || t.ends_with("unchecked")), "{labelled:?}");
+    let mark = |unread: u32, flags_known: bool| Mark {
+        along0: 0.0,
+        along1: 10.0,
+        reach: (0.0, 10.0),
+        start: Tick(0),
+        end: Tick(10),
+        ordinals: 0..4096,
+        count: 4096,
+        flags: 0,
+        flags_known,
+        unread,
+        severity: Severity::Normal,
+        category: None,
+        glyph: Glyph::Span,
+    };
+    assert_eq!(mark(0, true).checked(), Checked::Read);
+    assert_eq!(mark(3, true).checked(), Checked::Unchecked);
+    assert_eq!(mark(3, false).checked(), Checked::FlagsUnread);
+}
+
+/// A group whose count is past its scale's full count draws at full height marked as over it, so 10^7 never reads as
+/// 10^6 (S31); one at or under the full count is not.
+#[test]
+fn a_count_past_the_scale_is_marked() {
+    let dense: Vec<(i64, i64, u32)> = (0..200_000).map(|i| (i, i, 0)).collect();
+    let run = run_of(Magnitude::ratio(KHZ, 1), &dense);
+    let reads = run.reads().expect("reads");
+    let a = axis(run.clock(), 0.0, 1000.0, 1000.0);
+    let flags = plain();
+    let look = |_: u64, _: u32| Vec::new();
+    for (scale, over) in [(CountScale::To10k, true), (CountScale::To1M, false)] {
+        let input = EventRowInput {
+            axis: &a,
+            clock: run.clock(),
+            orientation: Orientation::Horizontal,
+            across_px: ROW_PX,
+            flags: &flags,
+            glyph: GroupGlyph::Histogram,
+            scale,
+            labels: false,
+            width: &width,
+            line_px: LINE_PX,
+            look: &look,
+        };
+        let r = events::layout(&reads, &input).expect("a row");
+        let groups: Vec<(u64, f64, bool)> = r
+            .marks
+            .iter()
+            .filter_map(|m| {
+                if let Glyph::Group(g) = &m.glyph {
+                    Some((m.count, g.level, g.over))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(groups.iter().any(|g| g.0 > 10_000), "{groups:?}");
+        for (count, level, marked) in groups {
+            assert_eq!(marked, over && count > scale.full_count(), "{scale:?}: {count}");
+            assert!(!marked || level == 1.0, "{scale:?}: full height when over: {count} {level}");
+        }
+    }
 }

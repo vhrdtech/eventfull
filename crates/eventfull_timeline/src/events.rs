@@ -35,6 +35,10 @@ const BACKING_ALPHA: f32 = 0.85;
 const BACKING_PAD_PX: f32 = 2.0;
 /// The stroke of a histogram's foot and ends, in points.
 const HISTOGRAM_LINE_PX: f32 = 1.0;
+/// Half the width of the chevron over a group whose count is past its scale's full count, in points.
+const OVER_HALF_PX: f32 = 3.0;
+/// Its height, in points, from just past the band's top.
+const OVER_HIGH_PX: f32 = 3.0;
 
 /// The height of a label line, for the layout's `line_px`.
 pub fn line_px(theme: &Theme) -> f64 {
@@ -85,7 +89,8 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
 
 fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
     let (fg, _) = colours(&theme.colors, m);
-    let c = f.pt((m.along0 + m.along1) / 2.0, (band.0 + band.1) / 2.0);
+    // centred on the whole diamond: one the row's edge cuts is drawn cut
+    let c = f.pt((m.reach.0 + m.reach.1) / 2.0, (band.0 + band.1) / 2.0);
     let pts = vec![
         c + egui::vec2(0.0, -half),
         c + egui::vec2(half, 0.0),
@@ -137,6 +142,9 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
     if m.severity == Severity::Warning {
         painter.rect_filled(f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), CornerRadius::ZERO, theme.colors.warn);
     }
+    if g.over {
+        over(painter, f, fg, m, band);
+    }
     // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
     // hatched as unknown, as the row past its read bound is
     if m.checked() != Checked::Read {
@@ -164,11 +172,12 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
         BAR_ALPHA
     };
     let bar = fg.gamma_multiply(alpha);
-    let mut at = m.along0;
+    // bars on the scale's grid of time, held to the glyph
+    let mut at = g.bins_from;
     for share in &g.bins {
-        if *share > 0.0 {
-            let end = (at + BIN_PX - BIN_GAP_PX).min(m.along1);
-            painter.rect_filled(from_foot(f, at, end, band, *share as f32), CornerRadius::ZERO, bar);
+        let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
+        if *share > 0.0 && a1 > a0 {
+            painter.rect_filled(from_foot(f, a0, a1, band, *share as f32), CornerRadius::ZERO, bar);
         }
         at += BIN_PX;
     }
@@ -186,9 +195,25 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
         ),
     };
     painter.line_segment([a.0, a.1], stroke);
-    for (p, q) in b {
-        painter.line_segment([p, q], stroke);
+    // an end tick where the group ends, none where the row's edge cuts it
+    let [start, end] = b;
+    for ((p, q), whole) in [(start, m.reach.0 >= m.along0), (end, m.reach.1 <= m.along1)] {
+        if whole {
+            painter.line_segment([p, q], stroke);
+        }
     }
+}
+
+/// A chevron past the band's top over a group whose count is past its scale's full count, drawn full height.
+fn over(painter: &Painter, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
+    let mid = (m.along0 + m.along1) / 2.0;
+    let (base, tip) = match f.o {
+        Orientation::Horizontal => (band.0 - 1.0, band.0 - 1.0 - OVER_HIGH_PX),
+        Orientation::Vertical => (band.1 + 1.0, band.1 + 1.0 + OVER_HIGH_PX),
+    };
+    let side = f64::from(OVER_HALF_PX);
+    let pts = [f.pt(mid - side, base), f.pt(mid, tip), f.pt(mid + side, base)];
+    painter.add(Shape::line(pts.to_vec(), Stroke::new(HISTOGRAM_LINE_PX, fg)));
 }
 
 /// Lines at 45 degrees every [HATCH_STEP_PX] across `r`.
@@ -218,5 +243,8 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) {
     if l.backed || over {
         painter.rect_filled(r.expand(BACKING_PAD_PX), CornerRadius::same(2), c.bg.gamma_multiply(BACKING_ALPHA));
     }
-    painter.text(r.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
+    // drawn from its anchor, cut by its box where the row's edge cuts it
+    let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);
+    let p = painter.with_clip_rect(r.expand(BACKING_PAD_PX).intersect(painter.clip_rect()));
+    p.text(whole.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
 }

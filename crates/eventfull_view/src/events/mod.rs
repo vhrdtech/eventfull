@@ -8,18 +8,26 @@
 //! mark whose count of errors is unknown ([GroupMark::exact]). Its label names the kinds of error its flag bits hold
 //! ([FlagTable]), at any zoom without a read; a count only where its items were read. A lone item never
 //! disappears: an instant is a diamond of a fixed size (TL-44). A group carries its count, its flags ORed and its
-//! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] from the counts of the segments it
-//! merged. Labels are the longest text that fits (TL-43); error labels win.
+//! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] of time on a grid of ticks. Labels are
+//! the longest text that fits (TL-43); error labels win.
 //!
-//! What a frame asks the store: one [EventReads::segments] call over the window and [READ_MARGIN_PX] past each edge,
-//! at the ticks of a point, so a group the edge cuts merges whole, and the
-//! payload of each item drawn alone whose label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per
-//! point of the row, so the cost follows the pixels, never the track's length; past it the row says where it
-//! stopped ([EventRow::truncated_at]).
+//! Panning never changes what is shown of the same items: what merges, a group's count, flags, bars and label come
+//! from the items and the scale alone, never from where the window starts. Groups never cross a cell line (`cells.rs`:
+//! aligned blocks of the item tree whose starts lie within [CELL_PX]), and a row reads every cell it meets whole, so
+//! a group the edge cuts is counted whole; every rule is in ticks against the ticks of a point; a glyph and its label
+//! are laid out whole and held to the row after, cut by its edge; labels are placed within their cell, from the
+//! glyphs and labels of the cell alone.
+//!
+//! What a frame asks the store: the cells meeting the window from the item tree ([EventReads::node]), one
+//! [EventReads::segments] call over them at the ticks of a point, and the payload of each item drawn alone whose
+//! label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per point of the row and
+//! [EDGE_SEGMENTS_MAX] for the two edge cells, so the cost follows the pixels, never the track's length; past it the
+//! row says where it stopped ([EventRow::truncated_at]).
 //!
 //! The layout answers along the axis and across the row, as the ruler does: a painter maps both by
 //! [Orientation]. Glyphs turn with the axis, text never does.
 
+mod cells;
 mod labels;
 mod merge;
 mod read;
@@ -59,9 +67,15 @@ pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
 /// Past the bound, the rest of the window's items are summarised in at most this many blocks and one, for their
 /// errors alone: an error never hides.
 pub const ERROR_COLUMNS_MAX: u64 = 256;
-/// The row reads this far past each edge, in points, so a group the edge cuts is merged whole: its count holds while
-/// a pan moves its items across the edge.
-pub const READ_MARGIN_PX: f64 = 64.0;
+/// A cell's items start within this many points of each other (or it is a leaf block of the item tree): groups never
+/// cross a cell line, and a row reads each cell it meets whole (`cells.rs`).
+pub const CELL_PX: f64 = 256.0;
+/// The most segments a row reads in its two edge cells past its own [SEGMENTS_PER_PX_MAX]: a cell is [CELL_PX] wide
+/// or a leaf block of 2048 items, at each end.
+pub const EDGE_SEGMENTS_MAX: usize = 4096;
+/// Labels are laid out for marks starting this far before the row too, in points: a label reaching in from a glyph
+/// past the edge is drawn, cut by the edge as its glyph is.
+pub const LABEL_REACH_PX: f64 = 256.0;
 /// Between a glyph and its label, and between a label and the next glyph, in points.
 pub const LABEL_GAP_PX: f64 = 4.0;
 /// Labels keep this clear of the row's edges, along and across, in points.
@@ -279,15 +293,16 @@ pub struct GroupMark {
     pub shape: GroupShape,
     /// Its height as a share of the band, the log of its count on the row's [CountScale]: [LEVEL_MIN] to 1.
     pub level: f64,
-    /// The histogram's bars, one per [BIN_PX] from its start, each a share of the band (0 for an empty bin); empty
-    /// unless the shape is [GroupShape::Histogram].
+    /// Its count is past the [CountScale]'s full count: drawn full height with an overflow tick.
+    pub over: bool,
+    /// The histogram's bars, one per [BIN_PX] of time from `bins_from`, on a grid of ticks fixed by the scale alone,
+    /// each a share of the band (0 for an empty bin); empty unless the shape is [GroupShape::Histogram].
     pub bins: Vec<f64>,
+    /// Where the first bar starts along the axis, at or before the group's start.
+    pub bins_from: f64,
     /// Whether the count is known: a store group holding an error also holds normal items, and its errors are not
     /// counted.
     pub exact: bool,
-    /// Whether its count holds items outside the window: zoomed out the store gives whole blocks, the ends reaching
-    /// past the window, each counted whole. Its label is marked "~".
-    pub beyond: bool,
 }
 
 /// How a merged group is drawn.
@@ -320,10 +335,13 @@ pub enum Glyph {
 /// One glyph of the row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
-    /// Where it is drawn along the axis, from.
+    /// Where it is drawn along the axis, from, held to the row.
     pub along0: f64,
     /// ... to.
     pub along1: f64,
+    /// Where the whole glyph lies along the axis, past the row's edges too: a glyph the edge cuts is drawn to it, its
+    /// label anchored to the whole glyph; an instant's diamond is centred in it.
+    pub reach: (f64, f64),
     /// Its first item's start.
     pub start: Tick,
     /// Its items' latest end.
@@ -385,10 +403,12 @@ pub enum LabelKind {
 /// A label, in a box along and across the row; text never turns.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Label {
-    /// Its box along the axis, from.
+    /// Its box along the axis, from, held to the row: a label anchored to a glyph the edge cuts is cut there too.
     pub along0: f64,
     /// ... to.
     pub along1: f64,
+    /// Where the whole text lies along the axis, past the row's edges too: drawn from here, clipped to the box.
+    pub reach: (f64, f64),
     /// Its box across the row, from.
     pub across0: f64,
     /// ... to.
@@ -403,6 +423,8 @@ pub struct Label {
     pub inside: bool,
     /// Drawn on a backing over what is under it: an error's label that found no free room.
     pub backed: bool,
+    /// The ordinals of the mark it names.
+    pub ordinals: Range<u64>,
 }
 
 /// An event row laid out.
@@ -479,28 +501,33 @@ pub fn level(count: u64, scale: CountScale) -> f64 {
 /// Lays out the row of the events track `reads` over `input.axis`.
 pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
     let axis = input.axis;
+    let empty = || Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
     let anchor = axis.anchor();
     let (Some(lo), Some(hi)) = (
         anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
         anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
     ) else {
-        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
+        return empty();
     };
-    // the read reaches [READ_MARGIN_PX] past each edge, so a group the edge cuts is seen whole
-    let margin_s = READ_MARGIN_PX * axis.s_per_px();
-    let (Some(read_lo), Some(read_hi)) = (
-        anchor.tick_at(input.clock, axis.start_s() - margin_s, Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end_s() + margin_s, Rounding::Ceil),
-    ) else {
-        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
-    };
-    let Some(range) = TickSpan::new(read_lo, read_hi) else {
-        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
-    };
+    let Some(first) = reads.first_ordinal() else { return empty() };
     let len = axis.len_px();
+    // the ticks of a point: every rule of the merge and the bars is in ticks against it
+    let tpp = axis.s_per_px() / aff.per_tick;
+    // the items starting in the window, and the one before it, whose glyph may reach in
+    let (o_lo, o_hi) = (reads.lower_bound(lo.0)?, reads.lower_bound(hi.0)?);
+    let from = if o_lo > first { o_lo - 1 } else { o_lo };
+    let want = from..o_hi.max(from + 1);
+    let cells = cells::cells(reads, &want, CELL_PX * tpp)?;
+    let (Some(c0), Some(c1)) = (cells.first(), cells.last()) else {
+        return empty();
+    };
+    let held = c0.ordinals.start..c1.ordinals.end;
+    let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
+        return empty();
+    };
     let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
-    // past the edges along runs on at the true-time scale, for the merge; drawn, it is held to the row
+    // past the edges along runs on at the true-time scale; drawn, a glyph is held to the row
     let beyond = |s: f64| {
         if s < start_s {
             (s - start_s) / s_per_px
@@ -510,62 +537,85 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
             axis.along_clamped(s)
         }
     };
-    let along_read = |t: i64| beyond(aff.x(Tick(t)));
-    let along = |t: i64| axis.along_clamped(aff.x(Tick(t)));
+    let along = |t: i64| beyond(aff.x(Tick(t)));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "a window of ticks from a drawn scale, at least 1"
     )]
-    let window = (axis.s_per_px() / aff.per_tick).floor().max(1.0) as u64;
+    let window = tpp.floor().max(1.0) as u64;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "the budget from the row's length"
     )]
-    let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
-    let (mut leaves, stopped) = read::row(reads, range, window, budget)?;
-    let view = merge::View {
-        along: &along_read,
-        ordinals: reads.lower_bound(read_lo.0)?..reads.lower_bound(read_hi.0.saturating_add(1))?,
-    };
-    // the items the window read alone would hold: those starting in its ticks, the end tick left out
-    let in_window = reads.lower_bound(lo.0)?..reads.lower_bound(hi.0)?;
+    let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * EDGE_SEGMENTS_MAX;
+    let (read_all, stopped) = read::row(reads, range, window, budget)?;
+    // the cells' segments, each with its cell; what only reaches in from before them never merges, and is kept where
+    // it reaches the window
+    let mut leaves = Vec::with_capacity(read_all.len());
+    let mut cell_of = Vec::with_capacity(read_all.len());
+    let mut c = 0;
+    for s in read_all {
+        let o = s.ordinals();
+        if o.start >= held.end {
+            continue;
+        }
+        if o.end <= held.start {
+            if s.end() >= lo.0 {
+                leaves.push(s);
+                cell_of.push(merge::ALONE);
+            }
+            continue;
+        }
+        while cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
+            c += 1;
+        }
+        leaves.push(s);
+        cell_of.push(c);
+    }
     let read = leaves.len();
     if let Some(s) = &stopped {
-        leaves.extend(read::errors_past(reads, s.ordinals().start, read_hi.0, input.flags.masks())?);
+        // past the bound, errors alone in a cell of their own after the cells read
+        let past = read::errors_past(reads, s.ordinals().start, hi.0, input.flags.masks())?;
+        cell_of.extend(std::iter::repeat_n(cells.len(), past.len()));
+        leaves.extend(past);
     }
-    let (mut normal, mut errors) = merge::passes(&leaves, read, &view, input.flags.masks());
-    if let Some(first) = reads.first_ordinal() {
-        merge::whole_at_edges(&mut normal, (-READ_MARGIN_PX, len + READ_MARGIN_PX), &(first..reads.end_ordinal()));
-    }
-    merge::clip(&mut normal, len, &in_window);
-    merge::clip(&mut errors, len, &in_window);
+    let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
-        marks.push(merge::mark(m, input.flags.category(m.flags), input));
+        marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
     }
-    let errors_from = normal.len();
     read::histograms(
         &mut marks,
         &normal,
         leaves.get(..read).unwrap_or_default(),
         input.flags.masks(),
-        (&along_read, len),
+        (&along, tpp),
         input.scale,
     );
     let band = band(input.across_px);
+    // labels from every glyph read, the next cell's first item as what comes after the last; then what the row shows
+    // where each cell's glyphs may start, from its first item (an error's diamond reaching before it), and where
+    // what follows the last cell read does: no label of a cell reaches the next
+    let next = cells::start_at(reads, held.end)?.map_or(f64::INFINITY, |t| along(t) - INSTANT_ERROR_HALF_PX);
+    let mut cell_starts: Vec<f64> = cells.iter().map(|c| along(c.first_start) - INSTANT_ERROR_HALF_PX).collect();
+    cell_starts.push(next);
+    let cell_of: Vec<usize> = normal.iter().chain(&errors).map(|m| m.cell).collect();
     let labels = if input.labels {
-        labels::place(&marks, errors_from, input, band)
+        labels::place(&marks, (normal.len(), &cell_of, &cell_starts), input, band)
     } else {
         Vec::new()
     };
+    let shown = |m: &Mark| m.reach.1 >= 0.0 && m.reach.0 <= len;
+    let errors_from = marks.get(..normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
+    marks.retain(shown);
     Ok(EventRow {
         band,
         marks,
         errors_from,
         labels,
-        truncated_at: stopped.map(|s| along(s.start())),
+        truncated_at: stopped.map(|s| along(s.start()).clamp(0.0, len)),
         segments_read: leaves.len(),
         errors_past: leaves.len() - read,
     })

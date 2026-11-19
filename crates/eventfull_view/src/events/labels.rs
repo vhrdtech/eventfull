@@ -5,7 +5,10 @@
 use crate::axis::Orientation;
 use crate::digits::group_digits;
 
-use super::{COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
+use super::merge;
+use super::{
+    COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity,
+};
 
 /// `n` in thousands or millions: "23k", "~2.3k"; `~` when rounded; `None` under 1000.
 #[expect(clippy::cast_precision_loss, reason = "a short count, marked ~ when rounded")]
@@ -33,18 +36,11 @@ pub fn count_texts(count: u64) -> Vec<String> {
     v
 }
 
-/// A group's count texts, longest first, marked: "~" when the count holds items outside the window ("~×290 857");
-/// "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"),
-/// "unchecked" when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
-pub fn group_texts(count: u64, beyond: bool, checked: Checked) -> Vec<String> {
-    let mut v = count_texts(count);
-    if beyond {
-        for t in &mut v {
-            if !t.starts_with('~') {
-                t.insert(0, '~');
-            }
-        }
-    }
+/// A group's count texts, longest first, the count of the whole group wherever the window cuts it, marked "flags
+/// unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"), "unchecked"
+/// when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
+pub fn group_texts(count: u64, checked: Checked) -> Vec<String> {
+    let v = count_texts(count);
     let why = match checked {
         Checked::Read => return v,
         Checked::Unchecked => "unchecked",
@@ -128,9 +124,10 @@ impl Room<'_> {
         }
     }
 
-    /// Clear of the row's edges.
+    /// Clear of the row's edges across. Along, a label is anchored to its whole glyph and cut by the row's ends as
+    /// the glyph is, so what it says never depends on where the window starts.
     fn clear(&self, b: &Bx) -> bool {
-        b.a0 >= EDGE_PAD_PX && b.a1 <= self.len - EDGE_PAD_PX && b.c0 >= EDGE_PAD_PX && b.c1 <= self.across - EDGE_PAD_PX
+        b.c0 >= EDGE_PAD_PX && b.c1 <= self.across - EDGE_PAD_PX
     }
 
     /// The box of `text` for mark `m` at `spot`, held inside the glyph where it goes inside; `None` where it
@@ -138,81 +135,109 @@ impl Room<'_> {
     fn place(&self, m: &Mark, text: &str, spot: Spot) -> Option<Bx> {
         let v = self.o == Orientation::Vertical;
         let (b0, b1) = self.band;
+        let (r0, r1) = m.reach;
         let b = match (&m.glyph, spot) {
             (Glyph::Instant { .. }, Spot::Inside) => return None,
             (Glyph::Instant { half_px }, Spot::After) if v => {
-                let mid = (m.along0 + m.along1) / 2.0;
+                let mid = (r0 + r1) / 2.0;
                 self.at(text, mid - self.line / 2.0, self.mid() + half_px + LABEL_GAP_PX)
             }
             (Glyph::Span, Spot::Inside) => {
-                let b = self.at(text, m.along0.max(0.0) + LABEL_GAP_PX, b0 + LABEL_GAP_PX);
-                let fits = b.a1 <= m.along1.min(self.len) - LABEL_GAP_PX && (!v || b.c1 <= b1 - LABEL_GAP_PX);
+                let b = self.at(text, r0 + LABEL_GAP_PX, b0 + LABEL_GAP_PX);
+                let fits = b.a1 <= r1 - LABEL_GAP_PX && (!v || b.c1 <= b1 - LABEL_GAP_PX);
                 return fits.then_some(b);
             }
             (Glyph::Group(_), Spot::Inside) => {
-                let mut b = self.at(text, m.along0 + LABEL_GAP_PX, b0 + LABEL_GAP_PX);
+                let mut b = self.at(text, r0 + LABEL_GAP_PX, b0 + LABEL_GAP_PX);
                 if !v {
                     b.c0 = b0 + 1.0;
                     b.c1 = b.c0 + self.line;
                 }
-                let fits = b.a1 <= m.along1 - COUNT_INSIDE_KEEP_PX && (!v || b.c1 <= b1 - LABEL_GAP_PX);
+                let fits = b.a1 <= r1 - COUNT_INSIDE_KEEP_PX && (!v || b.c1 <= b1 - LABEL_GAP_PX);
                 return fits.then_some(b);
             }
-            (_, Spot::After) => self.at(text, m.along1 + LABEL_GAP_PX, b0),
+            (_, Spot::After) => self.at(text, r1 + LABEL_GAP_PX, b0),
         };
         Some(b)
     }
 }
 
-/// Glyph extents of one pass in along order, for "is anything drawn here".
+/// Glyph extents of one pass in along order, whole past the row's edges, for "is anything drawn here"; `next` is
+/// where what follows the marks read starts (the next cell's first item), infinity when nothing does.
 struct Obstacles<'m> {
     marks: &'m [Mark],
     /// The furthest end along of the marks before each index.
     reach: Vec<f64>,
+    next: f64,
 }
 
 impl<'m> Obstacles<'m> {
-    fn new(marks: &'m [Mark]) -> Obstacles<'m> {
+    fn new(marks: &'m [Mark], next: f64) -> Obstacles<'m> {
         let mut reach = Vec::with_capacity(marks.len() + 1);
         let mut r = f64::NEG_INFINITY;
         reach.push(r);
         for m in marks {
-            r = r.max(m.along1);
+            r = r.max(m.reach.1);
             reach.push(r);
         }
-        Obstacles { marks, reach }
+        Obstacles { marks, reach, next }
     }
 
     /// Whether a mark other than `own` (an index into this pass) lies within `a0..a1 + LABEL_GAP_PX / 2`.
     fn hit(&self, a0: f64, a1: f64, own: Option<usize>) -> bool {
         let end = a1 + LABEL_GAP_PX / 2.0;
-        let j = self.marks.partition_point(|m| m.along0 < end);
+        if end > self.next {
+            return true;
+        }
+        let j = self.marks.partition_point(|m| m.reach.0 < end);
         match own.filter(|&o| o < j) {
             None => self.reach.get(j).is_some_and(|&r| r > a0),
             Some(o) => {
                 self.reach.get(o).is_some_and(|&r| r > a0)
-                    || self.marks.get(o + 1..j).is_some_and(|after| after.iter().any(|m| m.along1 > a0))
+                    || self.marks.get(o + 1..j).is_some_and(|after| after.iter().any(|m| m.reach.1 > a0))
             }
         }
     }
 
-    /// Where the first mark starting after `along` starts; infinity when none does.
+    /// Where the first mark starting after `along` starts; `next` when none does.
     fn next_start(&self, along: f64) -> f64 {
-        let j = self.marks.partition_point(|m| m.along0 <= along);
-        self.marks.get(j).map_or(f64::INFINITY, |m| m.along0)
+        let j = self.marks.partition_point(|m| m.reach.0 <= along);
+        self.marks.get(j).map_or(self.next, |m| m.reach.0)
     }
 }
 
-/// Labels placed so far, in along order.
-#[derive(Default)]
-struct Placed {
-    boxes: Vec<Bx>,
+/// Whether two label boxes meet along.
+fn overlaps(a: &Bx, b: &Bx) -> bool {
+    a.a0 < b.a1 && b.a0 < a.a1
 }
 
-impl Placed {
-    fn hit(&self, b: &Bx) -> bool {
-        let j = self.boxes.partition_point(|x| x.a0 < b.a1);
-        j > 0 && self.boxes.get(..j).is_some_and(|before| before.iter().rev().take(2).any(|x| x.a1 > b.a0))
+/// What the labels before a mark in its cell leave: the furthest end along of the labels chosen there, and the
+/// label the mark just before would have alone.
+#[derive(Default)]
+struct Prev {
+    cell: Option<usize>,
+    alone: Option<Bx>,
+    taken: f64,
+}
+
+impl Prev {
+    /// Where the labels chosen before reach to and the label alone of the mark before, for a mark in cell `c`.
+    fn at(&self, c: Option<usize>) -> (f64, Option<Bx>) {
+        match self.cell == c && self.cell.is_some() {
+            true => (self.taken, self.alone),
+            false => (f64::NEG_INFINITY, None),
+        }
+    }
+
+    /// The mark in cell `c` had `alone` alone and `chosen`.
+    fn next(&mut self, c: Option<usize>, alone: Option<Bx>, chosen: Option<Bx>) {
+        if self.cell != c {
+            *self = Prev { cell: c, alone: None, taken: f64::NEG_INFINITY };
+        }
+        self.alone = alone;
+        if let Some(b) = chosen {
+            self.taken = self.taken.max(b.a1);
+        }
     }
 }
 
@@ -223,7 +248,7 @@ fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<S
         Glyph::Group(g) if m.severity == Severity::Error => {
             (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
         }
-        Glyph::Group(g) => (group_texts(m.count, g.beyond, m.checked()), LabelKind::Count),
+        Glyph::Group(_) => (group_texts(m.count, m.checked()), LabelKind::Count),
         _ if room() => ((input.look)(m.ordinals.start, m.flags), LabelKind::Item),
         _ => (Vec::new(), LabelKind::Item),
     }
@@ -232,8 +257,18 @@ fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<S
 /// An item alone is asked for its labels only when a label this wide fits by it: an id's width.
 const CANDIDATE: &str = "000";
 
-/// The labels of `marks`: the errors' pass from `errors_from` placed first, normal labels after, avoiding them.
-pub(super) fn place(marks: &[Mark], errors_from: usize, input: &EventRowInput<'_>, band: (f64, f64)) -> Vec<Label> {
+/// The labels of `marks`, every glyph read, the cells at the row's edges whole: the errors' pass from `errors_from`
+/// placed first, normal labels after, avoiding them; `cells[i]` is the cell of `marks[i]`, and `next` is where what
+/// follows the last mark starts. A label depends on the glyphs and labels of its own cell alone, never on the row's
+/// ends: labels are placed in order within a cell, none reaches the next cell's first glyph, and those of glyphs
+/// starting up to [LABEL_REACH_PX] before the row and ending in it or after are laid out, those reaching into the row
+/// kept.
+pub(super) fn place(
+    marks: &[Mark],
+    (errors_from, cells, cell_starts): (usize, &[usize], &[f64]),
+    input: &EventRowInput<'_>,
+    band: (f64, f64),
+) -> Vec<Label> {
     let room = Room {
         o: input.orientation,
         len: input.axis.len_px(),
@@ -242,51 +277,111 @@ pub(super) fn place(marks: &[Mark], errors_from: usize, input: &EventRowInput<'_
         line: input.line_px,
         width: input.width,
     };
+    let near = |m: &Mark| m.reach.1 >= -LABEL_REACH_PX && m.reach.0 <= room.len;
+    let next = cell_starts.last().copied().unwrap_or(f64::INFINITY);
     let (normal, errors) = marks.split_at(errors_from.min(marks.len()));
-    let (n_obs, e_obs) = (Obstacles::new(normal), Obstacles::new(errors));
-    let mut err_placed = Placed::default();
+    let (n_obs, e_obs) = (Obstacles::new(normal, next), Obstacles::new(errors, next));
+    let (n_cells, e_cells) = cells.split_at(errors_from.min(cells.len()));
+    // where the cell after a mark's own starts: no label of a cell reaches it
+    let end_of_cell = |c: Option<usize>| match c {
+        Some(merge::ALONE) | None => cell_starts.first().copied().unwrap_or(next),
+        Some(c) => cell_starts.get(c.saturating_add(1)).copied().unwrap_or(next),
+    };
+    // which marks get a label laid out: those whose label could meet one in the row (a label is at most
+    // [LABEL_REACH_PX] wide) on either side, the errors' a reach further, as normal labels avoid them, and the one
+    // before each, whose label alone theirs avoids
+    let span = LABEL_REACH_PX + 2.0 * LABEL_GAP_PX;
+    let wanted = |pass: &[Mark], reaches: f64| -> Vec<bool> {
+        let reaches = |m: &Mark| m.reach.1 >= -reaches * span && m.reach.0 <= room.len + (reaches - 1.0) * span;
+        let mut w: Vec<bool> = pass.iter().map(reaches).collect();
+        for i in 0..w.len() {
+            if pass.get(i + 1).is_some_and(reaches)
+                && let Some(x) = w.get_mut(i)
+            {
+                *x = true;
+            }
+        }
+        w
+    };
+    // errors first: each label from its glyph and the glyphs around it, shortened to clear the label the error
+    // before it in its cell would have alone, and dropped where it still meets a label chosen before it in its cell
     let mut err_labels = Vec::new();
-    for (i, m) in errors.iter().enumerate() {
+    let mut err_all: Vec<Bx> = Vec::new();
+    let mut prev = Prev::default();
+    for (i, (m, want)) in errors.iter().zip(wanted(errors, 3.0)).enumerate() {
+        if !want {
+            prev = Prev::default();
+            continue;
+        }
+        let c = e_cells.get(i).copied();
+        let (taken, before_alone) = prev.at(c);
         // an error's label passes over the normal glyph under it, up to the next one starting after it
         let at = if matches!(m.glyph, Glyph::Instant { .. }) {
-            (m.along0 + m.along1) / 2.0
+            (m.reach.0 + m.reach.1) / 2.0
         } else {
-            m.along0
+            m.reach.0
         };
-        let next = n_obs.next_start(at);
-        let free = |b: &Bx, spot: Spot| {
-            room.clear(b)
-                && !err_placed.hit(b)
-                && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
+        let end = end_of_cell(c);
+        let next = n_obs.next_start(at).min(end);
+        let base = |b: &Bx, spot: Spot| {
+            room.clear(b) && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
         };
-        // an error is always labelled, backed where nothing is free
         let (texts, kind) = texts(m, input, || true);
-        let found = fit(&room, m, &texts, &free).map(|(b, t, spot)| (b, t, spot, false)).or_else(|| {
-            let t = texts.last()?;
-            let b = room.place(m, t, Spot::After)?;
-            (room.clear(&b) && !err_placed.hit(&b)).then(|| (b, t.clone(), Spot::After, true))
-        });
-        if let Some((b, text, spot, backed)) = found {
-            err_placed.boxes.push(b);
-            err_labels.push(label(b, text, (m.severity, kind, spot), backed));
+        // an error is labelled wherever its cell has room, backed where nothing else is free
+        let found = |extra: &dyn Fn(&Bx) -> bool| {
+            fit(&room, m, &texts, &|b, spot| base(b, spot) && extra(b))
+                .map(|(b, t, spot)| (b, t, spot, false))
+                .or_else(|| {
+                    let t = texts.last()?;
+                    let b = room.place(m, t, Spot::After)?;
+                    let fits = room.clear(&b) && extra(&b) && b.a1 + LABEL_GAP_PX / 2.0 <= end;
+                    fits.then(|| (b, t.clone(), Spot::After, true))
+                })
+        };
+        let alone = found(&|_| true).map(|f| f.0);
+        let chosen = found(&|b| !before_alone.is_some_and(|x| overlaps(&x, b)));
+        prev.next(c, alone, chosen.as_ref().map(|f| f.0));
+        let kept = chosen.filter(|f| f.0.a0 >= taken);
+        // every error label laid out stays clear of the normal labels, drawn or not
+        if let Some((b, text, spot, backed)) = kept {
+            err_all.push(b);
+            if near(m) {
+                err_labels.push(label(m, b, text, (kind, spot), backed));
+            }
         }
     }
+    // normal labels the same way, clear of every error label
     let mut out = Vec::new();
-    let mut last_end = f64::NEG_INFINITY;
-    for (i, m) in normal.iter().enumerate() {
-        let free = |b: &Bx, spot: Spot| {
+    let mut prev = Prev::default();
+    for (i, (m, want)) in normal.iter().zip(wanted(normal, 2.0)).enumerate() {
+        if !want {
+            prev = Prev::default();
+            continue;
+        }
+        let c = n_cells.get(i).copied();
+        let (taken, before_alone) = prev.at(c);
+        let end = end_of_cell(c);
+        let base = |b: &Bx, spot: Spot| {
             room.clear(b)
-                && b.a0 >= last_end
-                && !err_placed.hit(b)
+                && b.a1 + LABEL_GAP_PX / 2.0 <= end
+                && !err_all.iter().any(|x| overlaps(x, b))
                 && (spot == Spot::Inside || (!n_obs.hit(b.a0, b.a1, Some(i)) && !e_obs.hit(b.a0, b.a1, None)))
         };
-        let (texts, kind) = texts(m, input, || fit(&room, m, &[CANDIDATE.to_owned()], &free).is_some());
-        if let Some((b, text, spot)) = fit(&room, m, &texts, &free) {
-            last_end = b.a1;
-            out.push(label(b, text, (m.severity, kind, spot), false));
+        let (texts, kind) = texts(m, input, || fit(&room, m, &[CANDIDATE.to_owned()], &base).is_some());
+        let alone = fit(&room, m, &texts, &base).map(|f| f.0);
+        let chosen = fit(&room, m, &texts, &|b, spot| base(b, spot) && !before_alone.is_some_and(|x| overlaps(&x, b)));
+        prev.next(c, alone, chosen.as_ref().map(|f| f.0));
+        let kept = chosen.filter(|f| f.0.a0 >= taken);
+        if let Some((b, text, spot)) = kept.filter(|_| near(m)) {
+            out.push(label(m, b, text, (kind, spot), false));
         }
     }
     out.extend(err_labels);
+    out.retain(|l| l.along1 > 0.0 && l.along0 < room.len);
+    for l in &mut out {
+        l.along0 = l.along0.max(0.0);
+        l.along1 = l.along1.min(room.len);
+    }
     out
 }
 
@@ -298,7 +393,8 @@ fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> 
         &[Spot::Inside, Spot::After]
     };
     for &spot in spots {
-        for t in texts {
+        // no label is wider than [LABEL_REACH_PX]: a row lays out the labels that can reach it from before it
+        for t in texts.iter().filter(|t| (room.width)(t) <= LABEL_REACH_PX - LABEL_GAP_PX) {
             if let Some(b) = room.place(m, t, spot).filter(|b| free(b, spot)) {
                 return Some((b, t.clone(), spot));
             }
@@ -307,16 +403,18 @@ fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> 
     None
 }
 
-fn label(b: Bx, text: String, (severity, kind, spot): (Severity, LabelKind, Spot), backed: bool) -> Label {
+fn label(m: &Mark, b: Bx, text: String, (kind, spot): (LabelKind, Spot), backed: bool) -> Label {
     Label {
         along0: b.a0,
         along1: b.a1,
+        reach: (b.a0, b.a1),
         across0: b.c0,
         across1: b.c1,
         text,
-        severity,
+        severity: m.severity,
         kind,
         inside: spot == Spot::Inside,
         backed,
+        ordinals: m.ordinals.clone(),
     }
 }

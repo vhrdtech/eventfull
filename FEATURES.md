@@ -849,14 +849,18 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
   pixel, labelled by the names of the error bits in its flags ("CRC, form", `FlagTable`), counted only where its
   items were read, while the normal glyph under it counts its items. Wide groups get a density
-  histogram from the counts of the segments they merged, a block or a hatch (OQ1, a setting). Heights rise by the
+  histogram on a grid of ticks fixed by the scale, a block or a hatch (OQ1, a setting). Heights rise by the
   log of the count, one item lowest, a step each decade up to the row's `CountScale` (S31: 10^4, 10^6 the pick,
-  10^9), saved in `RowDef::scale`. A frame makes one
-  `EventReads::segments` call at a point's ticks, bounded by `SEGMENTS_PER_PX_MAX`, and reads the payloads of the
-  items it labels. The call reaches `READ_MARGIN_PX` (64) past each edge, so a group the edge cuts merges whole
-  and keeps its count, marked "~", while a pan moves its items across; one longer than that counts the aligned
-  power-of-two block of ordinals its cut end lies in. `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its
-  Event row page. Holds and double-click to fit are not done.
+  10^9), saved in `RowDef::scale`; a count past it draws full with a chevron (`GroupMark::over`). Panning never
+  changes what is shown of the same items: groups never cross a cell line (aligned blocks of the item tree whose
+  starts lie within `CELL_PX`, 256 pt, `events/cells.rs`), a row reads every cell it meets whole, so a group the
+  edge cuts counts the whole group, the merge and glyph rules run in ticks, and a glyph and its label are laid out
+  whole and cut by the row's edge (`Mark::reach`, `Label::reach`); labels are placed within their cell from the
+  cell alone (`a_pan_never_changes_a_glyph_or_its_label`). A long burst shows as several groups, one per cell. A
+  frame finds the cells from the item tree and makes one `EventReads::segments` call over them at a point's ticks,
+  bounded by `SEGMENTS_PER_PX_MAX` and `EDGE_SEGMENTS_MAX`, and reads the payloads of the items it labels.
+  `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its Event row page. Holds
+  and double-click to fit are not done.
 - 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
   zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
   Godot, Tracy messages). Settles the minimum-width question of TL-35 and TL-9. *expected*
@@ -925,8 +929,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   0.4 to 2.0 ms except 66 ms at 2000; cold, the first frame on a new reader, 4.2 ms at 100, 26 ms at 500, 105 ms at
   2000). The store's segments read takes nearly all of it: cold it parses every chunk of the window
   (P2555#19nov-0709), warm at 2000 a point it takes 57 ms, 4 M items in the window. The row makes one segments read a frame and finds errors from the
-  groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more, the
-  end ones clipped to the row and counted whole, their count marked "~" (`GroupMark::beyond`); a chunk known from
+  groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more; a chunk known from
   its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`),
   as is a count from chunks no read has checked, "unchecked" (`Mark::unread`, `Mark::checked`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
