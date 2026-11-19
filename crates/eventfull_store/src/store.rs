@@ -563,21 +563,21 @@ impl Store {
 
     /// The runs of the store claiming id `id`, their own or an alias ([claims](crate::claims)).
     pub fn claim(&self, id: RunId) -> Result<Claim, StoreError> {
-        self.inner.input_graph()?;
+        self.inner.learn_known(Some(id))?;
         Ok(self.inner.lock_index().claim(id))
     }
 
     /// The runs of the store claiming an id of run record `record`, the 16 bytes a relation target names
     /// ([target_run](crate::read::target_run)), their own or an alias.
     pub fn claim_record(&self, record: [u8; 16]) -> Result<Claim, StoreError> {
-        self.inner.input_graph()?;
+        self.inner.learn_known(None)?;
         Ok(self.inner.lock_index().claim_record(record))
     }
 
     /// The runs whose run records name track `track` of run `run` as an input, by its id or one of its aliases: the
     /// reverse lineage map ([claims](crate::claims)).
     pub fn read_by(&self, run: RunId, track: TrackId) -> Result<ReadBy, StoreError> {
-        self.inner.input_graph()?;
+        self.inner.learn_known(Some(run))?;
         Ok(self.inner.lock_index().read_by(run, track))
     }
 
@@ -585,9 +585,10 @@ impl Store {
     /// run is the one claiming its id ([Self::claim]), read with `checks`.
     pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
         let run = self.read_run(id)?;
-        self.inner.input_graph()?;
+        self.inner.learn_known(None)?;
         let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs)> = BTreeMap::new();
         check_lineage(&run.events, checks, |c, hash, checks| {
+            self.inner.learn_known(Some(c.run))?;
             let claim = self.inner.lock_index().claim(c.run);
             let source = match claim {
                 Claim::Run(source) => source,
@@ -612,7 +613,7 @@ impl Store {
         let reader = self.read_run(id)?;
         let relations = reader.context_relations(track)?;
         if !relations.is_empty() {
-            self.inner.input_graph()?;
+            self.inner.learn_known(None)?;
         }
         let mut out = Vec::with_capacity(relations.len());
         for (relation, target) in relations {
@@ -788,6 +789,43 @@ impl Inner {
 
     pub(crate) fn lock_index(&self) -> MutexGuard<'_, crate::claims::RecordIndex> {
         self.index.lock().expect("no panic holds the record index")
+    }
+
+    /// Learn the records of the runs the store knows (the journal's, this process's) and hasn't learned yet
+    /// ([claims](crate::claims)), and of run `named` from its folder when given; a run whose record doesn't read claims
+    /// its own id only.
+    pub(crate) fn learn_known(&self, named: Option<RunId>) -> Result<(), StoreError> {
+        let (version, mut ids): (u64, Vec<RunId>) = {
+            let mut state = self.lock_state();
+            self.refresh_journal(&mut state)?;
+            let version = state.version();
+            // the runs of this process are learned as they begin; others come with a change of the journal
+            let known = self.lock_index().learned_version == Some(version);
+            (version, if known { Vec::new() } else { state.started().collect() })
+        };
+        let all = !ids.is_empty();
+        if all {
+            ids.extend(self.lock_runs().keys().copied());
+        }
+        if let Some(id) = named
+            && RunDir::new(&self.roots.runs, id).path().is_dir()
+        {
+            ids.push(id);
+        }
+        let unknown: Vec<RunId> = {
+            let index = self.lock_index();
+            ids.into_iter().filter(|id| !index.knows(*id)).collect()
+        };
+        for id in unknown {
+            match self.record_of(id) {
+                Some(r) => self.learn_record(id, &r),
+                None => self.lock_index().learn_id(id),
+            }
+        }
+        if all {
+            self.lock_index().learned_version = Some(version);
+        }
+        Ok(())
     }
 
     /// Keep run `id`'s record `record`, as read, and learn what it says of other runs.

@@ -218,9 +218,11 @@ fn removed_pieces_leave_the_source_gone_or_the_lineage_gone() {
 fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
     let root = tempfile::tempdir().expect("scratch");
     let (source, run) = read_whole(root.path(), true);
+    // a copy registered with the store, under a new id with the source's as its alias
     let copy = {
+        let s = store(root.path(), 3);
         let record = RunRecordOwned { aliases: vec![source], ..common::run_record(5) };
-        let mut w = common::W::create(root.path(), &record, options(16, 0)).expect("create");
+        let mut w = common::W::new(s.begin_run(&record, options(16, 0)).expect("begin"));
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
         w.finish().expect("finish").dir.id()
     };

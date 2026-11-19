@@ -7,8 +7,9 @@
 //! claiming it make it ambiguous, given as such with both, never one picked; no run claiming it leaves it unresolved.
 //!
 //! The index is built as the store learns run records, at registration: a run begun here, a run read for a timeline
-//! or for gc's graph of inputs. A query first reads the records of every run folder not learned yet, once per run.
-//! A backfill run claims its own id only and is read through the run it is the backfill of.
+//! or for gc's graph of inputs. A query first learns the records of the runs the store knows (begun, journalled,
+//! followed) and hasn't learned yet, once per run, and a run named by its exact id from its folder; it lists no
+//! folders. A backfill run claims its own id only and is read through the run it is the backfill of.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,6 +72,8 @@ pub(crate) struct RecordIndex {
     read_by: BTreeMap<(RunId, TrackId), BTreeSet<RunId>>,
     /// By id, the runs claiming it
     claims: BTreeMap<RunId, BTreeSet<RunId>>,
+    /// The journal's version when every run it named was learned
+    pub(crate) learned_version: Option<u64>,
 }
 
 impl RecordIndex {
@@ -97,6 +100,11 @@ impl RecordIndex {
         }
         self.claims.entry(id).or_default().insert(id);
         self.learned.insert(id, Learned { read: Vec::new(), claims: vec![id] });
+    }
+
+    /// Whether run `id` was learned.
+    pub(crate) fn knows(&self, id: RunId) -> bool {
+        self.learned.contains_key(&id)
     }
 
     /// Forget run `id`: deleted, collected, or never begun.
