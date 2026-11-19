@@ -12,7 +12,7 @@
 //! after those with an equal start, and the log is in arrival order, so a stable sort by start gives the writer's
 //! order.
 //!
-//! An item of a track whose relations carry values ([StoredValues](crate::relations)) has its values after the
+//! An item of a track whose relations carry values (ww_tape `RelationValues::Stored`) has its values after the
 //! [EventRecord], one u64 per such relation in definition order, little endian: a reader takes them off the record's
 //! end before it decodes the record, whose payload is its tail.
 

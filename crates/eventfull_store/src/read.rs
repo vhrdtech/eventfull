@@ -70,7 +70,10 @@ pub use explain::{
     StretchKind, SummaryBlocks,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
-pub use relations::{CONTEXT, ContextAt, PARENT, Placed, RELATION_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related, Relations, Scanned};
+pub use relations::{
+    CONTEXT, ContextAt, PARENT, Placed, RELATION_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related, Relations, Scanned, TARGET_RUN_LEN,
+    target_run,
+};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};

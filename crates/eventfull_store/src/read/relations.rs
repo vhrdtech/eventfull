@@ -19,7 +19,7 @@ use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::times::RelationColumn;
 use ww_tape::{RelationTarget, TrackDefOwned};
@@ -322,8 +322,8 @@ fn encloses(ps: i64, pe: i64, cs: i64, ce: i64) -> bool {
     }
 }
 
-/// Lookups by relation value on one events track: in its run and in its run's backfill run, see the
-/// [module docs](self).
+/// Lookups by relation value on one events track: in its run and in its run's backfill run, see the module docs of
+/// `read::relations`.
 pub struct Relations<'a> {
     def: TrackDefOwned,
     run: Part<'a>,
@@ -530,6 +530,16 @@ impl<'a> Relations<'a> {
 /// each `context.<name>`.
 pub const CONTEXT: &str = "context";
 
+/// Bytes of the run a relation target names (ww_tape `RelationTarget::run`): the run record's hash, without the
+/// nonce of the run's id. Every conversion between a run id and a target's run goes through [target_run].
+pub const TARGET_RUN_LEN: usize = 16;
+
+/// The bytes a relation target names run `run` by. Two runs of one record (a decoder run twice over one input) give
+/// the same bytes: a target naming them is ambiguous, refused by the store's resolver, never guessed.
+pub fn target_run(run: RunId) -> [u8; TARGET_RUN_LEN] {
+    run.record
+}
+
 /// A context of a track at a tick, see [RunReader::context_at].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextAt {
@@ -547,8 +557,8 @@ fn is_context(name: &str) -> bool {
 
 impl RunReader {
     /// What `track` is read with at tick `at`: each context relation of its definition ([CONTEXT], no values), in its
-    /// order, with the target state track's item in force there ([ChainReader::state_at]). A target in this run is
-    /// read from its shared chain; one in another run comes without a state. A late put stays in its state track's
+    /// order, with the target state track's item in force there ([ChainReader::state_at]). A target naming this run
+    /// ([target_run]) is read from its shared chain; one naming another run comes without a state. A late put stays in its state track's
     /// run, so no backfill run changes the answer. Refuses a target this run doesn't hold or that is not a state
     /// events track.
     pub fn context_at(&self, track: TrackId, at: Tick) -> Result<Vec<ContextAt>, StoreError> {
@@ -563,7 +573,7 @@ impl RunReader {
                 continue;
             };
             let relation = u16::try_from(i).expect("a definition holds at most RELATIONS_MAX relations");
-            if target.run != self.events.run.record {
+            if target.run != target_run(self.events.run) {
                 out.push(ContextAt { relation, target, state: None });
                 continue;
             }

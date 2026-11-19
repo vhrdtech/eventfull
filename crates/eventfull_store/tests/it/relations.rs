@@ -511,7 +511,10 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
     let mut w = common::W::create(root.path(), &common::run_record(40), options(8, 0)).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&common::state_track()).expect("state");
-    let here = RelationTarget { run: w.dir().id().record, track: common::state_id().0 };
+    let here = RelationTarget {
+        run: eventfull_store::read::target_run(w.dir().id()),
+        track: common::state_id().0,
+    };
     let elsewhere = RelationTarget { run: [9; 16], track: 5 };
     let context = |name: &str, target| RelationDefOwned {
         name: name.into(),

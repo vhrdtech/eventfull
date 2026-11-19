@@ -980,7 +980,8 @@ impl HeldRelations {
         self.backfill.as_deref()
     }
 
-    /// The lookups by relation value of events track `track` ([Relations]), over the run and its backfill run.
+    /// The lookups by relation value of events track `track` ([Relations](crate::read::Relations)), over the run and
+    /// its backfill run.
     pub fn relations(&self, track: TrackId) -> Result<crate::read::Relations<'_>, StoreError> {
         crate::read::Relations::of_chain(&self.run.events, self.backfill.as_ref().map(|b| &b.events), track)
     }
