@@ -1,8 +1,9 @@
 //! A run's lineage read back (CORE-87). `context_at` and `read_by` per call with a run root of 1, 100 and 1000 runs:
-//! each call reads the root's folder list once to learn the run records it doesn't know yet. Then `verify_lineage` of
-//! a run that read a whole source of 1 M items (`N=` sets the count) in chunks of 64 and 1024 items, a checkpoint per 64
-//! chunks: ns per source item with the overview (a fold over the index's stated unit hashes) and strict (each source
-//! piece verified whole first).
+//! each call learns the runs the journal names once, again only on a change of it. Then `verify_lineage` of a run
+//! that read a whole source of 1 Mi items (`N=` sets the count) in chunks of 16, 64 and 1024 items, a checkpoint per
+//! 64 chunks (at least 1024 items: 1024 checkpoints in chunks of 16): ns per source item with the overview (a fold
+//! over the unit hashes the source's index states) and strict (each source piece verified whole first). Per item
+//! must stay flat as the source grows.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -161,7 +162,7 @@ fn verify_root(root: &std::path::Path, n: usize, chunk: u32) -> Result<RunId, Bo
 
 fn verify(scratch: &std::path::Path, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     println!("lineage: verify_lineage, ns per source item | chunk | items | overview | strict");
-    for chunk in [64, 1024] {
+    for chunk in [16, 64, 1024] {
         let dir = tempfile::tempdir_in(scratch)?;
         let id = verify_root(dir.path(), n, chunk)?;
         let s = store(dir.path(), 2)?;
