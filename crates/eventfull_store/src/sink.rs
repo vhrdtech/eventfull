@@ -1,4 +1,4 @@
-//! Where a run's pieces go: piece files, by ww_tape's [Files] factory.
+//! Where a run's pieces go: piece files, a chain folder's by ww_tape's [Files] store.
 
 use std::path::Path;
 
@@ -6,8 +6,16 @@ use ww_tape::{BlockId, ChunkHead, ColumnSpec, Definitions, FileSink, Files, Tape
 
 use crate::error::{StoreError, io};
 
-/// The factory of a store's pieces.
-pub(crate) type Sinks = Files;
+/// The factory of a store's pieces: the tape store of each chain folder.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sinks;
+
+impl Sinks {
+    /// The store of the pieces of the chain folder `dir`, a file per piece.
+    pub fn at(self, dir: &Path) -> Files {
+        Files::new(dir)
+    }
+}
 
 /// A piece writer on a sink of [Sinks].
 pub(crate) type Writer = TapeWriter<FileSink>;

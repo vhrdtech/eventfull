@@ -15,7 +15,7 @@ pub enum StoreError {
         error: std::io::Error,
     },
     /// The tape writer failed; the run takes no more items.
-    Write(ww_tape::WriteError),
+    Write(ww_tape::WriteError<ww_tape::FsError>),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
     /// A block's records don't read.
@@ -286,8 +286,8 @@ impl std::error::Error for StoreError {
     }
 }
 
-impl From<ww_tape::WriteError> for StoreError {
-    fn from(e: ww_tape::WriteError) -> Self {
+impl From<ww_tape::WriteError<ww_tape::FsError>> for StoreError {
+    fn from(e: ww_tape::WriteError<ww_tape::FsError>) -> Self {
         StoreError::Write(e)
     }
 }

@@ -293,7 +293,7 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     shared.push_samples(&[1i16, 2, 3, 4]).expect("samples");
     drop((own, shared));
     let done = w.finish().expect("finish");
-    let codec_of = |files: &[ww_tape::Finished], kind_track: u32| -> Vec<Codec> {
+    let codec_of = |files: &[eventfull_store::FinishedPiece], kind_track: u32| -> Vec<Codec> {
         let mut codecs = Vec::new();
         for f in files {
             let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
@@ -335,7 +335,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
 }
 
 /// A run of one 100 Hz series of an hour, its samples, and the piece files of its chain.
-fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<ww_tape::Finished>) {
+fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store::FinishedPiece>) {
     let mut w = RunWriter::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = series(1, "load", SampleShape::scalar(Element::I16), Ratio64::new(10_000_000, 1).expect("positive"), 4);

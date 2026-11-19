@@ -58,6 +58,23 @@ impl LiveClock {
             LiveClock::Manual(ns) => Duration::from_nanos(ns.load(Ordering::Acquire)),
         }
     }
+
+    /// The same clock as ww_tape's writer reads it, for its sync, checkpoint and cut intervals.
+    pub(crate) fn to_tape(&self) -> ww_tape::ClockRef {
+        match self {
+            LiveClock::System => ww_tape::ClockRef::SYSTEM,
+            LiveClock::Manual(ns) => ww_tape::ClockRef::new(ManualMs(Arc::clone(ns))),
+        }
+    }
+}
+
+/// A [LiveClock::Manual] in milliseconds, as ww_tape's [Clock](ww_tape::Clock) port reads it.
+struct ManualMs(Arc<AtomicU64>);
+
+impl ww_tape::Clock for ManualMs {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::Acquire) / 1_000_000
+    }
 }
 
 impl PartialEq for LiveClock {

@@ -18,11 +18,11 @@ use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
 use ww_tape::summary::SeriesStart;
 use ww_tape::{
-    ALIGNMENT, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, FinishState, Finished, MAX_BLOCK_LEN, Magnitude, Ratio64,
-    Sample, SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
+    ALIGNMENT, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, FinishState, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
+    SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
 };
 
-use crate::chain::Chain;
+use crate::chain::{Chain, FinishedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
@@ -262,7 +262,7 @@ impl SeriesTrack {
 
     /// End the own chain in `state`: summaries ended, what the run added since it last took it, the finish. None
     /// for a series in the shared chain, which ends with it.
-    pub fn finish_own(self: Box<Self>, describe: &DescribeState, state: FinishState) -> Result<Option<Vec<Finished>>, StoreError> {
+    pub fn finish_own(self: Box<Self>, describe: &DescribeState, state: FinishState) -> Result<Option<Vec<FinishedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);
         };

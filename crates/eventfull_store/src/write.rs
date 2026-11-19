@@ -54,9 +54,9 @@ use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::summary::{EventTree, SeriesStart};
-use ww_tape::{Codec, CutPolicy, FinishState, Finished, IndexPolicy, SyncPolicy, TrackDefOwned};
+use ww_tape::{Codec, CutPolicy, FinishState, IndexPolicy, SyncPolicy, TrackDefOwned};
 
-use crate::chain::Chain;
+use crate::chain::{Chain, FinishedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError, io};
 use crate::events::{EventTrack, EventsWriter};
@@ -218,9 +218,9 @@ pub struct RunFinished {
     pub dir: RunDir,
     pub state: FinishState,
     /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
-    pub events: Vec<Finished>,
+    pub events: Vec<FinishedPiece>,
     /// The pieces of each series chain of its own, in order, by track id.
-    pub series: BTreeMap<TrackId, Vec<Finished>>,
+    pub series: BTreeMap<TrackId, Vec<FinishedPiece>>,
     /// The run late items went to, when there were any.
     pub backfill: Option<Box<RunFinished>>,
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
@@ -720,7 +720,7 @@ impl RunWriter {
     /// the describe set. Refused when the run's folder is there already.
     /// Its chunks' verdicts are kept in the table of the run root `root`, which the root's stores and readers share.
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        Self::create_at(&ww_tape::Files, root, run, options, None, VerdictTable::of_root(root))
+        Self::create_at(&Sinks, root, run, options, None, VerdictTable::of_root(root))
     }
 
     /// [Self::create] with the store's `note` about the run in its files, its chunks' verdicts in the store's
@@ -732,7 +732,7 @@ impl RunWriter {
         note: Option<StoreNote>,
         verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
-        Self::create_at(&ww_tape::Files, root, run, options, note, verdicts)
+        Self::create_at(&Sinks, root, run, options, note, verdicts)
     }
 
     /// The ids of the run of `run` with the store's `note` and of the backfill run it may get: what a store claims
@@ -904,7 +904,7 @@ impl RunWriter {
     /// [RunRefused::WouldDrop](crate::RunRefused::WouldDrop) where recovering would drop data a reader may take, and
     /// [Refused::Ended] for a run whose chains all ended.
     pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
-        crate::recover::recover(&ww_tape::Files, root, id, options)
+        crate::recover::recover(&Sinks, root, id, options)
     }
 
     /// Seal everything and end the run as complete: every piece of every chain finished, the last ones renamed to
@@ -974,8 +974,8 @@ mod tests {
     fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
         let mut o = RunOptions::deterministic();
         o.embed_bundles = false;
-        let mut w = RunWriter::create_at(&ww_tape::Files, root, run, o, of.map(|of| StoreNote::Backfill { of }), VerdictTable::new())
-            .expect("create");
+        let mut w =
+            RunWriter::create_at(&Sinks, root, run, o, of.map(|of| StoreNote::Backfill { of }), VerdictTable::new()).expect("create");
         let clock =
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");
@@ -999,9 +999,8 @@ mod tests {
         o.chunk_items = 1;
         o.window = 0;
         let rec = backfill_run(&record(), main);
-        let mut w =
-            RunWriter::create_at(&ww_tape::Files, root.path(), &rec, o, Some(StoreNote::Backfill { of: main }), VerdictTable::new())
-                .expect("create");
+        let mut w = RunWriter::create_at(&Sinks, root.path(), &rec, o, Some(StoreNote::Backfill { of: main }), VerdictTable::new())
+            .expect("create");
         let clock =
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");

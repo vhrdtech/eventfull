@@ -5,11 +5,14 @@
 //! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes, abort reason)
 //! in each of its pieces, so each piece reads alone.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
-use ww_tape::{ChainOptions, Definitions, Describe, DescribeError, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain, WriterOptions};
+use ww_tape::{
+    ChainOptions, ClockRef, Definitions, Describe, DescribeError, Files, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain,
+    WriterOptions,
+};
 
 use crate::describe::{DescribeState, Scope};
 use crate::error::StoreError;
@@ -23,7 +26,7 @@ const PUTS_MARGIN: usize = 4;
 pub(crate) struct Chain {
     pub(crate) scope: Scope,
     /// None once the chain ended
-    pieces: Option<PieceChain<Sinks>>,
+    pieces: Option<PieceChain<Files>>,
     /// The definitions of the run this chain's files need, given with every write
     defs: Definitions,
     /// Definitions an epoch clock waits with for its link, in the order taken
@@ -36,6 +39,13 @@ pub(crate) struct Chain {
     items: Vec<Vec<u8>>,
     /// Most state entries a piece lists ([ww_tape::IndexPolicy::state_entries_max])
     state_entries_max: usize,
+}
+
+/// A finished piece of a run's chain: its file and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedPiece {
+    pub path: PathBuf,
+    pub piece: Finished,
 }
 
 /// The options of chain `scope`'s pieces, named for `producer`: a series chain of its own has its chunk payloads
@@ -51,16 +61,17 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
                 Layout::UNALIGNED
             },
             producer: producer.to_owned(),
+            clock: options.live_log.as_ref().map_or_else(ClockRef::default, |l| l.clock.to_tape()),
             ..WriterOptions::default()
         },
         cut: options.cut,
         // a run's chain folder holds a file per piece
-        files: ww_tape::PieceFiles::Each,
+        tapes: ww_tape::PieceTapes::Each,
     }
 }
 
 impl Chain {
-    fn with(scope: Scope, pieces: Option<PieceChain<Sinks>>, options: &RunOptions) -> Self {
+    fn with(scope: Scope, pieces: Option<PieceChain<Files>>, options: &RunOptions) -> Self {
         Chain {
             scope,
             pieces,
@@ -85,7 +96,7 @@ impl Chain {
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
         crate::sink::create_dir(dir)?;
-        let pieces = PieceChain::create_on(*sinks, dir, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
+        let pieces = PieceChain::create_on(sinks.at(dir), id.to_tape(), number, &[], chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
     }
 
@@ -99,7 +110,7 @@ impl Chain {
         number: u64,
         options: &RunOptions,
     ) -> Result<Option<Self>, StoreError> {
-        match PieceChain::resume_on(*sinks, dir, id.to_tape(), number, chain_options(scope, options, producer)) {
+        match PieceChain::resume_on(sinks.at(dir), id.to_tape(), number, chain_options(scope, options, producer)) {
             Ok((pieces, _)) => Ok(Some(Self::with(scope, Some(pieces), options))),
             Err(ww_tape::WriteError::Ended(_)) => Ok(None),
             Err(e) => Err(e.into()),
@@ -125,7 +136,7 @@ impl Chain {
         self.pieces.is_none()
     }
 
-    fn pieces(&mut self) -> Result<&mut PieceChain<Sinks>, StoreError> {
+    fn pieces(&mut self) -> Result<&mut PieceChain<Files>, StoreError> {
         self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))
     }
 
@@ -237,8 +248,10 @@ impl Chain {
     }
 
     /// Finish the last piece in `state`; every piece of the chain.
-    pub(crate) fn finish(mut self, state: FinishState) -> Result<Vec<Finished>, StoreError> {
+    pub(crate) fn finish(mut self, state: FinishState) -> Result<Vec<FinishedPiece>, StoreError> {
         let pieces = self.pieces.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
-        Ok(pieces.finish_as(state)?)
+        let files = pieces.tapes().clone();
+        let done = pieces.finish_as(state)?;
+        Ok(done.into_iter().map(|c| FinishedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
     }
 }

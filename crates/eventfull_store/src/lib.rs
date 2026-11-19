@@ -43,6 +43,7 @@ pub mod timeline;
 pub mod verdicts;
 pub mod write;
 
+pub use chain::FinishedPiece;
 pub use describe::Described;
 pub use error::{BlockWriteError, CodecError, ItemRule, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;

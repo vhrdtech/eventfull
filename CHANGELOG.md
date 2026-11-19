@@ -10,6 +10,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Built on ww_tape 2bfdd07 (core split S1): `StoreError::Write` holds `WriteError<FsError>` (CORE-19).
+- `RunFinished::events` and `series` list `FinishedPiece`: the piece's path and ww_tape's `Finished` (CORE-19).
+- Each piece being written keeps its lock file `NAME.lock` open beside it: two descriptors per piece (CORE-19).
+- ww_tape's sync, checkpoint and cut intervals run on the live log's clock, `LiveClock::Manual` included (CORE-19).
+
 ### Fixed
 
 - Reads of the open chunk's items are twice as fast again: their path is inlined (CORE-82).

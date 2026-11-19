@@ -112,7 +112,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let write_ns = t0.elapsed().as_nanos() as f64 / n as f64;
         let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
         let reads = r.event_reads(id)?;
-        let bytes: u64 = done.events.iter().map(|p| p.len).sum();
+        let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
 
         // checked first
         let mut rng = Rng::new(7);

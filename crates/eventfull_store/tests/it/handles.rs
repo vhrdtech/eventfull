@@ -350,8 +350,9 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     }
     #[cfg(target_os = "linux")]
     {
+        // each piece being written holds its lock file open beside it (ww_tape's one writer per file)
         let open = open_files(root.path());
-        assert!(open <= 1 + FAST as usize + 2, "{open} files open");
+        assert!(open <= 1 + 2 * (FAST as usize + 2), "{open} files open");
     }
     drop((slow_handles, fast_handles));
     let done = w.finish().expect("finish");

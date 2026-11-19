@@ -33,7 +33,7 @@ use std::time::Duration;
 use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
+use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, FileSink, SessionTag, SyncPolicy, TapeWriter};
 
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -163,7 +163,7 @@ enum Entry {
 
 /// This session's journal file and the number of entries in it.
 pub(crate) struct JournalWriter {
-    tape: TapeWriter,
+    tape: TapeWriter<FileSink>,
     /// The journal's clock and track, given with every entry
     defs: Definitions,
     entries: u64,
@@ -173,7 +173,7 @@ impl JournalWriter {
     /// The writer of `tape`, which names the journal as its producer; `entries` written before. A file writer holds
     /// its file locked while it lives (ww_tape's one writer per file), so two opens of one session number never write
     /// the file at once.
-    fn new(mut tape: TapeWriter, entries: u64) -> Result<Self, StoreError> {
+    fn new(mut tape: TapeWriter<FileSink>, entries: u64) -> Result<Self, StoreError> {
         tape.set_producer(JOURNAL_PRODUCER);
         let clock = Clock::with_tick_resolution(
             ClockKey(ww_tape::UNIX_CLOCK_KEY),
@@ -191,7 +191,7 @@ impl JournalWriter {
     }
 
     /// A writer of a new file that is not in place yet.
-    pub(crate) fn detached(tape: TapeWriter) -> Result<Self, StoreError> {
+    pub(crate) fn detached(tape: TapeWriter<FileSink>) -> Result<Self, StoreError> {
         Self::new(tape, 0)
     }
 
@@ -770,7 +770,7 @@ impl Inner {
         // the writer locks the file as it opens it, before anything is read
         let mut tape = match TapeWriter::append(&path, self.options.journal_sync) {
             Ok(tape) => tape,
-            Err(ww_tape::WriteError::Locked(_)) => return Err(StoreError::Refused(Refused::Exists)),
+            Err(ww_tape::WriteError::Sink { error: ww_tape::FsError::Locked(_), .. }) => return Err(StoreError::Refused(Refused::Exists)),
             Err(e) => return Err(e.into()),
         };
         state.refresh(&dir)?;
