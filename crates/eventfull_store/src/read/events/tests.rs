@@ -311,6 +311,43 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
     }
 }
 
+/// A block of a leaf block or more holding one item is a segment before any chunk is judged. Zoomed out, an overview
+/// gives a block over a chunk a salvage took from its summary, but one over a chunk known damaged, here one the
+/// salvage takes nothing from, through [EventReads::node]: the track's last item alone in its leaf block, which a
+/// leaf node covers alone, fails the overview of its range.
+#[test]
+fn a_lone_item_of_a_chunk_known_damaged_fails_the_overview() {
+    let root = tempfile::tempdir().expect("scratch");
+    drop(run_with(root.path(), 700, 4097));
+    let run = std::fs::read_dir(root.path())
+        .expect("the root")
+        .filter_map(Result::ok)
+        .next()
+        .expect("a run folder");
+    let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
+    let r = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
+    let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
+        r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+    // the last chunk, items 3500 to 4096: its entry says another latest end than its head
+    let mut entries = dir.entries();
+    entries.last_mut().expect("chunks").latest_end += 1;
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.nodes()));
+    let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
+    let reads = EventReads::new(track, dir, fetch, open, salvage).expect("reads").with_checks(ChunkChecks::Overview);
+    assert!(reads.taken(4096..4097).expect("summary").is_some(), "a leaf node covers item 4096 alone");
+    assert!(matches!(reads.get(4000), Err(StoreError::Damaged(_))), "the last chunk found damaged");
+    let lone = TickSpan::new(Tick(40_960), Tick(40_970)).expect("a span");
+    assert!(
+        matches!(cut(&reads, lone, 1 << 20), Err(StoreError::Damaged(_))),
+        "{:?}",
+        cut(&reads, lone, 1 << 20)
+    );
+    // the items before the chunk still answer
+    let before = TickSpan::new(Tick(0), Tick(34_000)).expect("a span");
+    let count: u64 = cut(&reads, before, 1 << 20).expect("no damage in the range").iter().map(|s| s.count()).sum();
+    assert!(count >= 3400, "{count} items");
+}
+
 /// The reads of `r`'s track, each chunk fetched by `fetch` (chunk, copy asked for, the reader's own fetch), its
 /// verdicts in a table of their own.
 fn fetched_by<'r>(

@@ -600,7 +600,7 @@ the note says so.
   Tested: `tests/it/segments.rs` (a naive model at two windows and two ranges: nesting, pan invariance, overview
   against its own naive model, no chunk read; zoomed in, strict's cut and only the range's chunks, an item reaching in alone; counts of blocks
   looked at and chunks read; reaching found lazily; items decoded under a leaf block; lost ordinals),
-  `read/events/tests.rs` (damage in every shape and mode, no leaf nodes, damage outside the range with and without them, a salvaged chunk),
+  `read/events/tests.rs` (damage in every shape and mode, no leaf nodes, damage outside the range with and without them, a salvaged chunk, a lone item of a damaged chunk),
   `live.rs` (`the_cache_counts_block_sums`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
