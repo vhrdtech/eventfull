@@ -108,6 +108,8 @@ fn first_beyond<P: PieceSources>(
     }
     for p in pieces.in_order() {
         match p {
+            // [read::pieces] gives no store column: only [read::column_pieces] does
+            read::Piece::Column(..) => {}
             read::Piece::Node(n) => {
                 let k = n.node.scale.to_f64();
                 if n.node.channels.iter().any(|c| beyond(c.min[0].as_f64() * k) || beyond(c.max[0].as_f64() * k)) {

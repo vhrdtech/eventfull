@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::SummaryNode;
-use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_store::{ChainReader, ColumnStats, PieceSources, StoreError};
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
@@ -435,15 +435,22 @@ pub(super) fn last(s: &SeriesStretch) -> u64 {
 #[derive(Debug, Clone)]
 #[expect(clippy::large_enum_variant, reason = "made one at a time while folding, never stored")]
 pub(super) enum Piece {
+    /// A column of the store's grid, its samples and per channel their minimum, maximum and sum in the unit.
+    Column(Range<u64>, ColumnFold),
     /// A node, all its samples in the stretch.
     Node(SummaryNode),
     /// Samples no node of the stretch alone covers.
     Raw(Range<u64>),
 }
 
-/// The pieces of a stretch's samples, nodes and raw ranges apart.
+/// Per channel, a column's minimum, maximum and sum, in the unit.
+pub(super) type ColumnFold = Vec<(f64, f64, f64)>;
+
+/// The pieces of a stretch's samples, columns, nodes and raw ranges apart.
 #[derive(Debug, Default)]
 pub(super) struct Pieces {
+    /// The store's columns: their samples and per channel the minimum, maximum and sum, in the unit.
+    columns: Vec<(Range<u64>, ColumnFold)>,
     nodes: Vec<SummaryNode>,
     raw: Vec<Range<u64>>,
 }
@@ -455,16 +462,13 @@ impl Pieces {
     }
 
     /// The pieces in sample order.
-    pub fn in_order(mut self) -> impl Iterator<Item = Piece> {
-        self.nodes.sort_by_key(|n| n.first_item);
-        self.raw.sort_by_key(|r| r.start);
-        let mut nodes = self.nodes.into_iter().peekable();
-        let mut raw = self.raw.into_iter().peekable();
-        std::iter::from_fn(move || match (nodes.peek(), raw.peek()) {
-            (Some(n), Some(r)) if r.start < n.first_item => raw.next().map(Piece::Raw),
-            (Some(_), _) => nodes.next().map(Piece::Node),
-            (None, _) => raw.next().map(Piece::Raw),
-        })
+    pub fn in_order(self) -> impl Iterator<Item = Piece> {
+        let mut all: Vec<(u64, Piece)> = Vec::with_capacity(self.columns.len() + self.nodes.len() + self.raw.len());
+        all.extend(self.columns.into_iter().map(|(r, st)| (r.start, Piece::Column(r, st))));
+        all.extend(self.nodes.into_iter().map(|n| (n.first_item, Piece::Node(n))));
+        all.extend(self.raw.into_iter().map(|r| (r.start, Piece::Raw(r))));
+        all.sort_by_key(|(at, _)| *at);
+        all.into_iter().map(|(_, p)| p)
     }
 }
 
@@ -475,6 +479,53 @@ fn finite(n: &SummaryNode) -> bool {
         .channels
         .iter()
         .all(|c| c.min[0].as_f64().is_finite() && c.max[0].as_f64().is_finite() && c.sum[0].is_finite())
+}
+
+/// The pieces of samples `range` of the stretch holding samples `stretch` in about `columns` columns, from the store's
+/// column read ([ChainReader::series_columns]): each column whose nodes lie in the stretch and hold finite statistics
+/// is one piece, whole; any other column, at the stretch's ends or over samples that are not finite numbers, is read
+/// as [pieces] reads it, from the level below the store's. None when no level is coarse enough: the caller reads raw.
+/// Returns the nodes read and the samples of a column of the store's grid.
+pub(super) fn column_pieces<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: TrackId,
+    levels: &[(u8, u64)],
+    (range, columns): (Range<u64>, usize),
+    stretch: &Range<u64>,
+    out: &mut Pieces,
+) -> Result<Option<(usize, u64)>, StoreError> {
+    let read = chain.series_columns(track, range.clone(), columns)?;
+    let Some(level) = read.level else { return Ok(None) };
+    let Some(at) = levels.iter().position(|(l, _)| *l == level) else {
+        return Ok(None);
+    };
+    let size = levels.get(at).map_or(1, |(_, n)| (*n).max(1));
+    out.raw.extend(read.uncovered.iter().cloned());
+    let mut nodes = 0;
+    for (j, span) in read.spans.iter().enumerate() {
+        if span.is_empty() {
+            continue;
+        }
+        let inside = span.start >= stretch.start && span.end <= stretch.end;
+        let stats: Vec<&ColumnStats> = (0..read.channels).filter_map(|c| read.get(j, c)).collect();
+        let finite = stats
+            .iter()
+            .all(|c| c.samples > 0 && c.min[0].is_finite() && c.max[0].is_finite() && c.sum[0].is_finite());
+        nodes += usize::try_from((span.end - span.start).div_ceil(size)).unwrap_or(usize::MAX);
+        if inside && finite && stats.len() == read.channels {
+            out.columns.push((span.clone(), stats.iter().map(|c| (c.min[0], c.max[0], c.sum[0])).collect()));
+            continue;
+        }
+        let part = span.start.max(range.start).max(stretch.start)..span.end.min(range.end).min(stretch.end);
+        if part.is_empty() {
+            continue;
+        }
+        match at.checked_sub(1) {
+            Some(below) => nodes += pieces(chain, track, (levels, below), part, stretch, out)?,
+            None => out.raw.push(part),
+        }
+    }
+    Ok(Some((nodes, read.width)))
 }
 
 /// The pieces of samples `range` of the stretch holding samples `stretch`, from summary level `levels[at]` down

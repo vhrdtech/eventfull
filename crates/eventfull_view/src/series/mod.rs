@@ -236,6 +236,7 @@ fn stretch_extent<P: PieceSources>(
     };
     for p in pieces.in_order() {
         match p {
+            read::Piece::Column(_, stats) => stats.into_iter().for_each(|(a, b, _)| take(a, b)),
             read::Piece::Node(n) => {
                 let k = n.node.scale.to_f64();
                 for c in &n.node.channels {
@@ -768,10 +769,9 @@ fn fold_stretch<P: PieceSources>(
     reads: &mut Reads,
 ) -> Result<Folded, StoreError> {
     let channels = track.channels.max(1);
-    let grid = read::Grid { origin: s.first_item, per };
+    let mut grid = read::Grid { origin: s.first_item, per };
     let along = |i: u64| at(i).map(|(a, _)| a);
     let values = track.range_of(s.grid.scale);
-    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, values.fit_bounds());
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
     let mut pieces = read::Pieces::default();
@@ -780,14 +780,34 @@ fn fold_stretch<P: PieceSources>(
             let size = track.levels.get(i).map_or(1, |(_, n)| *n);
             let most = u64::try_from(reads.nodes_left).unwrap_or(u64::MAX).saturating_mul(size);
             let r = reads.clip(range, most, at);
-            let n = read::pieces(chain, track.track, (&track.levels, i), r, &(s.first_item..s.end_item), &mut pieces)?;
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "columns of a drawn row")]
+            let columns = ((r.end - r.start) as f64 / per).ceil().max(1.0) as usize;
+            let stretch = s.first_item..s.end_item;
+            let n = match read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)? {
+                // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
+                Some((n, width)) => {
+                    #[expect(clippy::cast_precision_loss, reason = "a column's samples, a power of two")]
+                    let per = width as f64;
+                    grid = read::Grid { origin: 0, per };
+                    n
+                }
+                None => read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?,
+            };
             reads.took_nodes(n);
         }
         None => pieces.raw_range(range),
     }
+    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, values.fit_bounds());
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
+            read::Piece::Column(r, stats) => {
+                #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
+                let items = (r.end - r.start) as f64;
+                for (c, (mn, mx, sum)) in stats.into_iter().enumerate() {
+                    cols.add((r.start, r.end - 1), c, (mn, mx, sum, items));
+                }
+            }
             read::Piece::Node(n) => {
                 let k = n.node.scale.to_f64();
                 #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]

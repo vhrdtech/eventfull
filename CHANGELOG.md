@@ -30,6 +30,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A series row's columns are fixed sets of samples, so a pan never changes an envelope (TL-45).
+- Zoomed out, a series row draws the store's columns, a power of two samples wide, read in one call (TL-45).
 - Series rows leave NaN and infinite samples out of envelopes, lines and ranges; they are counted and marked (TL-45).
 - A series lane clips what it draws; samples past its range are marked at its edge, never drawn in another lane (TL-45).
 
