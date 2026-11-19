@@ -11,7 +11,8 @@
 //! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] from the counts of the segments it
 //! merged. Labels are the longest text that fits (TL-43); error labels win.
 //!
-//! What a frame asks the store: one [EventReads::segments] call over the window at the ticks of a point, and the
+//! What a frame asks the store: one [EventReads::segments] call over the window and [READ_MARGIN_PX] past each edge,
+//! at the ticks of a point, so a group the edge cuts merges whole, and the
 //! payload of each item drawn alone whose label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per
 //! point of the row, so the cost follows the pixels, never the track's length; past it the row says where it
 //! stopped ([EventRow::truncated_at]).
@@ -59,6 +60,9 @@ pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
 /// Past the bound, the rest of the window's items are summarised in at most this many blocks and one, for their
 /// errors alone: an error never hides.
 pub const ERROR_COLUMNS_MAX: u64 = 256;
+/// The row reads this far past each edge, in points, so a group the edge cuts is merged whole: its count holds while
+/// a pan moves its items across the edge.
+pub const READ_MARGIN_PX: f64 = 64.0;
 /// Between a glyph and its label, and between a label and the next glyph, in points.
 pub const LABEL_GAP_PX: f64 = 4.0;
 /// Labels keep this clear of the row's edges, along and across, in points.
@@ -429,9 +433,30 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
     ) else {
         return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
     };
-    let Some(range) = TickSpan::new(lo, hi) else {
+    // the read reaches [READ_MARGIN_PX] past each edge, so a group the edge cuts is seen whole
+    let margin_s = READ_MARGIN_PX * axis.s_per_px();
+    let (Some(read_lo), Some(read_hi)) = (
+        anchor.tick_at(input.clock, axis.start_s() - margin_s, Rounding::Floor),
+        anchor.tick_at(input.clock, axis.end_s() + margin_s, Rounding::Ceil),
+    ) else {
         return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
     };
+    let Some(range) = TickSpan::new(read_lo, read_hi) else {
+        return Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
+    };
+    let len = axis.len_px();
+    let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
+    // past the edges along runs on at the true-time scale, for the merge; drawn, it is held to the row
+    let beyond = |s: f64| {
+        if s < start_s {
+            (s - start_s) / s_per_px
+        } else if s > end_s {
+            len + (s - end_s) / s_per_px
+        } else {
+            axis.along_clamped(s)
+        }
+    };
+    let along_read = |t: i64| beyond(aff.x(Tick(t)));
     let along = |t: i64| axis.along_clamped(aff.x(Tick(t)));
     #[expect(
         clippy::cast_possible_truncation,
@@ -444,23 +469,30 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         clippy::cast_sign_loss,
         reason = "the budget from the row's length"
     )]
-    let budget = (axis.len_px().max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
+    let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize;
     let (mut leaves, stopped) = read::row(reads, range, window, budget)?;
     let view = merge::View {
-        along: &along,
-        ordinals: reads.lower_bound(lo.0)?..reads.lower_bound(hi.0.saturating_add(1))?,
+        along: &along_read,
+        ordinals: reads.lower_bound(read_lo.0)?..reads.lower_bound(read_hi.0.saturating_add(1))?,
     };
+    // the items the window read alone would hold: those starting in its ticks, the end tick left out
+    let in_window = reads.lower_bound(lo.0)?..reads.lower_bound(hi.0)?;
     let read = leaves.len();
     if let Some(s) = &stopped {
-        leaves.extend(read::errors_past(reads, s.ordinals().start, hi.0, input.flags.masks())?);
+        leaves.extend(read::errors_past(reads, s.ordinals().start, read_hi.0, input.flags.masks())?);
     }
-    let (normal, errors) = merge::passes(&leaves, read, &view, input.flags.masks());
+    let (mut normal, mut errors) = merge::passes(&leaves, read, &view, input.flags.masks());
+    if let Some(first) = reads.first_ordinal() {
+        merge::whole_at_edges(&mut normal, (-READ_MARGIN_PX, len + READ_MARGIN_PX), &(first..reads.end_ordinal()));
+    }
+    merge::clip(&mut normal, len, &in_window);
+    merge::clip(&mut errors, len, &in_window);
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
         marks.push(merge::mark(m, input.flags.category(m.flags), input));
     }
     let errors_from = normal.len();
-    read::histograms(&mut marks, &normal, leaves.get(..read).unwrap_or_default(), input.flags.masks(), &along);
+    read::histograms(&mut marks, &normal, leaves.get(..read).unwrap_or_default(), input.flags.masks(), (&along_read, len));
     let band = band(input.across_px);
     let labels = if input.labels {
         labels::place(&marks, errors_from, input, band)

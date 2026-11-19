@@ -33,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The ruler's labelled level no longer flips while panning; it follows from the scale and the room (TL-64).
 - An event group's histogram bars use the fixed log scale of counts, so a pan never changes them (TL-42).
 - An event row past its read bound still marks its errors, from one summary per block of items (TL-42).
+- An event group cut by the row's edge merges whole, keeping its count, marked "~", while panning (TL-42).
 
 ## [0.12.31] - 2026-11-19
 

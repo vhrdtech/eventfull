@@ -171,7 +171,7 @@ fn frame2_zooms_around_the_error() {
     let te = crc_s();
     let zooms: [(f64, f64, &[&str]); 4] = [
         (-1.0, 2.0, &["3", "4", "×15", "×7", "×9", "9", "4", "×9", "×6", "7", "×7", "5", "11", "!"]),
-        (-0.05, 0.1, &["×5", "×5", "10", "8", "×5", "×10", "×12", "×10", "×9", "!"]),
+        (-0.05, 0.1, &["~×9", "×5", "10", "8", "×5", "×10", "×12", "×10", "×9", "!"]),
         (-0.0025, 0.006, &["7DF", "0C4", "7DF", "301", "CRC"]),
         (
             -0.0006,
@@ -431,8 +431,42 @@ fn rows_hold_their_rules_over_random_windows() {
                 let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Floor).expect("a tick");
                 let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Ceil).expect("a tick");
                 let range = eventfull_time::TickSpan::new(lo, hi).expect("a span");
-                let want: u64 = reads.segments(range, 0).expect("segments").map(|s| s.expect("a segment").count()).sum();
-                assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), want, "{at}");
+                let mut segs: Vec<std::ops::Range<u64>> =
+                    reads.segments(range, 0).expect("segments").map(|s| s.expect("a segment").ordinals()).collect();
+                let want: u64 = segs.iter().map(|o| o.end - o.start).sum();
+                segs.sort_by_key(|o| o.start);
+                // a group the edge cuts counts its items past the edge too: at least the items the window holds of
+                // it; the rest add up exactly
+                let held = |m: &Mark| -> u64 {
+                    let from = segs.partition_point(|o| o.end <= m.ordinals.start);
+                    let rest = segs.get(from..).unwrap_or_default();
+                    rest.iter()
+                        .take_while(|o| o.start < m.ordinals.end)
+                        .map(|o| o.end.min(m.ordinals.end) - o.start.max(m.ordinals.start))
+                        .sum()
+                };
+                let (normal, errors) = r.marks.split_at(r.errors_from);
+                for m in normal.iter().filter(|m| is_beyond(m)) {
+                    // its errors alone are counted by their own marks
+                    let inside = |e: &&Mark| e.ordinals.start >= m.ordinals.start && e.ordinals.end <= m.ordinals.end;
+                    let errs: u64 = errors.iter().filter(inside).map(|e| e.count).sum();
+                    assert!(m.count + errs >= held(m), "{at}: a group past the edge counts its items in the window: {m:?}");
+                }
+                if !r.marks.iter().any(is_beyond) {
+                    let dbg: Vec<_> = r
+                        .marks
+                        .iter()
+                        .filter(|m| m.along0 < 3.0 || m.along1 > len - 3.0)
+                        .map(|m| (m.ordinals.clone(), m.count, m.along0, m.along1, m.start.0, m.end.0))
+                        .collect();
+                    assert_eq!(
+                        r.marks.iter().map(|m| m.count).sum::<u64>(),
+                        want,
+                        "{at}: {dbg:?} {:?} {:?} {range:?}",
+                        segs.first(),
+                        segs.last()
+                    );
+                }
             }
             let (normal, errors) = r.marks.split_at(r.errors_from);
             assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
@@ -639,4 +673,66 @@ const BUSY_ITEMS: usize = 1_000_000;
 fn busy() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
     RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), BUSY_ITEMS).expect("the busy run"))
+}
+
+/// Whether `m` is a group counted past the window.
+fn is_beyond(m: &Mark) -> bool {
+    matches!(&m.glyph, Glyph::Group(g) if g.beyond)
+}
+
+/// The first and last seconds of `run`'s items.
+fn extent(run: &EventsRun) -> (f64, f64) {
+    let (a, b) = run.reads().expect("reads").extent().expect("items");
+    (a as f64 / 1e9, b as f64 / 1e9)
+}
+
+/// The groups of `r` at the row's edges, where an item past the edge could merge in, but for one holding the track's
+/// first or last item (`items`): their side, ordinals, count and whether they are marked as reaching past the window.
+fn edge_groups(r: &EventRow, len: f64, items: &std::ops::Range<u64>) -> Vec<(bool, std::ops::Range<u64>, u64, bool)> {
+    let normal = r.marks.get(..r.errors_from).unwrap_or_default();
+    let at = |left: bool, m: &Mark| match &m.glyph {
+        Glyph::Group(g)
+            if !(left && m.ordinals.start == items.start && !g.beyond) && !(!left && m.ordinals.end == items.end && !g.beyond) =>
+        {
+            Some((left, m.ordinals.clone(), m.count, g.beyond))
+        }
+        _ => None,
+    };
+    let left = normal.first().filter(|m| m.along0 < events::MERGE_GAP_PX).and_then(|m| at(true, m));
+    let right = normal.last().filter(|m| m.along1 > len - events::MERGE_GAP_PX).and_then(|m| at(false, m));
+    left.into_iter().chain(right).collect()
+}
+
+/// A group the row's edge cuts counts the whole aligned block of ordinals its cut end lies in, marked "~": its count
+/// holds while a pan moves items across the edge, changing only where the cut end crosses into the next block
+/// (frame 2's whole run, where each one-point step moved about 120 items across; a busy bus at 1.68 s).
+#[test]
+fn a_group_cut_by_the_edge_keeps_its_count_while_panning() {
+    let flags = can();
+    let len = PANEL_PX;
+    for (name, run, span) in [("frame 2", frame2(), None), ("busy", busy(), Some(1.68))] {
+        let (t0, t1) = extent(run);
+        let span = span.unwrap_or(t1 - t0);
+        let base = t0 + (t1 - t0) * 0.37 - span / 2.0;
+        let (mut steps, mut changed, mut seen) = (0, 0, 0);
+        let mut prev: Vec<(bool, std::ops::Range<u64>, u64, bool)> = Vec::new();
+        for k in 0..100 {
+            let a = axis(run.clock(), base + f64::from(k) * span / len, span, len);
+            let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags);
+            let reads = run.reads().expect("reads");
+            let items = reads.first_ordinal().unwrap_or(0)..reads.end_ordinal();
+            let cur = edge_groups(&r, len, &items);
+            for g in &cur {
+                seen += 1;
+                assert!(!g.3 || g.2 == g.1.end - g.1.start, "{name}, step {k}: one past the edge counts its ordinals: {g:?}");
+                if let Some(p) = prev.iter().find(|p| p.0 == g.0) {
+                    steps += 1;
+                    changed += usize::from(p.2 != g.2);
+                }
+            }
+            prev = cur;
+        }
+        assert!(seen >= 100, "{name}: edge groups on most steps, {seen}");
+        assert!(changed * 8 <= steps, "{name}: an edge count changed on {changed} of {steps} steps");
+    }
 }

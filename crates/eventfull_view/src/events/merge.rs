@@ -103,7 +103,7 @@ pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
 pub(super) struct View<'a> {
     /// A tick along the axis, clamped to the row.
     pub along: &'a dyn Fn(i64) -> f64,
-    /// The ordinals of the items starting in the window.
+    /// The ordinals of the items starting in the range read.
     pub ordinals: Range<u64>,
 }
 
@@ -126,6 +126,52 @@ pub(super) fn passes(leaves: &[Segment], errors_only: usize, view: &View<'_>, ma
         }
     }
     (normal, errors)
+}
+
+/// The groups of `pass` the read's ends cut, `ends` along: one drawn within [MERGE_GAP_PX] of an end, where an item
+/// past it could merge in, unless it holds the track's first or last item (`items`). A row reads
+/// [READ_MARGIN_PX](super::READ_MARGIN_PX) past its edges, so only a group longer than that is cut. Each counts the
+/// whole aligned block of ordinals its cut end lies in, marked beyond the window, so a pan moving items across the
+/// end leaves its count until the cut end crosses into the next block. A block is the power of two at or above the
+/// group's count, clipped to the track; a group already counted whole (a store block zoomed out) stays.
+pub(super) fn whole_at_edges(pass: &mut [Merged], ends: (f64, f64), items: &Range<u64>) {
+    let last = pass.len().saturating_sub(1);
+    for i in std::iter::once(0).chain((last > 0).then_some(last)) {
+        let Some(m) = pass.get_mut(i) else { continue };
+        if m.single.is_some() || m.beyond {
+            continue;
+        }
+        let drawn = m.a1.max(m.a0 + GROUP_MIN_PX);
+        let left = i == 0 && m.a0 < ends.0 + MERGE_GAP_PX && m.first > items.start;
+        let right = i == last && drawn > ends.1 - MERGE_GAP_PX && m.past < items.end;
+        if !(left || right) {
+            continue;
+        }
+        let s = (m.past - m.first).max(1).next_power_of_two();
+        if left {
+            m.first = (m.first / s * s).max(items.start);
+        }
+        if right {
+            m.past = m.past.div_ceil(s).saturating_mul(s).min(items.end);
+        }
+        m.count = m.past - m.first;
+        m.beyond = true;
+    }
+}
+
+/// `pass` held to a row `len` long: what the read past its edges merged and lies wholly outside the row and the
+/// `window` ordinals (the items starting in its ticks, rounded outward) goes; a group reaching past an edge is drawn
+/// to it, its count holding items outside the window, marked beyond it. An item alone reaching in is drawn from the
+/// edge, as ever.
+pub(super) fn clip(pass: &mut Vec<Merged>, len: f64, window: &Range<u64>) {
+    pass.retain(|m| (m.a1 >= 0.0 && m.a0 <= len) || (m.first < window.end && m.past > window.start));
+    for m in pass.iter_mut() {
+        if m.single.is_none() && (m.first < window.start || m.past > window.end) {
+            m.beyond = true;
+        }
+        m.a0 = m.a0.clamp(0.0, len);
+        m.a1 = m.a1.clamp(m.a0, len);
+    }
 }
 
 /// The glyph of `m`.
