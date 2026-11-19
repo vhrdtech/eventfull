@@ -921,6 +921,9 @@ dependencies = [
 [[package]]
 name = "eventfull_datagen"
 version = "0.12.27"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "eventfull_gallery"
@@ -952,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_samples"
-version = "0.12.21"
+version = "0.12.27"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -1025,10 +1028,14 @@ name = "eventfull_view"
 version = "0.12.27"
 dependencies = [
  "eventfull_core",
+ "eventfull_datagen",
+ "eventfull_samples",
+ "eventfull_store",
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
  "wire_weaver_evolution",
+ "ww_tape",
 ]
 
 [[package]]
