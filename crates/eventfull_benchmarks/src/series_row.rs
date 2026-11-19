@@ -6,7 +6,7 @@
 //! folder and deleted after. Windows: the whole run, then zooms by 100 down to a few samples, each at a random start
 //! of a fixed seed; both orientations, channels overlaid and in lanes; the median and the slowest of up to
 //! [FRAMES](crate::timing::FRAMES) layouts. The store's column reads what the row reads alone: the summary level it
-//! picked, or the samples.
+//! picked, or the samples. A case over budget is flagged: a known miss names its task, any other fails the run.
 
 use std::path::Path;
 use std::time::Instant;
@@ -28,6 +28,11 @@ const HOURS_DEFAULT: f64 = 10.0;
 const ROW_PX: f64 = 2000.0;
 /// The frame budget of a layout, in milliseconds.
 const BUDGET_MS: f64 = 3.0;
+/// A known miss of the budget, a store cost (P2555#19nov-0757, `series_columns` over budget where columns fold many
+/// level-0 summary nodes): a row reading level 0 at more nodes a point than this.
+const KNOWN_MISS_L0_NODES_PER_PX: f64 = 4.0;
+/// The store task that owns the known miss.
+const KNOWN_MISS_TASK: &str = "P2555#19nov-0757";
 /// Each window is this many times shorter than the one before.
 const ZOOM_STEP: f64 = 100.0;
 /// Windows timed: the whole run and this many zooms in.
@@ -54,6 +59,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let mut worst: f64 = 0.0;
+    let (mut known, mut unknown) = (0, 0);
     for z in 0..=ZOOMS {
         let span_s = end_s / ZOOM_STEP.powi(z);
         let start_s = if z == 0 { 0.0 } else { r.unit() * (end_s - span_s) };
@@ -77,12 +83,25 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     std::hint::black_box(layout(run.chain(), &track, &input).ok());
                 });
                 worst = worst.max(median);
+                #[expect(clippy::cast_precision_loss, reason = "a node count against a drawn length")]
+                let known_miss = row.level == Some(0) && row.nodes_read as f64 > KNOWN_MISS_L0_NODES_PER_PX * ROW_PX;
+                let verdict = match (median > BUDGET_MS, known_miss) {
+                    (false, _) => "",
+                    (true, true) => {
+                        known += 1;
+                        " KNOWN MISS"
+                    }
+                    (true, false) => {
+                        unknown += 1;
+                        " OVER BUDGET"
+                    }
+                };
                 let cut = if row.truncated_at.is_some() { " cut" } else { "" };
                 let read = match row.level {
                     Some(l) => format!("L{l} {}", row.nodes_read),
                     None => format!("raw {}", row.samples_read),
                 };
-                line.push_str(&format!("  {median:.3}/{slowest:.3} {read}{cut}"));
+                line.push_str(&format!("  {median:.3}/{slowest:.3} {read}{cut}{verdict}"));
                 store.get_or_insert(row.level);
             }
         }
@@ -101,5 +120,13 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     }
     println!("columns: the row horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");
     println!("worst median {worst:.3} ms against a budget of {BUDGET_MS} ms");
+    if known > 0 {
+        println!(
+            "{known} cases over budget are a known miss: level 0 at more than {KNOWN_MISS_L0_NODES_PER_PX} nodes a point, the store's cost ({KNOWN_MISS_TASK})"
+        );
+    }
+    if unknown > 0 {
+        return Err(format!("{unknown} cases over the {BUDGET_MS} ms budget, not a known miss").into());
+    }
     Ok(())
 }

@@ -60,5 +60,8 @@ Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and 
 | 10 h | 36 ms | 1 730 samples | 0.16 | 0.11 |
 | 10 h | 0.36 ms | 19 samples | 0.12 | 0.12 |
 
-Zoomed out the row reads the store's columns (`series_columns`), at most about 16 nodes a column, so every window
-holds the budget; writing the 10 h run took 11 min.
+Zoomed out the row reads the store's columns (`series_columns`), at most about 16 nodes a column; writing the 10 h
+run took 11 min. One window misses the budget: in a 1 h run, 36 s reads level 0 at about 13 nodes a point, 27 008
+nodes, 3.7 to 3.9 ms of the row and 4.8 ms of the store alone (build-1 at load 13 to 24). The cost is the store's
+(P2555#19nov-0757): the bench flags such a case as a known miss naming the task, and fails on any other case over
+budget.
