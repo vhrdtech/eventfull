@@ -445,8 +445,13 @@ impl EventsWriter {
     /// [Self::push] with the item's relation values: one per relation of the track that keeps values
     /// ([ww_tape::RelationValues::Stored]), in the order of the definition's relations ([ItemRule::RelationValues]
     /// for another count). A value of a relation that never decreases ([ww_tape::RelationDef::monotone]) is refused
-    /// below the value of the item before the item's place or above the one after it ([ItemRule::RelationDecrease]);
-    /// a late item goes to the backfill run unchecked.
+    /// below the value of the item before the item's place or above the one after it ([ItemRule::RelationDecrease]
+    /// names the side and the neighbour's value); a late item goes to the backfill run unchecked.
+    ///
+    /// The rule orders values by place, not by arrival: once an item with a high value is in, every item placed after
+    /// it (a start at or past its start) with a lower value is refused, however many items the window still holds
+    /// open. In a noisy stream one high value refuses many. A producer whose values follow its starts never meets it;
+    /// one whose values may run against them declares the relation without [ww_tape::RelationDef::monotone].
     pub fn push_related(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8], values: &[u64]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);

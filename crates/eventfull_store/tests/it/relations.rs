@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, EventItem, ItemName, ItemRule, LiveClock, LiveLog, OpenFiles, Placed, ReadMode, Refused, Related, Relations, RunFollower,
-    RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
+    ChunkCache, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, OpenFiles, Placed, ReadMode, Refused, Related, Relations,
+    RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -309,21 +309,21 @@ fn a_track_with_relation_values_refuses_a_push_without_them() {
 fn a_decrease_is_refused_against_both_neighbours_and_the_newest_sealed_item() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, mut h) = related_writer(root.path(), 33, options(2, 4));
-    let decrease = |item, value, neighbour| Refused::BadItem {
+    let decrease = |item, value, side, neighbour| Refused::BadItem {
         track: 1,
-        why: ItemRule::RelationDecrease { relation: PARENT, item, value, neighbour },
+        why: ItemRule::RelationDecrease { relation: PARENT, item, value, side, neighbour },
     };
     for (s, v) in [(10, 5), (20, 6), (30, 8)] {
         h.push_related(Tick(s), Tick(s), 0, b"x", &[v, 0]).expect("push");
     }
     assert_eq!(
         refused(h.push_related(Tick(25), Tick(25), 0, b"x", &[5, 0])),
-        decrease(2, 5, 6),
+        decrease(2, 5, Neighbour::Before, 6),
         "below the item before its place"
     );
     assert_eq!(
         refused(h.push_related(Tick(25), Tick(25), 0, b"x", &[9, 0])),
-        decrease(2, 9, 8),
+        decrease(2, 9, Neighbour::After, 8),
         "above the item after it"
     );
     h.push_related(Tick(25), Tick(25), 0, b"x", &[7, 1]).expect("between them");
@@ -332,7 +332,7 @@ fn a_decrease_is_refused_against_both_neighbours_and_the_newest_sealed_item() {
     h.seal().expect("seal");
     assert_eq!(
         refused(h.push_related(Tick(40), Tick(40), 0, b"x", &[7, 0])),
-        decrease(5, 7, 8),
+        decrease(5, 7, Neighbour::Before, 8),
         "below the newest sealed item"
     );
     h.push_related(Tick(40), Tick(40), 0, b"x", &[8, 0]).expect("equal is no decrease");
@@ -634,7 +634,8 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
         context("contextual", here),
     ];
     w.add_events_track(&def).expect("track");
-    for (t, mode) in [(10, b"idle"), (50, b"busy")] {
+    // a put at 30 after the one at 50 is late: it stays in the state track's run and changes the state from 30 on
+    for (t, mode) in [(10, b"idle"), (50, b"busy"), (30, b"warm")] {
         w.push(2, Tick(t), Tick(t), 0, mode).expect("put");
     }
     w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
@@ -652,8 +653,15 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
         c[0].state.clone().and_then(common::whole).map(|i| i.payload)
     };
     assert_eq!(
-        [at(5), at(10), at(49), at(70)],
-        [None, Some(b"idle".to_vec()), Some(b"idle".to_vec()), Some(b"busy".to_vec())]
+        [at(5), at(10), at(29), at(30), at(49), at(70)],
+        [
+            None,
+            Some(b"idle".to_vec()),
+            Some(b"idle".to_vec()),
+            Some(b"warm".to_vec()),
+            Some(b"warm".to_vec()),
+            Some(b"busy".to_vec())
+        ]
     );
 }
 

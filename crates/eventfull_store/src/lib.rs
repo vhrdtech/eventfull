@@ -46,7 +46,7 @@ pub mod write;
 
 pub use chain::FinishedPiece;
 pub use describe::Described;
-pub use error::{BlockWriteError, CodecError, ItemRule, Refused, RepeatRefused, RunRefused, StoreError};
+pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
 pub use follow::RunFollower;
 pub use gc::{GcReport, Kept};

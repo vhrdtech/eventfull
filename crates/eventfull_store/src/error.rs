@@ -271,14 +271,24 @@ pub enum ItemRule {
     /// `want` of them, `given` given. A plain push gives none, so a track that stores relation values refuses it.
     RelationValues { want: usize, given: usize },
     /// A value of a relation that never decreases (relation `relation` of the track's definition) below the value of
-    /// the item before its place, or above the item's after it: `value` against the neighbour's `neighbour`, at the
-    /// place of ordinal `item`.
+    /// the item before its place, or above the value of the item after it (`side` says which): `value` against that
+    /// neighbour's `neighbour`, at the place of ordinal `item`.
     RelationDecrease {
         relation: u16,
         item: u64,
         value: u64,
+        side: Neighbour,
         neighbour: u64,
     },
+}
+
+/// Which neighbour of an item's place a value conflicts with ([ItemRule::RelationDecrease]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Neighbour {
+    /// The item before the place: an open one, or the newest sealed item. The value lies below its value.
+    Before,
+    /// The open item after the place. The value lies above its value.
+    After,
 }
 
 impl core::fmt::Display for StoreError {

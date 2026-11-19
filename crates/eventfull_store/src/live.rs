@@ -20,7 +20,7 @@ use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
-use crate::error::{ItemRule, Refused, StoreError, fs_err, io};
+use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
@@ -749,13 +749,13 @@ impl LiveTrack {
                 None => s.sealed_last.get(k),
             };
             let after = column.and_then(|c| c.get(at));
-            let neighbour = match (before, after) {
-                (Some(b), _) if v < b => *b,
-                (_, Some(a)) if v > a => *a,
+            let (side, neighbour) = match (before, after) {
+                (Some(b), _) if v < b => (Neighbour::Before, *b),
+                (_, Some(a)) if v > a => (Neighbour::After, *a),
                 _ => continue,
             };
             let item = s.drained + at as u64;
-            let why = ItemRule::RelationDecrease { relation: r.index, item, value: *v, neighbour };
+            let why = ItemRule::RelationDecrease { relation: r.index, item, value: *v, side, neighbour };
             return Err(StoreError::Refused(Refused::BadItem { track, why }));
         }
         Ok(())
