@@ -320,7 +320,7 @@ impl Part<'_> {
     /// Every item whose value at place `k`, of a relation that never decreases, lies in `lo..=hi`: per stretch between
     /// breaks a search of the chunks, then lower bounds; and how many stretches held one.
     fn search(&self, k: usize, (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<usize, StoreError> {
-        let mut hit = 0usize;
+        let mut hits = Vec::new();
         let mut from = 0usize;
         while from < self.chunks.len() {
             let to = self
@@ -331,16 +331,12 @@ impl Part<'_> {
                 .map_or(self.chunks.len(), |p| from + 1 + p);
             let before = out.len();
             self.search_stretch(k, from..to, (lo, hi), out)?;
-            hit += usize::from(out.len() > before);
+            hits.push(out.len() > before);
             from = to;
         }
         let before = out.len();
         self.open_matches(k, (lo, hi), out);
-        // the open items continue the last stretch: they are checked against the newest sealed one
-        if out.len() > before && hit == 0 {
-            hit = 1;
-        }
-        Ok(hit)
+        Ok(stretches_hit(&hits, out.len() > before))
     }
 
     fn search_stretch(
@@ -407,6 +403,14 @@ impl Part<'_> {
             .max_by_key(|i| (i.start, i.ordinal));
         Ok((best, scanned))
     }
+}
+
+/// How many stretches between breaks hold an item a search found: `sealed` says it of each stretch of sealed chunks
+/// in order, `open` of the open items, which continue the last stretch (they are checked against the newest sealed
+/// item).
+fn stretches_hit(sealed: &[bool], open: bool) -> usize {
+    let hit = sealed.iter().filter(|h| **h).count();
+    hit + usize::from(open && !sealed.last().copied().unwrap_or(false))
 }
 
 /// Whether an item spanning `ps..pe` encloses one spanning `cs..ce`: `c` starts at or after `p`'s start and ends at or
@@ -777,7 +781,16 @@ impl EventReads<'_> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{BoundsKept, Kept, RELATION_BOUNDS_KEPT_MAX, encloses};
+    use super::{BoundsKept, Kept, RELATION_BOUNDS_KEPT_MAX, encloses, stretches_hit};
+
+    #[test]
+    fn open_items_join_the_last_stretch_only() {
+        assert_eq!(stretches_hit(&[true, false], true), 2, "an earlier stretch and the open items: a break between");
+        assert_eq!(stretches_hit(&[false, true], true), 1, "the last stretch goes on in the open items");
+        assert_eq!(stretches_hit(&[], true), 1);
+        assert_eq!(stretches_hit(&[true, false, true], false), 2);
+        assert_eq!(stretches_hit(&[false], false), 0);
+    }
 
     #[test]
     fn a_span_encloses_what_lies_inside_its_ticks() {
