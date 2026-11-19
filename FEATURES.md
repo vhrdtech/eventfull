@@ -1029,6 +1029,18 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
   glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
   read bound) leans the other way, across a hatched group's own lines.
+- ✅ **TL-66 gpu-rows-measure**: `eventfull_benchmarks gpu-rows` draws series and event rows headless three ways and
+  times each frame: through the painters' egui shapes, through egui with each envelope's columns as one mesh, and
+  through wgpu directly in an egui paint callback (`src/gpu_rows/`: instanced columns and shapes, antialiasing in
+  `rows.wgsl`, texts left to egui). On a Radeon 890M, 19 Nov 2026, a frame of 1, 10 and 100 series rows takes 8.1,
+  50 and 478 ms through egui's shapes, 1.5, 16 and 129 ms as a mesh, 0.33, 1.3 and 13 ms direct; event rows 0.19,
+  0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_rows::tests` hold the pictures together: at most 1 % of pixels apart
+  for series, 0.5 % for events. Numbers, llvmpipe and the recommendation: tpm
+  `prj/P2555-eventfull/design/wgpu-rows.md`.
+- 🐛 **TL-67 value-map-parse-per-call**: `ValueMap::across` writes both range bounds as decimal text and parses them
+  on every call (`Round::value`), 91 ns a call. The series painter calls it three times a column, about 31 000
+  times for a 2000 point row of three channels: 2.9 of the row's 3.6 ms of shapes (`gpu-rows`, 19 Nov 2026). Parse
+  the bounds once per map.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

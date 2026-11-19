@@ -14,6 +14,8 @@ cargo run --release -p eventfull_benchmarks -- ruler
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
 cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
+cargo run --release -p eventfull_benchmarks -- gpu-rows [FRAMES] [--save DIR]
+LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-rows --software
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -114,3 +116,26 @@ the samples read instead. `SWEEP_K` times one octave, `SWEEP_REPEAT` that many t
 Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one: warm 2.2 to 2.3 ms at 2^20 and 2^24 (16 392
 nodes), cold 15 to 17 ms. A cold read decodes every node of the 2 KB summary blocks under the window once, about
 2.5 µs a block: its cost follows the blocks, not the columns.
+
+`gpu-rows [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 rows of each kind headless into one
+offscreen target through egui's wgpu renderer, three ways: the painters' egui shapes (`Egui`), egui with each
+series envelope's columns as one mesh (`EguiMesh`), and wgpu directly in an egui paint callback (`Direct`,
+`src/gpu_rows/`: envelope columns as (along, min, max, mean) instances mapped in the shader, event glyphs as
+rect, segment, diamond and hatch instances with their antialiasing in `rows.wgsl`; texts stay with egui). Series rows
+are frame 4's phase currents zoomed out (about 10 500 columns a row), event rows frame 2's glyph board and zooms.
+A line per case: CPU time of egui's frame with the painters, of the instances or mesh alone, of tessellation, of
+upload and encoding, GPU time of the render pass from timestamps, the frame until the GPU finished, bytes written to
+the GPU and draw calls; then how far each path's picture is from egui's. `--software` takes a CPU adapter (lavapipe,
+or llvmpipe through GL with `LIBGL_ALWAYS_SOFTWARE=1`), `--any` the tests' pick. On a Radeon 890M (RADV), 19 Nov
+2026, median ms of a frame:
+
+| Rows | Series egui | Series mesh | Series direct | Events egui | Events direct |
+|---|---|---|---|---|---|
+| 1 | 8.1 | 1.5 | 0.33 | 0.19 | 0.13 |
+| 10 | 50 | 16 | 1.3 | 0.72 | 0.40 |
+| 100 | 478 | 129 | 13 | 6.9 | 2.9 |
+
+On llvmpipe the same frames take 18, 13 and 7.3 ms for one series row, 1583, 933 and 496 ms for 100. The tests
+(`gpu_rows::tests`) draw both paths and hold them together: a mean channel difference of at most 1 of 255 and at
+most 1 % of pixels more than 24 apart for series rows, 0.1 and 0.5 % for event rows; the differences are
+antialiasing of joins, rounded corners and diamond tips.

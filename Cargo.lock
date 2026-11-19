@@ -890,15 +890,21 @@ dependencies = [
 name = "eventfull_benchmarks"
 version = "0.12.40"
 dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_time",
+ "eventfull_timeline",
  "eventfull_view",
  "exact_units",
+ "pollster",
  "shrink_wrap",
  "tempfile",
+ "wgpu",
  "ww_tape",
  "ww_tape_summary",
  "ww_version",

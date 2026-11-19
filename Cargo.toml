@@ -47,6 +47,13 @@ inventory = "0.3"
 # The gallery's build badge (build_info); egui 0.36 like eventfull's, so one egui
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui" }
 egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }
+# The GPU row bench (eventfull_benchmarks gpu-rows): egui's wgpu renderer and wgpu itself, headless, the Vulkan, Metal
+# and DX12 backends (each built on its own platform) and GL for llvmpipe, the software fallback where lavapipe is missing; no web
+egui-wgpu = { version = "0.36", default-features = false }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12", "gles"] }
+# Blocks on wgpu's adapter and device futures, and bytes of plain arrays for its buffers
+pollster = { version = "1", default-features = false }
+bytemuck = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 yoke = { version = "0.8", features = ["derive"] }

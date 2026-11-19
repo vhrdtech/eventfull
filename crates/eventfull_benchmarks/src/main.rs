@@ -17,6 +17,9 @@
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
+//! - `gpu-rows [FRAMES] [--software | --any] [--save DIR]`: series and event rows drawn through egui's shapes and
+//!   through wgpu directly in a paint callback, headless: CPU, tessellation and GPU time, bytes uploaded, draw calls;
+//!   on the GPU, a CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
@@ -35,6 +38,7 @@ mod codec;
 mod data;
 mod event_reads;
 mod event_row;
+mod gpu_rows;
 mod inputs;
 mod lineage;
 mod live;
@@ -398,6 +402,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
+        Some("gpu-rows") => {
+            let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {
+                (true, _) => gpu_rows::Pick::Software,
+                (false, true) => gpu_rows::Pick::Any,
+                (false, false) => gpu_rows::Pick::Gpu,
+            };
+            let save = args.iter().position(|a| a == "--save").and_then(|k| args.get(k + 1)).map(Path::new);
+            let frames = args.iter().skip(2).find_map(|a| a.parse().ok());
+            gpu_rows::run(pick, frames, save)?;
+        }
         Some("ruler") => ruler::run()?,
         Some("event-row") => event_row::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,

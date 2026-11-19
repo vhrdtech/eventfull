@@ -10,6 +10,12 @@ include.workspace = true
 publish = false
 
 [dependencies]
+bytemuck = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+eventfull_timeline = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
