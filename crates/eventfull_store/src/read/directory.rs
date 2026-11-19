@@ -143,6 +143,8 @@ pub(crate) struct Directory {
     held: Segmented<u64>,
     /// Items of all the chunks
     total: u64,
+    /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order
+    gaps: Vec<usize>,
     /// Nodes of sealed items known without reading their chunks, by first item, disjoint, each inside the chunks
     nodes: Segmented<LeafNode>,
     /// The summaries of aligned blocks over `nodes`
@@ -174,6 +176,7 @@ impl Directory {
             given: Segmented::default(),
             held: Segmented::default(),
             total: 0,
+            gaps: Vec::new(),
             nodes: Segmented::default(),
             pyramid: Pyramid::default(),
             nodeless: Segmented::default(),
@@ -294,6 +297,9 @@ impl Directory {
             return;
         }
         let i = self.entries.len;
+        if e.first_item > end {
+            self.gaps.push(i);
+        }
         self.stretch &= self.base.is_none_or(|b| b as usize + i == c as usize);
         self.base.get_or_insert(c);
         self.cells.push(c);
@@ -376,6 +382,13 @@ impl Directory {
     /// Items of the chunks before chunk `i`; all of them for `i` past the last.
     pub(crate) fn held_before(&self, i: usize) -> u64 {
         self.held.get(i).copied().unwrap_or(self.total)
+    }
+
+    /// The chunks of `chunks` with ordinals no chunk holds right before them, in order.
+    pub(crate) fn gaps_in(&self, chunks: Range<usize>) -> &[usize] {
+        let from = self.gaps.partition_point(|g| *g < chunks.start);
+        let to = self.gaps.partition_point(|g| *g < chunks.end);
+        self.gaps.get(from..to.max(from)).unwrap_or_default()
     }
 
     /// Items of all the chunks.

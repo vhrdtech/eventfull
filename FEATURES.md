@@ -469,12 +469,13 @@ the note says so.
   `tests/it/recover.rs` `a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives` (P2555#18nov-2321).
   Open: the store lock (`holds.rs`) is still std's flock, so a forked child makes a gc refuse (`InUse`) until its
   exec.
-- 🐛 **CORE-86 count-over-lost-chunk**: `EventReads::count` over a range whose end falls in ordinals no chunk holds (a
-  lost chunk) gives the items held alone, a smaller count with nothing said of the lost ordinals, whose items may start
-  in the range (P2555#19nov-0157). Known-bug test `read::events::tests::a_lost_end_chunk_is_never_a_smaller_count`.
-  Count reads at most the two end chunks and a damaged one fails it with its damage
-  (`count_and_node_read_only_the_end_chunks`, `a_damaged_end_chunk_fails_count_and_node`); `node` reads the chunks of
-  its two end leaf blocks, more than two when chunks hold fewer items than a leaf block.
+- ✅ **CORE-86 count-over-lost-chunk**: `EventReads::count` says lost chunks' ordinals apart from `items`, the
+  items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
+  `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory
+  keeps its gaps, `read/directory.rs` `gaps_in`). Count reads at most the two end chunks and a damaged one fails it with
+  its damage; `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
+  `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `count_and_node_read_only_the_end_chunks`,
+  `a_damaged_end_chunk_fails_count_and_node`.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

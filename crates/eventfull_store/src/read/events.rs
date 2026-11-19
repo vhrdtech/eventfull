@@ -151,13 +151,21 @@ pub(super) fn narrow(n: &EventNode, window: u64) -> bool {
     i128::from(n.latest_end.max(n.last_tick)) - i128::from(n.first_tick) < i128::from(window)
 }
 
-/// What [EventReads::count] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [EventReads::count] found. Items of lost chunks, whose ordinals no chunk holds, are never in [Self::items]:
+/// a caller wanting one number adds [Self::lost] and what it takes of [Self::lost_at_ends].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventCount {
-    /// Items starting in the range.
+    /// Items held starting in the range: those a walk over it gives and [segments](EventReads::segments) counts.
     pub items: u64,
     /// Chunks counted by their directory entries without a read having checked them, as [EventSummary::unread].
     pub unread: u32,
+    /// Lost ordinals whose items start in the range for certain: those between two held items inside it.
+    pub lost: u64,
+    /// The stretches of [Self::lost], in order.
+    pub lost_spans: Vec<Range<u64>>,
+    /// Lost stretches at the range's ends, at most two, in order: their items may start in the range or outside it,
+    /// how many of each is unknown.
+    pub lost_at_ends: Vec<Range<u64>>,
 }
 
 /// What [EventReads::verify] found.
@@ -742,14 +750,57 @@ impl<'a> EventReads<'a> {
     /// a chunk of the range whose verdict answers damage gives it, and chunks counted by their directory entries
     /// without a read having checked them are counted in [EventCount::unread] ([ChunkChecks::Overview]), or checked
     /// first ([ChunkChecks::Strict]). It reads at most the two chunks holding the range's ends, none when an end is a
-    /// chunk's first start, and the count is exact: the checks differ only in what they verify.
+    /// chunk's first start, and the count is exact: the checks differ only in what they verify. Lost chunks' ordinals
+    /// are counted apart, from the directory ([EventCount::lost], [EventCount::lost_at_ends]).
     pub fn count(&self, range: TickSpan) -> Result<EventCount, StoreError> {
         let r = self.span_ordinals(range)?;
         let chunks = self.chunks_in(&r);
         self.judge(chunks.clone())?;
         // counted after the lower bounds: the chunks they read are checked
         let unread = u32::try_from(self.dir.unverified(chunks)).unwrap_or(u32::MAX);
-        Ok(EventCount { items: self.held_between(r.start, r.end), unread })
+        let mut count = EventCount {
+            items: self.held_between(r.start, r.end),
+            unread,
+            ..EventCount::default()
+        };
+        self.lost_in(range, &mut count);
+        Ok(count)
+    }
+
+    /// The lost stretches whose items may start in `range` into `count`, from the directory alone: a stretch's items
+    /// start from the last start of the chunk before it to the first start of the one after.
+    fn lost_in(&self, range: TickSpan, count: &mut EventCount) {
+        let (t0, instant) = (range.start().0, range.is_instant());
+        // items starting before `t1`, or at the instant
+        let t1 = if instant { t0 } else { range.end().0 };
+        let before = |t: i64| if instant { t <= t1 } else { t < t1 };
+        let n = self.dir.len();
+        let open = (!self.open.is_empty() && n > 0 && self.dir.entry(n - 1).is_some_and(|l| self.open_first > l.end_item())).then_some(n);
+        let past = if instant { t0.checked_add(1) } else { Some(t1) };
+        let last = past.map_or(n, |p| self.dir.reaching_start(p).min(n));
+        let first = self.dir.starting_from(t0);
+        let gaps = self.dir.gaps_in(first..last + 1).iter().copied().chain(open.filter(|o| (first..=last).contains(o)));
+        for i in gaps {
+            let (prev, next) = (i.checked_sub(1).and_then(|p| self.dir.entry(p)), self.dir.entry(i));
+            let (lo, from) = match prev {
+                Some(p) => (Some(p.last_tick), p.end_item()),
+                None => (None, 0),
+            };
+            let (hi, to) = match (next, self.open.starts.first()) {
+                (Some(e), _) => (e.first_tick, e.first_item),
+                (None, Some(s)) => (*s, self.open_first),
+                (None, None) => continue,
+            };
+            if hi < t0 || lo.is_some_and(|l| !before(l)) {
+                continue;
+            }
+            if lo.is_some_and(|l| l >= t0) && before(hi) {
+                count.lost += to - from;
+                count.lost_spans.push(from..to);
+            } else {
+                count.lost_at_ends.push(from..to);
+            }
+        }
     }
 
     /// Chunks `chunks` as a summary over them takes them: in [ChunkChecks::Strict] those unchecked checked first, then
@@ -1098,7 +1149,9 @@ impl<'a> EventReads<'a> {
     /// chunk any read found damaged gives its damage (the first such chunk's in the range), however the range
     /// covers it. A chunk under whole nodes that no read checked yet is taken from the nodes unread and counted in
     /// [EventSummary::unread] ([ChunkChecks::Overview]), or checked first ([ChunkChecks::Strict]). It reads only
-    /// chunks holding the range's items in its two end leaf blocks, never one between, and the summary is exact.
+    /// chunks holding the range's items in its two end leaf blocks, at most [LEAF_ITEMS] items an end, never a chunk
+    /// between, and the summary is exact. Chunks smaller than a leaf block make that more chunks: up to 8 an end at
+    /// 256 items a chunk.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         self.judge(self.chunks_in(&ordinals))?;
         let mut acc: Option<EventNode> = None;

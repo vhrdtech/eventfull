@@ -852,7 +852,7 @@ fn a_damaged_end_chunk_fails_count_and_node() {
         assert!(damaged(reads.node(1500..4500).map(|_| ()), &reads, ci), "node, chunk {ci}");
     }
     let reads = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) });
-    assert_eq!(reads.count(span).expect("count"), EventCount { items: 3000, unread: 2 });
+    assert_eq!(reads.count(span).expect("count"), EventCount { items: 3000, unread: 2, ..EventCount::default() });
     let strict = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) }).with_checks(ChunkChecks::Strict);
     assert!(damaged(strict.count(span).map(|_| ()), &strict, 2), "strict count");
     // a salvaging read: the last chunk's head says another latest end than its entry, and the salvage takes nothing
@@ -873,25 +873,67 @@ fn a_damaged_end_chunk_fails_count_and_node() {
     assert!(damaged(reads.count(span).map(|_| ()), &reads, 4), "salvage count");
 }
 
-/// A chunk lost at a range's end leaves ordinals no chunk holds, whose items may start in the range or past it: the
-/// count must say so, typed, not give the items held alone.
-#[test]
-#[ignore = "CORE-86: a count over a lost end chunk gives the items held alone"]
-fn a_lost_end_chunk_is_never_a_smaller_count() {
-    let root = tempfile::tempdir().expect("scratch");
-    let r = run_with(root.path(), 1000, 6000);
+/// The reads of `r`'s track with chunks `lost` lost: no entry, the directory's later chunks moved down.
+fn with_lost<'r>(r: &'r ChainReader<PieceFiles>, lost: &'static [usize]) -> EventReads<'r> {
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
         r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
-    // chunk 4, items 4000 to 4999, lost: the directory's later chunks move down one
-    let mut entries = dir.entries();
-    entries.remove(4);
-    let fetch: Fetch<'_> = Box::new(move |i, copy, keep| fetch(i + usize::from(i >= 4), copy, keep));
+    let entries = dir.entries().into_iter().enumerate().filter(|(i, _)| !lost.contains(i)).map(|(_, e)| e).collect();
+    let given = move |mut i: usize| {
+        for l in lost {
+            i += usize::from(i >= *l);
+        }
+        i
+    };
+    let fetch: Fetch<'_> = Box::new(move |i, copy, keep| fetch(given(i), copy, keep));
     let dir = Arc::new(Directory::build(own_verdicts(track), entries));
-    let reads =
-        EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage).expect("reads");
-    // items 1500 to 4499: 2500 held, 500 lost
-    let got = reads.count(TickSpan::new(Tick(15_000), Tick(45_000)).expect("a span"));
-    assert!(!matches!(got, Ok(EventCount { items: 2500, .. })), "{got:?}: the lost ordinals 4000..5000 unsaid");
+    EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage).expect("reads")
+}
+
+/// A lost chunk leaves ordinals no chunk holds. Count never gives a smaller number without saying so: the lost
+/// ordinals between two held items of the range as a count with their spans, and a lost stretch at an end, whose
+/// items may start in the range or outside it, as its span. The items held are what a walk over the range gives.
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn a_lost_chunk_is_never_a_smaller_count() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 6000);
+    // chunks 0 and 4 lost: items 0 to 999 and 4000 to 4999
+    let reads = with_lost(&r, &[0, 4]);
+    let ticks = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
+    let count = |items, lost, spans: &[Range<u64>], ends: &[Range<u64>]| EventCount {
+        items,
+        unread: 0,
+        lost,
+        lost_spans: spans.to_vec(),
+        lost_at_ends: ends.to_vec(),
+    };
+    for (span, want) in [
+        (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
+        (ticks(15_000, 55_000), count(3000, 1000, &[4000..5000], &[])),
+        (ticks(42_000, 60_000), count(1000, 0, &[], &[4000..5000])),
+        (ticks(41_000, 42_000), count(0, 0, &[], &[4000..5000])),
+        (ticks(42_000, 42_000), count(0, 0, &[], &[4000..5000])),
+        (ticks(0, 15_000), count(500, 0, &[], &[0..1000])),
+        (ticks(5_000, 45_000), count(3000, 0, &[], &[0..1000, 4000..5000])),
+        (ticks(25_000, 35_000), count(1000, 0, &[], &[])),
+    ] {
+        assert_eq!(EventCount { unread: 0, ..reads.count(span).expect("count") }, want, "{span:?}");
+    }
+    // any range: the items held are the walk's, and the true count lies between what is held and lost for certain
+    // and that with the ends' stretches
+    let mut seed = 0x2545_f491_u64;
+    for _ in 0..500 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let a = (seed >> 33) % 6000;
+        let b = a + 1 + (seed >> 17) % (6000 - a);
+        let span = ticks(a as i64 * 10, b as i64 * 10);
+        let c = reads.count(span).expect("count");
+        let walk = reads.iter_times(reads.span_ordinals(span).expect("ordinals")).count() as u64;
+        assert_eq!(c.items, walk, "{a}..{b}");
+        let ends: u64 = c.lost_at_ends.iter().map(|e| e.end - e.start).sum();
+        assert!(c.items + c.lost <= b - a && b - a <= c.items + c.lost + ends, "{a}..{b}: {c:?}");
+        assert_eq!(c.lost, c.lost_spans.iter().map(|s| s.end - s.start).sum::<u64>());
+    }
 }
 
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,

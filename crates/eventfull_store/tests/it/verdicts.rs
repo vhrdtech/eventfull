@@ -94,7 +94,11 @@ fn a_written_chunk_is_unread_until_checked() {
     let (_, _, first) = flip(&s, id, 3);
     let r = s.read_run(id).expect("read");
     let count = r.events.event_reads(track_id()).expect("reads").count(all()).expect("not found yet");
-    assert_eq!(count, EventCount { items: 5000, unread: 20 }, "every chunk written here is unread");
+    assert_eq!(
+        count,
+        EventCount { items: 5000, unread: 20, ..EventCount::default() },
+        "every chunk written here is unread"
+    );
     assert_eq!(node(&r, ChunkChecks::Overview), Ok(8));
     assert_eq!(node(&r, ChunkChecks::Strict), Err(()));
     assert_eq!(node(&r, ChunkChecks::Overview), Err(()));

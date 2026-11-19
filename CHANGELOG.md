@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `EventCount` says lost ordinals apart: `lost`, `lost_spans`, `lost_at_ends`; no longer `Copy` (CORE-86).
+
 ## [0.12.26] - 2026-11-19
 
 ### Added
