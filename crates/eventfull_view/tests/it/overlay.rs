@@ -12,7 +12,7 @@ use crate::events::{axis, can, frame2};
 
 const LEN_PX: f64 = 1320.0;
 
-fn row(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable) -> EventRow {
+fn row(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventRow {
     let none = |_: u64, _: u32| Vec::new();
     let input = EventRowInput {
         axis: a,
@@ -26,6 +26,7 @@ fn row(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable)
         width: &|t: &str| t.len() as f64 * 6.6,
         line_px: 14.0,
         look: &none,
+        explain,
     };
     events::layout(reads, &input).expect("a row")
 }
@@ -40,7 +41,7 @@ fn ticks(run: &EventsRun, a: &TimeAxis) -> TickSpan {
 /// One frame: the row, and with the overlay on its explain and overlay; what the reads counted over it.
 fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventRow, RowOverlay, ReadCounters) {
     let before = reads.counters();
-    let r = row(reads, run, a, &can());
+    let r = row(reads, run, a, &can(), settings.on);
     let cost = RowCost { layout_us: None, reads: Some(reads.counters().since(&before)) };
     let o = match settings.on {
         true => {
@@ -60,7 +61,7 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
 }
 
 /// Cold and warm, at three zooms, a frame with the overlay on reads exactly what the same frame off reads, and
-/// draws the same row.
+/// draws the same row; off, the row lays out no cells or levels for it.
 #[test]
 fn the_overlay_changes_no_read_count_of_the_row() {
     let run = frame2();
@@ -70,7 +71,11 @@ fn the_overlay_changes_no_read_count_of_the_row() {
         let (off_reads, with_reads) = (run.reads().expect("reads"), run.reads().expect("reads"));
         let (r0, _, cold_off) = frame(&off_reads, run, &a, OverlaySettings::default());
         let (r1, o1, cold_on) = frame(&with_reads, run, &a, on);
-        assert_eq!(r0, r1, "the overlay changes nothing drawn");
+        // off, the row builds nothing for the overlay; on, its cells and levels, and nothing else differs
+        assert!(r0.cells.is_empty() && r0.answered.is_empty(), "{start}: off builds no cells");
+        assert!(!r1.cells.is_empty() && !r1.answered.is_empty(), "{start}: on builds cells");
+        let bare = EventRow { cells: Vec::new(), answered: Vec::new(), ..r1.clone() };
+        assert_eq!(r0, bare, "the overlay changes nothing drawn");
         assert_eq!(cold_off.pieces, cold_on.pieces, "{start}: {cold_off:?} {cold_on:?}");
         assert_eq!((cold_off.parses, cold_off.bytes_read), (cold_on.parses, cold_on.bytes_read), "{start}");
         assert!(!o1.texts.is_empty());

@@ -71,6 +71,7 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
         width: &width,
         line_px: LINE_PX,
         look: &look,
+        explain: false,
     };
     events::layout(&reads, &input).expect("a row")
 }
@@ -583,6 +584,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            explain: false,
         };
         let r = events::layout(&reads, &input).expect("a row");
         let items = r.labels.iter().filter(|l| l.kind == LabelKind::Item).count();
@@ -790,6 +792,7 @@ fn a_count_from_unchecked_chunks_is_marked() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            explain: false,
         };
         let r = events::layout(&reads, &input).expect("a row");
         for m in r.marks.iter().filter(|m| m.unread > 0) {
@@ -842,6 +845,7 @@ fn a_count_past_the_scale_is_marked() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            explain: false,
         };
         let r = events::layout(&reads, &input).expect("a row");
         let groups: Vec<(u64, f64, bool)> = r
@@ -892,6 +896,7 @@ fn a_growing_run_is_shown_as_it_is_now() {
             width: &width,
             line_px: LINE_PX,
             look: &look,
+            explain: false,
         };
         let before = events::layout(&live.reads().expect("reads"), &input).expect("a row");
         if o == Orientation::Horizontal {

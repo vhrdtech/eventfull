@@ -128,6 +128,7 @@ fn panel(
         width: &width,
         line_px: events::line_px(theme),
         look: &look,
+        explain: false,
     };
     let mut row = eventfull_view::events::layout(&reads, &input).expect("a row");
     if unread {

@@ -91,6 +91,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     width: &width,
                     line_px: 14.0,
                     look: &look,
+                    explain: false,
                 };
                 let row = layout(&reads, &input)?;
                 let (median, slowest) = time(|| {
@@ -118,6 +119,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 width: &width,
                 line_px: 14.0,
                 look: &look,
+                explain: false,
             };
             let t = Instant::now();
             std::hint::black_box(layout(&fresh, &input).ok());

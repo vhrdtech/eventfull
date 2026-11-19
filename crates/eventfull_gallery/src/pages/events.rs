@@ -320,6 +320,7 @@ fn row(
         width: &width,
         line_px: events::line_px(theme),
         look: &item_look,
+        explain: false,
     };
     eventfull_view::events::layout(&reads, &input).map_err(|e| e.to_string())
 }

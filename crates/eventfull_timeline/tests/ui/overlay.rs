@@ -114,6 +114,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
                 width: &width,
                 line_px: events::line_px(theme),
                 look: &none,
+                explain: true,
             };
             let before = reads.counters();
             let row = eventfull_view::events::layout(&reads, &input).expect("a row");

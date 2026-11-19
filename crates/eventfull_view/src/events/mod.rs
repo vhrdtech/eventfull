@@ -284,6 +284,9 @@ pub struct EventRowInput<'a> {
     /// for an item drawn alone with room for a three character label by it, and for every error alone, while labels
     /// are on.
     pub look: &'a dyn Fn(u64, u32) -> Vec<String>,
+    /// Whether to lay out what the debug overlay shows (TL-68): [EventRow::cells] and [EventRow::answered], left
+    /// empty when false.
+    pub explain: bool,
 }
 
 /// A merged group's glyph.
@@ -599,7 +602,10 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         cell_of.extend(std::iter::repeat_n(cells.len(), past.len()));
         leaves.extend(past);
     }
-    let (cell_marks, answered) = explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along);
+    let (cell_marks, answered) = match input.explain {
+        true => explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along),
+        false => (Vec::new(), Vec::new()),
+    };
     let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {

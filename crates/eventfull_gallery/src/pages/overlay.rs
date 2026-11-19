@@ -280,6 +280,7 @@ fn events_row(
         width: &width,
         line_px: events::line_px(theme),
         look: &none,
+        explain: settings.on,
     };
     let (before, t0) = (reads.counters(), Instant::now());
     let row = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
