@@ -741,7 +741,8 @@ impl<'a> EventReads<'a> {
     /// Items starting in `range` (an instant range: those starting at its tick). It follows the rule of [Self::node]:
     /// a chunk of the range whose verdict answers damage gives it, and chunks counted by their directory entries
     /// without a read having checked them are counted in [EventCount::unread] ([ChunkChecks::Overview]), or checked
-    /// first ([ChunkChecks::Strict]).
+    /// first ([ChunkChecks::Strict]). It reads at most the two chunks holding the range's ends, none when an end is a
+    /// chunk's first start, and the count is exact: the checks differ only in what they verify.
     pub fn count(&self, range: TickSpan) -> Result<EventCount, StoreError> {
         let r = self.span_ordinals(range)?;
         let chunks = self.chunks_in(&r);
@@ -1088,7 +1089,8 @@ impl<'a> EventReads<'a> {
     /// What it says of a chunk depends only on what reads found out about that chunk so far, never on the range: a
     /// chunk any read found damaged gives its damage (the first such chunk's in the range), however the range
     /// covers it. A chunk under whole nodes that no read checked yet is taken from the nodes unread and counted in
-    /// [EventSummary::unread] ([ChunkChecks::Overview]), or checked first ([ChunkChecks::Strict]).
+    /// [EventSummary::unread] ([ChunkChecks::Overview]), or checked first ([ChunkChecks::Strict]). It reads only
+    /// chunks holding the range's items in its two end leaf blocks, never one between, and the summary is exact.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         self.judge(self.chunks_in(&ordinals))?;
         let mut acc: Option<EventNode> = None;

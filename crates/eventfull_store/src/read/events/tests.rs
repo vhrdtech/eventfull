@@ -726,6 +726,137 @@ fn a_node_reads_chunks_only_outside_whole_leaf_nodes() {
     w.finish().expect("finish");
 }
 
+/// Count and node read at most the two chunks at the range's ends, never one between, and equal the item-by-item
+/// answer: in an overview, and in a strict read once the range is checked. Over a range from one chunk's first
+/// item to another's, count reads no chunk (P2555#19nov-0157).
+#[test]
+fn count_and_node_read_only_the_end_chunks() {
+    const ITEMS: u64 = 20_000;
+    for chunk in [256u32, 3000] {
+        let root = tempfile::tempdir().expect("scratch");
+        let r = run_with(root.path(), chunk, ITEMS as i64);
+        let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let took = || std::mem::take(&mut *fetched.lock().expect("no panic holds it"));
+        let reads = |checks| {
+            fetched_by(&r, |i, copy, own| {
+                fetched.lock().expect("no panic holds it").insert(i);
+                own(i, copy)
+            })
+            .with_checks(checks)
+        };
+        let of = |o: u64| o / u64::from(chunk);
+        let mut seed = 0x9e37_79b9_u64;
+        let mut ranges: Vec<Range<u64>> = (0..300)
+            .map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let a = (seed >> 33) % ITEMS;
+                let b = a + 1 + (seed >> 17) % (ITEMS - a);
+                a..b
+            })
+            .collect();
+        ranges.extend([0..ITEMS, 0..1, ITEMS - 1..ITEMS]);
+        for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+            for rg in &ranges {
+                let ends = [of(rg.start), of(rg.end.min(ITEMS - 1))];
+                let span = TickSpan::new(Tick(rg.start as i64 * 10), Tick(rg.end as i64 * 10)).expect("a span");
+                let q = reads(checks);
+                if checks == ChunkChecks::Strict {
+                    q.verify(0..ITEMS).expect("verify");
+                    took();
+                }
+                assert_eq!(q.count(span).expect("count").items, rg.end - rg.start, "{checks:?} count {rg:?}");
+                let read = took();
+                assert!(
+                    read.iter().all(|ci| ends.contains(&(*ci as u64))),
+                    "chunk {chunk}, {checks:?} count {rg:?} read {read:?}"
+                );
+                let q = reads(checks);
+                if checks == ChunkChecks::Strict {
+                    q.verify(0..ITEMS).expect("verify");
+                    took();
+                }
+                let got = q.node(rg.clone()).expect("node").map(|n| EventSummary { unread: 0, ..n });
+                assert_eq!(got, Some(naive_node(rg.clone())), "{checks:?} node {rg:?}");
+                let read = took();
+                // the stored item tree's leaf nodes span chunks: the parts of the end leaf blocks inside the range
+                let lo = rg.start..(rg.start / LEAF_ITEMS + 1) * LEAF_ITEMS;
+                let hi = (rg.end - 1) / LEAF_ITEMS * LEAF_ITEMS..rg.end;
+                let near = |o: u64| lo.contains(&o) || hi.contains(&o);
+                let held = |ci: usize| (ci as u64 * u64::from(chunk)..((ci as u64 + 1) * u64::from(chunk)).min(rg.end)).any(near);
+                assert!(read.iter().all(|ci| held(*ci)), "chunk {chunk}, {checks:?} node {rg:?} read {read:?}");
+            }
+        }
+        // from a chunk's first item to another's, or to the last item's end
+        let chunks = ITEMS.div_ceil(u64::from(chunk));
+        for (a, b) in [(0, 1), (1, chunks), (2, 5), (0, chunks)] {
+            let to = (b * u64::from(chunk)).min(ITEMS);
+            let from = a * u64::from(chunk);
+            let span = TickSpan::new(Tick(from as i64 * 10), Tick(to as i64 * 10)).expect("a span");
+            assert_eq!(reads(ChunkChecks::Overview).count(span).expect("count").items, to - from);
+            assert_eq!(took(), std::collections::BTreeSet::new(), "chunk {chunk}: count {from}..{to} reads no chunk");
+        }
+    }
+}
+
+/// A chunk at a range's end that does not read fails the count and the node with its damage, typed, never a
+/// smaller count: the chunk's block fails its check, or its head says other than its entry to a salvaging read. One
+/// between the ends is counted from its entry in an overview, unread, and checked first in a strict read.
+#[test]
+fn a_damaged_end_chunk_fails_count_and_node() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 6000);
+    // items 1500 to 4499: chunks 1 to 4
+    let span = TickSpan::new(Tick(15_000), Tick(45_000)).expect("a span");
+    let damaged = |got: Result<_, StoreError>, reads: &EventReads<'_>, ci: usize| matches!(got, Err(StoreError::Damaged(d)) if d == reads.dir.entry(ci).expect("a chunk").at);
+    for ci in [1, 4] {
+        let reads = fetched_by(&r, |i, copy, own| if i == ci { hurt(own(i, copy)) } else { own(i, copy) });
+        assert!(damaged(reads.count(span).map(|_| ()), &reads, ci), "count, chunk {ci}");
+        let reads = fetched_by(&r, |i, copy, own| if i == ci { hurt(own(i, copy)) } else { own(i, copy) });
+        assert!(damaged(reads.node(1500..4500).map(|_| ()), &reads, ci), "node, chunk {ci}");
+    }
+    let reads = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) });
+    assert_eq!(reads.count(span).expect("count"), EventCount { items: 3000, unread: 2 });
+    let strict = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) }).with_checks(ChunkChecks::Strict);
+    assert!(damaged(strict.count(span).map(|_| ()), &strict, 2), "strict count");
+    // a salvaging read: the last chunk's head says another latest end than its entry, and the salvage takes nothing
+    let run = std::fs::read_dir(root.path())
+        .expect("the root")
+        .filter_map(Result::ok)
+        .next()
+        .expect("a run folder");
+    let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
+    let s = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
+    let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
+        s.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+    let mut entries = dir.entries();
+    entries[4].latest_end += 1;
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries).with_nodes(|| dir.nodes()));
+    let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
+    let reads = EventReads::new(track, dir, fetch, open, salvage).expect("reads");
+    assert!(damaged(reads.count(span).map(|_| ()), &reads, 4), "salvage count");
+}
+
+/// A chunk lost at a range's end leaves ordinals no chunk holds, whose items may start in the range or past it: the
+/// count must say so, typed, not give the items held alone.
+#[test]
+#[ignore = "CORE-86: a count over a lost end chunk gives the items held alone"]
+fn a_lost_end_chunk_is_never_a_smaller_count() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 6000);
+    let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
+        r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
+    // chunk 4, items 4000 to 4999, lost: the directory's later chunks move down one
+    let mut entries = dir.entries();
+    entries.remove(4);
+    let fetch: Fetch<'_> = Box::new(move |i, copy, keep| fetch(i + usize::from(i >= 4), copy, keep));
+    let dir = Arc::new(Directory::build(own_verdicts(track), entries));
+    let reads =
+        EventReads::new(track, dir, fetch, OpenItems { chunk: open, first: open_first, suspect: open_suspect }, salvage).expect("reads");
+    // items 1500 to 4499: 2500 held, 500 lost
+    let got = reads.count(TickSpan::new(Tick(15_000), Tick(45_000)).expect("a span"));
+    assert!(!matches!(got, Ok(EventCount { items: 2500, .. })), "{got:?}: the lost ordinals 4000..5000 unsaid");
+}
+
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,
 /// never on how the range lines up, its width, or the queries before it.
 mod damage_rule {
