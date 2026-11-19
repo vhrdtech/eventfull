@@ -201,7 +201,7 @@ fn len(body: Rect, o: Orientation) -> f64 {
     })
 }
 
-fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: &Panel) {
+fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: &Panel) {
     let thick = ruler::thickness(theme, RulerStyle::Compact, o);
     let (row_px, head_px) = match o {
         Orientation::Horizontal => (ROW_H_PX, HEAD_H_PX),
@@ -238,7 +238,8 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: 
     };
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
-    ruler::paint_head(p, rhead, theme, &rl, &format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000)));
+    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
+    ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
     p.rect_filled(head, 0.0, theme.colors.surface);
     p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, panel.name, theme.label_font(), theme.colors.ink);
     let input = SeriesRowInput {
@@ -278,7 +279,7 @@ fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
             Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_PX)),
         };
         p.text(c, Align2::LEFT_TOP, pl.caption, theme.ui_font(), theme.colors.ink);
-        panel(&p, theme, o, origin, pl);
+        panel(ui, &p, theme, o, origin, pl);
     }
 }
 

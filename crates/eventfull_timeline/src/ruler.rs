@@ -5,10 +5,11 @@
 //! one painter serves both orientations. The head cell holds the clock, the prefix the labels leave out, what offsets
 //! count from and the A B C style switch.
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind};
 
+use crate::cut::{self, Cut};
 use crate::frame::Frame;
 use crate::theme::Theme;
 
@@ -356,9 +357,21 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
     painter.galley(rect.center() - galley.size() / 2.0, galley, c.on_accent);
 }
 
-/// The ruler's head cell: the clock, the prefix every wall label leaves out, what offsets count from, and the
-/// A B C switch. Returns the switch cells.
-pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> [(Rect, RulerStyle); 3] {
+/// The ruler's head cell, drawn alone: the clock, the prefix every wall label leaves out and what offsets count from;
+/// no style switch, which only [show_head] draws, as it takes the clicks. The texts it cut, for [cut::show].
+pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> Vec<Cut> {
+    head_cell(painter, head, theme, ruler, clock, false).0
+}
+
+/// The head cell: its cut texts, and the switch's cells where `switch` draws it.
+fn head_cell(
+    painter: &Painter,
+    head: Rect,
+    theme: &Theme,
+    ruler: &RulerLayout,
+    clock: &str,
+    switch: bool,
+) -> (Vec<Cut>, Option<[(Rect, RulerStyle); 3]>) {
     let theme = &theme.ruler_sized(ruler.scale);
     let k = ruler.scale as f32;
     let u = |x: f32| (x * k).round();
@@ -366,30 +379,29 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
     painter.rect_filled(head, 0.0, c.surface);
     let room = head.width() - 16.0;
     let left = head.left() + 8.0;
-    let cells = switch_cells(head, k);
+    let mut cuts = Vec::new();
     // a narrow head keeps its switch at the foot and the clock's name on its own
     let at_foot = head.width() < SWITCH_FOOT_BELOW_PX;
-    let name_room = if at_foot {
+    let name_room = if at_foot || !switch {
         room
     } else {
         room - 3.0 * (u(SWITCH_CELL_PX) + 1.0) - 4.0
     };
     let mut y = head.top() + u(9.0);
-    let name = elided(painter, clock, theme.tick_bold_font(), name_room);
-    painter.text(pos2(left, y), Align2::LEFT_CENTER, name, theme.tick_bold_font(), c.ink2);
+    let font = theme.tick_bold_font();
+    let (name, cut) = cut::fit(painter, clock, &font, name_room);
+    let rect = painter.text(pos2(left, y), Align2::LEFT_CENTER, &name, font, c.ink2);
+    if cut {
+        cuts.push(Cut { rect, shown: name, full: clock.to_owned() });
+    }
     y += u(15.0);
     if !ruler.prefix.is_empty() {
-        let pre = format!("{}…", ruler.prefix);
-        let galley = painter.layout_no_wrap(pre, theme.label_bold_font(), c.ink);
-        if galley.size().x <= room {
-            painter.galley(pos2(left, y - galley.size().y / 2.0), galley, c.ink);
-        }
+        // what every wall label leaves out, with the first of them in full on hover
+        let font = theme.label_bold_font();
+        let (pre, _) = cut::fit(painter, &format!("{}{}", ruler.prefix, cut::ELLIPSIS), &font, room);
+        let rect = painter.text(pos2(left, y), Align2::LEFT_CENTER, &pre, font, c.ink);
+        cuts.push(Cut { rect, shown: pre, full: ruler.prefix_full.clone() });
     }
-    let cells = if at_foot {
-        cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), head.bottom() - u(17.0) - r.top())), s))
-    } else {
-        cells
-    };
     if ruler.style.known() != RulerStyle::Compact {
         let what = match ruler.reference {
             Reference::Cursor => "offset from cursor",
@@ -401,35 +413,30 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
             painter.galley(pos2(left, head.bottom() - 6.0 - galley.size().y), galley, c.ink3);
         }
     }
-    for (rect, style) in cells {
-        let on = style == ruler.style.known();
-        if on {
-            painter.rect_filled(rect, 2.0, c.ink);
+    let cells = switch.then(|| {
+        let cells = switch_cells(head, k);
+        let cells = if at_foot {
+            cells.map(|(r, s)| (r.translate(vec2(left - cells[0].0.left(), head.bottom() - u(17.0) - r.top())), s))
         } else {
-            painter.rect_filled(rect, 2.0, c.bg);
-            painter.rect_stroke(rect, 2.0, Stroke::new(theme.sizes.hairline_px, c.line), StrokeKind::Inside);
+            cells
+        };
+        for (rect, style) in cells {
+            let on = style == ruler.style.known();
+            if on {
+                painter.rect_filled(rect, 2.0, c.ink);
+            } else {
+                painter.rect_filled(rect, 2.0, c.bg);
+                painter.rect_stroke(rect, 2.0, Stroke::new(theme.sizes.hairline_px, c.line), StrokeKind::Inside);
+            }
+            let ink = if on { c.bg } else { c.ink3 };
+            painter.text(rect.center(), Align2::CENTER_CENTER, style.letter(), theme.tick_bold_font(), ink);
         }
-        let ink = if on { c.bg } else { c.ink3 };
-        painter.text(rect.center(), Align2::CENTER_CENTER, style.letter(), theme.tick_bold_font(), ink);
-    }
+        cells
+    });
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.line_segment([head.right_top() - vec2(0.5, 0.0), head.right_bottom() - vec2(0.5, 0.0)], hair);
     painter.line_segment([head.left_bottom() - vec2(0.0, 0.5), head.right_bottom() - vec2(0.0, 0.5)], hair);
-    cells
-}
-
-/// `text` cut with an ellipsis to fit `room` points.
-fn elided(painter: &Painter, text: &str, font: FontId, room: f32) -> String {
-    let fits = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x <= room;
-    if fits(text) {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    (1..chars.len())
-        .rev()
-        .map(|n| format!("{}…", chars.iter().take(n).collect::<String>()))
-        .find(|t| fits(t))
-        .unwrap_or_default()
+    (cuts, cells)
 }
 
 /// The A B C cells at the head cell's top right, at ruler size `k`.
@@ -446,13 +453,26 @@ fn switch_cells(head: Rect, k: f32) -> [(Rect, RulerStyle); 3] {
     })
 }
 
-/// The head cell, live: a click on a switch cell answers the style picked.
-pub fn show_head(ui: &Ui, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> Option<RulerStyle> {
-    let cells = paint_head(ui.painter(), head, theme, ruler, clock);
-    cells.into_iter().find_map(|(rect, style)| {
-        let id = ui.id().with(("ruler-style", style.letter()));
-        ui.interact(rect, id, Sense::click()).clicked().then_some(style)
-    })
+/// The head cell, live, painted with `painter`: the A B C switch sets `style` on a click, and each cut text shows
+/// its full form on hover. Whether `style` changed.
+pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, style: &mut RulerStyle) -> bool {
+    let (cuts, cells) = head_cell(painter, head, theme, ruler, clock, true);
+    cut::show(ui, &cuts);
+    let picked = cells.into_iter().flatten().find_map(|(rect, s)| {
+        let id = ui.id().with(("ruler-style", s.letter(), head.min.x.to_bits(), head.min.y.to_bits()));
+        let r = ui.interact(rect, id, Sense::click());
+        r.widget_info(|| {
+            WidgetInfo::selected(WidgetType::RadioButton, true, s == ruler.style.known(), format!("ruler style {}", s.letter()))
+        });
+        r.clicked().then_some(s)
+    });
+    match picked {
+        Some(s) if s != *style => {
+            *style = s;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Lays out and paints a ruler over `body` with its head cell `head`: the label fit in the theme's tick font.
@@ -510,16 +530,29 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
 }
 
 /// A second clock's head cell: its name, and how it relates to the host ("through map v3", "no map · own origin").
-pub fn paint_clock_head(painter: &Painter, head: Rect, theme: &Theme, name: &str, relation: &str) {
+/// The texts it cut, for [cut::show].
+pub fn paint_clock_head(painter: &Painter, head: Rect, theme: &Theme, name: &str, relation: &str) -> Vec<Cut> {
     let c = &theme.colors;
     painter.rect_filled(head, 0.0, c.surface);
     let left = head.left() + 8.0;
-    painter.text(pos2(left, head.top() + 8.0), Align2::LEFT_CENTER, name, theme.tick_bold_font(), c.ink2);
-    let galley = painter.layout_no_wrap(relation.to_owned(), theme.ui_font(), c.ink3);
-    if galley.size().x <= head.width() - 16.0 && head.height() >= 24.0 {
-        painter.galley(pos2(left, head.top() + 14.0), galley, c.ink3);
+    let room = head.width() - 16.0;
+    let mut cuts = Vec::new();
+    let font = theme.tick_bold_font();
+    let (shown, cut) = cut::fit(painter, name, &font, room);
+    let rect = painter.text(pos2(left, head.top() + 8.0), Align2::LEFT_CENTER, &shown, font, c.ink2);
+    if cut {
+        cuts.push(Cut { rect, shown, full: name.to_owned() });
+    }
+    if head.height() >= 24.0 {
+        let font = theme.ui_font();
+        let (shown, cut) = cut::fit(painter, relation, &font, room);
+        let rect = painter.text(pos2(left, head.top() + 14.0), Align2::LEFT_TOP, &shown, font, c.ink3);
+        if cut {
+            cuts.push(Cut { rect, shown, full: relation.to_owned() });
+        }
     }
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.line_segment([head.right_top() - vec2(0.5, 0.0), head.right_bottom() - vec2(0.5, 0.0)], hair);
     painter.line_segment([head.left_bottom() - vec2(0.0, 0.5), head.right_bottom() - vec2(0.0, 0.5)], hair);
+    cuts
 }

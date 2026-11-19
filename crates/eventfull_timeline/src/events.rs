@@ -1,4 +1,5 @@
-//! The event row's painter (E3, frame 2): draws an [EventRow] with time across or down.
+//! The event row's painter (E3, frame 2): draws an [EventRow] with time across or down. A label the row's edge
+//! cuts comes back as a [Cut], for [crate::cut::show].
 //!
 //! The layout answers along the axis and across the row; this module turns both into screen points by
 //! [Orientation], so one painter serves both. Glyphs turn with the axis: a diamond stays a diamond, a bar runs along
@@ -8,6 +9,7 @@ use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, St
 use eventfull_view::Orientation;
 use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
 
+use crate::cut::Cut;
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Colors, Theme};
 
@@ -64,7 +66,7 @@ fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
 }
 
 /// Paints `row` over `body`, whose length along the axis and thickness across are the layout's.
-pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &EventRow) {
+pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &EventRow) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
     let band = (row.band.0 as f32, row.band.1 as f32);
@@ -82,9 +84,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
         hatch(&painter, r, theme.colors.ink4);
     }
     errors.iter().for_each(mark);
-    for l in &row.labels {
-        label(&painter, &f, theme, l);
-    }
+    row.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
 }
 
 fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
@@ -234,7 +234,8 @@ fn hatch(painter: &Painter, r: Rect, colour: Color32) {
     }
 }
 
-fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) {
+/// Paints `l`; the cut where the row's edge cuts it.
+fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> {
     let c = &theme.colors;
     let colour = match (l.severity, l.kind, l.inside) {
         (Severity::Error, LabelKind::Item, true) => c.on_accent,
@@ -253,6 +254,7 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) {
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);
     let p = painter.with_clip_rect(r.expand(BACKING_PAD_PX).intersect(painter.clip_rect()));
     p.text(whole.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
+    (l.reach.0 < l.along0 || l.reach.1 > l.along1).then(|| Cut { rect: r, shown: l.text.clone(), full: l.text.clone() })
 }
 
 #[cfg(test)]

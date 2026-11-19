@@ -2,8 +2,8 @@
 
 use egui::{Align2, Label, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use eventfull_time::{Clock, Rounding};
-use eventfull_timeline::ruler;
 use eventfull_timeline::theme::Theme;
+use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, TimeAxis, ViewState, Viewport, WindowError};
 
@@ -100,9 +100,11 @@ pub(super) fn caption_ui(ui: &mut Ui, rect: Rect, theme: &Theme, caption: &str, 
     }
 }
 
-/// A page's panel sizes: the ruler's and the row's thickness across, the bodies' length along, and a panel's extent
-/// across with its caption and gap.
+/// A page's panel sizes: the ruler's style and the ruler's and the row's thickness across, the bodies' length along,
+/// and a panel's extent across with its caption and gap.
 pub(super) struct Bands {
+    /// The rulers' style, the page's.
+    pub style: RulerStyle,
     /// The ruler's thickness across.
     pub thick: f32,
     /// The row's thickness across.
@@ -114,14 +116,20 @@ pub(super) struct Bands {
 }
 
 impl Bands {
-    /// The sizes in `room` of panels with a compact ruler over a row `row_px` thick.
-    pub fn new(room: Vec2, theme: &Theme, o: Orientation, row_px: f32) -> Bands {
-        let thick = ruler::thickness(theme, RulerStyle::Compact, view_orientation(o));
+    /// The sizes in `room` of panels with a ruler in `style` over a row `row_px` thick.
+    pub fn new(room: Vec2, theme: &Theme, o: Orientation, row_px: f32, style: RulerStyle) -> Bands {
+        let thick = ruler::thickness(theme, style, view_orientation(o));
         let (body_len, extent) = match o {
             Orientation::Horizontal => (room.x - HEAD_H_PT - SCROLL_BAR_PT, CAPTION_H_PT + thick + row_px + GAP_PT),
             Orientation::Vertical => (room.y - CAPTION_V_PT - HEAD_V_PT - SCROLL_BAR_PT, (thick + row_px).max(HEAD_H_PT) + GAP_PT),
         };
-        Bands { thick, row_px, body_len: body_len.max(BODY_MIN_PT), extent }
+        Bands {
+            style,
+            thick,
+            row_px,
+            body_len: body_len.max(BODY_MIN_PT),
+            extent,
+        }
     }
 }
 
@@ -194,15 +202,16 @@ pub(super) struct Band {
     pub body: Rect,
 }
 
-/// Pans and zooms `view` by the pointer over the panel at `origin`, paints its compact ruler and its row's head
-/// named `name`; the axis and cells for the row, None where the body has no length.
+/// Pans and zooms `view` by the pointer over the panel at `origin`, paints its ruler in the page's style with its
+/// live head, whose switch sets `style`, and its row's head named `name`; the axis and cells for the row, None where
+/// the body has no length.
 pub(super) fn ruler_band(
     ui: &Ui,
     g: &Globals,
     origin: Pos2,
     bands: &Bands,
     view: &mut ViewState,
-    name: &str,
+    (name, style): (&str, &mut RulerStyle),
 ) -> Result<Option<Band>, WindowError> {
     let (o, vo, theme) = (g.orientation, view_orientation(g.orientation), &g.theme);
     let (rhead, rbody) = cells(o, origin, 0.0, bands.thick, bands.body_len);
@@ -214,7 +223,7 @@ pub(super) fn ruler_band(
     let clock = view.clock().clone();
     let axis = TimeAxis::new(&clock, view.window(), vp, NO_SPANS, IdleMode::TrueTime)?;
     let input = RulerInput {
-        style: RulerStyle::Compact,
+        style: bands.style,
         clock: &clock,
         cursor: view.cursor(),
         selection: None,
@@ -230,8 +239,13 @@ pub(super) fn ruler_band(
     ruler::paint(painter, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window's span in nanoseconds")]
     let span_ns = (view.window().span_s() * 1e9) as i128;
-    ruler::paint_head(painter, rhead, theme, &rl, &format!("host · {}", fmt_dur(span_ns, 1_000_000_000)));
+    ruler::show_head(ui, painter, rhead, theme, &rl, &format!("host · {}", fmt_dur(span_ns, 1_000_000_000)), style);
     painter.rect_filled(head, 0.0, theme.colors.surface);
-    painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, name, theme.label_font(), theme.colors.ink);
+    let font = theme.label_font();
+    let (shown, cut) = cut::fit(painter, name, &font, head.width() - 16.0);
+    let rect = painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, &shown, font, theme.colors.ink);
+    if cut {
+        cut::show(ui, &[cut::Cut { rect, shown, full: name.to_owned() }]);
+    }
     Ok(Some(Band { axis, clock, head, body }))
 }

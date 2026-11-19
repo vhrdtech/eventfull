@@ -78,12 +78,12 @@ thread_local! {
     static DRAWN: RefCell<Vec<RulerLayout>> = const { RefCell::new(Vec::new()) };
 }
 
-/// One ruler with its head cell.
-fn draw(p: &Painter, theme: &Theme, at: &Slot, axis: &TimeAxis, input: &RulerInput, clock: &str) {
+/// One ruler with its live head cell.
+fn draw(ui: &Ui, p: &Painter, theme: &Theme, at: &Slot, axis: &TimeAxis, input: &RulerInput, clock: &str) {
     let width = ruler::tick_width(p, theme);
     let layout = eventfull_view::ruler::layout(axis, input, &LabelFit::new(at.o, &width));
     ruler::paint(p, at.body, theme, &layout);
-    ruler::paint_head(p, at.head, theme, &layout, clock);
+    ruler::show_head(ui, p, at.head, theme, &layout, clock, &mut layout.style.clone());
     DRAWN.with(|d| d.borrow_mut().push(layout));
 }
 
@@ -129,6 +129,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
                 date: DateStyle::default(),
             };
             draw(
+                ui,
                 &p,
                 theme,
                 &Slot { head, body, o },
@@ -173,7 +174,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
             reference: OffsetReference::CursorElseStart,
             date: DateStyle::default(),
         };
-        draw(&p, theme, &Slot { head, body, o }, &axis, &input, name);
+        draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, name);
         at += thick + GAP;
     }
     // the host ruler at 180 ms and dev0 through its map under it, with a +1.8 ms jump
@@ -196,7 +197,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         reference: OffsetReference::CursorElseStart,
         date: DateStyle::default(),
     };
-    draw(&p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
+    draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
     at += thick;
     let dev =
         Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev0".to_owned()).expect("valid");
@@ -323,8 +324,9 @@ fn the_head_switch_picks_a_style() {
         };
         let width = ruler::tick_width(ui.painter(), &theme);
         let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
-        if let Some(s) = ruler::show_head(ui, head, &theme, &layout, "host") {
-            out.set(Some(s));
+        let mut style = layout.style;
+        if ruler::show_head(ui, ui.painter(), head, &theme, &layout, "host", &mut style) {
+            out.set(Some(style));
         }
     });
     h.run();
@@ -491,7 +493,7 @@ fn sizes(ui: &Ui, theme: &Theme, o: Orientation) {
             let fit = LabelFit { scale: size.factor(), ..LabelFit::new(o, &width) };
             let layout = eventfull_view::ruler::layout(&axis, &input, &fit);
             ruler::paint(&p, body, theme, &layout);
-            ruler::paint_head(&p, head, theme, &layout, &format!("host · {} %", size.percent()));
+            ruler::show_head(ui, &p, head, theme, &layout, &format!("host · {} %", size.percent()), &mut layout.style.clone());
             DRAWN.with(|d| d.borrow_mut().push(layout));
             at += thick + GAP;
         }

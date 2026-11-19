@@ -10,8 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-67).
+- Breaking: `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-66).
+
 ### Fixed
 
+- Cut ruler, row and event texts show their full form on hover (TL-66).
+- The gallery's row pages' ruler style switch works (TL-67).
 - An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
 
 ### Added

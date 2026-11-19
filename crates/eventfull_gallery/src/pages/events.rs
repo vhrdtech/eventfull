@@ -11,9 +11,10 @@ use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run,
 };
 use eventfull_time::{AxisAnchor, Tick};
-use eventfull_timeline::events;
 use eventfull_timeline::theme::Theme;
+use eventfull_timeline::{cut, events};
 use eventfull_view::events::{CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::ruler::RulerStyle;
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, caption_ui, ruler_band, scroll, secs};
@@ -159,6 +160,10 @@ struct EventsPage {
     scale: CountScale,
     labels: bool,
     thickness: Thickness,
+    /// The rulers' style, set by the switch in any ruler's head.
+    ruler_style: RulerStyle,
+    /// The rulers' thickness across as last laid out, points.
+    ruler_px: f32,
     /// The last pan or zoom the view refused, shown until the next succeeds.
     error: Option<WindowError>,
 }
@@ -181,6 +186,8 @@ impl EventsPage {
             scale: CountScale::default(),
             labels: true,
             thickness: Thickness::default(),
+            ruler_style: RulerStyle::Compact,
+            ruler_px: 0.0,
             error: None,
         }
     }
@@ -228,18 +235,22 @@ impl EventsPage {
             Err(_) => (0, 0, 0),
         };
         format!(
-            "event row · glyph {} · full at {} · labels {} · row {} pt · laid out {laid} of {total} · {read} segments read",
+            "event row · glyph {} · full at {} · labels {} · row {} pt · laid out {laid} of {total} · {read} segments read · ruler {} {:.0} pt",
             glyph_letter(self.glyph),
             SCALES.iter().find(|(s, _)| *s == self.scale).map_or("10^6", |(_, t)| t),
             if self.labels { "on" } else { "off" },
             self.thickness.px(o),
+            self.ruler_style.letter(),
+            self.ruler_px,
         )
     }
 
     /// The panels in a scroll area; only panels in view are laid out.
     fn panels(&mut self, ui: &mut Ui, g: &Globals) {
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, self.thickness.px(g.orientation));
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, self.thickness.px(g.orientation), self.ruler_style);
         let (glyph, scale, labels) = (self.glyph, self.scale, self.labels);
+        let mut style = self.ruler_style;
+        self.ruler_px = bands.thick;
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;
@@ -255,11 +266,12 @@ impl EventsPage {
                 Data::Board(b) => (&samples.board, b),
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("event-panel", k)).max_rect(ui.max_rect()));
-            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, run, (glyph, scale, labels)) {
+            if let Err(e) = show_panel(&child, g, slot.origin, (&bands, &mut style), panel, run, (glyph, scale, labels)) {
                 error = Some(e);
             }
             caption_ui(ui, slot.caption, &g.theme, &panel.caption, &panel.status(), g.orientation);
         });
+        self.ruler_style = style;
         if error.is_some() {
             self.error = error;
         }
@@ -272,7 +284,7 @@ fn show_panel(
     ui: &Ui,
     g: &Globals,
     origin: egui::Pos2,
-    bands: &Bands,
+    (bands, style): (&Bands, &mut RulerStyle),
     panel: &mut Panel,
     run: &EventsRun,
     look: (GroupGlyph, CountScale, bool),
@@ -280,13 +292,13 @@ fn show_panel(
     let Ok(view) = panel.view.as_mut() else {
         return Ok(());
     };
-    let Some(band) = ruler_band(ui, g, origin, bands, view, "can0.frames")? else {
+    let Some(band) = ruler_band(ui, g, origin, bands, view, ("can0.frames", style))? else {
         return Ok(());
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     panel.row = Some(row(painter, theme, &band, run, look, vo));
     if let Some(Ok(r)) = &panel.row {
-        events::paint(painter, band.body, vo, theme, r);
+        cut::show(ui, &events::paint(painter, band.body, vo, theme, r));
     }
     Ok(())
 }

@@ -63,6 +63,7 @@ fn len(body: Rect, o: Orientation) -> f64 {
 
 /// The ruler and the row of `run` from `start_s` for `span_s` seconds at `origin`; the row's layout.
 fn panel(
+    ui: &Ui,
     p: &Painter,
     theme: &Theme,
     o: Orientation,
@@ -104,7 +105,8 @@ fn panel(
     };
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
-    ruler::paint_head(p, rhead, theme, &rl, &format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000)));
+    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
+    ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
     p.rect_filled(head, 0.0, theme.colors.surface);
     p.text(
         head.left_center() + vec2(8.0, 0.0),
@@ -186,6 +188,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
     for (k, z) in frame2_zooms(2).iter().enumerate() {
         let origin = caption(&p, theme, o, k, &format!("Zoom {}", k + 1));
         let row = panel(
+            ui,
             &p,
             theme,
             o,
@@ -207,7 +210,7 @@ fn glyphs(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false, CountScale::default()));
+        panel(ui, &p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false, CountScale::default()));
     }
 }
 
@@ -221,7 +224,7 @@ fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(&p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true, CountScale::default()));
+        panel(ui, &p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true, CountScale::default()));
     }
 }
 
@@ -232,6 +235,7 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
     let z = &frame2_zooms(2)[0];
     let origin = caption(&p, theme, o, 0, "Zoom 1, counts to 10^4: past it marked");
     let row = panel(
+        ui,
         &p,
         theme,
         o,
@@ -243,7 +247,15 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
     let big = row.marks.iter().find(over).expect("a group past 10^4");
     let mid_s = (big.start.0 + big.end.0) as f64 / 2e9;
     let origin = caption(&p, theme, o, 1, "From the middle of one: the edge cuts it");
-    let cut = panel(&p, theme, o, origin, (frame2(), mid_s, z.span_s), (GroupGlyph::Histogram, false, CountScale::To10k));
+    let cut = panel(
+        ui,
+        &p,
+        theme,
+        o,
+        origin,
+        (frame2(), mid_s, z.span_s),
+        (GroupGlyph::Histogram, false, CountScale::To10k),
+    );
     assert!(cut.marks.iter().filter(over).any(|m| m.reach.0 < 0.0), "an over-full group cut by the edge");
 }
 

@@ -28,7 +28,9 @@ fn status(h: &H, name: &str) -> Option<String> {
 fn every_row_in_view_has_its_overlay_until_switched_off() {
     for o in Orientation::ALL {
         let mut h = page(o);
-        assert_eq!(readout(&h), "debug overlay · on · boundaries on · levels on · timings on · damage on");
+        let all = readout(&h);
+        let switches = all.split(" · ruler ").next().unwrap_or_default();
+        assert_eq!(switches, "debug overlay · on · boundaries on · levels on · timings on · damage on", "{all}");
         let z1 = status(&h, "events z1").expect("the first panel");
         assert!(z1.ends_with(" facts") && !z1.ends_with(" 0 facts"), "{o:?}: {z1}");
         h.get_by_label("timings").click();

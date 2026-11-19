@@ -13,9 +13,10 @@ use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NA
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_store::EventReads;
 use eventfull_time::{AxisAnchor, Tick};
-use eventfull_timeline::{events, overlay, series};
+use eventfull_timeline::{cut, events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
+use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
 use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 
@@ -114,6 +115,10 @@ struct OverlayPage {
     panels: Result<Vec<Panel>, String>,
     /// The view's saved layout: the overlay is its setting, as an app keeps it.
     layout: LayoutOwned,
+    /// The rulers' style, set by the switch in any ruler's head.
+    ruler_style: RulerStyle,
+    /// The rulers' thickness across as last laid out, points.
+    ruler_px: f32,
     error: Option<WindowError>,
 }
 
@@ -149,6 +154,8 @@ impl OverlayPage {
                 overlay: OverlaySettings { on: true, ..OverlaySettings::default() },
                 ..LayoutOwned::new("overlay")
             },
+            ruler_style: RulerStyle::Compact,
+            ruler_px: 0.0,
             error: None,
         }
     }
@@ -179,17 +186,19 @@ impl OverlayPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// "debug overlay · on · boundaries on · levels on · timings on · damage on".
+    /// "debug overlay · on · boundaries on · levels on · timings on · damage on · ruler C 36 pt".
     fn readout(&self) -> String {
         let s = self.layout.overlay;
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "debug overlay · {} · boundaries {} · levels {} · timings {} · damage {}",
+            "debug overlay · {} · boundaries {} · levels {} · timings {} · damage {} · ruler {} {:.0} pt",
             on(s.on),
             on(s.boundaries),
             on(s.levels),
             on(s.timings),
-            on(s.damage)
+            on(s.damage),
+            self.ruler_style.letter(),
+            self.ruler_px,
         )
     }
 
@@ -198,8 +207,10 @@ impl OverlayPage {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
         };
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px);
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px, self.ruler_style);
         let settings = self.layout.overlay;
+        let mut style = self.ruler_style;
+        self.ruler_px = bands.thick;
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;
@@ -211,11 +222,12 @@ impl OverlayPage {
                 return;
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("overlay-panel", k)).max_rect(ui.max_rect()));
-            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, samples, settings) {
+            if let Err(e) = show_panel(&child, g, slot.origin, (&bands, &mut style), panel, samples, settings) {
                 error = Some(e);
             }
             caption_ui(ui, slot.caption, &g.theme, &panel.caption, &panel.status(), g.orientation);
         });
+        self.ruler_style = style;
         if error.is_some() {
             self.error = error;
         }
@@ -227,7 +239,7 @@ fn show_panel(
     ui: &Ui,
     g: &Globals,
     origin: egui::Pos2,
-    bands: &Bands,
+    (bands, style): (&Bands, &mut RulerStyle),
     panel: &mut Panel,
     samples: &Samples,
     settings: OverlaySettings,
@@ -239,13 +251,13 @@ fn show_panel(
         Data::Events => "can0.frames",
         Data::Series => "phase.current",
     };
-    let Some(band) = ruler_band(ui, g, origin, bands, view, name)? else {
+    let Some(band) = ruler_band(ui, g, origin, bands, view, (name, style))? else {
         return Ok(());
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let across_px = f64::from(bands.row_px);
     let ov = match (panel.data, panel.reads.as_ref()) {
-        (Data::Events, Some(reads)) => events_row(painter, theme, &band, reads, (vo, across_px), settings),
+        (Data::Events, Some(reads)) => events_row(ui, theme, &band, reads, (vo, across_px), settings),
         (Data::Events, None) => Err("no reads".to_owned()),
         (Data::Series, _) => series_row(painter, theme, &band, &samples.phase, (vo, across_px), settings),
     };
@@ -261,15 +273,16 @@ fn since_us(t0: Instant) -> u64 {
     u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// The event row of `reads` over `band`, painted, and its overlay.
+/// The event row of `reads` over `band`, painted with its cut texts' tooltips, and its overlay.
 fn events_row(
-    painter: &egui::Painter,
+    ui: &Ui,
     theme: &eventfull_timeline::theme::Theme,
     band: &Band,
     reads: &EventReads<'_>,
     (vo, across_px): (eventfull_view::Orientation, f64),
     settings: OverlaySettings,
 ) -> Result<RowOverlay, String> {
+    let painter = ui.painter();
     let width = events::label_width(painter, theme);
     let none = |_: u64, _: u32| Vec::new();
     let input = EventRowInput {
@@ -292,7 +305,7 @@ fn events_row(
         layout_us: Some(since_us(t0)),
         reads: Some(reads.counters().since(&before)),
     };
-    events::paint(painter, band.body, vo, theme, &row);
+    cut::show(ui, &events::paint(painter, band.body, vo, theme, &row));
     Ok(eventfull_view::overlay::events(reads, &row, (&band.axis, &band.clock), settings, cost))
 }
 

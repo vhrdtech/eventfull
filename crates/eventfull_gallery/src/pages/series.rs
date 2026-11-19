@@ -11,6 +11,7 @@ use eventfull_datagen::series::FRAME4_SPAN_S;
 use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
+use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack};
 use eventfull_view::{ViewState, Window, WindowError};
 
@@ -204,6 +205,10 @@ struct SeriesPage {
     /// None: each panel as frame 4 draws it.
     channels: Option<Channels>,
     range: RangeRule,
+    /// The rulers' style, set by the switch in any ruler's head.
+    ruler_style: RulerStyle,
+    /// The rulers' thickness across as last laid out, points.
+    ruler_px: f32,
     /// The last pan or zoom the view refused, shown until the next succeeds.
     error: Option<WindowError>,
 }
@@ -221,7 +226,14 @@ impl SeriesPage {
                 })
                 .collect()
         });
-        SeriesPage { panels, channels: None, range: RangeRule::default(), error: None }
+        SeriesPage {
+            panels,
+            channels: None,
+            range: RangeRule::default(),
+            ruler_style: RulerStyle::Compact,
+            ruler_px: 0.0,
+            error: None,
+        }
     }
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
@@ -261,9 +273,11 @@ impl SeriesPage {
             Err(_) => (0, 0, 0, 0),
         };
         format!(
-            "series row · channels {} · range {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read",
+            "series row · channels {} · range {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read · ruler {} {:.0} pt",
             channels_name(self.channels),
-            range_name(self.range)
+            range_name(self.range),
+            self.ruler_style.letter(),
+            self.ruler_px,
         )
     }
 
@@ -273,8 +287,10 @@ impl SeriesPage {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
         };
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_pt);
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_pt, self.ruler_style);
         let (channels, range) = (self.channels, self.range);
+        let mut style = self.ruler_style;
+        self.ruler_px = bands.thick;
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;
@@ -287,11 +303,12 @@ impl SeriesPage {
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("series-panel", k)).max_rect(ui.max_rect()));
             let channels = channels.unwrap_or(panel.channels);
-            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, samples, (channels, range)) {
+            if let Err(e) = show_panel(&child, g, slot.origin, (&bands, &mut style), panel, samples, (channels, range)) {
                 error = Some(e);
             }
             caption_ui(ui, slot.caption, &g.theme, panel.caption, &panel.status(), g.orientation);
         });
+        self.ruler_style = style;
         if error.is_some() {
             self.error = error;
         }
@@ -304,7 +321,7 @@ fn show_panel(
     ui: &Ui,
     g: &Globals,
     origin: egui::Pos2,
-    bands: &Bands,
+    (bands, style): (&Bands, &mut RulerStyle),
     panel: &mut Panel,
     samples: &Samples,
     (channels, range): (Channels, RangeRule),
@@ -313,7 +330,7 @@ fn show_panel(
         return Ok(());
     };
     let (name, unit) = panel.data.name_unit();
-    let Some(band) = ruler_band(ui, g, origin, bands, view, name)? else {
+    let Some(band) = ruler_band(ui, g, origin, bands, view, (name, style))? else {
         return Ok(());
     };
     let (o, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());

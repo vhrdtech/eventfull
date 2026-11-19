@@ -7,8 +7,8 @@ mod rungs;
 
 use egui::{Label, Rect, RichText, Sense, Slider, Ui, UiBuilder, pos2, vec2};
 use eventfull_time::{Rounding, Tick, TickSpan};
-use eventfull_timeline::ruler;
 use eventfull_timeline::theme::Theme;
+use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale};
 use eventfull_view::{FOLD_ALONG_PX, FoldOptions, IdleMode, NO_SPANS, Selection, TimeAxis, ViewState, Viewport, WindowError};
 
@@ -412,7 +412,10 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
         wall_alone(&mut layout);
     }
     ruler::paint(painter, body, cx.theme, &layout);
-    out.style = ruler::show_head(ui, head, cx.theme, &layout, row.name);
+    let mut picked = layout.style;
+    if ruler::show_head(ui, painter, head, cx.theme, &layout, row.name, &mut picked) {
+        out.style = Some(picked);
+    }
     if look.bounds && matches!(kind, Kind::Idle(_)) {
         paint_bounds(painter, body, o, cx.theme, &axis, &layout);
     }
@@ -423,13 +426,13 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     match kind {
         Kind::Mapped => {
             let comb = eventfull_view::ruler::mapped_comb(&axis, &clock, &w.device, &w.map, &fit);
-            comb_band(painter, band(0), o, cx.theme, &comb, ("dev0 · boot", "through its map"));
+            comb_band(ui, band(0), o, cx.theme, &comb, ("dev0 · boot", "through its map"));
         }
         Kind::Own => {
             let own = row.own.as_ref().map(|v| TimeAxis::new(&w.rf, v.window(), vp, NO_SPANS, IdleMode::TrueTime));
             if let Some(Ok(a)) = own {
                 let comb = eventfull_view::ruler::own_comb(&a, &w.rf, &fit);
-                comb_band(painter, band(0), o, cx.theme, &comb, ("rf0 · capture", "no map · own origin"));
+                comb_band(ui, band(0), o, cx.theme, &comb, ("rf0 · capture", "no map · own origin"));
             }
         }
         Kind::Drift => {
@@ -442,8 +445,8 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
                     Orientation::Horizontal => "device fast: up",
                     Orientation::Vertical => "device fast: right",
                 };
-                ruler::paint_clock_head(painter, strip_head, cx.theme, &name, way);
-                comb_band(painter, band(1), o, cx.theme, &comb, ("dev1 · boot", "through its drifting map"));
+                cut::show(ui, &ruler::paint_clock_head(painter, strip_head, cx.theme, &name, way));
+                comb_band(ui, band(1), o, cx.theme, &comb, ("dev1 · boot", "through its drifting map"));
             }
         }
         _ => {}
@@ -458,10 +461,11 @@ fn wall_alone(layout: &mut RulerLayout) {
     layout.reference_along = None;
 }
 
-/// A second clock's comb over `cells` with its head cell `names`.
-fn comb_band(painter: &egui::Painter, (head, body): (Rect, Rect), o: Orientation, theme: &Theme, comb: &ClockComb, names: (&str, &str)) {
+/// A second clock's comb over `cells` with its head cell `names`, its cut names shown in full on hover.
+fn comb_band(ui: &Ui, (head, body): (Rect, Rect), o: Orientation, theme: &Theme, comb: &ClockComb, names: (&str, &str)) {
+    let painter = ui.painter();
     ruler::paint_clock_comb(painter, body, view_orientation(o), theme, comb);
-    ruler::paint_clock_head(painter, head, theme, names.0, names.1);
+    cut::show(ui, &ruler::paint_clock_head(painter, head, theme, names.0, names.1));
 }
 
 /// Dashed lines across `body` at each fold's ends and each skipped stretch's.
