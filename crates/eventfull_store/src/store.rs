@@ -585,11 +585,17 @@ impl Store {
     /// run is the one claiming its id ([Self::claim]), read with `checks`.
     pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
         let run = self.read_run(id)?;
-        self.inner.learn_known(None)?;
         let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs)> = BTreeMap::new();
+        let mut claims: BTreeMap<RunId, Claim> = BTreeMap::new();
         check_lineage(&run.events, checks, |c, hash, checks| {
-            self.inner.learn_known(Some(c.run))?;
-            let claim = self.inner.lock_index().claim(c.run);
+            let claim = match claims.get(&c.run) {
+                Some(claim) => claim.clone(),
+                None => {
+                    let claim = self.claim(c.run)?;
+                    claims.insert(c.run, claim.clone());
+                    claim
+                }
+            };
             let source = match claim {
                 Claim::Run(source) => source,
                 Claim::None => return Ok(SpanCheck::Unresolved),
