@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ChunkCache, EventItem, OpenFiles, ReadMode, RunOptions, RunReader, RunSnapshot, StoreError};
+use eventfull_store::{ChunkCache, EventItem, EventsOptions, OpenFiles, ReadMode, RunOptions, RunReader, RunSnapshot, StoreError};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -28,21 +28,37 @@ pub(crate) fn track_id() -> eventfull_core::TrackId {
 }
 
 /// What the writer is meant to do, done the plain way: an open list sorted by start (an item after those with the
-/// same start), the oldest `chunk` sealed once `chunk + window` are open, an item before the newest sealed one sent
-/// to the backfill model, which takes every item.
+/// same start), the oldest `chunk` sealed once `chunk + window` are open, an item before the newest final one (all but
+/// the newest `window`) sent to the backfill model, which takes every item.
 #[derive(Debug, Default, Clone)]
 struct Model {
     sealed: Vec<(i64, u32, Vec<u8>)>,
     open: Vec<(i64, u32, Vec<u8>)>,
+    /// The reorder window of an ordered track; None for a backfill run's, whose open items are never final
+    window: Option<usize>,
     backfill: Option<Box<Model>>,
 }
 
 impl Model {
     fn push(&mut self, chunk: usize, window: usize, start: i64, flags: u32, payload: Vec<u8>) {
-        if self.sealed.last().is_some_and(|s| start < s.0) {
+        self.window = Some(window);
+        if self.final_last().is_some_and(|last| start < last) {
             return self.backfill.get_or_insert_default().push_any(chunk, window, start, flags, payload);
         }
         self.push_any(chunk, window, start, flags, payload);
+    }
+
+    /// Open items that are final: all but the newest `window`.
+    fn final_open(&self) -> usize {
+        self.window.map_or(0, |w| self.open.len().saturating_sub(w))
+    }
+
+    /// Start of the newest final item: an item starting before it is late.
+    fn final_last(&self) -> Option<i64> {
+        match self.final_open().checked_sub(1) {
+            Some(i) => Some(self.open[i].0),
+            None => self.sealed.last().map(|s| s.0),
+        }
     }
 
     /// The backfill model's push: no item is late.
@@ -89,6 +105,7 @@ fn assert_snapshot(snap: &RunSnapshot, model: &Model, cache: &ChunkCache) {
     assert_eq!(read.stopped, None);
     assert_eq!(read.items, model.items_by_start());
     assert_eq!(t.sealed.items(), model.sealed_len(), "sealed items");
+    assert_eq!(t.stable_items(), model.sealed_len() + model.final_open() as u64, "stable items");
     match (&snap.backfill, &model.backfill) {
         (None, None) => {}
         (Some(s), Some(m)) => {
@@ -144,6 +161,123 @@ fn a_late_item_goes_to_the_backfill_run_which_names_this_one() {
     assert_eq!(run.inputs.last().map(|i| i.run), Some(live_id), "the backfill names the live run");
     let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert_eq!(main.events.items(track_id(), None).expect("items").items.len(), 8);
+}
+
+/// Start and payload of each item of the run's track, read from its files after the finish.
+fn starts_in(dir: &eventfull_store::RunDir) -> Vec<(i64, Vec<u8>)> {
+    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+    r.events
+        .items(track_id(), None)
+        .expect("items")
+        .items
+        .into_iter()
+        .map(|i| (i.start, i.payload))
+        .collect()
+}
+
+#[test]
+fn an_item_further_out_of_order_than_the_window_is_late_though_its_chunk_is_open() {
+    let root = tempfile::tempdir().expect("scratch");
+    // a chunk far from full: every item stays open
+    let mut w = writer(root.path(), 6, options(100, 2));
+    let live = w.live();
+    for s in [10, 20, 30, 40] {
+        w.push(1, Tick(s), Tick(s), 0, b"on time").expect("push");
+    }
+    let snap = live.snapshot();
+    assert_eq!(
+        (snap.tracks[&track_id()].sealed_items(), snap.tracks[&track_id()].stable_items()),
+        (0, 2),
+        "10 and 20 final"
+    );
+    // before the newest final start: late, though the open chunk could take it
+    w.push(1, Tick(15), Tick(15), 0, b"late").expect("a late item is taken");
+    // at or after it: in place, after every item with its start
+    w.push(1, Tick(20), Tick(20), 0, b"second 20").expect("push");
+    w.push(1, Tick(25), Tick(25), 0, b"25").expect("push");
+    let done = w.finish().expect("finish");
+    let got = starts_in(&done.dir);
+    let want: Vec<(i64, Vec<u8>)> = [
+        (10, "on time"),
+        (20, "on time"),
+        (20, "second 20"),
+        (25, "25"),
+        (30, "on time"),
+        (40, "on time"),
+    ]
+    .into_iter()
+    .map(|(s, p)| (s, p.as_bytes().to_vec()))
+    .collect();
+    assert_eq!(got, want);
+    let b = done.backfill.as_deref().expect("a backfill run");
+    assert_eq!(starts_in(&b.dir), [(15, b"late".to_vec())]);
+}
+
+#[test]
+fn a_final_item_keeps_its_ordinal_until_sealed() {
+    let root = tempfile::tempdir().expect("scratch");
+    let window = 3u64;
+    let mut w = writer(root.path(), 7, options(1000, window as u32));
+    let live = w.live();
+    let cache = cache();
+    // starts out of order by up to the window; each item final once three later ones are in
+    let starts: Vec<i64> = (0..200i64).map(|i| i * 10 - (i % 3) * 12).collect();
+    let mut finals: Vec<EventItem> = Vec::new();
+    for (i, s) in starts.iter().enumerate() {
+        w.push(1, Tick(*s), Tick(*s), 0, &s.to_le_bytes()).expect("push");
+        let snap = live.snapshot();
+        let t = &snap.tracks[&track_id()];
+        assert_eq!(t.sealed_items(), 0, "nothing sealed");
+        assert_eq!(t.stable_items(), (i as u64 + 1).saturating_sub(window));
+        let items = t.items(None, &cache).expect("items").items;
+        let stable = usize::try_from(t.stable_items()).expect("small");
+        assert_eq!(items[..finals.len()], finals[..], "a final item moved");
+        finals = items[..stable].to_vec();
+    }
+    let done = w.finish().expect("finish");
+    assert!(done.backfill.is_none(), "nothing more than the window out of order");
+}
+
+#[test]
+fn a_track_window_of_zero_makes_every_item_final_at_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    // the run keeps the default window; the track promises order
+    let mut w = common::W::create(root.path(), &common::run_record(8), options(100, 64)).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    let mut h = w.add_events_track_with(&def, EventsOptions { window: Some(0) }).expect("track");
+    let live = w.live();
+    for s in [10, 20, 20, 30] {
+        h.push(Tick(s), Tick(s), 0, b"in order").expect("push");
+    }
+    let snap = live.snapshot();
+    let t = &snap.tracks[&track_id()];
+    assert_eq!((t.sealed_items(), t.stable_items(), t.len()), (0, 4, 4), "every open item final");
+    // one before the newest: the promise broken, the item late
+    h.push(Tick(25), Tick(25), 0, b"late").expect("a late item is taken");
+    h.push(Tick(30), Tick(30), 0, b"equal start").expect("an equal start is in order");
+    drop(h);
+    let done = w.finish().expect("finish");
+    let got: Vec<i64> = starts_in(&done.dir).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(got, [10, 20, 20, 30, 30]);
+    let b = done.backfill.as_deref().expect("a backfill run");
+    assert_eq!(starts_in(&b.dir), [(25, b"late".to_vec())]);
+}
+
+#[test]
+fn a_backfill_runs_open_items_are_never_final() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 9, options(100, 0));
+    let live = w.live();
+    w.push(1, Tick(100), Tick(100), 0, b"x").expect("push");
+    for s in [10, 20, 5] {
+        w.push(1, Tick(s), Tick(s), 0, b"late").expect("push");
+    }
+    let snap = live.snapshot();
+    let b = snap.backfill.as_deref().expect("a backfill run");
+    let t = &b.tracks[&track_id()];
+    assert_eq!((t.len(), t.stable_items()), (3, 0), "its items take any order: open ones may still move");
+    w.finish().expect("finish");
 }
 
 #[test]

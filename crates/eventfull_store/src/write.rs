@@ -24,10 +24,12 @@
 //! seal its own chunk.
 //!
 //! An events track's items may come out of order by start: each goes into the track's open chunk where its start
-//! puts it. The oldest [RunOptions::chunk_items] items are sealed into a chunk once the open chunk holds
-//! [RunOptions::window] more, or its payload [RunOptions::chunk_bytes] bytes (time-storage Q27). An item that
-//! starts before the newest sealed item is late: it goes to the backfill run of this one (A9), made when the first
-//! late item comes, whose run record names this run as its input. A run has at most one backfill run, and it takes
+//! puts it, after every item with the same start. An open item is final once the track holds W later items, its
+//! reorder window ([EventsOptions::window], [RunOptions::window] by default), and at once when W is 0. The oldest
+//! [RunOptions::chunk_items] final items are sealed into a chunk, or fewer once their payload reaches
+//! [RunOptions::chunk_bytes] bytes (time-storage Q27). An item that starts before the newest final item is late: it
+//! goes to the backfill run of this one (A9), made when the first late item comes, whose run record names this run as
+//! its input. So a final item never moves, and its ordinal is final before its chunk is sealed. A run has at most one backfill run, and it takes
 //! every item, however late: its tracks keep the reorder window, but their chunks may overlap in time and come in
 //! any order of start, each sorted inside. Readers merge them on read; nothing is refused as too
 //! late, and the run's own tracks stay strictly ordered. A backfill run's tracks write no item tree: ww_tape's
@@ -75,8 +77,8 @@ pub const CHUNK_BYTES_DEFAULT: usize = 1 << 20;
 pub const PIECE_BYTES_DEFAULT: u64 = 256 << 20;
 /// Chain number of the shared chain in its piece ids; a series chain's is its track id.
 pub(crate) const EVENTS_CHAIN: u64 = 0;
-/// Default of [RunOptions::window]: items an events track keeps open past a full chunk, for items that come out
-/// of order (time-storage Q27).
+/// Default of [RunOptions::window]: an events track's reorder window W, for items that come out of order
+/// (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 /// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
@@ -96,7 +98,7 @@ pub struct RunOptions {
     pub chunk_items: u32,
     /// Bytes of payload (events) or of sample values as stored in memory (series) after which a chunk is sealed.
     pub chunk_bytes: usize,
-    /// Items an events track keeps open past a full chunk, for items that come out of order.
+    /// The reorder window W of the run's events tracks, unless a track sets its own ([EventsOptions::window]).
     pub window: u32,
     /// API bundles of the item types, as (hash, bytes), written with `eventfull_core`'s own.
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
@@ -139,6 +141,17 @@ impl RunOptions {
             ..Self::deterministic()
         }
     }
+}
+
+/// How an events track is written ([RunWriter::add_events_track_with]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventsOptions {
+    /// The track's reorder window W; None takes the run's ([RunOptions::window]). An open item is final once W later
+    /// items exist, at once when W is 0, and an item that starts before the newest final one goes to the backfill
+    /// run. 0 is a producer's promise of order, as a capture stamped by one clock in one task makes: every item is
+    /// final at once, so a reader of [TrackSnapshot::stable_items](crate::TrackSnapshot::stable_items) lags it by
+    /// none.
+    pub window: Option<u32>,
 }
 
 /// Which chain a series track's chunks go to.
@@ -790,14 +803,20 @@ impl RunWriter {
     }
 
     /// Add an events track, ww_tape's definition of kind events with a new number and a clock added before, and get
-    /// its handle.
+    /// its handle. Its reorder window is the run's ([RunOptions::window]).
     pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<EventsWriter, StoreError> {
-        EventsWriter::add(&self.shared, def, None)
+        self.add_events_track_with(def, EventsOptions::default())
+    }
+
+    /// [Self::add_events_track] with the track's own `options`.
+    pub fn add_events_track_with(&mut self, def: &TrackDefOwned, options: EventsOptions) -> Result<EventsWriter, StoreError> {
+        let window = options.window.unwrap_or(self.shared.options.window);
+        EventsWriter::add(&self.shared, def, None, window)
     }
 
     /// [Self::add_events_track] with the store's `note` about the track in the run's files.
     pub(crate) fn add_events_track_noted(&mut self, def: &TrackDefOwned, note: StoreNote) -> Result<EventsWriter, StoreError> {
-        EventsWriter::add(&self.shared, def, Some(note))
+        EventsWriter::add(&self.shared, def, Some(note), self.shared.options.window)
     }
 
     /// Add a series track and get its handle: ww_tape's definition of kind series (state, its sample type in the

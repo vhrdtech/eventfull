@@ -265,7 +265,7 @@ the note says so.
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
   `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;
-  the oldest `chunk_items` are sealed once `window` (default 64) more are open, written while readers still see them
+  the oldest `chunk_items` final items are sealed (CORE-85), written while readers still see them
   open, then moved to the sealed list in one short critical section. `LiveRun::snapshot` copies each track's
   sealed list (shared segments) and open chunk (shared until it changes); a `RunSnapshot` is read without the
   writer's locks, sealed chunks through a `ChunkCache` of chunk bytes as read (`events.rs`, `write.rs`). Tested
@@ -385,6 +385,13 @@ the note says so.
   its writer lock, with its scratch folder, and writes it again; gc removes scratch folders left by straightens that
   stopped (`GcReport::scratch_removed`)
   (`straighten.rs`, `tests/it/straighten.rs`).
+- ✅ **CORE-85 final-items**: an events track's reorder window W is set per track (`EventsOptions::window`, the run's
+  `RunOptions::window` by default, 64). An open item is final once W later items exist, at once when W is 0; an item
+  starting before the newest final one goes to the backfill run, one at or after it goes in after every item with
+  its start, so a final item never moves. `TrackSnapshot::stable_items()` counts the sealed and final open items; a
+  follower's are the sealed ones (and a state track's), a backfill run's open items are never final (`events.rs`,
+  `live.rs`; `tests/it/live.rs`: a naive model at every step, a late item inside an open chunk, W = 0 per track).
+  Relations design: tpm `prj/P2555-eventfull/design/relations-format.md` (*The stable prefix*).
 - ✅ **CORE-73 provisional-item-names**: an item gets an `ItemRef` only once its chunk is sealed; one still open,
   in a run or its backfill run, gets a `ProvisionalItem` (`item_name.rs`). `TimelineItem::name` and the join's
   results are an `ItemName` (sealed or provisional); `TimelineItem` carries no raw ordinal. A provisional names the

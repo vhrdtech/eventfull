@@ -523,9 +523,26 @@ pub struct LiveTrack {
     /// The key of the clock the definition names; None when the run has no such clock.
     pub clock: Option<ClockKey>,
     kind: EventsDef,
+    /// The reorder window W: an open item is final once W later items exist, at once when W is 0. None for a
+    /// backfill run's track, which takes items in any order: its open items are never final.
+    window: Option<u32>,
     state: Mutex<TrackState>,
     /// Its run's hub, raised after each change
     notify: Arc<Notify>,
+}
+
+/// What an insert into the open chunk left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inserted {
+    /// Items in the open chunk
+    pub len: usize,
+    /// Start of the newest final open item; None when no open item is final
+    pub final_last: Option<i64>,
+}
+
+/// Open items of `open` that are final under window `window` ([LiveTrack]'s).
+fn final_open(open: &OpenChunk, window: Option<u32>) -> usize {
+    window.map_or(0, |w| open.len().saturating_sub(w as usize))
 }
 
 impl LiveTrack {
@@ -537,9 +554,9 @@ impl LiveTrack {
         self.state.lock().expect("a writer that panicked holding a track leaves it in no state to trust")
     }
 
-    /// Insert an item into the open chunk; returns its index there and the open chunk's length after. With the live
+    /// Insert an item into the open chunk, after every item that starts at or before it; what it left. With the live
     /// log, an item of a logged track goes to it in the same critical section, so a reader of the log sees it once.
-    pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), log: Option<&LogAt<'_>>) -> Result<(usize, usize), StoreError> {
+    pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), log: Option<&LogAt<'_>>) -> Result<Inserted, StoreError> {
         let (start, end, flags, payload) = item;
         let mut s = self.lock();
         if let Some(log) = log {
@@ -558,12 +575,15 @@ impl LiveTrack {
         }
         s.version += 1;
         let len = s.open.len();
+        let final_last = final_open(&s.open, self.window)
+            .checked_sub(1)
+            .map(|i| *s.open.starts.get(i).expect("final items are open items"));
         if let Some(log) = log {
             self.slow_locked(&mut s, log)?;
         }
         drop(s);
         self.notify.raise();
-        Ok((at, len))
+        Ok(Inserted { len, final_last })
     }
 
     /// Switch the track's log on when its open chunk is older than the latency: a mark, then every open item.
@@ -668,6 +688,7 @@ impl LiveTrack {
             number: self.def.number.0,
             clock: self.clock,
             sealed: s.sealed.clone(),
+            final_open: final_open(&open, self.window),
             open,
             version: s.version,
         }
@@ -682,10 +703,12 @@ pub struct TrackSnapshot {
     /// The key of the track's clock; None when its run names no such clock, or its definition was not read.
     pub clock: Option<ClockKey>,
     pub sealed: ChunkList,
-    /// Items after the sealed ones, sorted by start. Their ordinals follow the sealed items and are provisional: an
-    /// item that comes later with an earlier start goes before them and moves them up by one. An ordinal below
-    /// [Self::sealed_items] is final.
+    /// Items after the sealed ones, sorted by start. Their ordinals follow the sealed items. Past the final ones
+    /// ([Self::final_open]) they are provisional: an item that comes later with an earlier start goes before them and
+    /// moves them up by one. An ordinal below [Self::stable_items] is final.
     pub open: Arc<OpenChunk>,
+    /// The first open items that are final: their ordinals no longer change ([Self::stable_items]).
+    pub final_open: usize,
     /// Changes of the track up to this snapshot.
     pub version: u64,
 }
@@ -700,9 +723,17 @@ impl TrackSnapshot {
         self.len() == 0
     }
 
-    /// Items in sealed chunks: an item's ordinal is final when below this, provisional when not.
+    /// Items in sealed chunks: their ordinals are final.
     pub fn sealed_items(&self) -> u64 {
         self.sealed.items()
+    }
+
+    /// Items whose ordinals are final: the sealed ones and the open ones past which the track's writer holds W later
+    /// items (every open item when W is 0). An item never goes in before one of them, so an ordinal below this stays
+    /// that item's. A follower knows no window: its stable items are the sealed ones (and a state track's, which are
+    /// never sealed).
+    pub fn stable_items(&self) -> u64 {
+        self.sealed.items() + self.final_open as u64
     }
 
     /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a
@@ -821,13 +852,21 @@ impl LiveRun {
         })
     }
 
-    /// A new track of this run, raising its hub at each change.
-    pub(crate) fn add_track(&self, def: TrackDefOwned, kind: EventsDef, id: TrackId, clock: Option<ClockKey>) -> Arc<LiveTrack> {
+    /// A new track of this run, raising its hub at each change, its open items final per `window` ([LiveTrack]'s).
+    pub(crate) fn add_track(
+        &self,
+        def: TrackDefOwned,
+        kind: EventsDef,
+        id: TrackId,
+        clock: Option<ClockKey>,
+        window: Option<u32>,
+    ) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             def,
             id,
             clock,
             kind,
+            window,
             state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
             notify: Arc::clone(&self.notify),
         });
@@ -1140,7 +1179,7 @@ mod tests {
             relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, Some(0));
         (run, t)
     }
 
@@ -1248,7 +1287,7 @@ mod tests {
             relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None);
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, Some(0));
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
             log: &log,

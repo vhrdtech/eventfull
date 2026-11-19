@@ -10,6 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventsOptions::window` and `RunWriter::add_events_track_with`: a reorder window per events track (CORE-85).
+- `TrackSnapshot::stable_items`: items whose ordinals are final, sealed or open (CORE-85).
+
+### Changed
+
+- An item starting before the newest final item is late, though its chunk is open: W places, not a chunk (CORE-85).
+
 ### Fixed
 
 - `eventfull_store` builds on its own again: its writer lock needs rustix's `std` feature (CORE-84).

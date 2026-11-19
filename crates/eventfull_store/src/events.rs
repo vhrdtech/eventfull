@@ -46,8 +46,10 @@ pub(crate) struct EventTrack {
     pub def: TrackDefOwned,
     /// Item number of the open chunk's first item
     pub next_item: u64,
-    /// Start of the newest sealed item: an item starting before it is late
-    pub sealed_last: Option<i64>,
+    /// The reorder window W: an open item is final once W later items exist, at once when W is 0
+    pub window: u32,
+    /// Start of the newest final item, sealed or open: an item starting before it is late
+    pub final_last: Option<i64>,
     /// The open chunk and the sealed chunks, shared with readers
     pub live: Arc<LiveTrack>,
     /// The backfill run's handle of this track, taken with the first late item
@@ -112,7 +114,7 @@ impl EventTrack {
             }
             return shared.flush_log_if_due();
         }
-        if !self.unordered && self.sealed_last.is_some_and(|last| start.0 < last) {
+        if !self.unordered && self.final_last.is_some_and(|last| start.0 < last) {
             return self.push_late(shared, start, end, flags, payload);
         }
         // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
@@ -120,11 +122,11 @@ impl EventTrack {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
         let log = shared.log_at();
-        let (_, open) = self.live.insert((start.0, end.0, flags, payload), log.as_ref())?;
+        let inserted = self.live.insert((start.0, end.0, flags, payload), log.as_ref())?;
+        self.final_last = inserted.final_last.max(self.final_last);
         let chunk = shared.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
-        let window = shared.options.window as usize;
-        // only items past the window may be sealed: the newest `window` stay open for items out of order
-        let front = open.saturating_sub(window);
+        // only final items may be sealed: the newest `window` stay open for items out of order
+        let front = inserted.len.saturating_sub(self.window as usize);
         let seal = if front >= chunk {
             chunk
         } else {
@@ -147,7 +149,7 @@ impl EventTrack {
             let h = match b.take_events(self.number) {
                 Some(h) => h,
                 None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
-                None => EventsWriter::add(&b, &self.def, None)?,
+                None => EventsWriter::add(&b, &self.def, None, self.window)?,
             };
             self.backfill = Some(Box::new(h));
         }
@@ -183,7 +185,8 @@ impl EventTrack {
             }
         };
         self.live.sealed(n, chunks, shared.log_at().map(|l| l.now));
-        self.sealed_last = batch.starts.last().copied();
+        // a flush seals open items that were not final yet
+        self.final_last = batch.starts.last().copied().max(self.final_last);
         self.next_item += n as u64;
         Ok(())
     }
@@ -295,8 +298,8 @@ impl EventsWriter {
         EventsWriter { shared, t: Some(t) }
     }
 
-    /// Add events track `def` to the run of `shared` and make its handle.
-    pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<Self, StoreError> {
+    /// Add events track `def` to the run of `shared` with reorder window `window` and make its handle.
+    pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, note: Option<StoreNote>, window: u32) -> Result<Self, StoreError> {
         let TrackKindOwned::Events(kind) = def.kind else {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
@@ -315,7 +318,9 @@ impl EventsWriter {
                 .map(eventfull_time::Clock::key);
             (id, clock)
         };
-        let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock);
+        // a state track's items are final at once; a backfill run's open items never are
+        let final_window = if state { Some(0) } else { (!shared.unordered).then_some(window) };
+        let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock, final_window);
         let t = EventTrack {
             id,
             number: def.number.0,
@@ -324,7 +329,8 @@ impl EventsWriter {
             state,
             def: def.clone(),
             next_item: 0,
-            sealed_last: None,
+            window,
+            final_last: None,
             live,
             backfill: None,
         };
@@ -370,8 +376,10 @@ impl EventsWriter {
     }
 
     /// Append an item: its start, end (the start for an instant), flags and payload. Items may come in any order of
-    /// start, and none is too late: one starting before the newest sealed item goes to the backfill run, which takes
-    /// every item. On a state track the item is the track's state from then on: it is put at once, in write order, and
+    /// start, and none is too late: one starting before the newest final item goes to the backfill run, which takes
+    /// every item. An item is final once the track holds W later items (its reorder window, at once when W is 0); one
+    /// that starts at or after the newest final item goes in after every item with the same start, so a final item
+    /// never moves. On a state track the item is the track's state from then on: it is put at once, in write order, and
     /// again at the start of each later piece. A push of the payload in force, at a later tick, writes nothing: the
     /// state keeps the tick it was first pushed at.
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
