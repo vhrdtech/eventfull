@@ -76,6 +76,7 @@ fn ids_are_unique_and_parse_back() {
         Command::ShowRow(TrackId(4)),
         Command::Fold(GroupKeyOwned::User { name: "g".into() }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
+        Command::DebugOverlay(true),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -142,4 +143,19 @@ fn row_commands_change_the_layout() {
     assert!(layout.is_collapsed(&g));
     apply(&Command::Unfold(g.clone()), &mut v, &mut layout, &env).expect("unfolds");
     assert!(!layout.is_collapsed(&g));
+}
+
+/// The debug overlay is the layout's setting: off in a new layout, the command turns it on and off and keeps the
+/// parts as they were set.
+#[test]
+fn the_debug_overlay_is_a_layout_setting() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    assert!(!layout.overlay.on, "off by default");
+    layout.overlay.timings = false;
+    apply(&Command::DebugOverlay(true), &mut v, &mut layout, &env).expect("turns on");
+    assert!(layout.overlay.on && !layout.overlay.timings && layout.overlay.damage);
+    apply(&Command::DebugOverlay(false), &mut v, &mut layout, &env).expect("turns off");
+    assert!(!layout.overlay.on && !layout.overlay.timings);
 }

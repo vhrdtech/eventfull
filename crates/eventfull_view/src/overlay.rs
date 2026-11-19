@@ -16,6 +16,7 @@ use eventfull_store::{
     StoreError,
 };
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use shrink_wrap::prelude::*;
 
 use crate::axis::TimeAxis;
 use crate::digits::group_digits;
@@ -29,8 +30,11 @@ pub const CHUNK_LABEL_MIN_PX: f64 = 120.0;
 /// A stretch gets its label only when it is at least this long, in points.
 pub const STRETCH_LABEL_MIN_PX: f64 = 60.0;
 
-/// The debug overlay's switches: a setting of the view, off by default, its parts on once it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The debug overlay's switches: a setting of the view saved with its layout ([Layout::overlay]), off by default,
+/// its parts on once it is.
+///
+/// [Layout::overlay]: crate::Layout::overlay
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct OverlaySettings {
     /// Whether the overlay is drawn at all.
     pub on: bool,

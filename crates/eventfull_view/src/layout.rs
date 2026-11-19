@@ -6,6 +6,7 @@ use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 
 use crate::events::{CountScale, GroupGlyph};
+use crate::overlay::OverlaySettings;
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, RangeRule};
 
@@ -31,6 +32,8 @@ pub struct Layout<'i> {
     pub depth_max: u8,
     /// The time ruler's style (S2).
     pub ruler_style: RulerStyle,
+    /// The debug overlay over the rows, off by default (TL-68).
+    pub overlay: OverlaySettings,
 }
 
 /// A view's window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.
@@ -137,6 +140,7 @@ impl LayoutOwned {
             collapsed: Vec::new(),
             depth_max: DEPTH_DEFAULT,
             ruler_style: RulerStyle::Instrument,
+            overlay: OverlaySettings::default(),
         }
     }
 

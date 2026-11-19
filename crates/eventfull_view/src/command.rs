@@ -141,6 +141,8 @@ commands! {
     Fold(Group: GroupKeyOwned, "group") => "rows.fold", "Fold group";
     /// Unfolds a group.
     Unfold(Group: GroupKeyOwned, "group") => "rows.unfold", "Unfold group";
+    /// Draws the debug overlay over the rows, or stops (TL-68): its parts as the layout keeps them.
+    DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay";
 }
 
 /// Which way to step.
@@ -253,6 +255,7 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
         Command::UnpinAllRows => layout.rows.iter_mut().for_each(|r| r.pinned = false),
         Command::HideRow(t) => layout.row_mut(*t).hidden = true,
         Command::ShowRow(t) => layout.row_mut(*t).hidden = false,
+        Command::DebugOverlay(on) => layout.overlay.on = *on,
         Command::Fold(g) => {
             layout.set_collapsed(g, true);
         }

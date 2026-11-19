@@ -32,6 +32,8 @@ fn layout(name: &str) -> LayoutOwned {
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true);
     l.depth_max = 2;
+    l.overlay.on = true;
+    l.overlay.levels = false;
     l
 }
 

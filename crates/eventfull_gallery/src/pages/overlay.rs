@@ -17,7 +17,7 @@ use eventfull_timeline::{events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
-use eventfull_view::{ViewState, Window, WindowError};
+use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, caption_ui, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
@@ -112,7 +112,8 @@ impl Panel {
 
 struct OverlayPage {
     panels: Result<Vec<Panel>, String>,
-    settings: OverlaySettings,
+    /// The view's saved layout: the overlay is its setting, as an app keeps it.
+    layout: LayoutOwned,
     error: Option<WindowError>,
 }
 
@@ -144,7 +145,10 @@ impl OverlayPage {
         });
         OverlayPage {
             panels,
-            settings: OverlaySettings { on: true, ..OverlaySettings::default() },
+            layout: LayoutOwned {
+                overlay: OverlaySettings { on: true, ..OverlaySettings::default() },
+                ..LayoutOwned::new("overlay")
+            },
             error: None,
         }
     }
@@ -156,7 +160,7 @@ impl OverlayPage {
                 .font(t.ui_font())
                 .color(t.colors.ink2),
         );
-        let s = &mut self.settings;
+        let s = &mut self.layout.overlay;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut s.on, "overlay").on_hover_text("The debug overlay over every row");
             ui.separator();
@@ -177,7 +181,7 @@ impl OverlayPage {
 
     /// "debug overlay · on · boundaries on · levels on · timings on · damage on".
     fn readout(&self) -> String {
-        let s = self.settings;
+        let s = self.layout.overlay;
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
             "debug overlay · {} · boundaries {} · levels {} · timings {} · damage {}",
@@ -195,7 +199,7 @@ impl OverlayPage {
             Orientation::Vertical => ROW_V_PT,
         };
         let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px);
-        let settings = self.settings;
+        let settings = self.layout.overlay;
         let Ok(panels) = self.panels.as_mut() else { return };
         let Ok(samples) = samples().as_ref() else { return };
         let mut error = None;

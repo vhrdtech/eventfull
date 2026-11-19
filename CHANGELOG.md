@@ -19,11 +19,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_timeline::overlay`: the debug overlay's painter, both orientations; snapshots `overlay_*` (TL-68).
 - `SeriesTrack::samples_in`, `overlay::events`, `overlay::series`: a row's overlay, asking the store only when on (TL-68).
 - The gallery's Debug overlay page: frame 2 and frame 4's rows with the overlay, each part switched alone (TL-68).
+- `Layout::overlay` and command `view.debug_overlay`: the debug overlay is a view setting saved with the layout (TL-68).
 - `EventRow::cells` and `answered` (built when `EventRowInput::explain`), `SeriesRow::column_samples` and `answered`: a row's grid and levels (TL-68).
 
 ### Changed
 
 - `EventReads::parses` counts every block fetched to check, a failed one too (CORE-94).
+- Saved layout (wire w0.0) gains `overlay`: layouts saved before do not decode (TL-68).
 - Breaking: `EventRowInput` gains `explain`; callers set it false unless they draw the debug overlay (TL-68).
 
 ## [0.12.34] - 2026-11-19
