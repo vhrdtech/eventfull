@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, PieceSources, SERIES_GROUP_SHIFT_MAX, StoreError};
+use eventfull_store::{Answered, ChainReader, PieceSources, StoreError};
 use eventfull_time::{Clock, Rounding, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -608,12 +608,8 @@ pub fn layout<P: PieceSources>(
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
     let level = if envelope { track.level_for(width.get() as f64) } else { None };
     row.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
-    row.answered = Some(match level.and_then(|i| track.levels.get(i)) {
-        Some(&(level, node)) => Answered::Nodes { level, group: group_of(width.get(), node) },
-        None => Answered::Samples,
-    });
-    if envelope {
-        row.column_samples = width.get();
+    if !envelope {
+        row.answered = Some(Answered::Samples);
     }
     let mut reads = Reads {
         nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
@@ -632,7 +628,13 @@ pub fn layout<P: PieceSources>(
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
         let edges = lane_edges(&row.lanes, &maps);
         if envelope {
-            let (runs, marks) = fold_stretch(chain, track, (s, v.range.clone(), width), level, &at, axis.len_px(), &mut reads)?;
+            let Folded { runs, marks, answered, width } =
+                fold_stretch(chain, track, (s, v.range.clone(), width), level, &at, axis.len_px(), &mut reads)?;
+            // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
+            if row.answered.is_none() {
+                row.answered = Some(answered);
+                row.column_samples = width;
+            }
             row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
             for (c, runs) in runs.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
@@ -702,13 +704,6 @@ pub fn layout<P: PieceSources>(
     Ok(row)
 }
 
-/// The group of nodes the store folds a column of `width` samples from, nodes of `node` samples each
-/// ([SeriesColumns::group](eventfull_store::SeriesColumns::group)).
-fn group_of(width: u64, node: u64) -> u8 {
-    let n = (width / node.max(1)).max(1);
-    u8::try_from(n.ilog2()).map_or(SERIES_GROUP_SHIFT_MAX, |g| g.min(SERIES_GROUP_SHIFT_MAX))
-}
-
 /// What a frame may still read and what it read.
 #[derive(Debug, Default)]
 struct Reads {
@@ -747,8 +742,18 @@ impl Reads {
     }
 }
 
-/// Per channel, its runs of columns and its samples left out of them.
-type Folded = (Vec<Vec<Vec<Column>>>, Vec<Vec<read::OffRun>>);
+/// A stretch folded into columns.
+struct Folded {
+    /// Per channel, its runs of columns.
+    runs: Vec<Vec<Vec<Column>>>,
+    /// Per channel, its samples left out of the columns.
+    marks: Vec<Vec<read::OffRun>>,
+    /// The level that answered: the store's column read's, nodes one by one (group 0) where it fell back to
+    /// summary reads, or samples.
+    answered: Answered,
+    /// Samples a column of the grid drawn holds.
+    width: u64,
+}
 
 /// The marks of each channel's samples left out, in its lane, those touching a row `len_px` long.
 /// `edges` gives each lane's edge of its highest values and of its lowest, across.
@@ -825,6 +830,7 @@ fn fold_stretch<P: PieceSources>(
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
     let mut pieces = read::Pieces::default();
+    let mut answered = Answered::Samples;
     match level {
         Some(i) => {
             let size = track.levels.get(i).map_or(1, |(_, n)| *n);
@@ -835,11 +841,17 @@ fn fold_stretch<P: PieceSources>(
             let stretch = s.first_item..s.end_item;
             let n = match read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)? {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
-                Some((n, width)) => {
+                Some((n, width, a)) => {
                     grid = read::Grid { width };
+                    answered = a;
                     n
                 }
-                None => read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?,
+                None => {
+                    if let Some(&(level, _)) = track.levels.get(i) {
+                        answered = Answered::Nodes { level, group: 0 };
+                    }
+                    read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?
+                }
             };
             reads.took_nodes(n);
         }
@@ -878,7 +890,12 @@ fn fold_stretch<P: PieceSources>(
         }
     }
     cols.end_runs();
-    Ok((cols.runs, cols.marks))
+    Ok(Folded {
+        runs: cols.runs,
+        marks: cols.marks,
+        answered,
+        width: grid.width.get(),
+    })
 }
 
 /// A pill's texts for stretch `n` at `rate` over `range`, longest first.

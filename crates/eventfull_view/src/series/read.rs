@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::SummaryNode;
-use eventfull_store::{ChainReader, ColumnStats, PieceSources, StoreError};
+use eventfull_store::{Answered, ChainReader, ColumnStats, PieceSources, StoreError};
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
@@ -471,7 +471,8 @@ fn finite(n: &SummaryNode) -> bool {
 /// column read ([ChainReader::series_columns]): each column whose nodes lie in the stretch and hold finite statistics
 /// is one piece, whole; any other column, at the stretch's ends or over samples that are not finite numbers, is read
 /// as [pieces] reads it, from the level below the store's. None when no level is coarse enough: the caller reads raw.
-/// Returns the nodes read and the samples of a column of the store's grid.
+/// Returns the nodes read, the samples of a column of the store's grid and the level that answered
+/// ([SeriesColumns::answered](eventfull_store::SeriesColumns::answered)).
 pub(super) fn column_pieces<P: PieceSources>(
     chain: &ChainReader<P>,
     track: TrackId,
@@ -479,7 +480,7 @@ pub(super) fn column_pieces<P: PieceSources>(
     (range, columns): (Range<u64>, usize),
     stretch: &Range<u64>,
     out: &mut Pieces,
-) -> Result<Option<(usize, NonZeroU64)>, StoreError> {
+) -> Result<Option<(usize, NonZeroU64, Answered)>, StoreError> {
     let read = chain.series_columns(track, range.clone(), columns)?;
     let (Some(level), Some(width)) = (read.level, NonZeroU64::new(read.width)) else {
         return Ok(None);
@@ -513,7 +514,7 @@ pub(super) fn column_pieces<P: PieceSources>(
             None => out.raw.push(part),
         }
     }
-    Ok(Some((nodes, width)))
+    Ok(Some((nodes, width, read.answered())))
 }
 
 /// The pieces of samples `range` of the stretch holding samples `stretch`, from summary level `levels[at]` down

@@ -148,6 +148,30 @@ fn frame4_zoomed_out_h() {
     assert!(r.nodes_read as f64 <= PANEL_PX * NODES_PER_PX_MAX * 2.0);
 }
 
+/// Zoomed out, the row says what the store answered and the grid it drew: summary nodes (raw samples zoomed in), and
+/// columns of `column_samples` samples each from a multiple of it, not a width guessed before the store picked its grid.
+#[test]
+fn a_series_row_says_the_grid_the_store_drew() {
+    let p = phase();
+    for span_s in [20.0, 2.0, 0.2] {
+        let a = axis(p.0.clock(), 0.0, span_s, PANEL_PX);
+        let r = row(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
+        // under a node's samples a column, raw samples fold into the columns
+        let nodes = matches!(r.answered, Some(eventfull_store::Answered::Nodes { .. }));
+        assert!(
+            nodes || (span_s < 1.0 && r.answered == Some(eventfull_store::Answered::Samples)),
+            "{span_s} s: {:?}",
+            r.answered
+        );
+        let w = r.column_samples;
+        assert!(w.is_power_of_two(), "{span_s} s: {w}");
+        let columns: Vec<_> = r.envelopes.iter().flat_map(|e| e.columns.iter()).collect();
+        let on_grid = columns.iter().filter(|k| k.first % w == 0 && k.last / w == k.first / w).count();
+        // the stretches' ends and nodes started off the grid may not sit on it; the rest do
+        assert!(on_grid * 10 >= columns.len() * 9, "{span_s} s: {on_grid} of {} on a grid of {w}", columns.len());
+    }
+}
+
 /// Frame 4, zoomed in: 3 ms is 144 samples, a line through each with a dot, values as written.
 #[test]
 fn frame4_zoomed_in_h() {
