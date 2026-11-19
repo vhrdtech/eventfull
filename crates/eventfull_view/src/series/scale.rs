@@ -26,6 +26,8 @@ impl Round {
 
     /// The nearest `f64`.
     pub fn value(self) -> f64 {
+        #[cfg(test)]
+        tests::PARSES.with(|n| n.set(n.get() + 1));
         // the decimal text parses to the nearest f64, where a multiplication by a power of ten would round twice
         self.digits().parse().expect("plain decimal digits parse as f64")
     }
@@ -231,5 +233,31 @@ impl ValueMap {
     /// The point across of `v`.
     pub fn across(&self, v: f64) -> f64 {
         self.across_lo + (v - self.lo) / (self.hi - self.lo) * (self.across_hi - self.across_lo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// Calls of [Round::value] on this test thread: each parses decimal text.
+        pub(super) static PARSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// TL-67: a map parses its bounds when it is made, never per call.
+    #[test]
+    fn across_parses_no_bounds() {
+        let range = ValueRange {
+            lo: Round { mantissa: -12, exp10: -1 },
+            hi: Round { mantissa: 25, exp10: 0 },
+        };
+        let map = ValueMap::new(range, (0.0, 72.0), 2.0, Orientation::Horizontal);
+        let before = PARSES.with(Cell::get);
+        let sum: f64 = (0..1000).map(|k| map.across(f64::from(k) / 100.0)).sum();
+        assert!(sum.is_finite(), "points across are finite: {sum}");
+        assert_eq!(PARSES.with(Cell::get), before, "across parsed a bound");
     }
 }
