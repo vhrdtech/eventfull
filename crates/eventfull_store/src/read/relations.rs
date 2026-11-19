@@ -16,7 +16,8 @@
 //! A state track has no backfill run (a late put stays in its run), so [ChainReader::state_at] needs none.
 
 use core::ops::ControlFlow;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
@@ -35,6 +36,48 @@ pub const PARENT: &str = "parent";
 /// Most chunks a lookup scans in one part (the run's track or its backfill copy) where no order of values lets it
 /// search: 16 M items in chunks of 4096. Past it the lookup is refused ([Refused::ScanAboveMax]).
 pub const RELATION_SCAN_CHUNKS_MAX: usize = 4096;
+
+/// Bytes of chunks whose relation columns a [Relations] keeps opened for its next lookups, the least recently used
+/// dropped first.
+pub const RELATION_KEPT_BYTES_MAX: usize = 16 << 20;
+
+/// A relation column opened over its chunk: checked once (every group record, the track's columns), then read.
+#[derive(yoke::Yokeable)]
+struct Opened<'b>(RelationColumn<'b>);
+
+/// A column opened and the chunk it is read over, held together.
+type OpenedColumn = yoke::Yoke<Opened<'static>, Arc<ParsedChunk>>;
+
+/// Relation columns opened, by (chunk, relation place), with when each was last used.
+#[derive(Default)]
+struct Kept {
+    columns: BTreeMap<(usize, usize), (Arc<OpenedColumn>, u64)>,
+    bytes: usize,
+    uses: u64,
+}
+
+impl Kept {
+    fn get(&mut self, at: (usize, usize)) -> Option<Arc<OpenedColumn>> {
+        self.uses += 1;
+        let (col, used) = self.columns.get_mut(&at)?;
+        *used = self.uses;
+        Some(Arc::clone(col))
+    }
+
+    /// Keep column `at`, the least recently used ones dropped while past [RELATION_KEPT_BYTES_MAX]: O(kept) per drop.
+    fn put(&mut self, at: (usize, usize), col: Arc<OpenedColumn>) {
+        self.uses += 1;
+        self.bytes += col.backing_cart().held_bytes();
+        if let Some((old, _)) = self.columns.insert(at, (col, self.uses)) {
+            self.bytes -= old.backing_cart().held_bytes();
+        }
+        while self.bytes > RELATION_KEPT_BYTES_MAX && self.columns.len() > 1 {
+            let oldest = *self.columns.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k).expect("more than one kept");
+            let (gone, _) = self.columns.remove(&oldest).expect("kept");
+            self.bytes -= gone.backing_cart().held_bytes();
+        }
+    }
+}
 
 /// What a lookup scanned of the backfill run's copy of the track.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,28 +126,40 @@ struct Part<'a> {
     fetch: FetchChunk<'a>,
     open_first: u64,
     open: Arc<OpenChunk>,
+    /// Relation columns opened, kept for the next lookups
+    kept: Mutex<Kept>,
 }
 
 impl Part<'_> {
     /// The column of the relation at place `k` of [Self::stored] in chunk `i`, with `f`.
     fn column<R>(&self, i: usize, k: usize, f: impl FnOnce(&RelationColumn<'_>) -> R) -> Result<R, StoreError> {
+        if let Some(col) = self.kept.lock().expect("no panic holds the kept columns").get((i, k)) {
+            let col: Arc<OpenedColumn> = col;
+            return Ok(f(&col.get().0));
+        }
         let relation = self.stored.0.get(k).expect("a stored relation's place").index;
+        let meta = *self.chunks.get(i).expect("a chunk of this part");
+        let tape = self.stored.tape();
         let parsed = (self.fetch)(i)?;
-        let column = match parsed.relation(self.stored.tape(), relation) {
-            Some(Ok(Some(c))) => c,
-            Some(Ok(None)) | None => {
-                return Err(StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation })));
+        let opened: OpenedColumn = yoke::Yoke::try_attach_to_cart(parsed, |p: &ParsedChunk| {
+            let bad = || StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation }));
+            let column = match p.relation(tape, relation) {
+                Some(Ok(Some(c))) => c,
+                Some(Ok(None)) | None => return Err(bad()),
+                Some(Err(e)) => return Err(StoreError::Codec(CodecError::RelationRead(e))),
+            };
+            if column.len() as u64 != meta.count {
+                return Err(bad());
             }
-            Some(Err(e)) => return Err(StoreError::Codec(CodecError::RelationRead(e))),
-        };
-        let meta = self.chunks.get(i).expect("a chunk of this part");
-        if column.len() as u64 != meta.count {
-            return Err(StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation })));
-        }
-        if column.suspect_items().next().is_some() {
-            return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
-        }
-        Ok(f(&column))
+            if column.suspect_items().next().is_some() {
+                return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
+            }
+            Ok(Opened(column))
+        })?;
+        let opened: Arc<OpenedColumn> = Arc::new(opened);
+        let r = f(&opened.get().0);
+        self.kept.lock().expect("no panic holds the kept columns").put((i, k), opened);
+        Ok(r)
     }
 
     /// The value of the relation at place `k` of item `ordinal`; None for an item the part doesn't hold.
@@ -308,6 +363,7 @@ fn snapshot_part<'a>(t: &'a TrackSnapshot, stored: StoredValues, cache: &'a Chun
         fetch,
         open_first: t.sealed.items(),
         open: Arc::clone(&t.open),
+        kept: Mutex::default(),
     }
 }
 
@@ -335,7 +391,14 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         Some((first, open)) => (first, open),
         None => (refs.last().map_or(0, |c| c.first_item.saturating_add(c.count)), OpenChunk::default()),
     };
-    Part { stored, chunks, fetch, open_first, open: Arc::new(open) }
+    Part {
+        stored,
+        chunks,
+        fetch,
+        open_first,
+        open: Arc::new(open),
+        kept: Mutex::default(),
+    }
 }
 
 impl<'a> Relations<'a> {
