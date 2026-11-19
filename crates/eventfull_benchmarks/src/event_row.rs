@@ -107,6 +107,8 @@ pub fn run(events: Option<usize>) -> Res<()> {
         for _ in 0..COLD_FRAMES {
             let reader = run.reopen()?;
             let fresh = reader.event_reads(run.track())?;
+            // the decoder reads through the new reader too, as a frame after opening the run does
+            let look = |o: u64, _: u32| name_of(&fresh, o).map_or_else(|_| Vec::new(), |n| n.labels);
             let input = EventRowInput {
                 axis: &axis,
                 clock,
