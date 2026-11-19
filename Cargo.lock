@@ -935,6 +935,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_samples",
+ "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
  "eventfull_view",

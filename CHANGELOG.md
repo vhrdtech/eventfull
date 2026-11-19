@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::overlay`: the debug overlay's layout from a row and the store's explain; off by default, parts switch separately (TL-68).
 - `eventfull_timeline::overlay`: the debug overlay's painter, both orientations; snapshots `overlay_*` (TL-68).
 - `SeriesTrack::samples_in`, `overlay::events`, `overlay::series`: a row's overlay, asking the store only when on (TL-68).
+- The gallery's Debug overlay page: frame 2 and frame 4's rows with the overlay, each part switched alone (TL-68).
 - `EventRow::cells` and `answered`, `SeriesRow::column_samples` and `answered`: the cell grid and levels a row was read from (TL-68).
 
 ### Changed

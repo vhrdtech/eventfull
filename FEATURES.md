@@ -930,6 +930,18 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   thickness grow together, rounded to whole points. A device comb through a map of many segments keeps one level along the axis, that of its
   most compressed segment, and names only real jumps; `ClockComb::rates` gives each segment's rate in ppm. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
+- ✅ **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
+  them, from the store's explain (CORE-94) and the row's own layout, never a read of its own: chunk lines (piece
+  changes stronger) labelled with items, bytes, ratio and codec where room allows; a strip of the level that answered
+  each cell or column (items, sums of 16 or 128, item tree, entry; series level and node group) and the cell or
+  column grid; a strip and wash of unread, lost and damaged stretches with their places; a facts box with the row's
+  layout time, parses, bytes read, pieces, kept bytes, cold or warm. Lines too dense to draw and lists cut short are
+  counted in the facts. `OverlaySettings` (off by default; boundaries, levels, timings, damage switch alone),
+  `eventfull_view::overlay` (`layout`, `events`, `series`), `eventfull_timeline::overlay::paint`, both orientations.
+  Gallery page Debug overlay (`pages/overlay.rs`), frame 2 at three zooms and frame 4's phase currents. Tested:
+  `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the row, cold and warm, three zooms),
+  `eventfull_timeline` `tests/ui/overlay.rs` (snapshots `overlay_{h,v}_{light,dark}`), gallery `tests/it/overlay.rs`.
+  Seen with it: frame 2's whole-run row parses all 21 chunks cold (TL-65).
 - ✅ **TL-64 ruler-level-flip**: the labelled wall level flipped (500 ms and 1 s) while panning a short ruler. Where the
   window sat entered three ways: the fit sampled the window's start, no step of the level, whose text can be longer;
   the scale was the window's end minus its start, whose rounding moves with the pan; and a window across a coarser
@@ -969,11 +981,6 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `Theme` with a light and a dark value per colour token, the sizes, and JetBrains Mono NL and IBM Plex Sans
   bundled (`src/theme/`); text inks reach 4.5:1 on bg and surface (`tests/ui/theme.rs`). Colour-blind and print
   palettes are not yet in it.
-- 🚧 **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
-  them: chunk and piece boundaries with items, bytes, codec and ratio; which level answered each cell or column and the
-  cell grid; per-row timings, parses, bytes read, cold or warm; unread, lost and damaged stretches. Off by default; its
-  parts switch separately. It asks only `explain` (CORE-94), never reads a chunk. Store side done; view, painter and
-  gallery page in progress (tpm P2555#19nov-1515b).
 - 📋 **TL-60 smooth-feel**: animated zoom and reveal so the eye keeps its place; while new data is computed the
   last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
   starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's

@@ -1,0 +1,329 @@
+//! The debug overlay page (TL-68): frame 2's event row at three zooms and frame 4's phase currents zoomed out and in,
+//! each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the row's facts
+//! with its time measured around the layout. The page's switches: the overlay and each of its parts. Each panel pans
+//! and zooms alone, and keeps its reads, so its first frame reads cold and the next warm.
+
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use egui::{RichText, Ui, UiBuilder};
+use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_samples::EventsRun;
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
+use eventfull_samples::series::{SeriesRun, frame4_phase_run};
+use eventfull_store::EventReads;
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::{events, overlay, series};
+use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
+use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::{ViewState, Window, WindowError};
+
+use super::panel::{Band, Bands, caption_ui, ruler_band, scroll, secs};
+use super::ruler::view_orientation;
+use crate::{Globals, Orientation, Page, PageEntry};
+
+inventory::submit! { PageEntry { name: "Debug overlay", group: "Elements", make: || Box::new(OverlayPage::new()) } }
+
+/// The seeds of frame 2's run and frame 4's phase currents.
+const SEED2: u64 = 2;
+const SEED4: u64 = 4;
+/// The rows' thickness: room for the facts box.
+const ROW_H_PT: f32 = 110.0;
+const ROW_V_PT: f32 = 240.0;
+
+fn can() -> &'static FlagTable {
+    static T: OnceLock<FlagTable> = OnceLock::new();
+    T.get_or_init(|| {
+        FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
+            .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))
+            .expect("bits under 32")
+    })
+}
+
+/// The sample runs, written once per process.
+struct Samples {
+    frame2: EventsRun,
+    phase: (SeriesRun, SeriesTrack),
+}
+
+fn samples() -> &'static Result<Samples, String> {
+    static SAMPLES: OnceLock<Result<Samples, String>> = OnceLock::new();
+    SAMPLES.get_or_init(|| {
+        let frame2 = frame2_run(SEED2).map_err(|e| format!("frame 2's run: {e}"))?;
+        let run = frame4_phase_run(SEED4).map_err(|e| format!("frame 4's phase run: {e}"))?;
+        let track = SeriesTrack::open(run.chain(), run.track()).map_err(|e| format!("frame 4's phase track: {e}"))?;
+        Ok(Samples { frame2, phase: (run, track) })
+    })
+}
+
+/// Which row a panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Data {
+    Events,
+    Series,
+}
+
+/// One panel: its view, its reads kept across frames, and its last overlay.
+struct Panel {
+    /// The status line's name: "events z1", "series out".
+    name: String,
+    caption: String,
+    data: Data,
+    view: Result<ViewState, WindowError>,
+    reads: Option<EventReads<'static>>,
+    /// The last frame's overlay or why there was none; none when not laid out.
+    overlay: Option<Result<RowOverlay, String>>,
+}
+
+impl Panel {
+    fn new(name: &str, caption: String, (data, start_s, span_s): (Data, f64, f64), s: &'static Samples) -> Panel {
+        let clock = match data {
+            Data::Events => s.frame2.clock(),
+            Data::Series => s.phase.0.clock(),
+        };
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+        let reads = match data {
+            Data::Events => s.frame2.reads().ok(),
+            Data::Series => None,
+        };
+        Panel { name: name.to_owned(), caption, data, view, reads, overlay: None }
+    }
+
+    /// "events z1 · 0 s + 120 s · chunks 21 · 83 671 items · ...": the window and the overlay's line of chunks.
+    fn status(&self) -> String {
+        let window = match &self.view {
+            Ok(v) => {
+                let w = v.window();
+                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+            }
+            Err(e) => format!("no view: {e}"),
+        };
+        let o = match &self.overlay {
+            None => "not laid out".to_owned(),
+            Some(Err(e)) => format!("refused: {e}"),
+            Some(Ok(o)) if o.texts.is_empty() => "overlay off".to_owned(),
+            Some(Ok(o)) => format!("{} lines · {} bands · {} facts", o.lines.len(), o.bands.len(), o.texts.len()),
+        };
+        format!("{} · {window} · {o}", self.name)
+    }
+}
+
+struct OverlayPage {
+    panels: Result<Vec<Panel>, String>,
+    settings: OverlaySettings,
+    error: Option<WindowError>,
+}
+
+impl OverlayPage {
+    fn new() -> OverlayPage {
+        let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
+            let z = frame2_zooms(SEED2);
+            let mut out: Vec<Panel> = [0usize, 2, 4]
+                .into_iter()
+                .filter_map(|k| z.get(k).map(|z| (k, z)))
+                .map(|(k, z)| {
+                    let name = format!("events z{}", k + 1);
+                    Panel::new(&name, format!("Event row, zoom {} · {}", k + 1, z.what), (Data::Events, z.start_s, z.span_s), s)
+                })
+                .collect();
+            out.push(Panel::new(
+                "series out",
+                "Series row zoomed out · summary nodes".to_owned(),
+                (Data::Series, 0.0, FRAME4_SPAN_S),
+                s,
+            ));
+            out.push(Panel::new(
+                "series in",
+                "Series row zoomed in · samples".to_owned(),
+                (Data::Series, 14.45, 0.003),
+                s,
+            ));
+            out
+        });
+        OverlayPage {
+            panels,
+            settings: OverlaySettings { on: true, ..OverlaySettings::default() },
+            error: None,
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, g: &Globals) {
+        let t = &g.theme;
+        ui.label(
+            RichText::new("Drag: pan · Ctrl+wheel: zoom about the pointer · wheel: scroll the panels · each panel moves alone")
+                .font(t.ui_font())
+                .color(t.colors.ink2),
+        );
+        let s = &mut self.settings;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut s.on, "overlay").on_hover_text("The debug overlay over every row");
+            ui.separator();
+            ui.add_enabled_ui(s.on, |ui| {
+                ui.checkbox(&mut s.boundaries, "boundaries")
+                    .on_hover_text("Chunk and piece lines, each chunk's items, bytes, ratio, codec");
+                ui.checkbox(&mut s.levels, "levels")
+                    .on_hover_text("The level that answered each cell or column, and the grid");
+                ui.checkbox(&mut s.timings, "timings")
+                    .on_hover_text("The row's layout time, parses and bytes read, cold or warm");
+                ui.checkbox(&mut s.damage, "damage").on_hover_text("Unread, lost and damaged stretches");
+            });
+        });
+        ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
+        let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));
+        ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
+    }
+
+    /// "debug overlay · on · boundaries on · levels on · timings on · damage on".
+    fn readout(&self) -> String {
+        let s = self.settings;
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "debug overlay · {} · boundaries {} · levels {} · timings {} · damage {}",
+            on(s.on),
+            on(s.boundaries),
+            on(s.levels),
+            on(s.timings),
+            on(s.damage)
+        )
+    }
+
+    fn panels(&mut self, ui: &mut Ui, g: &Globals) {
+        let row_px = match g.orientation {
+            Orientation::Horizontal => ROW_H_PT,
+            Orientation::Vertical => ROW_V_PT,
+        };
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px);
+        let settings = self.settings;
+        let Ok(panels) = self.panels.as_mut() else { return };
+        let Ok(samples) = samples().as_ref() else { return };
+        let mut error = None;
+        let n = panels.len();
+        scroll(ui, g.orientation, &bands, n, |ui, k, slot| {
+            let Some(panel) = panels.get_mut(k) else { return };
+            let Some(slot) = slot else {
+                panel.overlay = None;
+                return;
+            };
+            let child = ui.new_child(UiBuilder::new().id_salt(("overlay-panel", k)).max_rect(ui.max_rect()));
+            if let Err(e) = show_panel(&child, g, slot.origin, &bands, panel, samples, settings) {
+                error = Some(e);
+            }
+            caption_ui(ui, slot.caption, &g.theme, &panel.caption, &panel.status(), g.orientation);
+        });
+        if error.is_some() {
+            self.error = error;
+        }
+    }
+}
+
+/// Lays out and paints `panel` from `origin`: its ruler, its row, and the overlay over it.
+fn show_panel(
+    ui: &Ui,
+    g: &Globals,
+    origin: egui::Pos2,
+    bands: &Bands,
+    panel: &mut Panel,
+    samples: &Samples,
+    settings: OverlaySettings,
+) -> Result<(), WindowError> {
+    let Ok(view) = panel.view.as_mut() else {
+        return Ok(());
+    };
+    let name = match panel.data {
+        Data::Events => "can0.frames",
+        Data::Series => "phase.current",
+    };
+    let Some(band) = ruler_band(ui, g, origin, bands, view, name)? else {
+        return Ok(());
+    };
+    let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
+    let across_px = f64::from(bands.row_px);
+    let ov = match (panel.data, panel.reads.as_ref()) {
+        (Data::Events, Some(reads)) => events_row(painter, theme, &band, reads, (vo, across_px), settings),
+        (Data::Events, None) => Err("no reads".to_owned()),
+        (Data::Series, _) => series_row(painter, theme, &band, &samples.phase, (vo, across_px), settings),
+    };
+    if let Ok(o) = &ov {
+        overlay::paint(painter, band.body, vo, theme, o);
+    }
+    panel.overlay = Some(ov);
+    Ok(())
+}
+
+/// Microseconds since `t0`.
+fn since_us(t0: Instant) -> u64 {
+    u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The event row of `reads` over `band`, painted, and its overlay.
+fn events_row(
+    painter: &egui::Painter,
+    theme: &eventfull_timeline::theme::Theme,
+    band: &Band,
+    reads: &EventReads<'_>,
+    (vo, across_px): (eventfull_view::Orientation, f64),
+    settings: OverlaySettings,
+) -> Result<RowOverlay, String> {
+    let width = events::label_width(painter, theme);
+    let none = |_: u64, _: u32| Vec::new();
+    let input = EventRowInput {
+        axis: &band.axis,
+        clock: &band.clock,
+        orientation: vo,
+        across_px,
+        flags: can(),
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: false,
+        width: &width,
+        line_px: events::line_px(theme),
+        look: &none,
+    };
+    let (before, t0) = (reads.counters(), Instant::now());
+    let row = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
+    let cost = RowCost {
+        layout_us: Some(since_us(t0)),
+        reads: Some(reads.counters().since(&before)),
+    };
+    events::paint(painter, band.body, vo, theme, &row);
+    Ok(eventfull_view::overlay::events(reads, &row, (&band.axis, &band.clock), settings, cost))
+}
+
+/// The series row of `track` over `band`, painted, and its overlay.
+fn series_row(
+    painter: &egui::Painter,
+    theme: &eventfull_timeline::theme::Theme,
+    band: &Band,
+    (run, track): &(SeriesRun, SeriesTrack),
+    (vo, across_px): (eventfull_view::Orientation, f64),
+    settings: OverlaySettings,
+) -> Result<RowOverlay, String> {
+    let input = SeriesRowInput {
+        axis: &band.axis,
+        clock: &band.clock,
+        orientation: vo,
+        across_px,
+        channels: Channels::Overlay,
+        unit: "A",
+        cursor: None,
+    };
+    let t0 = Instant::now();
+    let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
+    let cost = RowCost { layout_us: Some(since_us(t0)), reads: None };
+    series::paint_value_axis(painter, band.head, vo, theme, &row);
+    series::paint(painter, band.body, vo, theme, &row);
+    eventfull_view::overlay::series(run.chain(), track, &row, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())
+}
+
+impl Page for OverlayPage {
+    fn ui(&mut self, ui: &mut Ui, g: &Globals) {
+        self.controls(ui, g);
+        if let Err(e) = &self.panels {
+            ui.label(format!("No sample data: {e}"));
+            return;
+        }
+        self.panels(ui, g);
+    }
+}

@@ -18,6 +18,7 @@ egui = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
+eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }

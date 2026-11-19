@@ -1,6 +1,7 @@
 //! eventfull_gallery's tests: one binary, a module per part.
 
 mod events;
+mod overlay;
 mod pages;
 mod panel;
 mod ruler;
