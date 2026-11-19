@@ -207,6 +207,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
                 events: Vec::new(),
                 series: BTreeMap::new(),
                 backfill: None,
+                late_items: BTreeMap::new(),
             };
             (done, Holder::Own(describe))
         }
@@ -297,7 +298,7 @@ fn shared_chain(
         let track = track_def_id(&def);
         let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
-        let live = shared.live.add_track(def.clone(), kind, track, clock, None);
+        let live = shared.live.add_track(def.clone(), kind, track, clock, (None, false));
         for (i, payload) in items.payloads().enumerate() {
             let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
                 break;

@@ -14,10 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `EventsOptions::window` and `RunWriter::add_events_track_with`: a reorder window per events track (CORE-85).
 - `TrackSnapshot::stable_items`: items whose ordinals are final, sealed or open (CORE-85).
+- `TrackSnapshot::durable_items`: stable items also in the files, kept by a crash of the writer (CORE-85).
+- Late items counted per track: `TrackSnapshot::late_items`, `RunFinished::late_items` (CORE-85).
+- `REORDER_WINDOW_MAX` (4096): a larger window is refused, `Refused::WindowAboveMax` (CORE-85).
 
 ### Changed
 
 - An item starting before the newest final item is late, though its chunk is open: W places, not a chunk (CORE-85).
+- A state track's put before its newest is late: it goes to the backfill run (CORE-85).
 
 ### Fixed
 

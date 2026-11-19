@@ -80,6 +80,9 @@ pub(crate) const EVENTS_CHAIN: u64 = 0;
 /// Default of [RunOptions::window]: an events track's reorder window W, for items that come out of order
 /// (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
+/// Largest reorder window W of an events track. Its open chunk holds up to [RunOptions::chunk_items] + W items in
+/// memory, and an item that comes out of order is inserted among them, so W is bounded like a chunk.
+pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
 /// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
 /// Default of [RunOptions::own_chains_max].
@@ -98,7 +101,8 @@ pub struct RunOptions {
     pub chunk_items: u32,
     /// Bytes of payload (events) or of sample values as stored in memory (series) after which a chunk is sealed.
     pub chunk_bytes: usize,
-    /// The reorder window W of the run's events tracks, unless a track sets its own ([EventsOptions::window]).
+    /// The reorder window W of the run's events tracks, unless a track sets its own ([EventsOptions::window]); at most
+    /// [REORDER_WINDOW_MAX].
     pub window: u32,
     /// API bundles of the item types, as (hash, bytes), written with `eventfull_core`'s own.
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
@@ -146,7 +150,7 @@ impl RunOptions {
 /// How an events track is written ([RunWriter::add_events_track_with]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EventsOptions {
-    /// The track's reorder window W; None takes the run's ([RunOptions::window]). An open item is final once W later
+    /// The track's reorder window W, at most [REORDER_WINDOW_MAX]; None takes the run's ([RunOptions::window]). An open item is final once W later
     /// items exist, at once when W is 0, and an item that starts before the newest final one goes to the backfill
     /// run. 0 is a producer's promise of order, as a capture stamped by one clock in one task makes: every item is
     /// final at once, so a reader of [TrackSnapshot::stable_items](crate::TrackSnapshot::stable_items) lags it by
@@ -173,6 +177,14 @@ pub(crate) fn unique_nonce() -> u64 {
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     h.write_u32(std::process::id());
     h.finish()
+}
+
+/// Refused above [REORDER_WINDOW_MAX].
+fn check_window(window: u32) -> Result<(), StoreError> {
+    if window > REORDER_WINDOW_MAX {
+        return Err(StoreError::Refused(Refused::WindowAboveMax { window, max: REORDER_WINDOW_MAX }));
+    }
+    Ok(())
 }
 
 /// The run record of the backfill run of run `parent`, whose run record is `run`.
@@ -207,6 +219,9 @@ pub struct RunFinished {
     pub series: BTreeMap<TrackId, Vec<Finished>>,
     /// The run late items went to, when there were any.
     pub backfill: Option<Box<RunFinished>>,
+    /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
+    /// run has none).
+    pub late_items: BTreeMap<TrackId, u64>,
 }
 
 /// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
@@ -264,7 +279,10 @@ impl Core {
             self.make_room(None)?;
             self.flush_describe()?;
         }
-        taken.flush(&mut self.chain.out()?, log.now)
+        taken.flush(&mut self.chain.out()?, log.now)?;
+        // under the shared lock: logs are written in the order taken
+        log.written.fetch_max(taken.pushed(), Ordering::Release);
+        Ok(())
     }
 
     /// Everything before a chunk of track `track` in the shared chain: the live log, a cut when due, the definitions.
@@ -431,10 +449,12 @@ impl Shared {
 
     /// The live log as a writer reaches it now; None without one.
     pub fn log_at(&self) -> Option<LogAt<'_>> {
-        self.options
-            .live_log
-            .as_ref()
-            .map(|l| LogAt { log: &self.log, now: l.clock.now(), latency: l.latency })
+        self.options.live_log.as_ref().map(|l| LogAt {
+            log: &self.log,
+            now: l.clock.now(),
+            latency: l.latency,
+            written: self.live.log_written(),
+        })
     }
 
     /// Write the live log when the latency allows no more waiting or a block's worth waits: under the shared lock,
@@ -674,7 +694,15 @@ impl Shared {
         if self.lock.is_some() {
             crate::recover::remove_writer_lock(&self.dir)?;
         }
-        Ok(RunFinished { dir: self.dir.clone(), state, events, series, backfill })
+        let late_items = self.live.tracks().iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
+        Ok(RunFinished {
+            dir: self.dir.clone(),
+            state,
+            events,
+            series,
+            backfill,
+            late_items,
+        })
     }
 }
 
@@ -721,6 +749,7 @@ impl RunWriter {
         note: Option<StoreNote>,
         verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
+        check_window(options.window)?;
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let dir = RunDir::new(root, id);
         match std::fs::create_dir(dir.path()) {
@@ -811,6 +840,7 @@ impl RunWriter {
     /// [Self::add_events_track] with the track's own `options`.
     pub fn add_events_track_with(&mut self, def: &TrackDefOwned, options: EventsOptions) -> Result<EventsWriter, StoreError> {
         let window = options.window.unwrap_or(self.shared.options.window);
+        check_window(window)?;
         EventsWriter::add(&self.shared, def, None, window)
     }
 

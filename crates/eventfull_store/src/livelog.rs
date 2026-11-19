@@ -121,6 +121,8 @@ pub(crate) struct LogWriter {
     bytes: usize,
     /// When the log was last written
     pub flushed: Duration,
+    /// Records pushed over the run's life: the sequence number of the newest
+    pushed: u64,
 }
 
 impl LogWriter {
@@ -129,11 +131,10 @@ impl LogWriter {
         self.bytes
     }
 
-    /// An item of track `track` on clock `clock`.
-    pub fn item(&mut self, kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<(), StoreError> {
+    /// An item of track `track` on clock `clock`; its record's sequence number.
+    pub fn item(&mut self, kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<u64, StoreError> {
         let p = Pending::item(kind, track, clock, item)?;
-        self.push(p);
-        Ok(())
+        Ok(self.push(p))
     }
 
     /// A switch of a track's log, at `now` of the live log's clock.
@@ -144,13 +145,24 @@ impl LogWriter {
         Ok(())
     }
 
-    /// Every item of `open`, track `track`'s open chunk, in its order, from item `from` on.
-    pub fn open_chunk(&mut self, kind: EventsDef, track: u32, clock: u32, open: &OpenChunk, from: usize) -> Result<(), StoreError> {
+    /// Every item of `open`, track `track`'s open chunk, in its order, from item `from` on; each one's record's
+    /// sequence number goes to `seqs` at its place.
+    pub fn open_chunk(
+        &mut self,
+        kind: EventsDef,
+        track: u32,
+        clock: u32,
+        (open, seqs): (&OpenChunk, &mut [u64]),
+        from: usize,
+    ) -> Result<(), StoreError> {
         for (i, payload) in open.payloads().enumerate().skip(from) {
             let (Some(&s), Some(&e), Some(&f)) = (open.starts.get(i), open.ends.get(i), open.flags.get(i)) else {
                 break;
             };
-            self.item(kind, track, clock, (s, e, f, payload))?;
+            let seq = self.item(kind, track, clock, (s, e, f, payload))?;
+            if let Some(at) = seqs.get_mut(i) {
+                *at = seq;
+            }
         }
         Ok(())
     }
@@ -172,15 +184,25 @@ impl LogWriter {
             pending: std::mem::take(&mut self.pending),
             bytes: self.bytes,
             flushed: now,
+            pushed: self.pushed,
         };
         self.bytes = 0;
         self.flushed = now;
         taken
     }
 
-    pub fn push(&mut self, p: Pending) {
+    /// Add a record; its sequence number.
+    pub fn push(&mut self, p: Pending) -> u64 {
         self.bytes += p.item.len();
         self.pending.push(p);
+        self.pushed += 1;
+        self.pushed
+    }
+
+    /// The sequence number of the newest record pushed: once a log taken ([Self::take]) is written, every record up
+    /// to its own is in the files.
+    pub fn pushed(&self) -> u64 {
+        self.pushed
     }
 
     /// Write the waiting records to `writer` as record blocks, in order; `now` becomes the last write.

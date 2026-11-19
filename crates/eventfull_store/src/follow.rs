@@ -300,28 +300,22 @@ impl RunFollower {
                 }
                 None => (self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)), 0),
             };
-            let snap = TrackSnapshot {
+            let snap = TrackSnapshot::followed(
                 id,
                 number,
-                clock: self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
-                sealed: followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone()),
+                self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
+                followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone()),
                 open,
                 final_open,
-                version: followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
-            };
+                followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
+            );
             tracks.insert(id, snap);
         }
         // chunks of tracks no describe record read names
         for (id, t) in &self.tracks {
-            tracks.entry(*id).or_insert_with(|| TrackSnapshot {
-                id: *id,
-                number: t.number,
-                clock: None,
-                sealed: t.sealed.clone(),
-                open: Arc::clone(&self.empty),
-                final_open: 0,
-                version: t.version,
-            });
+            tracks
+                .entry(*id)
+                .or_insert_with(|| TrackSnapshot::followed(*id, t.number, None, t.sealed.clone(), Arc::clone(&self.empty), 0, t.version));
         }
         RunSnapshot { run: self.run, tracks, backfill: None }
     }

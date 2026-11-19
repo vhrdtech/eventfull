@@ -119,6 +119,8 @@ pub enum Refused {
     OwnChainsMax { max: u32 },
     /// A handle of this track is still out: a run finishes once every handle is dropped.
     TrackHeld { number: u32 },
+    /// A reorder window above [REORDER_WINDOW_MAX](crate::write::REORDER_WINDOW_MAX).
+    WindowAboveMax { window: u32, max: u32 },
     /// The run was finished or aborted.
     Ended,
     /// A clock origin this reader doesn't know.

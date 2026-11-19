@@ -1,8 +1,10 @@
 //! What a read names an item by: an [ItemRef] once its chunk is sealed, a [ProvisionalItem] while it is open.
 //!
-//! An item's ordinal is final once its chunk is sealed. Before that it may still move: an item that comes later with
-//! an earlier start goes before it, in the open chunk of a run as in that of its backfill run. So a read hands out
-//! an [ItemRef] only for an item of a sealed chunk ([ItemName::Sealed]): it stays valid while its run exists, and may
+//! An open item's ordinal may still move: an item that comes later with an earlier start goes before it, until the
+//! item is final ([TrackSnapshot::stable_items](crate::TrackSnapshot::stable_items)), and always in a backfill run's
+//! open chunk. A final open item keeps its ordinal in the writer's process, but a crash of the writer may still
+//! shift it, and a follower knows no window. So a read hands out an [ItemRef], which outlives every process, only
+//! for an item of a sealed chunk ([ItemName::Sealed]): it stays valid while its run exists, and may
 //! be kept as an anchor's item, a `based_on` reference or a deep link. An open item is an [ItemName::Provisional]:
 //! it names the item for the read that gave it, compares equal only to the same item of the same moment, and has no
 //! conversion into an [ItemRef], so no place that keeps a reference takes it. [Store::resolve] asks the store again:
@@ -29,7 +31,7 @@ use crate::timeline::{Missing, TrackState};
 pub enum ItemName {
     /// In a sealed chunk: a stable reference.
     Sealed(ItemRef),
-    /// In an open chunk: its ordinal may still move.
+    /// In an open chunk: its ordinal may still move, or is final only within the writer's process.
     Provisional(ProvisionalItem),
 }
 

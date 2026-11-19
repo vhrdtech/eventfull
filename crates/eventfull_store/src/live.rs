@@ -432,7 +432,21 @@ struct TrackState {
     /// The first open items taken out to be sealed: written as a chunk, or about to be, so the live log counts them
     /// as sealed
     sealing: usize,
+    /// Per open item, at its place: the sequence number of its live log record, [IN_FILES] for a state track's item
+    /// (put in the files before it is open), [NOT_LOGGED] for one not in the log
+    seqs: Vec<u64>,
+    /// The first open items known to be in the files: final, and their log records written ([LiveTrack::durable])
+    durable: usize,
+    /// Payload bytes of the final open items
+    final_bytes: usize,
+    /// Items that came late and went to the backfill run, over the run's life
+    late: u64,
 }
+
+/// [TrackState::seqs] of an item in the files before it is open.
+const IN_FILES: u64 = 0;
+/// [TrackState::seqs] of an item not in the live log.
+const NOT_LOGGED: u64 = u64::MAX;
 
 impl TrackState {
     /// A track with no item yet, its sealed chunks listed in `sealed`.
@@ -448,6 +462,10 @@ impl TrackState {
             logged: false,
             open_since: None,
             sealing: 0,
+            seqs: Vec::new(),
+            durable: 0,
+            final_bytes: 0,
+            late: 0,
         }
     }
 
@@ -506,6 +524,8 @@ pub(crate) struct LogAt<'a> {
     pub log: &'a Mutex<LogWriter>,
     pub now: Duration,
     pub latency: Duration,
+    /// The sequence number up to which the log's records are written ([LiveRun]'s)
+    pub written: &'a AtomicU64,
 }
 
 impl LogAt<'_> {
@@ -526,9 +546,13 @@ pub struct LiveTrack {
     /// The reorder window W: an open item is final once W later items exist, at once when W is 0. None for a
     /// backfill run's track, which takes items in any order: its open items are never final.
     window: Option<u32>,
+    /// A state track: its items are put in the files before they are open
+    puts: bool,
     state: Mutex<TrackState>,
     /// Its run's hub, raised after each change
     notify: Arc<Notify>,
+    /// Its run's live log, written up to this sequence number
+    log_written: Arc<AtomicU64>,
 }
 
 /// What an insert into the open chunk left.
@@ -538,6 +562,8 @@ pub(crate) struct Inserted {
     pub len: usize,
     /// Start of the newest final open item; None when no open item is final
     pub final_last: Option<i64>,
+    /// Payload bytes of the final open items
+    pub final_bytes: usize,
 }
 
 /// Open items of `open` that are final under window `window` ([LiveTrack]'s).
@@ -559,31 +585,52 @@ impl LiveTrack {
     pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), log: Option<&LogAt<'_>>) -> Result<Inserted, StoreError> {
         let (start, end, flags, payload) = item;
         let mut s = self.lock();
+        let mut seq = if self.puts { IN_FILES } else { NOT_LOGGED };
         if let Some(log) = log {
             if s.logged {
                 let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item)?;
-                log.lock().push(p);
+                seq = log.lock().push(p);
             }
             if s.open.is_empty() {
                 s.open_since = Some(log.now);
             }
         }
+        let finals = final_open(&s.open, self.window);
         let at = s.open.insert(start, end, flags, payload);
+        debug_assert!(at >= finals, "an item never goes in before a final one");
+        s.seqs.insert(at, seq);
+        let now_final = final_open(&s.open, self.window);
+        if now_final > finals {
+            // the item that became final: the window's oldest
+            let len = s.open.lengths.get(now_final - 1).copied().expect("final items are open items");
+            s.final_bytes += len as usize;
+        }
         let place = s.drained + at as u64;
         for c in s.copies.iter_mut().flatten() {
             c.dirty_from = c.dirty_from.min(place);
         }
         s.version += 1;
         let len = s.open.len();
-        let final_last = final_open(&s.open, self.window)
-            .checked_sub(1)
-            .map(|i| *s.open.starts.get(i).expect("final items are open items"));
+        let final_last = now_final.checked_sub(1).map(|i| *s.open.starts.get(i).expect("final items are open items"));
+        let final_bytes = s.final_bytes;
         if let Some(log) = log {
             self.slow_locked(&mut s, log)?;
         }
         drop(s);
         self.notify.raise();
-        Ok(Inserted { len, final_last })
+        Ok(Inserted { len, final_last, final_bytes })
+    }
+
+    /// Items that came late and went to the backfill run, over the run's life.
+    pub fn late_items(&self) -> u64 {
+        self.lock().late
+    }
+
+    /// Count an item that came late and went to the backfill run.
+    pub(crate) fn count_late(&self) {
+        let mut s = self.lock();
+        s.late = s.late.saturating_add(1);
+        s.version += 1;
     }
 
     /// Switch the track's log on when its open chunk is older than the latency: a mark, then every open item.
@@ -601,7 +648,7 @@ impl LiveTrack {
         let mark = LiveLogMark { track: number, on: true, first_ordinal };
         let mut l = log.lock();
         l.mark(mark, log.now)?;
-        l.open_chunk(self.kind, number, clock, &s.open, s.sealing)
+        l.open_chunk(self.kind, number, clock, (&s.open, &mut s.seqs), s.sealing)
     }
 
     /// Switch the track's log off when its open chunk filled within the latency; called before a full chunk is
@@ -610,6 +657,9 @@ impl LiveTrack {
         let mut s = self.lock();
         if s.logged && s.open_since.is_some_and(|since| log.now.saturating_sub(since) < log.latency) {
             s.logged = false;
+            // a reader of the log drops a track's logged items once its log is off: they count as not logged
+            s.seqs.fill(NOT_LOGGED);
+            s.durable = 0;
             let mark = LiveLogMark {
                 track: self.def.number.0,
                 on: false,
@@ -651,7 +701,18 @@ impl LiveTrack {
     pub(crate) fn sealed(&self, n: usize, chunks: Vec<(ChunkLoc, Vec<LeafNode>)>, now: Option<Duration>) {
         let mut s = self.lock();
         s.sealing = 0;
+        let finals = final_open(&s.open, self.window);
+        let bytes: usize = s.open.lengths.get(..n).expect("n is within the items").iter().map(|l| *l as usize).sum();
         s.open.drain_front(n);
+        s.seqs.drain(..n);
+        s.durable = s.durable.saturating_sub(n);
+        s.final_bytes = if n <= finals {
+            s.final_bytes - bytes
+        } else {
+            // a flush seals items not final yet: the final ones left are counted again
+            let left = final_open(&s.open, self.window);
+            s.open.lengths.get(..left).expect("final items are open items").iter().map(|l| *l as usize).sum()
+        };
         s.drained += n as u64;
         s.copies = [None, None];
         for (c, nodes) in chunks {
@@ -683,15 +744,29 @@ impl LiveTrack {
 
     fn snapshot_of(&self, mut s: MutexGuard<'_, TrackState>) -> TrackSnapshot {
         let open = s.open_copy();
+        let final_open = final_open(&open, self.window);
+        let durable_open = self.durable(&mut s, final_open);
         TrackSnapshot {
             id: self.id,
             number: self.def.number.0,
             clock: self.clock,
             sealed: s.sealed.clone(),
-            final_open: final_open(&open, self.window),
+            final_open,
+            durable_open,
+            late: s.late,
             open,
             version: s.version,
         }
+    }
+
+    /// The first open items in the files: final, with every one's log record written (or put before it was open).
+    /// Items before them never change, so the count only grows past what it was until a seal takes them.
+    fn durable(&self, s: &mut TrackState, final_open: usize) -> usize {
+        let written = self.log_written.load(Ordering::Acquire);
+        while s.durable < final_open && s.seqs.get(s.durable).is_some_and(|q| *q == IN_FILES || *q <= written) {
+            s.durable += 1;
+        }
+        s.durable.min(final_open)
     }
 }
 
@@ -707,8 +782,12 @@ pub struct TrackSnapshot {
     /// ([Self::final_open]) they are provisional: an item that comes later with an earlier start goes before them and
     /// moves them up by one. An ordinal below [Self::stable_items] is final.
     pub open: Arc<OpenChunk>,
-    /// The first open items that are final: their ordinals no longer change ([Self::stable_items]).
-    pub final_open: usize,
+    /// The first open items that are final ([Self::stable_items]); at most the open items
+    final_open: usize,
+    /// The first final open items in the files ([Self::durable_items]); at most the final ones
+    durable_open: usize,
+    /// Items that came late ([Self::late_items])
+    late: u64,
     /// Changes of the track up to this snapshot.
     pub version: u64,
 }
@@ -728,12 +807,57 @@ impl TrackSnapshot {
         self.sealed.items()
     }
 
+    /// A track as a follower reads it from the files: `final_open` of its open items final and in the files.
+    pub(crate) fn followed(
+        id: TrackId,
+        number: u32,
+        clock: Option<ClockKey>,
+        sealed: ChunkList,
+        open: Arc<OpenChunk>,
+        final_open: usize,
+        version: u64,
+    ) -> Self {
+        let final_open = final_open.min(open.len());
+        TrackSnapshot {
+            id,
+            number,
+            clock,
+            sealed,
+            open,
+            final_open,
+            durable_open: final_open,
+            late: 0,
+            version,
+        }
+    }
+
     /// Items whose ordinals are final: the sealed ones and the open ones past which the track's writer holds W later
-    /// items (every open item when W is 0). An item never goes in before one of them, so an ordinal below this stays
-    /// that item's. A follower knows no window: its stable items are the sealed ones (and a state track's, which are
-    /// never sealed).
+    /// items (every open item when W is 0). An item never goes in before one of them.
+    ///
+    /// What holds: in the writer's process a stable item never changes its ordinal, times, flags or payload, and
+    /// sealed chunks never change. Across a crash of the writer, recovery keeps what is in the files: with W = 0 only
+    /// the newest items can be lost, so no surviving ordinal changes; with W > 0 an item that came out of order and
+    /// whose log record was not written yet can be lost, and the later open items' ordinals then shift down. Where a
+    /// crash must change nothing, read [Self::durable_items].
+    ///
+    /// A follower knows no window: its stable items are the sealed ones (and a state track's, which are never
+    /// sealed). A backfill run's open items are never stable: they take any order.
     pub fn stable_items(&self) -> u64 {
         self.sealed.items() + self.final_open as u64
+    }
+
+    /// The stable items that are also in the files, so a recovery after a crash of the writer gives them the same
+    /// ordinals: the sealed ones and the first final open items whose live log records are written. Without the live
+    /// log, or on a track whose log is off, these are the sealed items. Written means handed to the piece file: what
+    /// a crash of the machine keeps depends on the run's sync policy.
+    pub fn durable_items(&self) -> u64 {
+        self.sealed.items() + self.durable_open as u64
+    }
+
+    /// Items of this track that came late and went to the backfill run, since the writer started: never reset within
+    /// a run, kept in memory only (a follower's and a recovered run's count is 0).
+    pub fn late_items(&self) -> u64 {
+        self.late
     }
 
     /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a
@@ -838,6 +962,8 @@ pub struct LiveRun {
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
     backfill: Mutex<Option<Arc<LiveRun>>>,
     notify: Arc<Notify>,
+    /// The run's live log is written up to this sequence number of its records
+    log_written: Arc<AtomicU64>,
 }
 
 impl LiveRun {
@@ -849,17 +975,24 @@ impl LiveRun {
             tracks: Mutex::default(),
             backfill: Mutex::default(),
             notify: Arc::default(),
+            log_written: Arc::default(),
         })
     }
 
-    /// A new track of this run, raising its hub at each change, its open items final per `window` ([LiveTrack]'s).
+    /// The sequence number up to which the run's live log is written.
+    pub(crate) fn log_written(&self) -> &AtomicU64 {
+        &self.log_written
+    }
+
+    /// A new track of this run, raising its hub at each change, its open items final per `window` ([LiveTrack]'s);
+    /// `puts` for a state track, whose items are in the files before they are open.
     pub(crate) fn add_track(
         &self,
         def: TrackDefOwned,
         kind: EventsDef,
         id: TrackId,
         clock: Option<ClockKey>,
-        window: Option<u32>,
+        (window, puts): (Option<u32>, bool),
     ) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             def,
@@ -867,6 +1000,8 @@ impl LiveRun {
             clock,
             kind,
             window,
+            puts,
+            log_written: Arc::clone(&self.log_written),
             state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
             notify: Arc::clone(&self.notify),
         });
@@ -1179,7 +1314,7 @@ mod tests {
             relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, Some(0));
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, (None, false));
         (run, t)
     }
 
@@ -1287,12 +1422,13 @@ mod tests {
             relations: Vec::new(),
         };
         let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new());
-        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, Some(0));
+        let t = run.add_track(def, EventsDef::INSTANTS, TrackId(1), None, (None, false));
         let log = Mutex::new(LogWriter::default());
         let at = |ms| LogAt {
             log: &log,
             now: Duration::from_millis(ms),
             latency: Duration::from_millis(50),
+            written: run.log_written(),
         };
         for s in [10, 20, 30] {
             t.insert((s, s, 0, &[]), Some(&at(0))).expect("insert");

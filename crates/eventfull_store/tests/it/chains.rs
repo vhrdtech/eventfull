@@ -217,7 +217,7 @@ fn a_state_push_of_the_payload_in_force_after_a_cut_adds_no_item() {
 }
 
 #[test]
-fn the_state_in_force_has_the_newest_start_not_the_last_write() {
+fn a_state_put_before_the_newest_goes_to_the_backfill_run() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 15, eventfull_store::RunOptions::deterministic());
     let state = ww_tape::TrackDefOwned {
@@ -229,12 +229,15 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
         w.push(2, eventfull_time::Tick(t), eventfull_time::Tick(t), 0, payload).expect("put");
     }
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    assert_eq!(done.late_items.values().sum::<u64>(), 1, "the put at 50 came late");
     let id = eventfull_store::describe::track_def_id(&state);
+    let r = common::read_dir(&done.dir.events());
     let at = |t| r.state_at(id, eventfull_time::Tick(t)).and_then(common::whole).map(|i| i.payload);
-    assert_eq!(at(200), Some(b"c".to_vec()), "the newest start; of two at 100 the last written");
-    assert_eq!(at(70), Some(b"b".to_vec()));
-    assert_eq!(at(10), None);
+    assert_eq!(at(200), Some(b"c".to_vec()), "of two at 100 the last written");
+    assert_eq!(at(70), None, "the late put is not in the run");
+    let b = common::read_dir(&done.backfill.as_deref().expect("a backfill run").dir.events());
+    let late = b.state_at(id, eventfull_time::Tick(70)).and_then(common::whole).map(|i| i.payload);
+    assert_eq!(late, Some(b"b".to_vec()), "it is in the backfill run");
 }
 
 #[test]
