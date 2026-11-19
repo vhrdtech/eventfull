@@ -611,9 +611,13 @@ impl Store {
     pub fn context_at(&self, id: RunId, track: TrackId, at: Tick) -> Result<Vec<crate::read::ContextAt>, StoreError> {
         let reader = self.read_run(id)?;
         let relations = reader.context_relations(track)?;
+        if !relations.is_empty() {
+            self.inner.input_graph()?;
+        }
         let mut out = Vec::with_capacity(relations.len());
         for (relation, target) in relations {
-            let state = match self.claim_record(target.run)? {
+            let claim = self.inner.lock_index().claim_record(target.run);
+            let state = match claim {
                 Claim::None => None,
                 Claim::Run(one) if one == id => Some(reader.target_state(TrackId(target.track), at)?),
                 Claim::Run(one) => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
