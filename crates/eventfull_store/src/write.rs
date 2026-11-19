@@ -117,7 +117,7 @@ pub struct RunOptions {
     /// Most series with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
     /// Keep the run's lineage: a checkpoint of each input in the store-owned track
-    /// [LINEAGE_TRACK](crate::input::LINEAGE_TRACK), see [input](crate::input). None writes no lineage track: what the
+    /// [LINEAGE_TRACK], see [input](crate::input). None writes no lineage track: what the
     /// run read is then not known.
     pub lineage: Option<LineageOptions>,
 }
