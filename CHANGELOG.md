@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.26] - 2026-11-19
+
 ### Added
 
 - `ChunkLoc::unit`: a sealed events chunk's unit hash as its writer stated it in the index (CORE-19).
