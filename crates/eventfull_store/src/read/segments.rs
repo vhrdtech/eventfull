@@ -946,7 +946,7 @@ impl Segments<'_, '_> {
             // a block holding an item at each of its ordinals, as most do: its ends known without the directory
             let n = self.small(s, first)?;
             if u64::from(n.count) == end - first {
-                return Ok(Some(make(first, end, end - first, n.summary())));
+                return Ok(Some(make(first, end, end - first, self.unread_under(n, first, end))));
             }
         }
         let Some(a) = reads.next_held(from).filter(|a| *a < to) else {
@@ -956,10 +956,20 @@ impl Segments<'_, '_> {
         let count = reads.held_between(a, past);
         let inside = from == first && to == end;
         let n = match s < LEAF_SHIFT && inside {
-            true => Some(self.small(s, first)?.summary()),
+            true => {
+                let n = self.small(s, first)?;
+                Some(self.unread_under(n, first, end))
+            }
             false => reads.node(a..past)?,
         };
         Ok(n.map(|n| make(a, past, count, n)))
+    }
+
+    /// The summary of block `first..end` from its small summary `n`, the chunks under it no read checked counted
+    /// unread as [EventReads::node] counts them: sums kept apart answer it without reading those chunks.
+    fn unread_under(&self, n: Small, first: u64, end: u64) -> EventSummary {
+        let unread = self.reads.unverified_in(self.reads.chunks_in(&(first..end)));
+        EventSummary { unread: u32::try_from(unread).unwrap_or(u32::MAX), ..n.summary() }
     }
 }
 

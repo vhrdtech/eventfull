@@ -412,3 +412,74 @@ fn a_piece_put_back_in_place_after_a_cut_is_read_anew() {
         "a reader alone"
     );
 }
+
+/// Review round 8, G1: segments cut finer than a leaf block from the sums the writer kept count the chunks no read
+/// checked unread, as node and count count them: the writer's memory is no verdict on the file. A byte of chunk 50
+/// flipped on disk, its change time kept: the overview counts it unread, a strict cut finds it. Fails with blocks from
+/// kept sums taken as read.
+#[test]
+fn segments_from_kept_sums_count_unchecked_chunks_unread() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let mut w = common::W::<StoreWriter>::new(s.begin_run(&common::run_record(31), options(1000, 0)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    for i in 0..100_000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), (i % 7 == 0) as u32, b"x").expect("push");
+    }
+    let id = w.finish().expect("finish").dir.id();
+    assert!(s.group_sums().chunks >= 100, "sums kept at seal: {:?}", s.group_sums());
+    let dir = eventfull_store::layout::RunDir::new(&s.roots().runs, id);
+    let piece = eventfull_store::layout::piece_files(&dir.events()).expect("pieces")[0].clone();
+    let was = std::fs::metadata(&piece).expect("meta").modified().expect("mtime");
+    let (_, _, first) = flip(&s, id, 50);
+    std::fs::File::options().write(true).open(&piece).expect("open").set_modified(was).expect("mtime");
+    let r = s.read_run(id).expect("read");
+    let reads = || r.events.event_reads(track_id()).expect("reads");
+    // 400 items a window: blocks of 256 items, from the sums of 128
+    let range = TickSpan::new(Tick(400_000), Tick(600_000)).expect("span");
+    let chunks = r.events.chunks(track_id());
+    let mut over_bad = 0;
+    for seg in reads().segments(range, 4_000).expect("segments") {
+        let seg = seg.expect("overview");
+        let eventfull_store::Segment::Group { first: a, past, unread, .. } = seg else {
+            continue;
+        };
+        // the chunks some read checked, as the segment came: its unread is the others under it
+        let checked: Vec<u64> = s.verdicts().run(id).into_iter().map(|v| v.first_item).collect();
+        let under = chunks.iter().filter(|c| c.first_item < past && a < c.first_item + c.count);
+        let unchecked = under.filter(|c| !checked.contains(&c.first_item)).count();
+        assert_eq!(unread as usize, unchecked, "{seg:?}: the chunks under it no read checked");
+        if (a..past).contains(&first) {
+            assert!(unread > 0, "{seg:?} holds chunk 50");
+            over_bad += 1;
+        }
+    }
+    assert!(over_bad > 0, "segments over chunk 50");
+    let strict = reads()
+        .with_checks(ChunkChecks::Strict)
+        .segments(range, 4_000)
+        .expect("segments")
+        .collect::<Result<Vec<_>, _>>();
+    assert!(matches!(strict, Err(StoreError::Damaged(_))), "{strict:?}");
+}
+
+/// The block sums kept apart stay under the store's bound, and segments then read the chunks they need.
+#[test]
+fn the_kept_sums_stay_under_the_store_setting() {
+    let root = tempfile::tempdir().expect("scratch");
+    let options = StoreOptions {
+        session: Some(1),
+        group_sums_bytes_max: 400,
+        ..StoreOptions::deterministic()
+    };
+    let s = Store::open(StoreRoots::one(root.path()), options).expect("open");
+    let id = write(&s, 32);
+    let stats = s.group_sums();
+    assert!(stats.bytes <= 400 && stats.bytes_max == 400 && stats.evicted > 0, "{stats:?}");
+    let r = s.read_run(id).expect("read");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    assert!(reads.segments(all(), 2_560).expect("segments").all(|g| g.is_ok()));
+    assert!(reads.parses() > 0, "sums gone: the chunks read");
+}

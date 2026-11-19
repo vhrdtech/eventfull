@@ -599,13 +599,15 @@ the note says so.
   through the cache and its open items, pieces in memory, no piece read, a proptest against a model of reads, rot,
   verify and new reads), `series_verdicts.rs` (`series_residency_shows_what_reads_found`), `read/directory.rs`.
 - ✅ **CORE-91 group-sums-apart**: the sums of each chunk's ordinal-aligned blocks of 128 items are kept apart from
-  the chunk bodies, in a store per verdict table (`read/group_sums.rs`: 32 bytes a block, `GROUP_SUMS_BYTES_MAX` of
-  64 MiB, least recently used out, `VerdictTable::group_sums` counts it), filled by the writer at seal and by the first
-  parse of a chunk read from files, served only while the chunk's verdict answers items (strict reads check a chunk
-  first). A cut of blocks between 128 and 2048 items reads no chunk body, warm or cold, whatever the chunk cache holds;
+  the chunk bodies, in a store per verdict table (`read/group_sums.rs`: 32 bytes a block, at most
+  `StoreOptions::group_sums_bytes_max`, itself at most `GROUP_SUMS_BYTES_MAX` of 64 MiB, least recently used out,
+  `Store::group_sums` counts it), filled by the writer at seal and by the first parse of a chunk read from files, served
+  only while the chunk's verdict answers items (strict reads check a chunk first; a block over chunks no read checked
+  counts them unread). A cut of blocks between 128 and 2048 items reads no chunk body, warm or cold, whatever the chunk cache holds;
   `node` takes whole blocks of 128 from it too, counting their chunks unread; a lower bound past a chunk's last start
   reads no chunk (tpm P2555#19nov-1104). Tested: `read::events::tests::a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame`,
-  `tests/it/live.rs` `a_live_cut_of_128_item_blocks_parses_no_chunk`, `read::group_sums::tests`. Bench: `read-path`
+  `tests/it/live.rs` `a_live_cut_of_128_item_blocks_parses_no_chunk`, `read::group_sums::tests`, `tests/it/verdicts.rs`
+  `segments_from_kept_sums_count_unchecked_chunks_unread`, `the_kept_sums_stay_under_the_store_setting`. Bench: `read-path`
   `sweep` with `SWEEP_BUDGET` below the window.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the

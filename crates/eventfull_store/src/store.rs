@@ -103,6 +103,10 @@ pub struct StoreOptions {
     /// [Store::item_straightened]: past it, the least recently used chunk is let go. One chunk larger than this is
     /// kept alone.
     pub origin_cache_bytes_max: usize,
+    /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies ([crate::read::group_sums]), at
+    /// most [GROUP_SUMS_BYTES_MAX](crate::GROUP_SUMS_BYTES_MAX). Stores and readers of one run root share them, under
+    /// the least bound any of its stores set.
+    pub group_sums_bytes_max: usize,
 }
 
 impl Default for StoreOptions {
@@ -117,6 +121,7 @@ impl Default for StoreOptions {
             extent_clocks_max: crate::journal::EXTENT_CLOCKS_DEFAULT,
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
+            group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
         }
     }
 }
@@ -276,7 +281,11 @@ impl Store {
         let files = OpenFiles::new(options.open_files_max);
         let inner = Arc::new(Inner {
             cache: ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files)),
-            verdicts: VerdictTable::of_root(&roots.runs),
+            verdicts: {
+                let v = VerdictTable::of_root(&roots.runs);
+                v.limit_group_sums(options.group_sums_bytes_max);
+                v
+            },
             files,
             roots,
             session,
@@ -321,6 +330,11 @@ impl Store {
     /// The chunk cache readers of this store share.
     pub fn cache(&self) -> &Arc<ChunkCache> {
         &self.inner.cache
+    }
+
+    /// What the store of block sums its readers share holds, beside the chunk cache's [ChunkCache::bytes].
+    pub fn group_sums(&self) -> crate::GroupSumsStats {
+        self.inner.verdicts.group_sums()
     }
 
     /// What checks found of the chunks this store's readers read ([VerdictTable::run]).

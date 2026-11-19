@@ -383,6 +383,11 @@ impl VerdictTable {
         self.sums.stats()
     }
 
+    /// Bound that store to `bytes`, or to what a store of this root asked before if less.
+    pub(crate) fn limit_group_sums(&self, bytes: usize) {
+        self.sums.limit(bytes);
+    }
+
     /// The verdicts known of run `run`'s chunks, of the files last opened, unverified ones left out, by track, first
     /// item and backing.
     pub fn run(&self, run: RunId) -> Vec<ChunkVerdict> {

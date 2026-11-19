@@ -5,15 +5,17 @@
 //! One store per verdict table ([VerdictTable](crate::verdicts::VerdictTable)), so every reader of a run root shares
 //! it, by track and verdict cell. A chunk's sums come from its items: the writer's when it seals the chunk, or the first
 //! parse of its block, which is its check. They take 32 bytes per 128 items, a quarter of a byte an item, up to
-//! [GROUP_SUMS_BYTES_MAX]; past it the least recently used chunk's sums go. A read serves a chunk's sums only while its
+//! [StoreOptions::group_sums_bytes_max](crate::StoreOptions::group_sums_bytes_max), at most [GROUP_SUMS_BYTES_MAX];
+//! past it the least recently used chunk's sums go. A read serves a chunk's sums only while its
 //! verdict answers items to it: a chunk found bad gives its damage, as its body would.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::chunk::GroupSum;
 
-/// Most bytes of sums a store keeps: 0.25 bytes an item, about 270 M items.
+/// Most bytes of sums a store keeps, and its default: 0.25 bytes an item, about 270 M items.
 pub const GROUP_SUMS_BYTES_MAX: usize = 64 << 20;
 
 /// Bytes a chunk's sums take besides the sums themselves: the map entry, the order entry, the allocation.
@@ -39,6 +41,8 @@ pub struct GroupSumsStats {
     pub chunks: usize,
     /// Bytes they take, at most the store's max.
     pub bytes: usize,
+    /// The most bytes it keeps.
+    pub bytes_max: usize,
     /// Chunks whose sums were kept since the store was made, and how many of them went to keep the max.
     pub kept: u64,
     pub evicted: u64,
@@ -48,7 +52,7 @@ pub struct GroupSumsStats {
 #[derive(Debug)]
 pub(crate) struct GroupSums<K> {
     inner: Mutex<Inner<K>>,
-    max: usize,
+    max: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -75,7 +79,34 @@ impl<K: Ord + Copy> GroupSums<K> {
             clock: 0,
             stats: GroupSumsStats::default(),
         };
-        GroupSums { inner: Mutex::new(inner), max }
+        GroupSums {
+            inner: Mutex::new(inner),
+            max: AtomicUsize::new(max.min(GROUP_SUMS_BYTES_MAX)),
+        }
+    }
+
+    /// Keep at most `max` bytes from now on, or what an earlier call asked if less: stores sharing this one each set
+    /// their bound, and the least holds. The least recently used chunks' sums past it go now.
+    pub(crate) fn limit(&self, max: usize) {
+        self.max.fetch_min(max, Ordering::Relaxed);
+        let mut g = self.lock();
+        self.evict(&mut g);
+    }
+
+    fn max(&self) -> usize {
+        self.max.load(Ordering::Relaxed)
+    }
+
+    /// Let the least recently used chunks' sums go until the rest fit the max.
+    fn evict(&self, inner: &mut Inner<K>) {
+        while inner.stats.bytes > self.max() {
+            let Some((_, oldest)) = inner.by_use.pop_first() else { break };
+            if let Some((s, _)) = inner.by_chunk.remove(&oldest) {
+                inner.stats.bytes -= s.bytes();
+                inner.stats.chunks -= 1;
+                inner.stats.evicted += 1;
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<K>> {
@@ -97,7 +128,7 @@ impl<K: Ord + Copy> GroupSums<K> {
     /// Keep `sums` for the chunk of `track` with cell `cell`, letting the least recently used go past the max.
     pub(crate) fn keep(&self, track: K, cell: u32, sums: ChunkSums) {
         let bytes = sums.bytes();
-        if bytes > self.max {
+        if bytes > self.max() {
             return;
         }
         let mut g = self.lock();
@@ -112,14 +143,7 @@ impl<K: Ord + Copy> GroupSums<K> {
         inner.stats.bytes += bytes;
         inner.stats.chunks += 1;
         inner.stats.kept += 1;
-        while inner.stats.bytes > self.max {
-            let Some((_, oldest)) = inner.by_use.pop_first() else { break };
-            if let Some((s, _)) = inner.by_chunk.remove(&oldest) {
-                inner.stats.bytes -= s.bytes();
-                inner.stats.chunks -= 1;
-                inner.stats.evicted += 1;
-            }
-        }
+        self.evict(inner);
     }
 
     /// Drop the sums of the tracks `gone` says.
@@ -137,7 +161,7 @@ impl<K: Ord + Copy> GroupSums<K> {
     }
 
     pub(crate) fn stats(&self) -> GroupSumsStats {
-        self.lock().stats
+        GroupSumsStats { bytes_max: self.max(), ..self.lock().stats }
     }
 }
 
@@ -164,8 +188,22 @@ mod tests {
         s.keep(1, 3, sums(3 * 4096, 32));
         assert!(s.get(1, 1, 4096).is_none(), "chunk 1, least recently used, went");
         assert!(s.get(1, 0, 0).is_some() && s.get(1, 2, 8192).is_some() && s.get(1, 3, 12288).is_some());
-        assert_eq!(s.stats(), GroupSumsStats { chunks: 3, bytes: 3 * one, kept: 4, evicted: 1 });
+        assert_eq!(
+            s.stats(),
+            GroupSumsStats {
+                chunks: 3,
+                bytes: 3 * one,
+                bytes_max: 3 * one,
+                kept: 4,
+                evicted: 1
+            }
+        );
         assert!(s.get(1, 0, 1).is_none(), "made for another first item");
+        s.limit(4 * one);
+        assert_eq!(s.stats().bytes_max, 3 * one, "the least bound holds");
+        s.limit(one);
+        assert_eq!((s.stats().chunks, s.stats().evicted), (1, 3), "the least recently used go at once");
+        assert!(s.get(1, 3, 12288).is_some(), "chunk 3 used last");
         s.forget(|k| *k == 1);
         assert_eq!((s.stats().chunks, s.stats().bytes), (0, 0));
     }
