@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.29] - 2026-11-19
+
 ### Changed
 
 - Built on ww_tape 0019463: a piece file that won't open or read is `StoreError::Read` holding `FsError` (CORE-19).
