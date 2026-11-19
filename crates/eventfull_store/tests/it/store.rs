@@ -190,9 +190,8 @@ fn a_run_folder_seen_before_its_first_piece_is_looked_at_again() {
     let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
     std::fs::create_dir_all(to.events()).expect("an empty chain folder");
     assert!(!reading.poll().expect("poll"), "nothing to follow yet");
-    // the first piece appears, being written
-    for e in std::fs::read_dir(from.events()).expect("list") {
-        let p = e.expect("entry").path();
+    // the first piece appears, being written; never its lock file, which only its writer opens
+    for p in eventfull_store::layout::piece_files(&from.events()).expect("list") {
         std::fs::copy(&p, to.events().join(p.file_name().expect("a name"))).expect("copy");
     }
     assert!(reading.poll().expect("poll"));
@@ -290,7 +289,7 @@ fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
     let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
     std::fs::create_dir_all(to.events()).expect("the chain folder");
-    let pieces: Vec<_> = std::fs::read_dir(from.events()).expect("list").map(|e| e.expect("entry").path()).collect();
+    let pieces = eventfull_store::layout::piece_files(&from.events()).expect("list");
     let (partial, finished): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|p| p.extension().is_some_and(|e| e == "partial"));
     assert!(finished.len() >= 2, "{finished:?}");
     let copy = |p: &std::path::Path| std::fs::copy(p, to.events().join(p.file_name().expect("a name"))).expect("copy");

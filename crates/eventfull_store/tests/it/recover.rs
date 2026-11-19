@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use eventfull_store::recover::RECOVERED_REASON;
-use eventfull_store::{EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, StoreError};
+use eventfull_store::{
+    EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, Store, StoreError, StoreOptions,
+    StoreRoots,
+};
 use eventfull_time::Tick;
 use ww_tape::FinishState;
 
@@ -371,4 +374,63 @@ fn a_recovered_run_keeps_a_track_that_holds_no_data() {
     let id = eventfull_store::describe::track_def_id(&empty);
     assert!(r.manifest[&eventfull_core::ChainRef::Events].contains(&id), "{:?}", r.manifest);
     assert_eq!(r.events.items(id, None).expect("present and empty").items, []);
+}
+
+/// The lock files under `dir`: the run's writer lock, and ww_tape's `NAME.lock` beside each piece being written.
+fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).expect("list") {
+        let path = e.expect("entry").path();
+        if path.is_dir() {
+            out.extend(lock_files(&path));
+        } else if path.extension().is_some_and(|e| e == "lock") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The lock file ww_tape's writer holds beside the unfinished piece `partial`: named after its final name.
+fn piece_lock(partial: &Path) -> std::path::PathBuf {
+    ww_tape::sink::lock_name(&partial.with_extension(""))
+}
+
+/// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a finished run
+/// leaves no lock file.
+#[test]
+fn a_pieces_lock_file_is_no_piece_and_a_finished_run_leaves_none() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 47, options(8, 0));
+    w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
+    let dir = w.dir().clone();
+    let partial = partial(&dir);
+    let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
+    assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock], "the run's and the piece's");
+    assert_eq!(eventfull_store::layout::piece_files(&dir.events()).expect("pieces"), [partial]);
+    w.finish().expect("finish");
+    assert_eq!(lock_files(dir.path()), Vec::<std::path::PathBuf>::new());
+}
+
+/// What a crash leaves: the run's writer lock and the unfinished piece's lock file, held by no process. A reader
+/// passes them, a recovery takes them as they are and leaves none, and a deleted run's folder goes whole.
+#[test]
+fn a_crashed_writers_lock_files_go_with_the_recovery_and_the_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let o = logged_options(&clock, 0);
+    let (dir, want) = stopped(root.path(), 48, 20, o.clone(), &clock);
+    let lock = piece_lock(&partial(&dir));
+    std::fs::write(&lock, b"").expect("left by a crash");
+    std::fs::write(dir.path().join(eventfull_store::recover::WRITER_LOCK), b"").expect("left by a crash");
+    assert_eq!(read_all(&dir), want, "a reader passes the lock files");
+    RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
+    assert_recovered(&dir, &want);
+    assert_eq!(lock_files(dir.path()), Vec::<std::path::PathBuf>::new(), "a recovery leaves no lock file");
+    std::fs::write(&lock, b"").expect("left by a crash");
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
+    store.delete(dir.id()).expect("delete");
+    store.gc().expect("gc");
+    assert!(!dir.path().exists(), "the run's folder is gone with its lock file");
 }

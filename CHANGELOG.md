@@ -20,6 +20,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Reads of the open chunk's items are twice as fast again: their path is inlined (CORE-82).
+- A piece's lock file never changes a run's stamp: a timeline keeps its reader of an unchanged run (CORE-19).
+- Journal compaction removes the lock files stopped sessions left beside their journals (CORE-19).
 
 ## [0.12.23] - 2026-11-19
 

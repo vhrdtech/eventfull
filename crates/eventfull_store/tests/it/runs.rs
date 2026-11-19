@@ -335,9 +335,11 @@ fn gc_compacts_the_journal() {
         store.close().expect("close");
     }
     let before = Store::open(StoreRoots::one(root.path()), session(9)).expect("open").pointers().expect("pointers");
+    // the lock file a session that stopped without closing leaves beside its journal
+    std::fs::write(ww_tape::sink::lock_name(&journal.join(format!("{:016x}.wwt", 2))), b"").expect("a stale lock");
     let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
     assert_eq!(store.gc().expect("gc").journals_merged, 3);
-    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left");
+    assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left, no lock file");
     assert_eq!(store.pointers().expect("pointers"), before);
     store.close().expect("close");
     let fresh = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");

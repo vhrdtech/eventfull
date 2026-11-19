@@ -147,8 +147,8 @@ impl<C: ChunkTicks> ChunkOrder<C> {
     }
 }
 
-/// What a run's files are at one moment: each chain folder's name, how many files it holds, and the length of the
-/// newest piece (the greatest name). A writer adding a piece, appending or finishing changes it.
+/// What a run's files are at one moment: each chain folder's name, how many piece files it holds, and the length of
+/// the newest piece (the greatest name). A writer adding a piece, appending or finishing changes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stamp(Vec<(std::ffi::OsString, usize, u64)>);
 
@@ -176,6 +176,10 @@ impl Stamp {
             let (mut count, mut newest) = (0usize, None);
             for e in entries {
                 let e = e.map_err(io("listing a chain", &chain))?;
+                // a lock file comes and goes with its piece's writer: no change of the run's data
+                if !e.file_name().to_str().is_some_and(crate::layout::is_piece_name) {
+                    continue;
+                }
                 count += 1;
                 if newest.as_ref().is_none_or(|n: &std::fs::DirEntry| e.file_name() > n.file_name()) {
                     newest = Some(e);
@@ -662,5 +666,11 @@ mod tests {
         let more = Stamp::of(&dir).expect("stamp");
         assert_eq!(more.0.len(), 2);
         assert_eq!(Stamp::of(&dir).expect("stamp"), more, "unchanged files, one stamp");
+        // a lock file sorts after its piece: it neither changes the stamp nor hides the piece's growth
+        let lock = ww_tape::sink::lock_name(&dir.events().join("00000001.wwt"));
+        std::fs::write(&lock, b"").expect("a writer's lock file");
+        assert_eq!(Stamp::of(&dir).expect("stamp"), more, "a lock file is no piece");
+        std::fs::write(dir.events().join("00000001.wwt"), b"a").expect("grown");
+        assert_ne!(Stamp::of(&dir).expect("stamp"), more, "the piece grew");
     }
 }

@@ -117,8 +117,9 @@ pub(crate) fn open_piece<T>(done: &Path, mut open: impl FnMut(&Path) -> std::io:
     Ok(None)
 }
 
-/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not.
-fn is_piece_name(name: &str) -> bool {
+/// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not; never
+/// the lock file a piece's writer holds beside it (`00000003.wwt.lock`).
+pub(crate) fn is_piece_name(name: &str) -> bool {
     let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"));
     stem.is_some_and(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -167,5 +168,7 @@ mod tests {
         assert!(is_piece_name("00000000.wwt.partial"));
         assert!(!is_piece_name("0000000.wwt"));
         assert!(!is_piece_name("notes.txt"));
+        let lock = ww_tape::sink::lock_name(Path::new(&ww_tape::piece::piece_name(3)));
+        assert!(!is_piece_name(&lock.to_string_lossy()), "a piece's lock file is no piece");
     }
 }
