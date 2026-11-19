@@ -4,10 +4,11 @@
 //! `frame2_glyphs_*` ↔ its Group glyph panel (A, B, C); the `_v_` ones are the same rows with time running down.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
+use crate::cpu_harness;
 use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::SnapshotOptions;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run,
@@ -270,7 +271,7 @@ fn extent(theme: &Theme, o: Orientation, panels: usize) -> egui::Vec2 {
 }
 
 fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) {
-    let mut h = Harness::builder().with_size(size).build_ui(board);
+    let mut h = cpu_harness().with_size(size).build_ui(board);
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

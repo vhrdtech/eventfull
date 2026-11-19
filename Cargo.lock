@@ -1020,6 +1020,7 @@ version = "0.12.40"
 dependencies = [
  "bitfield-struct",
  "egui",
+ "egui-wgpu",
  "egui_kittest",
  "eventfull_datagen",
  "eventfull_legacy",

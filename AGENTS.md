@@ -134,8 +134,9 @@ Pure logic (`track.rs`, `segmentation.rs`, `repeating_sequences.rs`): unit tests
 test binary, as egui_tabular does), driving `app.rs`, a small app of synthetic tracks made with
 `eventfull_legacy::event_generator::fill_track`. The timeline paints with the painter, so shapes are not in the
 AccessKit tree: assert on `TimelineOptions`/`TimelineView::range()`, on the calls the hooks receive (`app::LOG`),
-on tooltip labels, and on pixels read back from `render()`; image snapshots (`tests/snapshots/`) tolerate a few
-pixels so they pass on a GPU and on the software renderer (lavapipe). Snapshots show one track (row order is random,
+on tooltip labels, and on pixels read back from `render()`; image snapshots (`tests/snapshots/`) render on a CPU
+rasteriser on every PC (`cpu_harness` in `tests/ui/main.rs`: llvmpipe, else lavapipe; never the GPU, whose
+rounding differs), so one PC's PNGs pass on another; build harnesses with it. Snapshots show one track (row order is random,
 TL-13). Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
 when the bug can be reproduced in one.
 

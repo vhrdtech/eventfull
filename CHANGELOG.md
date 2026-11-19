@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Snapshot tests render on a CPU rasteriser on every PC, never on the GPU, so they pass alike everywhere (TL-75).
 - `ValueMap::across` parses the range's bounds once, not per call: a series row's shapes 3.6 to 0.44 ms (TL-67).
 
 ## [0.12.40] - 2026-11-19

@@ -3,8 +3,9 @@
 //! The board ([theme::board]) is the "Visual language" section of the UI prototype note as pixels: put
 //! `theme_swatches.png` beside the note's colour table and the frames' PNGs.
 
+use crate::cpu_harness;
 use egui::{Color32, FontFamily, LayerId, Pos2, Rect, Ui, pos2, vec2};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::SnapshotOptions;
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX, SWATCH_ROW_PX};
 use eventfull_timeline::theme::{self, Colors, Mode, Theme};
 
@@ -60,7 +61,7 @@ fn every_token_differs_between_light_and_dark() {
 fn install_fonts_leaves_egui_families_alone() {
     let first = |ctx: &egui::Context, f: FontFamily| ctx.fonts(|fonts| fonts.definitions().families.get(&f).cloned());
     let mut answers = Vec::new();
-    let mut h = Harness::new_ui(|ui| answers.push(theme::install_fonts(ui.ctx())));
+    let mut h = cpu_harness().build_ui(|ui| answers.push(theme::install_fonts(ui.ctx())));
     let before = (first(&h.ctx, FontFamily::Proportional), first(&h.ctx, FontFamily::Monospace));
     h.run();
     let after = (first(&h.ctx, FontFamily::Proportional), first(&h.ctx, FontFamily::Monospace));
@@ -99,7 +100,7 @@ fn board(ui: &mut Ui) {
 /// Every token of both themes, each with its name and value, and the text styles in each ink on bg and surface.
 #[test]
 fn theme_swatches_snapshot() {
-    let mut h = Harness::builder().with_size(vec2(2.0 * COLUMN_PX, BOARD_PX)).build_ui(board);
+    let mut h = cpu_harness().with_size(vec2(2.0 * COLUMN_PX, BOARD_PX)).build_ui(board);
     h.run();
     h.snapshot_options("theme_swatches", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(40));
     let img = h.render().expect("render with wgpu (software renderer is fine)");

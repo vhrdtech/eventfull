@@ -3,10 +3,11 @@
 //! Put each PNG beside the frame's: `ruler_zooms_h_*` ↔ `12-ruler-wide-*.svg` (panels A, B, C, five zooms),
 //! `ruler_extras_h_*` ↔ its idle and second-clock panels; `ruler_zooms_v_*` and `ruler_extras_v_*` ↔ `v12-ruler-*`.
 
+use crate::cpu_harness;
 use std::cell::RefCell;
 
 use egui::{LayerId, Painter, Rect, Ui, pos2, vec2};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::SnapshotOptions;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
@@ -237,7 +238,7 @@ fn extent(o: Orientation, across: f32) -> egui::Vec2 {
 }
 
 fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) {
-    let mut h = Harness::builder().with_size(size).build_ui(board);
+    let mut h = cpu_harness().with_size(size).build_ui(board);
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
@@ -303,7 +304,7 @@ fn ruler_extras_v_dark() {
 fn the_head_switch_picks_a_style() {
     let picked = std::rc::Rc::new(std::cell::Cell::new(None));
     let out = picked.clone();
-    let mut h = Harness::builder().with_size(vec2(400.0, 60.0)).build_ui(move |ui| {
+    let mut h = cpu_harness().with_size(vec2(400.0, 60.0)).build_ui(move |ui| {
         if !theme::install_fonts(ui.ctx()) {
             return;
         }
@@ -349,7 +350,7 @@ fn the_head_switch_picks_a_style() {
 /// cursor flag, laid out with the tick font's widths. The snapshots show the looks; this pins every digit.
 fn zoom_texts(o: Orientation) -> Vec<String> {
     DRAWN.with(|d| d.borrow_mut().clear());
-    let mut h = Harness::builder().with_size(extent(o, zooms_across(&Theme::LIGHT, o))).build_ui(move |ui| {
+    let mut h = cpu_harness().with_size(extent(o, zooms_across(&Theme::LIGHT, o))).build_ui(move |ui| {
         DRAWN.with(|d| d.borrow_mut().clear());
         zooms(ui, &Theme::LIGHT, o);
     });
@@ -409,7 +410,7 @@ fn an_edge_label_is_marked() {
             };
             let edge = std::rc::Rc::new(std::cell::Cell::new(false));
             let seen = edge.clone();
-            let mut h = Harness::builder().with_size(body.size()).build_ui(move |ui| {
+            let mut h = cpu_harness().with_size(body.size()).build_ui(move |ui| {
                 if !theme::install_fonts(ui.ctx()) {
                     return;
                 }

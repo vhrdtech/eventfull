@@ -1,0 +1,5 @@
+[env]
+# Mesa lists its llvmpipe GL rasteriser, so the snapshot tests render on the CPU on every PC
+# (crates/eventfull_timeline/tests/ui/main.rs, `harness`). Only Mesa's GL drivers read it; wgpu's
+# Vulkan adapters, which the gallery and the GPU benchmarks take, stay as they are.
+LIBGL_ALWAYS_SOFTWARE = "1"

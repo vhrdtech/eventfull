@@ -6,10 +6,11 @@
 //! `frame4_cursor_*` the value at the cursor.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
+use crate::cpu_harness;
 use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::SnapshotOptions;
 use eventfull_datagen::series::FRAME4_SPAN_S;
 use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
@@ -294,7 +295,7 @@ fn snapshot_at(ppp: f32, theme: Theme, o: Orientation, name: &str, panels: &'sta
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
         Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
     };
-    let mut h = Harness::builder()
+    let mut h = cpu_harness()
         .with_size(size)
         .with_pixels_per_point(ppp)
         .build_ui(move |ui| board(ui, &theme, o, panels));

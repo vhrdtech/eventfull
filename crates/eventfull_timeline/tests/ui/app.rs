@@ -3,6 +3,7 @@
 //!
 //! Hooks are plain `fn` pointers, so they log into a thread-local [`LOG`] (each test runs on its own thread).
 
+use crate::cpu_harness;
 use std::cell::RefCell;
 
 use egui::{Color32, Id, Painter, Pos2, Vec2, pos2};
@@ -205,7 +206,7 @@ impl App {
 pub const SIZE: Vec2 = Vec2::new(800.0, 300.0);
 
 pub fn builder() -> HarnessBuilder<App> {
-    Harness::builder().with_size(SIZE)
+    cpu_harness().with_size(SIZE)
 }
 
 /// The harness already stepped to a settled first frame.
