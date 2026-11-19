@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.36] - 2026-11-19
+
 ### Added
 
 - `EventsWriter::push_related`: one value per stored relation of the track, kept in chunks and the live log (CORE-53).
