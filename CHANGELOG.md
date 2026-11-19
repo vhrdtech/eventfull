@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `InputCheckpoint`: a reader number, `RangeHashed` (stated and read chunks, or why no hash), the tail, the source's late count, `at_finish` (CORE-87).
 - `Store::context_at` resolves a target through run aliases and every run the store's journal knows (CORE-53).
+- Lineage folds a source's chunks over the unit hashes stated at seal, in memory: no piece reopened (CORE-87).
 
 ### Fixed
 

@@ -15,18 +15,18 @@
 //!
 //! A checkpoint states what was READ, never what the run's output was derived from: reading more than was used is
 //! harmless. It names the source's chunks read whole since the reader's last checkpoint, `first..end`, and their range
-//! hash from `TrackHash::START`: ww_tape's `TapeReader::range_hash`, from the unit hashes the source's index entries
-//! state (the writer's statement, which only a verify read proves) or from chunks read and hashed, how many of each
-//! said ([RangeHashed]). A fold over a finished source piece that meets bytes it can't
-//! vouch for gives a range without a hash and why; one over the source's piece still written stops there and waits.
+//! hash from `TrackHash::START`, over the unit hashes the source's writer stated for its chunks at seal (kept with
+//! each chunk's place, the writer's statement, which only a verify read proves), in memory. Where a chunk's unit hash
+//! isn't known, ww_tape's `TapeReader::range_hash` folds the piece's index and reads the chunks it states none for;
+//! how many of each, said ([RangeHashed]). Such a fold over a finished source piece that meets bytes it can't vouch
+//! for gives a range without a hash and why; one over the source's piece still written stops there and waits.
 //! The items read past `end`, final ones not hashed yet or open ones, are the checkpoint's tail. After a crash, the
 //! run's output may rest on reads past its last checkpoint: [run_lineage] says how far each reader is covered and
 //! that the rest is unknown.
 //!
-//! The fold reads the source's index: it runs when a checkpoint is due, never at a cut (under the run's shared lock,
-//! no file is read), so a cut's checkpoint names in its tail what was read since. It opens each source piece again,
-//! which walks a piece still written from its newest index checkpoint: a source chunk's stated unit hash is not kept
-//! with its place yet (`range_hash` is the one place that changes when it is).
+//! The fold runs when a checkpoint is due, never at a cut (under the run's shared lock, no file is read), so a cut's
+//! checkpoint names in its tail what was read since. With the stated unit hashes in memory it reads no file and costs
+//! the same per chunk however long the source is.
 //!
 //! A reader past the final items also records the start of the last item it read past the hashed range. When a later
 //! fold hashes that stretch, the items of the source from the old end that start at or before that start are counted:
@@ -582,14 +582,18 @@ enum PieceFold {
 }
 
 /// The range hash of `chunks`, whole chunks of track `track` in one piece, consecutive and in order, folded from
-/// `from` as the piece's index states them ([TapeReader::range_hash]).
+/// `from` over the unit hashes their writer stated at seal ([ChunkLoc::unit]), in memory, finished piece or not.
 ///
-/// It opens the piece again: a source chunk's stated unit hash is not kept with its place ([ChunkLoc]) yet. When it is,
-/// this folds those in memory.
+/// Where a chunk's unit hash isn't known (an entry a follower made by a scan), the piece is opened again and folded as
+/// its index states it ([TapeReader::range_hash]), which reads the chunks whose entries state none.
 fn range_hash(chunks: &[&ChunkLoc], track: TrackId, files: &OpenFiles, from: TrackHash) -> Result<PieceFold, StoreError> {
     let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
         return Ok(PieceFold::Hashed { hash: from, stated: 0, read: 0 });
     };
+    if chunks.iter().all(|c| !c.unit.is_none()) {
+        let hash = chunks.iter().fold(from, |h, c| h.then(&c.unit));
+        return Ok(PieceFold::Hashed { hash, stated: chunks.len() as u64, read: 0 });
+    }
     let finished = first.piece.dir.join(ww_tape_fs::piece_name(first.piece.seq)).exists();
     let file = first.piece.open(files)?;
     let items = first.first_item..last.first_item.saturating_add(last.count);

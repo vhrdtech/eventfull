@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use eventfull_core::{EventsDef, InputCheckpoint, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
+use eventfull_core::{EventsDef, InputCheckpoint, OpenRead, RangeHashed, RunId, TrackId};
 use eventfull_store::input::{CHECKPOINT_CHUNKS_MAX, CHECKPOINT_ITEMS_MIN, LINEAGE_CLOCK, LINEAGE_TRACK};
 use eventfull_store::{
     EventItem, InputOptions, InputReader, InputRefused, LineageOptions, LiveClock, ReadMode, ReadsAfter, Refused, RunLineage, RunOptions,
@@ -369,9 +369,11 @@ fn one_input_read_twice_gives_two_readers() {
     src.finish().expect("finish source");
 }
 
-/// The source's chunks damaged after they were read: their stretch gets a checkpoint without a hash, and why.
+/// The source's chunks damaged after they were read: their stretch is still folded over the unit hashes the source's
+/// writer stated at seal, in memory, no file opened, so the hash is the one stated before the damage. Finding the damage
+/// is a verify's (`checkpoints::a_lineage_is_stated_equal_by_the_index_and_proven_equal_by_the_bytes`).
 #[test]
-fn a_damaged_source_piece_gives_a_range_without_a_hash() {
+fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), 4, 0);
     let mut w = consumer(root.path(), Some(LineageOptions::deterministic()));
@@ -384,7 +386,8 @@ fn a_damaged_source_piece_gives_a_range_without_a_hash() {
     drop(src);
     assert_eq!(drain(&mut input, 100).len(), 40);
     drop(input);
-    // the source's piece ended as it is, its index then its middle damaged: a walk meets bytes no block explains
+    let stated = source_hash(&src_dir, track_id(), 0, 40);
+    // the source's piece ended as it is, its index then its middle damaged: a walk would meet bytes no block explains
     let piece = eventfull_store::layout::piece_files(&src_dir.events())
         .expect("pieces")
         .into_iter()
@@ -395,27 +398,18 @@ fn a_damaged_source_piece_gives_a_range_without_a_hash() {
     for b in bytes.iter_mut().skip(len / 2).take(len / 2) {
         *b ^= 0x5a;
     }
-    let finished = piece.with_file_name(ww_tape_fs::piece_name(0));
-    std::fs::write(&finished, &bytes).expect("damage");
-    if finished != piece {
-        std::fs::remove_file(&piece).expect("the partial name goes");
-    }
+    std::fs::write(&piece, &bytes).expect("damage");
     let done = w.finish().expect("finish");
     let cps = checkpoints(&done.dir);
-    let unfolded: Vec<_> = cps
-        .iter()
-        .filter_map(|(_, c)| {
-            if let RangeHashed::NotFolded { why } = c.hash {
-                Some(why)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let folded: Vec<_> = cps.iter().filter(|(_, c)| c.end > c.first).map(|(_, c)| *c).collect();
     assert!(
-        !unfolded.is_empty() && unfolded.iter().all(|w| matches!(w, Unfolded::Skipped { .. } | Unfolded::Unreadable)),
-        "a range without a hash, with why: {cps:?}"
+        folded
+            .iter()
+            .all(|c| matches!(c.hash, RangeHashed::Folded { stated, read: 0, .. } if stated * 4 == c.end - c.first)),
+        "every chunk folded as stated, none read: {cps:?}"
     );
+    assert_eq!(folded.first().map(|c| (c.first, c.end)), Some((0, 40)), "one stretch over all: {cps:?}");
+    assert_eq!(folded.first().map(hash_of), Some(stated), "the hash stated before the damage");
 }
 
 /// Lineage chunks in each piece file of `dir`'s events chain, finished or not, in order of the pieces.

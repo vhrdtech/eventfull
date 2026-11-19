@@ -2,8 +2,8 @@
 //! the run's lineage kept and without, read 64 items at a time. Swept over the source's chunk size (16, 64, 1024, 4096
 //! items) and length (32 Ki, 128 Ki, 512 Ki items; `N=` sets the largest), from a live source (it pushes a batch, the
 //! reader reads it) and a sealed one (written whole first). A read with the lineage kept folds the range hash only when
-//! a checkpoint is due, opening the source's piece again; without it, it folds nothing. Per item read must stay flat
-//! as the source grows.
+//! a checkpoint is due, over the unit hashes the source stated at seal, in memory; without it, it folds nothing. Per
+//! item read must stay flat as the source grows.
 
 use std::time::Instant;
 
