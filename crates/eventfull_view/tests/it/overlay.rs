@@ -125,3 +125,84 @@ fn the_overlay_says_what_answered_the_row() {
     let (_, none, _) = frame(&reads, run, &a, OverlaySettings::default());
     assert_eq!(none, RowOverlay::default());
 }
+
+/// The overlay's own counters over a zoom ladder and one-point pans at three scales on one reader: building it moves
+/// no read counter, and the explain it stands on is the same asked twice.
+#[test]
+fn over_many_frames_the_overlay_reads_nothing() {
+    let run = frame2();
+    let reads = run.reads().expect("reads");
+    let (t0, t1) = reads.extent().expect("items");
+    let (t0, total) = (t0 as f64 / 1e9, (t1 - t0) as f64 / 1e9);
+    let centre = t0 + 0.37 * total;
+    let mut windows: Vec<(f64, f64)> = Vec::new();
+    let mut span = total * 3.0;
+    while span > total * 1e-5 {
+        windows.push((centre - span / 2.0, span));
+        span /= 1.6;
+    }
+    for frac in [1.0, 0.01, 1e-4] {
+        let span = total * frac;
+        windows.extend((0..40).map(|k| (centre - span / 2.0 + f64::from(k) * span / LEN_PX, span)));
+    }
+    let on = OverlaySettings { on: true, ..OverlaySettings::default() };
+    for (start, span) in windows {
+        let a = axis(run.clock(), start, span, LEN_PX);
+        let r = row(&reads, run, &a, &can(), true);
+        let before = reads.counters();
+        let o = overlay::events(&reads, &r, (&a, run.clock()), on, RowCost::default());
+        assert_eq!(reads.counters(), before, "{start} {span}: the overlay read");
+        assert_eq!(reads.explain(ticks(run, &a)), reads.explain(ticks(run, &a)), "{start} {span}");
+        assert!(!o.texts.is_empty());
+    }
+}
+
+/// What lies inside both windows of a one-point pan: lines and level bands, by kind and place in thousandths of a
+/// point.
+type Inner = (Vec<(LineKind, i64)>, Vec<(BandKind, i64, i64)>);
+
+fn inner(o: &RowOverlay, shift: f64) -> Inner {
+    let q = |x: f64| ((x + shift) * 1000.0).round() as i64;
+    // by the place after the shift: the same stretch of time in both windows
+    let inside = |x: f64| x + shift > 6.0 && x + shift < LEN_PX - 6.0;
+    let lines = o.lines.iter().filter(|l| inside(l.along)).map(|l| (l.kind, q(l.along))).collect();
+    let bands = o
+        .bands
+        .iter()
+        .filter(|b| matches!(b.kind, BandKind::Level(_)) && inside(b.along0) && inside(b.along1))
+        .map(|b| (b.kind, q(b.along0), q(b.along1)))
+        .collect();
+    (lines, bands)
+}
+
+/// Panned by one point, the overlay's chunk, piece and cell lines and level bands move by exactly one point, at five
+/// scales from the whole run to a ten-thousandth of it: panning never shows other boundaries.
+#[test]
+fn a_one_point_pan_moves_the_overlay_one_point() {
+    let run = frame2();
+    let reads = run.reads().expect("reads");
+    let (t0, t1) = reads.extent().expect("items");
+    let (t0, total) = (t0 as f64 / 1e9, (t1 - t0) as f64 / 1e9);
+    let parts = OverlaySettings { on: true, timings: false, ..OverlaySettings::default() };
+    let mut compared = 0;
+    for frac in [3.0, 1.0, 0.1, 0.01, 1e-4] {
+        let span = total * frac;
+        let base = t0 + 0.37 * total - span / 2.0;
+        let mut prev: Option<RowOverlay> = None;
+        for k in 0..40 {
+            let a = axis(run.clock(), base + f64::from(k) * span / LEN_PX, span, LEN_PX);
+            let r = row(&reads, run, &a, &can(), true);
+            let o = overlay::events(&reads, &r, (&a, run.clock()), parts, RowCost::default());
+            if let Some(p) = &prev {
+                let hidden = |x: &RowOverlay| x.texts.iter().any(|t| t.contains("hidden"));
+                if hidden(p) == hidden(&o) {
+                    let (then, now) = (inner(p, -1.0), inner(&o, 0.0));
+                    assert_eq!(then, now, "{frac} step {k}");
+                    compared += now.0.len() + now.1.len();
+                }
+            }
+            prev = Some(o);
+        }
+    }
+    assert!(compared > 100, "{compared} lines and bands compared");
+}
