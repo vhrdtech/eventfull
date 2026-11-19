@@ -1048,11 +1048,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   segment can round to no length, and egui draws nothing for it. A flat stretch shows only its mean line there
   (`frame4_cursor_h_light`, `frame4_off_range_h_light`). The painter keeps that picture until it is decided
   (`series::quad`).
-- ✅ **TL-71 series-envelope-mesh**: a series row's envelope band is one egui mesh of a quad a column, where a
-  column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point); at other scales egui feathers the
-  stroke's edges and the columns stay line segments (`series::envelope`, `series::quad`). The picture is the
-  segments' pixel for pixel: every series snapshot at 1, 1.5 and 2 pixels a point, both orientations
-  (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
+- ✅ **TL-71 series-envelope-mesh**: a series row's envelope band is one egui mesh (`series::Band`): a quad a
+  column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
+  egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
+  options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)
+  keep a line segment a column. The picture is the segments' pixel for pixel: every series snapshot at 1, 1.5 and
+  2 pixels a point, both orientations (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`); the strips are
+  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3 (`series::tests`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
   8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
   `series-row` times whole frames since: layout, painting and tessellation take at most 1.55 ms a row against its
   3 ms budget (10 h at 48 kHz, whole run, vertical overlay: 0.49 + 0.22 + 0.34 ms).
