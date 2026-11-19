@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.23] - 2026-11-19
+
 ### Added
 
 - `EventsOptions::window` and `RunWriter::add_events_track_with`: a reorder window per events track (CORE-85).
