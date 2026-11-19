@@ -12,6 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_samples::LiveEvents`: an events track read while it is written, for rows over a run still growing (BUILD-5).
 - `RulerLayout::wall_level`, the rung the wall labels step by (TL-64).
 - `eventfull_timeline::events`: the event row's painter, both orientations; frame 2 snapshots (TL-42, TL-44).
 - The gallery's Event row page: frame 2's five zooms and the glyph board, with glyph, label and row switches (TL-42).

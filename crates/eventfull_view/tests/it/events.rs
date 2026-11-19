@@ -862,3 +862,60 @@ fn a_count_past_the_scale_is_marked() {
         }
     }
 }
+
+/// A row over a run still written never shows a stale picture: laid out again after more items come, it holds every
+/// item now in the window, the burst that grew counted with its new items, in both orientations; what was whole
+/// before and lies in cells the new items do not reach is unchanged.
+#[test]
+fn a_growing_run_is_shown_as_it_is_now() {
+    let c = eventfull_samples::clock(ClockKey(7), Magnitude::ratio(KHZ, 1), "c").expect("a clock");
+    let mut live = eventfull_samples::LiveEvents::new(c.clone(), "t").expect("a live run");
+    // bursts of 40 items 1 ms apart every 100 ms; the last burst cut short
+    let item = |t: i64| Item { start: Tick(t), end: Tick(t), flags: 0, payload: vec![] };
+    let burst = |b: i64| (0..40).map(move |k| b * 100 + k);
+    for t in (0..30).flat_map(burst).take(30 * 40 - 25) {
+        live.push(&item(t)).expect("a push");
+    }
+    let flags = plain();
+    let look = |_: u64, _: u32| Vec::new();
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let a = axis(&c, 0.0, 4.0, 800.0);
+        let input = EventRowInput {
+            axis: &a,
+            clock: &c,
+            orientation: o,
+            across_px: ROW_PX,
+            flags: &flags,
+            glyph: GroupGlyph::Histogram,
+            scale: CountScale::default(),
+            labels: true,
+            width: &width,
+            line_px: LINE_PX,
+            look: &look,
+        };
+        let before = events::layout(&live.reads().expect("reads"), &input).expect("a row");
+        if o == Orientation::Horizontal {
+            for t in (0..30).flat_map(burst).skip(30 * 40 - 25).chain((30..35).flat_map(burst)) {
+                live.push(&item(t)).expect("a push");
+            }
+        }
+        let reads = live.reads().expect("reads");
+        let after = events::layout(&reads, &input).expect("a row");
+        let total: u64 = after.marks.iter().map(|m| m.count).sum();
+        assert_eq!(total, 35 * 40, "{o:?}: every item now in the window: {}", show(&after));
+        let last = |r: &EventRow| r.marks.iter().find(|m| m.ordinals.contains(&(29 * 40))).map(|m| m.count);
+        assert_eq!(last(&after), Some(40), "{o:?}: the cut burst whole now");
+        if o == Orientation::Horizontal {
+            assert_eq!(last(&before), Some(15), "the burst as it was");
+        }
+        let grown = 29 * 40;
+        let kept = |r: &EventRow| -> Vec<(std::ops::Range<u64>, u64)> {
+            r.marks
+                .iter()
+                .filter(|m| m.ordinals.end <= grown.min(16 * 40))
+                .map(|m| (m.ordinals.clone(), m.count))
+                .collect()
+        };
+        assert_eq!(kept(&after), kept(&before), "{o:?}: the run's start as it was");
+    }
+}

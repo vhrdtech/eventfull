@@ -227,6 +227,54 @@ fn write_events(dir: &std::path::Path, clock: &Clock, label: &str, items: impl I
     Ok(())
 }
 
+/// A run of one events track read while it is written: what a row shows of a capture still going on. Written in a
+/// scratch folder deleted with it; each [LiveEvents::reads] is a snapshot of what was pushed so far.
+pub struct LiveEvents {
+    events: eventfull_store::EventsWriter,
+    /// The run being written, kept open while the track grows.
+    _run: RunWriter,
+    live: std::sync::Arc<eventfull_store::LiveRun>,
+    cache: std::sync::Arc<eventfull_store::ChunkCache>,
+    clock: Clock,
+    _dir: tempfile::TempDir,
+}
+
+/// Open piece files a [LiveEvents] reads through.
+const LIVE_OPEN_FILES: usize = 4;
+/// Chunk bytes a [LiveEvents] keeps parsed.
+const LIVE_CACHE_BYTES: usize = 1 << 24;
+
+impl LiveEvents {
+    /// A live run of one events track `label` on `clock`, nothing pushed yet.
+    pub fn new(clock: Clock, label: &str) -> Result<LiveEvents, SampleError> {
+        let dir = tempfile::tempdir()?;
+        let mut run = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
+        let number = run.add_clock(&clock)?;
+        let events = run.add_events_track(&def(label, number))?;
+        let live = run.live();
+        let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES).ok_or(SampleError::Empty)?;
+        let cache = eventfull_store::ChunkCache::new(LIVE_CACHE_BYTES, eventfull_store::OpenFiles::new(open));
+        Ok(LiveEvents { events, _run: run, live, cache, clock, _dir: dir })
+    }
+
+    /// Pushes `item`, after every item pushed before it.
+    pub fn push(&mut self, item: &Item) -> Result<(), SampleError> {
+        Ok(self.events.push(item.start, item.end, item.flags, &item.payload)?)
+    }
+
+    /// The track's reads as of now: its sealed chunks and its open items.
+    pub fn reads(&self) -> Result<EventReads<'static>, SampleError> {
+        let snap = self.live.snapshot();
+        let track = snap.tracks.values().next().ok_or(SampleError::Empty)?;
+        Ok(track.reads(std::sync::Arc::clone(&self.cache))?)
+    }
+
+    /// The track's clock.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+}
+
 /// The events run in folder `dir`, opened read-only; `keep` is deleted with it.
 fn open_events(dir: &std::path::Path, clock: Clock, keep: Option<tempfile::TempDir>) -> Result<EventsRun, SampleError> {
     let chain = cache::run_dir(dir)?.events();
