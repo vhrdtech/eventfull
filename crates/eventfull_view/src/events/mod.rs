@@ -31,7 +31,8 @@ use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
 
-pub use labels::{count_texts, error_texts, group_digits, group_texts};
+pub use crate::digits::group_digits;
+pub use labels::{count_texts, error_texts, group_texts};
 
 /// Neighbours merge when the gap between them is under this, in points.
 pub const MERGE_GAP_PX: f64 = 3.0;

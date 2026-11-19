@@ -4,7 +4,7 @@
 //! The track is a busy CAN bus (`eventfull_datagen::can::busy`): bursts every 2 ms of about 12 frames, a CRC error
 //! in 20 000; [EVENTS_DEFAULT] of them, so the window of the densest case fits. Windows: [ITEMS_PER_PX] items a
 //! point, from single frames to whole summary blocks, each at a random start of a fixed seed, both orientations, each
-//! group glyph; the median and the slowest of [FRAMES] layouts, and the segments read. Labels are on and their widths are 6.5 points a character, so no font is involved; the decoder reads each
+//! group glyph; the median and the slowest of [FRAMES](crate::timing::FRAMES) layouts, and the segments read. Labels are on and their widths are 6.5 points a character, so no font is involved; the decoder reads each
 //! labelled frame's payload, as the widget's does.
 
 use std::time::Instant;
@@ -16,36 +16,19 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_view::events::{CategoryBits, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use crate::timing::{FRAMES, time};
+
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Items in the track unless the command line asks for another count: the densest case's window and a margin.
 const EVENTS_DEFAULT: usize = 120_000_000;
 /// The row's length, in points.
 const ROW_PX: f64 = 2000.0;
-/// Layouts timed per case, at most.
-const FRAMES: usize = 200;
-/// ... and at least this many, once a case has taken [CASE_S_MAX].
-const FRAMES_MIN: usize = 5;
-/// The time a case takes before it stops at [FRAMES_MIN] layouts, seconds.
-const CASE_S_MAX: f64 = 1.0;
 /// The frame budget of a layout, in milliseconds.
 const BUDGET_MS: f64 = 2.0;
 /// The windows timed, by the items they hold per point of the row: single items, merged items, a leaf block of 2048
 /// items a point and the summaries above it.
 const ITEMS_PER_PX: [f64; 7] = [1.0, 10.0, 100.0, 500.0, 2000.0, 5000.0, 50_000.0];
-
-/// The median and the slowest of [FRAMES] runs of `f`, fewer past [CASE_S_MAX], in milliseconds.
-fn time(mut f: impl FnMut()) -> (f64, f64) {
-    let case = Instant::now();
-    let mut t = Vec::with_capacity(FRAMES);
-    while t.len() < FRAMES && (t.len() < FRAMES_MIN || case.elapsed().as_secs_f64() < CASE_S_MAX) {
-        let start = Instant::now();
-        f();
-        t.push(start.elapsed().as_secs_f64() * 1e3);
-    }
-    t.sort_by(f64::total_cmp);
-    (t.get(t.len() / 2).copied().unwrap_or_default(), t.last().copied().unwrap_or_default())
-}
 
 fn width(text: &str) -> f64 {
     text.chars().count() as f64 * 6.5

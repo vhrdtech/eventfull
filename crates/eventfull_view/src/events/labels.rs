@@ -3,24 +3,9 @@
 //! a backing.
 
 use crate::axis::Orientation;
+use crate::digits::group_digits;
 
 use super::{COUNT_INSIDE_KEEP_PX, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, Label, LabelKind, Mark, Severity};
-
-/// The group separator of counts: a narrow no-break space.
-const GROUP_SEP: char = '\u{202F}';
-
-/// `n` with its digits grouped by three: "23 430".
-pub fn group_digits(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3 * 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(GROUP_SEP);
-        }
-        out.push(c);
-    }
-    out
-}
 
 /// `n` in thousands or millions: "23k", "~2.3k"; `~` when rounded; `None` under 1000.
 #[expect(clippy::cast_precision_loss, reason = "a short count, marked ~ when rounded")]

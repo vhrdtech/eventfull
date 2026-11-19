@@ -4,7 +4,7 @@
 const GROUP_SEP: char = '\u{202F}';
 
 /// `n` with its digits grouped by three: "23 430".
-pub(crate) fn group_digits(n: u64) -> String {
+pub fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3 * 3);
     for (i, c) in s.chars().enumerate() {
