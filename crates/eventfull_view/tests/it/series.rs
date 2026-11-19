@@ -211,13 +211,13 @@ fn frame4_rescale_h() {
     assert_eq!(r.pills.first().map(|p| p.along), Some(0.0));
     assert!(r.pills.get(1).is_some_and(|p| (p.along - 0.05 / 0.09 * PANEL_PX).abs() < 1e-6));
     assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
-    let ranges: Vec<String> = r.envelopes.iter().map(|e| e.map.range.text("")).collect();
+    let ranges: Vec<String> = r.envelopes.iter().map(|e| e.map.range().text("")).collect();
     assert_eq!(ranges, ["\u{b1}1", "\u{b1}0.3"]);
     assert!(r.marks.is_empty(), "peaks a few ulps past a round bound fit in it: {:?}", r.marks);
     // both stretches fill the lane: the tone's peaks reach the top in each
     for e in &r.envelopes {
         let top = e.columns.iter().map(|k| e.map.across(k.max)).fold(f64::INFINITY, f64::min);
-        assert!((top - e.map.across_hi).abs() < 1.0, "{top} vs {}", e.map.across_hi);
+        assert!((top - e.map.across_hi()).abs() < 1.0, "{top} vs {}", e.map.across_hi());
     }
 }
 
@@ -297,11 +297,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 for c in &e.columns {
                     assert!(c.along >= 0.0 && c.along < len + 1.0, "{at}: {c:?}");
                     assert!(c.min <= c.mean + 1e-9 && c.mean <= c.max + 1e-9, "{at}: {c:?}");
-                    assert!(
-                        c.min >= e.map.range.lo.value() && c.max <= e.map.range.hi.value(),
-                        "{at}: {c:?} in {:?}",
-                        e.map.range
-                    );
+                    assert!(c.min >= e.map.bounds().0 && c.max <= e.map.bounds().1, "{at}: {c:?} in {:?}", e.map.range());
                     if c.along > 1.0 && c.along < len - 1.0 {
                         assert!(!inside_cut(c.along), "{at}: a column inside a restart: {c:?}");
                     }

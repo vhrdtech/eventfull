@@ -178,14 +178,16 @@ pub(super) fn with_unit(t: String, unit: &str) -> String {
 }
 
 /// Where values fall across a lane: the range between two points across.
+///
+/// The range's bounds are parsed to `f64` once, when the map is made: [Self::across] runs per column and sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ValueMap {
-    /// The range drawn.
-    pub range: ValueRange,
-    /// Its lower bound's point across.
-    pub across_lo: f64,
-    /// Its upper bound's point across.
-    pub across_hi: f64,
+    range: ValueRange,
+    /// The range's bounds as `f64`.
+    lo: f64,
+    hi: f64,
+    across_lo: f64,
+    across_hi: f64,
 }
 
 impl ValueMap {
@@ -197,12 +199,37 @@ impl ValueMap {
             Orientation::Horizontal => (b, a),
             Orientation::Vertical => (a, b),
         };
-        ValueMap { range, across_lo, across_hi }
+        ValueMap {
+            range,
+            lo: range.lo.value(),
+            hi: range.hi.value(),
+            across_lo,
+            across_hi,
+        }
+    }
+
+    /// The range drawn.
+    pub fn range(&self) -> ValueRange {
+        self.range
+    }
+
+    /// The range's bounds as the nearest `f64`s, lower first.
+    pub fn bounds(&self) -> (f64, f64) {
+        (self.lo, self.hi)
+    }
+
+    /// The lower bound's point across.
+    pub fn across_lo(&self) -> f64 {
+        self.across_lo
+    }
+
+    /// The upper bound's point across.
+    pub fn across_hi(&self) -> f64 {
+        self.across_hi
     }
 
     /// The point across of `v`.
     pub fn across(&self, v: f64) -> f64 {
-        let (lo, hi) = (self.range.lo.value(), self.range.hi.value());
-        self.across_lo + (v - lo) / (hi - lo) * (self.across_hi - self.across_lo)
+        self.across_lo + (v - self.lo) / (self.hi - self.lo) * (self.across_hi - self.across_lo)
     }
 }

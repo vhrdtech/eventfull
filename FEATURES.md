@@ -1037,10 +1037,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_rows::tests` hold the pictures together: at most 1 % of pixels apart
   for series, 0.5 % for events. Numbers, llvmpipe and the recommendation: tpm
   `prj/P2555-eventfull/design/wgpu-rows.md`.
-- 🐛 **TL-67 value-map-parse-per-call**: `ValueMap::across` writes both range bounds as decimal text and parses them
-  on every call (`Round::value`), 91 ns a call. The series painter calls it three times a column, about 31 000
-  times for a 2000 point row of three channels: 2.9 of the row's 3.6 ms of shapes (`gpu-rows`, 19 Nov 2026). Parse
-  the bounds once per map.
+- ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
+  them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a row's 3.6 ms of shapes.
+  `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a row (`gpu-rows`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

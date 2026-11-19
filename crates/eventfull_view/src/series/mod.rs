@@ -541,7 +541,7 @@ fn lanes(across_px: f64, channels: usize, each: bool) -> Vec<Lane> {
 
 /// The value ticks of `map`: its upper bound with `unit`, zero inside it, its lower bound.
 fn ticks(map: &ValueMap, unit: &str) -> Vec<ValueTick> {
-    let r = map.range;
+    let r = map.range();
     let mut out = vec![ValueTick {
         across: map.across(r.hi.value()),
         text: scale::with_unit(r.hi.text(), unit),
@@ -785,7 +785,7 @@ fn lane_edges(lanes: &[Lane], maps: &[ValueMap]) -> Vec<(f64, f64)> {
         .iter()
         .zip(maps)
         .map(|(l, m)| {
-            if m.across_hi < m.across_lo {
+            if m.across_hi() < m.across_lo() {
                 (l.across0, l.across1)
             } else {
                 (l.across1, l.across0)

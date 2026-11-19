@@ -228,10 +228,10 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
             body.top(),
             lane.0,
             lane.1,
-            e.map.range.lo.value() as f32,
-            e.map.range.hi.value() as f32,
-            e.map.across_lo as f32,
-            e.map.across_hi as f32,
+            e.map.bounds().0 as f32,
+            e.map.bounds().1 as f32,
+            e.map.across_lo() as f32,
+            e.map.across_hi() as f32,
         ];
         let mut u = [0u32; 16];
         for (k, v) in f.into_iter().enumerate() {
@@ -290,10 +290,7 @@ pub(crate) fn series_mesh(p: &egui::Painter, body: Rect, theme: &Theme, row: &Se
         m.reserve_vertices(4 * e.columns.len());
         m.reserve_triangles(2 * e.columns.len());
         let mut mean = Vec::with_capacity(e.columns.len());
-        // the map with its bounds parsed once, not on each call as `ValueMap::across` does (TL-67)
-        let (v0, v1) = (e.map.range.lo.value(), e.map.range.hi.value());
-        let k = (e.map.across_hi - e.map.across_lo) / (v1 - v0);
-        let across = |v: f64| e.map.across_lo + (v - v0) * k;
+        let across = |v: f64| e.map.across(v);
         for col in &e.columns {
             let (a, b) = (across(col.min) as f32, across(col.max) as f32);
             let (lo, hi) = (a.min(b).min((a + b) / 2.0 - 0.5), a.max(b).max((a + b) / 2.0 + 0.5));

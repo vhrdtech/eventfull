@@ -14,6 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_benchmarks gpu-rows`: rows drawn through egui shapes, an egui mesh and wgpu directly, timed and compared (TL-66).
 
+### Changed
+
+- `ValueMap`'s fields are private: `range()`, `bounds()`, `across_lo()`, `across_hi()` read them (TL-67).
+
+### Fixed
+
+- `ValueMap::across` parses the range's bounds once, not per call: a series row's shapes 3.6 to 0.44 ms (TL-67).
+
 ## [0.12.40] - 2026-11-19
 
 ### Added
