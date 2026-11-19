@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A push no longer pays for every idle subscriber: a raise with every flag raised costs one atomic load (CORE-93).
+
 ## [0.12.43] - 2026-11-20
 
 ### Added

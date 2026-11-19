@@ -670,6 +670,13 @@ the note says so.
   fetched, summary pieces and kept bytes, a failed check's fetch counted too; `Answered::of_segment` and
   `SeriesColumns::answered` name the level that answered (items, sums of 16 or 128, item tree, entry, series nodes and
   their group). Tested: `tests/it/explain.rs`, `series_verdicts.rs` `a_series_explain_lists_chunks_and_summary_blocks`.
+- ✅ **CORE-93 hub-raise-per-subscriber**: a raise of the store's hub while every subscriber's flag is raised already
+  costs one atomic load and allocates nothing: the hub counts the flags that are clear (`store/src/notify.rs`). Before,
+  every push collected and visited every subscriber: 3.5 us a push at p50 with 256 subscribers that never look, 190 ns
+  with none (`eventfull_benchmarks blocking`). A take counts its flag before clearing it, so the count is never too low
+  and no raise skips a clear flag. Tested: `notify::tests::a_raise_with_every_flag_raised_visits_no_subscriber`,
+  `a_dropped_subscriber_whose_flag_was_clear_leaves_no_count`, `a_take_held_after_its_swap_loses_no_other_subscribers_raise`
+  (a pause point inside a take), `no_subscriber_sleeps_with_an_unseen_raise_while_others_look` (8 threads looking beside 2 raising).
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:
