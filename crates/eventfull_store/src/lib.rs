@@ -32,6 +32,7 @@ pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
 pub mod recover;
+mod relations;
 pub mod repeating;
 mod series;
 mod series_writer;
@@ -65,9 +66,10 @@ pub use read::{
 };
 pub use read::{
     ChainReader, ChunkChecks, ChunkRef, ColumnStats, Damage, EventCount, EventItem, EventReads, EventSummary, ITEMS_BATCH,
-    ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, Residency,
-    ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Segment, Segments,
-    SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
+    ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PARSED_BYTES_DEFAULT, PieceAt, Placed,
+    RELATION_SCAN_CHUNKS_MAX, ReadMode, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader,
+    SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Scanned, Segment, Segments, SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead,
+    TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use repeating::{
@@ -76,7 +78,7 @@ pub use repeating::{
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources};
-pub use store::{Change, FollowOthers, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
+pub use store::{Change, FollowOthers, HeldRelations, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,

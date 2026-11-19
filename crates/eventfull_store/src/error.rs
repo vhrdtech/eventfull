@@ -80,6 +80,10 @@ pub enum CodecError {
     Summary(ww_tape::SummaryError),
     /// An event's record item doesn't encode or decode.
     EventRecord(ww_tape::EventRecordError),
+    /// A chunk's relation values don't encode.
+    Relation(ww_tape::times::EncodeError),
+    /// A chunk's relation values don't read.
+    RelationRead(ww_tape::times::TimesError),
 }
 
 impl From<CodecError> for StoreError {
@@ -145,6 +149,15 @@ pub enum Refused {
     EntriesDiffer { id: eventfull_core::TrackId, first_item: u64 },
     /// A search for repeats refused ([repeating](crate::repeating)).
     Repeat(RepeatRefused),
+    /// The track's items carry no value of relation `relation` (its place in the definition; `u16::MAX` for a relation
+    /// the track doesn't have, by name).
+    NoRelationValues { track: u32, relation: u16 },
+    /// A lookup by relation value would scan `chunks` chunks of a part, above
+    /// [RELATION_SCAN_CHUNKS_MAX](crate::read::RELATION_SCAN_CHUNKS_MAX): it is refused, never answered in part.
+    ScanAboveMax { chunks: usize, max: usize },
+    /// Values of relation `relation` in the chunk starting at item `first_item` were salvaged in part: a lookup by
+    /// value can't vouch for them.
+    SuspectValues { relation: u16, first_item: u64 },
 }
 
 /// Why a search for repeats is refused.
@@ -250,6 +263,18 @@ pub enum ItemRule {
     NotWholeFrames,
     /// A new grid or scale before any sample on the current one.
     EmptySegment,
+    /// Not one value per relation the track stores values of ([EventsWriter::push_related](crate::EventsWriter::push_related)):
+    /// `want` of them, `given` given. A plain push gives none, so a track that stores relation values refuses it.
+    RelationValues { want: usize, given: usize },
+    /// A value of a relation that never decreases (relation `relation` of the track's definition) below the value of
+    /// the item before its place, or above the item's after it: `value` against the neighbour's `neighbour`, at the
+    /// place of ordinal `item`.
+    RelationDecrease {
+        relation: u16,
+        item: u64,
+        value: u64,
+        neighbour: u64,
+    },
 }
 
 impl core::fmt::Display for StoreError {

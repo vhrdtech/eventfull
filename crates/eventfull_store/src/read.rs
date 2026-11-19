@@ -38,6 +38,7 @@ use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
 use crate::live::OpenChunk;
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
+use crate::relations::StoredValues;
 use crate::verdicts::VerdictTable;
 
 pub(crate) mod check;
@@ -48,6 +49,7 @@ mod events;
 mod explain;
 pub(crate) mod group_sums;
 mod pyramid;
+mod relations;
 mod residency;
 mod segments;
 mod series_columns;
@@ -68,6 +70,7 @@ pub use explain::{
     StretchKind, SummaryBlocks,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub use relations::{PARENT, Placed, RELATION_SCAN_CHUNKS_MAX, Related, Relations, Scanned};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};
@@ -97,6 +100,10 @@ pub struct ChunkRef {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
+    /// The smallest and the largest value of the track's range relation in the chunk, from its index entry
+    pub range: Option<(u64, u64)>,
+    /// A relation that never decreases starts again in this chunk (an accepted break)
+    pub relation_break: bool,
 }
 
 impl ChunkRef {
@@ -928,7 +935,7 @@ impl<P: PieceSources> ChainReader<P> {
     pub fn unsealed(&self, track: TrackId) -> Option<(u64, OpenChunk)> {
         let def = self.described.track_by_id(track)?;
         let TrackKindOwned::Events(kind) = def.kind else { return None };
-        self.log.open(def.number.0, kind)
+        self.log.open(def.number.0, kind, StoredValues::of(def).len())
     }
 
     /// The live log as read: what [Self::unsealed] gives, and the tracks whose log was damaged.
@@ -1273,6 +1280,8 @@ fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
         first_tick: e.first_tick,
         last_tick: e.last_tick,
         latest_end: e.latest_end,
+        range: e.range,
+        relation_break: e.relation_break,
     }
 }
 
@@ -1475,7 +1484,7 @@ pub(crate) fn state_part(items: Vec<EventItem>) -> (OpenChunk, Vec<u64>) {
         if i.suspect {
             suspect.push(i.ordinal);
         }
-        open.insert(i.start, i.end, i.flags, &i.payload);
+        open.insert((i.start, i.end, i.flags, &i.payload), &[]);
     }
     (open, suspect)
 }

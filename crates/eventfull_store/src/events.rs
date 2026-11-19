@@ -9,7 +9,7 @@ use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::summary::EventTree;
-use ww_tape::times::EncodedTimes;
+use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{BlockKind, ChunkHead, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
 
 /// An events chunk head: what a chunk's length is measured with (an events chunk carries no grid).
@@ -32,6 +32,7 @@ use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::live::{ChunkLoc, LiveTrack, OpenChunk, Sealed, TrackRules};
 use crate::read::LeafNode;
 use crate::read::chunk::group_sums_of;
+use crate::relations::{StoredValues, backfill_def};
 use crate::write::{CHUNK_ITEMS_MAX, Core, Parked, Shared};
 
 /// One events track's writer: what its handle holds, and the run while no handle does.
@@ -45,6 +46,8 @@ pub(crate) struct EventTrack {
     pub state: bool,
     /// The definition, for a backfill run's own copy of the track
     pub def: TrackDefOwned,
+    /// The relations its items carry values of
+    pub stored: StoredValues,
     /// Item number of the open chunk's first item
     pub next_item: u64,
     /// The reorder window W: an open item is final once W later items exist, at once when W is 0
@@ -61,6 +64,7 @@ pub(crate) struct EventTrack {
 struct Prepared {
     times: EncodedTimes,
     payloads: EncodedPayloads,
+    relations: Vec<EncodedRelation>,
     len: usize,
     from: usize,
     to: usize,
@@ -90,10 +94,13 @@ impl EventTrack {
         }
     }
 
-    /// Append an item; see [EventsWriter::push].
-    fn push(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+    /// Append an item with its relation values; see [EventsWriter::push_related].
+    fn push(&mut self, shared: &Shared, (start, end, flags, payload): (Tick, Tick, u32, &[u8]), values: &[u64]) -> Result<(), StoreError> {
         let track = self.number;
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
+        if values.len() != self.stored.len() {
+            return Err(bad(ItemRule::RelationValues { want: self.stored.len(), given: values.len() }));
+        }
         if end < start {
             return Err(bad(ItemRule::EndsBeforeStart));
         }
@@ -116,19 +123,20 @@ impl EventTrack {
                 }
                 self.final_last = Some(start.0).max(self.final_last);
                 // readers in this process see the item as open: it is never sealed into a chunk
-                self.live.insert((start.0, end.0, flags, payload), None)?;
+                self.live.insert((start.0, end.0, flags, payload), &[], None)?;
             }
             return shared.flush_log_if_due();
         }
         if !self.unordered && self.final_last.is_some_and(|last| start.0 < last) {
-            return self.push_late(shared, start, end, flags, payload);
+            return self.push_late(shared, (start, end, flags, payload), values);
         }
         // an item that may not fit a block with others must at least fit one alone; the window holds it like any other
-        if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2 && !item_fits(self.kind, start.0, end.0, flags, payload)? {
+        if lz4_max_len(payload.len()) >= MAX_BLOCK_LEN / 2 && !item_fits(self.kind, (start.0, end.0, flags, payload), &self.stored, values)?
+        {
             return Err(bad(ItemRule::TooLarge { len: payload.len() }));
         }
         let log = shared.log_at();
-        let inserted = self.live.insert((start.0, end.0, flags, payload), log.as_ref())?;
+        let inserted = self.live.insert((start.0, end.0, flags, payload), values, log.as_ref())?;
         self.final_last = inserted.final_last.max(self.final_last);
         let chunk = shared.options.chunk_items.clamp(1, CHUNK_ITEMS_MAX) as usize;
         // the newest `window` items stay open for items out of order
@@ -153,18 +161,19 @@ impl EventTrack {
     }
 
     /// Append a late item to the backfill run's handle of this track, taken with the first one, and count it.
-    fn push_late(&mut self, shared: &Shared, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+    fn push_late(&mut self, shared: &Shared, item: (Tick, Tick, u32, &[u8]), values: &[u64]) -> Result<(), StoreError> {
         self.live.count_late();
         if self.backfill.is_none() {
             let b = shared.backfill()?;
             let h = match b.take_events(self.number) {
                 Some(h) => h,
                 None if b.has_track(self.number) => return Err(StoreError::Refused(Refused::TrackHeld { number: self.number })),
-                None => EventsWriter::add(&b, &self.def, None, self.window)?,
+                None => EventsWriter::add(&b, &backfill_def(&self.def), None, self.window)?,
             };
             self.backfill = Some(Box::new(h));
         }
-        self.backfill.as_mut().expect("taken above").push(start, end, flags, payload)
+        let (start, end, flags, payload) = item;
+        self.backfill.as_mut().expect("taken above").push_related(start, end, flags, payload, values)
     }
 
     /// Seal the whole open chunk, and the backfill handle's.
@@ -228,13 +237,19 @@ impl EventTrack {
             Err(ww_tape::payloads::EncodeError::TooLong { .. }) => None,
             Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
         };
+        let relations = encode_relations(&self.stored, batch, from..to)?;
         let len = payloads.as_ref().map(|p| {
-            let specs: Vec<ColumnSpec> = times.columns().chain(p.columns()).map(|(spec, _)| spec).collect();
+            let specs: Vec<ColumnSpec> = times
+                .columns()
+                .chain(p.columns())
+                .chain(relations.iter().map(EncodedRelation::column))
+                .map(|(spec, _)| spec)
+                .collect();
             chunk_len(&EVENTS_HEAD, &specs, 0)
         });
         match (payloads, len) {
             (Some(payloads), Some(len)) if len <= MAX_BLOCK_LEN => {
-                out.push(Prepared { times, payloads, len, from, to });
+                out.push(Prepared { times, payloads, relations, len, from, to });
                 Ok(())
             }
             _ if to - from < 2 => {
@@ -270,7 +285,12 @@ impl EventTrack {
         let blocks = tree.map(EventTree::take_blocks).unwrap_or_default();
         let mut out = core.chain.out()?;
         let head = p.times.head.chunk_head(self.id, self.number, first_item);
-        let columns: Vec<_> = p.times.columns().chain(p.payloads.columns()).collect();
+        let columns: Vec<_> = p
+            .times
+            .columns()
+            .chain(p.payloads.columns())
+            .chain(p.relations.iter().map(EncodedRelation::column))
+            .collect();
         let placed = out.write_chunk(&head, &columns)?;
         for b in blocks {
             out.defer_block(b)?;
@@ -292,6 +312,14 @@ impl EventTrack {
             first_tick,
             last_tick,
             latest_end,
+            range: self.stored.range().map(|k| {
+                let values = batch.relations.get(k).and_then(|c| c.get(p.from..p.to)).expect("a value per item");
+                (
+                    values.iter().copied().min().expect("a chunk holds an item"),
+                    values.iter().copied().max().expect("a chunk holds an item"),
+                )
+            }),
+            relation_break: false,
         };
         Ok((
             loc,
@@ -320,8 +348,9 @@ impl EventsWriter {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         };
         let state = def.repeat.state().is_some();
-        // a state record has a tick and an item, no end and no flags
-        if state && (kind.ends == Ends::Spans || kind.flags) {
+        let stored = StoredValues::of(def);
+        // a state record has a tick and an item: no end, no flags, no relation values
+        if state && (kind.ends == Ends::Spans || kind.flags || !stored.is_empty()) {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
         }
         let (id, clock) = {
@@ -344,6 +373,7 @@ impl EventsWriter {
             unordered: shared.unordered,
             state,
             def: def.clone(),
+            stored,
             next_item: 0,
             window,
             final_last: None,
@@ -400,10 +430,21 @@ impl EventsWriter {
     /// state keeps the tick it was first pushed at. A put at a tick before the newest put stays in this run, since a
     /// state is read by tick, but changes the state in force over a stretch a reader may have read: it is counted late
     /// ([TrackSnapshot::late_items](crate::TrackSnapshot::late_items)). A state track's items have no stable ordinals.
+    ///
+    /// A track whose relations carry values refuses it ([ItemRule::RelationValues]): use [Self::push_related].
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
+        self.push_related(start, end, flags, payload, &[])
+    }
+
+    /// [Self::push] with the item's relation values: one per relation of the track that keeps values
+    /// ([ww_tape::RelationValues::Stored]), in the order of the definition's relations ([ItemRule::RelationValues]
+    /// for another count). A value of a relation that never decreases ([ww_tape::RelationDef::monotone]) is refused
+    /// below the value of the item before the item's place or above the one after it ([ItemRule::RelationDecrease]);
+    /// a late item goes to the backfill run unchecked.
+    pub fn push_related(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8], values: &[u64]) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().push(&shared, start, end, flags, payload)
+        self.t().push(&shared, (start, end, flags, payload), values)
     }
 
     /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill run's
@@ -433,8 +474,26 @@ impl Drop for EventsWriter {
     }
 }
 
-/// Whether a chunk of this one item fits a block.
-pub(crate) fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, payload: &[u8]) -> Result<bool, StoreError> {
+/// Relation values `range` of `batch`, a column per relation of `stored`.
+fn encode_relations(stored: &StoredValues, batch: &OpenChunk, range: core::ops::Range<usize>) -> Result<Vec<EncodedRelation>, StoreError> {
+    stored
+        .0
+        .iter()
+        .zip(&batch.relations)
+        .map(|(r, column)| {
+            let values = column.get(range.clone()).expect("a value per item");
+            EncodedRelation::encode(r.index, values, r.monotone).map_err(|e| StoreError::Codec(CodecError::Relation(e)))
+        })
+        .collect()
+}
+
+/// Whether a chunk of this one item, with its relation `values`, fits a block.
+pub(crate) fn item_fits(
+    kind: EventsDef,
+    (start, end, flags, payload): (i64, i64, u32, &[u8]),
+    stored: &StoredValues,
+    values: &[u64],
+) -> Result<bool, StoreError> {
     let times = EncodedTimes::encode(&[start], (kind.ends == Ends::Spans).then_some(&[end][..]), kind.flags.then_some(&[flags][..]))
         .map_err(|e| StoreError::Codec(CodecError::Times(e)))?;
     let payloads = match EncodedPayloads::encode([payload]) {
@@ -442,6 +501,16 @@ pub(crate) fn item_fits(kind: EventsDef, start: i64, end: i64, flags: u32, paylo
         Err(ww_tape::payloads::EncodeError::TooLong { .. }) => return Ok(false),
         Err(e) => return Err(StoreError::Codec(CodecError::Payloads(e))),
     };
-    let specs: Vec<ColumnSpec> = times.columns().chain(payloads.columns()).map(|(spec, _)| spec).collect();
+    let one = OpenChunk {
+        relations: values.iter().map(|v| vec![*v]).collect(),
+        ..OpenChunk::default()
+    };
+    let relations = encode_relations(stored, &one, 0..1)?;
+    let specs: Vec<ColumnSpec> = times
+        .columns()
+        .chain(payloads.columns())
+        .chain(relations.iter().map(EncodedRelation::column))
+        .map(|(spec, _)| spec)
+        .collect();
     Ok(chunk_len(&EVENTS_HEAD, &specs, 0) <= MAX_BLOCK_LEN)
 }

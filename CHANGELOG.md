@@ -10,6 +10,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventsWriter::push_related`: one value per stored relation of the track, kept in chunks and the live log (CORE-53).
+- A monotone relation's value is refused against both neighbours at the item's place: `ItemRule::RelationDecrease` (CORE-53).
+- `Relations`: lookups by relation value over a run and its backfill run, `Store::read_relations` (CORE-53).
+- `ChunkLoc` and `ChunkRef` carry the chunk's range and relation break from its index entry (CORE-53).
+
+### Changed
+
+- `EventsWriter::push` is refused on a track with stored relation values: `ItemRule::RelationValues` (CORE-53).
+- A backfill run's copy of a track keeps its relations without the monotone rule and the range index (CORE-53).
+
 ## [0.12.35] - 2026-11-19
 
 ### Added

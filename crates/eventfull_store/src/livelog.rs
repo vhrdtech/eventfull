@@ -11,6 +11,10 @@
 //! many of the oldest as the chunk holds past the ones dropped before. The writer sorts its open chunk by start, an item
 //! after those with an equal start, and the log is in arrival order, so a stable sort by start gives the writer's
 //! order.
+//!
+//! An item of a track whose relations carry values ([StoredValues](crate::relations)) has its values after the
+//! [EventRecord], one u64 per such relation in definition order, little endian: a reader takes them off the record's
+//! end before it decodes the record, whose payload is its tail.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -107,6 +111,9 @@ impl Default for LiveLog {
 /// Bytes of live log records after which they are written without waiting for the latency.
 const LOG_FLUSH_BYTES: usize = 32 << 10;
 
+/// Bytes of one relation value after a record.
+const VALUE_LEN: usize = 8;
+
 /// One record waiting to be written.
 pub(crate) struct Pending {
     track: u32,
@@ -116,8 +123,8 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// The record of an item of track `track` on clock `clock`.
-    pub fn item(kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<Self, StoreError> {
+    /// The record of an item of track `track` on clock `clock`, with its relation values.
+    pub fn item(kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8]), values: &[u64]) -> Result<Self, StoreError> {
         let (start, end, flags, payload) = item;
         let r = EventRecord {
             end: (kind.ends == ww_tape::Ends::Spans).then_some(end),
@@ -125,8 +132,13 @@ impl Pending {
             payload,
         };
         let codec = |e| StoreError::Codec(CodecError::EventRecord(e));
-        let mut bytes = vec![0u8; r.encoded_len(kind, start).map_err(codec)?];
+        let len = r.encoded_len(kind, start).map_err(codec)?;
+        let mut bytes = vec![0u8; len];
         r.encode(kind, start, &mut bytes).map_err(codec)?;
+        bytes.reserve(values.len() * VALUE_LEN);
+        for v in values {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
         Ok(Pending { track, clock, at: start, item: bytes })
     }
 }
@@ -148,9 +160,16 @@ impl LogWriter {
         self.bytes
     }
 
-    /// An item of track `track` on clock `clock`; its record's sequence number.
-    pub fn item(&mut self, kind: EventsDef, track: u32, clock: u32, item: (i64, i64, u32, &[u8])) -> Result<u64, StoreError> {
-        let p = Pending::item(kind, track, clock, item)?;
+    /// An item of track `track` on clock `clock` with its relation values; its record's sequence number.
+    pub fn item(
+        &mut self,
+        kind: EventsDef,
+        track: u32,
+        clock: u32,
+        item: (i64, i64, u32, &[u8]),
+        values: &[u64],
+    ) -> Result<u64, StoreError> {
+        let p = Pending::item(kind, track, clock, item, values)?;
         Ok(self.push(p))
     }
 
@@ -176,7 +195,8 @@ impl LogWriter {
             let (Some(&s), Some(&e), Some(&f)) = (open.starts.get(i), open.ends.get(i), open.flags.get(i)) else {
                 break;
             };
-            let seq = self.item(kind, track, clock, (s, e, f, payload))?;
+            let values: Vec<u64> = open.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
+            let seq = self.item(kind, track, clock, (s, e, f, payload), &values)?;
             if let Some(at) = seqs.get_mut(i) {
                 *at = seq;
             }
@@ -359,17 +379,25 @@ impl LogReader {
         &self.damaged
     }
 
-    /// The logged items of track `track` (kind `kind`) not in a chunk, sorted as the writer's open chunk, and the
-    /// ordinal of the first; None when its log is off and empty, or when its base can't number its items (past
-    /// u64, damage). Records that don't decode are left out.
-    pub fn open(&self, track: u32, kind: EventsDef) -> Option<(u64, OpenChunk)> {
+    /// The logged items of track `track` (kind `kind`, `values` relation values per item) not in a chunk, sorted as
+    /// the writer's open chunk, and the ordinal of the first; None when its log is off and empty, or when its base
+    /// can't number its items (past u64, damage). Records that don't decode are left out.
+    pub fn open(&self, track: u32, kind: EventsDef, values: usize) -> Option<(u64, OpenChunk)> {
         let t = self.tracks.get(&track).filter(|t| !t.items.is_empty())?;
         t.base.checked_add(t.items.len() as u64)?;
         let mut items: Vec<&(i64, Vec<u8>)> = t.items.iter().collect();
         items.sort_by_key(|(start, _)| *start);
-        let mut open = OpenChunk::default();
+        let mut open = OpenChunk { relations: vec![Vec::new(); values], ..OpenChunk::default() };
+        let tail = values * VALUE_LEN;
         for (start, item) in items {
-            let Ok(r) = EventRecord::decode(kind, *start, item) else { continue };
+            let Some(record_len) = item.len().checked_sub(tail) else { continue };
+            let (record, stored) = item.split_at(record_len);
+            let Ok(r) = EventRecord::decode(kind, *start, record) else {
+                continue;
+            };
+            for (column, v) in open.relations.iter_mut().zip(stored.as_chunks::<VALUE_LEN>().0) {
+                column.push(u64::from_le_bytes(*v));
+            }
             open.starts.push(*start);
             open.ends.push(r.end.unwrap_or(*start));
             open.flags.push(r.flags);
@@ -388,7 +416,7 @@ mod tests {
 
     fn item(start: i64, payload: u8) -> Vec<u8> {
         let mut w = LogWriter::default();
-        w.item(KIND, 1, 1, (start, start, 0, &[payload])).expect("encodes");
+        w.item(KIND, 1, 1, (start, start, 0, &[payload]), &[]).expect("encodes");
         w.pending.pop().expect("one").item
     }
 
@@ -398,7 +426,7 @@ mod tests {
     }
 
     fn starts(log: &LogReader) -> Vec<i64> {
-        log.open(1, KIND).map(|(_, o)| o.starts).unwrap_or_default()
+        log.open(1, KIND, 0).map(|(_, o)| o.starts).unwrap_or_default()
     }
 
     #[test]
@@ -410,7 +438,7 @@ mod tests {
             log.record(1, s, &item(s, p));
         }
         log.chunk(1, 10, 2);
-        let (first, open) = log.open(1, KIND).expect("three left");
+        let (first, open) = log.open(1, KIND, 0).expect("three left");
         assert_eq!(first, 12);
         assert_eq!(open.starts, [4, 5, 5]);
         assert_eq!(open.payload, [3, 0, 2], "5 then 5 in the order they came");
@@ -431,7 +459,7 @@ mod tests {
         assert_eq!(starts(&log), [1, 2], "an item after the switch is not taken");
         log.chunk(1, 0, 1);
         assert_eq!(starts(&log), []);
-        assert_eq!(log.open(1, KIND), None);
+        assert_eq!(log.open(1, KIND, 0), None);
     }
 
     /// A base from the file that can't number its items gives no open items: their ordinals would pass u64.
@@ -442,14 +470,14 @@ mod tests {
         log.record(1, 1, &item(1, 0));
         assert_eq!(starts(&log), [1], "one item numbered u64::MAX - 1");
         log.record(1, 2, &item(2, 0));
-        assert_eq!(log.open(1, KIND), None);
+        assert_eq!(log.open(1, KIND, 0), None);
     }
 
     #[test]
     fn items_of_a_track_whose_log_is_off_are_not_kept() {
         let mut log = LogReader::default();
         log.record(1, 1, &item(1, 0));
-        assert_eq!(log.open(1, KIND), None);
+        assert_eq!(log.open(1, KIND, 0), None);
         assert_eq!(log.all_changes(), 0);
     }
 }

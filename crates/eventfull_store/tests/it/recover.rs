@@ -58,7 +58,7 @@ fn read_all(dir: &RunDir) -> Vec<EventItem> {
     items
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("folder");
     for e in std::fs::read_dir(from).expect("list") {
         let e = e.expect("entry");

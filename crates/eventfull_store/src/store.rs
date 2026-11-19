@@ -554,6 +554,15 @@ impl Store {
         Ok(HeldRun { reader, _hold: hold })
     }
 
+    /// Read the run `id` and its backfill run, if it has one, from their files, held while the readers live: the
+    /// lookups by relation value of a finished run ([HeldRelations::relations]) cover its late items.
+    pub fn read_relations(&self, id: RunId) -> Result<HeldRelations, StoreError> {
+        let run = self.read_run(id)?;
+        let backfill = self.inner.lock_backfills().iter().find(|(_, of)| **of == id).map(|(b, _)| *b);
+        let backfill = backfill.map(|b| self.read_run(b)).transpose()?;
+        Ok(HeldRelations { run, backfill })
+    }
+
     /// Recover run `id` of the run root, whose writer stopped before the finish, as [RunWriter::recover] does with
     /// `options` (the ones it was written with), and journal it finished, not complete. A user's command: it appends
     /// to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
@@ -945,6 +954,30 @@ pub struct StoreWriter {
 pub struct HeldRun {
     reader: RunReader,
     _hold: Hold,
+}
+
+/// A run and its backfill run held for reading, see [Store::read_relations].
+#[derive(Debug)]
+pub struct HeldRelations {
+    run: HeldRun,
+    backfill: Option<HeldRun>,
+}
+
+impl HeldRelations {
+    /// The run.
+    pub fn run(&self) -> &RunReader {
+        &self.run
+    }
+
+    /// Its backfill run, where its late items went; None when it has none.
+    pub fn backfill(&self) -> Option<&RunReader> {
+        self.backfill.as_deref()
+    }
+
+    /// The lookups by relation value of events track `track` ([Relations]), over the run and its backfill run.
+    pub fn relations(&self, track: TrackId) -> Result<crate::read::Relations<'_>, StoreError> {
+        crate::read::Relations::of_chain(&self.run.events, self.backfill.as_ref().map(|b| &b.events), track)
+    }
 }
 
 impl core::fmt::Debug for HeldRun {

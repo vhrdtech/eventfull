@@ -790,6 +790,8 @@ mod tests {
             first_tick: 0,
             last_tick: 0,
             latest_end: 0,
+            range: None,
+            relation_break: false,
         }
     }
 

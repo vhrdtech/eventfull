@@ -307,12 +307,14 @@ fn shared_chain(
             let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
                 break;
             };
-            live.insert((start, end, flags, payload), None)?;
+            let values: Vec<u64> = items.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
+            live.insert((start, end, flags, payload), &values, None)?;
         }
         shared.park_events(EventTrack {
             id: track.0,
             number: def.number.0,
             kind,
+            stored: crate::relations::StoredValues::of(&def),
             def,
             next_item: first,
             window: 0,

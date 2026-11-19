@@ -1,0 +1,442 @@
+//! Relation values (CORE-53): one value per relation an item carries, kept through the window, the live log, a seal,
+//! a crash and the backfill run, and lookups by value that equal a plain scan of every item pushed, late ones too.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use eventfull_core::{EventsDef, TrackId};
+use eventfull_store::{
+    ChunkCache, EventItem, ItemRule, LiveClock, LiveLog, OpenFiles, Placed, ReadMode, Refused, Related, Relations, RunFollower, RunOptions,
+    RunReader, RunSnapshot, RunWriter, StoreError, TrackSnapshot,
+};
+use eventfull_time::Tick;
+use proptest::prelude::*;
+use ww_tape::{RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned};
+
+use crate::common;
+use crate::live::{cache, options};
+
+/// The relation `parent`: stored, never decreasing, the range index.
+const PARENT: u16 = 0;
+/// A context relation: no values.
+const CONTEXT: u16 = 1;
+/// The relation `key`: stored, any values.
+const KEY: u16 = 2;
+
+/// Track 1, instants, with `parent` (monotone, range), a `context` without values and `key` (any values).
+fn related_def() -> TrackDefOwned {
+    let mut def = common::track(1, 1, "child", "a", EventsDef::INSTANTS);
+    let target = Some(RelationTarget { run: [7; 16], track: 99 });
+    def.relations = vec![
+        RelationDefOwned {
+            name: "parent".into(),
+            target,
+            values: RelationValues::Stored,
+            monotone: true,
+            index: RelationIndex::Range,
+        },
+        RelationDefOwned {
+            name: "context".into(),
+            target,
+            values: RelationValues::None,
+            monotone: false,
+            index: RelationIndex::None,
+        },
+        RelationDefOwned {
+            name: "key".into(),
+            target: None,
+            values: RelationValues::Stored,
+            monotone: false,
+            index: RelationIndex::None,
+        },
+    ];
+    def
+}
+
+fn related_id() -> TrackId {
+    eventfull_store::describe::track_def_id(&related_def())
+}
+
+/// A writer of run `seed` with the related track and its handle.
+fn related_writer(root: &std::path::Path, seed: u64, o: RunOptions) -> (common::W, eventfull_store::EventsWriter) {
+    let mut w = common::W::create(root, &common::run_record(seed), o).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let h = w.add_events_track(&related_def()).map(|()| w.events.remove(&1).expect("added")).expect("track");
+    (w, h)
+}
+
+/// What `r` was refused with.
+fn refused<T: std::fmt::Debug>(r: Result<T, StoreError>) -> Refused {
+    match r {
+        Err(StoreError::Refused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// One item pushed: its start, its values (parent, key) and its payload, which names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pushed {
+    start: i64,
+    parent: u64,
+    key: u64,
+    id: u32,
+}
+
+/// The parent value of an item starting at `start`: never decreasing with the start, so with the item order.
+fn parent_of(start: i64) -> u64 {
+    u64::try_from(start / 7).expect("starts are not negative")
+}
+
+/// Ids of the items a lookup found, read through the items of the run's track and its backfill copy.
+fn ids(found: &Related, run: &[EventItem], late: &[EventItem]) -> Vec<u32> {
+    let id = |items: &[EventItem], o: u64| {
+        let i = items.iter().find(|i| i.ordinal == o).unwrap_or_else(|| panic!("no item {o}"));
+        u32::from_le_bytes(i.payload[..4].try_into().expect("4 bytes"))
+    };
+    let mut out: Vec<u32> = found.items.iter().map(|o| id(run, *o)).chain(found.late.iter().map(|o| id(late, *o))).collect();
+    out.sort_unstable();
+    out
+}
+
+/// What a plain scan of every item pushed finds: ids whose value of `relation` lies in `lo..=hi`.
+fn naive(model: &[Pushed], relation: u16, lo: u64, hi: u64) -> Vec<u32> {
+    let mut out: Vec<u32> = model
+        .iter()
+        .filter(|p| (lo..=hi).contains(if relation == PARENT { &p.parent } else { &p.key }))
+        .map(|p| p.id)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Every item of a track snapshot, read through `cache`.
+fn all_items(t: Option<&TrackSnapshot>, cache: &ChunkCache) -> Vec<EventItem> {
+    t.map(|t| t.items(None, cache).expect("items").items).unwrap_or_default()
+}
+
+/// Check the lookups of snapshot `snap` against `model` at spans `asks`, and every item's values.
+fn check_snapshot(snap: &RunSnapshot, model: &[Pushed], asks: &[(u64, u64)], cache: &ChunkCache) -> Result<(), TestCaseError> {
+    let rel = Relations::of_snapshot(snap, &related_def(), cache).expect("relations");
+    let run = all_items(snap.tracks.get(&related_id()), cache);
+    let late = all_items(snap.backfill.as_ref().and_then(|b| b.tracks.get(&related_id())), cache);
+    prop_assert_eq!(run.len() + late.len(), model.len(), "every item is in the run or late");
+    for (lo, span) in asks {
+        let hi = lo + span;
+        let found = rel.find(PARENT, *lo, hi).expect("find parent");
+        prop_assert_eq!(found.late_scanned.is_some(), snap.backfill.is_some(), "the result says when it scanned late items");
+        prop_assert!(!found.break_in_span, "no break was accepted");
+        prop_assert!(found.items.windows(2).all(|w| w[0] < w[1]), "ordinals ascending");
+        prop_assert_eq!(ids(&found, &run, &late), naive(model, PARENT, *lo, hi), "parent in {}..={}", lo, hi);
+        let found = rel.find(KEY, *lo % 8, *lo % 8 + span % 3).expect("find key");
+        prop_assert_eq!(ids(&found, &run, &late), naive(model, KEY, *lo % 8, *lo % 8 + span % 3), "key");
+        let children = rel.children(*lo).expect("children");
+        prop_assert_eq!(ids(&children, &run, &late), naive(model, PARENT, *lo, *lo));
+    }
+    let by_id: BTreeMap<u32, Pushed> = model.iter().map(|p| (p.id, *p)).collect();
+    for (items, place) in [(&run, Placed::Run as fn(u64) -> Placed), (&late, Placed::Late)] {
+        for i in items {
+            let p = by_id[&u32::from_le_bytes(i.payload[..4].try_into().expect("4 bytes"))];
+            prop_assert_eq!(rel.parent_item(place(i.ordinal)).expect("parent"), Some(p.parent));
+            prop_assert_eq!(rel.value(place(i.ordinal), KEY).expect("key"), Some(p.key));
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    /// Pushes out of order within the window, late ones, seals and snapshots at random points: every lookup by value
+    /// equals a scan of every item pushed, in the run and late, live and after the finish.
+    #[test]
+    fn lookups_equal_a_scan_of_every_item_pushed(
+        chunk in 1u32..9,
+        window in 0u32..6,
+        steps in prop::collection::vec((0i64..40, 0u64..8, 0u8..12), 1..160),
+        asks in prop::collection::vec((0u64..60, 0u64..6), 1..6),
+    ) {
+        let root = tempfile::tempdir().expect("scratch");
+        let cache = cache();
+        let (w, mut h) = related_writer(root.path(), 31, options(chunk, window));
+        let live = w.live();
+        let mut model = Vec::new();
+        for (i, (jitter, key, op)) in steps.iter().enumerate() {
+            let start = (i as i64 * 4 - jitter).max(0);
+            let p = Pushed { start, parent: parent_of(start), key: *key, id: i as u32 };
+            h.push_related(Tick(start), Tick(start), 0, &p.id.to_le_bytes(), &[p.parent, p.key]).expect("push");
+            model.push(p);
+            match op {
+                0 => h.seal().expect("seal"),
+                1 => check_snapshot(&live.snapshot(), &model, &asks, &cache)?,
+                _ => {}
+            }
+        }
+        check_snapshot(&live.snapshot(), &model, &asks, &cache)?;
+        drop(h);
+        let done = w.finish().expect("finish");
+        let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        let back = done.backfill.as_ref().map(|b| RunReader::open(&b.dir, ReadMode::Prefix).expect("open backfill"));
+        let rel = Relations::of_chain(&main.events, back.as_ref().map(|b| &b.events), related_id()).expect("relations");
+        let run = main.events.items(related_id(), None).expect("items").items;
+        let late = back.as_ref().map(|b| b.events.items(related_id(), None).expect("items").items).unwrap_or_default();
+        prop_assert_eq!(run.len() + late.len(), model.len());
+        for (lo, span) in &asks {
+            let found = rel.find(PARENT, *lo, lo + span).expect("find");
+            prop_assert_eq!(found.late_scanned.is_some(), back.is_some());
+            prop_assert_eq!(ids(&found, &run, &late), naive(&model, PARENT, *lo, lo + span), "finished, parent");
+            let found = rel.find(KEY, *lo % 8, *lo % 8).expect("find");
+            prop_assert_eq!(ids(&found, &run, &late), naive(&model, KEY, *lo % 8, *lo % 8), "finished, key");
+        }
+    }
+}
+
+#[test]
+fn a_track_with_relation_values_refuses_a_push_without_them() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut h) = related_writer(root.path(), 32, options(8, 2));
+    let want = |given| Refused::BadItem { track: 1, why: ItemRule::RelationValues { want: 2, given } };
+    assert_eq!(refused(h.push(Tick(1), Tick(1), 0, b"x")), want(0));
+    assert_eq!(refused(h.push_related(Tick(1), Tick(1), 0, b"x", &[1])), want(1));
+    assert_eq!(refused(h.push_related(Tick(1), Tick(1), 0, b"x", &[1, 2, 3])), want(3));
+    h.push_related(Tick(1), Tick(1), 0, b"x", &[1, 2]).expect("one per stored relation");
+    drop(h);
+    w.finish().expect("finish");
+}
+
+#[test]
+fn a_decrease_is_refused_against_both_neighbours_and_the_newest_sealed_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut h) = related_writer(root.path(), 33, options(2, 4));
+    let decrease = |item, value, neighbour| Refused::BadItem {
+        track: 1,
+        why: ItemRule::RelationDecrease { relation: PARENT, item, value, neighbour },
+    };
+    for (s, v) in [(10, 5), (20, 6), (30, 8)] {
+        h.push_related(Tick(s), Tick(s), 0, b"x", &[v, 0]).expect("push");
+    }
+    assert_eq!(
+        refused(h.push_related(Tick(25), Tick(25), 0, b"x", &[5, 0])),
+        decrease(2, 5, 6),
+        "below the item before its place"
+    );
+    assert_eq!(
+        refused(h.push_related(Tick(25), Tick(25), 0, b"x", &[9, 0])),
+        decrease(2, 9, 8),
+        "above the item after it"
+    );
+    h.push_related(Tick(25), Tick(25), 0, b"x", &[7, 1]).expect("between them");
+    // the key never orders anything
+    h.push_related(Tick(26), Tick(26), 0, b"x", &[7, 0]).expect("any key");
+    h.seal().expect("seal");
+    assert_eq!(
+        refused(h.push_related(Tick(40), Tick(40), 0, b"x", &[7, 0])),
+        decrease(5, 7, 8),
+        "below the newest sealed item"
+    );
+    h.push_related(Tick(40), Tick(40), 0, b"x", &[8, 0]).expect("equal is no decrease");
+    // late (before the newest final start): to the backfill run, unchecked
+    h.push_related(Tick(1), Tick(1), 0, b"late", &[0, 0]).expect("late");
+    drop(h);
+    let done = w.finish().expect("finish");
+    assert!(done.backfill.is_some());
+}
+
+#[test]
+fn a_state_track_takes_no_relation_values() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::W::create(root.path(), &common::run_record(34), options(8, 2)).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let mut def = common::state_track();
+    def.relations = related_def().relations;
+    assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
+}
+
+const LATENCY: Duration = Duration::from_millis(50);
+
+/// Write `n` related items each logged before the next, stop without a finish; the items with their values.
+fn stopped(root: &std::path::Path, o: RunOptions, clock: &AtomicU64, n: i64) -> (eventfull_store::RunDir, Vec<(EventItem, u64, u64)>) {
+    let (w, mut h) = related_writer(root, 35, o);
+    for i in 0..n {
+        h.push_related(Tick(i * 3), Tick(i * 3), 0, &(i as u32).to_le_bytes(), &[parent_of(i * 3), (i % 5) as u64])
+            .expect("push");
+        clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+        w.tick().expect("tick");
+    }
+    let snap = w.live().snapshot();
+    let want = values_of(&snap, &cache());
+    let dir = w.dir().clone();
+    drop(h);
+    drop(w);
+    (dir, want)
+}
+
+/// Every item of the related track in `snap` with its parent and key.
+fn values_of(snap: &RunSnapshot, cache: &ChunkCache) -> Vec<(EventItem, u64, u64)> {
+    let rel = Relations::of_snapshot(snap, &related_def(), cache).expect("relations");
+    all_items(snap.tracks.get(&related_id()), cache)
+        .into_iter()
+        .map(|i| {
+            let o = Placed::Run(i.ordinal);
+            let v = (rel.value(o, PARENT).expect("parent"), rel.value(o, KEY).expect("key"));
+            (i, v.0.expect("held"), v.1.expect("held"))
+        })
+        .collect()
+}
+
+/// Every item a prefix read takes of `dir` with its values: the chunks', then the live log's.
+fn read_values(dir: &eventfull_store::RunDir) -> Vec<(EventItem, u64, u64)> {
+    let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
+    let rel = match Relations::of_chain(&r.events, None, related_id()) {
+        Ok(rel) => rel,
+        // cut before the track was described
+        Err(StoreError::Refused(Refused::UnknownTrackId { .. })) => return Vec::new(),
+        Err(e) => panic!("relations: {e:?}"),
+    };
+    let mut items = r.events.items(related_id(), None).map(|i| i.items).unwrap_or_default();
+    if let Some((first, open)) = r.events.unsealed(related_id()) {
+        open.items(first, None, &mut items);
+    }
+    items
+        .into_iter()
+        .map(|i| {
+            let o = Placed::Run(i.ordinal);
+            let v = (rel.value(o, PARENT).expect("parent"), rel.value(o, KEY).expect("key"));
+            (i, v.0.expect("held"), v.1.expect("held"))
+        })
+        .collect()
+}
+
+#[test]
+fn values_survive_a_crash_at_every_block_boundary() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = options(8, 0);
+    o.cut.chunks = 0;
+    o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
+    let (dir, want) = stopped(root.path(), o.clone(), &clock, 30);
+    assert_eq!(read_values(&dir), want, "the log holds every item with its values");
+    let piece = eventfull_store::layout::piece_files(&dir.events())
+        .expect("pieces")
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "partial"))
+        .expect("an unfinished piece");
+    let bytes = std::fs::read(&piece).expect("piece");
+    let mut ends = vec![0];
+    while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
+        let Ok(len) = ww_tape::block_len(rest) else { break };
+        let end = ends.last().expect("one") + len;
+        if end > bytes.len() {
+            break;
+        }
+        ends.push(end);
+    }
+    assert!(ends.len() > 10, "a piece of many blocks");
+    for &end in &ends {
+        for cut in [end, end + 5] {
+            if cut > bytes.len() {
+                continue;
+            }
+            let scratch = tempfile::tempdir().expect("scratch");
+            let copy = eventfull_store::RunDir::new(scratch.path(), dir.id());
+            crate::recover::copy_dir(dir.path(), copy.path());
+            let name = piece.file_name().expect("a name");
+            std::fs::write(copy.events().join(name), &bytes[..cut]).expect("cut");
+            let before = read_values(&copy);
+            assert_eq!(before[..], want[..before.len()], "a prefix of what was written, values too, at {cut}");
+            match RunWriter::recover(scratch.path(), dir.id(), &o) {
+                Ok(_) => {}
+                Err(StoreError::Runs(eventfull_store::RunRefused::Unreadable { .. })) => {
+                    assert!(before.is_empty(), "cut in the first describe set");
+                    continue;
+                }
+                Err(e) => panic!("recover at {cut}: {e:?}"),
+            }
+            let after = read_values(&copy);
+            assert_eq!(after, before, "recovered at {cut}: every item a reader took, values as written");
+        }
+    }
+}
+
+#[test]
+fn a_follower_reads_the_values_of_logged_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = options(100, 0);
+    o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
+    let (w, mut h) = related_writer(root.path(), 36, o);
+    for i in 0..5i64 {
+        h.push_related(Tick(i), Tick(i), 0, b"x", &[i as u64, 40 + i as u64]).expect("push");
+    }
+    clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+    w.tick().expect("tick");
+    let mut f = RunFollower::new(w.dir(), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    f.refresh().expect("refresh");
+    let snap = f.snapshot();
+    let cache = cache();
+    let rel = Relations::of_snapshot(&snap, &related_def(), &cache).expect("relations");
+    assert_eq!(rel.value(Placed::Run(3), KEY).expect("key"), Some(43));
+    assert_eq!(rel.children(2).expect("children").items, [2]);
+    drop(h);
+    w.finish().expect("finish");
+}
+
+#[test]
+fn a_reader_beside_the_writer_sees_lookups_equal_to_the_items_pushed_so_far() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut h) = related_writer(root.path(), 37, options(4, 3));
+    let live = w.live();
+    let (to_reader, steps) = std::sync::mpsc::sync_channel::<Vec<Pushed>>(0);
+    let (to_writer, acks) = std::sync::mpsc::sync_channel::<Result<(), String>>(0);
+    let reader = std::thread::spawn(move || {
+        let cache = cache();
+        while let Ok(model) = steps.recv() {
+            let checked = check_snapshot(&live.snapshot(), &model, &[(0, 3), (5, 0), (9, 40)], &cache).map_err(|e| e.to_string());
+            to_writer.send(checked).expect("the writer waits");
+        }
+    });
+    let mut model = Vec::new();
+    // in order, out of order within the window, late, and through seals: the reader checks between every step
+    let starts = [10i64, 30, 20, 40, 41, 15, 60, 55, 70, 5, 80, 90, 85, 100, 2];
+    for (i, s) in starts.iter().enumerate() {
+        let p = Pushed {
+            start: *s,
+            parent: parent_of(*s),
+            key: (i % 3) as u64,
+            id: i as u32,
+        };
+        h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key])
+            .expect("push");
+        model.push(p);
+        to_reader.send(model.clone()).expect("the reader runs");
+        acks.recv().expect("an answer").unwrap_or_else(|e| panic!("after {s}: {e}"));
+    }
+    drop(to_reader);
+    reader.join().expect("the reader ends");
+    drop(h);
+    w.finish().expect("finish");
+}
+
+#[test]
+fn a_scan_past_its_max_is_refused_not_answered_in_part() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut h) = related_writer(root.path(), 38, options(1, 0));
+    let n = eventfull_store::RELATION_SCAN_CHUNKS_MAX as i64 + 1;
+    for i in 0..n {
+        h.push_related(Tick(i), Tick(i), 0, b"", &[0, 1]).expect("push");
+    }
+    let cache = cache();
+    let snap = w.live().snapshot();
+    let rel = Relations::of_snapshot(&snap, &related_def(), &cache).expect("relations");
+    let max = eventfull_store::RELATION_SCAN_CHUNKS_MAX;
+    assert_eq!(
+        refused(rel.find(KEY, 1, 1)),
+        Refused::ScanAboveMax { chunks: max + 1, max },
+        "the key has no order to search by"
+    );
+    assert_eq!(rel.find(PARENT, 0, 0).expect("searched").items.len(), n as usize, "a monotone relation is searched");
+    assert_eq!(refused(rel.find(CONTEXT, 0, 0)), Refused::NoRelationValues { track: 1, relation: CONTEXT });
+    drop(h);
+    w.finish().expect("finish");
+}

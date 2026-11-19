@@ -35,6 +35,7 @@ use crate::read::{
     Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, state_items, state_part, take_records, take_state,
     unowned_after,
 };
+use crate::relations::StoredValues;
 use crate::sources::OpenFiles;
 use crate::verdicts::VerdictTable;
 use crate::write::EVENTS_CHAIN;
@@ -301,7 +302,10 @@ impl RunFollower {
             // item's ordinal is provisional, as the follower knows no window
             let open = match state_items(&self.described, &self.records, &self.lost_states, id) {
                 Some(items) => Arc::new(state_part(items).0),
-                None => self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
+                None => self
+                    .log
+                    .open(number, kind, StoredValues::of(def).len())
+                    .map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
             };
             let sealed = followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone());
             let tail = unowned_after(&self.damage, &self.attributed, TrackSnapshot::last_place(&sealed));
@@ -357,6 +361,8 @@ fn take_chunk(
             first_tick: e.first_tick,
             last_tick: e.last_tick,
             latest_end: e.latest_end,
+            range: e.range,
+            relation_break: e.relation_break,
         },
         None,
     );

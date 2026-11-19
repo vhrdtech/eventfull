@@ -684,9 +684,15 @@ the storage.
 - ✅ **CORE-55 last-at-or-before**: a cheap query for the last event of a track at or before a time. It feeds the
   value-at-cursor readout (TRK-2), replay (IX-15) and every "state at time T" view of an app (Foxglove "message
   latching", rerun). *expected* `EventReads::last_at_or_before` (CORE-77).
-- 📋 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
+- 🚧 **CORE-53 parent-child-events**: an event can have a parent and sub-spans: transaction > frame > field > bit, a
   defmt span and its log lines, the address / data / ack parts of one I2C transfer with their own times. Drawn by
-  TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected*
+  TRK-8 (Ellisys, Total Phase, Tracy, PulseView decoder stacks). *expected* Store side (R3-2 of the relations
+  design): `EventsWriter::push_related` gives one u64 per relation with stored values (`push` is refused on such a
+  track); a relation that never decreases is checked against both neighbours at the item's place; values ride in
+  the live log and in relation columns (`events.rs`, `live.rs`, `livelog.rs`, `relations.rs`). Lookups by value
+  (`read/relations.rs`: `Relations::find`, `children`, `parent_item`, `value`, `enclosing`) cover the run and its
+  backfill run, search a monotone relation per stretch between breaks and scan the rest up to
+  `RELATION_SCAN_CHUNKS_MAX` chunks. Next: accepting breaks at recovery, `context_at` on relations.
 - 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
   ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
   Compass arrows; Tracy users have asked for it since #149). *differentiator*

@@ -20,7 +20,7 @@ use std::sync::{Arc, OnceLock};
 use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::{Payloads, PayloadsError};
-use ww_tape::times::{EventTimes, TimesError};
+use ww_tape::times::{EventTimes, RelationColumn, StoredRelations, TimesError};
 use ww_tape::{Block, ChunkHead};
 
 use super::group_sums::ChunkSums;
@@ -133,6 +133,8 @@ impl BlockSums {
 
 /// The columns of a chunk block, parsed over its bytes.
 struct Columns<'b> {
+    /// The chunk itself, for columns read on demand (relation values)
+    chunk: ww_tape::Chunk<'b>,
     head: ChunkHead,
     times: Result<EventTimes<'b>, TimesError>,
     /// None when the chunk has no payload columns: every payload is empty
@@ -273,6 +275,20 @@ impl ParsedChunk {
         self.views().columns.as_ref().and_then(|c| c.samples)
     }
 
+    /// The values of relation `relation` (its place in the track's relations) of a track keeping `stored`, read in
+    /// place, salvaged in a block a salvage took; None inside when the chunk has no such column, None for a block that
+    /// is not a chunk.
+    pub(crate) fn relation(&self, stored: StoredRelations, relation: u16) -> Option<Result<Option<RelationColumn<'_>>, TimesError>> {
+        let v = self.views();
+        v.columns.as_ref().map(|c| {
+            if v.intact {
+                RelationColumn::read(&c.chunk, stored, relation)
+            } else {
+                RelationColumn::salvage(&c.chunk, stored, relation)
+            }
+        })
+    }
+
     /// The payload columns (None inside: the chunk has none); None for a block that is not a chunk.
     pub(crate) fn payloads(&self) -> Option<Result<Option<&Payloads<'_>>, PayloadsError>> {
         self.views().columns.as_ref().map(|c| c.payloads.as_ref().map(Option::as_ref).map_err(|e| *e))
@@ -285,6 +301,7 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
     let columns = block.chunk().map(|chunk| {
         let lz4_bytes = lz4_bytes(&chunk);
         Columns {
+            chunk,
             head: chunk.head(),
             times: if intact {
                 EventTimes::read(&chunk)

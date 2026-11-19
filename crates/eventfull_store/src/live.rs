@@ -20,7 +20,7 @@ use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
-use crate::error::{StoreError, fs_err, io};
+use crate::error::{ItemRule, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
@@ -31,6 +31,7 @@ use crate::read::{
     Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk, ordered_prefix,
     overlaps, read_items,
 };
+use crate::relations::StoredValues;
 use crate::sources::{OpenFiles, PieceFile};
 use crate::verdicts::{Cell, TrackVerdicts, VerdictCell, VerdictTable};
 
@@ -75,6 +76,12 @@ pub struct ChunkLoc {
     pub first_tick: i64,
     pub last_tick: i64,
     pub latest_end: i64,
+    /// The smallest and the largest value of the track's range relation in the chunk, as its index entry says; None
+    /// for a track without one
+    pub range: Option<(u64, u64)>,
+    /// A relation that never decreases starts again in this chunk: its values may lie below the chunk's before it
+    /// (an accepted break, ww_tape's `IndexEntry::relation_break`)
+    pub relation_break: bool,
 }
 
 impl ChunkLoc {
@@ -300,6 +307,8 @@ pub struct OpenChunk {
     pub flags: Vec<u32>,
     pub lengths: Vec<u32>,
     pub payload: Vec<u8>,
+    /// Per relation whose items carry values, in definition order, a value per item: none for a track without
+    pub relations: Vec<Vec<u64>>,
 }
 
 impl OpenChunk {
@@ -321,9 +330,26 @@ impl OpenChunk {
         })
     }
 
-    /// Insert an item after every item that starts at or before it; returns its index.
-    pub(crate) fn insert(&mut self, start: i64, end: i64, flags: u32, payload: &[u8]) -> usize {
-        let at = self.starts.partition_point(|s| *s <= start);
+    /// Where an item starting at `start` goes: after every item that starts at or before it.
+    pub(crate) fn place(&self, start: i64) -> usize {
+        self.starts.partition_point(|s| *s <= start)
+    }
+
+    /// Insert an item, with a value per relation whose items carry values, after every item that starts at or before
+    /// it; returns its index.
+    ///
+    /// # Panics
+    ///
+    /// When `values` holds another count than the values each item here carries.
+    pub(crate) fn insert(&mut self, (start, end, flags, payload): (i64, i64, u32, &[u8]), values: &[u64]) -> usize {
+        let at = self.place(start);
+        if self.relations.is_empty() && self.starts.is_empty() {
+            self.relations = vec![Vec::new(); values.len()];
+        }
+        assert_eq!(self.relations.len(), values.len(), "an item carries a value per relation of its track");
+        for (column, v) in self.relations.iter_mut().zip(values) {
+            column.insert(at, *v);
+        }
         if at == self.starts.len() {
             self.starts.push(start);
             self.ends.push(end);
@@ -351,6 +377,7 @@ impl OpenChunk {
             flags: self.flags.get(..n).expect("n is within the items").to_vec(),
             lengths,
             payload: self.payload.get(..bytes).expect("lengths add up to the payload bytes").to_vec(),
+            relations: self.relations.iter().map(|c| c.get(..n).expect("n is within the items").to_vec()).collect(),
         }
     }
 
@@ -365,6 +392,9 @@ impl OpenChunk {
         self.flags.truncate(n);
         self.lengths.truncate(n);
         self.payload.truncate(self.payload.len() - dropped);
+        for c in &mut self.relations {
+            c.truncate(n);
+        }
     }
 
     /// Append the items of `other` from its item `from` on: O(items appended).
@@ -378,6 +408,12 @@ impl OpenChunk {
         let tail = other.payload.len() - bytes;
         self.payload
             .extend_from_slice(other.payload.get(tail..).expect("lengths add up to the payload bytes"));
+        if self.relations.is_empty() {
+            self.relations = vec![Vec::new(); other.relations.len()];
+        }
+        for (c, o) in self.relations.iter_mut().zip(&other.relations) {
+            c.extend_from_slice(o.get(from..).unwrap_or_default());
+        }
     }
 
     /// Drop the first `n` items.
@@ -387,6 +423,9 @@ impl OpenChunk {
         self.ends.drain(..n);
         self.flags.drain(..n);
         self.payload.drain(..bytes);
+        for c in &mut self.relations {
+            c.drain(..n);
+        }
     }
 
     /// The items overlapping `range` (all for None), numbered from `first_ordinal`.
@@ -457,6 +496,9 @@ struct TrackState {
     front_bytes: usize,
     /// Items that came late and went to the backfill run, over the run's life
     late: u64,
+    /// The newest sealed item's value of each relation whose items carry values: what a push before every open item
+    /// is checked against; empty before the first seal
+    sealed_last: Vec<u64>,
 }
 
 /// [TrackState::seqs] of an item in the files before it is open.
@@ -483,6 +525,7 @@ impl TrackState {
             durable_cap: None,
             front_bytes: 0,
             late: 0,
+            sealed_last: Vec::new(),
         }
     }
 
@@ -561,6 +604,8 @@ pub struct LiveTrack {
     pub clock: Option<ClockKey>,
     kind: EventsDef,
     rules: TrackRules,
+    /// The relations its items carry values of
+    stored: StoredValues,
     state: Mutex<TrackState>,
     /// Its run's hub, raised after each change
     notify: Arc<Notify>,
@@ -612,16 +657,19 @@ impl LiveTrack {
         self.state.lock().expect("a writer that panicked holding a track leaves it in no state to trust")
     }
 
-    /// Insert an item into the open chunk, after every item that starts at or before it; what it left. With the live
-    /// log, an item of a logged track goes to it in the same critical section, so a reader of the log sees it once.
-    pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), log: Option<&LogAt<'_>>) -> Result<Inserted, StoreError> {
-        let (start, end, flags, payload) = item;
+    /// Insert an item into the open chunk with its relation values (one per relation whose items carry values), after
+    /// every item that starts at or before it; what it left. A value of a relation that never decreases is checked
+    /// against the item before its place and the item after it first. With the live log, an item of a logged track
+    /// goes to it in the same critical section, so a reader of the log sees it once.
+    pub(crate) fn insert(&self, item: (i64, i64, u32, &[u8]), values: &[u64], log: Option<&LogAt<'_>>) -> Result<Inserted, StoreError> {
+        let (start, _, _, payload) = item;
         let mut s = self.lock();
+        self.check_values(&s, start, values)?;
         let rules = self.rules;
         let mut seq = if rules.puts { IN_FILES } else { NOT_LOGGED };
         if let Some(log) = log {
             if s.logged {
-                let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item)?;
+                let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item, values)?;
                 seq = log.lock().push(p);
             }
             if s.open.is_empty() {
@@ -629,7 +677,7 @@ impl LiveTrack {
             }
         }
         let (front, finals) = (rules.front(&s.open), rules.final_open(&s.open));
-        let at = s.open.insert(start, end, flags, payload);
+        let at = s.open.insert(item, values);
         debug_assert!(at >= finals, "an item never goes in before a final one");
         s.seqs.insert(at, seq);
         let now_front = rules.front(&s.open);
@@ -657,6 +705,38 @@ impl LiveTrack {
         drop(s);
         self.notify.raise();
         Ok(Inserted { len, final_last, front_bytes })
+    }
+
+    /// Whether `values`, of an item starting at `start`, are one per relation whose items carry values, and each
+    /// of a relation that never decreases lies between the values of the items around the item's place: the item
+    /// before it, open or the newest sealed, and the open item after it.
+    fn check_values(&self, s: &TrackState, start: i64, values: &[u64]) -> Result<(), StoreError> {
+        let track = self.def.number.0;
+        if values.len() != self.stored.len() {
+            let why = ItemRule::RelationValues { want: self.stored.len(), given: values.len() };
+            return Err(StoreError::Refused(Refused::BadItem { track, why }));
+        }
+        let at = s.open.place(start);
+        for (k, (r, v)) in self.stored.0.iter().zip(values).enumerate() {
+            if !r.monotone {
+                continue;
+            }
+            let column = s.open.relations.get(k);
+            let before = match at.checked_sub(1) {
+                Some(i) => column.and_then(|c| c.get(i)),
+                None => s.sealed_last.get(k),
+            };
+            let after = column.and_then(|c| c.get(at));
+            let neighbour = match (before, after) {
+                (Some(b), _) if v < b => *b,
+                (_, Some(a)) if v > a => *a,
+                _ => continue,
+            };
+            let item = s.drained + at as u64;
+            let why = ItemRule::RelationDecrease { relation: r.index, item, value: *v, neighbour };
+            return Err(StoreError::Refused(Refused::BadItem { track, why }));
+        }
+        Ok(())
     }
 
     /// Items that came late and went to the backfill run, over the run's life.
@@ -750,6 +830,9 @@ impl LiveTrack {
         s.sealing = 0;
         let front = self.rules.front(&s.open);
         let bytes: usize = s.open.lengths.get(..n).expect("n is within the items").iter().map(|l| *l as usize).sum();
+        if let Some(last) = n.checked_sub(1) {
+            s.sealed_last = s.open.relations.iter().map(|c| *c.get(last).expect("n is within the items")).collect();
+        }
         s.open.drain_front(n);
         s.seqs.drain(..n);
         s.durable = s.durable.saturating_sub(n);
@@ -1069,6 +1152,7 @@ impl LiveRun {
         rules: TrackRules,
     ) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
+            stored: StoredValues::of(&def),
             def,
             id,
             clock,
@@ -1365,6 +1449,8 @@ mod tests {
             first_tick,
             last_tick: first_tick,
             latest_end,
+            range: None,
+            relation_break: false,
         }
     }
 
@@ -1403,7 +1489,7 @@ mod tests {
         let (_run, t) = one_track();
         let push = |from: i64, to: i64| {
             for s in from..to {
-                t.insert((s, s, 0, &s.to_le_bytes()), None).expect("insert");
+                t.insert((s, s, 0, &s.to_le_bytes()), &[], None).expect("insert");
             }
         };
         push(0, 1000);
@@ -1420,7 +1506,7 @@ mod tests {
         assert_eq!(copied(&t), 2050, "the copy is held: a new whole copy");
         drop((held, held2));
         // an item placed early in the open chunk: copied from there on
-        t.insert((500, 500, 0, b"early"), None).expect("insert");
+        t.insert((500, 500, 0, b"early"), &[], None).expect("insert");
         let snap = t.snapshot();
         assert_eq!(copied(&t), 2050 + 530, "from its place, 501, on");
         assert_eq!(*snap.open, t.with_open(OpenChunk::clone));
@@ -1448,7 +1534,7 @@ mod tests {
                 match op {
                     0 | 1 => {
                         let start = floor + x;
-                        t.insert((start, start, n as u32, &vec![x as u8; n]), None).expect("insert");
+                        t.insert((start, start, n as u32, &vec![x as u8; n]), &[], None).expect("insert");
                     }
                     2 => {
                         let n = n.min(t.with_open(OpenChunk::len));
@@ -1511,7 +1597,7 @@ mod tests {
             written: run.log_written(),
         };
         for s in [10, 20, 30] {
-            t.insert((s, s, 0, &[]), Some(&at(0))).expect("insert");
+            t.insert((s, s, 0, &[]), &[], Some(&at(0))).expect("insert");
         }
         // two items taken out to be sealed; the track turns slow before they leave the open chunk
         let batch = t.take_front(2);
@@ -1547,7 +1633,7 @@ mod tests {
         };
         t.log_from_start(&at(0)).expect("log on");
         for s in [10, 20, 30, 40, 50] {
-            t.insert((s, s, 0, &[]), Some(&at(0))).expect("insert");
+            t.insert((s, s, 0, &[]), &[], Some(&at(0))).expect("insert");
         }
         // the log is written: every item is durable
         let pushed = log.lock().expect("log").pushed();
@@ -1561,7 +1647,7 @@ mod tests {
         t.check_fast(&at(10), 5).expect("fast");
         assert!(!t.lock().logged, "switched off");
         assert_eq!(t.snapshot().durable_items(), 5, "after the switch");
-        t.insert((60, 60, 0, &[]), Some(&at(10))).expect("insert");
+        t.insert((60, 60, 0, &[]), &[], Some(&at(10))).expect("insert");
         assert_eq!(t.snapshot().durable_items(), 5, "an item after the switch is not logged");
         let batch = t.take_front(5);
         assert_eq!(batch.len(), 5);
