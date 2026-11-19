@@ -264,52 +264,6 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
     Ok((out, rest))
 }
 
-/// A series row through egui with each envelope's columns as one mesh of quads on pixel edges, as egui rounds a
-/// vertical segment, instead of a stroked segment each; the mean lines and the rest as the painter's. Paints the
-/// zero lines, the bands and the means, and answers the row left for the painter.
-pub(crate) fn series_mesh(p: &egui::Painter, body: Rect, theme: &Theme, row: &SeriesRow) -> SeriesRow {
-    use egui::{Mesh, Shape, Stroke};
-    let p = p.with_clip_rect(body.intersect(p.clip_rect()));
-    let colour = |c: usize| theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2);
-    for l in &row.lanes {
-        if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
-            let (a, b) = (pt(body, 0.0, zero.across as f32), pt(body, f64::from(body.width()), zero.across as f32));
-            p.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, theme.colors.grid), DASH_PX, DASH_GAP_PX));
-        }
-    }
-    let shared = row.lanes.iter().any(|l| l.channels.len() > 1);
-    let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
-    for e in &row.envelopes {
-        let lane = row
-            .lanes
-            .get(e.lane)
-            .map_or(body, |l| span_rect(body, 0.0, f64::from(body.width()), l.across0 as f32, l.across1 as f32));
-        let lp = p.with_clip_rect(lane.intersect(p.clip_rect()));
-        let (c, band) = (colour(e.channel), colour(e.channel).gamma_multiply(alpha));
-        let mut m = Mesh::default();
-        m.reserve_vertices(4 * e.columns.len());
-        m.reserve_triangles(2 * e.columns.len());
-        let mut mean = Vec::with_capacity(e.columns.len());
-        let across = |v: f64| e.map.across(v);
-        for col in &e.columns {
-            let (a, b) = (across(col.min) as f32, across(col.max) as f32);
-            let (lo, hi) = (a.min(b).min((a + b) / 2.0 - 0.5), a.max(b).max((a + b) / 2.0 + 0.5));
-            let x = rpc(body.left() + col.along as f32);
-            let (y0, y1) = (rpc(body.top() + lo + 0.25) - 0.5, rpc(body.top() + hi - 0.25) + 0.5);
-            m.add_colored_rect(Rect::from_min_max(pos2(x - 0.5, y0), pos2(x + 0.5, y1)), band);
-            mean.push(pt(body, col.along, across(col.mean) as f32));
-        }
-        lp.add(Shape::mesh(m));
-        lp.add(Shape::line(mean, Stroke::new(MEAN_PX, c)));
-    }
-    let mut rest = row.clone();
-    rest.envelopes.clear();
-    for l in &mut rest.lanes {
-        l.ticks.retain(|t| t.text != "0");
-    }
-    rest
-}
-
 /// The stroke and fill of `m`, as the event painter's.
 fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
     match (m.severity, m.category) {

@@ -46,8 +46,6 @@ const FONT_FRAMES_MAX: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
     Egui,
-    /// egui with a series envelope's columns as one mesh, no stroked segments; event rows as [Path::Egui].
-    EguiMesh,
     Direct,
 }
 
@@ -56,7 +54,7 @@ pub(crate) enum Path {
 struct Cost {
     /// egui's frame with the painters, instances built inside it, ms.
     build_ms: f64,
-    /// Of it, the direct path's instances or the mesh path's envelopes alone, ms.
+    /// Of it, the direct path's instances alone, ms.
     instances_ms: f64,
     tessellate_ms: f64,
     /// Texture and buffer uploads, the render pass encoded and submitted, ms.
@@ -116,15 +114,6 @@ impl Bench {
             for (body, laid) in &scene.rows {
                 match path {
                     Path::Egui => paint(&p, *body, theme, laid),
-                    Path::EguiMesh => match laid {
-                        Laid::Series(row) => {
-                            let t = Instant::now();
-                            let rest = build::series_mesh(&p, *body, theme, row);
-                            instances_s += t.elapsed().as_secs_f64();
-                            paint(&p, *body, theme, &Laid::Series(rest));
-                        }
-                        Laid::Events(_) => paint(&p, *body, theme, laid),
-                    },
                     Path::Direct => {
                         let t = Instant::now();
                         let made = match laid {
@@ -328,11 +317,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     for kind in [Kind::Series, Kind::Events] {
         for n in ROWS {
             let scene = b.layouts.scene(kind, n);
-            let paths: &[Path] = match kind {
-                Kind::Series => &[Path::Egui, Path::EguiMesh, Path::Direct],
-                Kind::Events => &[Path::Egui, Path::Direct],
-            };
-            for &path in paths {
+            for path in [Path::Egui, Path::Direct] {
                 let c = b.case(&scene, path, frames)?;
                 let gpu = c.gpu_ms.map_or_else(|| "      -".to_owned(), ms);
                 let inst = if path != Path::Egui {
@@ -361,11 +346,8 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
         let scene = b.layouts.scene(kind, 10);
         let a = b.picture(&scene, Path::Egui)?;
         let d = b.picture(&scene, Path::Direct)?;
-        let m = b.picture(&scene, Path::EguiMesh)?;
-        for (path, px) in [(Path::Direct, &d), (Path::EguiMesh, &m)] {
-            let diff = diff(&a, px);
-            println!("  {kind:?} {path:?}: {} {:.3} {:.4} %", diff.max, diff.mean, diff.loud_share * 100.0);
-        }
+        let diff = diff(&a, &d);
+        println!("  {kind:?}: {} {:.3} {:.4} %", diff.max, diff.mean, diff.loud_share * 100.0);
         if let Some(dir) = save {
             for (name, px) in [("egui", &a), ("direct", &d)] {
                 let path = dir.join(format!("gpu-rows-{kind:?}-{name}.ppm").to_lowercase());
@@ -411,11 +393,9 @@ mod tests {
 
     #[test]
     fn both_paths_draw_the_same_series_rows() {
-        for path in [Path::Direct, Path::EguiMesh] {
-            let d = compare(Pick::Any, Kind::Series, 10, path).expect("both pictures");
-            assert!(d.mean <= SERIES_MEAN_MAX, "{path:?}: {d:?}");
-            assert!(d.loud_share <= SERIES_LOUD_MAX, "{path:?}: {d:?}");
-        }
+        let d = compare(Pick::Any, Kind::Series, 10, Path::Direct).expect("both pictures");
+        assert!(d.mean <= SERIES_MEAN_MAX, "{d:?}");
+        assert!(d.loud_share <= SERIES_LOUD_MAX, "{d:?}");
     }
 
     #[test]

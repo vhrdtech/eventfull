@@ -1036,7 +1036,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   50 and 478 ms through egui's shapes, 1.5, 16 and 129 ms as a mesh, 0.33, 1.3 and 13 ms direct; event rows 0.19,
   0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_rows::tests` hold the pictures together: at most 1 % of pixels apart
   for series, 0.5 % for events. Numbers, llvmpipe and the recommendation: tpm
-  `prj/P2555-eventfull/design/wgpu-rows.md`.
+  `prj/P2555-eventfull/design/wgpu-rows.md`. The mesh path became the series painter (TL-71) and left the bench.
 - ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
   them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a row's 3.6 ms of shapes.
   `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a row (`gpu-rows`).

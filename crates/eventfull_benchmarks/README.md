@@ -118,16 +118,17 @@ nodes), cold 15 to 17 ms. A cold read decodes every node of the 2 KB summary blo
 2.5 µs a block: its cost follows the blocks, not the columns.
 
 `gpu-rows [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 rows of each kind headless into one
-offscreen target through egui's wgpu renderer, three ways: the painters' egui shapes (`Egui`), egui with each
-series envelope's columns as one mesh (`EguiMesh`), and wgpu directly in an egui paint callback (`Direct`,
+offscreen target through egui's wgpu renderer, two ways: the painters' egui shapes (`Egui`) and wgpu directly in an
+egui paint callback (`Direct`,
 `src/gpu_rows/`: envelope columns as (along, min, max, mean) instances mapped in the shader, event glyphs as
 rect, segment, diamond and hatch instances with their antialiasing in `rows.wgsl`; texts stay with egui). Series rows
 are frame 4's phase currents zoomed out (about 10 500 columns a row), event rows frame 2's glyph board and zooms.
-A line per case: CPU time of egui's frame with the painters, of the instances or mesh alone, of tessellation, of
+A line per case: CPU time of egui's frame with the painters, of the instances alone, of tessellation, of
 upload and encoding, GPU time of the render pass from timestamps, the frame until the GPU finished, bytes written to
-the GPU and draw calls; then how far each path's picture is from egui's. `--software` takes a CPU adapter (lavapipe,
+the GPU and draw calls; then how far the direct path's picture is from egui's. `--software` takes a CPU adapter (lavapipe,
 or llvmpipe through GL with `LIBGL_ALWAYS_SOFTWARE=1`), `--any` the tests' pick. On a Radeon 890M (RADV), 19 Nov
-2026, median ms of a frame:
+2026, median ms of a frame, before TL-67 and TL-71; the mesh column was egui with each envelope's columns as one
+mesh, which the series painter now is (TL-71):
 
 | Rows | Series egui | Series mesh | Series direct | Events egui | Events direct |
 |---|---|---|---|---|---|
