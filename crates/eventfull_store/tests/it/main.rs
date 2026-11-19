@@ -11,6 +11,7 @@ mod explain;
 mod fixed_rate;
 mod follow;
 mod handles;
+mod input;
 mod live;
 mod livelog;
 mod procs;

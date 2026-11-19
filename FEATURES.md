@@ -465,6 +465,19 @@ the note says so.
   notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/round_trip.rs`
   (`input_checkpoints`, `a_run_record_reads_across_its_aliases`). Next: R3 in eventfull_store (W per track,
   `stable_items`, relation values and breaks, range-index search, lineage track and checkpoints, late notices).
+- 🚧 **CORE-87 input-lineage**: a producer reads its inputs through its run's writer and the run keeps their lineage
+  as it goes (R3-3, relations-format.md *Lineage as the decoder goes*). `RunWriter::open_input` gives an
+  `InputReader`: the source's items by ordinal up to its final items, past them only with
+  `InputOptions::past_stable`, which a run whose relation values point into that source is refused
+  (`InputRefused::PastStable`, either order). `RunOptions::lineage` (on by default): the store-owned events track
+  `LINEAGE_TRACK` gets an `InputCheckpoint` per input with something new at every piece cut, after
+  `checkpoint_chunks` source chunks (64), after `checkpoint_interval` of the writer's clock (10 s) and at the finish:
+  whole chunks `first..end` one range after the other, their range hash folded by `TapeReader::range_hash` from the
+  unit hashes the source's index states, written only when no bytes were skipped and every piece had its head;
+  `OpenRead` and the late items counted for a reader past the final items. Code: `crates/eventfull_store/src/input.rs`,
+  `write.rs` (`Core::write_checkpoints`). Tested: `tests/it/input.rs`. The fold reopens each source piece per read
+  (ww_tape's `Placed` gives no unit hash yet). Next: verification (stated against proven), the reverse lineage map,
+  aliases (R3-3b).
 - 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
   test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
   (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix

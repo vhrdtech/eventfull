@@ -60,6 +60,7 @@ use crate::chain::{Chain, FinishedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError, io};
 use crate::events::{EventTrack, EventsWriter};
+use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::layout::RunDir;
 use crate::live::{LiveRun, LogAt, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
@@ -115,6 +116,10 @@ pub struct RunOptions {
     pub own_chain_bytes_per_s: u64,
     /// Most series with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
+    /// Keep the run's lineage: a checkpoint of each input in the store-owned track
+    /// [LINEAGE_TRACK](crate::input::LINEAGE_TRACK), see [input](crate::input). None writes no lineage track: what the
+    /// run read is then not known.
+    pub lineage: Option<LineageOptions>,
 }
 
 impl RunOptions {
@@ -133,6 +138,7 @@ impl RunOptions {
             live_log: None,
             own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
+            lineage: Some(LineageOptions::deterministic()),
         }
     }
 
@@ -142,6 +148,7 @@ impl RunOptions {
         RunOptions {
             nonce: unique_nonce(),
             live_log: Some(LiveLog::default()),
+            lineage: Some(LineageOptions::live()),
             ..Self::deterministic()
         }
     }
@@ -254,6 +261,14 @@ pub(crate) struct Core {
     pub own_chains: u32,
     /// The item in force of each state events track, by number, as (tick, payload): put again in each new piece
     pub states: BTreeMap<u32, (i64, Vec<u8>)>,
+    /// The inputs opened, in order
+    pub inputs: Vec<Arc<Mutex<crate::input::InputState>>>,
+    /// The lineage track, from the first input opened with the lineage kept
+    pub lineage: Option<crate::input::LineageCore>,
+    /// The run's own lineage track is being added: its number and its clock's key are the store's
+    pub adding_lineage: bool,
+    /// The run record each track's relation values point into, by track number
+    pub targets: Vec<(u32, [u8; crate::read::TARGET_RUN_LEN])>,
 }
 
 impl Core {
@@ -301,6 +316,16 @@ impl Core {
         self.flush_describe()
     }
 
+    /// Write a checkpoint of every input with something new, into the lineage track: room for them made by the caller.
+    pub(crate) fn write_checkpoints(&mut self) -> Result<(), StoreError> {
+        let Some(mut lineage) = self.lineage.take() else { return Ok(()) };
+        let inputs = std::mem::take(&mut self.inputs);
+        let written = lineage.write(self, &inputs);
+        self.inputs = inputs;
+        self.lineage = Some(lineage);
+        written
+    }
+
     /// End every item tree and the summaries of every shared series in the current piece.
     fn end_summaries(&mut self) -> Result<(), StoreError> {
         let mut out = self.chain.out()?;
@@ -319,6 +344,8 @@ impl Core {
     /// End the shared chain's current piece and start the next with the run's typed items, its summaries started
     /// again.
     pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
+        // the piece ends with the lineage of what it holds
+        self.write_checkpoints()?;
         self.end_summaries()?;
         self.chain.cut()?;
         self.chain.sync(&self.describe)?;
@@ -473,6 +500,16 @@ impl Shared {
         Ok(())
     }
 
+    /// Write a checkpoint of every input with something new, the piece cut first when due.
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        let mut core = self.core();
+        if core.lineage.is_none() {
+            return Ok(());
+        }
+        core.before_chunk(self, LINEAGE_TRACK)?;
+        core.write_checkpoints()
+    }
+
     /// Track `number`'s writer goes back to the run.
     pub fn park(&self, number: u32, t: Parked) {
         *lock_slot(&self.slot(number)) = Some(t);
@@ -512,7 +549,7 @@ impl Shared {
 
     /// Add a clock to this run and to its backfill runs; returns its number. The backfill slot is held
     /// throughout, so a backfill run made meanwhile gets the clock once.
-    fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
+    pub(crate) fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
         let slot = self.backfill.lock().expect("no panic holds the backfill slot");
         let n = {
             let mut core = self.core();
@@ -551,7 +588,7 @@ impl Shared {
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
         let core = self.core();
-        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK {
+        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK || def.number.0 == LINEAGE_TRACK {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
         core.describe.check_track(def)?;
@@ -562,10 +599,20 @@ impl Shared {
     /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
-        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK {
+        let reserved = def.number.0 == LIVE_LOG_TRACK || (def.number.0 == LINEAGE_TRACK && !core.adding_lineage);
+        if core.ids.contains(&id) || reserved {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
+        let targets: Vec<_> = crate::relations::StoredValues::of(def)
+            .0
+            .iter()
+            .filter_map(|r| def.relations.get(usize::from(r.index)).and_then(|d| d.target.as_ref()).map(|t| t.run))
+            .collect();
+        if let Some((run, track)) = crate::input::past_stable_into(&core.inputs, &targets) {
+            return Err(StoreError::Refused(Refused::Input(InputRefused::PastStable { run, track, number: def.number.0 })));
+        }
         core.describe.add_track(def, scope, note)?;
+        core.targets.extend(targets.into_iter().map(|t| (def.number.0, t)));
         core.ids.insert(id);
         self.describe_len.store(core.describe.len(), Ordering::Release);
         Ok(id)
@@ -651,7 +698,11 @@ impl Shared {
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
         let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
         if reason.is_none() {
-            let held = numbers.iter().find(|n| slots.get(n).is_none_or(|s| lock_slot(s).is_none()));
+            // the lineage track is the run's own, held by no handle
+            let held = numbers
+                .iter()
+                .filter(|n| **n != LINEAGE_TRACK)
+                .find(|n| slots.get(n).is_none_or(|s| lock_slot(s).is_none()));
             if let Some(held) = held {
                 return Err(StoreError::Refused(Refused::TrackHeld { number: *held }));
             }
@@ -679,6 +730,11 @@ impl Shared {
         core.make_room(None)?;
         if let Some(log) = self.log_at() {
             core.write_log(&log)?;
+        }
+        if core.lineage.is_some() {
+            core.make_room(Some(LINEAGE_TRACK))?;
+            core.flush_describe()?;
+            core.write_checkpoints()?;
         }
         core.end_summaries()?;
         if let Some(reason) = reason {
@@ -754,6 +810,9 @@ impl RunWriter {
         verdicts: Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         check_window(options.window)?;
+        if let Some(l) = options.lineage.as_ref() {
+            l.check()?;
+        }
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let dir = RunDir::new(root, id);
         match std::fs::create_dir(dir.path()) {
@@ -801,6 +860,10 @@ impl RunWriter {
             states: BTreeMap::new(),
             ids: BTreeSet::new(),
             own_chains: 0,
+            inputs: Vec::new(),
+            lineage: None,
+            adding_lineage: false,
+            targets: Vec::new(),
         };
         core.flush_describe()?;
         let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock), verdicts);
@@ -827,7 +890,38 @@ impl RunWriter {
     /// Add a clock; returns its number in the run's files, which [TrackDefOwned::clock] names. Refused when a
     /// clock with its key was added before. A backfill run made before gets it too.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
+        if clock.key() == LINEAGE_CLOCK {
+            return Err(StoreError::Refused(Refused::ClockTaken { key: LINEAGE_CLOCK }));
+        }
         self.shared.add_clock(clock)
+    }
+
+    /// Write a checkpoint of every input with something new now, as a cut and the finish do
+    /// ([RunOptions::lineage]); nothing without the lineage kept.
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.shared.checkpoint()
+    }
+
+    /// The source a producer opens to read this run's tracks ([Self::open_input] of its own writer).
+    pub fn input_source(&self) -> InputSource {
+        InputSource::new(self.live())
+    }
+
+    /// Open events track `track` of `source` as an input of this run, read through `cache`, as `options` say; with
+    /// the lineage kept ([RunOptions::lineage]), the run's lineage track is added with the first input.
+    ///
+    /// # Errors
+    ///
+    /// [InputRefused::InputsAboveMax] past [INPUTS_MAX](crate::input::INPUTS_MAX) inputs,
+    /// [InputRefused::PastStable] for a read past the final items of a run this run's relation values point into.
+    pub fn open_input(
+        &mut self,
+        source: &InputSource,
+        track: TrackId,
+        options: InputOptions,
+        cache: &Arc<crate::ChunkCache>,
+    ) -> Result<InputReader, StoreError> {
+        crate::input::open(&self.shared, source, track, options, cache)
     }
 
     /// Add a map between two clocks added before.

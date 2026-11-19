@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
+exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 yoke = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
@@ -28,7 +29,6 @@ eventfull_testfork = { workspace = true }
 
 [dev-dependencies]
 eventfull_datagen = { workspace = true }
-exact_units = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }

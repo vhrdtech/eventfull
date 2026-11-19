@@ -167,6 +167,8 @@ pub enum Refused {
         run: [u8; crate::read::TARGET_RUN_LEN],
         claimants: usize,
     },
+    /// An input refused, see [InputRefused](crate::input::InputRefused).
+    Input(crate::input::InputRefused),
     /// Values of relation `relation` in the chunk starting at item `first_item` were salvaged in part: a lookup by
     /// value can't vouch for them.
     SuspectValues { relation: u16, first_item: u64 },

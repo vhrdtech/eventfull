@@ -347,6 +347,11 @@ fn shared_chain(
             .filter(|t| matches!(t.kind, TrackKindOwned::Events(_)) && t.repeat.state().is_some())
             .filter_map(|t| events.records(t.number.0).last().map(|r| (t.number.0, r.clone())))
             .collect(),
+        // a recovered run reopens no input: it keeps the lineage written before the crash
+        inputs: Vec::new(),
+        lineage: None,
+        adding_lineage: false,
+        targets: Vec::new(),
     };
     if !open.is_empty() {
         // the resumed piece's item trees are not read back: the sealed items get a piece with trees of its own

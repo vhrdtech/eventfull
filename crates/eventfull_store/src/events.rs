@@ -211,6 +211,21 @@ impl EventTrack {
         Ok(())
     }
 
+    /// Write `batch`, items that never were open, as chunks now, under the shared lock `core` the caller holds: the
+    /// store's own track, written at a cut or a checkpoint. The caller made room for them.
+    pub(crate) fn write_now(&mut self, core: &mut Core, batch: &OpenChunk) -> Result<(), StoreError> {
+        let mut prepared = Vec::new();
+        self.prepare(batch, 0, batch.len(), &mut prepared)?;
+        let mut chunks = Vec::with_capacity(prepared.len());
+        for p in &prepared {
+            chunks.push(self.commit(core, batch, p)?);
+        }
+        self.live.sealed(0, chunks, None);
+        self.final_last = batch.starts.last().copied().max(self.final_last);
+        self.next_item += batch.len() as u64;
+        Ok(())
+    }
+
     /// Encode `batch` and write its chunks to the shared chain; where they are.
     fn write_front(&self, shared: &Shared, batch: &OpenChunk) -> Result<Vec<Sealed>, StoreError> {
         let mut prepared = Vec::new();
@@ -397,6 +412,11 @@ impl EventsWriter {
             return Err(e);
         }
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
+    }
+
+    /// The track, out of its handle: kept by the run itself, never parked.
+    pub(crate) fn into_track(mut self) -> Box<EventTrack> {
+        self.t.take().expect("a handle holds its track until dropped")
     }
 
     fn t(&mut self) -> &mut EventTrack {

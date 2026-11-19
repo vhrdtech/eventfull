@@ -48,6 +48,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `RunWriter::open_input` and `InputReader`: a run reads its inputs by ordinal, up to their final items by default (CORE-87).
+- `RunOptions::lineage`: an `InputCheckpoint` per input at piece cuts, every 64 source chunks, every 10 s and at the finish (CORE-87).
+
 - `EventsWriter::push_related`: one value per stored relation of the track, kept in chunks and the live log (CORE-53).
 - A monotone relation's value is refused against both neighbours at the item's place: `ItemRule::RelationDecrease`, naming the `Neighbour` (CORE-53).
 - `Relations`: lookups by relation value over a run and its backfill run, `Store::read_relations` (CORE-53).

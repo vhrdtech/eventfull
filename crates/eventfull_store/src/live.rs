@@ -54,7 +54,7 @@ pub struct PieceLoc {
 
 impl PieceLoc {
     /// The piece's file, finished or not, opened through `files`.
-    fn open(&self, files: &OpenFiles) -> Result<Arc<PieceFile>, StoreError> {
+    pub(crate) fn open(&self, files: &OpenFiles) -> Result<Arc<PieceFile>, StoreError> {
         let done = self.dir.join(ww_tape_fs::piece_name(self.seq));
         open_piece(&done, |p| files.get_fs(p))
             .map_err(fs_err)?
@@ -1366,6 +1366,11 @@ impl ChunkCache {
 
     pub fn budget_bytes(&self) -> usize {
         self.budget_bytes
+    }
+
+    /// Where the cache opens piece files.
+    pub(crate) fn files(&self) -> &Arc<OpenFiles> {
+        &self.files
     }
 
     /// Bytes held now.
