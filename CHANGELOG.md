@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.33] - 2026-11-19
+
 ### Changed
 
 - Docs: series columns keep infinities and NaN as the nodes do; `Change::Track` may come for an empty track (CORE-50).
