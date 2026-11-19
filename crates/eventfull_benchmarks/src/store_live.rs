@@ -50,6 +50,26 @@ struct Measured {
     ready_max_ns: u64,
 }
 
+/// Events track `n` of a bench run: instants of input `n` on clock 1.
+pub(crate) fn events_def(n: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        number: UNib32(n),
+        key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),
+        clock: UNib32(1),
+        dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
+        api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
+        bundle: vec![],
+        path: vec![UNib32(1)],
+        keys: vec![],
+        item: None,
+        label: "rx".into(),
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+        owner: [0; 32],
+        relations: Vec::new(),
+    }
+}
+
 fn make_run(
     dir: &std::path::Path,
     seed: u64,
@@ -76,22 +96,7 @@ fn make_run(
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
     let mut handles = Vec::new();
     for n in 1..=writers {
-        handles.push(w.add_events_track(&TrackDefOwned {
-            number: UNib32(n),
-            key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),
-            clock: UNib32(1),
-            dimensions: vec![DimensionOwned { name: "input".into(), value: format!("{n}") }],
-            api: FullVersionOwned::new("bench".into(), VersionOwned::new(1, 0, 0)),
-            bundle: vec![],
-            path: vec![UNib32(1)],
-            keys: vec![],
-            item: None,
-            label: "rx".into(),
-            repeat: ww_tape::TrackRepeat::Stream,
-            kind: TrackKindOwned::Events(EventsDef::INSTANTS),
-            owner: [0; 32],
-            relations: Vec::new(),
-        })?);
+        handles.push(w.add_events_track(&events_def(n))?);
     }
     Ok((w, handles))
 }
