@@ -12,19 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- Breaking: `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-67).
-- Breaking: `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-66).
+- Breaking: `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-73).
+- Breaking: `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-72).
 
 ### Fixed
 
-- Cut ruler, row and event texts show their full form on hover (TL-66).
-- The gallery's row pages' ruler style switch works (TL-67).
+- Cut ruler, row and event texts show their full form on hover (TL-72).
+- The gallery's row pages' ruler style switch works (TL-73).
 - An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
-- Hatched glyphs cover whole pixels, so event rows look the same on GPU and software renderers (TL-68).
+- Hatched glyphs cover whole pixels, so event rows look the same on GPU and software renderers (TL-74).
 
 ### Added
 
-- `RulerLayout::prefix_full`: the first wall label in full, what the head's prefix stands for (TL-66).
+- `RulerLayout::prefix_full`: the first wall label in full, what the head's prefix stands for (TL-72).
 - `eventfull_samples::StoredEvents`: an events run written and read through one store, its chunks unread until checked (BUILD-5).
 
 ## [0.12.38] - 2026-11-19
