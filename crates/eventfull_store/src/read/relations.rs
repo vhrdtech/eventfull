@@ -38,8 +38,8 @@ pub const PARENT: &str = "parent";
 pub const RELATION_SCAN_CHUNKS_MAX: usize = 4096;
 
 /// Bytes of chunks whose relation columns a [Relations] keeps opened for its next lookups, the least recently used
-/// dropped first.
-pub const RELATION_KEPT_BYTES_MAX: usize = 16 << 20;
+/// dropped first: the parent column of 32 M items in chunks of 4096 (2 bytes an item).
+pub const RELATION_KEPT_BYTES_MAX: usize = 64 << 20;
 
 /// A relation column opened over its chunk: checked once (every group record, the track's columns), then read.
 #[derive(yoke::Yokeable)]
@@ -48,33 +48,66 @@ struct Opened<'b>(RelationColumn<'b>);
 /// A column opened and the chunk it is read over, held together.
 type OpenedColumn = yoke::Yoke<Opened<'static>, Arc<ParsedChunk>>;
 
-/// Relation columns opened, by (chunk, relation place), with when each was last used.
-#[derive(Default)]
-struct Kept {
-    columns: BTreeMap<(usize, usize), (Arc<OpenedColumn>, u64)>,
+/// The relation columns opened in one chunk, by relation place, and when the chunk was last used.
+struct KeptChunk<C> {
+    columns: Vec<Option<Arc<C>>>,
+    used: u64,
+    bytes: usize,
+}
+
+/// Relation columns opened, by chunk; each chunk's bytes counted once, whatever number of its columns are open.
+struct Kept<C = OpenedColumn> {
+    chunks: BTreeMap<usize, KeptChunk<C>>,
+    /// Chunks by when they were last used, the least recent first.
+    by_use: BTreeMap<u64, usize>,
     bytes: usize,
     uses: u64,
 }
 
-impl Kept {
-    fn get(&mut self, at: (usize, usize)) -> Option<Arc<OpenedColumn>> {
+impl<C> Default for Kept<C> {
+    fn default() -> Self {
+        Self {
+            chunks: BTreeMap::new(),
+            by_use: BTreeMap::new(),
+            bytes: 0,
+            uses: 0,
+        }
+    }
+}
+
+impl<C> Kept<C> {
+    /// Mark chunk `i` used now.
+    fn touch(&mut self, i: usize) -> Option<&mut KeptChunk<C>> {
+        let chunk = self.chunks.get_mut(&i)?;
+        self.by_use.remove(&chunk.used);
         self.uses += 1;
-        let (col, used) = self.columns.get_mut(&at)?;
-        *used = self.uses;
-        Some(Arc::clone(col))
+        chunk.used = self.uses;
+        self.by_use.insert(self.uses, i);
+        Some(chunk)
     }
 
-    /// Keep column `at`, the least recently used ones dropped while past [RELATION_KEPT_BYTES_MAX]: O(kept) per drop.
-    fn put(&mut self, at: (usize, usize), col: Arc<OpenedColumn>) {
-        self.uses += 1;
-        self.bytes += col.backing_cart().held_bytes();
-        if let Some((old, _)) = self.columns.insert(at, (col, self.uses)) {
-            self.bytes -= old.backing_cart().held_bytes();
+    fn get(&mut self, (i, k): (usize, usize)) -> Option<Arc<C>> {
+        let col = self.chunks.get(&i)?.columns.get(k)?.as_ref().map(Arc::clone)?;
+        self.touch(i);
+        Some(col)
+    }
+
+    /// Keep column `k` of chunk `i`, whose chunk holds `bytes`; the least recently used chunks are dropped while past
+    /// [RELATION_KEPT_BYTES_MAX], O(log kept) per drop.
+    fn put(&mut self, (i, k): (usize, usize), col: Arc<C>, bytes: usize) {
+        if !self.chunks.contains_key(&i) {
+            self.bytes += bytes;
+            self.chunks.insert(i, KeptChunk { columns: Vec::new(), used: 0, bytes });
         }
-        while self.bytes > RELATION_KEPT_BYTES_MAX && self.columns.len() > 1 {
-            let oldest = *self.columns.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k).expect("more than one kept");
-            let (gone, _) = self.columns.remove(&oldest).expect("kept");
-            self.bytes -= gone.backing_cart().held_bytes();
+        let chunk = self.touch(i).expect("the chunk just kept");
+        if chunk.columns.len() <= k {
+            chunk.columns.resize_with(k + 1, || None);
+        }
+        *chunk.columns.get_mut(k).expect("resized to hold place k") = Some(col);
+        while self.bytes > RELATION_KEPT_BYTES_MAX && self.chunks.len() > 1 {
+            let (_, oldest) = self.by_use.pop_first().expect("one use per kept chunk");
+            let gone = self.chunks.remove(&oldest).expect("a used chunk is kept");
+            self.bytes -= gone.bytes;
         }
     }
 }
@@ -158,7 +191,8 @@ impl Part<'_> {
         })?;
         let opened: Arc<OpenedColumn> = Arc::new(opened);
         let r = f(&opened.get().0);
-        self.kept.lock().expect("no panic holds the kept columns").put((i, k), opened);
+        let bytes = opened.backing_cart().held_bytes();
+        self.kept.lock().expect("no panic holds the kept columns").put((i, k), opened, bytes);
         Ok(r)
     }
 
@@ -626,7 +660,9 @@ impl EventReads<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::encloses;
+    use std::sync::Arc;
+
+    use super::{Kept, RELATION_KEPT_BYTES_MAX, encloses};
 
     #[test]
     fn a_span_encloses_what_lies_inside_its_ticks() {
@@ -638,5 +674,29 @@ mod tests {
         assert!(!encloses(2, 10, 1, 5));
         assert!(encloses(4, 4, 4, 4), "an instant encloses an instant at its tick");
         assert!(!encloses(4, 4, 4, 5));
+    }
+
+    #[test]
+    fn kept_columns_drop_the_least_recently_used_chunk_counting_each_chunk_once() {
+        let mut kept = Kept::<u32>::default();
+        let third = RELATION_KEPT_BYTES_MAX / 3;
+        kept.put((0, 0), Arc::new(0), third);
+        kept.put((0, 1), Arc::new(1), third);
+        assert_eq!(kept.bytes, third, "a second column of a chunk adds no bytes");
+        kept.put((1, 0), Arc::new(10), third);
+        kept.put((2, 0), Arc::new(20), third);
+        assert_eq!(kept.get((0, 1)).as_deref(), Some(&1), "three thirds fit");
+        // chunk 1 is now the least recently used: the fourth chunk drops it, not chunk 0
+        kept.put((3, 0), Arc::new(30), third);
+        assert_eq!(kept.get((1, 0)), None, "dropped");
+        assert_eq!(kept.get((0, 0)).as_deref(), Some(&0));
+        assert_eq!(kept.get((2, 0)).as_deref(), Some(&20));
+        assert_eq!(kept.get((3, 0)).as_deref(), Some(&30));
+        assert_eq!(kept.bytes, 3 * third);
+        assert_eq!(kept.by_use.len(), kept.chunks.len(), "one use per kept chunk");
+        // a chunk alone past the max is still kept: the lookup that opened it reads it next
+        kept.put((4, 0), Arc::new(40), RELATION_KEPT_BYTES_MAX * 2);
+        assert_eq!(kept.chunks.len(), 1);
+        assert_eq!(kept.get((4, 0)).as_deref(), Some(&40));
     }
 }

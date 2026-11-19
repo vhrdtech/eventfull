@@ -716,6 +716,9 @@ impl LiveTrack {
             let why = ItemRule::RelationValues { want: self.stored.len(), given: values.len() };
             return Err(StoreError::Refused(Refused::BadItem { track, why }));
         }
+        if !self.stored.any_monotone() {
+            return Ok(());
+        }
         let at = s.open.place(start);
         for (k, (r, v)) in self.stored.0.iter().zip(values).enumerate() {
             if !r.monotone {

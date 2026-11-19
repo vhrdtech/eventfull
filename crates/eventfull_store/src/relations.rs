@@ -51,6 +51,11 @@ impl StoredValues {
         self.0.is_empty()
     }
 
+    /// One of these never decreases: a push is checked against its neighbours.
+    pub fn any_monotone(&self) -> bool {
+        self.0.iter().any(|s| s.monotone)
+    }
+
     /// The place among these of the relation that feeds the range index.
     pub fn range(&self) -> Option<usize> {
         self.0.iter().position(|s| s.range)
