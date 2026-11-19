@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.22] - 2026-11-19
+
 ### Added
 
 - `SeriesReads::columns` and `ChainReader::series_columns` fold summary nodes into columns on the level's node grid (CORE-50).
