@@ -988,11 +988,13 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
 - ✅ **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
   them, from the store's explain (CORE-94) and the row's own layout, never a read of its own: chunk lines (piece
-  changes stronger) labelled with items, bytes, ratio and codec where room allows; a strip of the level that answered
-  each cell or column (items, sums of 16 or 128, item tree, entry; series level and node group) and the cell or
-  column grid; a strip and wash of unread, lost and damaged stretches with their places; a facts box with the row's
-  layout time, parses, bytes read, pieces, kept bytes, cold or warm. Lines too dense to draw and lists cut short are
-  counted in the facts. `OverlaySettings` (off by default; boundaries, levels, timings, damage switch alone), saved
+  changes stronger); a strip of the level that answered each cell or column (items, sums of 16 or 128, item tree,
+  entry; series level and node group) and the cell or column grid; a strip and wash of unread, lost and damaged
+  stretches with their places. No overlay text covers the row's data: the row's facts (layout time, parses, bytes
+  read, pieces, kept bytes, cold or warm; chunks, stretches, levels) make a one-line readout strip beside the row
+  (`overlay::readout_strip`, `paint_readout`), and the labels of the chunk and bands under the pointer (items, bytes,
+  ratio, codec, place) a hover readout (`overlay::hover`). Lines too dense to draw and lists cut short are counted in
+  the facts. `OverlaySettings` (off by default; boundaries, levels, timings, damage switch alone), saved
   with the layout as `Layout::overlay` and switched by command `view.debug_overlay`,
   `eventfull_view::overlay` (`layout`, `events`, `series`), `eventfull_timeline::overlay::paint`, both orientations.
   Gallery page Debug overlay (`pages/overlay.rs`), frame 2 at three zooms and frame 4's phase currents. Tested:

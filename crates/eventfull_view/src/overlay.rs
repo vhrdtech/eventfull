@@ -6,9 +6,10 @@
 //! width) and the frame's cost as the host measured it ([RowCost]). So turning it on changes no read of the row.
 //!
 //! Its parts switch separately ([OverlaySettings]): chunk and piece boundaries with each chunk's items, bytes, ratio
-//! and codec where room allows; the levels that answered and the cell or column grid; the row's timings and read
-//! counts; the unread, lost and damaged stretches. A list cut short or lines too dense to draw are said in the texts,
-//! with their full counts: the overlay never shows a smaller count than the store gave.
+//! and codec; the levels that answered and the cell or column grid; the row's timings and read counts; the unread,
+//! lost and damaged stretches. A list cut short or lines too dense to draw are said in the texts, with their full
+//! counts: the overlay never shows a smaller count than the store gave. No text is drawn over the row's data: the
+//! row's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
 pub use eventfull_store::{Answered, StretchKind};
 use eventfull_store::{
@@ -25,10 +26,6 @@ use crate::series::{SeriesRow, SeriesTrack};
 
 /// Lines of one kind closer than this are not drawn, in points: the texts say how many there are.
 pub const LINE_GAP_MIN_PX: f64 = 3.0;
-/// A chunk gets its label only when it is at least this long, in points.
-pub const CHUNK_LABEL_MIN_PX: f64 = 120.0;
-/// A stretch gets its label only when it is at least this long, in points.
-pub const STRETCH_LABEL_MIN_PX: f64 = 60.0;
 
 /// The debug overlay's switches: a setting of the view saved with its layout ([Layout::overlay]), off by default,
 /// its parts on once it is.
@@ -80,14 +77,14 @@ pub enum LineKind {
     Cell,
 }
 
-/// A line across the row at `along`, with a label beside it.
+/// A line across the row at `along`, with its label for the hover readout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayLine {
     /// Where it is along the axis.
     pub along: f64,
     /// What it marks.
     pub kind: LineKind,
-    /// Its label, longest first: the painter takes the first that fits.
+    /// Its label, longest first.
     pub texts: Vec<String>,
 }
 
@@ -111,7 +108,7 @@ pub struct OverlayBand {
     pub along1: f64,
     /// What it marks.
     pub kind: BandKind,
-    /// Its label, longest first: the painter takes the first that fits.
+    /// Its label, longest first.
     pub texts: Vec<String>,
 }
 
@@ -122,7 +119,7 @@ pub struct RowOverlay {
     pub lines: Vec<OverlayLine>,
     /// Bands along it: levels first, then stretches, then the open items.
     pub bands: Vec<OverlayBand>,
-    /// The row's facts, a line each, for a box in its corner.
+    /// The row's facts, a line each, for a readout beside the row.
     pub texts: Vec<String>,
 }
 
@@ -347,9 +344,6 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
             let head = texts.first().cloned().unwrap_or_default();
             texts.insert(0, format!("{head} at source {} +{} ({})", p.source, p.offset, bytes(p.len)));
         }
-        if b - a < STRETCH_LABEL_MIN_PX {
-            texts.clear();
-        }
         out.bands.push(OverlayBand {
             along0: a.max(0.0),
             along1: b.min(len).max(a.max(0.0)),
@@ -387,11 +381,7 @@ fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f6
         if dense && !piece {
             continue;
         }
-        let texts = if along(c.ticks.1) - a >= CHUNK_LABEL_MIN_PX {
-            chunk_texts(c)
-        } else {
-            Vec::new()
-        };
+        let texts = chunk_texts(c);
         let kind = if piece { LineKind::Piece } else { LineKind::Chunk };
         out.lines.push(OverlayLine { along: a, kind, texts });
     }
@@ -452,6 +442,18 @@ fn chunk_texts(c: &ChunkFacts) -> Vec<String> {
     });
     let long = format!("{short}{} \u{b7} {state} \u{b7} src {} +{}", codec.unwrap_or_default(), c.source, c.offset);
     vec![long, short, format!("{} items", group_digits(c.items()))]
+}
+
+/// What the overlay says at `along`: the label of each band over it, then that of the chunk or piece line at or
+/// before it, each its longest text; empty off every band and before the first such line.
+pub fn hover(overlay: &RowOverlay, along: f64) -> Vec<String> {
+    let bands = overlay.bands.iter().filter(|b| b.along0 <= along && along <= b.along1.max(b.along0 + 1.0));
+    let chunk = overlay
+        .lines
+        .iter()
+        .filter(|l| l.kind != LineKind::Cell && l.along <= along)
+        .max_by(|a, b| a.along.total_cmp(&b.along));
+    bands.map(|b| &b.texts).chain(chunk.map(|l| &l.texts)).filter_map(|t| t.first().cloned()).collect()
 }
 
 /// The row's line of timings and reads.
@@ -526,7 +528,7 @@ mod tests {
         let mut out = RowOverlay::default();
         stretches(&mut out, &e, &|t| t as f64, 2000.0);
         let texts: Vec<_> = out.bands.iter().filter_map(|b| b.texts.first().cloned()).collect();
-        assert_eq!(texts, ["and 136 more unread stretches"], "the short one has no room for a label");
+        assert_eq!(texts, ["unread 10 items", "and 136 more unread stretches"]);
         assert_eq!(out.bands.len(), 2);
         assert!(
             out.texts

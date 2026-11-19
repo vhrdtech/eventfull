@@ -1,5 +1,6 @@
 //! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
-//! and both orientations: chunk lines and labels, the level strip, the stretch strip and the facts box. The layout
+//! and both orientations: chunk lines, the level strip, the stretch strip and the one-line readout strip beside the
+//! row, no text over the row's data. The layout
 //! pins no time: the boards pass no measured time, so they are the same on every run. The texts are pinned by
 //! eventfull_view's tests; these show the looks.
 
@@ -25,7 +26,7 @@ const HEAD_V_PX: f32 = 30.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
-/// The row's thickness: room for the facts box.
+/// The row's thickness, the readout strip under a row with time across included.
 const ROW_H_PX: f32 = 110.0;
 const ROW_V_PX: f32 = 240.0;
 /// A panel's caption, and the gap after a panel.
@@ -85,9 +86,10 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             Rect::from_min_size(origin + vec2(0.0, HEAD_V_PX), vec2(ROW_V_PX, BODY_V_PX)),
         ),
     };
+    let (body, strip) = overlay::readout_strip(body, o, theme);
     let (len, across) = match o {
-        Orientation::Horizontal => (f64::from(BODY_H_PX), f64::from(ROW_H_PX)),
-        Orientation::Vertical => (f64::from(BODY_V_PX), f64::from(ROW_V_PX)),
+        Orientation::Horizontal => (f64::from(body.width()), f64::from(body.height())),
+        Orientation::Vertical => (f64::from(body.height()), f64::from(body.width())),
     };
     p.rect_filled(head, 0.0, theme.colors.surface);
     let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
@@ -122,6 +124,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             events::paint(p, body, o, theme, &row);
             let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(), c);
             overlay::paint(p, body, o, theme, &ov);
+            overlay::paint_readout(p, strip, theme, &ov);
             ov
         }
         Shown::Series(start, span) => {
@@ -141,6 +144,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             series::paint(p, body, o, theme, &row);
             let ov = eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(), cost(None)).expect("an overlay");
             overlay::paint(p, body, o, theme, &ov);
+            overlay::paint_readout(p, strip, theme, &ov);
             ov
         }
     }
@@ -184,7 +188,7 @@ fn snapshot(theme: Theme, o: Orientation, name: &str) {
     let across = PANELS.len() as f32 * panel_across(o);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
-        Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
+        Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX + overlay::readout_px(&theme)),
     };
     let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o));
     h.run();

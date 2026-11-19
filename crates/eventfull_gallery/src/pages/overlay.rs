@@ -29,7 +29,7 @@ inventory::submit! { PageEntry { name: "Debug overlay", group: "Elements", make:
 /// The seeds of frame 2's run and frame 4's phase currents.
 const SEED2: u64 = 2;
 const SEED4: u64 = 4;
-/// The rows' thickness: room for the facts box.
+/// The rows' thickness, the readout strip under a row with time across included.
 const ROW_H_PT: f32 = 110.0;
 const ROW_V_PT: f32 = 240.0;
 
@@ -207,7 +207,11 @@ impl OverlayPage {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
         };
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px, self.ruler_style);
+        let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px, self.ruler_style);
+        if g.orientation == Orientation::Vertical {
+            // room past the bodies' end for the overlay's readout strip
+            bands.body_len -= overlay::readout_px(&g.theme);
+        }
         let settings = self.layout.overlay;
         let mut style = self.ruler_style;
         self.ruler_px = bands.thick;
@@ -251,11 +255,16 @@ fn show_panel(
         Data::Events => "can0.frames",
         Data::Series => "phase.current",
     };
-    let Some(band) = ruler_band(ui, g, origin, bands, view, (name, style))? else {
+    let Some(mut band) = ruler_band(ui, g, origin, bands, view, (name, style))? else {
         return Ok(());
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
-    let across_px = f64::from(bands.row_px);
+    let (lane, strip) = overlay::readout_strip(band.body, vo, theme);
+    band.body = lane;
+    let across_px = f64::from(match vo {
+        eventfull_view::Orientation::Horizontal => lane.height(),
+        eventfull_view::Orientation::Vertical => lane.width(),
+    });
     let ov = match (panel.data, panel.reads.as_ref()) {
         (Data::Events, Some(reads)) => events_row(ui, theme, &band, reads, (vo, across_px), settings),
         (Data::Events, None) => Err("no reads".to_owned()),
@@ -263,9 +272,31 @@ fn show_panel(
     };
     if let Ok(o) = &ov {
         overlay::paint(painter, band.body, vo, theme, o);
+        overlay::paint_readout(painter, strip, theme, o);
+        hover_readout(ui, (band.body, strip), vo, o, panel.name.as_str());
     }
     panel.overlay = Some(ov);
     Ok(())
+}
+
+/// The hover readouts: over the lane, the labels of the overlay's bands and the chunk under the pointer; over the
+/// readout strip, every fact line.
+fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull_view::Orientation, o: &RowOverlay, name: &str) {
+    let lane_r = ui.interact(lane, ui.id().with(("overlay-lane", name)), egui::Sense::hover());
+    if let Some(p) = lane_r.hover_pos() {
+        let along = f64::from(match vo {
+            eventfull_view::Orientation::Horizontal => p.x - lane.left(),
+            eventfull_view::Orientation::Vertical => p.y - lane.top(),
+        });
+        let texts = eventfull_view::overlay::hover(o, along);
+        if !texts.is_empty() {
+            lane_r.on_hover_text(texts.join("\n"));
+        }
+    }
+    if !o.texts.is_empty() {
+        ui.interact(strip, ui.id().with(("overlay-strip", name)), egui::Sense::hover())
+            .on_hover_text(o.texts.join("\n"));
+    }
 }
 
 /// Microseconds since `t0`.
