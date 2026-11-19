@@ -25,7 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `EventReads::parses` counts every block fetched to check, a failed one too (CORE-94).
-- Saved layout (wire w0.0) gains `overlay`: layouts saved before do not decode (TL-68).
+- Saved layout (wire w0.0) gains `overlay`, a new field on the wire (TL-68).
 - Breaking: `EventRowInput` gains `explain`; callers set it false unless they draw the debug overlay (TL-68).
 
 ## [0.12.34] - 2026-11-19
