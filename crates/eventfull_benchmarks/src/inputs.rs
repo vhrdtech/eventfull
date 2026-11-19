@@ -1,8 +1,9 @@
 //! Inputs read through a run's writer (CORE-87): items by ordinal from a source written in the same process, with
-//! the run's lineage kept and without, `N` items (`N=` sets the count, 2 M by default), chunk 4096, window 0. The
-//! source pushes a batch, the reader reads it: the cost of the lineage per item read and per source chunk, which is
-//! the fold of its range hash. The fold opens the source's piece again for each read that completes a chunk, until
-//! ww_tape hands out a chunk's unit hash with its place.
+//! the run's lineage kept and without, read 64 items at a time. Swept over the source's chunk size (16, 64, 1024, 4096
+//! items) and length (32 Ki, 128 Ki, 512 Ki items; `N=` sets the largest), from a live source (it pushes a batch, the
+//! reader reads it) and a sealed one (written whole first). A read with the lineage kept folds the range hash only when
+//! a checkpoint is due, opening the source's piece again; without it, it folds nothing. Per item read must stay flat
+//! as the source grows.
 
 use std::time::Instant;
 
@@ -14,10 +15,10 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::relations::def;
 
-const N: usize = 2_000_000;
-/// Items the source pushes, and the reader reads, per step.
-const BATCH: usize = 1024;
-const CHUNK: u32 = 4096;
+const N: usize = 512 * 1024;
+/// Items the reader asks for per read; the source pushes as many per step.
+const BATCH: usize = 64;
+const CHUNKS: [u32; 4] = [16, 64, 1024, 4096];
 
 fn record(seed: &str) -> RunRecordOwned {
     RunRecordOwned {
@@ -43,10 +44,15 @@ fn host() -> Result<Clock, Box<dyn std::error::Error>> {
     )?)
 }
 
-/// ns per item read and the checkpoints written, with `lineage`.
-fn one(scratch: &std::path::Path, n: usize, lineage: Option<LineageOptions>, tag: &str) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+/// ns per item read, from a source of `n` items in chunks of `chunk`, `live` or written first, with `lineage`.
+fn one(
+    scratch: &std::path::Path,
+    (n, chunk, live): (usize, u32, bool),
+    lineage: Option<LineageOptions>,
+    tag: &str,
+) -> Result<f64, Box<dyn std::error::Error>> {
     let mut o = RunOptions::deterministic();
-    o.chunk_items = CHUNK;
+    o.chunk_items = chunk;
     o.window = 0;
     let mut src = RunWriter::create(scratch, &record(&format!("src-{tag}")), o.clone())?;
     src.add_clock(&host()?)?;
@@ -60,40 +66,44 @@ fn one(scratch: &std::path::Path, n: usize, lineage: Option<LineageOptions>, tag
     let mut input = w.open_input(&src.input_source(), id, InputOptions::default(), &cache)?;
     let mut read = 0usize;
     let mut busy = std::time::Duration::ZERO;
-    for step in 0..n.div_ceil(BATCH) {
-        for i in step * BATCH..((step + 1) * BATCH).min(n) {
+    if !live {
+        for i in 0..n {
             h.push(Tick(i as i64), Tick(i as i64), 0, &[])?;
+        }
+        h.seal()?;
+    }
+    for step in 0..n.div_ceil(BATCH) {
+        if live {
+            for i in step * BATCH..((step + 1) * BATCH).min(n) {
+                h.push(Tick(i as i64), Tick(i as i64), 0, &[])?;
+            }
         }
         let t = Instant::now();
         read += input.read(BATCH)?.len();
         busy += t.elapsed();
     }
-    drop(h);
-    src.finish()?;
-    let t = Instant::now();
-    while let got = input.read(BATCH)?.len()
-        && got > 0
-    {
-        read += got;
-    }
-    busy += t.elapsed();
     assert_eq!(read, n, "every item read");
-    drop(input);
-    let done = w.finish()?;
-    let checkpoint_bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
-    Ok((busy.as_nanos() as f64 / n as f64, checkpoint_bytes as f64))
+    drop((h, input));
+    w.finish()?;
+    src.finish()?;
+    Ok(busy.as_nanos() as f64 / n as f64)
 }
 
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let n = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(N);
+    let largest = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(N);
     let dir = tempfile::tempdir_in(scratch)?;
-    let chunks = n.div_ceil(CHUNK as usize) as f64;
-    let (off, off_bytes) = one(dir.path(), n, None, "off")?;
-    let (on, on_bytes) = one(dir.path(), n, Some(LineageOptions::deterministic()), "on")?;
-    println!(
-        "inputs {n} items, batch {BATCH}, chunk {CHUNK}: read {off:.1} ns/item without lineage, {on:.1} with \
-         ({:.1} µs per source chunk folded); run files {off_bytes:.0} B against {on_bytes:.0} B",
-        (on - off) * n as f64 / chunks / 1e3
-    );
+    println!("inputs: ns per item read, {BATCH} at a time | chunk | items | live off/on | sealed off/on");
+    for chunk in CHUNKS {
+        for n in [largest / 16, largest / 4, largest] {
+            let mut cols = Vec::new();
+            for live in [true, false] {
+                for lineage in [None, Some(LineageOptions::deterministic())] {
+                    let tag = format!("{chunk}-{n}-{live}-{}", lineage.is_some());
+                    cols.push(one(dir.path(), (n, chunk, live), lineage, &tag)?);
+                }
+            }
+            println!("inputs | {chunk} | {n} | {:.0} / {:.0} | {:.0} / {:.0}", cols[0], cols[1], cols[2], cols[3]);
+        }
+    }
     Ok(())
 }
