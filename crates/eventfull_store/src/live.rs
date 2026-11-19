@@ -52,7 +52,7 @@ pub struct PieceLoc {
 impl PieceLoc {
     /// The piece's file, finished or not, opened through `files`.
     fn open(&self, files: &OpenFiles) -> Result<Arc<PieceFile>, StoreError> {
-        let done = self.dir.join(ww_tape::piece::piece_name(self.seq));
+        let done = self.dir.join(ww_tape_fs::piece_name(self.seq));
         open_piece(&done, |p| files.get_io(p))
             .map_err(io("opening a piece", &done))?
             .ok_or_else(|| io("opening a piece", &done)(std::io::ErrorKind::NotFound.into()))

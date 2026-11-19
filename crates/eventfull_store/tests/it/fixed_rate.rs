@@ -296,7 +296,7 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     let codec_of = |files: &[eventfull_store::FinishedPiece], kind_track: u32| -> Vec<Codec> {
         let mut codecs = Vec::new();
         for f in files {
-            let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+            let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
             for e in t
                 .entries(0)
                 .expect("entries")
@@ -366,7 +366,7 @@ fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let root = tempfile::tempdir().expect("scratch");
     let (def, values, files) = hour(root.path());
     let path = &files[0].path;
-    let t = ww_tape::TapeReader::open(std::fs::File::open(path).expect("open")).expect("a piece");
+    let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(path).expect("open")).expect("a piece");
     let entries = t.entries(0).expect("entries");
     let level0: Vec<_> = entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Summary && e.level == 0).collect();
     let victim = level0[level0.len() / 2];

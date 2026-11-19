@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use ww_tape::index::IndexEntry;
-use ww_tape::piece::piece_name;
-use ww_tape::writer::partial_name;
 use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState, TrackKindOwned};
+use ww_tape_fs::partial_name;
+use ww_tape_fs::piece_name;
 
 use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
@@ -369,7 +369,7 @@ fn piece_seq(path: &Path) -> Option<u64> {
 
 /// How the finished piece at `done` ended, by its tail; None when that doesn't read.
 fn finish_of(done: &Path) -> Option<FinishState> {
-    let file = File::open(done).ok()?;
+    let file = ww_tape_fs::FileSource::open(done).ok()?;
     let t = ww_tape::TapeReader::open(&file).ok()?;
     t.pieces().last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state)))
 }

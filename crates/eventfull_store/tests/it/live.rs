@@ -410,12 +410,8 @@ fn a_dropped_chunk_is_checked_again_and_a_damaged_one_stays_damaged() {
     assert_eq!(small.checks(), 6, "a budget of 1 byte keeps no chunk: 3 chunks checked at each read");
 
     let c = t.sealed.iter().next().expect("chunk 0").clone();
-    let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
-    let path = if done.exists() {
-        done
-    } else {
-        ww_tape::writer::partial_name(&done)
-    };
+    let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+    let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

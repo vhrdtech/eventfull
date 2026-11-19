@@ -336,7 +336,7 @@ fn gc_compacts_the_journal() {
     }
     let before = Store::open(StoreRoots::one(root.path()), session(9)).expect("open").pointers().expect("pointers");
     // the lock file a session that stopped without closing leaves beside its journal
-    std::fs::write(ww_tape::sink::lock_name(&journal.join(format!("{:016x}.wwt", 2))), b"").expect("a stale lock");
+    std::fs::write(ww_tape_fs::lock_name(&journal.join(format!("{:016x}.wwt", 2))), b"").expect("a stale lock");
     let store = Store::open(StoreRoots::one(root.path()), session(4)).expect("open");
     assert_eq!(store.gc().expect("gc").journals_merged, 3);
     assert_eq!(std::fs::read_dir(&journal).expect("list").count(), 1, "one file left, no lock file");
@@ -415,7 +415,7 @@ fn deterministic_stores_journal_the_same_bytes() {
 pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u64, JournalKindOwned)>) {
     use shrink_wrap::prelude::*;
     let path = root.join("journal").join(format!("{session:016x}.wwt"));
-    let mut tape = ww_tape::TapeWriter::create(&path, ww_tape::SyncPolicy::EveryBlocks(1)).expect("create");
+    let mut tape = ww_tape_fs::writer::create(&path, ww_tape::SyncPolicy::EveryBlocks(1)).expect("create");
     tape.set_producer("test");
     let clock =
         ww_tape::DescribeOwned::Clock(eventfull_store::describe::clock_to_tape(1, &crate::common::clock(crate::common::HOST, "wall")));

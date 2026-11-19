@@ -31,6 +31,7 @@ use ww_tape::{
     Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, FinishState, ItemHash, PieceInfo, Recovery, Sample,
     SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
+use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::Described;
 use crate::error::{CodecError, Refused, StoreError};
@@ -1110,14 +1111,15 @@ fn read_samples<T: Sample>(
         return if salvage {
             Ok(None)
         } else {
-            Err(samples_err(ww_tape::SampleError::BadLength { len: 0 }))
+            Err(samples_err(ww_tape::SampleError::Column { shape, error: SampleColumnError::BadLength { len: 0 } }))
         };
     };
     let suspect = !chunk.is_intact() || damaged;
     let total = usize::try_from(head.count).expect("a chunk counts at most u32::MAX samples");
     let decoded = Samples::of(&column, shape, total).and_then(|samples| {
-        let n = usize::try_from(count).map_err(|_e| ww_tape::SampleError::OutOfRange)?;
-        let first = usize::try_from(skip).map_err(|_e| ww_tape::SampleError::OutOfRange)?;
+        let out_of_range = |_e| ww_tape::SampleError::Column { shape, error: SampleColumnError::OutOfRange };
+        let n = usize::try_from(count).map_err(out_of_range)?;
+        let first = usize::try_from(skip).map_err(out_of_range)?;
         let mut out = vec![T::default(); n.checked_mul(lanes).ok_or(ww_tape::SampleError::BadShape)?];
         samples.decode(first, &mut out).map(|()| out)
     });

@@ -84,12 +84,33 @@ impl ByteSource for PieceFile {
     type Error = std::io::Error;
 
     fn size(&self) -> Result<u64, std::io::Error> {
-        self.file.size()
+        Ok(self.file.metadata()?.len())
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), std::io::Error> {
-        self.file.read_at(offset, buf)
+        read_file_at(&self.file, offset, buf)
     }
+}
+
+// ww_tape_fs::FileSource reads the same way but hides its file, whose metadata OpenFiles::look needs.
+#[cfg(unix)]
+fn read_file_at(file: &std::fs::File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+#[cfg(windows)]
+fn read_file_at(file: &std::fs::File, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
+    let past_end = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    while !buf.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(file, buf, offset)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = core::mem::take(&mut buf).get_mut(n..).ok_or_else(past_end)?;
+                offset = offset.checked_add(u64::try_from(n).map_err(std::io::Error::other)?).ok_or_else(past_end)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A bounded set of open piece files, the least recently read closed first; shared by the chains of a run.

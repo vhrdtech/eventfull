@@ -61,7 +61,7 @@ fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
     for p in pieces {
         let bytes = std::fs::read(&p).expect("piece");
         let done = dst.join(p.file_name().expect("a name"));
-        let partial = ww_tape::writer::partial_name(&done);
+        let partial = ww_tape_fs::partial_name(&done);
         let mut at = 0;
         while at < bytes.len() {
             at = at.saturating_add(step).min(bytes.len());
@@ -130,14 +130,14 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let other = tempfile::tempdir().expect("scratch");
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
-    let first = to.events().join(ww_tape::piece::piece_name(0));
-    let partial = ww_tape::writer::partial_name(&first);
+    let first = to.events().join(ww_tape_fs::piece_name(0));
+    let partial = ww_tape_fs::partial_name(&first);
     let mut broke = false;
     grow(&from, &to, usize::MAX, |_| {
         // the first piece, whole but not yet renamed, gets a bad byte in its middle
         if !broke && partial.exists() && !first.exists() {
             let mut bytes = std::fs::read(&partial).expect("read");
-            let len = std::fs::metadata(from.events().join(ww_tape::piece::piece_name(0))).expect("len").len() as usize;
+            let len = std::fs::metadata(from.events().join(ww_tape_fs::piece_name(0))).expect("len").len() as usize;
             if bytes.len() == len {
                 bytes[at] ^= 0x55;
                 std::fs::write(&partial, &bytes).expect("write");

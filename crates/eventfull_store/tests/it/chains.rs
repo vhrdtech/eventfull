@@ -276,7 +276,7 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
         let f = done
             .events
             .iter()
-            .find(|f| f.path.ends_with(ww_tape::piece::piece_name(c.piece.seq)))
+            .find(|f| f.path.ends_with(ww_tape_fs::piece_name(c.piece.seq)))
             .expect("its piece");
         let bytes = std::fs::read(&f.path).expect("read");
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");

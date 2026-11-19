@@ -22,10 +22,11 @@ use std::sync::Arc;
 use eventfull_core::{RunId, RunRecordOwned, StoreNote};
 use shrink_wrap::prelude::*;
 use ww_tape::{ByteSource, DescribeOwned, FinishState, TapeReader, TrackKindOwned};
+use ww_tape_fs::{FileSource, FsError};
 
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope, track_def_id};
-use crate::error::{Refused, RunRefused, StoreError, io};
+use crate::error::{Refused, RunRefused, StoreError, fs_err, io};
 use crate::events::EventTrack;
 use crate::layout::{RunDir, piece_files};
 use crate::live::PieceLoc;
@@ -331,7 +332,7 @@ fn describe_records(dir: &Path) -> Result<Vec<Vec<u8>>, StoreError> {
     let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
     for path in &files {
-        let file = File::open(path).map_err(io("opening a piece", path))?;
+        let file = FileSource::open(path).map_err(fs_err)?;
         let t = TapeReader::open(&file).map_err(read_err)?;
         for piece in 0..t.pieces().len() {
             // damage is never an error: an older record of a slot stands for one that didn't read
@@ -356,8 +357,8 @@ fn check_tail(run: RunId, dir: &Path) -> Result<(), StoreError> {
     let Some(path) = files.last().filter(|p| p.extension().is_some_and(|e| e == "partial")) else {
         return Ok(());
     };
-    let file = File::open(path).map_err(io("opening a piece", path))?;
-    let size = ByteSource::size(&file).map_err(io("reading a piece's length", path))?;
+    let file = FileSource::open(path).map_err(fs_err)?;
+    let size = ByteSource::size(&file).map_err(fs_err)?;
     let t = TapeReader::open(&file).map_err(read_err)?;
     let (at, gaps) = match t.pieces().last() {
         Some(p) => (p.cut, !p.gaps.is_empty()),
@@ -373,18 +374,18 @@ fn check_tail(run: RunId, dir: &Path) -> Result<(), StoreError> {
     if rest < header.len() as u64 {
         return Ok(());
     }
-    file.read_at(at, &mut header).map_err(io("reading a piece", path))?;
+    file.read_at(at, &mut header).map_err(fs_err)?;
     if ww_tape::block_len(&header).is_ok_and(|len| at.saturating_add(len as u64) > size) {
         return Ok(());
     }
-    if zeros(&file, at, size).map_err(io("reading a piece", path))? {
+    if zeros(&file, at, size).map_err(fs_err)? {
         return Ok(());
     }
     Err(refused())
 }
 
 /// Whether bytes `from..to` of `file` are all zero.
-fn zeros(file: &File, from: u64, to: u64) -> std::io::Result<bool> {
+fn zeros(file: &FileSource, from: u64, to: u64) -> Result<bool, FsError> {
     let mut buf = vec![0u8; TAIL_READ_BYTES];
     let mut at = from;
     while at < to {

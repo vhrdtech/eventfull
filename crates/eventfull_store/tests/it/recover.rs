@@ -393,7 +393,7 @@ fn lock_files(dir: &Path) -> Vec<std::path::PathBuf> {
 
 /// The lock file ww_tape's writer holds beside the unfinished piece `partial`: named after its final name.
 fn piece_lock(partial: &Path) -> std::path::PathBuf {
-    ww_tape::sink::lock_name(&partial.with_extension(""))
+    ww_tape_fs::lock_name(&partial.with_extension(""))
 }
 
 /// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a finished run

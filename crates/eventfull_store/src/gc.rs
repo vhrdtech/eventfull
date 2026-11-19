@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{JournalKindOwned, RunId, RunStatus, TrackId};
-use ww_tape::{SessionTag, TapeWriter};
+use ww_tape::SessionTag;
 
 use crate::error::{RunRefused, StoreError, io};
 use crate::journal::{ENTRY_ITEMS_MAX, JOURNAL_DIR, JournalState, journal_name};
@@ -462,7 +462,7 @@ impl Inner {
         if aside.exists() {
             std::fs::remove_file(&aside).map_err(io("removing a stopped compaction", &aside))?;
         }
-        let mut tape = TapeWriter::create(&aside, self.journal_sync())?;
+        let mut tape = ww_tape_fs::writer::create(&aside, self.journal_sync())?;
         tape.set_session(SessionTag::from_seed(&self.session.to_le_bytes()))?;
         let mut writer = crate::store::JournalWriter::detached(tape)?;
         let all = std::iter::once(JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT }).chain(entries);
@@ -496,7 +496,7 @@ impl Inner {
             if let Some(session) = session.filter(|s| *s != self.session) {
                 std::fs::remove_file(&path).map_err(io("removing a merged journal", &path))?;
                 // the lock file a session that stopped without closing left beside its journal; no writer holds it
-                let lock = ww_tape::sink::lock_name(&path);
+                let lock = ww_tape_fs::lock_name(&path);
                 match std::fs::remove_file(&lock) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io("removing a merged journal's lock", &lock)(e)),
                     _ => {}

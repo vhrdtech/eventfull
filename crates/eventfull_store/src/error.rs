@@ -15,7 +15,7 @@ pub enum StoreError {
         error: std::io::Error,
     },
     /// The tape writer failed; the run takes no more items.
-    Write(ww_tape::WriteError<ww_tape::FsError>),
+    Write(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
     /// A block's records don't read.
@@ -286,10 +286,15 @@ impl std::error::Error for StoreError {
     }
 }
 
-impl From<ww_tape::WriteError<ww_tape::FsError>> for StoreError {
-    fn from(e: ww_tape::WriteError<ww_tape::FsError>) -> Self {
+impl From<ww_tape::WriteError<ww_tape_fs::FsError>> for StoreError {
+    fn from(e: ww_tape::WriteError<ww_tape_fs::FsError>) -> Self {
         StoreError::Write(e)
     }
+}
+
+/// A file read through ww_tape_fs that failed, its path and the system's error kept.
+pub(crate) fn fs_err(e: ww_tape_fs::FsError) -> StoreError {
+    StoreError::Read(Box::new(e))
 }
 
 /// A file system error on `path` while doing `what`.

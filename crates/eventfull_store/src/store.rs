@@ -33,7 +33,8 @@ use std::time::Duration;
 use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, FileSink, SessionTag, SyncPolicy, TapeWriter};
+use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
+use ww_tape_fs::FileSink;
 
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -768,9 +769,11 @@ impl Inner {
         let dir = self.roots.runs.join(JOURNAL_DIR);
         let path = dir.join(journal_name(self.session));
         // the writer locks the file as it opens it, before anything is read
-        let mut tape = match TapeWriter::append(&path, self.options.journal_sync) {
+        let mut tape = match ww_tape_fs::writer::append(&path, self.options.journal_sync) {
             Ok(tape) => tape,
-            Err(ww_tape::WriteError::Sink { error: ww_tape::FsError::Locked(_), .. }) => return Err(StoreError::Refused(Refused::Exists)),
+            Err(ww_tape::WriteError::Sink { error: ww_tape_fs::FsError::Locked(_), .. }) => {
+                return Err(StoreError::Refused(Refused::Exists));
+            }
             Err(e) => return Err(e.into()),
         };
         state.refresh(&dir)?;

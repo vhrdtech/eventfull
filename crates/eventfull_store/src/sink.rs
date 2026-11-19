@@ -1,8 +1,9 @@
-//! Where a run's pieces go: piece files, a chain folder's by ww_tape's [Files] store.
+//! Where a run's pieces go: piece files, a chain folder's by ww_tape_fs's [Files] store.
 
 use std::path::Path;
 
-use ww_tape::{BlockId, ChunkHead, ColumnSpec, Definitions, FileSink, Files, TapeWriter};
+use ww_tape::{BlockId, ChunkHead, ColumnSpec, Definitions, TapeWriter};
+use ww_tape_fs::{FileSink, Files};
 
 use crate::error::{StoreError, io};
 

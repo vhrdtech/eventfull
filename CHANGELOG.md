@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Built on ww_tape b3b6172 (core split S2, C1): file types come from ww_tape_fs; `StoreError::Write` holds its `FsError` (CORE-19).
+- A piece file recovery or a follower can't open or read is `StoreError::Read` holding `FsError`, with its path (CORE-19).
+
 ## [0.12.25] - 2026-11-19
 
 ### Added

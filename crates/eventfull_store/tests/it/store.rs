@@ -344,12 +344,8 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     let (run, live) = snap.runs.iter().next().expect("the run written");
     let t = live.tracks.get(&track_id()).expect("the track");
     let c = t.sealed.iter().next().expect("chunk 0").clone();
-    let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
-    let path = if done.exists() {
-        done
-    } else {
-        ww_tape::writer::partial_name(&done)
-    };
+    let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+    let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
     bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

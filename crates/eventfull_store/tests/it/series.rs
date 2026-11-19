@@ -154,7 +154,7 @@ fn a_run_with_events_and_two_series_round_trips() {
 
     // every piece of a series chain has its summaries and aligned chunk payloads
     for f in &done.series[&id(&voltage())] {
-        let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
         assert!(
             entries.iter().any(|e| e.kind == ww_tape::BlockKind::Summary),
@@ -176,7 +176,7 @@ fn a_run_with_events_and_two_series_round_trips() {
     // summaries go on across the change of scale: a level-0 node holds samples on both sides, at microvolts
     let mut across = 0;
     for f in &done.series[&id(&voltage())] {
-        let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
         for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
             let mut buf = Vec::new();
             let block = t.read_block(0, e, &mut buf).expect("block");
@@ -530,7 +530,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     // every piece holding a voltage chunk holds its summaries, and reads alone with its grids
     let mut pieces_with_chunks = 0;
     for f in &done.events {
-        let t = ww_tape::TapeReader::open(std::fs::File::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
         let ours = |kind| entries.iter().any(|e| e.kind == kind && e.track_number == 10);
         if ours(ww_tape::BlockKind::Series) {

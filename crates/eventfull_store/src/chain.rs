@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChainOptions, ClockRef, Definitions, Describe, DescribeError, Files, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain,
-    WriterOptions,
+    ChainOptions, ClockRef, Definitions, Describe, DescribeError, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain, WriterOptions,
 };
+use ww_tape_fs::Files;
 
 use crate::describe::{DescribeState, Scope};
 use crate::error::StoreError;

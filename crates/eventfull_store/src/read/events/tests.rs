@@ -1180,8 +1180,8 @@ mod damage_rule {
             let t = snap.tracks.get(&crate::describe::track_def_id(&def())).expect("the track");
             for ci in &hurt {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
-                let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
-                let path = if done.exists() { done } else { ww_tape::writer::partial_name(&done) };
+                let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+                let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");
@@ -1698,8 +1698,8 @@ mod every_shape {
             let t = live.tracks.get(&id).expect("the track");
             for ci in &hurt.crc {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
-                let done = c.piece.dir.join(ww_tape::piece::piece_name(c.piece.seq));
-                let path = if done.exists() { done } else { ww_tape::writer::partial_name(&done) };
+                let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+                let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
                 std::fs::write(&path, bytes).expect("the piece");
