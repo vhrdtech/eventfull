@@ -1,2 +1,6 @@
 /target
 .DS_Store
+# kittest writes these beside a snapshot that differs
+*.diff.png
+*.new.png
+*.old.png
