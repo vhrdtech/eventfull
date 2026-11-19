@@ -16,10 +16,8 @@
 //! A checkpoint states what was READ, never what the run's output was derived from: reading more than was used is
 //! harmless. It names the source's chunks read whole since the reader's last checkpoint, `first..end`, and their range
 //! hash from `TrackHash::START`, over the unit hashes the source's writer stated for its chunks at seal (kept with
-//! each chunk's place, the writer's statement, which only a verify read proves), in memory. Where a chunk's unit hash
-//! isn't known, ww_tape's `TapeReader::range_hash` folds the piece's index and reads the chunks it states none for;
-//! how many of each, said ([RangeHashed]). Such a fold over a finished source piece that meets bytes it can't vouch
-//! for gives a range without a hash and why; one over the source's piece still written stops there and waits.
+//! each chunk's place, the writer's statement, which only a verify read proves), in memory: every chunk stated, none
+//! read ([RangeHashed::Folded]).
 //! The items read past `end`, final ones not hashed yet or open ones, are the checkpoint's tail. After a crash, the
 //! run's output may rest on reads past its last checkpoint: [run_lineage] says how far each reader is covered and
 //! that the rest is unknown.
@@ -36,19 +34,19 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
+use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::piece::TrackHash;
-use ww_tape::{EventsDef, TapeReader, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{EventsDef, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::live::{ChunkCache, ChunkLoc, LiveRun, OpenChunk, TrackSnapshot};
 use crate::livelog::LiveClock;
 use crate::read::{ChainReader, Damage, EventItem, TARGET_RUN_LEN};
-use crate::sources::{OpenFiles, PieceSources};
+use crate::sources::PieceSources;
 use crate::write::{Core, Shared};
 
 /// The number of the lineage track of a run: owned by the store, refused as a producer's track number.
@@ -243,42 +241,27 @@ impl InputState {
         (chunks, end - self.end)
     }
 
-    /// Fold the source chunks read whole since the last fold, piece by piece, see the [module docs](self).
+    /// Fold the source chunks read whole since the last fold, see the [module docs](self).
     fn fold(&mut self) -> Result<(), StoreError> {
         let snap = self.snapshot()?;
         let (n, _) = self.unfolded(&snap);
         let whole: Vec<&ChunkLoc> = (self.end_chunk..self.end_chunk + n).filter_map(|i| snap.sealed.get(i)).collect();
-        let mut at = 0;
-        while let Some(first) = whole.get(at) {
-            let same = whole.iter().skip(at).take_while(|c| c.piece == first.piece).count();
-            let piece = whole.get(at..at + same).expect("the chunks of one piece");
-            let end = piece.last().map_or(self.end, |c| c.first_item.saturating_add(c.count));
+        if let Some(last) = whole.last() {
+            let end = last.first_item.saturating_add(last.count);
+            let stated = whole.len() as u64;
             // a stretch hashed whole goes on from the one before when that one is hashed too
-            let from = match self.folded.last() {
-                Some(Folded { end, hash: RangeHashed::Folded { hash, .. }, .. }) if *end == self.end => TrackHash(*hash),
-                _ => TrackHash::START,
-            };
-            match range_hash(piece, self.track, self.cache.files(), from)? {
-                PieceFold::Wait => break,
-                PieceFold::Hashed { hash, stated, read } => match self.folded.last_mut() {
-                    Some(Folded {
-                        end: e,
-                        hash: RangeHashed::Folded { hash: h, stated: s, read: r },
-                        ..
-                    }) if *e == self.end => {
-                        (*h, *s, *r, *e) = (hash.0, *s + stated, *r + read, end);
-                    }
-                    _ => self.folded.push(Folded {
-                        first: self.end,
-                        end,
-                        hash: RangeHashed::Folded { hash: hash.0, stated, read },
-                    }),
-                },
-                PieceFold::Unfolded(why) => self.folded.push(Folded { first: self.end, end, hash: RangeHashed::NotFolded { why } }),
+            match self.folded.last_mut() {
+                Some(Folded { end: e, hash: RangeHashed::Folded { hash: h, stated: s, .. }, .. }) if *e == self.end => {
+                    (*h, *s, *e) = (range_hash(&whole, TrackHash(*h)).0, *s + stated, end);
+                }
+                _ => self.folded.push(Folded {
+                    first: self.end,
+                    end,
+                    hash: RangeHashed::Folded { hash: range_hash(&whole, TrackHash::START).0, stated, read: 0 },
+                }),
             }
             self.end = end;
-            self.end_chunk += same;
-            at += same;
+            self.end_chunk += whole.len();
         }
         // the tail the last checkpoint carried past the final items, now hashed: the source's items starting at or
         // before its last start, from where it began
@@ -571,53 +554,17 @@ impl InputReader {
     }
 }
 
-/// What a fold over one piece's chunks gave.
-enum PieceFold {
-    /// The hash after the chunks, folded from the hash given, and how many chunks were stated and read.
-    Hashed { hash: TrackHash, stated: u64, read: u64 },
-    /// A finished piece that gives no hash, and why.
-    Unfolded(Unfolded),
-    /// The piece is still written and gives no hash yet: the chunks wait for a later fold.
-    Wait,
-}
-
-/// The range hash of `chunks`, whole chunks of track `track` in one piece, consecutive and in order, folded from
-/// `from` over the unit hashes their writer stated at seal ([ChunkLoc::unit]), in memory, finished piece or not.
+/// The range hash of `chunks`, whole chunks of the source track, consecutive and in order, folded from `from` over the
+/// unit hashes their writer stated at seal ([ChunkLoc::unit]), in memory, finished piece or not.
 ///
-/// Where a chunk's unit hash isn't known (an entry a follower made by a scan), the piece is opened again and folded as
-/// its index states it ([TapeReader::range_hash]), which reads the chunks whose entries state none.
-fn range_hash(chunks: &[&ChunkLoc], track: TrackId, files: &OpenFiles, from: TrackHash) -> Result<PieceFold, StoreError> {
-    let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
-        return Ok(PieceFold::Hashed { hash: from, stated: 0, read: 0 });
-    };
-    if chunks.iter().all(|c| !c.unit.is_none()) {
-        let hash = chunks.iter().fold(from, |h, c| h.then(&c.unit));
-        return Ok(PieceFold::Hashed { hash, stated: chunks.len() as u64, read: 0 });
-    }
-    let finished = first.piece.dir.join(ww_tape_fs::piece_name(first.piece.seq)).exists();
-    let file = first.piece.open(files)?;
-    let items = first.first_item..last.first_item.saturating_add(last.count);
-    let folded = TapeReader::open(&*file).and_then(|t| t.range_hash(track.0, ww_tape::OwnerId([0; 32]), items.clone(), from));
-    judge(folded, &items, finished)
-}
-
-/// What a fold over the chunks of `items` gave, `finished` saying whether their piece is: a hash only from a fold that
-/// skipped no bytes, met no piece without its head and folded the chunks asked (D6); else why, or, for a piece still
-/// written, a wait.
-fn judge<E: core::fmt::Debug + Send + Sync + 'static>(
-    folded: Result<ww_tape::RangeHash, ww_tape::ReadError<E>>,
-    items: &core::ops::Range<u64>,
-    finished: bool,
-) -> Result<PieceFold, StoreError> {
-    Ok(match folded {
-        Err(ww_tape::ReadError::Source(e)) => return Err(crate::read::read_err(ww_tape::ReadError::Source(e))),
-        Ok(r) if r.skipped == 0 && r.headless == 0 && r.items == *items => {
-            PieceFold::Hashed { hash: r.hash, stated: r.stated(), read: r.read }
-        }
-        _ if !finished => PieceFold::Wait,
-        Ok(r) if r.skipped != 0 => PieceFold::Unfolded(Unfolded::Skipped { bytes: r.skipped }),
-        Ok(r) if r.headless != 0 => PieceFold::Unfolded(Unfolded::Headless { pieces: r.headless }),
-        _ => PieceFold::Unfolded(Unfolded::Unreadable),
+/// # Panics
+///
+/// When a chunk carries no unit hash: an input reads a writer's own run, whose every sealed chunk carries the one it
+/// stated (a follower's scanned entries, which may not, are never an input).
+fn range_hash(chunks: &[&ChunkLoc], from: TrackHash) -> TrackHash {
+    chunks.iter().fold(from, |h, c| {
+        assert!(!c.unit.is_none(), "a writer's sealed chunk carries the unit hash it stated");
+        h.then(&c.unit)
     })
 }
 
@@ -761,25 +708,6 @@ fn lineage_of(items: Vec<EventItem>, damaged: crate::read::ChunkFaults) -> RunLi
 mod tests {
     use super::*;
 
-    fn hashed(skipped: u64, headless: u64, items: core::ops::Range<u64>) -> Result<ww_tape::RangeHash, ww_tape::ReadError<std::io::Error>> {
-        Ok(ww_tape::RangeHash {
-            hash: TrackHash([1; 32]),
-            items,
-            chunks: 4,
-            read: 1,
-            skipped,
-            headless,
-        })
-    }
-
-    fn judged(r: Result<ww_tape::RangeHash, ww_tape::ReadError<std::io::Error>>, finished: bool) -> String {
-        match judge(r, &(0..16), finished).expect("no source error") {
-            PieceFold::Hashed { stated, read, .. } => format!("hashed {stated} {read}"),
-            PieceFold::Unfolded(why) => format!("{why:?}"),
-            PieceFold::Wait => "wait".to_owned(),
-        }
-    }
-
     fn item(ordinal: u64, payload: Vec<u8>) -> EventItem {
         EventItem { ordinal, start: 0, end: 0, flags: 0, payload, suspect: false }
     }
@@ -828,18 +756,5 @@ mod tests {
                 (4..6, FaultKind::Missing)
             ]
         );
-    }
-
-    /// A hash only from a clean fold of the chunks asked; a finished piece's damage named, a written piece waited for.
-    #[test]
-    fn a_fold_gives_a_hash_only_when_nothing_was_skipped() {
-        assert_eq!(judged(hashed(0, 0, 0..16), true), "hashed 3 1", "three stated, one read");
-        assert_eq!(judged(hashed(5, 0, 0..16), true), "Skipped { bytes: 5 }");
-        assert_eq!(judged(hashed(0, 1, 0..16), true), "Headless { pieces: 1 }");
-        assert_eq!(judged(hashed(0, 0, 0..12), true), "Unreadable", "chunks missing from the range");
-        assert_eq!(judged(Err(ww_tape::ReadError::Overlap { offset: 0, end: 4 }), true), "Unreadable");
-        for r in [hashed(5, 0, 0..16), hashed(0, 1, 0..16), hashed(0, 0, 0..12)] {
-            assert_eq!(judged(r, false), "wait", "a piece still written");
-        }
     }
 }

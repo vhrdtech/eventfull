@@ -1368,11 +1368,6 @@ impl ChunkCache {
         self.budget_bytes
     }
 
-    /// Where the cache opens piece files.
-    pub(crate) fn files(&self) -> &Arc<OpenFiles> {
-        &self.files
-    }
-
     /// Bytes held now.
     pub fn bytes(&self) -> usize {
         self.lock().bytes
