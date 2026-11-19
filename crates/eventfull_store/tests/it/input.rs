@@ -10,7 +10,7 @@ use eventfull_store::InputReader;
 use eventfull_core::{EventsDef, InputCheckpoint, RunId, TrackId};
 use eventfull_store::input::{CHECKPOINT_CHUNKS_MAX, LINEAGE_CLOCK, LINEAGE_TRACK};
 use eventfull_store::{
-    EventItem, InputOptions, InputRefused, LineageOptions, LiveClock, ReadMode, Refused, RunReader, RunWriter, StoreError,
+    EventItem, InputOptions, InputRefused, LineageOptions, LiveClock, ReadMode, Refused, RunOptions, RunReader, RunWriter, StoreError,
 };
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
@@ -269,4 +269,140 @@ fn a_reader_past_the_final_items_counts_late_items_among_those_it_read() {
         "the one item that went in among those read: {cps:?}"
     );
     src.finish().expect("finish source");
+}
+
+/// Lineage chunks in each piece file of `dir`'s events chain, finished or not, in order of the pieces.
+fn lineage_chunks_per_piece(dir: &eventfull_store::RunDir) -> Vec<usize> {
+    let mut pieces = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
+    pieces.sort();
+    pieces
+        .iter()
+        .map(|p| {
+            let bytes = std::fs::read(p).expect("piece");
+            let mut at = 0;
+            let mut n = 0;
+            while let Some(rest) = bytes.get(at..) {
+                let Ok(len) = ww_tape::block_len(rest) else { break };
+                let Some(block) = rest.get(..len) else { break };
+                if let Ok(b) = ww_tape::Block::read(block)
+                    && b.chunk().is_some_and(|c| c.head().track_number == LINEAGE_TRACK)
+                {
+                    n += 1;
+                }
+                at += len;
+            }
+            n
+        })
+        .collect()
+}
+
+/// A producer that reads a little, then writes, step by step: `steps` of 8 source items read and 16 items of its own
+/// pushed; its run, the source's.
+fn read_and_write(root: &Path, o: RunOptions, steps: i64) -> (RunWriter, common::W) {
+    let mut src = source(root, 4, 0);
+    let mut w = RunWriter::create(root, &common::run_record(2), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut out = w.add_events_track(&common::track(1, 1, "out", "b", EventsDef::INSTANTS)).expect("track");
+    let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
+    for step in 0..steps {
+        for i in 0..8 {
+            src.push(1, Tick(step * 8 + i), Tick(step * 8 + i), 0, b"in").expect("push");
+        }
+        drain(&mut input, 100);
+        for i in 0..16 {
+            out.push(Tick(step * 16 + i), Tick(step * 16 + i), 0, b"out").expect("push");
+        }
+    }
+    drop((input, out));
+    (w, src)
+}
+
+/// Each piece of the run carries the lineage of what was read before it was cut: checkpoints come at every cut with
+/// something new, none by chunks or time here. Each step reads before it writes, so every cut follows a read.
+#[test]
+fn every_piece_carries_the_lineage_read_before_its_cut() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options(16, 0);
+    o.cut.chunks = 2;
+    o.lineage = Some(by_chunks(CHECKPOINT_CHUNKS_MAX, &Arc::default()));
+    let (w, src) = read_and_write(root.path(), o, 10);
+    let mut w = w;
+    let done = w.finish().expect("finish");
+    let per_piece = lineage_chunks_per_piece(&done.dir);
+    assert!(per_piece.len() > 3, "several pieces: {per_piece:?}");
+    // the last piece holds what was written after the last read: nothing new to checkpoint there
+    let cut = &per_piece[..per_piece.len() - 1];
+    assert!(cut.iter().all(|n| *n >= 1), "a checkpoint in every piece cut after a read: {per_piece:?}");
+    let cps = checkpoints(&done.dir);
+    assert_eq!(cps.last().map(|(_, c)| c.end), Some(80), "every chunk of the source read: {cps:?}");
+    drop(src);
+}
+
+/// A run that stops at any block boundary recovers with its checkpoints a gap-free prefix of what it wrote, each hash
+/// the source's own.
+#[test]
+fn checkpoints_survive_a_crash_at_every_block_boundary() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = options(16, 0);
+    o.lineage = Some(by_chunks(1, &clock));
+    let (w, src) = read_and_write(root.path(), o.clone(), 12);
+    let dir = w.dir().clone();
+    drop(w);
+    let mut src = src;
+    let src_dir = src.dir().clone();
+    src.seal_all().expect("seal");
+    let piece = eventfull_store::layout::piece_files(&dir.events())
+        .expect("pieces")
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "partial"))
+        .expect("an unfinished piece");
+    let bytes = std::fs::read(&piece).expect("piece");
+    let mut ends = vec![0];
+    while let Some(rest) = bytes.get(*ends.last().expect("one")..) {
+        let Ok(len) = ww_tape::block_len(rest) else { break };
+        let end = ends.last().expect("one") + len;
+        if end > bytes.len() {
+            break;
+        }
+        ends.push(end);
+    }
+    let mut seen = 0;
+    for &cut in &ends {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let copy = eventfull_store::RunDir::new(scratch.path(), dir.id());
+        crate::recover::copy_dir(dir.path(), copy.path());
+        std::fs::write(copy.events().join(piece.file_name().expect("a name")), &bytes[..cut]).expect("cut");
+        if RunWriter::recover(scratch.path(), dir.id(), &o).is_err() {
+            continue;
+        }
+        let cps = checkpoints(&copy);
+        let mut next = 0;
+        for (_, cp) in &cps {
+            assert_eq!(cp.first, next, "gap-free at {cut}");
+            assert_eq!(cp.range_hash, source_hash(&src_dir, track_id(), cp.first, cp.end), "the source's hash at {cut}");
+            next = cp.end;
+        }
+        seen = seen.max(cps.len());
+    }
+    assert!(seen > 5, "checkpoints in the sweep: {seen}");
+    src.finish().expect("finish source");
+}
+
+/// Same calls, same bytes, with an input and its lineage: deterministic mode ticks every checkpoint at 0.
+#[test]
+fn a_run_with_inputs_writes_the_same_bytes_again() {
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut o = options(16, 0);
+        o.cut.chunks = 3;
+        let (mut w, mut src) = read_and_write(root.path(), o, 6);
+        let done = w.finish().expect("finish");
+        assert!(!checkpoints(&done.dir).is_empty());
+        runs.push(crate::determinism::files(done.dir.path()));
+        src.seal_all().expect("seal");
+        drop(root);
+    }
+    assert!(runs[0] == runs[1], "the same bytes");
 }
