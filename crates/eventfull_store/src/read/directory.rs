@@ -25,6 +25,7 @@ use super::Damage;
 use super::events::LeafNode;
 use super::pyramid::Pyramid;
 use crate::error::{Refused, StoreError};
+use crate::read::group_sums::ChunkSums;
 pub(crate) use crate::verdicts::Verdict;
 use crate::verdicts::{Answer, CELLS, Cells, TrackVerdicts, VerdictCell, by_segment};
 
@@ -494,6 +495,22 @@ impl Directory {
     fn cell_at(&self, i: usize) -> (&Cells, usize) {
         let c = *self.cells.get(i).expect("i names a chunk of the directory") as usize;
         (self.view.get(c / CELLS).expect("the view holds every chunk's segment"), c % CELLS)
+    }
+
+    /// The sums kept apart of chunk `i`'s blocks of 128 items, made for its first item.
+    pub(crate) fn group_sums(&self, i: usize) -> Option<Arc<ChunkSums>> {
+        let e = self.entries.get(i)?;
+        self.verdicts.group_sums(*self.cells.get(i)?, e.first_item)
+    }
+
+    /// Keep `sums` as chunk `i`'s, unless sums of it are kept.
+    pub(crate) fn keep_group_sums(&self, i: usize, sums: impl FnOnce() -> Option<ChunkSums>) {
+        let Some(&c) = self.cells.get(i) else { return };
+        if self.group_sums(i).is_none()
+            && let Some(s) = sums()
+        {
+            self.verdicts.keep_group_sums(c, s);
+        }
     }
 
     pub(crate) fn verdict(&self, i: usize) -> Verdict {

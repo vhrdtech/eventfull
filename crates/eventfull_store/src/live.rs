@@ -26,6 +26,7 @@ use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
 use crate::read::check::read_checked;
+use crate::read::group_sums::ChunkSums;
 use crate::read::{
     Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk, ordered_prefix,
     overlaps, read_items,
@@ -148,6 +149,15 @@ impl ChunkList {
 
     /// Append chunk `c`, unverified: with `written` the leaf nodes of a chunk this process wrote, made at seal, and it
     /// is marked written ([Directory::push]); a chunk another process wrote (`None`) has no nodes.
+    /// Keep `sums` as the last chunk's sums of 128 items, apart from its body: what a writer knows when it seals it.
+    pub(crate) fn keep_last_group_sums(&mut self, sums: ChunkSums) {
+        if let Some(last) = self.dir.len().checked_sub(1)
+            && self.dir.entry(last).is_some_and(|e| e.first_item == sums.first_item)
+        {
+            self.dir.keep_group_sums(last, || Some(sums));
+        }
+    }
+
     pub(crate) fn push(&mut self, c: ChunkLoc, written: Option<&[LeafNode]>) {
         if self.last.is_some_and(|l| c.first_tick < l) {
             self.disordered = true;
@@ -735,7 +745,7 @@ impl LiveTrack {
 
     /// The first `n` open items leave the open chunk and `chunks` join the sealed ones, at once; with the live log
     /// (`now`), the open chunk's age starts again when items are left.
-    pub(crate) fn sealed(&self, n: usize, chunks: Vec<(ChunkLoc, Vec<LeafNode>)>, now: Option<Duration>) {
+    pub(crate) fn sealed(&self, n: usize, chunks: Vec<Sealed>, now: Option<Duration>) {
         let mut s = self.lock();
         s.sealing = 0;
         let front = self.rules.front(&s.open);
@@ -757,8 +767,11 @@ impl LiveTrack {
         };
         s.drained += n as u64;
         s.copies = [None, None];
-        for (c, nodes) in chunks {
+        for (c, nodes, sums) in chunks {
             s.sealed.push(c, Some(&nodes));
+            if let Some(sums) = sums {
+                s.sealed.keep_last_group_sums(sums);
+            }
         }
         if now.is_some() {
             s.open_since = now.filter(|_| !s.open.is_empty());
@@ -814,6 +827,9 @@ impl LiveTrack {
         s.durable.min(upto)
     }
 }
+
+/// A chunk a writer sealed: where it is, its leaf nodes, and its sums of 128 items.
+pub(crate) type Sealed = (ChunkLoc, Vec<LeafNode>, Option<ChunkSums>);
 
 /// One track as a snapshot holds it: immutable.
 #[derive(Debug, Clone)]
@@ -1551,7 +1567,7 @@ mod tests {
         assert_eq!(batch.len(), 5);
         assert_eq!(t.snapshot().durable_items(), 5, "while sealed");
         let loc = ChunkLoc { count: 5, ..chunk(0, 10, 50) };
-        t.sealed(5, vec![(loc, Vec::new())], Some(Duration::from_millis(10)));
+        t.sealed(5, vec![(loc, Vec::new(), None)], Some(Duration::from_millis(10)));
         let snap = t.snapshot();
         assert_eq!((snap.sealed_items(), snap.durable_items(), snap.stable_items()), (5, 5, 6));
     }

@@ -41,10 +41,11 @@ use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::verdicts::VerdictTable;
 
 pub(crate) mod check;
-mod chunk;
+pub(crate) mod chunk;
 mod directory;
 mod event_tree;
 mod events;
+pub(crate) mod group_sums;
 mod pyramid;
 mod residency;
 mod segments;
@@ -61,6 +62,7 @@ pub use events::{
     PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
 };
 pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
+pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};

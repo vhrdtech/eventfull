@@ -1064,6 +1064,48 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     assert_eq!(c.tail_damage.first().map(|d| d.offset), Some(ix_at), "{c:?}");
 }
 
+/// A window whose chunks exceed what the reads may keep parsed: a cut of blocks between 128 and 2048 items parses
+/// the chunks the first frame, which keeps their sums of 128 items apart; every later frame parses none, and cuts
+/// the same segments (P2555#19nov-1104).
+#[test]
+fn a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 1000, 200_000);
+    let id = crate::describe::track_def_id(&def());
+    let all = TickSpan::new(Tick(0), Tick(2_000_000)).expect("a span");
+    // a frame: reads kept parsed in 64 KiB, about 4 of the window's 200 chunks
+    let frame = |window: u64| {
+        let reads = r.event_reads(id).expect("reads").with_budget(64 << 10);
+        let got = cut(&reads, all, window).expect("segments");
+        (got, reads.parses())
+    };
+    for window in [1_300, 3_000, 10_000] {
+        let (first, parsed) = frame(window);
+        assert!(
+            first
+                .iter()
+                .any(|s| matches!(s, crate::Segment::Group { count, .. } if (128..2048).contains(count))),
+            "window {window}"
+        );
+        // each chunk once, and those at the range's ends again for its bounds
+        assert!(parsed <= 202, "window {window}: the first frame parses each chunk once: {parsed}");
+        for _ in 0..3 {
+            let (again, parsed) = frame(window);
+            assert_eq!(parsed, 0, "window {window}: a later frame parses no chunk");
+            assert_eq!(again, first, "window {window}");
+        }
+    }
+    // a frame whose ends fall inside chunks reads those two for its bounds, no other
+    let reads = r.event_reads(id).expect("reads").with_budget(64 << 10);
+    let mid = TickSpan::new(Tick(500_005), Tick(1_500_005)).expect("a span");
+    cut(&reads, mid, 3_000).expect("segments");
+    assert!(reads.parses() <= 2, "{}", reads.parses());
+    let stats = r.verdicts.group_sums();
+    assert_eq!(stats.chunks, 200, "{stats:?}");
+    // 1000 items a chunk reach 9 blocks of 128: 32 bytes each, and the chunk's overhead
+    assert!(stats.bytes <= 200 * (9 * 32 + 96), "{stats:?}");
+}
+
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,
 /// never on how the range lines up, its width, or the queries before it.
 mod damage_rule {

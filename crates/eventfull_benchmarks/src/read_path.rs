@@ -748,7 +748,8 @@ const SWEEP_ITEMS: i64 = 100_000_000;
 
 /// The segments of a 100 M item busy bus over ranges holding 1 to 50 000 items per column, at 1600 and 2000 columns,
 /// with overview and strict checks: reads kept across frames (warm) and new reads per frame (cold), and the chunks a
-/// cold frame parses.
+/// cold frame parses. SWEEP_BUDGET (bytes) bounds what the reads keep parsed, below the window's chunks: the store's
+/// sums of 128 items, kept apart, then answer the cut (P2555#19nov-1104).
 fn sweep(scratch: &str) -> Res<()> {
     let n = SWEEP_ITEMS;
     let mut spans = def(1);
@@ -773,6 +774,14 @@ fn sweep(scratch: &str) -> Res<()> {
         }
     };
     let r = ChainReader::open_dir(&events, ReadMode::Prefix)?;
+    let budget: Option<usize> = std::env::var("SWEEP_BUDGET").ok().map(|b| b.parse()).transpose()?;
+    let reads = || -> Res<eventfull_store::EventReads<'_>> {
+        let reads = r.event_reads(id)?;
+        Ok(match budget {
+            Some(b) => reads.with_budget(b),
+            None => reads,
+        })
+    };
     let n = n as u64;
     let rows: Vec<u64> = match std::env::var("SWEEP_PER") {
         Ok(p) => vec![p.parse()?],
@@ -780,9 +789,9 @@ fn sweep(scratch: &str) -> Res<()> {
     };
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         println!(
-            "== segments of {n} bus frames by items per column, {checks:?} checks: warm / cold ms (best), chunks a cold frame parses, segments and blocks visited a frame"
+            "== segments of {n} bus frames by items per column, {checks:?} checks, parse budget {budget:?}: warm / cold ms (best), chunks a cold frame parses after the first, segments and blocks visited a frame"
         );
-        let kept = r.event_reads(id)?.with_checks(checks);
+        let kept = reads()?.with_checks(checks);
         for per in rows.iter().copied() {
             let mut line = format!(" {per:>6} per column");
             for columns in [1600u64, 2000] {
@@ -800,8 +809,8 @@ fn sweep(scratch: &str) -> Res<()> {
                 };
                 frame(&kept)?;
                 let (warm, warm_best) = timed(FRAMES, || frame(&kept))?;
-                let (cold, cold_best) = timed(20, || frame(&r.event_reads(id)?.with_checks(checks)))?;
-                let fresh = r.event_reads(id)?.with_checks(checks);
+                let (cold, cold_best) = timed(20, || frame(&reads()?.with_checks(checks)))?;
+                let fresh = reads()?.with_checks(checks);
                 frame(&fresh)?;
                 let (mut segs, mut visits) = (0usize, 0usize);
                 let mut it = kept.segments(range, window)?;

@@ -37,8 +37,9 @@ use ww_tape::times::{Ends, EventTimes};
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
-use crate::read::chunk::{GroupSum, PayloadRun};
+use crate::read::chunk::{BlockSums, GroupSum, PayloadRun};
 use crate::read::directory::{Directory, Entry};
+use crate::read::group_sums::ChunkSums;
 use crate::read::pyramid::level_shift;
 use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use crate::read::{Damage, EventItem, ParsedChunk};
@@ -134,8 +135,8 @@ impl LeafNode {
 
 /// A stretch of items as [EventReads::pieces] gives it.
 enum Piece {
-    /// A block or leaf node over ordinals `span`, taken without reading its chunks.
-    Node { summary: EventNode, span: Range<u64> },
+    /// A block or leaf node, taken without reading its chunks.
+    Node(EventNode),
     /// Items read and merged.
     Items(EventNode),
     /// Items with ordinals in a chunk the cut may not read.
@@ -586,6 +587,8 @@ impl<'a> EventReads<'a> {
         let good = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &|copy| (self.fetch)(given, copy, Keep::Yes))?
             .map_err(StoreError::Damaged)?;
         self.parses.fetch_add(good.parses, Ordering::Relaxed);
+        // the first parse of a chunk keeps its sums of 128 items apart, for the cuts that then need no body
+        self.dir.keep_group_sums(i, || good.chunk.block_sums(e.first_item).map(BlockSums::chunk_sums));
         let len = good.chunk.held_bytes();
         Ok(self.hold(i, slot, Parsed(good.chunk), len))
     }
@@ -746,6 +749,10 @@ impl<'a> EventReads<'a> {
             }
             if t <= e.first_tick {
                 return Ok(e.first_item.min(past));
+            }
+            // past the chunk's last start, known from its entry: no read
+            if t > e.last_tick {
+                return Ok(e.end_item().min(past));
             }
             let c = self.chunk(ci)?;
             let i = c.times().starts().lower_bound(t);
@@ -1027,7 +1034,7 @@ impl<'a> EventReads<'a> {
         let mut fold = |e: i64| end = Some(end.map_or(e, |a| a.max(e)));
         self.pieces(ordinals, Some(cut), |piece| {
             match piece {
-                Piece::Node { summary, .. } | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
+                Piece::Node(summary) | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
                 Piece::Unknown(span) if bound => {
                     for (ci, _) in self.chunk_spans(&span) {
                         let e = self.dir.entry(ci).expect("chunk_spans names chunks");
@@ -1215,17 +1222,12 @@ impl<'a> EventReads<'a> {
     /// between, and the summary is exact. Chunks smaller than a leaf block make that more chunks: up to 8 an end at
     /// 256 items a chunk.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
-        self.judge(self.chunks_in(&ordinals))?;
+        let chunks = self.chunks_in(&ordinals);
+        self.judge(chunks.clone())?;
         let mut acc: Option<EventNode> = None;
-        // the ordinals from the first node taken to past the last: any other chunk among their chunks is read
-        let mut under: Option<Range<u64>> = None;
         self.pieces(ordinals, None, |piece| {
             let n = match piece {
-                Piece::Node { summary, span } => {
-                    under = Some(under.as_ref().map_or(span.start, |u| u.start)..span.end);
-                    summary
-                }
-                Piece::Items(n) => n,
+                Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => unreachable!("a summary without a cut takes every stretch"),
             };
             match acc.as_mut() {
@@ -1234,8 +1236,9 @@ impl<'a> EventReads<'a> {
             }
             ControlFlow::Continue(())
         })?;
-        // counted after the reads: a chunk under a node whose other items this call read is checked
-        let unread = under.map_or(0, |u| self.dir.unverified(self.chunks_in(&u)));
+        // counted after the reads: a chunk whose items this call read is checked; one taken from leaf nodes or from its
+        // sums kept apart is not
+        let unread = self.dir.unverified(chunks);
         let unread = u32::try_from(unread).unwrap_or(u32::MAX);
         Ok(acc.map(|n| EventSummary { unread, ..EventSummary::from(n) }))
     }
@@ -1249,7 +1252,7 @@ impl<'a> EventReads<'a> {
         let mut wide = false;
         self.pieces(ordinals, Some(may), |piece| {
             let n = match piece {
-                Piece::Node { summary, .. } | Piece::Items(summary) => summary,
+                Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => {
                     wide = true;
                     return ControlFlow::Break(());
@@ -1276,7 +1279,7 @@ impl<'a> EventReads<'a> {
         let mut whole = true;
         self.pieces(ordinals.clone(), Some(&|_| Ok(false)), |piece| {
             let n = match piece {
-                Piece::Node { summary, .. } | Piece::Items(summary) => summary,
+                Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => {
                     whole = false;
                     return ControlFlow::Break(());
@@ -1343,7 +1346,7 @@ impl<'a> EventReads<'a> {
             if at < from && items(at, from, &mut f)?.is_break() {
                 return Ok(());
             }
-            if f(Piece::Node { summary, span: from..to }).is_break() {
+            if f(Piece::Node(summary)).is_break() {
                 return Ok(());
             }
             (at, p) = (to, to);
@@ -1443,18 +1446,40 @@ impl<'a> EventReads<'a> {
         mut f: impl FnMut(u64, GroupSum),
     ) -> Result<bool, StoreError> {
         let e = self.dir.entry(ci).expect("ci names a chunk");
-        let held = self.chunk(ci)?;
-        let Some(sums) = held.0.block_sums(e.first_item) else {
-            return Ok(false);
-        };
         let first = e.first_item >> shift;
         let from = (blocks.start >> shift).max(first);
         let to = blocks.end.min(e.end_item()).div_ceil(1 << shift);
         let at = |b: u64| usize::try_from(b - first).expect("a block of a chunk in memory");
-        for (k, sum) in sums.of(shift).iter().enumerate().take(at(to.max(from))).skip(at(from)) {
-            f((first + k as u64) << shift, *sum);
+        let mut give = |sums: &[GroupSum]| {
+            for (k, sum) in sums.iter().enumerate().take(at(to.max(from))).skip(at(from)) {
+                f((first + k as u64) << shift, *sum);
+            }
+        };
+        // blocks of 128 from the sums kept apart: no body read
+        if 1 << shift == GROUP
+            && let Some(kept) = self.kept_sums(ci)?
+        {
+            give(&kept.groups);
+            return Ok(true);
         }
+        let held = self.chunk(ci)?;
+        let Some(sums) = held.0.block_sums(e.first_item) else {
+            return Ok(false);
+        };
+        give(sums.of(shift));
         Ok(true)
+    }
+
+    /// The sums kept apart of chunk `ci`'s blocks of 128 items, served while its verdict answers items: its damage once
+    /// a read found it bad, as its body would give. Strict checks read a chunk no read checked yet first, as they do
+    /// under leaf nodes: None for one. None for the open items.
+    fn kept_sums(&self, ci: usize) -> Result<Option<Arc<ChunkSums>>, StoreError> {
+        if ci >= self.dir.len() || (self.checks == ChunkChecks::Strict && self.dir.verdict(ci) == Verdict::Unverified) {
+            return Ok(None);
+        }
+        let Some(kept) = self.dir.group_sums(ci) else { return Ok(None) };
+        self.readable(ci)?;
+        Ok(Some(kept))
     }
 
     /// The chunks holding items `ordinals`.
@@ -1521,6 +1546,27 @@ impl<'a> EventReads<'a> {
             }
             let from = (ordinals.start.max(e.first_item) - e.first_item) as usize;
             let to = (ordinals.end.min(e.end_item()) - e.first_item) as usize;
+            // whole blocks of 128 of the chunk, ordinal-aligned or its own ends: from the sums kept apart, no body read
+            let aligned = |o: usize| o == 0 || o as u64 == e.count || (e.first_item + o as u64).is_multiple_of(GROUP as u64);
+            if aligned(from)
+                && aligned(to)
+                && let Some(kept) = self.kept_sums(ci)?
+            {
+                let (g0, g_from, g_to) = (
+                    e.first_item / GROUP as u64,
+                    (e.first_item + from as u64) / GROUP as u64,
+                    (e.first_item + to as u64).div_ceil(GROUP as u64),
+                );
+                for sum in kept.groups.iter().take((g_to - g0) as usize).skip((g_from - g0) as usize).filter(|s| s.count > 0) {
+                    merge(EventNode {
+                        first_tick: sum.first,
+                        last_tick: sum.last,
+                        flags: sum.flags,
+                        latest_end: sum.latest_end,
+                    });
+                }
+                continue;
+            }
             // the head's count equals the entry's: `to` is within the chunk
             let c = self.chunk(ci)?;
             let t = c.times();

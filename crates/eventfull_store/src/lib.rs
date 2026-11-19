@@ -65,6 +65,7 @@ pub use read::{
     ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Segment, Segments,
     SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
+pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
 };

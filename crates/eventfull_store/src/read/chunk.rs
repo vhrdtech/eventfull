@@ -8,7 +8,9 @@
 //! The times of each ordinal-aligned block of [GROUP] items and of 16 items (count, first and last start, latest end
 //! and flags OR: [GroupSum], [BlockSums]) are summed once, at the first read that asks, and kept with the parsed chunk,
 //! so a cut of the segments that needs a block of 16 items or more reads no item
-//! ([EventReads::segments](super::EventReads::segments)); they take about 2.3 bytes an item, counted held.
+//! ([EventReads::segments](super::EventReads::segments)); they take about 2.3 bytes an item, counted held. The sums of
+//! 128 are also kept apart from the chunk bodies ([group_sums](super::group_sums)), so a cut of those blocks needs no
+//! body once the chunk was parsed or sealed.
 //! The chunk's own groups of 128 count from its first item: their headers hold the first start and the flags OR,
 //! and a bound of the durations, not the latest end, and they line up with ordinal blocks only when the chunk's first
 //! item is a multiple of 128; the sums are made from the decoded groups instead.
@@ -21,6 +23,7 @@ use ww_tape::payloads::{Payloads, PayloadsError};
 use ww_tape::times::{EventTimes, TimesError};
 use ww_tape::{Block, ChunkHead};
 
+use super::group_sums::ChunkSums;
 use super::{EventItem, overlaps};
 use crate::error::{CodecError, StoreError};
 
@@ -75,6 +78,28 @@ fn sum_blocks(t: &EventTimes<'_>, first_item: u64) -> BlockSums {
     }
 }
 
+/// The sums of the ordinal-aligned blocks of [GROUP] items of a chunk whose items, from ordinal `first_item`, have
+/// starts `starts`, ends `ends` and flags `flags`: what a writer keeps when it seals the chunk.
+pub(crate) fn group_sums_of(first_item: u64, starts: &[i64], ends: &[i64], flags: &[u32]) -> ChunkSums {
+    let group0 = first_item / GROUP as u64;
+    let n = (first_item + starts.len() as u64).div_ceil(GROUP as u64) - group0;
+    let mut groups = vec![GroupSum::default(); n as usize];
+    for (o, ((&start, &end), &flag)) in (first_item..).zip(starts.iter().zip(ends).zip(flags)) {
+        let at = groups.get_mut((o / GROUP as u64 - group0) as usize).expect("a sum per group the items reach");
+        *at = GroupSum::join(
+            *at,
+            GroupSum {
+                first: start,
+                last: start,
+                latest_end: end.max(start),
+                flags: flag,
+                count: 1,
+            },
+        );
+    }
+    ChunkSums { first_item, groups: groups.into_boxed_slice() }
+}
+
 /// The sums of a chunk's ordinal-aligned blocks of [GROUP] and of [FINE] items, made for one first item: each list
 /// from the block holding the chunk's first item, the parts in the chunk of the blocks at its ends.
 pub(crate) struct BlockSums {
@@ -93,6 +118,11 @@ impl BlockSums {
                 &self.groups
             }
         }
+    }
+
+    /// The sums of the blocks of [GROUP] items, as the store apart from the chunk bodies keeps them.
+    pub(crate) fn chunk_sums(&self) -> ChunkSums {
+        ChunkSums { first_item: self.at, groups: self.groups.clone() }
     }
 
     /// Bytes they take for a chunk of `items` items: what the parsed chunk counts held before they are made.

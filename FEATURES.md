@@ -598,6 +598,15 @@ the note says so.
   again when it differs; a new snapshot's reads, again. Tested: `tests/it/residency.rs` (a finished run, a live run
   through the cache and its open items, pieces in memory, no piece read, a proptest against a model of reads, rot,
   verify and new reads), `series_verdicts.rs` (`series_residency_shows_what_reads_found`), `read/directory.rs`.
+- ✅ **CORE-91 group-sums-apart**: the sums of each chunk's ordinal-aligned blocks of 128 items are kept apart from
+  the chunk bodies, in a store per verdict table (`read/group_sums.rs`: 32 bytes a block, `GROUP_SUMS_BYTES_MAX` of
+  64 MiB, least recently used out, `VerdictTable::group_sums` counts it), filled by the writer at seal and by the first
+  parse of a chunk read from files, served only while the chunk's verdict answers items (strict reads check a chunk
+  first). A cut of blocks between 128 and 2048 items reads no chunk body, warm or cold, whatever the chunk cache holds;
+  `node` takes whole blocks of 128 from it too, counting their chunks unread; a lower bound past a chunk's last start
+  reads no chunk (tpm P2555#19nov-1104). Tested: `read::events::tests::a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame`,
+  `tests/it/live.rs` `a_live_cut_of_128_item_blocks_parses_no_chunk`, `read::group_sums::tests`. Bench: `read-path`
+  `sweep` with `SWEEP_BUDGET` below the window.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

@@ -10,6 +10,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Sums of 128-item blocks kept apart from chunk bodies: zoomed-in cuts read no chunk beyond the cache (CORE-91).
+- `VerdictTable::group_sums`, `GroupSumsStats` and `GROUP_SUMS_BYTES_MAX`: what that store holds (CORE-91).
+
 ## [0.12.29] - 2026-11-19
 
 ### Changed

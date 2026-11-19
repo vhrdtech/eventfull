@@ -621,3 +621,54 @@ fn a_live_snapshot_shows_a_state_tracks_items() {
         "as the files hold them"
     );
 }
+
+/// A live track's chunks keep their sums of 128 items apart from their bodies from the seal: a cut of blocks between
+/// 128 and 2048 items over a window larger than the chunk cache parses no chunk, the first frame too, and cuts as a
+/// reader of the files does (P2555#19nov-1104).
+#[test]
+fn a_live_cut_of_128_item_blocks_parses_no_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 21, options(1000, 0));
+    for i in 0..100_000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), (i % 3) as u32, &[i as u8; 4]).expect("push");
+    }
+    let snap = w.live().snapshot();
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(1_000_000)).expect("a span");
+    // a cache of 64 KiB: a few of the window's 100 chunks
+    let small = ChunkCache::new(64 << 10, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    let mut cuts = Vec::new();
+    for _ in 0..3 {
+        let reads = snap.tracks[&track_id()].reads(Arc::clone(&small)).expect("reads").with_budget(64 << 10);
+        let checks = small.checks();
+        let got: Vec<_> = reads.segments(all, 3_000).expect("segments").collect::<Result<_, _>>().expect("segments");
+        assert_eq!((small.checks() - checks, reads.parses()), (0, 0), "no chunk body read");
+        cuts.push(got);
+    }
+    assert!(cuts.windows(2).all(|p| p[0] == p[1]));
+    assert!(
+        cuts[0]
+            .iter()
+            .any(|s| matches!(s, eventfull_store::Segment::Group { count, .. } if (128..2048).contains(count)))
+    );
+    let done = w.finish().expect("finish");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let files: Vec<_> = r
+        .events
+        .event_reads(track_id())
+        .expect("reads")
+        .segments(all, 3_000)
+        .expect("segments")
+        .collect::<Result<_, _>>()
+        .expect("segments");
+    let unread = |v: &[eventfull_store::Segment]| -> Vec<_> {
+        v.iter()
+            .map(|s| match *s {
+                eventfull_store::Segment::Group { first, past, count, start, end, flags, .. } => {
+                    eventfull_store::Segment::Group { first, past, count, start, end, flags, unread: 0 }
+                }
+                other => other,
+            })
+            .collect()
+    };
+    assert_eq!(unread(&cuts[0]), unread(&files), "the files' cut");
+}

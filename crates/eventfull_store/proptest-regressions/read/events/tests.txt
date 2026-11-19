@@ -23,3 +23,5 @@ cc 024612f70f54448287b18174acf96fde76a409e696e8590311f11a405fcbf2c1 # shrinks to
 cc 45a31d14b5deec0e7a2e3634760a2b6a10a8d42b3752119b14fdf741146d3f5e # shrinks to hurt = [(2, Crc), (4, Crc)], queries = [Segments(0..1401, 16)], salvage = true
 cc 8540325d13d2291077ba5e937de96a6f475e68b69e62d0d55b6b0ff5464aab73 # shrinks to crc = {}, heads = {2}, modes = [false, false, false], steps = [(0, Iter(0..1401)), (0, Segments(0..1, 32768))], strict = false
 cc a900d279847e22bdd7db64accb9889fdbfc32b749b70826ed29830d999b30123 # shrinks to hurt = [(2, Crc), (3, Head)], queries = [Segments(1401..2800, 32768)], salvage = true
+cc 204c4243d0bc4b41cb4cdc953910ea368bbaa8590fb1a7da3387ec44a8b74a39 # shrinks to hurt = {6}, queries = [Segments(0..5120, 2048)], strict = true
+cc 644cdd52ab1539dd1755f7897a487003f03eec2d1fb1804bb53d3c84344b5b51 # shrinks to crc = {2}, before = [Segments(0..2176, 2048)], after = [(0, Get(0))], strict = true

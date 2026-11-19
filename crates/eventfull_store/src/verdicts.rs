@@ -57,6 +57,7 @@
 //! own. Two chunks claiming the same first item (a copy damage left in a chain) share one verdict: a check of either
 //! moves it, so a bad one marks both bad, and the good one is read around too.
 
+use crate::read::group_sums::{ChunkSums, GroupSums};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Range;
@@ -299,6 +300,8 @@ static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> 
 pub struct VerdictTable {
     tracks: Mutex<BTreeMap<TrackKey, Arc<TrackVerdicts>>>,
     chains: Mutex<Chains>,
+    /// The sums of the chunks' blocks of 128 items, apart from their bodies, by track and cell
+    sums: Arc<GroupSums<TrackKey>>,
 }
 
 impl VerdictTable {
@@ -367,11 +370,17 @@ impl VerdictTable {
         Arc::clone(t.entry(key).or_insert_with(|| {
             Arc::new(TrackVerdicts {
                 key,
+                sums: Arc::clone(&self.sums),
                 arena: RwLock::default(),
                 bad: AtomicU32::new(0),
                 changes: AtomicU64::new(0),
             })
         }))
+    }
+
+    /// What the store of block sums apart from the chunk bodies holds ([crate::read::group_sums]).
+    pub fn group_sums(&self) -> crate::GroupSumsStats {
+        self.sums.stats()
     }
 
     /// The verdicts known of run `run`'s chunks, of the files last opened, unverified ones left out, by track, first
@@ -429,6 +438,7 @@ impl VerdictTable {
     /// Readers holding some keep theirs.
     pub fn forget(&self, run: RunId) {
         self.lock().retain(|k, _| k.run != run);
+        self.sums.forget(|k| k.run == run);
         self.chains.lock().expect("no panic holds the chains' files").by_chain.retain(|(r, _), _| *r != run);
     }
 }
@@ -519,6 +529,8 @@ impl Cells {
 #[derive(Debug)]
 pub(crate) struct TrackVerdicts {
     key: TrackKey,
+    /// The table's store of block sums
+    sums: Arc<GroupSums<TrackKey>>,
     arena: RwLock<Arena>,
     /// Chunks found bad: a track with none needs no range of its verdicts looked at
     bad: AtomicU32,
@@ -558,6 +570,16 @@ impl Arena {
 }
 
 impl TrackVerdicts {
+    /// The sums kept of the blocks of 128 items of the chunk with cell `cell`, made for first item `first_item`.
+    pub(crate) fn group_sums(&self, cell: u32, first_item: u64) -> Option<Arc<ChunkSums>> {
+        self.sums.get(self.key, cell, first_item)
+    }
+
+    /// Keep `sums` for the chunk with cell `cell`.
+    pub(crate) fn keep_group_sums(&self, cell: u32, sums: ChunkSums) {
+        self.sums.keep(self.key, cell, sums);
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Arena> {
         self.arena.read().expect("no panic holds the verdicts")
     }
