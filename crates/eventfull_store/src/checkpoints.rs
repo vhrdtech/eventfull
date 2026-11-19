@@ -14,6 +14,7 @@
 //! is [ReaderCheck::after]. Nothing is decided from a check: a stale read is reported ([StaleRead]), never acted on.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use eventfull_core::{InputCheckpoint, JournalStamp, LineageOff, OpenRead, RangeHashed, RunId, RunStatus, TrackId, Unfolded};
 use ww_tape::TapeReader;
@@ -235,11 +236,62 @@ fn walk(
     Ok((spans, stale))
 }
 
-/// What was proven of one source run's pieces, kept between the checks of its ranges.
-#[derive(Debug, Default)]
-pub struct SourceProofs {
+/// Most sources of one source run whose tapes a [SourceProofs] keeps open: checks go forward through the source, so
+/// the lowest is let go first.
+pub const TAPES_KEPT_MAX: usize = 8;
+
+/// What was proven of one source run's pieces, and its sources opened, kept between the checks of its ranges: each
+/// source's index is read once per [SourceProofs], not once per range.
+pub struct SourceProofs<S: ww_tape::ByteSource + ?Sized> {
     /// By piece of the chain ([ChainReader::pieces]), whether it verifies
     verified: BTreeMap<usize, bool>,
+    /// By source of the chain, its tape
+    tapes: BTreeMap<usize, TapeReader<Shared<S>>>,
+    /// By source of the chain and track id, the unit hashes its final indexes state, by first item; None where one
+    /// doesn't state them all
+    units: BTreeMap<(usize, u64), Option<Vec<Stated>>>,
+}
+
+/// One chunk as a source's index states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stated {
+    first: u64,
+    end: u64,
+    unit: ww_tape::piece::UnitHash,
+}
+
+impl<S: ww_tape::ByteSource + ?Sized> Default for SourceProofs<S> {
+    fn default() -> Self {
+        SourceProofs {
+            verified: BTreeMap::new(),
+            tapes: BTreeMap::new(),
+            units: BTreeMap::new(),
+        }
+    }
+}
+
+impl<S: ww_tape::ByteSource + ?Sized> core::fmt::Debug for SourceProofs<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SourceProofs")
+            .field("verified", &self.verified)
+            .field("tapes", &self.tapes.len())
+            .finish()
+    }
+}
+
+/// A source held open while its tape is kept.
+struct Shared<S: ?Sized>(Arc<S>);
+
+impl<S: ww_tape::ByteSource + ?Sized> ww_tape::ByteSource for Shared<S> {
+    type Error = S::Error;
+
+    fn size(&self) -> Result<u64, S::Error> {
+        self.0.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), S::Error> {
+        self.0.read_at(offset, buf)
+    }
 }
 
 /// Check items `first..end` of track `track` in the source chain `chain`, whole chunks, against `hash`, their fold
@@ -250,7 +302,7 @@ pub fn check_span<P: PieceSources + Sync>(
     items: core::ops::Range<u64>,
     hash: TrackHash,
     checks: ChunkChecks,
-    proofs: &mut SourceProofs,
+    proofs: &mut SourceProofs<P::Source>,
 ) -> Result<SpanCheck, StoreError> {
     if let Some(owner) = chain
         .described()
@@ -293,9 +345,45 @@ pub fn check_span<P: PieceSources + Sync>(
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
             continue;
         };
-        let src = chain.sources().open(source_of(chain, first.piece))?;
-        let tape = TapeReader::open(&*src).map_err(read_err)?;
+        let at = source_of(chain, first.piece);
+        let tape = match proofs.tapes.entry(at) {
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::btree_map::Entry::Vacant(_) => {
+                let tape = TapeReader::open(Shared(chain.sources().open(at)?)).map_err(read_err)?;
+                if proofs.tapes.len() >= TAPES_KEPT_MAX
+                    && let Some((gone, _)) = proofs.tapes.pop_first()
+                {
+                    proofs.units.retain(|(s, _), _| *s != gone);
+                }
+                proofs.tapes.entry(at).or_insert(tape)
+            }
+        };
         let want = first.first_item..last.first_item.saturating_add(last.count);
+        let units = match proofs.units.entry((at, track.0)) {
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::btree_map::Entry::Vacant(v) => v.insert(stated_units(tape, track)?),
+        };
+        // the units the index states, folded in memory: what range_hash folds from the index, without walking it
+        // again for each range
+        if let Some(units) = units.as_deref()
+            && let Some(hash) = fold_stated(units, &want, folded)
+        {
+            folded = hash;
+            if checks == ChunkChecks::Overview {
+                proven = false;
+                continue;
+            }
+            let mut pieces: Vec<usize> = group.iter().map(|k| k.piece).collect();
+            pieces.dedup();
+            for p in pieces {
+                match verified(chain, tape, p, &mut proofs.verified)? {
+                    Some(true) => {}
+                    Some(false) => return Ok(SpanCheck::Damaged),
+                    None => proven = false,
+                }
+            }
+            continue;
+        }
         let r = match tape.range_hash(track.0, ww_tape::OwnerId([0; 32]), want.clone(), folded) {
             Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
             Err(_) => return Ok(SpanCheck::SourceUnfolded(Unfolded::Unreadable)),
@@ -315,7 +403,7 @@ pub fn check_span<P: PieceSources + Sync>(
         let mut pieces: Vec<usize> = group.iter().map(|k| k.piece).collect();
         pieces.dedup();
         for p in pieces {
-            match verified(chain, &tape, p, proofs)? {
+            match verified(chain, tape, p, &mut proofs.verified)? {
                 Some(true) => {}
                 Some(false) => return Ok(SpanCheck::Damaged),
                 // still written: its chunks were read and hashed only where its index states no unit hash
@@ -330,6 +418,64 @@ pub fn check_span<P: PieceSources + Sync>(
     })
 }
 
+/// The chunks of track `track` whose unit hashes the final indexes of `tape`'s pieces state, by first item, a copy
+/// of a chunk once; None when a piece has no final index, a chunk's entry states no unit hash, the track carries an
+/// owner in a piece, or two entries of one first item differ: [TapeReader::range_hash] judges those.
+fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + 'static>>(
+    tape: &TapeReader<S>,
+    track: TrackId,
+) -> Result<Option<Vec<Stated>>, StoreError> {
+    let mut out = Vec::new();
+    for (i, p) in tape.pieces().iter().enumerate() {
+        let owned = p
+            .head
+            .as_ref()
+            .is_some_and(|(_, starts)| starts.iter().any(|t| t.track_id == track.0 && t.owner.0 != [0; 32]));
+        if p.finish.is_none() || owned {
+            return Ok(None);
+        }
+        let entries = match tape.track_entries(i, track.0) {
+            Ok(e) => e,
+            Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
+            Err(_) => return Ok(None),
+        };
+        for e in entries.iter().filter(|e| matches!(e.kind, ww_tape::BlockKind::Events | ww_tape::BlockKind::Series)) {
+            if e.unit.is_none() {
+                return Ok(None);
+            }
+            out.push(Stated {
+                first: e.first_item,
+                end: e.first_item.saturating_add(e.count),
+                unit: e.unit,
+            });
+        }
+    }
+    out.sort_by_key(|s| s.first);
+    out.dedup();
+    if out.windows(2).any(|w| matches!(w, [a, b] if a.first == b.first || a.end > b.first)) {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+/// `from` folded over the stated units of the chunks that tile `want` exactly; None when they don't.
+fn fold_stated(units: &[Stated], want: &core::ops::Range<u64>, from: TrackHash) -> Option<TrackHash> {
+    let lo = units.partition_point(|s| s.first < want.start);
+    let mut at = want.start;
+    let mut hash = from;
+    for s in units.get(lo..)? {
+        if at == want.end {
+            break;
+        }
+        if s.first != at {
+            return None;
+        }
+        hash = hash.then(&s.unit);
+        at = s.end;
+    }
+    (at == want.end && want.end > want.start).then_some(hash)
+}
+
 /// The source of piece `i` of the chain.
 fn source_of<P: PieceSources>(chain: &ChainReader<P>, i: usize) -> usize {
     chain.pieces().get(i).expect("chunks name pieces of their chain").source
@@ -340,12 +486,12 @@ fn verified<P: PieceSources, S: ww_tape::ByteSource<Error: core::fmt::Debug + Se
     chain: &ChainReader<P>,
     tape: &TapeReader<S>,
     i: usize,
-    proofs: &mut SourceProofs,
+    verified: &mut BTreeMap<usize, bool>,
 ) -> Result<Option<bool>, StoreError> {
     if chain.piece_info(i).is_none_or(|p| p.finish.is_none()) {
         return Ok(None);
     }
-    if let Some(v) = proofs.verified.get(&i) {
+    if let Some(v) = verified.get(&i) {
         return Ok(Some(*v));
     }
     let at = chain.pieces().get(i).expect("a piece of the chain").piece;
@@ -354,7 +500,7 @@ fn verified<P: PieceSources, S: ww_tape::ByteSource<Error: core::fmt::Debug + Se
         Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
         Err(_) => false,
     };
-    proofs.verified.insert(i, v);
+    verified.insert(i, v);
     Ok(Some(v))
 }
 
@@ -459,5 +605,25 @@ mod tests {
             Some(&(0, 48, unchecked(Unchecked::LineageDamaged { items: 10..12 }))),
             "damage before gone"
         );
+    }
+
+    /// A stated fold takes the chunks that tile the range exactly, from the hash given; any other range is left to
+    /// ww_tape's own fold.
+    #[test]
+    fn a_stated_fold_takes_only_chunks_that_tile_the_range() {
+        let unit = |n: u8| ww_tape::piece::UnitHash([n; 32]);
+        let units = [
+            Stated { first: 0, end: 4, unit: unit(1) },
+            Stated { first: 4, end: 8, unit: unit(2) },
+            Stated { first: 10, end: 12, unit: unit(3) },
+        ];
+        let from = TrackHash::START;
+        assert_eq!(fold_stated(&units, &(0..8), from), Some(from.then(&unit(1)).then(&unit(2))));
+        assert_eq!(fold_stated(&units, &(4..8), from), Some(from.then(&unit(2))));
+        assert_eq!(fold_stated(&units, &(2..8), from), None, "not a chunk's first item");
+        assert_eq!(fold_stated(&units, &(0..6), from), None, "not a chunk's end");
+        assert_eq!(fold_stated(&units, &(4..12), from), None, "a gap");
+        assert_eq!(fold_stated(&units, &(12..16), from), None, "no chunk");
+        assert_eq!(fold_stated(&units, &(4..4), from), None, "empty");
     }
 }

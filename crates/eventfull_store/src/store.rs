@@ -587,7 +587,7 @@ impl Store {
     /// run is the one claiming its id ([Self::claim]), read with `checks`.
     pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
         let run = self.read_run(id)?;
-        let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs)> = BTreeMap::new();
+        let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs<crate::sources::PieceFile>)> = BTreeMap::new();
         let mut claims: BTreeMap<RunId, Claim> = BTreeMap::new();
         check_lineage(&run.events, checks, |c, hash, checks| {
             let claim = match claims.get(&c.run) {
