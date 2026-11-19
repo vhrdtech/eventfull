@@ -45,6 +45,7 @@ pub(crate) mod chunk;
 mod directory;
 mod event_tree;
 mod events;
+mod explain;
 pub(crate) mod group_sums;
 mod pyramid;
 mod residency;
@@ -62,6 +63,10 @@ pub use events::{
     PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
 };
 pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
+pub use explain::{
+    Answered, ChunkCodec, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, RAW_ITEM_BYTES, ReadCounters, Stretch,
+    StretchKind, SummaryBlocks,
+};
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};

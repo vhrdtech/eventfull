@@ -51,8 +51,6 @@ pub(crate) enum Fetched {
 /// A chunk that passed its check.
 pub(crate) struct Good {
     pub chunk: Arc<ParsedChunk>,
-    /// Blocks this check parsed itself, not those a cache gave
-    pub parses: usize,
 }
 
 /// Whether parsed chunk `p` is chunk `e` of track `track`: its head says what the entry says and its columns read,
@@ -88,19 +86,15 @@ pub(crate) fn read_checked(
     if before.answer(salvage) == Answer::Damage {
         return Ok(Err(e.damage()));
     }
-    let mut parses = 0;
     let mut salvaged = None;
     for copy in [Copy::Any, Copy::Fresh] {
         let p = match fetch(copy)? {
-            Fetched::Bytes(bytes) => {
-                parses += 1;
-                ParsedChunk::parse(bytes, salvage).map(Arc::new)
-            }
+            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, salvage).map(Arc::new),
             Fetched::Parsed(p) => Some(p),
             Fetched::Bad => None,
         };
         match p.filter(|p| matches(p, track, e)) {
-            Some(p) if p.is_intact() => return Ok(found(verdict, Verdict::Intact, salvage, e, Good { chunk: p, parses })),
+            Some(p) if p.is_intact() => return Ok(found(verdict, Verdict::Intact, salvage, e, Good { chunk: p })),
             // a read that doesn't salvage takes no salvaged copy, whoever salvaged it
             Some(p) if salvage => salvaged = Some(p),
             _ => {}
@@ -110,7 +104,7 @@ pub(crate) fn read_checked(
         }
     }
     Ok(match salvaged {
-        Some(p) => found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p, parses }),
+        Some(p) => found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p }),
         None => {
             verdict.advance(if salvage { Verdict::Damaged } else { Verdict::Failed });
             Err(e.damage())

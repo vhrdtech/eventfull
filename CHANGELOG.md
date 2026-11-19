@@ -10,6 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `EventReads::explain`, `SeriesReads::explain`: a range's chunks, states, codecs and bad stretches, reading nothing (CORE-94).
+- `EventReads::counters`, `Answered`: read counters per frame and the store level that answered a segment or column (CORE-94).
+
+### Changed
+
+- `EventReads::parses` counts every block fetched to check, a failed one too (CORE-94).
+
 ## [0.12.34] - 2026-11-19
 
 ### Added

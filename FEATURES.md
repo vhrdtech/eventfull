@@ -617,6 +617,15 @@ the note says so.
   `tests/it/live.rs` `a_live_cut_of_128_item_blocks_parses_no_chunk`, `read::group_sums::tests`, `tests/it/verdicts.rs`
   `segments_from_kept_sums_count_unchecked_chunks_unread`, `the_kept_sums_stay_under_the_store_setting`. Bench: `read-path`
   `sweep` with `SWEEP_BUDGET` below the window.
+- ✅ **CORE-94 read-explain**: what a read stands on, for the debug overlay (TL-68) and tests, in `read/explain.rs`.
+  `EventReads::explain(ticks)` and `SeriesReads::explain(samples)` give the range's chunks (`ChunksExplain`): ordinals,
+  ticks, source and offset, bytes, raw-over-stored ratio, state (RAM, disk, unread, damaged) and, for a chunk the
+  reads hold parsed, its codec; the unread, lost and damaged stretches with their places; the open items; for a series
+  the summary blocks per level. Lists stop at `EXPLAIN_CHUNKS_MAX` and `EXPLAIN_STRETCHES_MAX`, each beside its full
+  count. Reads nothing: the directory, the verdicts and what is held. `EventReads::counters()` gives parses, bytes
+  fetched, summary pieces and kept bytes, a failed check's fetch counted too; `Answered::of_segment` and
+  `SeriesColumns::answered` name the level that answered (items, sums of 16 or 128, item tree, entry, series nodes and
+  their group). Tested: `tests/it/explain.rs`, `series_verdicts.rs` `a_series_explain_lists_chunks_and_summary_blocks`.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:
@@ -960,6 +969,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `Theme` with a light and a dark value per colour token, the sizes, and JetBrains Mono NL and IBM Plex Sans
   bundled (`src/theme/`); text inks reach 4.5:1 on bg and surface (`tests/ui/theme.rs`). Colour-blind and print
   palettes are not yet in it.
+- 🚧 **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
+  them: chunk and piece boundaries with items, bytes, codec and ratio; which level answered each cell or column and the
+  cell grid; per-row timings, parses, bytes read, cold or warm; unread, lost and damaged stretches. Off by default; its
+  parts switch separately. It asks only `explain` (CORE-94), never reads a chunk. Store side done; view, painter and
+  gallery page in progress (tpm P2555#19nov-1515b).
 - 📋 **TL-60 smooth-feel**: animated zoom and reveal so the eye keeps its place; while new data is computed the
   last result is drawn stretched and a small "still computing" mark shows; a drag needs a few pixels before it
   starts; handles have distinct hit zones, cursors and hover states (Perfetto, Tracy, Sonic Visualiser; Audacity's

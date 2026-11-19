@@ -1,0 +1,370 @@
+//! What a read stands on, for a debug overlay and for tests (P2555#19nov-1515b): the chunks of a range with their
+//! places, items, bytes and state; the stretches of it that are unread, lost or damaged; and which store level a
+//! segment or a column was answered from. An explain reads nothing: it answers from the chunk directory, the verdict
+//! table every read records in, and what the reads already hold parsed, so asking it changes no read count, no
+//! verdict and nothing a cache holds.
+//!
+//! Lists are cut at [EXPLAIN_CHUNKS_MAX] and [EXPLAIN_STRETCHES_MAX]; every list comes with its full count beside
+//! it, so a cut list never reads as a smaller count.
+
+use std::ops::Range;
+
+use super::Damage;
+use super::directory::{Directory, Entry, Verdict};
+use super::residency::{Residency, ResidencyColumn, column};
+use super::segments::Segment;
+
+/// The most chunks an explain lists; [ChunksExplain::total] counts them all.
+pub const EXPLAIN_CHUNKS_MAX: usize = 256;
+/// The most stretches of each kind an explain lists; [ChunksExplain::unread], [ChunksExplain::lost_stretches] and
+/// [ChunksExplain::damaged] count them all.
+pub const EXPLAIN_STRETCHES_MAX: usize = 64;
+/// Bytes an event item's times and flags take unpacked: a start, an end and the flags.
+pub const RAW_ITEM_BYTES: u64 = 8 + 8 + 4;
+
+/// Which store level answered a segment or a column, from the finest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Answered {
+    /// Items decoded from a parsed chunk.
+    Items,
+    /// The sums a parsed chunk keeps of its blocks of 16 items.
+    Sums16,
+    /// The sums a parsed chunk keeps of its blocks of 128 items.
+    Sums128,
+    /// The item tree: leaf nodes and the blocks over them, no chunk read.
+    Tree,
+    /// A chunk's directory entry alone: its items' flags unknown.
+    Entry,
+    /// Series summary nodes of `level`, folded in merged groups of `2^group` nodes (0: one by one).
+    Nodes { level: u8, group: u8 },
+    /// Series samples: no summary level is fine enough.
+    Samples,
+}
+
+impl Answered {
+    /// The level a segment's block is judged from ([segments](super::segments)): a block of 2048 items or more from the
+    /// item tree, down to 128 from the sums of 128, down to 16 from the sums of 16, below from the items. The block is
+    /// the smallest aligned block holding the segment's ordinals; an item alone counts as items.
+    pub fn of_segment(s: &Segment) -> Answered {
+        let o = match *s {
+            Segment::Single { .. } => return Answered::Items,
+            Segment::Entries { .. } => return Answered::Entry,
+            Segment::Group { first, past, .. } => first..past,
+        };
+        let size = block_size(&o);
+        if size >= super::LEAF_ITEMS {
+            Answered::Tree
+        } else if size >= 1 << 7 {
+            Answered::Sums128
+        } else if size >= 1 << 4 {
+            Answered::Sums16
+        } else {
+            Answered::Items
+        }
+    }
+
+    /// A short name: "items", "sum16", "sum128", "tree", "entry", "L2×4", "samples".
+    pub fn short(&self) -> String {
+        match self {
+            Answered::Items => "items".to_owned(),
+            Answered::Sums16 => "sum16".to_owned(),
+            Answered::Sums128 => "sum128".to_owned(),
+            Answered::Tree => "tree".to_owned(),
+            Answered::Entry => "entry".to_owned(),
+            Answered::Nodes { level, group } => format!("L{level}\u{d7}{}", 1u32 << group),
+            Answered::Samples => "samples".to_owned(),
+        }
+    }
+}
+
+/// The items of the smallest aligned block of the ordinal tree holding `ordinals`; 1 for one or none.
+fn block_size(ordinals: &Range<u64>) -> u64 {
+    if ordinals.end <= ordinals.start.saturating_add(1) {
+        return 1;
+    }
+    let differ = ordinals.start ^ (ordinals.end - 1);
+    1u64.checked_shl(u64::BITS - differ.leading_zeros()).unwrap_or(u64::MAX)
+}
+
+/// How a held chunk's block is coded: known only for a chunk the reads hold parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkCodec {
+    /// The time codec's mode, as the chunk's head says.
+    pub time_mode: u8,
+    /// Whether item ends are stored.
+    pub ends: bool,
+    /// Bytes its lz4 payloads decoded to; 0 for raw payloads or none.
+    pub lz4_bytes: u64,
+    /// Bytes it holds in memory parsed: the block, its decoded payloads and its block sums.
+    pub held_bytes: u64,
+}
+
+/// One chunk of the range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkFacts {
+    /// Its items' ordinals.
+    pub ordinals: (u64, u64),
+    /// Its first and last item's start.
+    pub ticks: (i64, i64),
+    /// The latest end of its items.
+    pub latest_end: i64,
+    /// The source (piece) its block is in, and where.
+    pub source: usize,
+    pub offset: u64,
+    /// The block's bytes.
+    pub bytes: u64,
+    /// Where it is and what reads found of it.
+    pub state: Residency,
+    /// How it is coded; None when the reads do not hold it parsed.
+    pub codec: Option<ChunkCodec>,
+}
+
+impl ChunkFacts {
+    /// Items in it.
+    pub fn items(&self) -> u64 {
+        self.ordinals.1 - self.ordinals.0
+    }
+
+    /// Its items' times and flags unpacked ([RAW_ITEM_BYTES] an item) over the block's bytes: a block holding
+    /// payloads too reads lower than its times' codec alone.
+    #[expect(clippy::cast_precision_loss, reason = "a ratio shown")]
+    pub fn ratio(&self) -> f64 {
+        (self.items() * RAW_ITEM_BYTES) as f64 / self.bytes.max(1) as f64
+    }
+}
+
+/// What a stretch of a range is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StretchKind {
+    /// Chunks no read checked yet: drawn from the writer's summaries, unverified.
+    Unread,
+    /// Ordinals no chunk holds: chunks a reader passed over or lost.
+    Lost,
+    /// A chunk a read found failed, salvaged or damaged.
+    Damaged,
+}
+
+/// An unread, lost or damaged stretch of a range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretch {
+    pub kind: StretchKind,
+    /// Its ordinals.
+    pub ordinals: Range<u64>,
+    /// Its ticks: of the chunks' starts, for a lost stretch from the start before it to the start after it.
+    pub ticks: (i64, i64),
+    /// Where the bytes are, for a damaged chunk.
+    pub place: Option<Damage>,
+}
+
+/// The chunks of a range of a track and what is wrong with them, see the [module docs](self).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChunksExplain {
+    /// Chunks of the range.
+    pub total: usize,
+    /// Items they hold.
+    pub items: u64,
+    /// The first [EXPLAIN_CHUNKS_MAX] of them, in order.
+    pub chunks: Vec<ChunkFacts>,
+    /// Bytes of the chunks listed.
+    pub bytes_listed: u64,
+    /// The range's chunks by state, all of them.
+    pub states: ResidencyColumn,
+    /// Chunks of the range no read checked yet.
+    pub unread: usize,
+    /// Ordinals between the range's chunks that no chunk holds.
+    pub lost: u64,
+    /// Stretches of them.
+    pub lost_stretches: usize,
+    /// Chunks of the range a read found bad.
+    pub damaged: usize,
+    /// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind, in order of ordinals.
+    pub stretches: Vec<Stretch>,
+    /// The open items, not in a chunk yet: their count and first and last start.
+    pub open: Option<(u64, i64, i64)>,
+    /// A series track's summary blocks reaching into the range, per level that has any.
+    pub summary_blocks: Vec<SummaryBlocks>,
+}
+
+/// A series track's summary blocks of one level over a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryBlocks {
+    pub level: u8,
+    /// Blocks reaching into the range.
+    pub blocks: usize,
+    /// Their bytes.
+    pub bytes: u64,
+}
+
+/// The read counters of an [EventReads](super::EventReads), all calls so far: a view takes the difference over a
+/// frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadCounters {
+    /// Blocks checked and parsed by the reads, not those a cache gave.
+    pub parses: usize,
+    /// Bytes of the blocks they fetched to check.
+    pub bytes_read: u64,
+    /// Summary pieces taken: blocks, leaf nodes and stretches of items.
+    pub pieces: usize,
+    /// Bytes of parsed chunks kept by the reads.
+    pub kept_bytes: usize,
+}
+
+impl ReadCounters {
+    /// What happened since `before`.
+    #[must_use]
+    pub fn since(&self, before: &ReadCounters) -> ReadCounters {
+        ReadCounters {
+            parses: self.parses.saturating_sub(before.parses),
+            bytes_read: self.bytes_read.saturating_sub(before.bytes_read),
+            pieces: self.pieces.saturating_sub(before.pieces),
+            kept_bytes: self.kept_bytes,
+        }
+    }
+
+    /// Whether the reads parsed nothing: everything came from what was held.
+    pub fn warm(&self) -> bool {
+        self.parses == 0
+    }
+}
+
+/// What holds a directory's chunks, as an explain asks it.
+pub(crate) struct Holding<'h> {
+    /// Every chunk is in memory: pieces in memory, the only copy
+    pub all: bool,
+    /// The chunks of a range held in memory, ascending, once each
+    pub held: &'h dyn Fn(Range<usize>) -> Vec<usize>,
+    /// The codec of a chunk the reads hold parsed
+    pub codec: &'h dyn Fn(usize) -> Option<ChunkCodec>,
+}
+
+/// The explain of chunks `chunks` of `dir`.
+pub(crate) fn chunks(dir: &Directory, chunks: Range<usize>, holding: &Holding<'_>) -> ChunksExplain {
+    let chunks = chunks.start..chunks.end.min(dir.len());
+    let mut out = ChunksExplain { total: chunks.len(), ..ChunksExplain::default() };
+    let (Some(first), Some(last)) = (dir.entry(chunks.start), chunks.end.checked_sub(1).and_then(|i| dir.entry(i))) else {
+        return out;
+    };
+    out.items = dir.held_before(chunks.end) - dir.held_before(chunks.start);
+    out.lost = (last.end_item() - first.first_item).saturating_sub(out.items);
+    let gaps = dir.gaps_in(chunks.start + 1..chunks.end);
+    out.lost_stretches = gaps.len();
+    let listed = chunks.start..chunks.end.min(chunks.start + EXPLAIN_CHUNKS_MAX);
+    let held = (holding.held)(listed.clone());
+    for (i, e) in dir.entries_from(listed.start).take(listed.len()) {
+        let ram = holding.all || held.binary_search(&i).is_ok();
+        out.chunks.push(facts(e, state(dir.verdict(i), ram), (holding.codec)(i)));
+        out.bytes_listed += e.at.len;
+    }
+    out.states = if holding.all {
+        super::residency::column_all(dir, chunks.clone())
+    } else {
+        column(dir, chunks.clone(), (holding.held)(chunks.clone()).into_iter())
+    };
+    let tally = dir.tally(chunks.clone());
+    (out.unread, out.damaged) = (tally.unverified, tally.bad);
+    stretches(dir, chunks, gaps, &mut out.stretches);
+    out
+}
+
+/// What a chunk's verdict and holding say of it.
+fn state(v: Verdict, ram: bool) -> Residency {
+    match v {
+        _ if v.is_bad() => Residency::Damaged,
+        _ if ram => Residency::Ram,
+        Verdict::Unverified => Residency::Unread,
+        _ => Residency::Disk,
+    }
+}
+
+fn facts(e: &Entry, state: Residency, codec: Option<ChunkCodec>) -> ChunkFacts {
+    ChunkFacts {
+        ordinals: (e.first_item, e.end_item()),
+        ticks: (e.first_tick, e.last_tick),
+        latest_end: e.latest_end,
+        source: e.at.source,
+        offset: e.at.offset,
+        bytes: e.at.len,
+        state,
+        codec,
+    }
+}
+
+/// The first [EXPLAIN_STRETCHES_MAX] stretches of each kind of chunks `chunks`, `gaps` the chunks after a lost
+/// stretch: runs of unread chunks joined, each damaged chunk alone.
+fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) {
+    let span = |a: &Entry, b: &Entry| (a.first_item..b.end_item(), (a.first_tick, b.last_tick));
+    let mut at = chunks.start;
+    let mut n = 0;
+    while n < EXPLAIN_STRETCHES_MAX
+        && let Some(i) = dir.first_unverified(at..chunks.end)
+    {
+        let mut j = i + 1;
+        while j < chunks.end && dir.verdict(j) == Verdict::Unverified && !gaps.contains(&j) {
+            j += 1;
+        }
+        let (a, b) = (dir.entry(i).expect("a chunk of the range"), dir.entry(j - 1).expect("a chunk of the range"));
+        let (ordinals, ticks) = span(a, b);
+        out.push(Stretch { kind: StretchKind::Unread, ordinals, ticks, place: None });
+        (at, n) = (j, n + 1);
+    }
+    for &g in gaps.iter().take(EXPLAIN_STRETCHES_MAX) {
+        let (Some(a), Some(b)) = (g.checked_sub(1).and_then(|p| dir.entry(p)), dir.entry(g)) else {
+            continue;
+        };
+        out.push(Stretch {
+            kind: StretchKind::Lost,
+            ordinals: a.end_item()..b.first_item,
+            ticks: (a.last_tick, b.first_tick),
+            place: None,
+        });
+    }
+    let (mut at, mut n) = (chunks.start, 0);
+    while n < EXPLAIN_STRETCHES_MAX
+        && let Some(i) = dir.first_bad(at..chunks.end)
+    {
+        let e = dir.entry(i).expect("a chunk of the range");
+        let (ordinals, ticks) = span(e, e);
+        out.push(Stretch {
+            kind: StretchKind::Damaged,
+            ordinals,
+            ticks,
+            place: Some(e.damage()),
+        });
+        (at, n) = (i + 1, n + 1);
+    }
+    out.sort_by_key(|s| (s.ordinals.start, s.kind as u8));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_size_is_the_smallest_aligned_block() {
+        assert_eq!(block_size(&(0..1)), 1);
+        assert_eq!(block_size(&(0..2)), 2);
+        assert_eq!(block_size(&(4..8)), 4);
+        assert_eq!(block_size(&(6..8)), 2);
+        assert_eq!(block_size(&(7..9)), 16);
+        assert_eq!(block_size(&(2048..4096)), 2048);
+    }
+
+    #[test]
+    fn segments_name_their_level() {
+        let g = |first, past| Segment::Group {
+            first,
+            past,
+            count: past - first,
+            start: 0,
+            end: 0,
+            flags: 0,
+            unread: 0,
+        };
+        assert_eq!(Answered::of_segment(&g(0, 4096)), Answered::Tree);
+        assert_eq!(Answered::of_segment(&g(128, 256)), Answered::Sums128);
+        assert_eq!(Answered::of_segment(&g(16, 32)), Answered::Sums16);
+        assert_eq!(Answered::of_segment(&g(16, 20)), Answered::Items);
+        assert_eq!(Answered::of_segment(&Segment::Single { ordinal: 3, start: 0, end: 0, flags: 0 }), Answered::Items);
+        assert_eq!(Answered::Nodes { level: 2, group: 3 }.short(), "L2\u{d7}8");
+    }
+}

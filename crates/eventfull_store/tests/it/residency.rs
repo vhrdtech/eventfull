@@ -30,7 +30,7 @@ fn finished(root: &std::path::Path, seed: u64) -> RunFinished {
 }
 
 /// Flip a byte near the end of chunk `k`'s block, keeping the file's change time, as bit rot does.
-fn rot(done: &RunFinished, k: usize) {
+pub(crate) fn rot(done: &RunFinished, k: usize) {
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     let c = r.events.chunks(track_id())[k];
     let path = &done.events[r.events.pieces()[c.piece].source].path;

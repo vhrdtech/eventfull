@@ -1529,3 +1529,28 @@ fn rot_chunk(done: &RunFinished, k: usize) {
     std::fs::write(path, bytes).expect("write");
     std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
 }
+
+/// A series explain lists the chunks of a sample range and the summary blocks over it per level, reading nothing; a
+/// columns read says the level and group that answered it.
+#[test]
+fn a_series_explain_lists_chunks_and_summary_blocks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path(), 21);
+    let r = open(&done, ReadMode::Prefix);
+    let reads = chain(&r).series_reads(id(&volts())).expect("a series");
+    let e = reads.explain(0..SAMPLES as u64);
+    assert_eq!(e.total, chunks(&r) as usize);
+    assert_eq!(e.items, SAMPLES as u64);
+    assert_eq!(e.unread, e.total, "no read checked them");
+    assert!(
+        e.summary_blocks.iter().any(|b| b.level == 0 && b.blocks > 0 && b.bytes > 0),
+        "{:?}",
+        e.summary_blocks
+    );
+    assert_eq!(reads.explain(0..SAMPLES as u64), e, "an explain reads nothing, so moves nothing");
+    let cols = reads.columns(0..SAMPLES as u64, 10).expect("columns");
+    assert_eq!(cols.node, 64);
+    assert_eq!(cols.answered(), eventfull_store::Answered::Nodes { level: 0, group: 3 });
+    let fine = reads.columns(0..640, 640).expect("columns");
+    assert_eq!(fine.answered(), eventfull_store::Answered::Samples);
+}

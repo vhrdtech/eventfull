@@ -24,6 +24,7 @@ use std::ops::Range;
 use ww_tape::Magnitude;
 use ww_tape::summary::{ChannelStats, Stat};
 
+use super::explain::Answered;
 use super::series_summaries::{GROUP_SHIFT_MAX, NodeView, SummaryRead};
 use super::{Damage, SeriesReads};
 use crate::error::StoreError;
@@ -97,6 +98,10 @@ pub struct SeriesColumns {
     /// The level folded; None when even level 0's nodes hold more than a column, or the track keeps no summaries:
     /// then no column holds a node and the range is uncovered, for the caller to read samples.
     pub level: Option<u8>,
+    /// Samples a node of the level holds; 0 with no level.
+    pub node: u64,
+    /// A column folds merged groups of `2^group` nodes where whole blocks lie in the range, else its nodes one by one.
+    pub group: u8,
     /// Channels per column.
     pub channels: usize,
     /// Each column's statistics per channel, column after column: `columns × channels`, empty when no node was read.
@@ -118,6 +123,14 @@ impl SeriesColumns {
         at..at + self.width
     }
 
+    /// Which store level answered the columns ([explain](super::explain)).
+    pub fn answered(&self) -> Answered {
+        match self.level {
+            Some(level) => Answered::Nodes { level, group: self.group },
+            None => Answered::Samples,
+        }
+    }
+
     /// The statistics of channel `c` in column `j`; None when no node was read.
     pub fn get(&self, j: usize, c: usize) -> Option<&ColumnStats> {
         self.stats.get(j.checked_mul(self.channels)?.checked_add(c)?)
@@ -134,6 +147,8 @@ impl<P: PieceSources> SeriesReads<'_, P> {
             columns: 0,
             spans: Vec::new(),
             level: None,
+            node: 0,
+            group: 0,
             channels: 0,
             stats: Vec::new(),
             nodes: 0,
@@ -164,6 +179,7 @@ impl<P: PieceSources> SeriesReads<'_, P> {
         let mut scaled: Option<(Magnitude, f64)> = None;
         // a column folds `2^group` nodes or more: merged groups of them, kept with their blocks, fold to the same
         let group = (width / node).ilog2().min(u32::from(GROUP_SHIFT_MAX)) as u8;
+        (out.node, out.group) = (node, group);
         let read: SummaryRead = self.visit_grouped(level, grid.clone(), group, |n: &NodeView<'_>| {
             // a node starting before the grid belongs to a column not returned
             let Some(j) = n.first_item.checked_sub(grid.start).map(|o| (o / width) as usize) else {

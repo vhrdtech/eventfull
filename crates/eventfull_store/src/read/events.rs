@@ -30,6 +30,7 @@ use std::sync::{Arc, OnceLock};
 use eventfull_core::TrackId;
 use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
+use ww_tape::chunk::EndMode;
 use ww_tape::payloads::Payloads;
 use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode};
 use ww_tape::times::{Ends, EventTimes};
@@ -39,6 +40,7 @@ use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
 use crate::read::chunk::{BlockSums, GroupSum, PayloadRun};
 use crate::read::directory::{Directory, Entry};
+use crate::read::explain::{self, ChunkCodec, ChunksExplain, Holding, ReadCounters};
 use crate::read::group_sums::ChunkSums;
 use crate::read::pyramid::level_shift;
 use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
@@ -315,6 +317,11 @@ impl<T> Slots<T> {
             })
     }
 
+    /// Chunk `i`'s slot's content, allocating nothing.
+    fn peek(&self, i: usize) -> Option<&T> {
+        self.pages.get(i / SLOTS_PAGE)?.get()?.get(i % SLOTS_PAGE)?.get()
+    }
+
     /// Chunk `i`'s slot.
     fn slot(&self, i: usize) -> &OnceLock<T> {
         let page = self.pages.get(i / SLOTS_PAGE).expect("i names a chunk of the directory");
@@ -335,6 +342,8 @@ pub struct EventReads<'a> {
     parsed_bytes: AtomicUsize,
     /// Blocks checked and parsed by these reads, not those a cache gave
     parses: AtomicUsize,
+    /// Bytes of the blocks they fetched to check
+    bytes_read: AtomicU64,
     /// Summary pieces taken, see [Self::pieces_taken]
     pieces: AtomicUsize,
     budget: usize,
@@ -426,6 +435,7 @@ impl<'a> EventReads<'a> {
             sums,
             parsed_bytes: AtomicUsize::new(0),
             parses: AtomicUsize::new(0),
+            bytes_read: AtomicU64::new(0),
             pieces: AtomicUsize::new(0),
             budget: PARSED_BYTES_DEFAULT,
             checks: ChunkChecks::default(),
@@ -542,6 +552,51 @@ impl<'a> EventReads<'a> {
         self.parses.load(Ordering::Relaxed)
     }
 
+    /// The read counters of all calls so far ([explain](super::explain)): a view takes their difference over a frame.
+    pub fn counters(&self) -> ReadCounters {
+        ReadCounters {
+            parses: self.parses(),
+            bytes_read: self.bytes_read.load(Ordering::Relaxed),
+            pieces: self.pieces_taken(),
+            kept_bytes: self.parsed_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The chunks whose starts reach ticks `range` and what is wrong with them ([explain](super::explain)): reads
+    /// nothing, counts nothing, from the directory, the verdicts and what is held.
+    pub fn explain(&self, range: TickSpan) -> ChunksExplain {
+        let chunks = self.dir.reaching_start(range.start().0)..self.dir.starting_from(range.end().0);
+        let held = |r: Range<usize>| {
+            let mut all: Vec<usize> = self.parsed.held_in(r.clone()).collect();
+            if let Ram::Cache { held, .. } = &self.ram {
+                held(r, &mut |i| all.push(i));
+                all.sort_unstable();
+                all.dedup();
+            }
+            all
+        };
+        let codec = |i: usize| {
+            let p = self.parsed.peek(i)?;
+            let head = p.0.head()?;
+            Some(ChunkCodec {
+                time_mode: head.time_mode,
+                ends: head.end_mode != EndMode::Absent,
+                lz4_bytes: p.0.lz4_bytes() as u64,
+                held_bytes: p.0.held_bytes() as u64,
+            })
+        };
+        let holding = Holding { all: matches!(self.ram, Ram::All), held: &held, codec: &codec };
+        let mut out = explain::chunks(&self.dir, chunks, &holding);
+        let o = &self.open;
+        if let (Some(a), Some(b)) = (o.starts.first(), o.starts.last())
+            && *a < range.end().0
+            && *b >= range.start().0
+        {
+            out.open = Some((o.len() as u64, *a, *b));
+        }
+        out
+    }
+
     /// The ordinal past the last item: the number of items when no chunk was lost.
     pub fn end_ordinal(&self) -> u64 {
         self.open_end
@@ -588,9 +643,10 @@ impl<'a> EventReads<'a> {
         }
         let e = self.dir.entry(i).expect("i names a chunk of the directory");
         let given = self.dir.given(i);
-        let good = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &|copy| (self.fetch)(given, copy, Keep::Yes))?
-            .map_err(StoreError::Damaged)?;
-        self.parses.fetch_add(good.parses, Ordering::Relaxed);
+        let good = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &|copy| {
+            self.fetched((self.fetch)(given, copy, Keep::Yes))
+        })?
+        .map_err(StoreError::Damaged)?;
         // the first parse of a chunk keeps its sums of 128 items apart, for the cuts that then need no body
         self.dir.keep_group_sums(i, || good.chunk.block_sums(e.first_item).map(BlockSums::chunk_sums));
         let len = good.chunk.held_bytes();
@@ -613,11 +669,19 @@ impl<'a> EventReads<'a> {
     fn check_only(&self, i: usize, backing: bool) -> Result<(), StoreError> {
         let e = self.dir.entry(i).expect("i names a chunk of the directory");
         let given = self.dir.given(i);
-        let fetch = |copy| (self.fetch)(given, if backing { Copy::Backing } else { copy }, Keep::No);
-        if let Ok(good) = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &fetch)? {
-            self.parses.fetch_add(good.parses, Ordering::Relaxed);
-        }
+        let fetch = |copy| self.fetched((self.fetch)(given, if backing { Copy::Backing } else { copy }, Keep::No));
+        // the damage found is the verdict's
+        let _found = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &fetch)?;
         Ok(())
+    }
+
+    /// `f`, a block's bytes counted as a parse when they are to be checked, whether they then read or not.
+    fn fetched(&self, f: Result<Fetched, StoreError>) -> Result<Fetched, StoreError> {
+        if let Ok(Fetched::Bytes(b)) = &f {
+            self.parses.fetch_add(1, Ordering::Relaxed);
+            self.bytes_read.fetch_add(b.len() as u64, Ordering::Relaxed);
+        }
+        f
     }
 
     /// Keep `parsed`, `len` bytes, in `slot` while within the budget; else it is the caller's for the call.

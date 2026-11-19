@@ -18,6 +18,7 @@ use eventfull_core::TrackId;
 use ww_tape::Sample;
 
 use super::directory::Directory;
+use super::explain::{self, ChunksExplain, Holding, SummaryBlocks};
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use super::series_summaries::{NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, Damage, ReadMode, SamplesRead, Verified};
@@ -214,6 +215,25 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             })
             .collect();
         ResidencyRead { columns, version }
+    }
+
+    /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them
+    /// ([explain](super::explain)): reads nothing, from the directory, the verdicts and the chain's block lists.
+    pub fn explain(&self, range: Range<u64>) -> ChunksExplain {
+        let none = |_: Range<usize>| Vec::new();
+        let codec = |_: usize| None;
+        let holding = Holding { all: self.chain.sources.in_memory(), held: &none, codec: &codec };
+        let mut out = explain::chunks(&self.dir, self.chunks_in(&range), &holding);
+        for (level, r) in self.chain.series_blocks_in(self.track, &range) {
+            match out.summary_blocks.last_mut() {
+                Some(b) if b.level == level => {
+                    b.blocks += 1;
+                    b.bytes += u64::from(r.len);
+                }
+                _ => out.summary_blocks.push(SummaryBlocks { level, blocks: 1, bytes: u64::from(r.len) }),
+            }
+        }
+        out
     }
 
     /// Whether chunks `under` of the directory hold every sample of `span`, end to end.
