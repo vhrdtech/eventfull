@@ -868,7 +868,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2695,7 +2695,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2813,7 +2813,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#40f816d47b67eda14f8992dc0d51d96c7ec0bd61"
+source = "git+https://github.com/romixlab/shrink_wrap#cd4c1e4d4f14546206e0f480e35e041d56fb6f38"
 dependencies = [
  "either",
  "pastey",
@@ -2824,7 +2824,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#40f816d47b67eda14f8992dc0d51d96c7ec0bd61"
+source = "git+https://github.com/romixlab/shrink_wrap#cd4c1e4d4f14546206e0f480e35e041d56fb6f38"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3034,10 +3034,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3731,7 +3731,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3989,7 +3989,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_core"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a9b34e75d25570e8167ee589068dba9d7ba713e1"
+source = "git+https://github.com/vhrdtech/wire_weaver#8d88b23b475cd9010a4980618afc5406fe24fa0d"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -4017,7 +4017,7 @@ dependencies = [
 [[package]]
 name = "wire_weaver_evolution"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a9b34e75d25570e8167ee589068dba9d7ba713e1"
+source = "git+https://github.com/vhrdtech/wire_weaver#8d88b23b475cd9010a4980618afc5406fe24fa0d"
 dependencies = [
  "exact_units",
  "ron",
@@ -4058,7 +4058,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a9b34e75d25570e8167ee589068dba9d7ba713e1"
+source = "git+https://github.com/vhrdtech/wire_weaver#8d88b23b475cd9010a4980618afc5406fe24fa0d"
 dependencies = [
  "lz4_flex",
 ]
@@ -4075,7 +4075,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a9b34e75d25570e8167ee589068dba9d7ba713e1"
+source = "git+https://github.com/vhrdtech/wire_weaver#8d88b23b475cd9010a4980618afc5406fe24fa0d"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -4101,7 +4101,7 @@ dependencies = [
 [[package]]
 name = "ww_snapshots"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a9b34e75d25570e8167ee589068dba9d7ba713e1"
+source = "git+https://github.com/vhrdtech/wire_weaver#8d88b23b475cd9010a4980618afc5406fe24fa0d"
 dependencies = [
  "anyhow",
  "elsa",
@@ -4118,7 +4118,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#00194636dd71a4366b808f15f123bbb789902f12"
+source = "git+https://github.com/vhrdtech/ww_tape#cae107de6ab0b6d521d35380a05f2169ee649a5f"
 dependencies = [
  "blake3",
  "exact_units",
@@ -4131,7 +4131,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#00194636dd71a4366b808f15f123bbb789902f12"
+source = "git+https://github.com/vhrdtech/ww_tape#cae107de6ab0b6d521d35380a05f2169ee649a5f"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -4140,7 +4140,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#00194636dd71a4366b808f15f123bbb789902f12"
+source = "git+https://github.com/vhrdtech/ww_tape#cae107de6ab0b6d521d35380a05f2169ee649a5f"
 dependencies = [
  "blake3",
  "rustix 1.1.5",
