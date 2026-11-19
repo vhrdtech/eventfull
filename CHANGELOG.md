@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.41] - 2026-11-20
+
 ### Added
 
 - `eventfull_benchmarks gpu-rows`: rows drawn through egui shapes, an egui mesh and wgpu directly, timed and compared (TL-66).
