@@ -11,13 +11,13 @@
 //! run's shared chain, after [LineageOptions::checkpoint_chunks] source chunks read whole (and at least
 //! [CHECKPOINT_ITEMS_MIN] items), after [LineageOptions::checkpoint_interval] of the writer's clock, and at the finish,
 //! whose checkpoint is marked [InputCheckpoint::at_finish]. A run that reads inputs without its lineage says so in its
-//! files ([LineageOff](eventfull_core::LineageOff)): its reads are unknown, never taken for none.
+//! files ([LineageOff]): its reads are unknown, never taken for none.
 //!
 //! A checkpoint states what was READ, never what the run's output was derived from: reading more than was used is
 //! harmless. It names the source's chunks read whole since the reader's last checkpoint, `first..end`, and their range
 //! hash from `TrackHash::START`: ww_tape's `TapeReader::range_hash`, from the unit hashes the source's index entries
 //! state (the writer's statement, which only a verify read proves) or from chunks read and hashed, how many of each
-//! said ([RangeHashed](eventfull_core::RangeHashed)). A fold over a finished source piece that meets bytes it can't
+//! said ([RangeHashed]). A fold over a finished source piece that meets bytes it can't
 //! vouch for gives a range without a hash and why; one over the source's piece still written stops there and waits.
 //! The items read past `end`, final ones not hashed yet or open ones, are the checkpoint's tail. After a crash, the
 //! run's output may rest on reads past its last checkpoint: [run_lineage] says how far each reader is covered and
@@ -26,7 +26,7 @@
 //! The fold reads the source's index: it runs when a checkpoint is due, never at a cut (under the run's shared lock,
 //! no file is read), so a cut's checkpoint names in its tail what was read since. It opens each source piece again,
 //! which walks a piece still written from its newest index checkpoint: a source chunk's stated unit hash is not kept
-//! with its place yet ([range_hash] is the one place that changes when it is).
+//! with its place yet (`range_hash` is the one place that changes when it is).
 //!
 //! A reader past the final items also records the start of the last item it read past the hashed range. When a later
 //! fold hashes that stretch, the items of the source from the old end that start at or before that start are counted:
