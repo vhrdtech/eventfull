@@ -20,7 +20,7 @@ use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
 use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 
-use super::panel::{Band, Bands, caption_ui, ruler_band, scroll, secs};
+use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
 
@@ -119,6 +119,8 @@ struct OverlayPage {
     ruler_style: RulerStyle,
     /// The rulers' thickness across as last laid out, points.
     ruler_px: f32,
+    /// The ruler heads' length along the axis, grown to their texts.
+    head: HeadFit<(RulerStyle, Orientation)>,
     error: Option<WindowError>,
 }
 
@@ -156,6 +158,7 @@ impl OverlayPage {
             },
             ruler_style: RulerStyle::Compact,
             ruler_px: 0.0,
+            head: HeadFit::new(),
             error: None,
         }
     }
@@ -207,7 +210,9 @@ impl OverlayPage {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
         };
-        let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_px, self.ruler_style);
+        let look = (self.ruler_style, g.orientation);
+        let head = self.head.len(look, head_limits(g.orientation));
+        let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (row_px, head), self.ruler_style);
         if g.orientation == Orientation::Vertical {
             // room past the bodies' end for the overlay's readout strip
             bands.body_len -= overlay::readout_px(&g.theme);
@@ -231,6 +236,7 @@ impl OverlayPage {
             }
             caption_ui(ui, slot.caption, &g.theme, &panel.caption, &panel.status(), g.orientation);
         });
+        self.head.settle(ui, look, bands.need.get(), head_limits(g.orientation));
         self.ruler_style = style;
         if error.is_some() {
             self.error = error;

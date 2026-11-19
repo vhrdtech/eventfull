@@ -1,5 +1,7 @@
 //! What the element pages share: panels of a ruler over a row, each with a caption, panned and zoomed alone.
 
+use std::cell::Cell;
+
 use egui::{Align2, Label, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use eventfull_time::{Clock, Rounding};
 use eventfull_timeline::theme::Theme;
@@ -13,6 +15,9 @@ use crate::{Globals, Orientation};
 /// The head cell's length along a horizontal row, and its height above a vertical one.
 pub(super) const HEAD_H_PT: f32 = 140.0;
 pub(super) const HEAD_V_PT: f32 = 40.0;
+/// The longest a ruler head grows to show its texts whole: along a horizontal row, and above a vertical one.
+pub(super) const HEAD_H_MAX_PT: f32 = 320.0;
+pub(super) const HEAD_V_MAX_PT: f32 = 120.0;
 /// A panel's caption: its height over horizontal rows, over vertical ones (it wraps).
 pub(super) const CAPTION_H_PT: f32 = 20.0;
 pub(super) const CAPTION_V_PT: f32 = 84.0;
@@ -30,17 +35,62 @@ pub(super) fn secs(s: f64) -> String {
     }
 }
 
-/// The head and body of a band `across` thick at `across0` from a panel's `origin`.
-pub(super) fn cells(o: Orientation, origin: egui::Pos2, across0: f32, across: f32, body_len: f32) -> (Rect, Rect) {
+/// The head and body of a band `across` thick at `across0` from a panel's `origin`, the head `head` long along the
+/// axis.
+pub(super) fn cells(o: Orientation, origin: egui::Pos2, (across0, across): (f32, f32), head: f32, body_len: f32) -> (Rect, Rect) {
     match o {
         Orientation::Horizontal => (
-            Rect::from_min_size(origin + vec2(0.0, across0), vec2(HEAD_H_PT, across)),
-            Rect::from_min_size(origin + vec2(HEAD_H_PT, across0), vec2(body_len, across)),
+            Rect::from_min_size(origin + vec2(0.0, across0), vec2(head, across)),
+            Rect::from_min_size(origin + vec2(head, across0), vec2(body_len, across)),
         ),
         Orientation::Vertical => (
-            Rect::from_min_size(origin + vec2(across0, 0.0), vec2(across, HEAD_V_PT)),
-            Rect::from_min_size(origin + vec2(across0, HEAD_V_PT), vec2(across, body_len)),
+            Rect::from_min_size(origin + vec2(across0, 0.0), vec2(across, head)),
+            Rect::from_min_size(origin + vec2(across0, head), vec2(across, body_len)),
         ),
+    }
+}
+
+/// The ruler heads' length along the axis a page draws them at: the design's, grown to the most its heads have needed
+/// ([ruler::head_need]) since the page's look `K` (style, size, orientation) last changed, up to the design's limit.
+/// It only grows while the look holds, so it never moves as the view pans or zooms.
+pub(super) struct HeadFit<K> {
+    look: Option<K>,
+    need: f32,
+}
+
+impl<K: PartialEq + Copy> HeadFit<K> {
+    pub const fn new() -> HeadFit<K> {
+        HeadFit { look: None, need: 0.0 }
+    }
+
+    /// The heads' length for `look`, between `design` and `max`.
+    pub fn len(&self, look: K, (design, max): (f32, f32)) -> f32 {
+        match self.look == Some(look) {
+            true => self.need.clamp(design, max),
+            false => design,
+        }
+    }
+
+    /// Takes what the heads drawn for `look` needed; where that changes their length, the frame is drawn again at
+    /// the new length before it shows, so no head is shown at a stale length.
+    pub fn settle(&mut self, ui: &Ui, look: K, needed: f32, limits: (f32, f32)) {
+        let drawn = self.len(look, limits);
+        self.need = match self.look == Some(look) {
+            true => self.need.max(needed),
+            false => needed,
+        };
+        self.look = Some(look);
+        if self.len(look, limits) != drawn {
+            ui.ctx().request_discard("ruler head length");
+        }
+    }
+}
+
+/// A head's design length and limit along the axis for orientation `o`.
+pub(super) fn head_limits(o: Orientation) -> (f32, f32) {
+    match o {
+        Orientation::Horizontal => (HEAD_H_PT, HEAD_H_MAX_PT),
+        Orientation::Vertical => (HEAD_V_PT, HEAD_V_MAX_PT),
     }
 }
 
@@ -86,6 +136,8 @@ pub(super) fn caption_ui(ui: &mut Ui, rect: Rect, theme: &Theme, caption: &str, 
     let text = RichText::new(caption).font(theme.ui_font()).color(theme.colors.ink);
     let faint = RichText::new(status).font(theme.ui_font()).color(theme.colors.ink4);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("event-caption", caption)));
+    // a caption wrapped past its cell is cut there, so it never covers the head under it and takes its pointer
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
     match o {
         Orientation::Horizontal => {
             child.horizontal(|ui| {
@@ -113,15 +165,19 @@ pub(super) struct Bands {
     pub body_len: f32,
     /// A panel's thickness across, with its caption and the gap after it.
     pub extent: f32,
+    /// The heads' length along the axis.
+    pub head: f32,
+    /// The most the ruler heads drawn this frame need along the axis ([ruler::head_need]).
+    pub need: Cell<f32>,
 }
 
 impl Bands {
-    /// The sizes in `room` of panels with a ruler in `style` over a row `row_px` thick.
-    pub fn new(room: Vec2, theme: &Theme, o: Orientation, row_px: f32, style: RulerStyle) -> Bands {
+    /// The sizes in `room` of panels with a ruler in `style` over a row `row_px` thick, their heads `head` long.
+    pub fn new(room: Vec2, theme: &Theme, o: Orientation, (row_px, head): (f32, f32), style: RulerStyle) -> Bands {
         let thick = ruler::thickness(theme, style, view_orientation(o));
         let (body_len, extent) = match o {
-            Orientation::Horizontal => (room.x - HEAD_H_PT - SCROLL_BAR_PT, CAPTION_H_PT + thick + row_px + GAP_PT),
-            Orientation::Vertical => (room.y - CAPTION_V_PT - HEAD_V_PT - SCROLL_BAR_PT, (thick + row_px).max(HEAD_H_PT) + GAP_PT),
+            Orientation::Horizontal => (room.x - head - SCROLL_BAR_PT, CAPTION_H_PT + thick + row_px + GAP_PT),
+            Orientation::Vertical => (room.y - CAPTION_V_PT - head - SCROLL_BAR_PT, (thick + row_px).max(HEAD_H_PT) + GAP_PT),
         };
         Bands {
             style,
@@ -129,6 +185,8 @@ impl Bands {
             row_px,
             body_len: body_len.max(BODY_MIN_PT),
             extent,
+            head,
+            need: Cell::new(0.0),
         }
     }
 }
@@ -214,8 +272,8 @@ pub(super) fn ruler_band(
     (name, style): (&str, &mut RulerStyle),
 ) -> Result<Option<Band>, WindowError> {
     let (o, vo, theme) = (g.orientation, view_orientation(g.orientation), &g.theme);
-    let (rhead, rbody) = cells(o, origin, 0.0, bands.thick, bands.body_len);
-    let (head, body) = cells(o, origin, bands.thick, bands.row_px, bands.body_len);
+    let (rhead, rbody) = cells(o, origin, (0.0, bands.thick), bands.head, bands.body_len);
+    let (head, body) = cells(o, origin, (bands.thick, bands.row_px), bands.head, bands.body_len);
     let Some(vp) = Viewport::new(f64::from(bands.body_len)) else {
         return Ok(None);
     };
@@ -239,7 +297,13 @@ pub(super) fn ruler_band(
     ruler::paint(painter, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window's span in nanoseconds")]
     let span_ns = (view.window().span_s() * 1e9) as i128;
-    ruler::show_head(ui, painter, rhead, theme, &rl, &format!("host · {}", fmt_dur(span_ns, 1_000_000_000)), style);
+    let clock_name = format!("host · {}", fmt_dur(span_ns, 1_000_000_000));
+    let across = match o {
+        Orientation::Horizontal => rhead.height(),
+        Orientation::Vertical => rhead.width(),
+    };
+    bands.need.set(bands.need.get().max(ruler::head_need(painter, theme, &rl, &clock_name, across)));
+    ruler::show_head(ui, painter, rhead, theme, &rl, &clock_name, style);
     painter.rect_filled(head, 0.0, theme.colors.surface);
     let font = theme.label_font();
     let (shown, cut) = cut::fit(painter, name, &font, head.width() - 16.0);

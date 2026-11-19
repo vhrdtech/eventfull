@@ -10,6 +10,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ruler::head_need`: a ruler head's least length along the axis for its name and longest prefix (TL-77).
+
+### Fixed
+
+- Ruler heads cut a prefix or clock name only where it is wider than the cell; the gallery's heads grow to fit (TL-77).
+
 ## [0.12.42] - 2026-11-20
 
 ### Changed

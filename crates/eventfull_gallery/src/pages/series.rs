@@ -15,7 +15,7 @@ use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack};
 use eventfull_view::{ViewState, Window, WindowError};
 
-use super::panel::{Bands, caption_ui, ruler_band, scroll, secs};
+use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
 
@@ -209,6 +209,8 @@ struct SeriesPage {
     ruler_style: RulerStyle,
     /// The rulers' thickness across as last laid out, points.
     ruler_px: f32,
+    /// The ruler heads' length along the axis, grown to their texts.
+    head: HeadFit<(RulerStyle, Orientation)>,
     /// The last pan or zoom the view refused, shown until the next succeeds.
     error: Option<WindowError>,
 }
@@ -232,6 +234,7 @@ impl SeriesPage {
             range: RangeRule::default(),
             ruler_style: RulerStyle::Compact,
             ruler_px: 0.0,
+            head: HeadFit::new(),
             error: None,
         }
     }
@@ -287,7 +290,9 @@ impl SeriesPage {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
         };
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, row_pt, self.ruler_style);
+        let look = (self.ruler_style, g.orientation);
+        let head = self.head.len(look, head_limits(g.orientation));
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (row_pt, head), self.ruler_style);
         let (channels, range) = (self.channels, self.range);
         let mut style = self.ruler_style;
         self.ruler_px = bands.thick;
@@ -308,6 +313,7 @@ impl SeriesPage {
             }
             caption_ui(ui, slot.caption, &g.theme, panel.caption, &panel.status(), g.orientation);
         });
+        self.head.settle(ui, look, bands.need.get(), head_limits(g.orientation));
         self.ruler_style = style;
         if error.is_some() {
             self.error = error;

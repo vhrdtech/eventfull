@@ -7,7 +7,9 @@
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::Orientation;
-use eventfull_view::ruler::{ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind};
+use eventfull_view::ruler::{
+    ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, split_prefix,
+};
 
 use crate::cut::{self, Cut};
 use crate::frame::Frame;
@@ -21,6 +23,10 @@ const FLAG_PX: f32 = 15.0;
 const SWITCH_CELL_PX: f32 = 12.0;
 /// A head cell narrower than this keeps its style switch at its foot.
 const SWITCH_FOOT_BELOW_PX: f32 = 120.0;
+/// Room a head cell keeps between its edges and its texts, in points.
+pub const HEAD_PAD_PX: f32 = 8.0;
+/// What [show_head] names the head cell for assistive technology.
+pub const HEAD_LABEL: &str = "ruler head";
 /// A pill's height, in points.
 const PILL_PX: f32 = 14.0;
 
@@ -363,6 +369,107 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
     head_cell(painter, head, theme, ruler, clock, false).0
 }
 
+/// The head cell's texts measured at the ruler's size, for a head `width` points wide: the room each text has and
+/// where the switch goes. [head_cell] draws by it and [head_need] sizes the head by it, so the cut decision and the
+/// painter take the same room and the same fonts.
+struct HeadPlan {
+    /// Design points to points at the ruler's size.
+    k: f32,
+    /// Room for a text across the whole cell.
+    room: f32,
+    /// The switch sits at the foot: the head is narrow, or the clock's name does not fit beside the switch.
+    at_foot: bool,
+    /// Room for the clock's name: beside the switch where it sits at the top.
+    name_room: f32,
+}
+
+impl HeadPlan {
+    /// The plan of a head `width` wide for `clock` in `theme`, already sized to the ruler; `switch` where it draws
+    /// the switch.
+    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: bool) -> HeadPlan {
+        let room = width - 2.0 * HEAD_PAD_PX;
+        let name = text_size(painter, clock, theme.tick_bold_font()).x;
+        let beside = room - switch_len(k) - 4.0;
+        let at_foot = switch && (width < SWITCH_FOOT_BELOW_PX || name > beside);
+        let name_room = if at_foot || !switch { room } else { beside };
+        HeadPlan { k, room, at_foot, name_room }
+    }
+
+    fn u(&self, x: f32) -> f32 {
+        (x * self.k).round()
+    }
+
+    /// The name's line, from the head's top.
+    fn name_y(&self) -> f32 {
+        self.u(9.0)
+    }
+
+    /// The prefix's line, from the head's top.
+    fn prefix_y(&self) -> f32 {
+        self.name_y() + self.u(15.0)
+    }
+
+    /// The foot switch's top, from the head's bottom.
+    fn switch_up(&self) -> f32 {
+        self.u(17.0)
+    }
+}
+
+/// `text`'s size in `font`, laid out as the painter lays it out.
+fn text_size(painter: &Painter, text: &str, font: FontId) -> egui::Vec2 {
+    painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size()
+}
+
+/// The switch's three cells and the gaps between them, along the head, at ruler size `k`.
+fn switch_len(k: f32) -> f32 {
+    3.0 * ((SWITCH_CELL_PX * k).round() + 1.0)
+}
+
+/// The longest prefix the wall labels of `ruler`'s clock can leave out at any zoom: the first label in full past the
+/// characters every label keeps, or the prefix shown where that is longer.
+fn longest_prefix(painter: &Painter, theme: &Theme, ruler: &RulerLayout) -> String {
+    let (own, _) = split_prefix(std::slice::from_ref(&ruler.prefix_full));
+    let font = theme.label_bold_font();
+    if text_size(painter, &own, font.clone()).x >= text_size(painter, &ruler.prefix, font).x {
+        own
+    } else {
+        ruler.prefix.clone()
+    }
+}
+
+/// The head cell's least extent along the ruler's axis in which its clock's name and the longest prefix its labels
+/// can leave out ([RulerLayout::prefix_full] past the characters every label keeps) show whole, with the style
+/// switch: its width with time across; its height, for a head `across` points wide, with time down. A text wider
+/// than a head of time down, whose width is the ruler's, is cut and shows in full on hover.
+///
+/// It does not change as the view pans or zooms. `theme` is the design's, as for [show_head].
+pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &str, across: f32) -> f32 {
+    let theme = &theme.ruler_sized(ruler.scale);
+    let k = ruler.scale as f32;
+    let prefix = text_size(painter, &longest_prefix(painter, theme, ruler), theme.label_bold_font());
+    match ruler.orientation {
+        Orientation::Horizontal => {
+            let name = text_size(painter, clock, theme.tick_bold_font()).x;
+            2.0 * HEAD_PAD_PX + (name + switch_len(k) + 4.0).max(prefix.x)
+        }
+        Orientation::Vertical => {
+            let plan = HeadPlan::new(painter, theme, k, across, clock, true);
+            let name = text_size(painter, clock, theme.tick_bold_font()).y;
+            let text_end = if ruler.prefix_full.is_empty() {
+                plan.name_y() + name / 2.0
+            } else {
+                plan.prefix_y() + prefix.y / 2.0
+            };
+            if plan.at_foot {
+                text_end + plan.switch_up() + 2.0
+            } else {
+                text_end
+            }
+            .ceil()
+        }
+    }
+}
+
 /// The head cell: its cut texts, and the switch's cells where `switch` draws it.
 fn head_cell(
     painter: &Painter,
@@ -373,36 +480,29 @@ fn head_cell(
     switch: bool,
 ) -> (Vec<Cut>, Option<[(Rect, RulerStyle); 3]>) {
     let theme = &theme.ruler_sized(ruler.scale);
-    let k = ruler.scale as f32;
-    let u = |x: f32| (x * k).round();
+    let plan = HeadPlan::new(painter, theme, ruler.scale as f32, head.width(), clock, switch);
+    let (k, room, at_foot) = (plan.k, plan.room, plan.at_foot);
+    let u = |x: f32| plan.u(x);
     let c = &theme.colors;
     painter.rect_filled(head, 0.0, c.surface);
-    let room = head.width() - 16.0;
-    let left = head.left() + 8.0;
+    let left = head.left() + HEAD_PAD_PX;
     let mut cuts = Vec::new();
-    // a narrow head keeps its switch at the foot and the clock's name on its own
-    let at_foot = head.width() < SWITCH_FOOT_BELOW_PX;
-    let name_room = if at_foot || !switch {
-        room
-    } else {
-        room - 3.0 * (u(SWITCH_CELL_PX) + 1.0) - 4.0
-    };
-    let mut y = head.top() + u(9.0);
+    let mut y = head.top() + plan.name_y();
     let font = theme.tick_bold_font();
-    let (name, cut) = cut::fit(painter, clock, &font, name_room);
+    let (name, cut) = cut::fit(painter, clock, &font, plan.name_room);
     let rect = painter.text(pos2(left, y), Align2::LEFT_CENTER, &name, font, c.ink2);
     if cut {
         cuts.push(Cut { rect, shown: name, full: clock.to_owned() });
     }
-    y += u(15.0);
+    y = head.top() + plan.prefix_y();
     // the switch at the foot takes the hover there: no text reaches under it
-    let switch_top = head.bottom() - u(17.0);
-    let foot = if switch && at_foot { switch_top - 2.0 } else { head.bottom() };
+    let switch_top = head.bottom() - plan.switch_up();
+    let foot = if at_foot { switch_top - 2.0 } else { head.bottom() };
     if !ruler.prefix.is_empty() {
         // what every wall label leaves out, with the first of them in full on hover; dropped where it would reach the
         // switch, as the wall labels name the date and time themselves
         let font = theme.label_bold_font();
-        let (pre, _) = cut::fit(painter, &format!("{}{}", ruler.prefix, cut::ELLIPSIS), &font, room);
+        let (pre, _) = cut::fit(painter, &ruler.prefix, &font, room);
         let galley = painter.layout_no_wrap(pre.clone(), font, c.ink);
         if y + galley.size().y / 2.0 <= foot {
             let at = pos2(left, y - galley.size().y / 2.0);
@@ -420,7 +520,7 @@ fn head_cell(
         let galley = painter.layout_no_wrap(what.to_owned(), theme.ui_font(), c.ink3);
         let top = foot - 6.0 - galley.size().y;
         // over the switch at the foot only where it keeps below the prefix
-        let clear = !(switch && at_foot) || top >= y + u(8.0);
+        let clear = !at_foot || top >= y + u(8.0);
         if galley.size().x <= room && head.height() >= u(44.0) && clear {
             painter.galley(pos2(left, top), galley, c.ink3);
         }
@@ -460,7 +560,7 @@ fn switch_cells(head: Rect, k: f32) -> [(Rect, RulerStyle); 3] {
             RulerStyle::Compact => 2.0,
             _ => 0.0,
         };
-        let min = pos2(head.right() - 8.0 - 3.0 * (cell + 1.0) + n * (cell + 1.0), head.top() + 5.0);
+        let min = pos2(head.right() - HEAD_PAD_PX - switch_len(k) + n * (cell + 1.0), head.top() + 5.0);
         (Rect::from_min_size(min, vec2(cell, cell)), s)
     })
 }
@@ -469,6 +569,18 @@ fn switch_cells(head: Rect, k: f32) -> [(Rect, RulerStyle); 3] {
 /// its full form on hover. Whether `style` changed.
 pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, style: &mut RulerStyle) -> bool {
     let (cuts, cells) = head_cell(painter, head, theme, ruler, clock, true);
+    // the cell itself, for assistive technology: what its texts sit in
+    let id = ui.id().with(("ruler-head", head.min.x.to_bits(), head.min.y.to_bits()));
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_role(egui::accesskit::Role::Group);
+        n.set_label(HEAD_LABEL);
+        n.set_bounds(egui::accesskit::Rect {
+            x0: head.min.x.into(),
+            y0: head.min.y.into(),
+            x1: head.max.x.into(),
+            y1: head.max.y.into(),
+        });
+    });
     cut::show(ui, &cuts);
     let picked = cells.into_iter().flatten().find_map(|(rect, s)| {
         let id = ui.id().with(("ruler-style", s.letter(), head.min.x.to_bits(), head.min.y.to_bits()));

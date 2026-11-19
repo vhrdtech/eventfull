@@ -1,9 +1,12 @@
-//! Cut texts and the ruler's head: every text a ruler or a row cuts shows its full form on hover, and the style switch
-//! in a row page's ruler head picks the style of every ruler on the page.
+//! Cut texts and the ruler's head: a ruler head cuts a text only where it does not fit, every text a ruler or a row
+//! cuts shows its full form on hover, and the style switch in a row page's ruler head picks the style of every ruler
+//! on the page.
 
-use egui::Rect;
+use egui::{Rect, vec2};
+use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use eventfull_gallery::{Orientation, Settings};
+use eventfull_gallery::{Gallery, Orientation, Scale, Settings};
+use eventfull_timeline::ruler;
 
 use crate::gallery;
 use crate::panel::{H, click, label};
@@ -35,37 +38,145 @@ fn holding(h: &H, part: &str, shown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The ruler ladder and the event row, series row and debug overlay lane pages, in both orientations: each text cut
-/// with an ellipsis (a clock's name, the prefix the labels leave out) lies clear of the ruler style switch and answers
-/// the pointer with its full form, a text that was not there before and holds what it shows.
+/// The pages with rulers.
+const PAGES: [&str; 4] = ["Ruler", "Event row", "Series row", "Debug overlay"];
+
+/// The ruler sizes the ruler page offers, by their switch labels.
+const SIZES: [&str; 4] = ["85", "100", "125", "150"];
+
+/// The window sizes the heads are checked at, points: a laptop's, a HiDPI laptop's (the owner's) and a wide screen's.
+const WINDOWS: [egui::Vec2; 3] = [vec2(1280.0, 860.0), vec2(1728.0, 1036.0), vec2(2560.0, 1440.0)];
+
+/// The ruler heads on screen.
+fn heads(h: &H) -> Vec<Rect> {
+    h.query_all_by_label(ruler::HEAD_LABEL).map(|n| n.rect()).collect()
+}
+
+/// The page `name` in a window `size` points at HiDPI, zoomed by `scale`.
+fn page_at(name: &str, o: Orientation, size: egui::Vec2, scale: Scale) -> H {
+    let settings = Settings {
+        page: name.to_owned(),
+        orientation: o,
+        scale,
+        ..Settings::default()
+    };
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .build_ui_state(|ui, g: &mut Gallery| g.ui(ui, None), Gallery::new(settings));
+    h.run_steps(3);
+    h
+}
+
+/// Sets ruler style `letter`: the page's switch on the ruler page, a head's switch on a row page.
+fn pick_style(h: &mut H, name: &str, letter: &str) {
+    if name == "Ruler" {
+        h.get_by_label(letter).click();
+        h.run_steps(3);
+    } else {
+        let cell = h
+            .get_all_by_label(&format!("ruler style {letter}"))
+            .next()
+            .map(|n| n.rect())
+            .expect("a switch cell");
+        click(h, cell.center());
+    }
+}
+
+/// The sizes to check on page `name`: the ruler page's switch, or the one size a row page has.
+fn sizes(name: &str) -> &'static [&'static str] {
+    if name == "Ruler" { &SIZES } else { &SIZES[1..2] }
+}
+
+/// Each text cut in a ruler head fills its cell: its natural width is wider than the cell's inner width, so the cut
+/// reaches the inner edge within two characters (the one that did not fit and the ellipsis). A cut where the text
+/// would fit, such as an ellipsis put after a prefix that fits, ends well short of it. No cut text is under a switch
+/// cell.
+fn check_heads(h: &H, case: &str) {
+    let heads = heads(h);
+    assert!(!heads.is_empty(), "{case}: ruler heads on screen");
+    let cells: Vec<Rect> = h.query_all_by_label_contains("ruler style ").map(|n| n.rect()).collect();
+    for (shown, rect) in cuts(h) {
+        let Some(head) = heads.iter().find(|r| r.contains_rect(rect.shrink(1.0))) else {
+            continue;
+        };
+        #[expect(clippy::cast_precision_loss, reason = "a short text")]
+        let char_w = rect.width() / shown.chars().count() as f32;
+        let inner_right = head.right() - ruler::HEAD_PAD_PX;
+        assert!(
+            rect.right() >= inner_right - 2.0 * char_w - 0.5,
+            "{case}: {shown:?} cut at {rect:?}, short of the inner edge {inner_right} of the head {head:?}"
+        );
+        for cell in &cells {
+            // a text's box holds its line spacing: a point of it may touch a cell
+            assert!(!rect.shrink(1.0).intersects(*cell), "{case}: {shown:?} at {rect:?} under a switch cell {cell:?}");
+        }
+    }
+}
+
+/// Hovers each text cut inside the window: each answers with its full form, a text that was not there before and holds
+/// what it shows.
+fn check_tooltips(h: &mut H, case: &str) {
+    // a text scrolled past the window's edge takes no pointer
+    let screen = h.ctx.content_rect();
+    for (shown, rect) in cuts(h).into_iter().filter(|(_, r)| screen.contains_rect(*r)) {
+        let part = shown.trim_end_matches('\u{2026}').trim_end();
+        // the pointer off every text first, so no tooltip of the last one stays
+        h.hover_at(egui::pos2(2.0, 2.0));
+        h.run_steps(3);
+        let before = holding(h, part, &shown);
+        h.hover_at(rect.center());
+        // a tooltip shows once the pointer has rested past egui's tooltip delay
+        h.run_steps(TOOLTIP_STEPS);
+        let new: Vec<String> = holding(h, part, &shown).into_iter().filter(|t| !before.contains(t)).collect();
+        assert!(!new.is_empty(), "{case}: hovering {shown:?} at {rect:?} shows its full form");
+    }
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run_steps(3);
+}
+
+/// Every page with a ruler, each style, ruler size and orientation, at each window size and zoom: no ruler head
+/// cuts a text that fits its cell; the head grows along the axis to show its texts whole, as far as its limit.
+#[test]
+fn no_ruler_head_cuts_a_text_that_fits() {
+    for size in WINDOWS {
+        for scale in [Scale::Z100, Scale::Z125, Scale::Z200] {
+            for name in PAGES {
+                for o in Orientation::ALL {
+                    let mut h = page_at(name, o, size, scale);
+                    for letter in ["A", "B", "C"] {
+                        pick_style(&mut h, name, letter);
+                        for s in sizes(name) {
+                            if name == "Ruler" {
+                                h.get_by_label(s).click();
+                                h.run_steps(3);
+                            }
+                            check_heads(&h, &format!("{name} {o:?} {letter} {s} % in {size:?} at {scale:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The ruler ladder and the event row, series row and debug overlay lane pages, each style, ruler size and
+/// orientation, in the owner's window: each text cut with an ellipsis (a clock's name, the prefix the labels leave
+/// out, a row's name) answers the pointer with its full form.
 #[test]
 fn every_cut_text_on_the_rulers_shows_its_full_form() {
-    for name in ["Ruler", "Event row", "Series row", "Debug overlay"] {
+    for name in PAGES {
         for o in Orientation::ALL {
-            let mut h = page(name, o);
-            let found = cuts(&h);
-            if name == "Ruler" {
-                assert!(!found.is_empty(), "{o:?}: the heads' prefixes end in an ellipsis");
-            }
-            let cells: Vec<Rect> = h.query_all_by_label_contains("ruler style ").map(|n| n.rect()).collect();
-            for (shown, rect) in found {
-                // a text's box holds its line spacing: a point of it may touch a cell
-                for cell in &cells {
-                    assert!(
-                        !rect.shrink(1.0).intersects(*cell),
-                        "{name} {o:?}: {shown:?} at {rect:?} under a switch cell {cell:?}"
-                    );
+            let mut h = page_at(name, o, WINDOWS[1], Scale::Z100);
+            for letter in ["A", "B", "C"] {
+                pick_style(&mut h, name, letter);
+                for s in sizes(name) {
+                    if name == "Ruler" {
+                        h.get_by_label(s).click();
+                        h.run_steps(3);
+                    }
+                    check_tooltips(&mut h, &format!("{name} {o:?} {letter} {s} %"));
                 }
-                let part = shown.trim_end_matches('\u{2026}').trim_end();
-                // the pointer off every text first, so no tooltip of the last one stays
-                h.hover_at(egui::pos2(2.0, 2.0));
-                h.run_steps(3);
-                let before = holding(&h, part, &shown);
-                h.hover_at(rect.center());
-                // a tooltip shows once the pointer has rested past egui's tooltip delay
-                h.run_steps(TOOLTIP_STEPS);
-                let new: Vec<String> = holding(&h, part, &shown).into_iter().filter(|t| !before.contains(t)).collect();
-                assert!(!new.is_empty(), "{name} {o:?}: hovering {shown:?} shows its full form");
             }
         }
     }

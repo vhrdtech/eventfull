@@ -1022,6 +1022,15 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   first label in full), a second clock's head, a row head's name, an event label the row's edge cuts. Vertical heads
   are as wide as the ruler, so names there are cut. A head too short for the prefix above a switch at its foot
   drops the prefix, which the wall labels name (`every_cut_text_on_the_rulers_shows_its_full_form`, every ruler page).
+- ✅ **TL-77 ruler-head-cuts**: ruler heads cut timestamps with an ellipsis although the cell had room. The head
+  put an ellipsis after every prefix, which since TL-72 reads as a cut, and cut a clock's name beside the switch.
+  Now a head cuts a text only where it is wider than the cell (`HeadPlan` in `ruler.rs`: one room and one font for
+  the cut and the painter). A name that does not fit beside the switch sends the switch to the foot.
+  `ruler::head_need` is the head's least length along the axis for its texts: its name and the longest prefix the
+  clock's labels leave out, so it does not change on a pan or zoom. The gallery's heads grow to it, 140 to 320 pt (200 on
+  the ruler page) across, 40 (64) to 120 pt down (`panel::HeadFit`); a vertical head is as wide as its ruler and
+  cuts what is wider. Captions are clipped to their cell, so a wrapped one no longer covers a head's hover
+  (`no_ruler_head_cuts_a_text_that_fits`: every ruler page, style, size, orientation, window and zoom).
 - ✅ **TL-73 dead-ruler-switch**: the ruler style switch was drawn on the gallery's row pages but took no click.
   Only `ruler::show_head`, which takes the style to set, draws the A B C switch; `paint_head` draws none, so an
   app cannot draw a switch that does nothing. The row pages keep the style (`a_row_page_switch_picks_the_ruler_style`).

@@ -12,6 +12,7 @@ use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale};
 use eventfull_view::{FOLD_ALONG_PX, FoldOptions, IdleMode, NO_SPANS, Selection, TimeAxis, ViewState, Viewport, WindowError};
 
+use super::panel::{HEAD_H_MAX_PT, HEAD_V_MAX_PT, HeadFit, cells};
 use crate::{Globals, Orientation, Page, PageEntry};
 use drift::{Drift, DriftKnobs, Exaggeration};
 use rungs::{Kind, Row, Rung, World};
@@ -23,6 +24,9 @@ const BASE: i64 = 1_795_003_394_000_000_000;
 /// The head cell's length along a horizontal ruler, and its height above a vertical one.
 const HEAD_H_PT: f32 = 200.0;
 const HEAD_V_PT: f32 = 64.0;
+/// The head's design length and the most it grows to show its texts whole, along the axis.
+const HEAD_H_LIMITS: (f32, f32) = (HEAD_H_PT, HEAD_H_MAX_PT);
+const HEAD_V_LIMITS: (f32, f32) = (HEAD_V_PT, HEAD_V_MAX_PT);
 /// A device comb's width across a vertical ruler, at the design's size.
 const COMB_V_PT: f32 = 84.0;
 /// The map strip's thickness, at the design's size.
@@ -97,6 +101,19 @@ struct RulerPage {
     error: Option<WindowError>,
     /// The rungs laid out last frame: those in view.
     shown: Vec<usize>,
+    /// The heads' length along the axis, grown to their texts.
+    head: HeadFit<HeadLook>,
+}
+
+/// What the heads' length depends on: the style, the ruler's size, how dates read and which way time runs.
+type HeadLook = (RulerStyle, RulerSize, DateStyle, Orientation);
+
+/// The head's design length and limit along the axis for orientation `o`.
+fn head_limits(o: Orientation) -> (f32, f32) {
+    match o {
+        Orientation::Horizontal => HEAD_H_LIMITS,
+        Orientation::Vertical => HEAD_V_LIMITS,
+    }
 }
 
 impl RulerPage {
@@ -122,6 +139,7 @@ impl RulerPage {
             drift_knobs,
             error: None,
             shown: Vec::new(),
+            head: HeadFit::new(),
         }
     }
 
@@ -197,6 +215,11 @@ impl RulerPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
+    /// What the heads' length depends on, now.
+    fn head_look(&self, o: Orientation) -> HeadLook {
+        (self.look.style, self.look.size, self.look.date, o)
+    }
+
     /// The page's state in one line: "ruler · style A · dates day month year · size 100 % · linked · laid out 1–4 of 12".
     fn readout(&self) -> String {
         let l = &self.look;
@@ -253,20 +276,6 @@ fn across(kind: Kind, look: &Look, sized: &Theme, o: Orientation) -> (f32, Vec<f
         _ => Vec::new(),
     };
     (thick, extras)
-}
-
-/// The head and body of a band `across` thick at `across0` from a row's `origin`.
-fn cells(o: Orientation, origin: egui::Pos2, across0: f32, across: f32, body_len: f32) -> (Rect, Rect) {
-    match o {
-        Orientation::Horizontal => (
-            Rect::from_min_size(origin + vec2(0.0, across0), vec2(HEAD_H_PT, across)),
-            Rect::from_min_size(origin + vec2(HEAD_H_PT, across0), vec2(body_len, across)),
-        ),
-        Orientation::Vertical => (
-            Rect::from_min_size(origin + vec2(across0, 0.0), vec2(across, HEAD_V_PT)),
-            Rect::from_min_size(origin + vec2(across0, HEAD_V_PT), vec2(across, body_len)),
-        ),
-    }
 }
 
 /// Pan, zoom, cursor and selection from the pointer over `body`.
@@ -350,6 +359,8 @@ struct Painted {
     note: String,
     ops: Vec<Op>,
     error: Option<WindowError>,
+    /// What the ruler's head needs along the axis ([ruler::head_need]).
+    head_need: f32,
 }
 
 /// Everything a row needs besides itself.
@@ -360,6 +371,8 @@ struct Ctx<'a> {
     theme: &'a Theme,
     o: Orientation,
     body_len: f32,
+    /// The heads' length along the axis.
+    head: f32,
 }
 
 /// Lays out and paints `row` from `origin`, and reads the pointer on it.
@@ -368,14 +381,20 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     let k = look.size.factor();
     let sized = cx.theme.ruler_sized(k);
     let (thick, extras) = across(row.kind, look, &sized, o);
-    let (head, body) = cells(o, origin, 0.0, thick, cx.body_len);
-    let mut out = Painted { style: None, note: String::new(), ops: Vec::new(), error: None };
+    let (head, body) = cells(o, origin, (0.0, thick), cx.head, cx.body_len);
+    let mut out = Painted {
+        style: None,
+        note: String::new(),
+        ops: Vec::new(),
+        error: None,
+        head_need: 0.0,
+    };
     let Some(vp) = Viewport::new(f64::from(cx.body_len)) else {
         return out;
     };
     let band = |i: usize| {
         let at = thick + extras.iter().take(i).sum::<f32>();
-        cells(o, origin, at, extras.get(i).copied().unwrap_or_default(), cx.body_len)
+        cells(o, origin, (at, extras.get(i).copied().unwrap_or_default()), cx.head, cx.body_len)
     };
     // the pointer works on the ruler's body and the bands under it
     let hit = (0..extras.len()).fold(body, |r, i| r.union(band(i).1));
@@ -413,6 +432,11 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     }
     ruler::paint(painter, body, cx.theme, &layout);
     let mut picked = layout.style;
+    let across = match o {
+        Orientation::Horizontal => head.height(),
+        Orientation::Vertical => head.width(),
+    };
+    out.head_need = ruler::head_need(painter, cx.theme, &layout, row.name, across);
     if ruler::show_head(ui, painter, head, cx.theme, &layout, row.name, &mut picked) {
         out.style = Some(picked);
     }
@@ -526,9 +550,10 @@ impl RulerPage {
         let o = g.orientation;
         let sized = g.theme.ruler_sized(self.look.size.factor());
         let room = ui.available_size();
+        let head = self.head.len(self.head_look(o), head_limits(o));
         let body_len = match o {
-            Orientation::Horizontal => room.x - HEAD_H_PT - SCROLL_BAR_PT,
-            Orientation::Vertical => room.y - CAPTION_V_PT - HEAD_V_PT - SCROLL_BAR_PT,
+            Orientation::Horizontal => room.x - head - SCROLL_BAR_PT,
+            Orientation::Vertical => room.y - CAPTION_V_PT - head - SCROLL_BAR_PT,
         }
         .max(40.0);
         // each rung's extent along the scroll and its rows' thickness
@@ -564,12 +589,12 @@ impl RulerPage {
                 Orientation::Vertical => vec2(total, room.y - SCROLL_BAR_PT),
             };
             ui.allocate_rect(Rect::from_min_size(top_left, size), Sense::hover());
-            self.rungs_in(ui, g, viewport, top_left, &extents, body_len);
+            self.rungs_in(ui, g, viewport, top_left, &extents, (head, body_len));
         });
     }
 
     /// Lays out and paints the rungs of `extents` that reach into `viewport`, and applies what the pointer did.
-    fn rungs_in(&mut self, ui: &mut Ui, g: &Globals, viewport: Rect, top_left: egui::Pos2, extents: &[f32], body_len: f32) {
+    fn rungs_in(&mut self, ui: &mut Ui, g: &Globals, viewport: Rect, top_left: egui::Pos2, extents: &[f32], (head, body_len): (f32, f32)) {
         let o = g.orientation;
         let sized = g.theme.ruler_sized(self.look.size.factor());
         let mut at = 0.0;
@@ -583,7 +608,9 @@ impl RulerPage {
             theme: &g.theme,
             o,
             body_len,
+            head,
         };
+        let mut head_need = 0.0_f32;
         for (n, (rung, extent)) in self.rungs.iter_mut().zip(extents).enumerate() {
             let span = match o {
                 Orientation::Horizontal => Rect::from_min_size(pos2(0.0, at), vec2(viewport.width(), *extent)),
@@ -611,6 +638,7 @@ impl RulerPage {
                     note = painted.note;
                 }
                 style = style.or(painted.style);
+                head_need = head_need.max(painted.head_need);
                 ops.extend(painted.ops.into_iter().map(|op| (n, j, op)));
                 if painted.error.is_some() {
                     self.error = painted.error;
@@ -625,6 +653,7 @@ impl RulerPage {
             let status = rung.rows.first().map(|r| status(n, r, cx.drift)).unwrap_or_default() + &note;
             caption_ui(ui, caption, &g.theme, rung.caption, &status, o);
         }
+        self.head.settle(ui, self.head_look(o), head_need, head_limits(o));
         if let Some(s) = style {
             self.look.style = s;
         }
@@ -667,6 +696,8 @@ fn caption_ui(ui: &mut Ui, rect: Rect, theme: &Theme, caption: &str, status: &st
     let text = RichText::new(caption).font(theme.ui_font()).color(theme.colors.ink);
     let faint = RichText::new(status).font(theme.ui_font()).color(theme.colors.ink4);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("caption", caption)));
+    // a caption wrapped past its cell is cut there, so it never covers the head under it and takes its pointer
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
     match o {
         Orientation::Horizontal => {
             child.horizontal(|ui| {
