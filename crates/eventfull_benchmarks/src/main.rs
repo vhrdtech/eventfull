@@ -12,6 +12,7 @@
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
 //! - `series-row [SCRATCH [HOURS]]`: a series row's layout over a 10 h, 48 kHz, three channel track at five zooms.
+//! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `render`: per-pixel counts and flags for one widget row, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
@@ -30,6 +31,7 @@ mod ruler;
 mod series_ingest;
 mod series_read;
 mod series_row;
+mod series_sweep;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
@@ -386,6 +388,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-row") => {
             series_row::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
+        }
+        Some("series-sweep") => {
+            series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
         }
         Some("summary-kernel") => summary_kernel::run(),
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

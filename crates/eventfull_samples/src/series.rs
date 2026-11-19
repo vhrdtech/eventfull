@@ -28,6 +28,8 @@ pub struct SeriesRun {
     track: TrackId,
     clock: Clock,
     channels: usize,
+    /// The run's folder
+    run_dir: eventfull_store::RunDir,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -50,6 +52,11 @@ impl SeriesRun {
     /// Channels per sample.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The run opened again by a reader of its own: one that has read nothing yet.
+    pub fn reopen(&self) -> Result<RunReader, SampleError> {
+        Ok(RunReader::open(&self.run_dir, ReadMode::Prefix)?)
     }
 }
 
@@ -147,9 +154,10 @@ fn write_series<T: Sample + Send + 'static>(
 
 /// The series run in folder `dir` (a cached folder or a scratch one, kept by `keep`), opened read-only.
 fn open_series(dir: &Path, clock: Clock, channels: usize, keep: Option<tempfile::TempDir>) -> Result<SeriesRun, SampleError> {
-    let reader = RunReader::open(&crate::cache::run_dir(dir)?, ReadMode::Prefix)?;
+    let run_dir = crate::cache::run_dir(dir)?;
+    let reader = RunReader::open(&run_dir, ReadMode::Prefix)?;
     let track = reader.series.keys().next().copied().ok_or(SampleError::Empty)?;
-    Ok(SeriesRun { reader, track, clock, channels, _dir: keep })
+    Ok(SeriesRun { reader, track, clock, channels, run_dir, _dir: keep })
 }
 
 /// The series run of `key` from the [cache](crate::cache), written by [write_series] from what `fill` gives when it

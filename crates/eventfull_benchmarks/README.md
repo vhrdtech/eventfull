@@ -11,6 +11,7 @@ cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
+cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -60,8 +61,25 @@ Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and 
 | 10 h | 36 ms | 1 730 samples | 0.16 | 0.11 |
 | 10 h | 0.36 ms | 19 samples | 0.12 | 0.12 |
 
-Zoomed out the row reads the store's columns (`series_columns`), at most about 16 nodes a column; writing the 10 h
-run took 11 min. One window misses the budget: in a 1 h run, 36 s reads level 0 at about 13 nodes a point, 27 008
-nodes, 3.7 to 3.9 ms of the row and 4.8 ms of the store alone (build-1 at load 13 to 24). The cost is the store's
-(P2555#19nov-0757): the bench flags such a case as a known miss naming the task, and fails on any other case over
-budget.
+Zoomed out the row reads the store's columns (`series_columns`); writing the 10 h run took 11 min. The store column
+is its `series_columns` read alone. In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008
+nodes): 3.7 to 3.9 ms of the row and 4.8 ms of `series_summaries` alone before P2555#19nov-0757, 0.70 ms of the row
+and 0.36 ms of the store after it (build-1, load 7). A case over budget fails the run.
+
+`series-sweep SCRATCH [HOURS]` times the store's `series_columns` alone over every octave of window, from 1 sample to
+the whole run (1 h of frame 4's phase currents unless HOURS says), 2000 columns, warm (reader kept) and cold (a reader
+that read nothing yet), with the nodes folded and summary blocks under them; windows no level holds a column of time
+the samples read instead. `SWEEP_K` times one octave, `SWEEP_REPEAT` that many times over, for a profile. On build-1,
+20 Nov 2026, load 7, median ms:
+
+| Window | Read | Nodes folded / blocks | Warm | Cold |
+|---|---|---|---|---|
+| 1 to 2^16 samples | samples | - | 0.09 to 0.12 | 0.9 to 1.1 |
+| 2^17 | level 0 | 2 049 / 257 | 0.08 | 0.61 |
+| 2^20 | level 0 | 2 049 / 2 049 | 0.25 | 5.8 |
+| 2^24 | level 1 | 2 050 / 2 050 | 0.29 | 7.3 |
+| whole run | level 2 | 2 642 / 1 324 | 0.22 | 5.2 |
+
+Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one: warm 2.2 to 2.3 ms at 2^20 and 2^24 (16 392
+nodes), cold 15 to 17 ms. A cold read decodes every node of the 2 KB summary blocks under the window once, about
+2.5 µs a block: its cost follows the blocks, not the columns.

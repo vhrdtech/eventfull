@@ -1283,3 +1283,155 @@ fn coarser_columns_are_folds_of_finer_ones() {
     }
     assert!(checked > 20, "{checked} coarse columns checked");
 }
+
+/// Samples of [write_long]'s run.
+const LONG: usize = 1 << 18;
+
+/// A run of [volts] of [LONG] samples in chunks of the default size, so each chunk's summary blocks lie side by side;
+/// its scale goes to micro after `rescale_at` samples, no rescale for None.
+fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunFinished {
+    let mut w = common::start(root, seed, RunOptions::deterministic());
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    let wave = wave_i32(LONG, 1);
+    let at = rescale_at.unwrap_or(LONG);
+    for part in wave[..at].chunks(4096) {
+        w.push_samples(10, part).expect("samples");
+    }
+    if at < LONG {
+        w.series_rescale(10, Magnitude::pow10(-6)).expect("rescale");
+        for part in wave[at..].chunks(4096) {
+            w.push_samples(10, part).expect("samples");
+        }
+    }
+    w.finish().expect("finish")
+}
+
+/// Columns fold one merged group of nodes a column where whole summary blocks lie in the range, and give what a fold
+/// of their nodes one by one gives: the same samples, extremes, clip counts and flags, sums to rounding; a rescaled
+/// stretch too. Fails when a column folds its nodes one by one, or a group merges nodes of two columns.
+#[test]
+fn columns_fold_merged_groups_of_nodes() {
+    for rescale_at in [None, Some(100_003)] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write_long(root.path(), 61, rescale_at);
+        let r = open(&done, ReadMode::Prefix);
+        let series = chain(&r).series_reads(id(&volts())).expect("a series");
+        let l = LONG as u64;
+        for (range, columns) in [
+            (0..l, 2000),
+            (0..l, 300),
+            (640..l - 777, 1000),
+            (64..65_536, 100),
+            (99_000..101_000, 7),
+        ] {
+            let got = series.columns(range.clone(), columns).expect("columns");
+            let Some(level) = got.level else { continue };
+            // the nodes one by one, folded into the same grid
+            let nodes = series.summaries(level, got.range.clone()).expect("nodes").nodes;
+            let mut want = vec![(0u64, f64::NAN, f64::NAN, 0.0, 0u64, 0u32); got.columns];
+            for n in &nodes {
+                let Some(j) = n.first_item.checked_sub(got.range.start).map(|o| (o / got.width) as usize) else {
+                    continue;
+                };
+                let (c, k) = (&n.node.channels[0], n.node.scale.to_f64());
+                let w = &mut want[j];
+                let (lo, hi) = (c.min[0].as_f64() * k, c.max[0].as_f64() * k);
+                w.0 += n.items;
+                w.1 = if w.1.is_nan() || lo < w.1 { lo } else { w.1 };
+                w.2 = if w.2.is_nan() || hi > w.2 { hi } else { w.2 };
+                w.3 += c.sum[0] * k;
+                w.4 += c.clipped;
+                w.5 |= c.flags;
+            }
+            for (j, w) in want.iter().enumerate() {
+                let Some(c) = got.get(j, 0) else { continue };
+                assert_eq!(
+                    (c.samples, c.min[0], c.max[0], c.clipped, c.flags),
+                    (w.0, w.1, w.2, w.4, w.5),
+                    "{range:?} column {j}"
+                );
+                assert!(
+                    (c.sum[0] - w.3).abs() <= 1e-12 * w.3.abs().max(1.0),
+                    "{range:?} column {j}: {} against {}",
+                    c.sum[0],
+                    w.3
+                );
+            }
+            let filled = got.spans.iter().filter(|s| !s.is_empty()).count();
+            let per_column = (got.width / 64) as usize;
+            // whole blocks fold a group a column; a block across the grid's edge folds its nodes one by one: a grid of
+            // a few blocks (32 nodes of 64 samples each) may hold none whole
+            let whole_blocks = got.range.end - got.range.start >= 4 * 32 * 64;
+            assert!(
+                per_column == 1 || !whole_blocks || got.nodes < nodes.len(),
+                "{range:?}: {} folded of {} nodes",
+                got.nodes,
+                nodes.len()
+            );
+            assert!(got.nodes <= filled + 2 * 32, "{range:?}: {} folded, {filled} columns", got.nodes);
+        }
+    }
+}
+
+/// A summary block read once is kept decoded with its decode checked against ww_tape's own: each node a read gives is
+/// the node ww_tape decodes from the block's bytes. Fails when a statistic lands in another's place.
+#[test]
+fn summary_nodes_are_what_ww_tape_decodes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_scaled(root.path(), 67, Some(2500));
+    let r = open(&done, ReadMode::Prefix);
+    let all = 0..SAMPLES as u64;
+    let files = &done.series[&id(&volts())];
+    for (level, b) in chain(&r).series_blocks_in(id(&volts()), &all) {
+        let bytes = std::fs::read(&files[chain(&r).pieces()[b.piece].source].path).expect("piece");
+        let block = ww_tape::Block::read(&bytes[b.offset as usize..(b.offset + u64::from(b.len)) as usize]).expect("a block");
+        let s = block.summary().expect("a summary");
+        let read = summ(&r, level, b.first_item..b.first_item + b.count, ChunkChecks::Overview);
+        for i in 0..s.node_count() {
+            let (first, items) = s.head().node_items(i as u64).expect("a node");
+            let got = read.nodes.iter().find(|n| n.first_item == first && n.level == level).expect("the node read");
+            let want = s.series_node(i).expect("a series node");
+            assert_eq!(
+                (got.items, format!("{:?}", got.node)),
+                (items, format!("{want:?}")),
+                "level {level} node at {first}"
+            );
+        }
+    }
+}
+
+/// A cold read of a level's summary blocks reads each run of neighbouring blocks in a piece at once. Fails when each
+/// block is read alone.
+#[test]
+fn neighbouring_summary_blocks_are_read_at_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_long(root.path(), 71, None);
+    let files = &done.series[&id(&volts())];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let watched = Arc::new(Mutex::new(Vec::new()));
+    let counted = Counted {
+        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        chunks: Arc::clone(&watched),
+        reads: Arc::clone(&reads),
+    };
+    let reader = ChainReader::open(counted, ReadMode::Prefix).expect("open");
+    let all = 0..LONG as u64;
+    let mut blocks: Vec<_> = reader
+        .series_blocks_in(id(&volts()), &all)
+        .into_iter()
+        .filter(|(l, _)| *l == 0)
+        .map(|(_, b)| b)
+        .collect();
+    blocks.sort_by_key(|b| (b.piece, b.offset));
+    let source = |b: &eventfull_store::ChunkRef| reader.pieces()[b.piece].source;
+    *watched.lock().expect("no panic holds it") = blocks.iter().map(|b| (source(b), b.offset..b.offset + u64::from(b.len))).collect();
+    let runs = 1 + blocks
+        .windows(2)
+        .filter(|p| p[0].piece != p[1].piece || p[0].offset + u64::from(p[0].len) != p[1].offset)
+        .count();
+    let read = reader.series_reads(id(&volts())).expect("a series").summaries(0, all).expect("summaries");
+    assert_eq!(read.blocks, blocks.len());
+    assert!(runs < blocks.len(), "{runs} runs of {} blocks", blocks.len());
+    assert_eq!(reads.load(Ordering::Relaxed), runs, "a read per run of {} blocks", blocks.len());
+}

@@ -260,10 +260,14 @@ the note says so.
   nodes borrowed from them; `series_columns` folds the nodes of the level a column holds into columns on that
   level's node grid, a power-of-two count of nodes wide (up to twice the columns asked), each the exact fold of the
   samples it names, unmoved by a pan and nested across zooms (`read/series_columns.rs`,
-  P2555#19nov-0130). Summary blocks have verdicts in the run root's table, checked before a kept copy and by verify. 64 Mi frames of 3 i16 channels, 1600 columns: 0.16 to 0.42 ms
-  at 1 to 1/100 of the run, from 2.0 to 6.5 ms. Tested: `series_verdicts.rs` (a kept block reads no file, a block
-  gone bad is bad for every reader, one wrong read is no damage, columns are exact folds on a grid that does not move
-  and nests, a rescaled series).
+  P2555#19nov-0130). Summary blocks have verdicts in the run root's table, checked before a kept copy and by verify.
+  A kept block also keeps its nodes merged in aligned groups of 2, 4 and 8 (`ChannelStats::merge`, made at first
+  use), and a column of whole blocks folds one group, so a warm read folds about one node a column; neighbouring
+  blocks are read at once and decoded column by column (P2555#19nov-0757). 1 h of 48 kHz x 3 i16, 2000 columns, every
+  octave of window (`series-sweep`): warm 0.08 to 0.29 ms (2.3 ms before at 16 392 nodes), cold 0.6 to 7.3 ms.
+  Tested: `series_verdicts.rs` (a kept block reads no file, a block gone bad is bad for every reader, one wrong read
+  is no damage, columns are exact folds on a grid that does not move and nests, a rescaled series, columns fold
+  merged groups as their nodes, nodes are what ww_tape decodes, neighbouring blocks read at once).
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
   `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;

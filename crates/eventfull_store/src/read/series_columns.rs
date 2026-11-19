@@ -10,16 +10,21 @@
 //! column edge. A column folds the nodes starting in it, whole, and says
 //! which samples they hold ([SeriesColumns::spans]): every column is the exact fold of its own samples, and a pan
 //! changes which columns come back, never a column's values. So the first and the last column may reach past the
-//! range asked for: the caller clips them. A column folds 1 to 16 nodes, so a read looks at about `16 × columns` nodes
-//! at most, whatever the range's length. The nodes and what they say come as [SeriesReads::summaries] gives them, by
-//! the same verdicts; an overview reads no chunk.
+//! range asked for: the caller clips them. A column holds 1 to 8 nodes. The reader keeps each decoded summary block's
+//! nodes merged in aligned groups of 2, 4 and 8 node numbers, as a level of that fan-out would hold them
+//! ([ChannelStats::merge]), and a column folds the group of its width where whole blocks lie in the range: about one
+//! group a column, whatever the range's length, once the blocks are decoded (P2555#19nov-0757). The sums of a group are
+//! taken in stored units and scaled once, so a column's sums may differ in the last bits from a fold of its nodes one
+//! by one; its minimum, maximum, counts and flags are the same. Where a chunk was found bad or the read salvages, the
+//! nodes come one by one, so a node lost is lost alone. The nodes and what they say come as [SeriesReads::summaries]
+//! gives them, by the same verdicts; an overview reads no chunk.
 
 use std::ops::Range;
 
 use ww_tape::Magnitude;
 use ww_tape::summary::{ChannelStats, Stat};
 
-use super::series_summaries::{NodeView, SummaryRead};
+use super::series_summaries::{GROUP_SHIFT_MAX, NodeView, SummaryRead};
 use super::{Damage, SeriesReads};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
@@ -56,15 +61,17 @@ impl ColumnStats {
 
     /// Fold in the first `components` components of `s`, the statistics of `samples` samples worth `k` of the unit
     /// each stored step.
+    #[inline]
     fn add(&mut self, s: &ChannelStats, components: usize, samples: u64, k: f64) {
         self.samples += samples;
-        let real = |a: &mut [f64; 2], b: [f64; 2], f: fn(f64, f64) -> f64| {
-            a.iter_mut().zip(b).take(components).for_each(|(a, b)| *a = f(*a, b));
-        };
-        real(&mut self.min, s.min.map(|v| v.as_f64() * k), smaller);
-        real(&mut self.max, s.max.map(|v| v.as_f64() * k), larger);
-        real(&mut self.sum, s.sum.map(|v| v * k), |a, b| a + b);
-        real(&mut self.sum_sq, s.sum_sq.map(|v| v * k * k), |a, b| a + b);
+        let mine = self.min.iter_mut().zip(&mut self.max).zip(self.sum.iter_mut().zip(&mut self.sum_sq));
+        let theirs = s.min.iter().zip(&s.max).zip(s.sum.iter().zip(&s.sum_sq));
+        for (((min, max), (sum, sum_sq)), ((lo, hi), (add, add_sq))) in mine.zip(theirs).take(components) {
+            *min = smaller(*min, lo.as_f64() * k);
+            *max = larger(*max, hi.as_f64() * k);
+            *sum += add * k;
+            *sum_sq += add_sq * k * k;
+        }
         self.clipped += s.clipped;
         self.flags |= s.flags;
     }
@@ -91,6 +98,8 @@ pub struct SeriesColumns {
     pub channels: usize,
     /// Each column's statistics per channel, column after column: `columns × channels`, empty when no node was read.
     pub stats: Vec<ColumnStats>,
+    /// Nodes folded: merged groups of `2^g` nodes count one each, so a column of whole blocks folds one.
+    pub nodes: usize,
     /// The read's other findings, as [SummaryRead] gives them: no node covers these parts of the range.
     pub uncovered: Vec<Range<u64>>,
     pub blocks: usize,
@@ -124,6 +133,7 @@ impl<P: PieceSources> SeriesReads<'_, P> {
             level: None,
             channels: 0,
             stats: Vec::new(),
+            nodes: 0,
             uncovered: Vec::new(),
             blocks: 0,
             skipped: Vec::new(),
@@ -149,11 +159,14 @@ impl<P: PieceSources> SeriesReads<'_, P> {
         let mut stats = Vec::new();
         // a stored step in the unit, for the scale of the nodes before: blocks keep a scale, often the track's
         let mut scaled: Option<(Magnitude, f64)> = None;
-        let read: SummaryRead = self.visit(level, grid.clone(), |n: &NodeView<'_>| {
+        // a column folds `2^group` nodes or more: merged groups of them, kept with their blocks, fold to the same
+        let group = (width / node).ilog2().min(u32::from(GROUP_SHIFT_MAX)) as u8;
+        let read: SummaryRead = self.visit_grouped(level, grid.clone(), group, |n: &NodeView<'_>| {
             // a node starting before the grid belongs to a column not returned
             let Some(j) = n.first_item.checked_sub(grid.start).map(|o| (o / width) as usize) else {
                 return;
             };
+            out.nodes += 1;
             if stats.is_empty() {
                 out.channels = n.channels.len();
                 stats = vec![ColumnStats::EMPTY; count * out.channels];
@@ -184,11 +197,13 @@ impl<P: PieceSources> SeriesReads<'_, P> {
 }
 
 /// The smaller of two values, NaN left out.
+#[inline]
 fn smaller(a: f64, b: f64) -> f64 {
     if a.is_nan() || b < a { b } else { a }
 }
 
 /// The larger of two values, NaN left out.
+#[inline]
 fn larger(a: f64, b: f64) -> f64 {
     if a.is_nan() || b > a { b } else { a }
 }

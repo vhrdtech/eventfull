@@ -24,13 +24,13 @@ use std::sync::Arc;
 use eventfull_core::TrackId;
 use ww_tape::Magnitude;
 use ww_tape::summary::Summary;
-use ww_tape::summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, SeriesNode, SeriesSummarySpec};
+use ww_tape::summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 use ww_tape::{SummaryError, TrackKindOwned};
 
 use super::{ChainReader, ChunkBlock, ChunkRef, Damage, ReadMode};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::sources::PieceSources;
-use crate::verdicts::{Verdict, VerdictCell};
+use crate::verdicts::{TrackVerdicts, Verdict, VerdictCell};
 
 /// One stored summary node: the samples it covers and their statistics per channel.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,18 +98,63 @@ impl NodeView<'_> {
 #[derive(Debug)]
 pub(super) struct SeriesBlock {
     level: u8,
+    /// Its nodes hold `2^shift` samples
+    shift: u8,
     scale: Magnitude,
     channels: usize,
     /// First sample and samples of each node
     places: Vec<(u64, u64)>,
     /// The statistics of each node, its channels side by side
     stats: Vec<ChannelStats>,
+    /// Its nodes merged in groups of `2^g` node numbers, `g` from 1 to [GROUP_SHIFT_MAX], made when a read first
+    /// asks for them
+    groups: [std::sync::OnceLock<Grouped>; GROUP_SHIFT_MAX as usize],
 }
 
+/// A block's nodes merged in aligned groups: places and statistics as a block's.
+#[derive(Debug)]
+struct Grouped {
+    places: Vec<(u64, u64)>,
+    stats: Vec<ChannelStats>,
+}
+
+/// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out.
+pub(super) const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
+
 impl SeriesBlock {
-    /// Bytes it holds, about.
+    /// Bytes it holds, about, with the groups it may make: at most as many as its nodes.
     fn bytes(&self) -> usize {
-        size_of::<Self>() + self.places.len() * size_of::<(u64, u64)>() + self.stats.len() * size_of::<ChannelStats>()
+        size_of::<Self>() + 2 * (self.places.len() * size_of::<(u64, u64)>() + self.stats.len() * size_of::<ChannelStats>())
+    }
+
+    /// The nodes merged in groups of `2^g` node numbers, in order: each the merge, in sample order, of the nodes whose
+    /// numbers share all bits above the lowest `g`, as a level of fan-out `2^g` above them would hold.
+    fn grouped(&self, g: u8) -> &Grouped {
+        let slot = self.groups.get(usize::from(g) - 1).expect("a group shift from 1 to GROUP_SHIFT_MAX");
+        slot.get_or_init(|| {
+            let ch = self.channels.max(1);
+            let mut places: Vec<(u64, u64)> = Vec::new();
+            let mut stats: Vec<ChannelStats> = Vec::new();
+            let mut key = None;
+            for (&(first, items), node) in self.places.iter().zip(self.stats.chunks_exact(ch)) {
+                let k = first >> self.shift >> g;
+                match places.last_mut() {
+                    Some((_, n)) if key == Some(k) => {
+                        let at = stats.len() - ch;
+                        for (m, c) in stats.iter_mut().skip(at).zip(node) {
+                            m.merge(c, *n, items);
+                        }
+                        *n += items;
+                    }
+                    _ => {
+                        places.push((first, items));
+                        stats.extend_from_slice(node);
+                    }
+                }
+                key = Some(k);
+            }
+            Grouped { places, stats }
+        })
     }
 }
 
@@ -147,6 +192,25 @@ impl SeriesBlocks {
     }
 }
 
+/// Most bytes one prefetch read of neighbouring summary blocks takes.
+const PREFETCH_BYTES_MAX: usize = 1 << 20;
+
+/// The bytes of runs of neighbouring summary blocks read at once: piece, offset and bytes of each run.
+#[derive(Default)]
+struct Prefetch {
+    runs: Vec<(usize, u64, Vec<u8>)>,
+}
+
+impl Prefetch {
+    /// The bytes of block `r`, when a run holds them.
+    fn bytes(&self, r: &ChunkRef) -> Option<&[u8]> {
+        let i = self.runs.partition_point(|(p, o, _)| (*p, *o) <= (r.piece, r.offset)).checked_sub(1)?;
+        let (piece, offset, bytes) = self.runs.get(i)?;
+        let from = usize::try_from(r.offset.checked_sub(*offset)?).ok()?;
+        (*piece == r.piece).then(|| bytes.get(from..from.checked_add(r.len as usize)?)).flatten()
+    }
+}
+
 /// What a visit of stored series nodes found besides the nodes: the ranges no node covers and the damage met.
 #[derive(Debug, Default)]
 pub(super) struct SeriesVisit {
@@ -163,6 +227,8 @@ struct Pick {
     items: u64,
     block: usize,
     node: usize,
+    /// The shift of the group `node` numbers in its block, 0 for a node
+    group: u8,
 }
 
 impl Placed for Pick {
@@ -233,14 +299,18 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The stored nodes of series track `track` at `level` that cover samples `range`, each handed to `f` in sample
     /// order, as the summary blocks say, the chunks' verdicts not asked: [Self::series_summaries] without the nodes
-    /// collected. A stretch without nodes at `level` gives those of its highest level below it.
+    /// collected. A stretch without nodes at `level` gives those of its highest level below it. With `group` above 0,
+    /// the nodes of `level` come merged in groups of `2^group` node numbers ([GROUP_SHIFT_MAX] at most) where a block
+    /// lies inside the range's parts not covered yet, as the nodes of a level of that fan-out would; else one by one.
     pub(super) fn visit_series_nodes(
         &self,
         track: TrackId,
         level: u8,
         range: Range<u64>,
+        group: u8,
         mut f: impl FnMut(&NodeView<'_>),
     ) -> Result<SeriesVisit, StoreError> {
+        let group = group.min(GROUP_SHIFT_MAX);
         let Some(spec) = self.summary_spec(track)? else {
             return Ok(SeriesVisit { uncovered: vec![range], ..SeriesVisit::default() });
         };
@@ -251,9 +321,13 @@ impl<P: PieceSources> ChainReader<P> {
         let mut picked: Vec<Pick> = Vec::new();
         for l in (0..=level.min(LEVEL_MAX)).rev() {
             let refs = self.summary_refs(track, l);
+            let verdicts = self.verdicts.summaries_in(self.run, self.generation, track, l);
+            let picked_refs: Vec<&ChunkRef> = picks(refs, &gaps).filter_map(|i| refs.get(i)).collect();
+            let prefetch = self.prefetch_series_blocks(&picked_refs)?;
             let mut found = Vec::new();
-            for r in picks(refs, &gaps).filter_map(|i| refs.get(i)) {
-                let b = match self.series_block(track, r, l, node_shift(spec.base_shift, l))? {
+            let level_blocks = blocks.len();
+            for r in picked_refs {
+                let b = match self.series_block(&verdicts, r, l, node_shift(spec.base_shift, l), &prefetch)? {
                     Ok(b) => b,
                     Err(d) if self.mode == ReadMode::Prefix => {
                         visit.stopped = Some(d);
@@ -266,15 +340,22 @@ impl<P: PieceSources> ChainReader<P> {
                 };
                 visit.blocks += 1;
                 let block = blocks.len();
-                for (node, &(first_item, items)) in b.places.iter().enumerate() {
-                    if reaches(&gaps, first_item, items) {
-                        found.push(Pick { first_item, items, block, node });
-                    }
-                }
+                let span = b.places.first().map_or(0, |p| p.0)..b.places.last().map_or(0, |p| p.0.saturating_add(p.1));
+                let g = if l == level && group > 0 && inside(&gaps, &span) {
+                    group
+                } else {
+                    0
+                };
+                pick_nodes(&b, block, g, &gaps, &mut found);
                 blocks.push(b);
             }
-            // the same node twice (a concatenated copy, a resumed piece): the one covering the most items stays
+            // the same node twice (a concatenated copy, a resumed piece): the one covering the most items stays,
+            // taken one by one, as groups of two copies need not match
             if !found.is_sorted_by(|a, b| a.first_item < b.first_item) {
+                found.clear();
+                for (block, b) in blocks.iter().enumerate().skip(level_blocks) {
+                    pick_nodes(b, block, 0, &gaps, &mut found);
+                }
                 found.sort_by_key(|n| (n.first_item, Reverse(n.items)));
                 found.dedup_by_key(|n| n.first_item);
             }
@@ -289,7 +370,11 @@ impl<P: PieceSources> ChainReader<P> {
         }
         for p in picked {
             let b = blocks.get(p.block).expect("a pick names a block of the visit");
-            let channels = b.stats.chunks_exact(b.channels.max(1)).nth(p.node).unwrap_or_default();
+            let stats = match p.group {
+                0 => &b.stats,
+                g => &b.grouped(g).stats,
+            };
+            let channels = stats.chunks_exact(b.channels.max(1)).nth(p.node).unwrap_or_default();
             f(&NodeView {
                 level: b.level,
                 first_item: p.first_item,
@@ -307,14 +392,15 @@ impl<P: PieceSources> ChainReader<P> {
     /// block any reader of the run root found bad is bad here too, and the kept copy is dropped.
     fn series_block(
         &self,
-        track: TrackId,
+        verdicts: &Arc<TrackVerdicts>,
         r: &ChunkRef,
         level: u8,
         shift: Option<u8>,
+        prefetch: &Prefetch,
     ) -> Result<Result<Arc<SeriesBlock>, Damage>, StoreError> {
         let key = (r.piece, r.offset);
         let lock = || self.series_blocks.lock().expect("no panic holds the series blocks");
-        let cell = self.verdicts.summaries_in(self.run, self.generation, track, level).cell(r.first_item);
+        let cell = verdicts.cell(r.first_item);
         if cell.get().is_bad() {
             lock().drop_block(key);
             return Ok(Err(self.block_damage(r)));
@@ -322,7 +408,11 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(b) = lock().kept.get(&key).filter(|b| b.level == level) {
             return Ok(Ok(Arc::clone(b)));
         }
-        let read = self.read_series_block(r, level, shift)?;
+        // the bytes prefetched first; a block they don't read is read again from its backing
+        let read = match prefetch.bytes(r).map(|bytes| self.decode_series_bytes(r, bytes, level, shift)) {
+            Some(Ok(b)) => Ok(b),
+            _ => self.read_series_block(r, level, shift)?,
+        };
         match &read {
             Ok(b) => {
                 cell.advance(Verdict::Intact);
@@ -366,32 +456,90 @@ impl<P: PieceSources> ChainReader<P> {
         Damage::new(at.source, r.offset, u64::from(r.len))
     }
 
+    /// The bytes of the blocks of `refs` not kept yet nor found bad, read in runs of neighbours: one read for each
+    /// run of blocks that lie end to end in a piece, up to [PREFETCH_BYTES_MAX] bytes, instead of one per block.
+    fn prefetch_series_blocks(&self, refs: &[&ChunkRef]) -> Result<Prefetch, StoreError> {
+        let mut runs: Vec<ChunkRef> = Vec::new();
+        {
+            let kept = self.series_blocks.lock().expect("no panic holds the series blocks");
+            for r in refs.iter().filter(|r| !kept.kept.contains_key(&(r.piece, r.offset))) {
+                match runs.last_mut() {
+                    Some(run)
+                        if run.piece == r.piece
+                            && run.offset + u64::from(run.len) == r.offset
+                            && run.len as usize + r.len as usize <= PREFETCH_BYTES_MAX =>
+                    {
+                        run.len += r.len;
+                    }
+                    _ => runs.push(**r),
+                }
+            }
+        }
+        let mut out = Prefetch::default();
+        for run in runs.into_iter().filter(|run| run.len > 0) {
+            let mut buf = Vec::new();
+            self.chunk_bytes(&run, &mut buf)?;
+            out.runs.push((run.piece, run.offset, buf));
+        }
+        Ok(out)
+    }
+
     /// Summary block `r` of a series at `level` read from its backing, checked and decoded; Err with where when it
     /// is bad.
     fn decode_series_block(&self, r: &ChunkRef, level: u8, shift: Option<u8>) -> Result<Result<Arc<SeriesBlock>, Damage>, StoreError> {
-        let bad = self.block_damage(r);
         let mut buf = Vec::new();
-        let block = match self.read_block(r, &mut buf)? {
-            ChunkBlock::Stop(d) => return Ok(Err(d)),
+        self.chunk_bytes(r, &mut buf)?;
+        Ok(self.decode_series_bytes(r, &buf, level, shift))
+    }
+
+    /// Summary block `r` of a series at `level` from its bytes `buf`, checked and decoded; Err with where when it is
+    /// bad.
+    fn decode_series_bytes(&self, r: &ChunkRef, buf: &[u8], level: u8, shift: Option<u8>) -> Result<Arc<SeriesBlock>, Damage> {
+        let bad = self.block_damage(r);
+        let block = match self.block_of(r, buf) {
+            ChunkBlock::Stop(d) => return Err(d),
             ChunkBlock::Read(block) if block.is_intact() => block,
             // a summary is only as good as all its bytes: a salvaged one is not used
-            ChunkBlock::Read(_) | ChunkBlock::Skip => return Ok(Err(bad)),
+            ChunkBlock::Read(_) | ChunkBlock::Skip => return Err(bad),
         };
-        let Some(s) = block.summary() else { return Ok(Err(bad)) };
+        let Some(s) = block.summary() else { return Err(bad) };
         let head = s.head();
         let Some(scale) = s.scale().filter(|_| Some(head.node_shift) == shift && head.level == level) else {
-            return Ok(Err(bad));
+            return Err(bad);
         };
-        let mut b = SeriesBlock { level, scale, channels: 0, places: Vec::new(), stats: Vec::new() };
-        for i in 0..s.node_count() {
-            let (Some(place), Some(node)) = (head.node_items(i as u64), s.series_node(i)) else {
-                return Ok(Err(bad));
-            };
-            b.channels = node.channels.len();
-            b.places.push(place);
-            b.stats.extend(node.channels);
+        let Layout::Series { element, channels, .. } = head.layout else {
+            return Err(bad);
+        };
+        let nodes = s.node_count();
+        let places: Option<Vec<(u64, u64)>> = (0..nodes as u64).map(|i| head.node_items(i)).collect();
+        let Some(places) = places else { return Err(bad) };
+        // column by column: each statistic's column found once, its values read in a run
+        let ch = usize::from(channels);
+        let mut stats = vec![ChannelStats::empty(element); nodes * ch];
+        for c in 0..channels {
+            let at = |i: usize| i * ch + usize::from(c);
+            for stat in Stat::ALL {
+                for k in 0..stat.components(element) {
+                    let Some(col) = s.series_column(stat, c, k) else { continue };
+                    let k = usize::from(k);
+                    for i in 0..nodes {
+                        let (Some(v), Some(n)) = (col.get(i), stats.get_mut(at(i))) else {
+                            return Err(bad);
+                        };
+                        put(n, stat, k, v);
+                    }
+                }
+            }
         }
-        Ok(Ok(Arc::new(b)))
+        Ok(Arc::new(SeriesBlock {
+            level,
+            shift: head.node_shift,
+            scale,
+            channels: ch,
+            places,
+            stats,
+            groups: Default::default(),
+        }))
     }
 
     /// The summary blocks of series track `track` at every level that reach into samples `range`, with their level.
@@ -538,6 +686,26 @@ fn picks(refs: &[ChunkRef], gaps: &[Range<u64>]) -> impl Iterator<Item = usize> 
     picks.into_iter()
 }
 
+/// Pick the nodes of block `b`, the visit's `block`, that reach into `gaps`: merged in groups of `2^g` node numbers
+/// when `g` is above 0.
+fn pick_nodes(b: &SeriesBlock, block: usize, g: u8, gaps: &[Range<u64>], found: &mut Vec<Pick>) {
+    let places = match g {
+        0 => &b.places,
+        g => &b.grouped(g).places,
+    };
+    for (node, &(first_item, items)) in places.iter().enumerate() {
+        if reaches(gaps, first_item, items) {
+            found.push(Pick { first_item, items, block, node, group: g });
+        }
+    }
+}
+
+/// Whether `span` lies inside one of `gaps` (ascending, disjoint).
+fn inside(gaps: &[Range<u64>], span: &Range<u64>) -> bool {
+    let g = gaps.partition_point(|g| g.end <= span.start);
+    gaps.get(g).is_some_and(|g| g.start <= span.start && span.end <= g.end)
+}
+
 /// Whether the node of `items` items from `first_item` reaches into one of `gaps` (ascending, disjoint).
 fn reaches(gaps: &[Range<u64>], first_item: u64, items: u64) -> bool {
     let end = first_item.saturating_add(items);
@@ -547,6 +715,26 @@ fn reaches(gaps: &[Range<u64>], first_item: u64, items: u64) -> bool {
 
 /// Log2 of the items in a node of `level` of a tree whose level-0 nodes hold `2^base_shift`; None past the levels
 /// a tree has.
+/// Set statistic `stat`, component `k`, of `n` to `v`, as [Summary::channel_stats] reads it.
+fn put(n: &mut ChannelStats, stat: Stat, k: usize, v: Value) {
+    let f64_of = |v: Value| match v {
+        Value::F64(x) => x,
+        _ => 0.0,
+    };
+    let at = |a: &mut [f64; 2], x: f64| a.get_mut(k).map(|a| *a = x);
+    let value_at = |a: &mut [Value; 2], x: Value| a.get_mut(k).map(|a| *a = x);
+    match stat {
+        Stat::Min => _ = value_at(&mut n.min, v),
+        Stat::Max => _ = value_at(&mut n.max, v),
+        Stat::Sum => _ = at(&mut n.sum, f64_of(v)),
+        Stat::SumSq => _ = at(&mut n.sum_sq, f64_of(v)),
+        Stat::Clipped => n.clipped = if let Value::U64(c) = v { c } else { 0 },
+        Stat::Flags => n.flags = if let Value::U64(f) = v { f as u32 } else { 0 },
+        Stat::PowerMean => n.power_mean = f64_of(v) as f32,
+        Stat::PowerMax => n.power_max = f64_of(v) as f32,
+    }
+}
+
 pub(super) fn node_shift(base_shift: u8, level: u8) -> Option<u8> {
     FANOUT_SHIFT
         .checked_mul(level)?
@@ -608,15 +796,18 @@ mod tests {
     /// The blocks kept stay within [SERIES_BLOCKS_KEPT] bytes, the oldest dropped first.
     #[test]
     fn kept_blocks_stay_within_their_bytes() {
-        let stats = SERIES_BLOCKS_KEPT * 2 / 5 / size_of::<ChannelStats>();
+        // a block counts its nodes twice, for the groups it may make: 2/5 of the bytes each
+        let stats = SERIES_BLOCKS_KEPT / 5 / size_of::<ChannelStats>();
         let block = || {
             let stats = vec![ChannelStats::empty(Element::I16); stats];
             Arc::new(SeriesBlock {
                 level: 0,
+                shift: 6,
                 scale: Magnitude::ONE,
                 channels: 1,
                 places: Vec::new(),
                 stats,
+                groups: Default::default(),
             })
         };
         let mut kept = SeriesBlocks::default();

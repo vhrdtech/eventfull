@@ -1118,10 +1118,15 @@ impl<P: PieceSources> ChainReader<P> {
     /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage].
     fn read_block<'b>(&self, c: &ChunkRef, buf: &'b mut Vec<u8>) -> Result<ChunkBlock<'b>, StoreError> {
         self.chunk_bytes(c, buf)?;
+        Ok(self.block_of(c, buf))
+    }
+
+    /// The block of chunk `c` from its bytes `buf`: checked, or salvaged in [ReadMode::Salvage].
+    fn block_of<'b>(&self, c: &ChunkRef, buf: &'b [u8]) -> ChunkBlock<'b> {
         match (Block::read(buf), self.mode) {
-            (Ok(b), _) => Ok(ChunkBlock::Read(b)),
-            (Err(_), ReadMode::Salvage) => Ok(Block::salvage(buf).map_or(ChunkBlock::Skip, ChunkBlock::Read)),
-            (Err(_), ReadMode::Prefix) => Ok(ChunkBlock::Stop(self.chunk_damage(c))),
+            (Ok(b), _) => ChunkBlock::Read(b),
+            (Err(_), ReadMode::Salvage) => Block::salvage(buf).map_or(ChunkBlock::Skip, ChunkBlock::Read),
+            (Err(_), ReadMode::Prefix) => ChunkBlock::Stop(self.chunk_damage(c)),
         }
     }
 

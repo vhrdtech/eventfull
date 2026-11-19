@@ -86,7 +86,20 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
 
     /// [Self::summaries] with each node handed to `f` in sample order, borrowed from the summary block the reader
     /// keeps, instead of collected: the read's [SummaryRead::nodes] stay empty, all else is the same.
-    pub fn visit(&self, level: u8, range: Range<u64>, mut f: impl FnMut(&NodeView<'_>)) -> Result<SummaryRead, StoreError> {
+    pub fn visit(&self, level: u8, range: Range<u64>, f: impl FnMut(&NodeView<'_>)) -> Result<SummaryRead, StoreError> {
+        self.visit_grouped(level, range, 0, f)
+    }
+
+    /// [Self::visit] with the nodes of `level` merged in groups of `2^group` node numbers where whole blocks of them
+    /// lie in the range, as the nodes of a level of that fan-out would be; one by one where a chunk was found bad or the
+    /// read salvages, so a node lost is lost alone.
+    pub(super) fn visit_grouped(
+        &self,
+        level: u8,
+        range: Range<u64>,
+        group: u8,
+        mut f: impl FnMut(&NodeView<'_>),
+    ) -> Result<SummaryRead, StoreError> {
         let chunks = self.chunks_in(&range);
         if self.checks == ChunkChecks::Strict {
             self.check_unverified(chunks.clone())?;
@@ -124,7 +137,8 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         let mut lost = Vec::new();
         // the parts of the range under the nodes given, joined as they come in sample order, and their unread chunks
         let mut under = Unread::default();
-        let visit = self.chain.visit_series_nodes(self.track, level, range.clone(), |n| {
+        let group = if any_bad || self.salvage { 0 } else { group };
+        let visit = self.chain.visit_series_nodes(self.track, level, range.clone(), group, |n| {
             let span = n.first_item..n.first_item.saturating_add(n.items);
             let part = span.start.max(range.start)..span.end.min(end);
             if part.is_empty() {
