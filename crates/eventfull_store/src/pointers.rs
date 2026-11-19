@@ -203,7 +203,7 @@ impl Inner {
             .entry(id)
             .or_insert_with(|| run_of(&r).map(|run| run.inputs.iter().map(|i| i.run).collect()).unwrap_or_default());
         if let Some(run) = run_of(&r) {
-            self.lock_records().entry(id).or_insert_with(|| run.clone());
+            self.learn_record(id, run);
         }
         if let Some(parent) = backfill_of(&r) {
             self.lock_backfills().insert(id, parent);

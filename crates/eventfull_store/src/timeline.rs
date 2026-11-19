@@ -622,7 +622,7 @@ impl Timeline {
             };
             at.record = run_of(&index.reader).cloned();
             if let Some(r) = &at.record {
-                self.inner.lock_records().entry(run).or_insert_with(|| r.clone());
+                self.inner.learn_record(run, r);
             }
             self.add_source(&mut at, run, track, &index);
             self.add_backfills(&mut at, track, holds)?;
@@ -779,7 +779,7 @@ impl Inner {
         }
         let index = self.run_index(id).ok()?;
         let r = run_of(&index.reader).cloned()?;
-        self.lock_records().insert(id, r.clone());
+        self.learn_record(id, &r);
         Some(r)
     }
 

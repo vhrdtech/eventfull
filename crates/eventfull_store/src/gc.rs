@@ -538,6 +538,9 @@ impl Inner {
                         self.lock_backfills().insert(id, parent);
                     }
                     let record = read.as_ref().and_then(|r| run_of(r).cloned());
+                    if let Some(run) = &record {
+                        self.learn_record(id, run);
+                    }
                     match record.map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>()) {
                         Some(inputs) => {
                             self.lock_inputs().insert(id, inputs.clone());

@@ -482,8 +482,11 @@ the note says so.
   (`ReadsAfter::Unknown` after a crash). Code: `crates/eventfull_store/src/input.rs`, `write.rs`
   (`Core::write_checkpoints`). Tested: `tests/it/input.rs`, `input::tests`. The fold reopens the source's piece:
   reads 64 items at a time stay flat without lineage; with it they grow with the source for chunks of 64 items and
-  less (bench `inputs`) until a chunk's stated unit hash comes with its place (ww_tape `Placed`). Next: verification
-  (stated against proven), the reverse lineage map, aliases (R3-3b).
+  less (bench `inputs`) until a chunk's stated unit hash comes with its place (ww_tape `Placed`). The reverse lineage
+  map and aliases (`claims.rs`): `Store::read_by` gives the runs whose records name a run's track as an input, by its
+  id or an alias; `Store::claim` and `claim_record` give the run claiming an id or a target's record, `Claim::None`
+  or `Claim::Ambiguous` with every claimant, never one picked. Learned at registration from run records, and from
+  run folders not learned yet. Tested: `tests/it/claims.rs`. Next: verification (stated against proven, R3-3b).
 - ✅ **CORE-88 index-only-late-refusal**: a track with a relation the store can't build yet (values for an index
   only, `RelationValues::IndexOnly`, until R4) is refused when it is added, with `DescribeError::RelationNotBuilt`;
   it was accepted and then failed the chain's next describe flush and every later write. Code:
@@ -720,8 +723,9 @@ the storage.
   (`ChunkLoc::values`). A lookup names items as reads do: an `ItemRef` for a sealed chunk, provisional for an open
   item. Recovery refuses a track whose last chunk's monotone values don't read (`Refused::RelationUnread`) unless
   the caller accepts a break (`recover::Breaks::Accept`, `recover.rs`). `Store::context_at` reads `context`
-  relations (no values) from the one run of the store with the target's record, refused when several have it
-  (`Refused::AmbiguousTarget`). Next: run aliases in target resolution (lineage piece R3-3), the widget's nested rows.
+  relations (no values) from the one run of the store claiming the target's record, its own or an alias
+  (`Store::claim_record`, CORE-87), refused when several claim it (`Refused::AmbiguousTarget`). Next: the widget's
+  nested rows.
 - 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
   ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
   Compass arrows; Tracy users have asked for it since #149). *differentiator*

@@ -36,6 +36,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
 use ww_tape_fs::FileSink;
 
+use crate::claims::{Claim, ReadBy};
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
 use crate::holds::{Hold, Holds, StoreLock};
@@ -246,6 +247,8 @@ pub(crate) struct Inner {
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
     backfills: Mutex<BTreeMap<RunId, RunId>>,
+    /// What the run records learned say of each other: readers of each input, claims of each id; taken last
+    index: Mutex<crate::claims::RecordIndex>,
     watch: Mutex<Watcher>,
     stop: Mutex<bool>,
     stop_cv: Condvar,
@@ -303,6 +306,7 @@ impl Store {
             origin_cache: Mutex::default(),
             records: Mutex::default(),
             backfills: Mutex::default(),
+            index: Mutex::default(),
             watch: Mutex::default(),
             stop: Mutex::new(false),
             stop_cv: Condvar::new(),
@@ -365,6 +369,7 @@ impl Store {
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
+            self.inner.lock_index().learn(*id, run);
         }
         // inputs are held before they are checked: gc claims only runs nobody holds
         let mut inputs = Vec::new();
@@ -416,6 +421,7 @@ impl Store {
                 self.inner.lock_runs().remove(id);
                 self.inner.lock_inputs().remove(id);
                 self.inner.lock_pending().remove(id);
+                self.inner.lock_index().forget(*id);
             }
             e
         };
@@ -554,24 +560,42 @@ impl Store {
         Ok(HeldRun { reader, _hold: hold })
     }
 
+    /// The runs of the store claiming id `id`, their own or an alias ([claims](crate::claims)).
+    pub fn claim(&self, id: RunId) -> Result<Claim, StoreError> {
+        self.inner.input_graph()?;
+        Ok(self.inner.lock_index().claim(id))
+    }
+
+    /// The runs of the store claiming an id of run record `record`, the 16 bytes a relation target names
+    /// ([target_run](crate::read::target_run)), their own or an alias.
+    pub fn claim_record(&self, record: [u8; 16]) -> Result<Claim, StoreError> {
+        self.inner.input_graph()?;
+        Ok(self.inner.lock_index().claim_record(record))
+    }
+
+    /// The runs whose run records name track `track` of run `run` as an input, by its id or one of its aliases: the
+    /// reverse lineage map ([claims](crate::claims)).
+    pub fn read_by(&self, run: RunId, track: TrackId) -> Result<ReadBy, StoreError> {
+        self.inner.input_graph()?;
+        Ok(self.inner.lock_index().read_by(run, track))
+    }
+
     /// What events track `track` of run `id` is read with at tick `at`: each context relation of its definition
     /// ([CONTEXT](crate::read::CONTEXT), no values), in its order, with the target state track's item in force there.
-    /// A target names a run by its record ([target_run](crate::read::target_run)): the one run of the store with that
-    /// record is read, this one or another; with none the state is None. Refused
-    /// ([Refused::AmbiguousTarget](crate::Refused::AmbiguousTarget)) where several runs have the record, and for a
+    /// A target names a run by its record ([target_run](crate::read::target_run)): the one run of the store claiming
+    /// it ([Self::claim_record]) is read, this one or another; with none the state is None. Refused
+    /// ([Refused::AmbiguousTarget](crate::Refused::AmbiguousTarget)) where several runs claim the record, and for a
     /// target that is not a state events track of its run.
     pub fn context_at(&self, id: RunId, track: TrackId, at: Tick) -> Result<Vec<crate::read::ContextAt>, StoreError> {
         let reader = self.read_run(id)?;
         let relations = reader.context_relations(track)?;
-        let runs: Vec<RunId> = self.inner.lock_runs().keys().copied().collect();
         let mut out = Vec::with_capacity(relations.len());
         for (relation, target) in relations {
-            let claimants: Vec<RunId> = runs.iter().copied().filter(|r| crate::read::target_run(*r) == target.run).collect();
-            let state = match claimants[..] {
-                [] => None,
-                [one] if one == id => Some(reader.target_state(TrackId(target.track), at)?),
-                [one] => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
-                _ => {
+            let state = match self.claim_record(target.run)? {
+                Claim::None => None,
+                Claim::Run(one) if one == id => Some(reader.target_state(TrackId(target.track), at)?),
+                Claim::Run(one) => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
+                Claim::Ambiguous { claimants } => {
                     let why = crate::Refused::AmbiguousTarget { run: target.run, claimants: claimants.len() };
                     return Err(StoreError::Refused(why));
                 }
@@ -736,6 +760,16 @@ impl Inner {
         self.records.lock().expect("no panic holds the run records")
     }
 
+    pub(crate) fn lock_index(&self) -> MutexGuard<'_, crate::claims::RecordIndex> {
+        self.index.lock().expect("no panic holds the record index")
+    }
+
+    /// Keep run `id`'s record `record`, as read, and learn what it says of other runs.
+    pub(crate) fn learn_record(&self, id: RunId, record: &RunRecordOwned) {
+        self.lock_records().entry(id).or_insert_with(|| record.clone());
+        self.lock_index().learn(id, record);
+    }
+
     fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
         self.pending.lock().expect("no panic holds the pending inputs")
     }
@@ -760,6 +794,12 @@ impl Inner {
             let mut records = self.lock_records();
             for id in ids {
                 records.remove(id);
+            }
+        }
+        {
+            let mut index = self.lock_index();
+            for id in ids {
+                index.forget(*id);
             }
         }
         {
@@ -946,6 +986,7 @@ impl Registry for StoreRegistry {
                     let _state = inner.lock_state();
                     inner.lock_inputs().insert(id, read);
                     inner.lock_backfills().insert(id, of);
+                    inner.lock_index().learn_id(id);
                 }
                 let started = inner.journal(JournalKindOwned::Started { run: id });
                 if started.is_err() {

@@ -16,10 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunOptions::lineage`: an `InputCheckpoint` per reader at piece cuts, every 64 source chunks, every 10 s and at the finish (CORE-87).
 - `run_lineage`: each reader's checkpoints, how far reads are covered, and whether reads after the last are known (CORE-87).
 - `LineageOff` in a run's describe set: a run that read inputs without its lineage says so (CORE-87).
+- `Store::read_by`: the runs whose records name a run's track as an input, by its id or an alias (CORE-87).
+- `Store::claim` and `claim_record`: the run claiming an id or a target's record; `Claim::Ambiguous` lists every claimant (CORE-87).
 
 ### Changed
 
 - `InputCheckpoint`: a reader number, `RangeHashed` (stated and read chunks, or why no hash), the tail, the source's late count, `at_finish` (CORE-87).
+- `Store::context_at` resolves a target through run aliases and every run folder, not only runs registered (CORE-53).
 
 ### Fixed
 

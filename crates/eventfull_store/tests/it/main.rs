@@ -2,6 +2,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod chains;
+mod claims;
 mod common;
 mod cut;
 mod damage;
