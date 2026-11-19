@@ -49,21 +49,21 @@ their chunks, and summaries. The run is written in a temporary folder: give `TMP
 `/tmp` (about 200 s to write).
 
 Warm frames lay out again on a reader that has read the window; cold ones are the first frame on a new reader
-(`EventsRun::reopen`), the median of 5 readers a window. Measured on build-1 at load 28 to 40, 19 Nov 2026, store
-0.12.25, median ms of the store's segments alone and of the row (horizontal histogram):
+(`EventsRun::reopen`), the median of 5 readers a window. Measured on build-1 at load 4 to 7, 19 Nov 2026, store
+0.12.30, median ms of the store's segments alone and of the row (horizontal histogram):
 
 | Items a point | Window | Store, warm | Row, warm | Row, cold |
 |---|---|---|---|---|
-| 1 | 1.06 s | 0.22 | 0.35 | 0.42 |
-| 10 | 10.6 s | 0.98 | 1.10 | 1.40 |
-| 100 | 106 s | 0.42 | 0.44 | 4.15 |
-| 500 | 530 s | 0.33 | 0.61 | 25.8 |
-| 2000 | 2122 s | 56.7 | 66.3 | 105 |
-| 5000 | 5304 s | 0.74 | 1.21 | 1.31 |
-| 50 000 | 53 045 s | 1.55 | 1.99 | 2.09 |
+| 1 | 1.06 s | 0.15 | 0.44 | 0.61 |
+| 10 | 10.6 s | 0.53 | 0.62 | 1.01 |
+| 100 | 106 s | 0.40 | 0.43 | 2.82 |
+| 500 | 530 s | 0.26 | 0.37 | 12.2 |
+| 2000 | 2122 s | 0.50 | 0.70 | 46.7 |
+| 5000 | 5304 s | 0.31 | 0.55 | 0.75 |
+| 50 000 | 53 045 s | 0.40 | 0.64 | 1.20 |
 
-The row adds about 0.1 to 0.5 ms to the store's read, at most 10 ms at 2000. Cold, between a leaf block a point and
-single items, the store parses every chunk of the window; warm, its read at 2000 a point takes 57 ms (TL-65).
+The row adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget; cold, between a leaf
+block a point and single items, the store parses every chunk of the window (TL-65).
 
 `ruler` times the time ruler's layout (eventfull_view, frame 12) per frame: each style in both orientations at the
 five zooms of frame 12 on a 2000 point ruler, and a true-time window over 100 000 idle and data stretches, against a

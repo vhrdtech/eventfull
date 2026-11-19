@@ -924,11 +924,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the length, and the sample is the longest label of windows across the boundaries of every rung up to
   `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
   (`the_labelled_level_holds_while_panning`).
-- 🐛 **TL-65 event-row-cost**: an event row misses its 2 ms budget for 2000 points at 2000 items a point, and cold
-  between about 100 and 2000 (`eventfull_benchmarks event-row`, 19 Nov 2026, store 0.12.25, 120 M frames; warm
-  0.4 to 2.0 ms except 66 ms at 2000; cold, the first frame on a new reader, 4.2 ms at 100, 26 ms at 500, 105 ms at
-  2000). The store's segments read takes nearly all of it: cold it parses every chunk of the window
-  (P2555#19nov-0709), warm at 2000 a point it takes 57 ms, 4 M items in the window. The row makes one segments read a frame and finds errors from the
+- 🐛 **TL-65 event-row-cost**: an event row's first frame on a new reader misses its 2 ms budget for 2000 points
+  between about 100 and 2000 items a point (`eventfull_benchmarks event-row`, 19 Nov 2026, store 0.12.30, 120 M
+  frames, load 4 to 7; cold 2.8 ms at 100, 12 ms at 500, 47 ms at 2000). Warm frames take 0.4 to 0.8 ms, 0.7 ms at
+  2000 a point. Cold, the store's segments read parses every chunk of the window (P2555#19nov-0709); the row adds
+  0.1 to 0.3 ms to the store's read. The row makes one segments read a frame and finds errors from the
   groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more; a chunk known from
   its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`),
   as is a count from chunks no read has checked, "unchecked" (`Mark::unread`, `Mark::checked`).
