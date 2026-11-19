@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.35] - 2026-11-19
+
 ### Added
 
 - `EventReads::explain`, `SeriesReads::explain`: a range's chunks, states, codecs and bad stretches, reading nothing (CORE-94).
