@@ -1,0 +1,426 @@
+//! The debug overlay over a row (TL-68): what the store did to draw it, laid out along the axis as lines, bands and
+//! texts for a painter to draw over the row.
+//!
+//! It is built from what the row's frame already has: the store's explain of the window ([ChunksExplain], which reads
+//! nothing), the row's own layout (its cells and the levels that answered them, a series row's level and column
+//! width) and the frame's cost as the host measured it ([RowCost]). So turning it on changes no read of the row.
+//!
+//! Its parts switch separately ([OverlaySettings]): chunk and piece boundaries with each chunk's items, bytes, ratio
+//! and codec where room allows; the levels that answered and the cell or column grid; the row's timings and read
+//! counts; the unread, lost and damaged stretches. A list cut short or lines too dense to draw are said in the texts,
+//! with their full counts: the overlay never shows a smaller count than the store gave.
+
+use eventfull_store::{Answered, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, ReadCounters, Residency, StretchKind};
+use eventfull_time::{Clock, Tick};
+
+use crate::axis::TimeAxis;
+use crate::digits::group_digits;
+use crate::events::EventRow;
+use crate::series::SeriesRow;
+
+/// Lines of one kind closer than this are not drawn, in points: the texts say how many there are.
+pub const LINE_GAP_MIN_PX: f64 = 3.0;
+/// A chunk gets its label only when it is at least this long, in points.
+pub const CHUNK_LABEL_MIN_PX: f64 = 120.0;
+/// A stretch gets its label only when it is at least this long, in points.
+pub const STRETCH_LABEL_MIN_PX: f64 = 60.0;
+
+/// The debug overlay's switches: a setting of the view, off by default, its parts on once it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OverlaySettings {
+    /// Whether the overlay is drawn at all.
+    pub on: bool,
+    /// Chunk and piece boundaries, each chunk's items, bytes, ratio and codec.
+    pub boundaries: bool,
+    /// The levels that answered and the cell or column grid.
+    pub levels: bool,
+    /// The row's time and read counts this frame, cold or warm.
+    pub timings: bool,
+    /// Unread, lost and damaged stretches with their places.
+    pub damage: bool,
+}
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        OverlaySettings {
+            on: false,
+            boundaries: true,
+            levels: true,
+            timings: true,
+            damage: true,
+        }
+    }
+}
+
+/// A row's cost over one frame, as its host measured it around the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowCost {
+    /// The layout's time, in microseconds; None when not measured.
+    pub layout_us: Option<u64>,
+    /// The track's read counters' difference over the layout; None for a series track, which keeps none.
+    pub reads: Option<ReadCounters>,
+}
+
+/// What an overlay line marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    /// A chunk's first item.
+    Chunk,
+    /// A chunk in another source (piece) than the one before.
+    Piece,
+    /// A cell of an event row or a column of a series row.
+    Cell,
+}
+
+/// A line across the row at `along`, with a label beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayLine {
+    /// Where it is along the axis.
+    pub along: f64,
+    /// What it marks.
+    pub kind: LineKind,
+    /// Its label, longest first: the painter takes the first that fits.
+    pub texts: Vec<String>,
+}
+
+/// What an overlay band marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BandKind {
+    /// A cell or column, by the level that answered it.
+    Level(Answered),
+    /// An unread, lost or damaged stretch.
+    Stretch(StretchKind),
+    /// The open items, in no chunk yet.
+    Open,
+}
+
+/// A band along the axis from `along0` to `along1`, held to the row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayBand {
+    /// Where it starts along the axis.
+    pub along0: f64,
+    /// ... and ends.
+    pub along1: f64,
+    /// What it marks.
+    pub kind: BandKind,
+    /// Its label, longest first: the painter takes the first that fits.
+    pub texts: Vec<String>,
+}
+
+/// A row's overlay laid out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RowOverlay {
+    /// Lines across the row.
+    pub lines: Vec<OverlayLine>,
+    /// Bands along it: levels first, then stretches, then the open items.
+    pub bands: Vec<OverlayBand>,
+    /// The row's facts, a line each, for a box in its corner.
+    pub texts: Vec<String>,
+}
+
+/// The row the overlay explains.
+#[derive(Debug, Clone, Copy)]
+pub enum RowFacts<'a> {
+    /// An event row.
+    Events(&'a EventRow),
+    /// A series row.
+    Series(&'a SeriesRow),
+}
+
+/// What an overlay is laid out from.
+pub struct OverlayInput<'a> {
+    /// The view's axis.
+    pub axis: &'a TimeAxis,
+    /// The track's clock, the axis' clock.
+    pub clock: &'a Clock,
+    /// Its switches.
+    pub settings: OverlaySettings,
+    /// The store's explain of the window.
+    pub explain: &'a ChunksExplain,
+    /// The row laid out.
+    pub row: RowFacts<'a>,
+    /// The frame's cost.
+    pub cost: RowCost,
+}
+
+/// Lays out the overlay of `input.row`; empty when it is off or the track's clock is not the axis'.
+pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
+    let mut out = RowOverlay::default();
+    let s = input.settings;
+    let axis = input.axis;
+    let Some(aff) = axis.anchor().same_clock(input.clock).filter(|_| s.on) else {
+        return out;
+    };
+    let len = axis.len_px();
+    let along = |t: i64| {
+        let x = aff.x(Tick(t));
+        if x < axis.start_s() {
+            (x - axis.start_s()) / axis.s_per_px()
+        } else if x > axis.end_s() {
+            len + (x - axis.end_s()) / axis.s_per_px()
+        } else {
+            axis.along_clamped(x)
+        }
+    };
+    let e = input.explain;
+    if s.levels {
+        levels(&mut out, input.row, len);
+    }
+    if s.damage {
+        stretches(&mut out, e, &along, len);
+    }
+    if s.boundaries {
+        boundaries(&mut out, e, &along, len);
+    }
+    if s.timings {
+        out.texts.push(timings(input.cost, input.row));
+    }
+    out
+}
+
+/// Whether `a..b` meets the row `len` long.
+fn meets(a: f64, b: f64, len: f64) -> bool {
+    b >= 0.0 && a <= len
+}
+
+/// The cell or column grid and the levels that answered it, and the row's line of levels.
+fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
+    match row {
+        RowFacts::Events(r) => {
+            let shown: Vec<_> = r.cells.iter().filter(|c| meets(c.along0, c.along1, len)).collect();
+            let dense = too_dense(shown.iter().map(|c| c.along0), len);
+            for c in &shown {
+                if !dense {
+                    out.lines.push(OverlayLine { along: c.along0, kind: LineKind::Cell, texts: Vec::new() });
+                }
+                if let Some(a) = c.finest {
+                    out.bands.push(OverlayBand {
+                        along0: c.along0.max(0.0),
+                        along1: c.along1.min(len).max(c.along0.max(0.0)),
+                        kind: BandKind::Level(a),
+                        texts: vec![format!("{} \u{b7} {} items", a.short(), group_digits(c.items)), a.short()],
+                    });
+                }
+            }
+            let by: Vec<String> = r.answered.iter().map(|(a, n)| format!("{} {}", a.short(), group_digits(*n as u64))).collect();
+            let mut line = format!(
+                "cells {} \u{b7} segments {}: {}",
+                r.cells.len(),
+                group_digits(r.segments_read as u64),
+                by.join(" \u{b7} ")
+            );
+            if dense {
+                line.push_str(&format!(" \u{b7} cell lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len()));
+            }
+            out.texts.push(line);
+        }
+        RowFacts::Series(r) => {
+            let cols = r.envelopes.first().map(|e| e.columns.as_slice()).unwrap_or_default();
+            let edges: Vec<f64> = cols.iter().zip(cols.iter().skip(1)).map(|(a, b)| (a.along + b.along) / 2.0).collect();
+            let dense = too_dense(edges.iter().copied(), len);
+            if !dense {
+                out.lines
+                    .extend(edges.iter().map(|&along| OverlayLine { along, kind: LineKind::Cell, texts: Vec::new() }));
+            }
+            let what = r.answered.map_or_else(|| "nothing".to_owned(), |a| a.short());
+            let mut line = match r.column_samples {
+                0 => format!("{what} \u{b7} {} samples read", group_digits(r.samples_read as u64)),
+                w => format!(
+                    "{what} \u{b7} {} samples a column \u{b7} {} columns \u{b7} {} nodes read",
+                    group_digits(w),
+                    group_digits(cols.len() as u64),
+                    group_digits(r.nodes_read as u64)
+                ),
+            };
+            if dense && !edges.is_empty() {
+                line.push_str(&format!(" \u{b7} column lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", edges.len()));
+            }
+            out.texts.push(line);
+        }
+    }
+}
+
+/// Whether lines at `at` come closer than [LINE_GAP_MIN_PX] on average over a row `len` long.
+fn too_dense(at: impl Iterator<Item = f64>, len: f64) -> bool {
+    #[expect(clippy::cast_precision_loss, reason = "a count of lines against a drawn length")]
+    let n = at.count() as f64;
+    n > 1.0 && len / n < LINE_GAP_MIN_PX
+}
+
+/// The unread, lost and damaged stretches as bands, and the row's line of them.
+fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
+    for st in &e.stretches {
+        let (a, b) = (along(st.ticks.0), along(st.ticks.1));
+        if !meets(a, b, len) {
+            continue;
+        }
+        let n = st.ordinals.end - st.ordinals.start;
+        let mut texts = match st.kind {
+            StretchKind::Unread => vec![format!("unread {} items", group_digits(n)), "unread".to_owned()],
+            StretchKind::Lost => vec![format!("lost {} items", group_digits(n)), "lost".to_owned()],
+            StretchKind::Damaged => vec![format!("damaged {} items", group_digits(n)), "damaged".to_owned()],
+        };
+        if let Some(p) = &st.place {
+            let head = texts.first().cloned().unwrap_or_default();
+            texts.insert(0, format!("{head} at source {} +{} ({})", p.source, p.offset, bytes(p.len)));
+        }
+        if b - a < STRETCH_LABEL_MIN_PX {
+            texts.clear();
+        }
+        out.bands.push(OverlayBand {
+            along0: a.max(0.0),
+            along1: b.min(len).max(a.max(0.0)),
+            kind: BandKind::Stretch(st.kind),
+            texts,
+        });
+    }
+    out.texts.push(format!(
+        "unread {} chunks \u{b7} lost {} items in {} stretches \u{b7} damaged {} chunks",
+        group_digits(e.unread as u64),
+        group_digits(e.lost),
+        group_digits(e.lost_stretches as u64),
+        group_digits(e.damaged as u64)
+    ));
+}
+
+/// The chunk and piece lines with the chunks' labels, the open items' band, and the row's line of chunks.
+fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
+    let shown: Vec<&ChunkFacts> = e
+        .chunks
+        .iter()
+        .filter(|c| meets(along(c.ticks.0), along(c.latest_end.max(c.ticks.1)), len))
+        .collect();
+    let dense = too_dense(shown.iter().map(|c| along(c.ticks.0)), len);
+    let mut prev_source = None;
+    for c in &shown {
+        let a = along(c.ticks.0);
+        let piece = prev_source.is_some_and(|p| p != c.source);
+        prev_source = Some(c.source);
+        if dense && !piece {
+            continue;
+        }
+        let texts = if along(c.ticks.1) - a >= CHUNK_LABEL_MIN_PX {
+            chunk_texts(c)
+        } else {
+            Vec::new()
+        };
+        let kind = if piece { LineKind::Piece } else { LineKind::Chunk };
+        out.lines.push(OverlayLine { along: a, kind, texts });
+    }
+    if let Some((n, first, last)) = e.open {
+        let (a, b) = (along(first), along(last));
+        if meets(a, b, len) {
+            out.bands.push(OverlayBand {
+                along0: a.max(0.0),
+                along1: b.min(len).max(a.max(0.0)),
+                kind: BandKind::Open,
+                texts: vec![format!("open {} items", group_digits(n)), "open".to_owned()],
+            });
+        }
+    }
+    let st = e.states;
+    let mut line = format!(
+        "chunks {} \u{b7} {} items \u{b7} RAM {} disk {} unread {} bad {}",
+        group_digits(e.total as u64),
+        group_digits(e.items),
+        st.ram,
+        st.disk,
+        st.unread,
+        st.damaged
+    );
+    if !e.chunks.is_empty() {
+        line.push_str(&format!(" \u{b7} {} in {} listed", bytes(e.bytes_listed), group_digits(e.chunks.len() as u64)));
+    }
+    if e.total > e.chunks.len() {
+        line.push_str(&format!(" (first {EXPLAIN_CHUNKS_MAX} of {})", group_digits(e.total as u64)));
+    }
+    if dense {
+        line.push_str(&format!(" \u{b7} chunk lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len()));
+    }
+    for b in &e.summary_blocks {
+        line.push_str(&format!(" \u{b7} L{} {} blocks {}", b.level, group_digits(b.blocks as u64), bytes(b.bytes)));
+    }
+    out.texts.push(line);
+}
+
+/// A chunk's label, longest first.
+fn chunk_texts(c: &ChunkFacts) -> Vec<String> {
+    let state = match c.state {
+        Residency::NoData => "",
+        Residency::Ram => "RAM",
+        Residency::Disk => "disk",
+        Residency::Unread => "unread",
+        Residency::Damaged => "bad",
+    };
+    let short = format!("{} items \u{b7} {} \u{b7} \u{d7}{:.1}", group_digits(c.items()), bytes(c.bytes), c.ratio());
+    let codec = c.codec.map(|k| {
+        let ends = if k.ends { "+ends" } else { "" };
+        let lz4 = if k.lz4_bytes > 0 {
+            format!(" lz4\u{2192}{}", bytes(k.lz4_bytes))
+        } else {
+            String::new()
+        };
+        format!(" \u{b7} t{}{ends}{lz4}", k.time_mode)
+    });
+    let long = format!("{short}{} \u{b7} {state} \u{b7} src {} +{}", codec.unwrap_or_default(), c.source, c.offset);
+    vec![long, short, format!("{} items", group_digits(c.items()))]
+}
+
+/// The row's line of timings and reads.
+fn timings(cost: RowCost, row: RowFacts<'_>) -> String {
+    let time = cost
+        .layout_us
+        .map_or_else(|| "layout -".to_owned(), |us| format!("layout {}.{:03} ms", us / 1000, us % 1000));
+    match (cost.reads, row) {
+        (Some(r), _) => format!(
+            "{time} \u{b7} {} \u{b7} {} parses \u{b7} {} read \u{b7} {} pieces \u{b7} {} kept",
+            if r.warm() { "warm" } else { "cold" },
+            group_digits(r.parses as u64),
+            bytes(r.bytes_read),
+            group_digits(r.pieces as u64),
+            bytes(r.kept_bytes as u64)
+        ),
+        (None, RowFacts::Series(s)) => format!(
+            "{time} \u{b7} {} nodes \u{b7} {} samples read",
+            group_digits(s.nodes_read as u64),
+            group_digits(s.samples_read as u64)
+        ),
+        (None, RowFacts::Events(r)) => format!("{time} \u{b7} {} segments", group_digits(r.segments_read as u64)),
+    }
+}
+
+/// `n` bytes in B, kB, MB or GB, three digits.
+pub fn bytes(n: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "a size shown")]
+    let x = n as f64;
+    match n {
+        0..1_000 => format!("{n} B"),
+        1_000..1_000_000 => format!("{:.1} kB", x / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", x / 1e6),
+        _ => format!("{:.1} GB", x / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_read_in_three_digits() {
+        assert_eq!(bytes(564), "564 B");
+        assert_eq!(bytes(5_500), "5.5 kB");
+        assert_eq!(bytes(12_300_000), "12.3 MB");
+    }
+
+    #[test]
+    fn the_overlay_is_off_by_default_with_its_parts_on() {
+        let s = OverlaySettings::default();
+        assert!(!s.on && s.boundaries && s.levels && s.timings && s.damage);
+    }
+
+    #[test]
+    fn dense_lines_are_counted_not_drawn() {
+        assert!(too_dense((0..400).map(f64::from), 1000.0));
+        assert!(!too_dense((0..10).map(|i| f64::from(i) * 100.0), 1000.0));
+    }
+}

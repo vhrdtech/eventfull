@@ -72,7 +72,7 @@ pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion}
 pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
-pub use series_summaries::{NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
+pub use series_summaries::{GROUP_SHIFT_MAX as SERIES_GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

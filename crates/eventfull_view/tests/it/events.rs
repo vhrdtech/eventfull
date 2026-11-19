@@ -26,19 +26,19 @@ const ROW_PX: f64 = 40.0;
 const PANEL_PX: f64 = 1320.0;
 
 /// The CAN samples' flag bits by name.
-fn can() -> FlagTable {
+pub(crate) fn can() -> FlagTable {
     FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
         .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))
         .expect("bits under 32")
 }
 
-fn frame2() -> &'static EventsRun {
+pub(crate) fn frame2() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
     RUN.get_or_init(|| frame2_run(2).expect("frame 2's run"))
 }
 
 /// The axis over `len` points of `c` from `start_s` for `span_s` seconds, anchored at tick 0.
-fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
+pub(crate) fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
     let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), start_s, span_s).expect("a window");
     TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
 }

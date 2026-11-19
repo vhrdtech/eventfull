@@ -66,8 +66,9 @@ pub use read::{
 pub use read::{
     ChainReader, ChunkChecks, ChunkRef, ColumnStats, Damage, EventCount, EventItem, EventReads, EventSummary, ITEMS_BATCH,
     ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARSED_BYTES_DEFAULT, PieceAt, ReadMode, Residency,
-    ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Segment, Segments,
-    SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
+    ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SERIES_GROUP_SHIFT_MAX, SampleRun, SamplesRead,
+    Segment, Segments, SeriesColumns, SeriesReads, StateAt, SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified,
+    tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use repeating::{

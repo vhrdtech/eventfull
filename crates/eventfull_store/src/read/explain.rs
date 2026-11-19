@@ -22,8 +22,8 @@ pub const EXPLAIN_STRETCHES_MAX: usize = 64;
 /// Bytes an event item's times and flags take unpacked: a start, an end and the flags.
 pub const RAW_ITEM_BYTES: u64 = 8 + 8 + 4;
 
-/// Which store level answered a segment or a column, from the finest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Which store level answered a segment or a column, from the finest: the order compares an events track's levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Answered {
     /// Items decoded from a parsed chunk.
     Items,

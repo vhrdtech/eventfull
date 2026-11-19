@@ -7,6 +7,7 @@ mod events;
 mod evolution;
 mod intents;
 mod layout;
+mod overlay;
 mod rows;
 mod ruler;
 mod series;

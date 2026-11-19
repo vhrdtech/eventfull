@@ -119,7 +119,7 @@ struct Grouped {
 }
 
 /// The largest group of nodes a block keeps merged, as a shift: 8 nodes, half a level's fan-out.
-pub(super) const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
+pub const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
 
 impl SeriesBlock {
     /// Bytes it holds, about, with the groups it may make: at most as many as its nodes.

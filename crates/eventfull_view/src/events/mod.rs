@@ -34,7 +34,7 @@ mod read;
 
 use std::ops::Range;
 
-use eventfull_store::{EventReads, StoreError};
+use eventfull_store::{Answered, EventReads, StoreError};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
@@ -445,6 +445,24 @@ pub struct EventRow {
     pub segments_read: usize,
     /// Of them, blocks of items past [Self::truncated_at] that hold errors: their marks are drawn there alone.
     pub errors_past: usize,
+    /// The cells read, in order: the grid groups never cross, with the level that answered them.
+    pub cells: Vec<CellMark>,
+    /// Segments read by the level that answered them ([Answered::of_segment]), finest first, each level once.
+    pub answered: Vec<(Answered, usize)>,
+}
+
+/// A cell of the row ([CELL_PX]): where its items start along the axis, past the row's edges too, and the finest level
+/// that answered one of its segments; None for a cell no segment was read in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellMark {
+    /// Its first item's start.
+    pub along0: f64,
+    /// Its last item's start.
+    pub along1: f64,
+    /// Its items.
+    pub items: u64,
+    /// The finest level that answered a segment of it.
+    pub finest: Option<Answered>,
 }
 
 /// Why a row could not be laid out.
@@ -581,6 +599,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         cell_of.extend(std::iter::repeat_n(cells.len(), past.len()));
         leaves.extend(past);
     }
+    let (cell_marks, answered) = explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along);
     let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
@@ -618,5 +637,39 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         truncated_at: stopped.map(|s| along(s.start()).clamp(0.0, len)),
         segments_read: leaves.len(),
         errors_past: leaves.len() - read,
+        cells: cell_marks,
+        answered,
     })
+}
+
+/// The cells' marks and the segments by the level that answered them, from what the row read: `cell_of[i]` is
+/// `leaves[i]`'s cell.
+fn explained(
+    cells: &[cells::Cell],
+    leaves: &[eventfull_store::Segment],
+    cell_of: &[usize],
+    along: &dyn Fn(i64) -> f64,
+) -> (Vec<CellMark>, Vec<(Answered, usize)>) {
+    let mut marks: Vec<CellMark> = cells
+        .iter()
+        .map(|c| CellMark {
+            along0: along(c.first_start),
+            along1: along(c.last_start),
+            items: c.ordinals.end - c.ordinals.start,
+            finest: None,
+        })
+        .collect();
+    let mut answered: Vec<(Answered, usize)> = Vec::new();
+    for (s, c) in leaves.iter().zip(cell_of) {
+        let a = Answered::of_segment(s);
+        match answered.iter_mut().find(|(x, _)| *x == a) {
+            Some((_, n)) => *n += 1,
+            None => answered.push((a, 1)),
+        }
+        if let Some(m) = marks.get_mut(*c) {
+            m.finest = Some(m.finest.map_or(a, |f| f.min(a)));
+        }
+    }
+    answered.sort_unstable();
+    (marks, answered)
 }

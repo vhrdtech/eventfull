@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_store::{Answered, ChainReader, PieceSources, SERIES_GROUP_SHIFT_MAX, StoreError};
 use eventfull_time::{Clock, Rounding, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -488,6 +488,10 @@ pub struct SeriesRow {
     pub nodes_read: usize,
     /// Raw samples read.
     pub samples_read: usize,
+    /// Samples a column of the envelope's grid holds; 0 for lines through samples.
+    pub column_samples: u64,
+    /// The store level that answered the envelope's columns ([Answered::Nodes]) or the lines ([Answered::Samples]).
+    pub answered: Option<Answered>,
     /// Where along the axis the row stopped at a bound: nothing past it is drawn.
     pub truncated_at: Option<f64>,
 }
@@ -594,6 +598,13 @@ pub fn layout<P: PieceSources>(
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
     let level = if envelope { track.level_for(width.get() as f64) } else { None };
     row.level = level.and_then(|i| track.levels.get(i)).map(|(l, _)| *l);
+    row.answered = Some(match level.and_then(|i| track.levels.get(i)) {
+        Some(&(level, node)) => Answered::Nodes { level, group: group_of(width.get(), node) },
+        None => Answered::Samples,
+    });
+    if envelope {
+        row.column_samples = width.get();
+    }
     let mut reads = Reads {
         nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
         raw_left: budget(axis.len_px(), RAW_SAMPLES_PER_PX_MAX),
@@ -679,6 +690,13 @@ pub fn layout<P: PieceSources>(
         }
     }
     Ok(row)
+}
+
+/// The group of nodes the store folds a column of `width` samples from, nodes of `node` samples each
+/// ([SeriesColumns::group](eventfull_store::SeriesColumns::group)).
+fn group_of(width: u64, node: u64) -> u8 {
+    let n = (width / node.max(1)).max(1);
+    u8::try_from(n.ilog2()).map_or(SERIES_GROUP_SHIFT_MAX, |g| g.min(SERIES_GROUP_SHIFT_MAX))
 }
 
 /// What a frame may still read and what it read.

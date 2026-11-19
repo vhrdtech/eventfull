@@ -16,6 +16,8 @@
 //!   pass, instant diamonds, group glyphs and labels by fitting, its reads bounded by the row's length.
 //! - [series]: a series row's layout (frame 4) from a store track's summaries and samples: min-max envelopes with a
 //!   mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.
+//! - [overlay]: the debug overlay over a row (TL-68): chunk and piece boundaries, the levels that answered, the
+//!   row's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
 //! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
@@ -31,6 +33,7 @@ pub mod events;
 mod exact;
 mod intent;
 mod layout;
+pub mod overlay;
 pub mod rows;
 pub mod ruler;
 pub mod series;

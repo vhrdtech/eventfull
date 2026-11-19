@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `EventReads::explain`, `SeriesReads::explain`: a range's chunks, states, codecs and bad stretches, reading nothing (CORE-94).
 - `EventReads::counters`, `Answered`: read counters per frame and the store level that answered a segment or column (CORE-94).
+- `eventfull_view::overlay`: the debug overlay's layout from a row and the store's explain; off by default, parts switch separately (TL-68).
+- `EventRow::cells` and `answered`, `SeriesRow::column_samples` and `answered`: the cell grid and levels a row was read from (TL-68).
 
 ### Changed
 
