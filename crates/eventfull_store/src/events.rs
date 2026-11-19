@@ -302,6 +302,14 @@ impl EventTrack {
         } else {
             last_tick
         };
+        let values: Option<Arc<[(u64, u64)]>> = (!batch.relations.is_empty()).then(|| {
+            let bounds = |c: &Vec<u64>| {
+                let v = c.get(p.from..p.to).expect("a value per item");
+                let min = v.iter().copied().min().expect("a chunk holds an item");
+                (min, v.iter().copied().max().expect("a chunk holds an item"))
+            };
+            batch.relations.iter().map(bounds).collect()
+        });
         let loc = ChunkLoc {
             piece: Arc::clone(&core.piece),
             offset: placed.offset,
@@ -312,14 +320,12 @@ impl EventTrack {
             first_tick,
             last_tick,
             latest_end,
-            range: self.stored.range().map(|k| {
-                let values = batch.relations.get(k).and_then(|c| c.get(p.from..p.to)).expect("a value per item");
-                (
-                    values.iter().copied().min().expect("a chunk holds an item"),
-                    values.iter().copied().max().expect("a chunk holds an item"),
-                )
-            }),
+            range: self
+                .stored
+                .range()
+                .map(|k| *values.as_ref().and_then(|v| v.get(k)).expect("a place among the stored relations")),
             relation_break: false,
+            values,
         };
         Ok((
             loc,

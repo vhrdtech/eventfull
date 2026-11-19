@@ -133,8 +133,11 @@ impl BlockSums {
 
 /// The columns of a chunk block, parsed over its bytes.
 struct Columns<'b> {
-    /// The chunk itself, for columns read on demand (relation values)
+    /// The chunk itself, its relation columns checked against a track's relations on each read
     chunk: ww_tape::Chunk<'b>,
+    /// Each relation column, by relation place, opened once: every group record checked, a column in the starts
+    /// codec never decreasing
+    relations: Vec<(u16, Result<RelationColumn<'b>, TimesError>)>,
     head: ChunkHead,
     times: Result<EventTimes<'b>, TimesError>,
     /// None when the chunk has no payload columns: every payload is empty
@@ -275,17 +278,17 @@ impl ParsedChunk {
         self.views().columns.as_ref().and_then(|c| c.samples)
     }
 
-    /// The values of relation `relation` (its place in the track's relations) of a track keeping `stored`, read in
-    /// place, salvaged in a block a salvage took; None inside when the chunk has no such column, None for a block that
-    /// is not a chunk.
-    pub(crate) fn relation(&self, stored: StoredRelations, relation: u16) -> Option<Result<Option<RelationColumn<'_>>, TimesError>> {
-        let v = self.views();
-        v.columns.as_ref().map(|c| {
-            if v.intact {
-                RelationColumn::read(&c.chunk, stored, relation)
-            } else {
-                RelationColumn::salvage(&c.chunk, stored, relation)
-            }
+    /// The values of relation `relation` (its place in the track's relations) of a track keeping `stored`: None for
+    /// a block that is not a chunk, inside None for a relation without a column. The chunk's relation columns are
+    /// checked against `stored` first; a salvaged chunk's column may hold suspect items.
+    pub(crate) fn relation(&self, stored: StoredRelations, relation: u16) -> Option<Result<Option<&RelationColumn<'_>>, TimesError>> {
+        self.views().columns.as_ref().map(|c| {
+            stored.check(&c.chunk)?;
+            c.relations
+                .iter()
+                .find(|(r, _)| *r == relation)
+                .map(|(_, col)| col.as_ref().map_err(|e| *e))
+                .transpose()
         })
     }
 
@@ -319,6 +322,7 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
                 None => 0,
             },
             lz4_bytes,
+            relations: open_relations(&chunk, intact),
             samples: chunk
                 .columns()
                 .find(|c| c.kind == ww_tape::ColumnKind::Samples)
@@ -326,6 +330,24 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
         }
     });
     Views { columns, intact }
+}
+
+/// Each relation column of `chunk`, opened as the columns it holds say (which track's relations they are is checked
+/// on each read): read when `intact`, else salvaged.
+fn open_relations<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Vec<(u16, Result<RelationColumn<'b>, TimesError>)> {
+    let relations = || chunk.columns().filter(|c| c.kind == ww_tape::ColumnKind::Relation);
+    // a param past the 16 relations a track holds has no bit: the check refuses its column
+    let present = relations().fold(0u16, |m, c| m | 1u16.checked_shl(u32::from(c.param)).unwrap_or(0));
+    let held = StoredRelations { stored: present, monotone: 0 };
+    relations()
+        .map(|c| {
+            let opened = match intact {
+                true => RelationColumn::read(chunk, held, c.param),
+                false => RelationColumn::salvage(chunk, held, c.param),
+            };
+            (c.param, opened.and_then(|col| col.ok_or(TimesError::Relation { relation: c.param })))
+        })
+        .collect()
 }
 
 /// The bytes an lz4 payloads column of `chunk` decodes to; 0 for a raw one, read in place, or none.

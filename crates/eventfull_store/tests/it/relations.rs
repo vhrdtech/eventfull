@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_core::{EventsDef, TrackId};
 use eventfull_store::{
     ChunkCache, EventItem, ItemRule, LiveClock, LiveLog, OpenFiles, Placed, ReadMode, Refused, Related, Relations, RunFollower, RunOptions,
-    RunReader, RunSnapshot, RunWriter, StoreError, TrackSnapshot,
+    RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -643,4 +643,74 @@ proptest! {
         }
         w.finish().expect("finish");
     }
+}
+
+/// A lookup reads no backfill chunk that can't hold what it asks: live by the bounds the seal gave each chunk, from
+/// the files by the bounds an earlier read learnt, kept with the reader for the lookups after it; and the enclosing
+/// item by the chunks' times.
+#[test]
+fn a_lookup_outside_every_late_value_reads_no_backfill_chunk() {
+    let root = tempfile::tempdir().expect("scratch");
+    let cache = cache();
+    let (w, mut h) = related_writer(root.path(), 42, options(2, 0));
+    h.push_related(Tick(1000), Tick(1000), 0, b"run", &[500, 0]).expect("push");
+    // eight late items in four backfill chunks, parents 10..18
+    for i in 0..8u64 {
+        h.push_related(Tick(i as i64), Tick(i as i64), 0, b"late", &[10 + i, i % 3]).expect("late");
+    }
+    h.seal().expect("seal");
+    let snap = w.live().snapshot();
+    let checks = cache.checks();
+    let rel = Relations::of_snapshot(&snap, &related_def(), &cache).expect("relations");
+    let outside = rel.find(PARENT, 100, 200).expect("find");
+    assert_eq!((outside.late.len(), outside.late_scanned), (0, Some(Scanned { chunks: 0, items: 0 })));
+    assert_eq!(cache.checks(), checks, "no chunk read");
+    let inside = rel.find(PARENT, 12, 13).expect("find");
+    assert_eq!(
+        (inside.late.len(), inside.late_scanned.map(|s| s.chunks)),
+        (2, Some(1)),
+        "only the chunk holding 12 and 13"
+    );
+    let id = related_id();
+    let reads = snap.tracks[&id].reads(Arc::clone(&cache)).expect("reads");
+    let (found, scanned) = rel.enclosing(&reads, eventfull_time::TickSpan::instant(Tick(5000))).expect("enclosing");
+    assert_eq!((found, scanned.map(|s| s.chunks)), (None, Some(0)), "every late item ends before it");
+    drop(h);
+    let done = w.finish().expect("finish");
+    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let back = RunReader::open(&done.backfill.as_ref().expect("late items").dir, ReadMode::Prefix).expect("open backfill");
+    let scanned = || {
+        let rel = Relations::of_chain(&main.events, Some(&back.events), id).expect("relations");
+        rel.find(PARENT, 100, 200).expect("find").late_scanned.map(|s| s.chunks)
+    };
+    assert_eq!(scanned(), Some(4), "the files' first lookup learns each chunk's bounds");
+    assert_eq!(scanned(), Some(0), "a later lookup, by a new lookups object of the same reader, reads none");
+}
+
+/// A chunk a lookup read is asked for its verdict at each read after: once another read found it bad, the same
+/// lookups object refuses, never answering from the copy it read before.
+#[test]
+fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut h) = related_writer(root.path(), 43, options(2, 0));
+    for i in 0..6u64 {
+        h.push_related(Tick(i as i64), Tick(i as i64), 0, &[i as u8; 64], &[i, 0]).expect("push");
+    }
+    h.seal().expect("seal");
+    let first = w.live().snapshot().tracks[&related_id()].sealed.iter().next().expect("a chunk").clone();
+    drop(h);
+    let done = w.finish().expect("finish");
+    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
+    assert_eq!(rel.find(PARENT, 0, 5).expect("find").items, [0, 1, 2, 3, 4, 5]);
+    crate::damage::agreement::hurt_file(&first, u64::from(first.len) / 2);
+    // another read of the chunk finds it bad
+    let read = r.events.items(related_id(), None).expect("items");
+    assert!(read.stopped.is_some() && read.items.is_empty(), "a prefix read stops at the first chunk");
+    assert!(
+        matches!(rel.find(PARENT, 0, 5), Err(StoreError::Damaged(_))),
+        "the verdict is asked before each read"
+    );
+    assert!(matches!(rel.value(Placed::Run(1), KEY), Err(StoreError::Damaged(_))));
+    assert_eq!(rel.find(PARENT, 4, 5).expect("a chunk not reached").items, [4, 5]);
 }

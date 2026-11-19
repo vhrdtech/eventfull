@@ -70,9 +70,10 @@ pub use explain::{
     StretchKind, SummaryBlocks,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub(crate) use relations::BoundsKept;
 pub use relations::{
-    CONTEXT, ContextAt, PARENT, Placed, RELATION_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related, Relations, Scanned, TARGET_RUN_LEN,
-    target_run,
+    CONTEXT, ContextAt, PARENT, Placed, RELATION_BOUNDS_KEPT_MAX, RELATION_CHUNKS_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related,
+    Relations, Scanned, TARGET_RUN_LEN, target_run,
 };
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
@@ -239,6 +240,10 @@ pub struct ChainReader<P: PieceSources> {
     verdicts: Arc<VerdictTable>,
     run: RunId,
     generation: u64,
+    /// Chunks relation lookups read, parsed, by (track, piece, offset), kept for the lookups after them
+    relation_chunks: Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>,
+    /// Bounds of the relation columns read, by (track, piece, offset, relation)
+    relation_bounds: Mutex<relations::BoundsKept<(TrackId, usize, u64, u16)>>,
 }
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
@@ -358,6 +363,8 @@ impl<P: PieceSources> ChainReader<P> {
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,
+            relation_chunks: Mutex::new(relations::Kept::new(relations::RELATION_CHUNKS_KEPT_BYTES_MAX)),
+            relation_bounds: Mutex::default(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -1174,11 +1181,38 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
+        self.parsed_chunk_in(track, c, None)
+    }
+
+    /// [Self::parsed_chunk], kept parsed for the relation lookups after it ([Self::relation_chunks]); the chunk's
+    /// verdict is asked on each read, as of a chunk a [ChunkCache](crate::ChunkCache) holds.
+    fn parsed_chunk_kept(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
+        self.parsed_chunk_in(track, c, Some(&self.relation_chunks))
+    }
+
+    #[expect(clippy::type_complexity, reason = "the keep of relation lookups, named by its field")]
+    fn parsed_chunk_in(
+        &self,
+        track: TrackId,
+        c: &ChunkRef,
+        kept: Option<&Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>>,
+    ) -> Result<ChunkParsed, StoreError> {
         let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);
         let salvage = self.mode == ReadMode::Salvage;
+        let key = (track, c.piece, c.offset);
+        let keep = || kept.map(|k| k.lock().expect("no panic holds the chunks kept"));
         // the bytes read are the backing's own: a fresh copy is another read of them
-        let fetch = |_copy| {
+        let fetch = |copy| {
+            match (copy, keep()) {
+                (Copy::Any, Some(mut k)) => {
+                    if let Some(p) = k.get(&key) {
+                        return Ok(Fetched::Parsed(p));
+                    }
+                }
+                (Copy::Fresh, Some(mut k)) => k.remove(&key),
+                _ => {}
+            }
             let mut buf = Vec::new();
             self.chunk_bytes(c, &mut buf)?;
             Ok(Fetched::Bytes(Arc::from(buf)))
@@ -1189,7 +1223,14 @@ impl<P: PieceSources> ChainReader<P> {
             true => check(&d.cell(i)),
             false => check(&d.verdicts().cell(c.first_item)),
         };
-        Ok(match read? {
+        let read = read?;
+        if let Some(mut k) = keep() {
+            match &read {
+                Ok(good) => k.put(key, Arc::clone(&good.chunk), good.chunk.held_bytes()),
+                Err(_) => k.remove(&key),
+            }
+        }
+        Ok(match read {
             Ok(good) => ChunkParsed::Read(good.chunk),
             Err(_) if salvage => ChunkParsed::Skip,
             Err(d) => ChunkParsed::Stop(d),

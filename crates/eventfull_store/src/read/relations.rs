@@ -17,11 +17,11 @@
 
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::times::RelationColumn;
+use ww_tape::times::{RelationColumn, StoredRelations};
 use ww_tape::{RelationTarget, TrackDefOwned};
 
 use super::{ChainReader, ChunkParsed, ChunkRef, EventItem, EventReads, ParsedChunk, RunReader, StateAt, read_items};
@@ -37,78 +37,89 @@ pub const PARENT: &str = "parent";
 /// search: 16 M items in chunks of 4096. Past it the lookup is refused ([Refused::ScanAboveMax]).
 pub const RELATION_SCAN_CHUNKS_MAX: usize = 4096;
 
-/// Bytes of chunks whose relation columns a [Relations] keeps opened for its next lookups, the least recently used
-/// dropped first: the parent column of 32 M items in chunks of 4096 (2 bytes an item).
-pub const RELATION_KEPT_BYTES_MAX: usize = 64 << 20;
+/// Bytes of parsed chunks a [ChainReader] keeps for relation lookups, the least recently used dropped first: the
+/// parent column of 32 M items in chunks of 4096 (2 bytes an item). A snapshot's lookups read through its
+/// [ChunkCache].
+pub const RELATION_CHUNKS_KEPT_BYTES_MAX: usize = 64 << 20;
 
-/// A relation column opened over its chunk: checked once (every group record, the track's columns), then read.
-#[derive(yoke::Yokeable)]
-struct Opened<'b>(RelationColumn<'b>);
+/// Bounds of relation columns a reader keeps once read, for lookups to pass over chunks without a value in the asked
+/// span: about 64 bytes each. At the max the bounds kept are dropped and learnt again.
+pub const RELATION_BOUNDS_KEPT_MAX: usize = 1 << 18;
 
-/// A column opened and the chunk it is read over, held together.
-type OpenedColumn = yoke::Yoke<Opened<'static>, Arc<ParsedChunk>>;
-
-/// The relation columns opened in one chunk, by relation place, and when the chunk was last used.
-struct KeptChunk<C> {
-    columns: Vec<Option<Arc<C>>>,
-    used: u64,
-    bytes: usize,
-}
-
-/// Relation columns opened, by chunk; each chunk's bytes counted once, whatever number of its columns are open.
-struct Kept<C = OpenedColumn> {
-    chunks: BTreeMap<usize, KeptChunk<C>>,
-    /// Chunks by when they were last used, the least recent first.
-    by_use: BTreeMap<u64, usize>,
+/// Values kept by key, each with its bytes, the least recently used dropped while past a byte budget.
+#[derive(Debug)]
+pub(crate) struct Kept<K, V> {
+    entries: BTreeMap<K, (Arc<V>, u64, usize)>,
+    /// Keys by when they were last used, the least recent first.
+    by_use: BTreeMap<u64, K>,
     bytes: usize,
     uses: u64,
+    max_bytes: usize,
 }
 
-impl<C> Default for Kept<C> {
-    fn default() -> Self {
+impl<K: Ord + Copy, V> Kept<K, V> {
+    pub(crate) fn new(max_bytes: usize) -> Self {
         Self {
-            chunks: BTreeMap::new(),
+            entries: BTreeMap::new(),
             by_use: BTreeMap::new(),
             bytes: 0,
             uses: 0,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<Arc<V>> {
+        let (v, used, _) = self.entries.get_mut(key)?;
+        self.by_use.remove(used);
+        self.uses += 1;
+        *used = self.uses;
+        self.by_use.insert(self.uses, *key);
+        Some(Arc::clone(v))
+    }
+
+    /// Keep `v` of `bytes` as `key`; the least recently used are dropped while past the budget, O(log kept) each,
+    /// all but the newest.
+    pub(crate) fn put(&mut self, key: K, v: Arc<V>, bytes: usize) {
+        self.remove(&key);
+        self.uses += 1;
+        self.entries.insert(key, (v, self.uses, bytes));
+        self.by_use.insert(self.uses, key);
+        self.bytes += bytes;
+        while self.bytes > self.max_bytes && self.entries.len() > 1 {
+            let (_, oldest) = self.by_use.pop_first().expect("one use per entry kept");
+            self.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) {
+        if let Some((_, used, bytes)) = self.entries.remove(key) {
+            self.by_use.remove(&used);
+            self.bytes -= bytes;
         }
     }
 }
 
-impl<C> Kept<C> {
-    /// Mark chunk `i` used now.
-    fn touch(&mut self, i: usize) -> Option<&mut KeptChunk<C>> {
-        let chunk = self.chunks.get_mut(&i)?;
-        self.by_use.remove(&chunk.used);
-        self.uses += 1;
-        chunk.used = self.uses;
-        self.by_use.insert(self.uses, i);
-        Some(chunk)
+/// The smallest and the largest value of relation columns read, by key, at most [RELATION_BOUNDS_KEPT_MAX].
+#[derive(Debug)]
+pub(crate) struct BoundsKept<K>(BTreeMap<K, (u64, u64)>);
+
+impl<K> Default for BoundsKept<K> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<K: Ord> BoundsKept<K> {
+    pub(crate) fn get(&self, key: &K) -> Option<(u64, u64)> {
+        self.0.get(key).copied()
     }
 
-    fn get(&mut self, (i, k): (usize, usize)) -> Option<Arc<C>> {
-        let col = self.chunks.get(&i)?.columns.get(k)?.as_ref().map(Arc::clone)?;
-        self.touch(i);
-        Some(col)
-    }
-
-    /// Keep column `k` of chunk `i`, whose chunk holds `bytes`; the least recently used chunks are dropped while past
-    /// [RELATION_KEPT_BYTES_MAX], O(log kept) per drop.
-    fn put(&mut self, (i, k): (usize, usize), col: Arc<C>, bytes: usize) {
-        if !self.chunks.contains_key(&i) {
-            self.bytes += bytes;
-            self.chunks.insert(i, KeptChunk { columns: Vec::new(), used: 0, bytes });
+    /// Keep `bounds` as `key`; at the max every bound kept is dropped first: they are learnt again from the columns.
+    pub(crate) fn put(&mut self, key: K, bounds: (u64, u64)) {
+        if self.0.len() >= RELATION_BOUNDS_KEPT_MAX {
+            self.0.clear();
         }
-        let chunk = self.touch(i).expect("the chunk just kept");
-        if chunk.columns.len() <= k {
-            chunk.columns.resize_with(k + 1, || None);
-        }
-        *chunk.columns.get_mut(k).expect("resized to hold place k") = Some(col);
-        while self.bytes > RELATION_KEPT_BYTES_MAX && self.chunks.len() > 1 {
-            let (_, oldest) = self.by_use.pop_first().expect("one use per kept chunk");
-            let gone = self.chunks.remove(&oldest).expect("a used chunk is kept");
-            self.bytes -= gone.bytes;
-        }
+        self.0.insert(key, bounds);
     }
 }
 
@@ -141,59 +152,74 @@ pub enum Placed {
 }
 
 /// One sealed chunk of a part, as a lookup takes it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Meta {
     first_item: u64,
     count: u64,
+    first_tick: i64,
+    latest_end: i64,
     range: Option<(u64, u64)>,
     relation_break: bool,
+    /// Each stored relation's bounds as the writer sealed them, by place
+    values: Option<Arc<[(u64, u64)]>>,
 }
 
-/// How a part's chunks are read.
+/// How a part's chunks are read: through the shared caches, each verdict asked on each read.
 type FetchChunk<'a> = Box<dyn Fn(usize) -> Result<Arc<ParsedChunk>, StoreError> + 'a>;
+
+/// The bounds of relation `relation` in chunk `i` a reader learnt before; None when not known.
+type KnownBounds<'a> = Box<dyn Fn(usize, u16) -> Option<(u64, u64)> + 'a>;
+
+/// Keep the bounds of relation `relation` in chunk `i` with the reader, for the lookups after this one.
+type LearnBounds<'a> = Box<dyn Fn(usize, u16, (u64, u64)) + 'a>;
 
 /// One part of a lookup: the track in its run, or its backfill copy.
 struct Part<'a> {
     stored: StoredValues,
+    tape: StoredRelations,
     chunks: Vec<Meta>,
     fetch: FetchChunk<'a>,
+    known: KnownBounds<'a>,
+    learn: LearnBounds<'a>,
     open_first: u64,
     open: Arc<OpenChunk>,
-    /// Relation columns opened, kept for the next lookups
-    kept: Mutex<Kept>,
 }
 
 impl Part<'_> {
     /// The column of the relation at place `k` of [Self::stored] in chunk `i`, with `f`.
     fn column<R>(&self, i: usize, k: usize, f: impl FnOnce(&RelationColumn<'_>) -> R) -> Result<R, StoreError> {
-        if let Some(col) = self.kept.lock().expect("no panic holds the kept columns").get((i, k)) {
-            let col: Arc<OpenedColumn> = col;
-            return Ok(f(&col.get().0));
-        }
         let relation = self.stored.0.get(k).expect("a stored relation's place").index;
-        let meta = *self.chunks.get(i).expect("a chunk of this part");
-        let tape = self.stored.tape();
+        let meta = self.chunks.get(i).expect("a chunk of this part");
         let parsed = (self.fetch)(i)?;
-        let opened: OpenedColumn = yoke::Yoke::try_attach_to_cart(parsed, |p: &ParsedChunk| {
-            let bad = || StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation }));
-            let column = match p.relation(tape, relation) {
-                Some(Ok(Some(c))) => c,
-                Some(Ok(None)) | None => return Err(bad()),
-                Some(Err(e)) => return Err(StoreError::Codec(CodecError::RelationRead(e))),
-            };
-            if column.len() as u64 != meta.count {
-                return Err(bad());
-            }
-            if column.suspect_items().next().is_some() {
-                return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
-            }
-            Ok(Opened(column))
-        })?;
-        let opened: Arc<OpenedColumn> = Arc::new(opened);
-        let r = f(&opened.get().0);
-        let bytes = opened.backing_cart().held_bytes();
-        self.kept.lock().expect("no panic holds the kept columns").put((i, k), opened, bytes);
-        Ok(r)
+        let bad = || StoreError::Codec(CodecError::RelationRead(ww_tape::times::TimesError::Relation { relation }));
+        let column = match parsed.relation(self.tape, relation) {
+            Some(Ok(Some(c))) => c,
+            Some(Ok(None)) | None => return Err(bad()),
+            Some(Err(e)) => return Err(StoreError::Codec(CodecError::RelationRead(e))),
+        };
+        if column.len() as u64 != meta.count {
+            return Err(bad());
+        }
+        if column.suspect_items().next().is_some() {
+            return Err(StoreError::Refused(Refused::SuspectValues { relation, first_item: meta.first_item }));
+        }
+        if self.known_bounds(i, k).is_none() {
+            (self.learn)(i, relation, column.range());
+        }
+        Ok(f(column))
+    }
+
+    /// The bounds of the relation at place `k` in chunk `i` known without reading it: as sealed, from the range
+    /// index, or learnt by an earlier read.
+    fn known_bounds(&self, i: usize, k: usize) -> Option<(u64, u64)> {
+        let meta = self.chunks.get(i).expect("a chunk of this part");
+        if let Some(v) = meta.values.as_ref().and_then(|v| v.get(k)) {
+            return Some(*v);
+        }
+        if let (true, Some(r)) = (self.stored.range() == Some(k), meta.range) {
+            return Some(r);
+        }
+        (self.known)(i, self.stored.0.get(k).expect("a stored relation's place").index)
     }
 
     /// The value of the relation at place `k` of item `ordinal`; None for an item the part doesn't hold.
@@ -214,10 +240,9 @@ impl Part<'_> {
 
     /// The smallest and the largest value of the relation at place `k` in chunk `i`.
     fn bounds(&self, i: usize, k: usize) -> Result<(u64, u64), StoreError> {
-        let meta = self.chunks.get(i).expect("a chunk of this part");
-        match (self.stored.range() == Some(k), meta.range) {
-            (true, Some(r)) => Ok(r),
-            _ => self.column(i, k, |c| c.range()),
+        match self.known_bounds(i, k) {
+            Some(b) => Ok(b),
+            None => self.column(i, k, |c| c.range()),
         }
     }
 
@@ -233,17 +258,18 @@ impl Part<'_> {
         }
     }
 
-    /// Every item whose value at place `k` lies in `lo..=hi`, chunk by chunk; refused past
-    /// [RELATION_SCAN_CHUNKS_MAX] chunks before any is read.
+    /// Every item whose value at place `k` lies in `lo..=hi`, chunk by chunk, past the chunks whose known bounds
+    /// hold no such value; refused past [RELATION_SCAN_CHUNKS_MAX] chunks to read before any is read.
     fn scan(&self, k: usize, (lo, hi): (u64, u64), out: &mut Vec<u64>) -> Result<Scanned, StoreError> {
-        if self.chunks.len() > RELATION_SCAN_CHUNKS_MAX {
-            return Err(StoreError::Refused(Refused::ScanAboveMax {
-                chunks: self.chunks.len(),
-                max: RELATION_SCAN_CHUNKS_MAX,
-            }));
+        let read: Vec<usize> = (0..self.chunks.len())
+            .filter(|i| self.known_bounds(*i, k).is_none_or(|(min, max)| min <= hi && lo <= max))
+            .collect();
+        if read.len() > RELATION_SCAN_CHUNKS_MAX {
+            return Err(StoreError::Refused(Refused::ScanAboveMax { chunks: read.len(), max: RELATION_SCAN_CHUNKS_MAX }));
         }
         let mut scanned = Scanned::default();
-        for (i, meta) in self.chunks.iter().enumerate() {
+        for i in read {
+            let meta = self.chunks.get(i).expect("a chunk of this part");
             self.column(i, k, |col| {
                 out.extend((0..col.len()).filter(|j| (lo..=hi).contains(&col.get(*j))).map(|j| meta.first_item + j as u64));
             })?;
@@ -300,7 +326,7 @@ impl Part<'_> {
             }
         }
         for i in a..stretch.end {
-            let meta = *self.chunks.get(i).expect("a chunk of this part");
+            let meta = self.chunks.get(i).expect("a chunk of this part");
             let (min, _) = self.bounds(i, k)?;
             if min > hi {
                 break;
@@ -318,23 +344,24 @@ impl Part<'_> {
         Ok(())
     }
 
-    /// The late items overlapping `span` that enclose it, read chunk by chunk with the open ones; refused past
-    /// [RELATION_SCAN_CHUNKS_MAX] chunks.
+    /// The item of this part enclosing `span` (see [Relations::enclosing]), read chunk by chunk with the open ones,
+    /// past the chunks that start after it or end before its end; refused past [RELATION_SCAN_CHUNKS_MAX] chunks to
+    /// read.
     fn enclosing(&self, (start, end): (i64, i64)) -> Result<(Option<EventItem>, Scanned), StoreError> {
-        if self.chunks.len() > RELATION_SCAN_CHUNKS_MAX {
-            return Err(StoreError::Refused(Refused::ScanAboveMax {
-                chunks: self.chunks.len(),
-                max: RELATION_SCAN_CHUNKS_MAX,
-            }));
+        let read: Vec<usize> = (0..self.chunks.len())
+            .filter(|i| self.chunks.get(*i).is_some_and(|c| c.first_tick <= start && c.latest_end >= end))
+            .collect();
+        if read.len() > RELATION_SCAN_CHUNKS_MAX {
+            return Err(StoreError::Refused(Refused::ScanAboveMax { chunks: read.len(), max: RELATION_SCAN_CHUNKS_MAX }));
         }
         let span = TickSpan::new(Tick(start), Tick(end.max(start)));
         let mut items = Vec::new();
         let mut scanned = Scanned::default();
-        for (i, meta) in self.chunks.iter().enumerate() {
+        for i in read {
             let parsed = (self.fetch)(i)?;
             read_items(&parsed, 0, span, &mut items)?;
             scanned.chunks += 1;
-            scanned.items += meta.count;
+            scanned.items += self.chunks.get(i).expect("a chunk of this part").count;
         }
         self.open.items(self.open_first, span, &mut items);
         scanned.items += self.open.len() as u64;
@@ -374,34 +401,46 @@ impl core::fmt::Debug for Relations<'_> {
     }
 }
 
-/// A part over the sealed chunks and open items of snapshot `t`, read through `cache`.
-fn snapshot_part<'a>(t: &'a TrackSnapshot, stored: StoredValues, cache: &'a ChunkCache) -> Part<'a> {
-    let locs: Vec<&'a ChunkLoc> = t.sealed.iter().collect();
-    let chunks = locs
-        .iter()
-        .map(|c| Meta {
-            first_item: c.first_item,
-            count: c.count,
-            range: c.range,
-            relation_break: c.relation_break,
-        })
-        .collect();
-    let id = t.id;
-    let fetch: FetchChunk<'a> = Box::new(move |i| {
-        let c = *locs.get(i).expect("a chunk of this part");
-        cache.checked(id, c, &t.sealed.cell(c))?.map_err(StoreError::Damaged)
-    });
-    Part {
-        stored,
-        chunks,
-        fetch,
-        open_first: t.sealed.items(),
-        open: Arc::clone(&t.open),
-        kept: Mutex::default(),
+/// The chunk metas of a part.
+fn meta(c: &ChunkLoc) -> Meta {
+    Meta {
+        first_item: c.first_item,
+        count: c.count,
+        first_tick: c.first_tick,
+        latest_end: c.latest_end,
+        range: c.range,
+        relation_break: c.relation_break,
+        values: c.values.clone(),
     }
 }
 
-/// A part over the chunks and the live log's unsealed items of track `track` in chain `r`.
+/// A part over the sealed chunks and open items of snapshot `t`, read through `cache`, which keeps the bounds a read
+/// learns.
+fn snapshot_part<'a>(t: &'a TrackSnapshot, stored: StoredValues, cache: &'a ChunkCache) -> Part<'a> {
+    let locs: Arc<[&'a ChunkLoc]> = t.sealed.iter().collect();
+    let chunks = locs.iter().map(|c| meta(c)).collect();
+    let id = t.id;
+    let at = |locs: Arc<[&'a ChunkLoc]>| move |i: usize| *locs.get(i).expect("a chunk of this part");
+    let loc = at(Arc::clone(&locs));
+    let fetch: FetchChunk<'a> = Box::new(move |i| {
+        let c = loc(i);
+        cache.checked(id, c, &t.sealed.cell(c))?.map_err(StoreError::Damaged)
+    });
+    let (known, learn) = (at(Arc::clone(&locs)), at(locs));
+    Part {
+        tape: stored.tape(),
+        stored,
+        chunks,
+        fetch,
+        known: Box::new(move |i, relation| cache.relation_bounds(known(i), relation)),
+        learn: Box::new(move |i, relation, b| cache.learn_relation_bounds(learn(i), relation, b)),
+        open_first: t.sealed.items(),
+        open: Arc::clone(&t.open),
+    }
+}
+
+/// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks
+/// and bounds `r` keeps.
 fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Part<'_> {
     let refs: &[ChunkRef] = r.chunks(track);
     let chunks = refs
@@ -409,29 +448,39 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         .map(|c| Meta {
             first_item: c.first_item,
             count: c.count,
+            first_tick: c.first_tick,
+            latest_end: c.latest_end,
             range: c.range,
             relation_break: c.relation_break,
+            values: None,
         })
         .collect();
+    let at = move |i: usize| refs.get(i).expect("a chunk of this part");
     let fetch: FetchChunk<'_> = Box::new(move |i| {
-        let c = refs.get(i).expect("a chunk of this part");
-        match r.parsed_chunk(track, c)? {
+        let c = at(i);
+        match r.parsed_chunk_kept(track, c)? {
             ChunkParsed::Read(p) => Ok(p),
             ChunkParsed::Skip => Err(StoreError::Damaged(r.chunk_damage(c))),
             ChunkParsed::Stop(d) => Err(StoreError::Damaged(d)),
         }
     });
+    let key = move |i: usize, relation: u16| {
+        let c = at(i);
+        (track, c.piece, c.offset, relation)
+    };
     let (open_first, open) = match r.unsealed(track) {
         Some((first, open)) => (first, open),
         None => (refs.last().map_or(0, |c| c.first_item.saturating_add(c.count)), OpenChunk::default()),
     };
     Part {
+        tape: stored.tape(),
         stored,
         chunks,
         fetch,
+        known: Box::new(move |i, relation| r.relation_bounds.lock().expect("no panic holds the bounds kept").get(&key(i, relation))),
+        learn: Box::new(move |i, relation, b| r.relation_bounds.lock().expect("no panic holds the bounds kept").put(key(i, relation), b)),
         open_first,
         open: Arc::new(open),
-        kept: Mutex::default(),
     }
 }
 
@@ -662,7 +711,7 @@ impl EventReads<'_> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Kept, RELATION_KEPT_BYTES_MAX, encloses};
+    use super::{BoundsKept, Kept, RELATION_BOUNDS_KEPT_MAX, encloses};
 
     #[test]
     fn a_span_encloses_what_lies_inside_its_ticks() {
@@ -677,26 +726,39 @@ mod tests {
     }
 
     #[test]
-    fn kept_columns_drop_the_least_recently_used_chunk_counting_each_chunk_once() {
-        let mut kept = Kept::<u32>::default();
-        let third = RELATION_KEPT_BYTES_MAX / 3;
-        kept.put((0, 0), Arc::new(0), third);
-        kept.put((0, 1), Arc::new(1), third);
-        assert_eq!(kept.bytes, third, "a second column of a chunk adds no bytes");
-        kept.put((1, 0), Arc::new(10), third);
-        kept.put((2, 0), Arc::new(20), third);
-        assert_eq!(kept.get((0, 1)).as_deref(), Some(&1), "three thirds fit");
-        // chunk 1 is now the least recently used: the fourth chunk drops it, not chunk 0
-        kept.put((3, 0), Arc::new(30), third);
-        assert_eq!(kept.get((1, 0)), None, "dropped");
-        assert_eq!(kept.get((0, 0)).as_deref(), Some(&0));
-        assert_eq!(kept.get((2, 0)).as_deref(), Some(&20));
-        assert_eq!(kept.get((3, 0)).as_deref(), Some(&30));
-        assert_eq!(kept.bytes, 3 * third);
-        assert_eq!(kept.by_use.len(), kept.chunks.len(), "one use per kept chunk");
-        // a chunk alone past the max is still kept: the lookup that opened it reads it next
-        kept.put((4, 0), Arc::new(40), RELATION_KEPT_BYTES_MAX * 2);
-        assert_eq!(kept.chunks.len(), 1);
-        assert_eq!(kept.get((4, 0)).as_deref(), Some(&40));
+    fn kept_entries_drop_the_least_recently_used_past_the_budget() {
+        let mut kept = Kept::<u32, u32>::new(90);
+        kept.put(0, Arc::new(0), 30);
+        kept.put(1, Arc::new(10), 30);
+        kept.put(2, Arc::new(20), 30);
+        assert_eq!(kept.get(&0).as_deref(), Some(&0), "three of 30 fit 90");
+        // 1 is now the least recently used: a fourth drops it, not 0
+        kept.put(3, Arc::new(30), 30);
+        assert_eq!(kept.get(&1), None, "dropped");
+        assert_eq!([0, 2, 3].map(|k| kept.get(&k).map(|v| *v)), [Some(0), Some(20), Some(30)]);
+        assert_eq!(kept.bytes, 90);
+        assert_eq!(kept.by_use.len(), kept.entries.len(), "one use per entry kept");
+        kept.put(3, Arc::new(31), 30);
+        assert_eq!(kept.bytes, 90, "a key kept again replaces its value and bytes");
+        // one alone past the budget is still kept: the read that fetched it takes it next
+        kept.put(4, Arc::new(40), 200);
+        assert_eq!(kept.entries.len(), 1);
+        assert_eq!(kept.get(&4).as_deref(), Some(&40));
+    }
+
+    #[test]
+    fn bounds_kept_start_again_at_their_max() {
+        let mut b = BoundsKept::default();
+        for k in 0..RELATION_BOUNDS_KEPT_MAX {
+            b.put(k, (0, 1));
+        }
+        assert_eq!(b.get(&0), Some((0, 1)));
+        b.put(RELATION_BOUNDS_KEPT_MAX, (2, 3));
+        assert_eq!(
+            (b.get(&0), b.get(&RELATION_BOUNDS_KEPT_MAX)),
+            (None, Some((2, 3))),
+            "dropped, then the new one kept"
+        );
+        assert_eq!(b.0.len(), 1);
     }
 }

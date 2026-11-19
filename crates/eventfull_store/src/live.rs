@@ -25,6 +25,7 @@ use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify};
 use crate::parts::ChunkOrder;
+use crate::read::BoundsKept;
 use crate::read::check::read_checked;
 use crate::read::group_sums::ChunkSums;
 use crate::read::{
@@ -82,6 +83,10 @@ pub struct ChunkLoc {
     /// A relation that never decreases starts again in this chunk: its values may lie below the chunk's before it
     /// (an accepted break, ww_tape's `IndexEntry::relation_break`)
     pub relation_break: bool,
+    /// The smallest and the largest value of each relation whose items carry values, in definition order, as the
+    /// writer sealed them; None for a track without such relations, and where they are not known (a follower's chunk,
+    /// read from its index entry)
+    pub values: Option<Arc<[(u64, u64)]>>,
 }
 
 impl ChunkLoc {
@@ -1262,6 +1267,9 @@ pub struct ChunkCache {
     checks: AtomicU64,
     /// Chunks kept or let go: what a view compares to learn that what the cache holds changed
     changes: AtomicU64,
+    /// Bounds of the relation columns read, by chunk and relation: kept past the chunks, for the chunks whose
+    /// bounds the writer's seal didn't give (a follower's)
+    relation_bounds: Mutex<BoundsKept<(ChunkKey, u16)>>,
 }
 
 /// A chunk's place, as the cache keys it.
@@ -1325,7 +1333,21 @@ impl ChunkCache {
             inner: Mutex::default(),
             checks: AtomicU64::new(0),
             changes: AtomicU64::new(0),
+            relation_bounds: Mutex::default(),
         })
+    }
+
+    /// The bounds of relation `relation` in chunk `c` a read learnt; None when not known.
+    pub(crate) fn relation_bounds(&self, c: &ChunkLoc, relation: u16) -> Option<(u64, u64)> {
+        self.relation_bounds.lock().expect("no panic holds the bounds kept").get(&(Self::key(c), relation))
+    }
+
+    /// Keep `bounds` of relation `relation` in chunk `c` for the reads after this one.
+    pub(crate) fn learn_relation_bounds(&self, c: &ChunkLoc, relation: u16, bounds: (u64, u64)) {
+        self.relation_bounds
+            .lock()
+            .expect("no panic holds the bounds kept")
+            .put((Self::key(c), relation), bounds);
     }
 
     pub fn budget_bytes(&self) -> usize {
@@ -1454,6 +1476,7 @@ mod tests {
             latest_end,
             range: None,
             relation_break: false,
+            values: None,
         }
     }
 

@@ -363,6 +363,7 @@ fn take_chunk(
             latest_end: e.latest_end,
             range: e.range,
             relation_break: e.relation_break,
+            values: None,
         },
         None,
     );
