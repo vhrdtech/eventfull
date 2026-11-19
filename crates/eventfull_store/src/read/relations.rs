@@ -532,6 +532,11 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
 impl<'a> Relations<'a> {
     /// The lookups of track `track` of run snapshot `run`, its backfill copy from the snapshot's backfill run, chunks
     /// read through `cache`. Refuses a track the snapshot doesn't hold or `def` isn't of.
+    ///
+    /// The lookups keep no chunk of their own: a chunk `cache` no longer holds is read and parsed again on each lookup
+    /// that needs it, so their speed follows the cache's size. With 1M items (245 chunks), a value takes about 0.3 µs
+    /// through a cache of 256 MiB and about 5 µs through one of 1 MiB (the relations bench of
+    /// `eventfull_benchmarks`).
     pub fn of_snapshot(run: &'a RunSnapshot, def: &TrackDefOwned, cache: &'a ChunkCache) -> Result<Self, StoreError> {
         let id = crate::describe::track_def_id(def);
         let t = run.tracks.get(&id).ok_or(StoreError::Refused(Refused::UnknownTrackId { id }))?;
