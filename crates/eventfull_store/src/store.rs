@@ -162,7 +162,6 @@ enum Entry {
     Claimed,
     /// Written in this process.
     Live(Arc<LiveRun>),
-    /// Written by another process, as last read.
     /// Written by another process, as last read, held while followed.
     Followed(Arc<RunSnapshot>, Hold),
     /// Seen finished: read it from its files.
