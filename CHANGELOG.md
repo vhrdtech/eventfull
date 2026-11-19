@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.38] - 2026-11-19
+
 ### Changed
 
 - Built on ww_tape c0357b6 (core split M1): summaries come from ww_tape_summary; `CodecError::Summary` holds its `BuildError` (CORE-19).
