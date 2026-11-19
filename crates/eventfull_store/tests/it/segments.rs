@@ -604,12 +604,7 @@ fn s12_a_narrow_range_reads_only_its_chunks() {
         .collect::<Result<_, _>>()
         .expect("segments");
     assert_eq!(got.iter().map(Segment::count).sum::<u64>(), 10);
-    let chunk_bytes = t.sealed.iter().map(|c| u64::from(c.len)).max().expect("sealed chunks");
-    assert!(
-        (c.bytes() as u64) <= chunk_bytes,
-        "an overview read {} bytes, a chunk is about {chunk_bytes}",
-        c.bytes()
-    );
+    assert_eq!(c.checks(), 1, "an overview reads the range's chunk alone");
     let reads: EventReads<'_> = t.reads(c.clone()).expect("reads").with_checks(ChunkChecks::Strict);
     let got: Vec<Segment> = reads
         .segments(span(100_000_000, 100_010_000), 5000)
@@ -617,8 +612,7 @@ fn s12_a_narrow_range_reads_only_its_chunks() {
         .collect::<Result<_, _>>()
         .expect("segments");
     assert_eq!(got.iter().map(Segment::count).sum::<u64>(), 10);
-    let chunk_bytes = t.sealed.iter().map(|c| u64::from(c.len)).max().expect("sealed chunks");
-    assert!((c.bytes() as u64) <= 2 * chunk_bytes, "read {} bytes, a chunk is about {chunk_bytes}", c.bytes());
+    assert!(c.checks() <= 2, "{} chunks read", c.checks());
     w.finish().expect("finish");
 }
 
@@ -698,6 +692,94 @@ fn zoomed_out_segments_read_no_chunk_and_look_at_few_blocks() {
     assert_eq!(reads.parses(), 0, "an overview zoomed out reads no chunk");
     assert!(visits <= 2 * (count + levels), "{visits} blocks looked at for {count} segments");
     assert!(visits <= 2 * (columns + 2) * levels, "{visits} blocks for {columns} columns");
+}
+
+/// Below a leaf block the cut takes blocks of 16 items or more from the sums the parsed chunks keep, also where the
+/// chunks start off the blocks' alignment: no item is decoded while every column is wider than 32 items, and under 16
+/// items only the blocks of 16 it cuts. Zoomed out over thousands of chunks, the walk for items reaching in looks at
+/// the chunks without leaf nodes, not at every chunk.
+#[test]
+fn below_a_leaf_block_the_cut_decodes_no_item_down_to_16() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = RunOptions::deterministic();
+    o.chunk_items = 200;
+    let mut w = common::W::create(root.path(), &common::run_record(9), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&def()).expect("track");
+    let n = 200_000i64;
+    for i in 0..n {
+        w.push(1, Tick(i * 10), Tick(i * 10 + 1), u32::from(i % 97 == 0), b"").expect("push");
+    }
+    let done = w.finish().expect("finish");
+    let r = common::read_dir(&done.dir.events());
+    let id = track_def_id(&def());
+    // items 30 000 to 33 999
+    let range = span(300_000, 340_000);
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        let reads = r.event_reads(id).expect("reads").with_checks(checks);
+        // 50 items a column: blocks of 32
+        let mut segs = reads.segments(range, 500).expect("segments");
+        let given: Vec<Segment> = segs.by_ref().collect::<Result<_, _>>().expect("segments");
+        assert_eq!(given.iter().map(Segment::count).sum::<u64>(), 4000, "{checks:?}");
+        assert_eq!(segs.items_decoded(), 0, "{checks:?}: {} items decoded", segs.items_decoded());
+        // 5 items a column: blocks of 4, the items of each block of 16 decoded once
+        let mut segs = reads.segments(range, 50).expect("segments");
+        let given: Vec<Segment> = segs.by_ref().collect::<Result<_, _>>().expect("segments");
+        assert_eq!(given.iter().map(Segment::count).sum::<u64>(), 4000, "{checks:?}");
+        assert!(segs.items_decoded() <= 4000 + 2 * 16, "{checks:?}: {} items decoded", segs.items_decoded());
+    }
+    // 1000 chunks, 40 columns zoomed out
+    let reads = r.event_reads(id).expect("reads");
+    let columns = 40u64;
+    let mut segs = reads.segments(span(0, n * 10), (n * 10) as u64 / columns).expect("segments");
+    let given: Vec<Segment> = segs.by_ref().collect::<Result<_, _>>().expect("segments");
+    assert_eq!(given.iter().map(Segment::count).sum::<u64>(), n as u64);
+    let levels = top(n as u64) + 1;
+    assert!(
+        segs.visits() as u64 <= 2 * (columns + 2) * levels,
+        "{} blocks and entries for {columns} columns",
+        segs.visits()
+    );
+    let mid = span(n * 5, n * 5 + 20_000);
+    let mut segs = reads.segments(mid, 20_000 / columns).expect("segments");
+    let given = segs.by_ref().collect::<Result<Vec<Segment>, _>>().expect("segments").len() as u64;
+    // the segments and two paths down from the top: none past the 500 chunks before the range
+    assert!(
+        segs.visits() as u64 <= 2 * (given + 2 * levels),
+        "{} blocks and entries for {given} segments",
+        segs.visits()
+    );
+}
+
+/// A piece lost leaves ordinals out: a block under a leaf block over the gap counts the items held, not its ordinals.
+#[test]
+fn a_block_over_lost_ordinals_counts_the_items_held() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = RunOptions::deterministic();
+    o.chunk_items = 200;
+    o.cut.chunks = 2;
+    let mut w = common::W::create(root.path(), &common::run_record(9), o).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&def()).expect("track");
+    for i in 0..4000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10 + 1), 0, b"").expect("push");
+    }
+    let events = w.finish().expect("finish").dir.events();
+    let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&events).expect("list").map(|e| e.expect("entry").path()).collect();
+    pieces.sort();
+    let middle = pieces.get(pieces.len() / 2).expect("pieces");
+    std::fs::write(middle, vec![0u8; std::fs::metadata(middle).expect("piece").len() as usize]).expect("trashed");
+    let r = eventfull_store::ChainReader::open_dir(&events, eventfull_store::ReadMode::Salvage).expect("open");
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        let reads = r.event_reads(track_def_id(&def())).expect("reads").with_checks(checks);
+        let range = span(0, 40_000);
+        let held = reads.count(range).expect("count").items;
+        assert!(held < 4000, "{checks:?}: a piece lost, {held} items held");
+        // blocks of 256 items: one holds the items before the gap and its first ordinals
+        let given: Vec<Segment> = reads.segments(range, 4000).expect("segments").collect::<Result<_, _>>().expect("segments");
+        assert_eq!(given.iter().map(Segment::count).sum::<u64>(), held, "{checks:?}: {given:?}");
+        assert!(given.iter().all(|s| s.count() <= s.ordinals().end - s.ordinals().start), "{checks:?}: {given:?}");
+    }
 }
 
 /// Zoomed in, an overview looks at the blocks strict does, plus paths down from the top at the range's start: not

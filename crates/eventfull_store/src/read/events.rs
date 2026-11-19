@@ -37,7 +37,7 @@ use ww_tape::times::{Ends, EventTimes};
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
-use crate::read::chunk::PayloadRun;
+use crate::read::chunk::{GroupSum, PayloadRun};
 use crate::read::directory::{Directory, Entry};
 use crate::read::pyramid::level_shift;
 use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
@@ -804,9 +804,12 @@ impl<'a> EventReads<'a> {
 
     /// Whether no leaf node covers any item of chunk `ci`, as when the item tree does not read.
     pub(super) fn nodeless(&self, ci: usize) -> bool {
-        let Some(e) = self.dir.entry(ci) else { return false };
-        self.dir.node_holding(e.first_item).is_none()
-            && self.dir.nodes_from(e.first_item).next().is_none_or(|n| n.first_item >= e.end_item())
+        self.dir.nodeless(ci)
+    }
+
+    /// The chunks of `chunks` no leaf node covers an item of, in order: those [Self::nodeless] says are.
+    pub(super) fn nodeless_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> {
+        self.dir.nodeless_in(chunks)
     }
 
     /// Whether chunk `ci` (the open items past the last) may hold an item starting at or after `from` and before
@@ -849,6 +852,11 @@ impl<'a> EventReads<'a> {
     /// Whether a read found a chunk holding items `ordinals` failed, salvaged or damaged.
     pub(super) fn over_found_bad(&self, ordinals: &Range<u64>) -> bool {
         self.over_bad(ordinals)
+    }
+
+    /// Whether a read found a chunk holding items `ordinals` damaged, as a summary over it would say.
+    pub(super) fn over_known_damaged(&self, ordinals: &Range<u64>) -> bool {
+        self.first_unreadable(self.chunks_in(ordinals)).is_some()
     }
 
     /// Whether a read found chunk `ci` damaged, as a summary over it would say.
@@ -1145,6 +1153,30 @@ impl<'a> EventReads<'a> {
         Ok(acc.map(|_| !wide).or(wide.then_some(false)))
     }
 
+    /// The summary of items `ordinals` from the blocks and leaf nodes over them, taken as [Self::narrower] takes them
+    /// whatever reads found of their chunks, no chunk read or judged, with the chunks no read checked counted unread;
+    /// None when a stretch of them has none.
+    pub(super) fn taken(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
+        let mut acc: Option<EventNode> = None;
+        let mut whole = true;
+        self.pieces(ordinals.clone(), Some(&|_| Ok(false)), |piece| {
+            let n = match piece {
+                Piece::Node { summary, .. } | Piece::Items(summary) => summary,
+                Piece::Unknown(_) => {
+                    whole = false;
+                    return ControlFlow::Break(());
+                }
+            };
+            match acc.as_mut() {
+                Some(a) => a.merge(&n),
+                None => acc = Some(n),
+            }
+            ControlFlow::Continue(())
+        })?;
+        let unread = u32::try_from(self.dir.unverified(self.chunks_in(&ordinals))).unwrap_or(u32::MAX);
+        Ok(acc.filter(|_| whole).map(|n| EventSummary { unread, ..EventSummary::from(n) }))
+    }
+
     /// Call `f` with the summaries of items `ordinals`, in order, a stretch at a time: the largest whole block of the
     /// directory's [Pyramid](super::pyramid::Pyramid) at each place, else the leaf node there, else the items up to
     /// the next node, merged from the chunk's group headers or item by item. Blocks and nodes over a chunk a read
@@ -1282,6 +1314,32 @@ impl<'a> EventReads<'a> {
             let e = self.dir.entry(ci).expect("chunks_in names chunks");
             (ci, e.first_item.max(from)..e.end_item().min(to))
         })
+    }
+
+    /// Call `f` with the times of chunk `ci`'s items in each ordinal-aligned block of `1 << shift` items ([GROUP] or
+    /// 16) with ordinals in `blocks`, from the sums its parsed form keeps, and the block's first ordinal; the
+    /// chunk read through the one check if it is not held. False when it keeps none for this numbering, where a
+    /// caller reads the items.
+    pub(super) fn block_sums(
+        &self,
+        ci: usize,
+        shift: u32,
+        blocks: Range<u64>,
+        mut f: impl FnMut(u64, GroupSum),
+    ) -> Result<bool, StoreError> {
+        let e = self.dir.entry(ci).expect("ci names a chunk");
+        let held = self.chunk(ci)?;
+        let Some(sums) = held.0.block_sums(e.first_item) else {
+            return Ok(false);
+        };
+        let first = e.first_item >> shift;
+        let from = (blocks.start >> shift).max(first);
+        let to = blocks.end.min(e.end_item()).div_ceil(1 << shift);
+        let at = |b: u64| usize::try_from(b - first).expect("a block of a chunk in memory");
+        for (k, sum) in sums.of(shift).iter().enumerate().take(at(to.max(from))).skip(at(from)) {
+            f((first + k as u64) << shift, *sum);
+        }
+        Ok(true)
     }
 
     /// The chunks holding items `ordinals`.

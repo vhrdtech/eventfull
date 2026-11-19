@@ -10,6 +10,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Segments::items_decoded`: the items a segments cut decoded, only under blocks of 16 items (CORE-81).
+
+### Changed
+
+- `EventReads::segments` cuts below leaf blocks from chunk sums of 128 and 16 items, under 1 ms at 2000 columns (CORE-81).
+- The chunk cache counts the block sums a parsed chunk keeps, about 2.3 bytes an item (CORE-81).
+
+### Fixed
+
+- Zoomed out, segments over a salvaged chunk read no other chunk and agree with the count (CORE-81).
+
 ## [0.12.24] - 2026-11-19
 
 ### Changed

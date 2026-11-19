@@ -4,8 +4,16 @@
 //! columns in place over its bytes. A [ChunkCache](crate::ChunkCache) keeps chunks in this form, so a chunk it holds
 //! is checked once however many snapshots read it. Items are decoded a group of 128 at a time; payloads are walked
 //! in order where a read takes a run of them, each group of lengths unpacked once.
+//!
+//! The times of each ordinal-aligned block of [GROUP] items and of 16 items (count, first and last start, latest end
+//! and flags OR: [GroupSum], [BlockSums]) are summed once, at the first read that asks, and kept with the parsed chunk,
+//! so a cut of the segments that needs a block of 16 items or more reads no item
+//! ([EventReads::segments](super::EventReads::segments)); they take about 2.3 bytes an item, counted held.
+//! The chunk's own groups of 128 count from its first item: their headers hold the first start and the flags OR,
+//! and a bound of the durations, not the latest end, and they line up with ordinal blocks only when the chunk's first
+//! item is a multiple of 128; the sums are made from the decoded groups instead.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
@@ -15,6 +23,83 @@ use ww_tape::{Block, ChunkHead};
 
 use super::{EventItem, overlaps};
 use crate::error::{CodecError, StoreError};
+
+/// The shift of the finer blocks whose sums a parsed chunk keeps: 16 items, 8 to a group.
+pub(crate) const FINE_SHIFT: u32 = 4;
+/// Items of a finer block.
+const FINE: usize = 1 << FINE_SHIFT;
+
+/// The sums of the ordinal-aligned blocks of [GROUP] and of [FINE] items of `t`, whose first item is at ordinal
+/// `first_item`.
+fn sum_blocks(t: &EventTimes<'_>, first_item: u64) -> BlockSums {
+    let skew = (first_item % FINE as u64) as usize;
+    let mut fines = vec![GroupSum::default(); (skew + t.len()).div_ceil(FINE)];
+    let (mut starts, mut ends, mut flags) = ([0i64; GROUP], [0i64; GROUP], [0u32; GROUP]);
+    for k in 0..t.len().div_ceil(GROUP) {
+        let n = t.decode_group_ends(k, &mut ends);
+        t.starts().decode_group(k, &mut starts);
+        match t.flags() {
+            Some(f) => {
+                f.decode_group(k, &mut flags);
+            }
+            None => flags = [0; GROUP],
+        }
+        let items = starts.iter().zip(&ends).zip(&flags).take(n).enumerate();
+        for (j, ((&start, &end), &flag)) in items {
+            let sum = fines.get_mut((skew + k * GROUP + j) / FINE).expect("a sum per block the items reach");
+            *sum = GroupSum::join(
+                *sum,
+                GroupSum {
+                    first: start,
+                    last: start,
+                    latest_end: end.max(start),
+                    flags: flag,
+                    count: 1,
+                },
+            );
+        }
+    }
+    // the fines from the one holding `first_item`, each inside one group
+    let (fine0, group0) = (first_item >> FINE_SHIFT, first_item / GROUP as u64);
+    let mut groups =
+        vec![GroupSum::default(); ((fine0 + fines.len() as u64) * FINE as u64).div_ceil(GROUP as u64) as usize - group0 as usize];
+    for (f, sum) in fines.iter().enumerate() {
+        let g = (((fine0 + f as u64) << FINE_SHIFT) / GROUP as u64 - group0) as usize;
+        let at = groups.get_mut(g).expect("a group per fine block");
+        *at = GroupSum::join(*at, *sum);
+    }
+    BlockSums {
+        at: first_item,
+        groups: groups.into_boxed_slice(),
+        fines: fines.into_boxed_slice(),
+    }
+}
+
+/// The sums of a chunk's ordinal-aligned blocks of [GROUP] and of [FINE] items, made for one first item: each list
+/// from the block holding the chunk's first item, the parts in the chunk of the blocks at its ends.
+pub(crate) struct BlockSums {
+    at: u64,
+    groups: Box<[GroupSum]>,
+    fines: Box<[GroupSum]>,
+}
+
+impl BlockSums {
+    /// The sums of the blocks of `1 << shift` items ([GROUP] or [FINE]), the first holding the chunk's first item.
+    pub(crate) fn of(&self, shift: u32) -> &[GroupSum] {
+        match shift {
+            FINE_SHIFT => &self.fines,
+            _ => {
+                debug_assert_eq!(1 << shift, GROUP, "groups or fines");
+                &self.groups
+            }
+        }
+    }
+
+    /// Bytes they take for a chunk of `items` items: what the parsed chunk counts held before they are made.
+    fn bytes(items: usize) -> usize {
+        (items / FINE + items / GROUP + 4) * size_of::<GroupSum>()
+    }
+}
 
 /// The columns of a chunk block, parsed over its bytes.
 struct Columns<'b> {
@@ -41,7 +126,40 @@ struct Views<'b> {
 }
 
 /// A chunk block, checked (or salvaged) once and its columns parsed in place over its bytes, held side by side.
-pub(crate) struct ParsedChunk(yoke::Yoke<Views<'static>, Arc<[u8]>>);
+pub(crate) struct ParsedChunk {
+    views: yoke::Yoke<Views<'static>, Arc<[u8]>>,
+    /// The sums of its ordinal-aligned blocks, for the chunk's first item they were made for
+    sums: OnceLock<BlockSums>,
+}
+
+/// The times of the items of one ordinal-aligned block of [GROUP] items in a chunk, or of its part in the chunk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GroupSum {
+    pub first: i64,
+    pub last: i64,
+    /// The latest end, no earlier than a start
+    pub latest_end: i64,
+    pub flags: u32,
+    /// Items held, 0 for none
+    pub count: u32,
+}
+
+impl GroupSum {
+    /// The sum of `a` and of `b`, whose items follow `a`'s.
+    pub(crate) fn join(a: GroupSum, b: GroupSum) -> GroupSum {
+        match (a.count, b.count) {
+            (0, _) => b,
+            (_, 0) => a,
+            _ => GroupSum {
+                first: a.first,
+                last: b.last,
+                latest_end: a.latest_end.max(b.latest_end),
+                flags: a.flags | b.flags,
+                count: a.count + b.count,
+            },
+        }
+    }
+}
 
 impl core::fmt::Debug for ParsedChunk {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -65,22 +183,23 @@ impl ParsedChunk {
             Ok(views(&block))
         })
         .ok()
-        .map(ParsedChunk)
+        .map(|views| ParsedChunk { views, sums: OnceLock::new() })
     }
 
     /// `bytes` as a block that is not a chunk, not checked: for tests of what holds chunks.
     #[cfg(test)]
     pub(crate) fn bare(bytes: Arc<[u8]>) -> Self {
-        ParsedChunk(yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true }))
+        let views = yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true });
+        ParsedChunk { views, sums: OnceLock::new() }
     }
 
     fn views(&self) -> &Views<'_> {
-        self.0.get()
+        self.views.get()
     }
 
     /// Bytes of the block.
     pub(crate) fn bytes_len(&self) -> usize {
-        self.0.backing_cart().len()
+        self.views.backing_cart().len()
     }
 
     /// Bytes an lz4 payloads column decoded to, held beside the block; 0 for a raw one or none.
@@ -88,9 +207,11 @@ impl ParsedChunk {
         self.views().columns.as_ref().map_or(0, |c| c.lz4_bytes)
     }
 
-    /// Bytes it holds: the block's and its decoded payloads'. What a cache or a parse budget counts.
+    /// Bytes it holds: the block's, its decoded payloads' and its block sums', made or not. What a cache or a parse
+    /// budget counts.
     pub(crate) fn held_bytes(&self) -> usize {
-        self.bytes_len() + self.lz4_bytes()
+        let sums = self.times().and_then(Result::ok).map_or(0, |t| BlockSums::bytes(t.len()));
+        self.bytes_len() + self.lz4_bytes() + sums
     }
 
     /// False for a block a salvage took.
@@ -106,6 +227,14 @@ impl ParsedChunk {
     /// The times column; None for a block that is not a chunk.
     pub(crate) fn times(&self) -> Option<Result<&EventTimes<'_>, TimesError>> {
         self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))
+    }
+
+    /// The sums of the chunk's ordinal-aligned blocks with its first item at ordinal `first_item`; made once and kept.
+    /// None for a block that is not an events chunk, or when they were made for another first item.
+    pub(crate) fn block_sums(&self, first_item: u64) -> Option<&BlockSums> {
+        let t = self.times()?.ok()?;
+        let sums = self.sums.get_or_init(|| sum_blocks(t, first_item));
+        (sums.at == first_item).then_some(sums)
     }
 
     /// A series chunk's samples column and whether its bytes may be wrong (a salvage left some bad); None for a block

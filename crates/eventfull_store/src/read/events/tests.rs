@@ -1104,6 +1104,34 @@ mod damage_rule {
         assert_ne!(got, want, "the end is cut finer");
     }
 
+    /// Zoomed out, a leaf block over a chunk a salvage took is given from its summary after a count found it so,
+    /// reading no chunk: a damaged chunk of the range that no read reached does not fail the segments while the
+    /// count answers (F3 of the review). A damaged chunk past the range is still cut around.
+    #[test]
+    fn zoomed_out_a_salvaged_chunk_reads_no_other() {
+        type Case<'c> = (&'c [(usize, Hurt)], ReadMode, &'c [Query]);
+        let cases: [Case<'_>; 3] = [
+            (&[(2, Hurt::Head), (4, Hurt::Crc)], ReadMode::Salvage, &[Query::Segments(478..2801, 32768)]),
+            (&[(2, Hurt::Crc), (3, Hurt::Head)], ReadMode::Salvage, &[Query::Segments(1401..2800, 32768)]),
+            (
+                &[(3, Hurt::Head), (4, Hurt::Crc)],
+                ReadMode::Prefix,
+                &[Query::Node(2800..2801), Query::Segments(1401..2800, 32768)],
+            ),
+        ];
+        for (hurt, mode, queries) in cases {
+            let r = reader(hurt, mode);
+            let reads = reads_of(&r, hurt, ChunkChecks::Overview);
+            let c = reader(&[], mode);
+            let clean = reads_of(&c, &[], ChunkChecks::Overview);
+            for n in 0..queries.len() {
+                for earlier in queries.get(..=n).unwrap_or_default() {
+                    ask_known(&reads, &clean, earlier, hurt, mode);
+                }
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
 

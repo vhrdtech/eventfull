@@ -591,10 +591,16 @@ the note says so.
   blocks per size (`EventReads::pieces_taken`). A cut looks at no more than `2 (C + 2 + L)` blocks per size
   for `C` columns and `L` items wider than a column (`Segments::visits`), and reads chunks only for 2048-item blocks
   it cuts (in an overview only the range's chunks). 10 M items, 1600 columns, whole run: 86 ms before, 0.45 ms after.
+  Under a leaf block a parsed chunk keeps the sums of its ordinal-aligned blocks of 128 and 16 items (count, first and
+  last start, latest end, flags OR; `read/chunk.rs`, counted held), so the cut decodes items only under 16
+  (`Segments::items_decoded`); the walk for items reaching in looks only at chunks without leaf nodes (tpm
+  P2555#19nov-0442). 100 M items, 2000 columns, 1 to 50 000 items a column: 0.11 to 0.52 ms warm, was up to 2.1 ms.
+  Zoomed out, a leaf block over a salvaged chunk is given from its summary, reading no chunk.
   Tested: `tests/it/segments.rs` (a naive model at two windows and two ranges: nesting, pan invariance, overview
   against its own naive model, no chunk read; zoomed in, strict's cut and only the range's chunks, an item reaching in alone; counts of blocks
-  looked at and chunks read; reaching found lazily),
-  `read/events/tests.rs` (damage in every shape and mode, no leaf nodes, damage outside the range with and without them, a salvaged chunk).
+  looked at and chunks read; reaching found lazily; items decoded under a leaf block; lost ordinals),
+  `read/events/tests.rs` (damage in every shape and mode, no leaf nodes, damage outside the range with and without them, a salvaged chunk),
+  `live.rs` (`the_cache_counts_block_sums`).
 - 💡 **CORE-42 time-density-index**: an index that keeps a time and the number of events around it, assuming
   lookups of a time window are cheap (journal 1 Jun 2024, written with Arrow in mind). Segmentation (CORE-4)
   already holds counts per window; check what this would add.

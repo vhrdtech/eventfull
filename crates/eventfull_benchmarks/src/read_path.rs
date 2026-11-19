@@ -14,6 +14,7 @@
 //! - residency: `EventReads::residency` of 10 M items in 160 and 1600 columns, and `residency_version`.
 //! - series: `series_summaries` and `series_columns` of a three-channel series of 64 Mi frames at 1, 1/10 and
 //!   1/100 of it, 1600 columns.
+//! - sweep: `EventReads::segments` of a 100 M item busy bus at 1 to 50 000 items per column, 1600 and 2000 columns.
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
 
@@ -742,10 +743,92 @@ fn series(scratch: &str) -> Res<()> {
     Ok(())
 }
 
+/// Items of the run [sweep] writes: 50 000 items per column over 2000 columns.
+const SWEEP_ITEMS: i64 = 100_000_000;
+
+/// The segments of a 100 M item busy bus over ranges holding 1 to 50 000 items per column, at 1600 and 2000 columns,
+/// with overview and strict checks: reads kept across frames (warm) and new reads per frame (cold), and the chunks a
+/// cold frame parses.
+fn sweep(scratch: &str) -> Res<()> {
+    let n = SWEEP_ITEMS;
+    let mut spans = def(1);
+    spans.kind = TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
+    let id = eventfull_store::describe::track_def_id(&spans);
+    // SWEEP_RUN keeps the run written there and reads it on later runs; SWEEP_PER picks one row
+    let kept_run = std::env::var("SWEEP_RUN").ok().map(std::path::PathBuf::from);
+    let events = match &kept_run {
+        Some(p) if p.join("events").exists() => p.join("events"),
+        _ => {
+            let dir = tempfile::tempdir_in(scratch)?.keep();
+            let store = open(&dir, 1)?;
+            let (mut w, mut hs) = begin_defs(&store, vec![spans])?;
+            can_bursts(hs.first_mut().ok_or("a track")?, n)?;
+            drop(hs);
+            let events = w.finish()?.dir.events();
+            if let Some(p) = &kept_run {
+                std::fs::create_dir_all(p)?;
+                std::os::unix::fs::symlink(&events, p.join("events"))?;
+            }
+            events
+        }
+    };
+    let r = ChainReader::open_dir(&events, ReadMode::Prefix)?;
+    let n = n as u64;
+    let rows: Vec<u64> = match std::env::var("SWEEP_PER") {
+        Ok(p) => vec![p.parse()?],
+        Err(_) => vec![1, 10, 100, 500, 2000, 5000, 50_000],
+    };
+    for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
+        println!(
+            "== segments of {n} bus frames by items per column, {checks:?} checks: warm / cold ms (best), chunks a cold frame parses, segments and blocks visited a frame"
+        );
+        let kept = r.event_reads(id)?.with_checks(checks);
+        for per in rows.iter().copied() {
+            let mut line = format!(" {per:>6} per column");
+            for columns in [1600u64, 2000] {
+                let items = (per * columns).min(n - 1);
+                let first = (n - 1 - items) / 3;
+                let at = |o: u64| -> Res<i64> { Ok(kept.get(o)?.ok_or("an item")?.start) };
+                let range = TickSpan::new(Tick(at(first)?), Tick(at(first + items)?)).ok_or("a span")?;
+                let window = ((range.end().0 - range.start().0) as u64).div_ceil(columns);
+                let frame = |reads: &eventfull_store::EventReads<'_>| -> Res<u64> {
+                    let mut k = 0u64;
+                    for s in reads.segments(range, window)? {
+                        k += s?.count();
+                    }
+                    Ok(k)
+                };
+                frame(&kept)?;
+                let (warm, warm_best) = timed(FRAMES, || frame(&kept))?;
+                let (cold, cold_best) = timed(20, || frame(&r.event_reads(id)?.with_checks(checks)))?;
+                let fresh = r.event_reads(id)?.with_checks(checks);
+                frame(&fresh)?;
+                let (mut segs, mut visits) = (0usize, 0usize);
+                let mut it = kept.segments(range, window)?;
+                for s in it.by_ref() {
+                    s?;
+                    segs += 1;
+                }
+                visits += it.visits();
+                line.push_str(&format!(
+                    "  {columns}: {:6.3} ({:6.3}) / {:7.3} ({:7.3}) {:>5} {segs:>5} {visits:>6}",
+                    warm / 1e6,
+                    warm_best / 1e6,
+                    cold / 1e6,
+                    cold_best / 1e6,
+                    fresh.parses()
+                ));
+            }
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let only = std::env::var("CASE").ok();
     type Case = fn(&str) -> Res<()>;
-    let cases: [(&str, Case); 10] = [
+    let cases: [(&str, Case); 11] = [
         ("newest", newest),
         ("sealed20", sealed_20),
         ("iter", iter_past_budget),
@@ -756,6 +839,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         ("zoom", zoom),
         ("residency", residency),
         ("series", series),
+        ("sweep", sweep),
     ];
     for (name, f) in cases {
         if only.as_deref().is_none_or(|o| o == name) {

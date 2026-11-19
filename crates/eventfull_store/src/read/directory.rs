@@ -147,6 +147,8 @@ pub(crate) struct Directory {
     nodes: Segmented<LeafNode>,
     /// The summaries of aligned blocks over `nodes`
     pyramid: Pyramid,
+    /// The chunks no node covers an item of, in order
+    nodeless: Segmented<usize>,
     verdicts: Arc<TrackVerdicts>,
     /// Each chunk's verdict cell in `verdicts`
     cells: Segmented<u32>,
@@ -174,6 +176,7 @@ impl Directory {
             total: 0,
             nodes: Segmented::default(),
             pyramid: Pyramid::default(),
+            nodeless: Segmented::default(),
             verdicts,
             cells: Segmented::default(),
             view: Vec::new(),
@@ -230,6 +233,12 @@ impl Directory {
             while runs.next_if(|r| r.end <= n.first_item).is_some() {}
             if runs.peek().is_some_and(|r| r.start <= n.first_item && n_end <= r.end) {
                 d.keep_node(n);
+            }
+        }
+        d.nodeless = Segmented::default();
+        for i in 0..d.len() {
+            if d.covers_none(i) {
+                d.nodeless.push(i);
             }
         }
         d
@@ -301,6 +310,30 @@ impl Directory {
                 self.keep_node(*n);
             }
         }
+        // a later chunk's nodes are inside it: whether a node covers this one is known now
+        if self.covers_none(i) {
+            self.nodeless.push(i);
+        }
+    }
+
+    /// Whether no node covers an item of chunk `i`.
+    fn covers_none(&self, i: usize) -> bool {
+        let Some(e) = self.entry(i) else { return false };
+        self.node_holding(e.first_item).is_none() && self.nodes_from(e.first_item).next().is_none_or(|n| n.first_item >= e.end_item())
+    }
+
+    /// Whether no leaf node covers an item of chunk `i`, as when the item tree does not read.
+    pub(crate) fn nodeless(&self, i: usize) -> bool {
+        let at = self.nodeless.partition_point(|c| *c < i);
+        self.nodeless.get(at) == Some(&i)
+    }
+
+    /// The chunks of `chunks` no leaf node covers an item of, in order.
+    pub(crate) fn nodeless_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> {
+        self.nodeless
+            .iter_from(self.nodeless.partition_point(|c| *c < chunks.start))
+            .copied()
+            .take_while(move |c| *c < chunks.end)
     }
 
     /// The directory as reads take it: refused when a chunk failed it.

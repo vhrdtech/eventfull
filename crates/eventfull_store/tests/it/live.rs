@@ -374,6 +374,24 @@ fn the_cache_counts_decoded_payloads() {
     w.finish().expect("finish");
 }
 
+/// The cache counts the block sums a parsed chunk keeps for the segments' cut, 2 bytes an item and more, made or not.
+#[test]
+fn the_cache_counts_block_sums() {
+    let root = tempfile::tempdir().expect("scratch");
+    let cache = cache();
+    let mut w = writer(root.path(), 5, options(4000, 0));
+    for i in 0..12_000i64 {
+        w.push(1, Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
+    }
+    let snap = w.live().snapshot();
+    let t = snap.tracks.get(&track_id()).expect("the track");
+    assert_eq!(t.items(None, &cache).expect("items").items.len(), 12_000);
+    let on_disk: u64 = t.sealed.iter().map(|c| u64::from(c.len)).sum();
+    assert!(cache.bytes() as u64 >= on_disk + 2 * 12_000, "{} bytes held, {on_disk} on disk", cache.bytes());
+    drop(snap);
+    w.finish().expect("finish");
+}
+
 /// A chunk dropped past the budget is checked again when read again. A chunk whose block fails its check is read
 /// once more from its piece before it is found damaged, and then stays damaged: a later read gives its damage without
 /// a fetch, also once its bytes would read again (CORE-79).

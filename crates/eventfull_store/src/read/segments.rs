@@ -47,10 +47,12 @@
 //!   no item of the range. Else it is read as zoomed in.
 //!
 //! Chunks are judged as [EventReads::node] judges them: unchecked ones counted unread, a chunk a read found bad read
-//! again for its items. A block over a chunk a read found bad, salvaged included, is cut finer, as a wide one is, so
-//! damage outside the range never fails an overview. It gives [StoreError::Damaged] when a chunk holding items starting
-//! in the range is known damaged; after a count of the range, exactly when strict does. A damaged chunk of items
-//! reaching in gives none of them, as with strict checks.
+//! again for its items. A block over a chunk a read found damaged is cut finer, as a wide one is, so damage outside the
+//! range never fails an overview. A block over a chunk a salvage took is cut down to leaf blocks; such a leaf block is
+//! given whole from its summary where it spans less than a window, as one over unread chunks, reading nothing, and
+//! cut finer from the range's chunks where it spans more. It gives [StoreError::Damaged] when a chunk holding items
+//! starting in the range is known damaged or a cut finer than a leaf block reads one; after a count of the range,
+//! exactly when the count does. A damaged chunk of items reaching in gives none of them, as with strict checks.
 //!
 //! Drawing a window: [EventReads::segments] over the visible range, with `window` the ticks of about one pixel. It
 //! gives first what starts before the range and reaches into it (a span that began left of the view): with strict
@@ -61,19 +63,28 @@
 //!
 //! Cost: the segments are found from the largest block on, a block cut in two when it is too wide. A block of 2048
 //! items or more is judged from the directory's leaf nodes and [Pyramid](super::pyramid::Pyramid) without reading a
-//! chunk wherever they cover it; a narrower one from the items of its 2048-item block, decoded once, which reads that
-//! block's chunks (in an overview only those holding items of the range, reaching in included). With `C` the range's
-//! ticks over `window` and `L` the items in the range spanning a window or more, the blocks of one size that are cut
-//! are at most `C + 2 + L`: such a block spans a window, and the blocks of one size hold items of disjoint stretches of
-//! starts. So a range looks at no more than `2 (C + 2 + L)` blocks per size, over at most 64 sizes (about 24 for 10 M
-//! items), and reads chunks only for 2048-item blocks that are cut: at most `C + 2 + L`, none where every such block
-//! spans less than a window, as zoomed out. Zoomed in, an overview reads at most the chunks holding items of the range,
-//! reaching in included, a number bounded by the range, not the window: a window narrower than a leaf block over a huge
-//! range is the caller's mistake, and the iterator is lazy, so the caller can stop. The items reaching in are found
-//! lazily, from the widest block down, a block passed over when its known latest end is at or before the range's start:
-//! each one given costs at most two blocks per size, the first is given before the next is looked for. The counts do
-//! not grow with the number of items. What each segment says goes through [EventReads::node], except a segment of under
-//! 2048 items, whose items were just read from checked chunks, and a [Segment::Entries], from the directory.
+//! chunk wherever they cover it; a narrower one from the sums the parsed chunks keep of their ordinal-aligned blocks of
+//! 128 and of 16 items ([read/chunk.rs](super::chunk)), and under 16 items from the items of its block of 16, decoded:
+//! a leaf block cut takes its 16 sums of 128, a block of 128 cut its 8 sums of 16, a block of 16 cut its 16 items.
+//! With `C` the range's ticks over `window` (the columns) and `L` the items in the range spanning a window or more, the
+//! blocks of one size that are cut are at most `C + 2 + L`: such a block spans a window, and the blocks of one size
+//! hold items of disjoint stretches of starts. So a frame looks at no more than `2 (C + 2 + L)` blocks per size, over
+//! at most 64 sizes (27 for 100 M items), takes at most `16 (C + 2 + L)` sums per size from 2048 down to 16 items, and
+//! decodes at most `16 (C + 2 + L)` items: bounded by the columns, not the items, in every regime, given the chunks it
+//! reads parsed in the cache ([Segments::visits], [Segments::items_decoded]). The walk for items reaching in looks at
+//! the chunk entries without leaf nodes, not at every chunk.
+//!
+//! Cold, with no chunk parsed: zoomed out, where every leaf block cut spans less than a window, nothing is read. A cut
+//! finer than a leaf block reads the chunks of the leaf blocks it cuts, at most `C + 2 + L` of them, each parsed once
+//! through the one check and its sums made once (about 2.3 bytes an item, held with it): in an overview at most the
+//! chunks holding items of the range, reaching in included, so the items of the range over the chunks' items, plus
+//! two; strict checks also read those of the end leaf blocks. That is bounded by the range, not the window: zoomed in,
+//! an overview reads them as any query that needs items does, and a view keeps its window narrow there; the iterator
+//! is lazy, so the caller can stop. The items reaching in are found lazily, from the widest block down, a block passed
+//! over when its known latest end is at or before the range's start: each one given costs at most two blocks per
+//! size, the first is given before the next is looked for. What each segment says goes through [EventReads::node],
+//! except a segment of under 2048 items, from the sums and items of checked chunks, a leaf block over salvaged chunks,
+//! from its summary, and a [Segment::Entries], from the directory.
 
 use std::ops::Range;
 
@@ -199,80 +210,263 @@ impl Small {
     }
 }
 
-/// The blocks of one leaf block, from its items: level `m` holds its blocks of `1 << m` items, from offset
-/// `2 * LEAF - (2 * LEAF >> m)`.
-struct LeafTree {
-    /// The leaf block's first ordinal
-    base: u64,
+/// The shift of a group: the blocks from it to a leaf block are judged from the sums of the ordinal-aligned groups the
+/// parsed chunks keep.
+const GROUP_SHIFT: u32 = 7;
+const _: () = assert!(1 << GROUP_SHIFT == ww_tape::bitpack::GROUP, "a chunk's groups and the cut's are of one size");
+/// The shift of a fine block: the blocks from it to a group from the sums of 16 items the parsed chunks keep, those
+/// below from the items.
+const FINE_SHIFT: u32 = super::chunk::FINE_SHIFT;
+
+/// The blocks of one aligned block of `1 << top` ordinals from its blocks of `1 << lo`: level `m` from offset
+/// [LeafTree::offset]`(1 << (top - lo), m - lo)`.
+struct Tier {
+    lo: u32,
+    top: u32,
+    /// The first ordinal of the block; `u64::MAX` for none
+    first: u64,
     nodes: Vec<Small>,
 }
 
-impl LeafTree {
-    fn offset(m: u32) -> usize {
-        2 * LEAF - ((2 * LEAF) >> m)
+impl Tier {
+    fn new(lo: u32, top: u32) -> Tier {
+        Tier {
+            lo,
+            top,
+            first: u64::MAX,
+            nodes: vec![Small::default(); (2 << (top - lo)) - 1],
+        }
     }
 
-    /// The tree of the leaf block from `base`, its items read by `reads` where `may` lets it, the ordinals of the
-    /// chunks it doesn't unknown.
+    fn leaves(&mut self) -> &mut [Small] {
+        let n = 1 << (self.top - self.lo);
+        self.nodes.get_mut(..n).expect("the tier holds its leaves")
+    }
+
+    /// Join the leaves up, the tier's block now from `first`.
+    fn join(&mut self, first: u64) {
+        join_levels(&mut self.nodes, 1 << (self.top - self.lo));
+        self.first = first;
+    }
+
+    /// The block of `1 << m` ordinals from `first`, inside the tier's block, `m` from `lo` to `top`.
+    fn get(&self, m: u32, first: u64) -> Small {
+        let i = ((first - self.first) >> m) as usize;
+        *self
+            .nodes
+            .get(LeafTree::offset(1 << (self.top - self.lo), m - self.lo) + i)
+            .expect("a block inside the tier's")
+    }
+}
+
+/// The blocks of one leaf block: from a group up, from the group sums of the chunks; from a fine block to a group,
+/// from the fine sums of one group, taken when the cut first asks; below, from the items of one fine block, decoded
+/// when the cut first asks.
+struct LeafTree {
+    /// The leaf block's first ordinal
+    base: u64,
+    /// The ordinals of the chunks the cut may not read, the open items as one, in order
+    refused: Vec<Range<u64>>,
+    /// The open items' ordinals in the leaf block
+    open: Range<u64>,
+    upper: Tier,
+    mid: Tier,
+    lower: Tier,
+    /// Items decoded so far
+    decoded: usize,
+}
+
+impl LeafTree {
+    fn new() -> LeafTree {
+        LeafTree {
+            base: u64::MAX,
+            refused: Vec::new(),
+            open: 0..0,
+            upper: Tier::new(GROUP_SHIFT, LEAF_SHIFT),
+            mid: Tier::new(FINE_SHIFT, GROUP_SHIFT),
+            lower: Tier::new(0, FINE_SHIFT),
+            decoded: 0,
+        }
+    }
+
+    /// The offset of level `m` in a tree of `n` leaves, its leaves level 0.
+    fn offset(n: usize, m: u32) -> usize {
+        2 * n - ((2 * n) >> m)
+    }
+
+    /// The tree of the leaf block from `base` from its groups, the chunks `may` refuses unknown.
     fn build(&mut self, reads: &EventReads<'_>, base: u64, may: &MayRead<'_>) -> Result<(), StoreError> {
         self.base = base;
-        self.nodes.resize(2 * LEAF - 1, Small::default());
+        (self.mid.first, self.lower.first) = (u64::MAX, u64::MAX);
+        self.refused.clear();
         let block = base..base.saturating_add(LEAF as u64);
-        // the chunks `may` refuses, the open items as one, in order
-        let mut refused: Vec<Range<u64>> = Vec::new();
         for (ci, span) in reads.chunk_spans(&block) {
             if !may(ci)? {
-                refused.push(span);
+                self.refused.push(span);
             }
         }
         let (open, held) = reads.open_part();
-        let open_span = block.start.max(held.start)..block.end.min(held.end);
-        if !open_span.is_empty() && !may(open)? {
-            refused.push(open_span);
+        self.open = block.start.max(held.start)..block.end.min(held.end);
+        if !self.open.is_empty() && !may(open)? {
+            self.refused.push(self.open.clone());
         }
-        // every leaf written once: held items, unknown ordinals, and empty ones between
-        let leaves = self.nodes.get_mut(..LEAF).expect("the tree holds its leaves");
-        let mut next = 0usize;
-        let mut at = block.start;
-        let unknown = Small { unknown: true, ..Small::default() };
-        for r in refused.into_iter().chain(std::iter::once(block.end..block.end)) {
-            reads.scan(at..r.start, false, |b| {
-                // ordinals from `base` on, below `base + LEAF`
-                let from = (b.first - base) as usize;
-                fill(leaves, &mut next, from, Small::default());
-                for (n, ((s, e), f)) in leaves.iter_mut().skip(from).zip(b.starts.iter().zip(b.ends).zip(b.flags)) {
-                    *n = Small {
-                        first: *s,
-                        last: *s,
-                        latest_end: (*e).max(*s),
-                        flags: *f,
-                        count: 1,
-                        unknown: false,
-                    };
-                }
-                next = from + b.starts.len();
-                core::ops::ControlFlow::Continue(())
-            })?;
-            fill(leaves, &mut next, (r.start - base) as usize, Small::default());
-            fill(leaves, &mut next, (r.end - base) as usize, unknown);
-            at = r.end;
-        }
-        for m in 1..=LEAF_SHIFT {
-            let (below, here) = (Self::offset(m - 1), Self::offset(m));
-            for i in 0..LEAF >> m {
-                let a = *self.nodes.get(below + 2 * i).expect("within the level below");
-                let b = *self.nodes.get(below + 2 * i + 1).expect("within the level below");
-                *self.nodes.get_mut(here + i).expect("within the level") = Small::join(a, b);
-            }
-        }
+        fill_sums(reads, block, GROUP_SHIFT, (&self.refused, &self.open), self.upper.leaves(), &mut self.decoded)?;
+        self.upper.join(base);
         Ok(())
     }
 
     /// The block of `1 << m` items from ordinal `first`, inside the tree's leaf block.
-    fn get(&self, m: u32, first: u64) -> Small {
-        let i = ((first - self.base) >> m) as usize;
-        *self.nodes.get(Self::offset(m) + i).expect("a block inside the leaf block")
+    fn get(&mut self, reads: &EventReads<'_>, m: u32, first: u64) -> Result<Small, StoreError> {
+        if m >= GROUP_SHIFT {
+            return Ok(self.upper.get(m, first));
+        }
+        if m >= FINE_SHIFT {
+            let group = first >> GROUP_SHIFT << GROUP_SHIFT;
+            if self.mid.first != group {
+                let block = group..group + (1 << GROUP_SHIFT);
+                fill_sums(reads, block, FINE_SHIFT, (&self.refused, &self.open), self.mid.leaves(), &mut self.decoded)?;
+                self.mid.join(group);
+            }
+            return Ok(self.mid.get(m, first));
+        }
+        let fine = first >> FINE_SHIFT << FINE_SHIFT;
+        if self.lower.first != fine {
+            fill_items(reads, fine..fine + (1 << FINE_SHIFT), &self.refused, self.lower.leaves(), &mut self.decoded)?;
+            self.lower.join(fine);
+        }
+        Ok(self.lower.get(m, first))
     }
+}
+
+/// The leaves of the blocks of `1 << shift` ordinals of `block` ([GROUP_SHIFT] or [FINE_SHIFT]), from the sums the
+/// parsed chunks keep, else from the items, counted in `decoded`; those holding ordinals of `refused` unknown, the open
+/// items `open` from their items.
+fn fill_sums(
+    reads: &EventReads<'_>,
+    block: Range<u64>,
+    shift: u32,
+    (refused, open): (&[Range<u64>], &Range<u64>),
+    leaves: &mut [Small],
+    decoded: &mut usize,
+) -> Result<(), StoreError> {
+    leaves.fill(Small::default());
+    let base = block.start;
+    let unknown = Small { unknown: true, ..Small::default() };
+    let each = |span: &Range<u64>, leaves: &mut [Small], f: &mut dyn FnMut(Range<u64>) -> Result<Small, StoreError>| {
+        let mut at = span.start;
+        while at < span.end {
+            let past = ((at >> shift) + 1) << shift;
+            let leaf = leaves.get_mut(((at - base) >> shift) as usize).expect("a leaf per block");
+            *leaf = Small::join(*leaf, f(at..past.min(span.end))?);
+            at = past;
+        }
+        Ok::<(), StoreError>(())
+    };
+    let parts = reads.chunk_spans(&block).map(|(ci, span)| (Some(ci), span));
+    let open = block.start.max(open.start)..block.end.min(open.end);
+    let open = (!open.is_empty()).then_some((None, open));
+    for (ci, span) in parts.chain(open) {
+        if refused.iter().any(|r| r.start < span.end && span.start < r.end) {
+            each(&span, leaves, &mut |_| Ok(unknown))?;
+            continue;
+        }
+        let kept = match ci {
+            Some(ci) => reads.block_sums(ci, shift, span.clone(), |b, g| {
+                let leaf = leaves.get_mut(((b - base) >> shift) as usize).expect("a leaf per block");
+                let part = Small {
+                    first: g.first,
+                    last: g.last,
+                    latest_end: g.latest_end,
+                    flags: g.flags,
+                    count: g.count,
+                    unknown: false,
+                };
+                *leaf = Small::join(*leaf, part);
+            })?,
+            None => false,
+        };
+        if !kept {
+            each(&span, leaves, &mut |part| items_sum(reads, part, decoded))?;
+        }
+    }
+    Ok(())
+}
+
+/// Join the levels of a tree of `n` leaves (a power of two) laid out as [LeafTree] lays them, from its leaves up.
+fn join_levels(nodes: &mut [Small], n: usize) {
+    for m in 1..=n.trailing_zeros() {
+        let (below, here) = (LeafTree::offset(n, m - 1), LeafTree::offset(n, m));
+        for i in 0..n >> m {
+            let a = *nodes.get(below + 2 * i).expect("within the level below");
+            let b = *nodes.get(below + 2 * i + 1).expect("within the level below");
+            *nodes.get_mut(here + i).expect("within the level") = Small::join(a, b);
+        }
+    }
+}
+
+/// The items of ordinals `span`, read and counted in `decoded`, as one block.
+fn items_sum(reads: &EventReads<'_>, span: Range<u64>, decoded: &mut usize) -> Result<Small, StoreError> {
+    let mut sum = Small::default();
+    reads.scan(span, false, |b| {
+        *decoded += b.starts.len();
+        for ((s, e), f) in b.starts.iter().zip(b.ends).zip(b.flags) {
+            let one = Small {
+                first: *s,
+                last: *s,
+                latest_end: (*e).max(*s),
+                flags: *f,
+                count: 1,
+                unknown: false,
+            };
+            sum = Small::join(sum, one);
+        }
+        core::ops::ControlFlow::Continue(())
+    })?;
+    Ok(sum)
+}
+
+/// The leaves of the items of ordinals `block`, each an item, an empty ordinal or one of `refused` (unknown); the items
+/// read counted in `decoded`.
+fn fill_items(
+    reads: &EventReads<'_>,
+    block: Range<u64>,
+    refused: &[Range<u64>],
+    leaves: &mut [Small],
+    decoded: &mut usize,
+) -> Result<(), StoreError> {
+    let base = block.start;
+    let mut next = 0usize;
+    let mut at = block.start;
+    let unknown = Small { unknown: true, ..Small::default() };
+    let inside = refused.iter().filter(|r| r.start < block.end && block.start < r.end);
+    let ends = inside
+        .map(|r| r.start.max(block.start)..r.end.min(block.end))
+        .chain(std::iter::once(block.end..block.end));
+    for r in ends {
+        reads.scan(at..r.start, false, |b| {
+            // ordinals from `base` on, below the block's end
+            let from = (b.first - base) as usize;
+            fill(leaves, &mut next, from, Small::default());
+            for (n, ((s, e), f)) in leaves.iter_mut().skip(from).zip(b.starts.iter().zip(b.ends).zip(b.flags)) {
+                *n = Small {
+                    first: *s,
+                    last: *s,
+                    latest_end: (*e).max(*s),
+                    flags: *f,
+                    count: 1,
+                    unknown: false,
+                };
+            }
+            next = from + b.starts.len();
+            *decoded += b.starts.len();
+            core::ops::ControlFlow::Continue(())
+        })?;
+        fill(leaves, &mut next, (r.start - base) as usize, Small::default());
+        fill(leaves, &mut next, (r.end - base) as usize, unknown);
+        at = r.end;
+    }
+    fill(leaves, &mut next, leaves.len(), Small::default());
+    Ok(())
 }
 
 /// Set `leaves` from `*next` up to `to` to `n`, and move `*next` there.
@@ -428,9 +622,15 @@ impl<'a> EventReads<'a> {
 }
 
 impl Segments<'_, '_> {
-    /// Blocks looked at so far: what the [module docs](self) bound.
+    /// Blocks and chunk entries looked at so far: what the [module docs](self) bound.
     pub fn visits(&self) -> usize {
         self.visits
+    }
+
+    /// Items decoded so far to cut blocks under a leaf block: those of the blocks of 16 items it cuts finer, and of
+    /// the open items, whose sums are not kept. The cut takes coarser blocks from the sums the parsed chunks keep.
+    pub fn items_decoded(&self) -> usize {
+        self.leaf.as_ref().map_or(0, |t| t.decoded)
     }
 
     /// The chunk units of an overview; None for strict checks.
@@ -498,9 +698,15 @@ impl Segments<'_, '_> {
             return Ok(match reads.held_between(first, end) {
                 0 => Reach::Empty,
                 1 => Reach::Segment,
-                // an overview takes no summary over a chunk a read found bad: such a block is cut finer, and under a
-                // leaf block only the range's chunks are read
-                _ if self.overview && reads.over_found_bad(&(first..end)) => Reach::Wide,
+                // an overview cuts a block over a chunk a read found bad down to leaf blocks, and finer, from the
+                // range's chunks, a leaf block over one found damaged or spanning a window or more; a leaf block over
+                // salvaged chunks narrower than a window is given whole from its summary
+                _ if self.overview
+                    && reads.over_found_bad(&(first..end))
+                    && (s > LEAF_SHIFT || reads.over_known_damaged(&(first..end))) =>
+                {
+                    Reach::Wide
+                }
                 _ => match reads.narrower(first..end, self.window, &*self.may_cut())? {
                     None => Reach::Empty,
                     Some(true) => Reach::Segment,
@@ -527,11 +733,11 @@ impl Segments<'_, '_> {
         let base = first >> LEAF_SHIFT << LEAF_SHIFT;
         let reads = self.reads;
         let may = Self::may_items_of(reads, self.inside.clone(), self.units());
-        let tree = self.leaf.get_or_insert_with(|| LeafTree { base: u64::MAX, nodes: Vec::new() });
-        if tree.base != base || tree.nodes.is_empty() {
+        let tree = self.leaf.get_or_insert_with(LeafTree::new);
+        if tree.base != base {
             tree.build(reads, base, &may)?;
         }
-        Ok(tree.get(s, first))
+        tree.get(reads, s, first)
     }
 
     /// The segment's block holding ordinal `at`, looked for from blocks of `1 << widest`: its shift,
@@ -573,9 +779,16 @@ impl Segments<'_, '_> {
             }
             if self.overview {
                 // a block inside a chunk unit gives the chunk once; one over such a chunk and others is cut
-                let chunks = self.reads.chunks_in(&(first..end));
+                let (reads, chunks) = (self.reads, self.reads.chunks_in(&(first..end)));
                 let units = self.units().expect("an overview has units");
-                if let Some(ci) = chunks.clone().find(|ci| units.is(self.reads, *ci)) {
+                // each chunk entry looked at is a visit: those without leaf nodes, not every chunk of the block
+                let mut looked = 0;
+                let unit = reads.nodeless_in(chunks.clone()).find(|ci| {
+                    looked += 1;
+                    units.is(reads, *ci)
+                });
+                self.visits += looked;
+                if let Some(ci) = unit {
                     if chunks.len() > 1 {
                         // passed over when the chunks' entries say nothing reaches in
                         if self.reads.known_end(first..end, &|_| Ok(false), true)?.is_some_and(|e| e > self.from) {
@@ -713,6 +926,14 @@ impl Segments<'_, '_> {
             return Ok(None);
         };
         let past = reads.prev_held(end).map_or(end, |o| o + 1);
+        // a leaf block over salvaged chunks, from its summary as over unread chunks: no chunk read
+        if self.overview
+            && reads.over_found_bad(&(a..past))
+            && !reads.over_known_damaged(&(a..past))
+            && let Some(n) = reads.taken(a..past)?
+        {
+            return Ok(Some(make(a, past, reads.held_between(a, past), n)));
+        }
         Ok(reads.node(a..past)?.map(|n| make(a, past, reads.held_between(a, past), n)))
     }
 
@@ -721,6 +942,13 @@ impl Segments<'_, '_> {
         let reads = self.reads;
         let exact = self.exact()?;
         let (from, to) = (first.max(exact.start), end.min(exact.end));
+        if s < LEAF_SHIFT && from == first && to == end {
+            // a block holding an item at each of its ordinals, as most do: its ends known without the directory
+            let n = self.small(s, first)?;
+            if u64::from(n.count) == end - first {
+                return Ok(Some(make(first, end, end - first, n.summary())));
+            }
+        }
         let Some(a) = reads.next_held(from).filter(|a| *a < to) else {
             return Ok(None);
         };
