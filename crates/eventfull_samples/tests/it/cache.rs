@@ -7,7 +7,8 @@ use std::process::{Child, Command, Stdio};
 
 use eventfull_samples::cache::{self, COMPLETE, Key};
 
-/// The variable that makes [cache_child] a child, and what it does: `write`, or `hang` (blocks inside its write).
+/// The variable that makes [cache_child] a child, and what it does: `write`, `hang` (blocks inside its write), or
+/// `generators` (gets every sample generator's run, see [generators]).
 const CHILD: &str = "EF_SAMPLES_CACHE_CHILD";
 /// Bytes a child writes into a run: several files, so two writers overlap.
 const FILE_BYTES: usize = 1 << 20;
@@ -44,6 +45,10 @@ fn digest(dir: &Path) -> u64 {
 #[test]
 fn cache_child() {
     let Ok(mode) = std::env::var(CHILD) else { return };
+    if mode == "generators" {
+        generators();
+        return;
+    }
     let dir = cache::folder(&key(), |dir| {
         if mode == "hang" {
             std::fs::write(dir.join("part0"), b"half")?;
@@ -197,4 +202,81 @@ fn other_generations_are_removed_only_when_unused() {
     assert!(in_use.join("frame4_phase-0000000000000000").exists(), "a generation in use stays whole");
     assert!(fresh.exists(), "a recent temporary sibling stays: a live writer's");
     assert!(generation(tmp.path()).join(cache::LAST_USED).is_file(), "this generation is marked as used");
+}
+
+/// A FNV-1a digest of every file under `dir` with its path from `dir`, in path order.
+fn tree_digest(dir: &Path) -> u64 {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(dir).expect("a folder") {
+            let p = e.expect("an entry").path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                let rel = p.strip_prefix(root).expect("under the root").to_string_lossy().into_owned();
+                out.push((rel, std::fs::read(&p).expect("a file")));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files);
+    files.sort();
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for (name, bytes) in files {
+        for b in name.as_bytes().iter().chain([0u8].iter()).chain(&bytes) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The child of `generators`: gets the runs of every generator whose cache key holds its parameters but not its
+/// data (the ones a changed generator would leave stale), with the parameters the tests use, then prints each run
+/// folder of this generation with its digest: "RUN name digest".
+fn generators() {
+    use eventfull_samples::{can, series};
+    can::frame2_run(2).expect("frame 2's run");
+    can::busy_run(10, (0.002, 12.0, 0.0), 1_000_000).expect("the busy run");
+    series::frame4_phase_run(4).expect("frame 4's phase run");
+    series::frame4_mic_run().expect("frame 4's microphone run");
+    series::growing_runs().expect("the growing runs");
+    series::non_finite_run().expect("the run with NaN");
+    let generation = cache::generation_dir();
+    for name in runs(&generation).into_iter().filter(|n| !n.starts_with(".tmp-")) {
+        println!("RUN {name} {:016x}", tree_digest(&generation.join(&name)));
+    }
+}
+
+/// The runs a `generators` child under temporary folder `tmp` (the system's when None) prints, by name.
+fn generator_runs(tmp: Option<&Path>) -> std::collections::BTreeMap<String, String> {
+    let mut cmd = Command::new(std::env::current_exe().expect("this test binary"));
+    cmd.args(["cache::cache_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "generators");
+    if let Some(t) = tmp {
+        cmd.env("TMPDIR", t);
+    }
+    let out = cmd.output().expect("the child's output");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "the child failed: {text}{}", String::from_utf8_lossy(&out.stderr));
+    text.lines()
+        .filter_map(|l| l.split_once("RUN ").map(|(_, r)| r))
+        .filter_map(|r| r.split_once(' '))
+        .map(|(n, d)| (n.to_owned(), d.to_owned()))
+        .collect()
+}
+
+/// Each generator's run in the shared cache holds the bytes a fresh write gives now: a generator changed without a
+/// [cache::GENERATION] bump keeps its old runs under the old keys, and fails here on any machine that has them.
+#[test]
+fn cached_runs_are_what_the_generators_write_now() {
+    let fresh_dir = tempfile::tempdir().expect("a folder");
+    let fresh = generator_runs(Some(fresh_dir.path()));
+    assert!(fresh.len() >= 6, "a run of each generator: {fresh:?}");
+    let cached = generator_runs(None);
+    for (name, digest) in &fresh {
+        assert_eq!(
+            cached.get(name),
+            Some(digest),
+            "{name}: the cached run differs from a fresh write; bump cache::GENERATION when a generator changes"
+        );
+    }
 }
