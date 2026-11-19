@@ -122,7 +122,7 @@ fn write_series<T: Sample + Send + 'static>(
         if let Some((start_s, per_count)) = stretch {
             match writer.as_mut() {
                 None => {
-                    let d = def(label, number, (channels, T::ELEMENT), period, magnitude(per_count))?;
+                    let d = def(label, number, (channels, Element::of_scalar(T::SCALAR)), period, magnitude(per_count))?;
                     writer = Some(w.add_series_track(&d, tick_of(clock, start_s), None, SeriesChain::Own)?);
                     track_def = Some(d);
                 }
