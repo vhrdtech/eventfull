@@ -296,6 +296,9 @@ pub struct RulerLayout {
     pub labels: Vec<RulerLabel>,
     /// The wall-time prefix every wall label leaves out, shown once in the head ("18 Nov 2026 12:03:14.").
     pub prefix: String,
+    /// The first wall label in full, its prefix and its text, exact where the decimal terminates; with no wall label,
+    /// the tick the window starts in: what the head's prefix stands for, for its tooltip ("18 Nov 2026 12:03:14.452").
+    pub prefix_full: String,
     /// The rung the wall labels step by; none where no level fits. It follows from the scale and the room alone.
     pub wall_level: Option<Rung>,
     /// The spine's data and selection stretches (instrument style).
@@ -868,6 +871,11 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
     let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| fmt_off(u, g.per_s()));
 
+    let dmy = calendar && input.date == DateStyle::DayMonthYear;
+    let full = move |t: Instant| {
+        let text = fmt_wall_exact(t, g, calendar);
+        if dmy { dmy_label("", &text) } else { text }
+    };
     let mut out = RulerLayout {
         style,
         scale: fit.scale,
@@ -875,6 +883,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         ticks: Vec::new(),
         labels: Vec::new(),
         prefix: String::new(),
+        prefix_full: full(axis.instant_floor(axis.start_s())),
         wall_level: None,
         spine: Vec::new(),
         landmarks: Vec::new(),
@@ -895,7 +904,6 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let compact_v = style == RulerStyle::Compact && vertical;
     let wall_lines = if compact_v { 2 } else { 1 };
     let wall_exact = move |t: Instant| fmt_wall_exact(t, g, calendar);
-    let dmy = calendar && input.date == DateStyle::DayMonthYear;
     let wall_spec = LabelSpec {
         text: &wall_text,
         wall: Some(WallSpec {
@@ -974,6 +982,9 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         if let Some(l) = out.labels.get_mut(n) {
             l.alpha = 1.0 - shown;
         }
+    }
+    if let Some((t, _)) = placed.iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
+        out.prefix_full = full(*t);
     }
     if compact_v {
         // two lines per label: under each wall time, that tick's offset from the reference, as opaque as it

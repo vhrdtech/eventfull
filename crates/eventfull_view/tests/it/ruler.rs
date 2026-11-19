@@ -780,6 +780,11 @@ fn every_ruler_has_a_wall_label() {
             "no wall label: {span_s:e} s over {len:.0}, anchor {anchor}, {:?}, {o:?} {style:?}",
             c.ticks_per_second()
         );
+        // the head's prefix stands for a wall label in full, its tooltip: every part of it is there
+        assert!(!l.prefix_full.is_empty(), "a label in full");
+        for part in l.prefix.trim_start_matches(APPROX).split(' ').map(|p| p.trim_end_matches([':', '.', '-'])) {
+            assert!(l.prefix_full.contains(part), "{:?} in {:?}", l.prefix, l.prefix_full);
+        }
         for x in &w {
             if o == Orientation::Vertical {
                 assert!(width(&x.text, x.bold) <= style.label_room_v(Scale::Wall), "{:?} too wide across", x.text);

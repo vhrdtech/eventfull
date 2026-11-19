@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `RulerLayout::prefix_full`: the first wall label in full, what the head's prefix stands for (TL-66).
 - `eventfull_samples::StoredEvents`: an events run written and read through one store, its chunks unread until checked (BUILD-5).
 
 ## [0.12.38] - 2026-11-19
