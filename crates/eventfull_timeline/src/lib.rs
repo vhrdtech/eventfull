@@ -5,6 +5,7 @@
 pub mod colorizer;
 pub mod events;
 mod frame;
+pub mod overlay;
 pub mod ruler;
 pub mod series;
 pub mod theme;

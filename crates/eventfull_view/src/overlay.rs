@@ -10,13 +10,16 @@
 //! counts; the unread, lost and damaged stretches. A list cut short or lines too dense to draw are said in the texts,
 //! with their full counts: the overlay never shows a smaller count than the store gave.
 
-use eventfull_store::{Answered, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, ReadCounters, Residency, StretchKind};
-use eventfull_time::{Clock, Tick};
+pub use eventfull_store::{Answered, StretchKind};
+use eventfull_store::{
+    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EventReads, PieceSources, ReadCounters, Residency, StoreError,
+};
+use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 
 use crate::axis::TimeAxis;
 use crate::digits::group_digits;
 use crate::events::EventRow;
-use crate::series::SeriesRow;
+use crate::series::{SeriesRow, SeriesTrack};
 
 /// Lines of one kind closer than this are not drawn, in points: the texts say how many there are.
 pub const LINE_GAP_MIN_PX: f64 = 3.0;
@@ -178,6 +181,65 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
     out
 }
 
+/// The ticks of `axis` on `clock`; None off the clock or past i64.
+fn window_ticks(axis: &TimeAxis, clock: &Clock) -> Option<(i64, i64)> {
+    let a = axis.anchor();
+    Some((
+        a.tick_at(clock, axis.start_s(), Rounding::Floor)?.0,
+        a.tick_at(clock, axis.end_s(), Rounding::Ceil)?.0,
+    ))
+}
+
+/// The overlay of event row `row` of `reads` over `axis`: the store's explain of the window, asked only when the
+/// overlay is on.
+pub fn events(
+    reads: &EventReads<'_>,
+    row: &EventRow,
+    (axis, clock): (&TimeAxis, &Clock),
+    settings: OverlaySettings,
+    cost: RowCost,
+) -> RowOverlay {
+    let Some(span) = window_ticks(axis, clock)
+        .filter(|_| settings.on)
+        .and_then(|(lo, hi)| TickSpan::new(Tick(lo), Tick(hi)))
+    else {
+        return RowOverlay::default();
+    };
+    let explain = reads.explain(span);
+    layout(&OverlayInput {
+        axis,
+        clock,
+        settings,
+        explain: &explain,
+        row: RowFacts::Events(row),
+        cost,
+    })
+}
+
+/// The overlay of series row `row` of `track` in `chain` over `axis`: the store's explain of the samples the window
+/// reads, asked only when the overlay is on.
+pub fn series<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: &SeriesTrack,
+    row: &SeriesRow,
+    (axis, clock): (&TimeAxis, &Clock),
+    settings: OverlaySettings,
+    cost: RowCost,
+) -> Result<RowOverlay, StoreError> {
+    let Some((lo, hi)) = window_ticks(axis, clock).filter(|_| settings.on) else {
+        return Ok(RowOverlay::default());
+    };
+    let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi));
+    Ok(layout(&OverlayInput {
+        axis,
+        clock,
+        settings,
+        explain: &explain,
+        row: RowFacts::Series(row),
+        cost,
+    }))
+}
+
 /// Whether `a..b` meets the row `len` long.
 fn meets(a: f64, b: f64, len: f64) -> bool {
     b >= 0.0 && a <= len
@@ -223,6 +285,14 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
                     .extend(edges.iter().map(|&along| OverlayLine { along, kind: LineKind::Cell, texts: Vec::new() }));
             }
             let what = r.answered.map_or_else(|| "nothing".to_owned(), |a| a.short());
+            if let Some(a) = r.answered {
+                out.bands.push(OverlayBand {
+                    along0: 0.0,
+                    along1: len,
+                    kind: BandKind::Level(a),
+                    texts: vec![what.clone()],
+                });
+            }
             let mut line = match r.column_samples {
                 0 => format!("{what} \u{b7} {} samples read", group_digits(r.samples_read as u64)),
                 w => format!(
@@ -370,7 +440,7 @@ fn chunk_texts(c: &ChunkFacts) -> Vec<String> {
 fn timings(cost: RowCost, row: RowFacts<'_>) -> String {
     let time = cost
         .layout_us
-        .map_or_else(|| "layout -".to_owned(), |us| format!("layout {}.{:03} ms", us / 1000, us % 1000));
+        .map_or_else(|| "layout untimed".to_owned(), |us| format!("layout {}.{:03} ms", us / 1000, us % 1000));
     match (cost.reads, row) {
         (Some(r), _) => format!(
             "{time} \u{b7} {} \u{b7} {} parses \u{b7} {} read \u{b7} {} pieces \u{b7} {} kept",

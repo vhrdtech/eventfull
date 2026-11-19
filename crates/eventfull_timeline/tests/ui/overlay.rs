@@ -1,0 +1,224 @@
+//! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
+//! and both orientations: chunk lines and labels, the level strip, the stretch strip and the facts box. The layout
+//! pins no time: the boards pass no measured time, so they are the same on every run. The texts are pinned by
+//! eventfull_view's tests; these show the looks.
+
+use std::sync::OnceLock;
+
+use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_samples::EventsRun;
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
+use eventfull_samples::series::{SeriesRun, frame4_phase_run};
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::{events, overlay, series};
+use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
+use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+
+/// The header cell, along a horizontal row and above a vertical one.
+const HEAD_H_PX: f32 = 120.0;
+const HEAD_V_PX: f32 = 30.0;
+/// The body's length.
+const BODY_H_PX: f32 = 1320.0;
+const BODY_V_PX: f32 = 600.0;
+/// The row's thickness: room for the facts box.
+const ROW_H_PX: f32 = 110.0;
+const ROW_V_PX: f32 = 240.0;
+/// A panel's caption, and the gap after a panel.
+const CAPTION_PX: f32 = 18.0;
+const GAP: f32 = 10.0;
+
+fn can() -> &'static FlagTable {
+    static T: OnceLock<FlagTable> = OnceLock::new();
+    T.get_or_init(|| {
+        FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
+            .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))
+            .expect("bits under 32")
+    })
+}
+
+fn frame2() -> &'static EventsRun {
+    static RUN: OnceLock<EventsRun> = OnceLock::new();
+    RUN.get_or_init(|| frame2_run(2).expect("frame 2's run"))
+}
+
+fn phase() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = frame4_phase_run(4).expect("frame 4's phase run");
+        let t = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, t)
+    })
+}
+
+/// What a panel shows.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// Frame 2's zoom `k`.
+    Events(usize),
+    /// Frame 4's phase run from a second for seconds.
+    Series(f64, f64),
+}
+
+fn on() -> OverlaySettings {
+    OverlaySettings { on: true, ..OverlaySettings::default() }
+}
+
+fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64), len: f64) -> TimeAxis {
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    TimeAxis::new(clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
+}
+
+/// The row of `shown` and its overlay painted at `origin`; the overlay.
+fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: Shown) -> RowOverlay {
+    let (head, body) = match o {
+        Orientation::Horizontal => (
+            Rect::from_min_size(origin, vec2(HEAD_H_PX, ROW_H_PX)),
+            Rect::from_min_size(origin + vec2(HEAD_H_PX, 0.0), vec2(BODY_H_PX, ROW_H_PX)),
+        ),
+        Orientation::Vertical => (
+            Rect::from_min_size(origin, vec2(ROW_V_PX, HEAD_V_PX)),
+            Rect::from_min_size(origin + vec2(0.0, HEAD_V_PX), vec2(ROW_V_PX, BODY_V_PX)),
+        ),
+    };
+    let (len, across) = match o {
+        Orientation::Horizontal => (f64::from(BODY_H_PX), f64::from(ROW_H_PX)),
+        Orientation::Vertical => (f64::from(BODY_V_PX), f64::from(ROW_V_PX)),
+    };
+    p.rect_filled(head, 0.0, theme.colors.surface);
+    let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
+    // no time measured: the boards are the same on every run
+    let cost = |reads| RowCost { layout_us: None, reads };
+    match shown {
+        Shown::Events(k) => {
+            name("can0");
+            let run = frame2();
+            let z = frame2_zooms(2)[k];
+            let a = axis(run.clock(), (z.start_s, z.span_s), len);
+            let reads = run.reads().expect("reads");
+            let width = events::label_width(p, theme);
+            let none = |_: u64, _: u32| Vec::new();
+            let input = EventRowInput {
+                axis: &a,
+                clock: run.clock(),
+                orientation: o,
+                across_px: across,
+                flags: can(),
+                glyph: GroupGlyph::Histogram,
+                scale: CountScale::default(),
+                labels: false,
+                width: &width,
+                line_px: events::line_px(theme),
+                look: &none,
+            };
+            let before = reads.counters();
+            let row = eventfull_view::events::layout(&reads, &input).expect("a row");
+            let c = cost(Some(reads.counters().since(&before)));
+            events::paint(p, body, o, theme, &row);
+            let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(), c);
+            overlay::paint(p, body, o, theme, &ov);
+            ov
+        }
+        Shown::Series(start, span) => {
+            name("phase");
+            let (run, track) = phase();
+            let a = axis(run.clock(), (start, span), len);
+            let input = SeriesRowInput {
+                axis: &a,
+                clock: run.clock(),
+                orientation: o,
+                across_px: across,
+                channels: Channels::Overlay,
+                unit: "A",
+                cursor: None,
+            };
+            let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
+            series::paint(p, body, o, theme, &row);
+            let ov = eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(), cost(None)).expect("an overlay");
+            overlay::paint(p, body, o, theme, &ov);
+            ov
+        }
+    }
+}
+
+const PANELS: [(Shown, &str); 4] = [
+    (Shown::Events(0), "Event row, whole run: cells from the item tree"),
+    (Shown::Events(2), "Event row, zoomed in: sums and items"),
+    (Shown::Series(0.0, FRAME4_SPAN_S), "Series row, zoomed out: summary nodes"),
+    (Shown::Series(14.45, 0.003), "Series row, zoomed in: samples"),
+];
+
+fn panel_across(o: Orientation) -> f32 {
+    CAPTION_PX
+        + GAP
+        + match o {
+            Orientation::Horizontal => ROW_H_PX,
+            Orientation::Vertical => ROW_V_PX,
+        }
+}
+
+fn board(ui: &Ui, theme: &Theme, o: Orientation) {
+    if !theme::install_fonts(ui.ctx()) {
+        return;
+    }
+    let p = ui.ctx().layer_painter(LayerId::background());
+    p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
+    for (k, (shown, caption)) in PANELS.iter().enumerate() {
+        let at = k as f32 * panel_across(o);
+        let (c, origin) = match o {
+            Orientation::Horizontal => (pos2(4.0, at), pos2(0.0, at + CAPTION_PX)),
+            Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_PX)),
+        };
+        p.text(c, Align2::LEFT_TOP, *caption, theme.ui_font(), theme.colors.ink);
+        let ov = panel(&p, theme, o, origin, *shown);
+        assert!(!ov.texts.is_empty(), "{caption}: facts");
+    }
+}
+
+fn snapshot(theme: Theme, o: Orientation, name: &str) {
+    let across = PANELS.len() as f32 * panel_across(o);
+    let size = match o {
+        Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
+        Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
+    };
+    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o));
+    h.run();
+    h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+#[test]
+fn overlay_h_light() {
+    snapshot(Theme::LIGHT, Orientation::Horizontal, "overlay_h_light");
+}
+
+#[test]
+fn overlay_h_dark() {
+    snapshot(Theme::DARK, Orientation::Horizontal, "overlay_h_dark");
+}
+
+#[test]
+fn overlay_v_light() {
+    snapshot(Theme::LIGHT, Orientation::Vertical, "overlay_v_light");
+}
+
+#[test]
+fn overlay_v_dark() {
+    snapshot(Theme::DARK, Orientation::Vertical, "overlay_v_dark");
+}
+
+/// Off, the overlay is empty and asks the store nothing: the row's reads count the same as with no overlay at all.
+#[test]
+fn off_draws_nothing_and_reads_nothing() {
+    let run = frame2();
+    let reads = run.reads().expect("reads");
+    let a = axis(run.clock(), (0.0, 120.0), f64::from(BODY_H_PX));
+    let row = eventfull_view::events::EventRow::default();
+    let before = reads.counters();
+    let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), OverlaySettings::default(), RowCost::default());
+    assert_eq!(ov, RowOverlay::default());
+    assert_eq!(reads.counters(), before);
+}

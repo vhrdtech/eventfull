@@ -212,6 +212,16 @@ impl SeriesTrack {
         self.ranges.iter().find(|(m, _)| *m == scale).map_or(ValueRange::UNIT, |(_, r)| *r)
     }
 
+    /// The samples from the last at or before tick `lo` to the first after tick `hi`, over every stretch between: what
+    /// a row of that window reads, for the store's explain of it ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
+    pub fn samples_in(&self, lo: i64, hi: i64) -> Range<u64> {
+        let (v, _) = read::visible(self.timeline.stretches(), self.timeline.period(), lo, hi, usize::MAX);
+        match (v.first(), v.last()) {
+            (Some(a), Some(b)) => a.range.start..b.range.end,
+            _ => 0..0,
+        }
+    }
+
     /// Where in [Self::levels] the highest summary level is whose nodes hold at most `samples` samples.
     fn level_for(&self, samples: f64) -> Option<usize> {
         #[expect(clippy::cast_precision_loss, reason = "node sizes against a drawn scale")]

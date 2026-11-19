@@ -11,6 +11,7 @@ mod app;
 mod bugs;
 mod events;
 mod hooks;
+mod overlay;
 mod pan_zoom;
 mod rendering;
 mod rows;
