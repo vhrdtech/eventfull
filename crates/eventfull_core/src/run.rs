@@ -110,14 +110,16 @@ pub struct InputCheckpoint {
     pub at_finish: bool,
 }
 
-/// The range hash of a checkpoint's whole chunks: ww_tape's `TapeReader::range_hash` from `TrackHash::START`, the same
-/// in any file holding the same chunks, checked alone, without the checkpoints before it.
+/// The range hash of a checkpoint's whole chunks from `TrackHash::START`: equal to ww_tape's `TapeReader::range_hash`
+/// over the same chunks, the same in any file holding them, checked alone, without the checkpoints before it.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum RangeHashed {
-    /// Folded over every chunk of the range: `stated` chunks by the unit hash their index entry states, the writer's
-    /// statement that only a verify read proves; `read` chunks read and hashed.
+    /// Folded over every chunk of the range: `stated` chunks by the unit hash the source's writer stated for them at
+    /// seal (what their index entries state too), a statement that only a verify read proves; `read` chunks read and
+    /// hashed. The store's writer folds stated units only: `read` is 0.
     Folded { hash: [u8; 32], stated: u64, read: u64 },
-    /// No hash: a fold over a finished source piece met what it can't vouch for.
+    /// No hash: a fold over a finished source piece met what it can't vouch for. The store's writer, whose fold reads
+    /// no file, never writes it.
     NotFolded { why: Unfolded },
 }
 
