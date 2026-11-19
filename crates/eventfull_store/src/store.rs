@@ -585,6 +585,9 @@ impl Store {
 
     /// Check the lineage of run `id` against its sources ([checkpoints](crate::checkpoints)): each checkpoint's source
     /// run is the one claiming its id ([Self::claim]), read with `checks`.
+    ///
+    /// [ChunkChecks::Strict] verifies whole source pieces, so it reports [SpanCheck::Damaged] per piece: a range whose
+    /// own chunks are sound reads Damaged when it shares a piece with a damaged chunk.
     pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
         let run = self.read_run(id)?;
         let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs<crate::sources::PieceFile>)> = BTreeMap::new();
