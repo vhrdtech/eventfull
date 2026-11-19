@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChunkLoc::unit`: a sealed events chunk's unit hash as its writer stated it in the index (CORE-19).
+
 ### Changed
 
 - Built on ww_tape b3b6172 (core split S2, C1): file types come from ww_tape_fs; `StoreError::Write` holds its `FsError` (CORE-19).

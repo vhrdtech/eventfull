@@ -339,6 +339,7 @@ fn take_chunk(
         ChunkLoc {
             piece: Arc::clone(loc),
             offset,
+            unit: e.unit,
             len: e.len,
             first_item: e.first_item,
             count: e.count,

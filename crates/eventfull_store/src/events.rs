@@ -270,7 +270,7 @@ impl EventTrack {
         let mut out = core.chain.out()?;
         let head = p.times.head.chunk_head(self.id, self.number, first_item);
         let columns: Vec<_> = p.times.columns().chain(p.payloads.columns()).collect();
-        let offset = out.write_chunk(&head, &columns)?;
+        let placed = out.write_chunk(&head, &columns)?;
         for b in blocks {
             out.defer_block(b)?;
         }
@@ -283,7 +283,8 @@ impl EventTrack {
         };
         let loc = ChunkLoc {
             piece: Arc::clone(&core.piece),
-            offset,
+            offset: placed.offset,
+            unit: placed.unit,
             len: u32::try_from(p.len).expect("a chunk block is at most MAX_BLOCK_LEN"),
             first_item,
             count: (p.to - p.from) as u64,

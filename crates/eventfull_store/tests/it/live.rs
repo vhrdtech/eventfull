@@ -392,6 +392,29 @@ fn the_cache_counts_block_sums() {
     w.finish().expect("finish");
 }
 
+/// A sealed chunk keeps the unit hash its writer stated: the one a reader takes from the finished piece's index.
+#[test]
+fn a_sealed_chunk_keeps_the_unit_the_index_states() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 5, options(100, 0));
+    for i in 0..300i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8; 8]).expect("push");
+    }
+    let snap = w.live().snapshot();
+    let sealed: Vec<_> = snap.tracks.get(&track_id()).expect("the track").sealed.iter().cloned().collect();
+    drop(snap);
+    w.finish().expect("finish");
+    assert_eq!(sealed.len(), 3, "100 items a chunk");
+    for c in &sealed {
+        assert_ne!(c.unit, ww_tape::UnitHash::NONE, "a chunk the writer sealed has a unit");
+        let path = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&path).expect("open")).expect("a piece");
+        let entries = t.entries(0).expect("entries");
+        let e = entries.iter().find(|e| e.offset == c.offset).expect("the chunk's entry");
+        assert_eq!(c.unit, e.unit, "chunk at {}", c.offset);
+    }
+}
+
 /// A chunk dropped past the budget is checked again when read again. A chunk whose block fails its check is read
 /// once more from its piece before it is found damaged, and then stays damaged: a later read gives its damage without
 /// a fetch, also once its bytes would read again (CORE-79).

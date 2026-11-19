@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
-use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned};
+use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
 use crate::error::{StoreError, io};
 use crate::layout::open_piece;
@@ -65,6 +65,9 @@ pub struct ChunkLoc {
     pub piece: Arc<PieceLoc>,
     /// Where the block starts in its piece.
     pub offset: u64,
+    /// The chunk's unit hash as its writer stated it in its index entry ([ww_tape::Placed::unit]), kept so range
+    /// hashes fold without reading the piece; [UnitHash::NONE] when not known (an entry a reader made by a scan).
+    pub unit: UnitHash,
     pub len: u32,
     pub first_item: u64,
     pub count: u64,
@@ -1322,6 +1325,7 @@ mod tests {
         ChunkLoc {
             piece: piece(),
             offset: at,
+            unit: UnitHash::NONE,
             len: 64,
             first_item: at,
             count: 1,

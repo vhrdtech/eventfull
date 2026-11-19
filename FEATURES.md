@@ -138,7 +138,8 @@ the note says so.
   items; `RunReader` opens every chain of a run and names a chain the run's manifest lists but the folder
   lacks; every chain's describe set carries that `RunManifest` (`read.rs`). Tested: a piece cut at every byte
   reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a run of
-  events and two series round-trips (`tests/it/`).
+  events and two series round-trips (`tests/it/`). A sealed events chunk's `ChunkLoc::unit` is its unit hash as
+  the writer stated it in the index, also for a followed run (`live.rs`, `events.rs`, `follow.rs`).
 - ✅ **CORE-68 store-track-handles**: a write handle per track. `RunWriter::add_events_track` returns an
   `EventsWriter`, `add_series_track` a `SeriesWriter`; each owns its track's open chunk and is used from its own
   thread, so worker threads write their tracks at once. A seal copies the items out under the track's short lock,

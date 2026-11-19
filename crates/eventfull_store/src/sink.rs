@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use ww_tape::{BlockId, ChunkHead, ColumnSpec, Definitions, TapeWriter};
+use ww_tape::{BlockId, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter};
 use ww_tape_fs::{FileSink, Files};
 
 use crate::error::{StoreError, io};
@@ -34,9 +34,10 @@ pub(crate) struct Out<'a> {
 }
 
 impl Out<'_> {
-    /// A chunk block ([TapeWriter::write_chunk]); where it starts in the piece, after the puts placed before it.
-    pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<u64, StoreError> {
-        Ok(self.w.write_chunk(self.defs, head, columns)?.offset)
+    /// A chunk block ([TapeWriter::write_chunk]); where it starts in the piece, after the puts placed before it, and
+    /// its unit hash as the writer states it.
+    pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<Placed, StoreError> {
+        Ok(self.w.write_chunk(self.defs, head, columns)?)
     }
 
     /// A small block placed in the next gap ([TapeWriter::defer_block]).
