@@ -977,6 +977,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-67 dead-ruler-switch**: the ruler style switch was drawn on the gallery's row pages but took no click.
   Only `ruler::show_head`, which takes the style to set, draws the A B C switch; `paint_head` draws none, so an
   app cannot draw a switch that does nothing. The row pages keep the style (`a_row_page_switch_picks_the_ruler_style`).
+- ✅ **TL-68 hatch-per-renderer**: a hatched glyph rasterised differently on a GPU (RADV) and on the software
+  renderer, so event row snapshots failed on one PC: anti-aliased lines from fractional points under a scissor.
+  `events::hatch` fills bands of whole pixels as one unfeathered mesh, cut to the rect rounded to pixels, edges
+  clear of every pixel centre (`a_hatch_covers_whole_pixels`).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

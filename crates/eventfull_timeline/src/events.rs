@@ -5,7 +5,7 @@
 //! [Orientation], so one painter serves both. Glyphs turn with the axis: a diamond stays a diamond, a bar runs along
 //! time. Text never turns.
 
-use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 use eventfull_view::Orientation;
 use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
 
@@ -222,16 +222,62 @@ fn over(painter: &Painter, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
     painter.add(Shape::line(pts.to_vec(), Stroke::new(HISTOGRAM_LINE_PX, fg)));
 }
 
-/// Lines at 45 degrees every [HATCH_STEP_PX] across `r`.
+/// Lines at 45 degrees every [HATCH_STEP_PX] across `r`, drawn so that every renderer covers the same pixels.
+///
+/// Each line is a band of whole pixels, one pixel per pixel row for each point of width, filled as a mesh with no
+/// feathering. Its edges keep half a pixel clear of every pixel centre and the bands are cut to `r` rounded to pixels,
+/// so no centre lies on an edge: a GPU and a software rasteriser cannot round a pixel differently, where an
+/// anti-aliased line under a scissor can.
 fn hatch(painter: &Painter, r: Rect, colour: Color32) {
-    let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-    let stroke = Stroke::new(1.0, colour);
-    let mut t = -r.height();
-    while t < r.width() {
-        let a = Pos2::new(r.left() + t, r.bottom());
-        p.line_segment([a, a + egui::vec2(r.height(), -r.height())], stroke);
-        t += HATCH_STEP_PX;
+    let ppp = painter.pixels_per_point();
+    let clip = r.intersect(painter.clip_rect());
+    let (x0, y0) = ((clip.left() * ppp).round(), (clip.top() * ppp).round());
+    let (x1, y1) = ((clip.right() * ppp).round(), (clip.bottom() * ppp).round());
+    if x1 <= x0 || y1 <= y0 {
+        return;
     }
+    let step = (HATCH_STEP_PX * ppp).round().max(1.0);
+    let width = ppp.round().max(1.0);
+    let corners = [Pos2::new(x0, y0), Pos2::new(x1, y0), Pos2::new(x1, y1), Pos2::new(x0, y1)];
+    let mut mesh = Mesh::default();
+    // a band holds the pixels whose centres' x + y lie between its two edges; the bands start at the bottom left
+    // corner, as the glyph does, so they move with it
+    let corner = x0 + y1;
+    let mut edge = corner - 0.5 - ((corner - (x0 + y0)) / step).ceil() * step;
+    while edge < x1 + y1 {
+        let band = cut_band(&corners, edge, edge + width);
+        if band.len() >= 3 {
+            let at = mesh.vertices.len() as u32;
+            for p in &band {
+                mesh.colored_vertex(Pos2::new(p.x / ppp, p.y / ppp), colour);
+            }
+            for i in 1..band.len() as u32 - 1 {
+                mesh.add_triangle(at, at + i, at + i + 1);
+            }
+        }
+        edge += step;
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// The part of the convex polygon `pts` where `lo <= x + y <= hi`.
+fn cut_band(pts: &[Pos2], lo: f32, hi: f32) -> Vec<Pos2> {
+    let keep = |pts: &[Pos2], side: &dyn Fn(Pos2) -> f32| {
+        let mut out = Vec::with_capacity(pts.len() + 2);
+        for (i, &a) in pts.iter().enumerate() {
+            let b = pts[(i + 1) % pts.len()];
+            let (sa, sb) = (side(a), side(b));
+            if sa >= 0.0 {
+                out.push(a);
+            }
+            if (sa >= 0.0) != (sb >= 0.0) {
+                out.push(a + (b - a) * (sa / (sa - sb)));
+            }
+        }
+        out
+    };
+    let low = keep(pts, &|p| p.x + p.y - lo);
+    keep(&low, &|p| hi - p.x - p.y)
 }
 
 /// Paints `l`; the cut where the row's edge cuts it.
@@ -262,7 +308,10 @@ mod tests {
     use eventfull_time::Tick;
     use eventfull_view::events::{Glyph, Mark, Severity};
 
-    use super::over_at;
+    use egui::epaint::Primitive;
+    use egui::{Color32, Pos2, Rect, pos2};
+
+    use super::{hatch, over_at};
 
     fn mark(reach: (f64, f64), len: f64) -> Mark {
         Mark {
@@ -293,5 +342,71 @@ mod tests {
         }
         let gone = mark((-200.0, 20.0), 400.0);
         assert_eq!(over_at(&gone), 0.0, "held to the row: {gone:?}");
+    }
+
+    const INK: Color32 = Color32::from_rgb(200, 120, 40);
+
+    /// The triangles a hatch of `r` under the clip `clip` comes to at `ppp` pixels a point, in pixels.
+    fn hatched(r: Rect, clip: Rect, ppp: f32) -> Vec<[Pos2; 3]> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            hatch(&ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(clip), r, INK);
+        });
+        out.textures_delta.clear();
+        assert_eq!(out.pixels_per_point, ppp, "drawn at the scale asked");
+        let mut tris = Vec::new();
+        for c in ctx.tessellate(out.shapes, ppp) {
+            let Primitive::Mesh(m) = c.primitive else {
+                panic!("a hatch is a mesh")
+            };
+            for v in &m.vertices {
+                assert_eq!(v.color, INK, "{r:?} at {ppp}: no vertex fades, so no pixel takes a share of the colour");
+            }
+            let at = |i: u32| m.vertices[i as usize].pos * ppp;
+            tris.extend(m.indices.as_chunks::<3>().0.iter().map(|t| t.map(at)));
+        }
+        tris
+    }
+
+    fn inside(t: &[Pos2; 3], p: Pos2) -> bool {
+        let side = |a: Pos2, b: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|&v| v >= 0.0) || s.iter().all(|&v| v <= 0.0)
+    }
+
+    /// A hatch covers the same pixels on every renderer: each pixel centre is clear of its edges by more than any
+    /// renderer's rounding, every part lies in the rect rounded to pixels (a scissor cuts nothing off), and no part
+    /// is feathered. Rects and clips at fractions of a pixel, at three scales.
+    #[test]
+    fn a_hatch_covers_whole_pixels() {
+        let clear = 0.2;
+        for ppp in [1.0, 1.5, 2.0] {
+            for k in 0..12 {
+                let f = k as f32 * 0.37;
+                let r = Rect::from_min_max(pos2(10.3 + f, 4.6 + f * 0.5), pos2(31.7 + f * 3.0, 22.2 + f));
+                let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(26.45 + f * 2.0, 40.0));
+                let tris = hatched(r, clip, ppp);
+                assert!(!tris.is_empty(), "{r:?} at {ppp}: hatched");
+                let room = r.intersect(clip);
+                let (x0, y0) = ((room.left() * ppp).round(), (room.top() * ppp).round());
+                let (x1, y1) = ((room.right() * ppp).round(), (room.bottom() * ppp).round());
+                for p in tris.iter().flatten() {
+                    assert!(p.x >= x0 - 1e-3 && p.x <= x1 + 1e-3, "{r:?} at {ppp}: {p:?} in the rect across");
+                    assert!(p.y >= y0 - 1e-3 && p.y <= y1 + 1e-3, "{r:?} at {ppp}: {p:?} in the rect down");
+                }
+                let mut covered = 0;
+                for j in (y0 as i32 - 2)..(y1 as i32 + 2) {
+                    for i in (x0 as i32 - 2)..(x1 as i32 + 2) {
+                        let c = pos2(i as f32 + 0.5, j as f32 + 0.5);
+                        let near = [(-clear, -clear), (clear, -clear), (-clear, clear), (clear, clear), (0.0, 0.0)]
+                            .map(|(dx, dy)| tris.iter().any(|t| inside(t, c + egui::vec2(dx, dy))));
+                        assert!(near.iter().all(|&n| n == near[4]), "{r:?} at {ppp}: pixel {i},{j} is on an edge");
+                        covered += usize::from(near[4]);
+                    }
+                }
+                assert!(covered > 0, "{r:?} at {ppp}: some pixels hatched");
+            }
+        }
     }
 }

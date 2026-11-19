@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Cut ruler, row and event texts show their full form on hover (TL-66).
 - The gallery's row pages' ruler style switch works (TL-67).
 - An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
+- Hatched glyphs cover whole pixels, so event rows look the same on GPU and software renderers (TL-68).
 
 ### Added
 
