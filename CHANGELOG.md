@@ -10,6 +10,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.39] - 2026-11-19
+
+### Added
+
+- `RulerLayout::prefix_full`: the first wall label in full, what the head's prefix stands for (TL-72).
+- `eventfull_samples::StoredEvents`: an events run written and read through one store, its chunks unread until checked (BUILD-5).
+
 ### Changed
 
 - An unread or unknown hatch leans across a hatched group's own lines, so the two read apart (TL-74).
@@ -23,11 +30,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
 - Hatched glyphs cover whole pixels, so event rows look the same on GPU and software renderers (TL-74).
 - A hatch moves with its glyph while the lane's edge cuts it (TL-74).
-
-### Added
-
-- `RulerLayout::prefix_full`: the first wall label in full, what the head's prefix stands for (TL-72).
-- `eventfull_samples::StoredEvents`: an events run written and read through one store, its chunks unread until checked (BUILD-5).
 
 ## [0.12.38] - 2026-11-19
 
