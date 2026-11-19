@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.42] - 2026-11-20
+
 ### Changed
 
 - Debug overlay draws no text over the row: facts in a one-line readout strip beside it, labels on hover (TL-68).

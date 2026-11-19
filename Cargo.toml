@@ -1,7 +1,7 @@
 [workspace.package]
 authors = ["Roman Isaikin <roman@vhrd.tech>"]
 edition = "2024"
-version = "0.12.41"
+version = "0.12.42"
 rust-version = "1.89"
 include = [
     # "../../Cargo.lock", # So that users can pass `--locked` to `cargo install x`
