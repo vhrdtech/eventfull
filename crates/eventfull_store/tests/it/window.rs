@@ -107,29 +107,56 @@ fn an_item_at_the_newest_final_start_stays_and_one_tick_before_is_late() {
     assert_eq!(done.late_items.get(&track_id()), Some(&1));
 }
 
-#[test]
-fn a_state_put_before_the_newest_state_is_late_and_moves_no_stable_item() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::W::create(root.path(), &common::run_record(13), options(100, 64)).expect("create");
+/// A writer of run `seed` with a state track, its puts (100, a), (50, b), (100, c) made; the writer, the live run.
+fn three_puts(root: &std::path::Path, seed: u64) -> (common::W, Arc<eventfull_store::LiveRun>) {
+    let mut w = common::W::create(root, &common::run_record(seed), options(100, 64)).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    let rw: &mut RunWriter = &mut w;
-    let mut h = rw.add_events_track(&common::state_track()).expect("track");
+    w.add_events_track(&common::state_track()).expect("track");
     let live = w.live();
-    let cache = cache();
-    h.push(Tick(100), Tick(100), 0, b"a").expect("push");
-    let before = stable_of(&live.snapshot(), common::state_id(), &cache);
-    assert_eq!(before.len(), 1);
-    h.push(Tick(50), Tick(50), 0, b"b").expect("a late put is taken");
+    for (t, payload) in [(100, b"a"), (50, b"b"), (100, b"c")] {
+        w.push(2, Tick(t), Tick(t), 0, payload).expect("put");
+    }
+    (w, live)
+}
+
+/// The state in force at 70 and at 200 in the run's files.
+fn states(dir: &eventfull_store::RunDir) -> [Option<Vec<u8>>; 2] {
+    let r = common::read_dir(&dir.events());
+    [70, 200].map(|t| r.state_at(common::state_id(), Tick(t)).and_then(common::whole).map(|i| i.payload))
+}
+
+#[test]
+fn a_state_put_before_the_newest_stays_in_the_run_and_is_counted_late() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, live) = three_puts(root.path(), 13);
     let snap = live.snapshot();
-    let after = stable_of(&snap, common::state_id(), &cache);
-    assert_eq!(after, before, "the stable state item stays");
-    assert_eq!(snap.tracks[&common::state_id()].late_items(), 1);
-    let b = snap.backfill.as_deref().expect("a backfill run");
-    let late = b.tracks[&common::state_id()].items(None, &cache).expect("items").items;
-    assert_eq!(common::starts_payloads(&late), [(50, b"b".to_vec())]);
-    drop(h);
+    let t = &snap.tracks[&common::state_id()];
+    assert_eq!(
+        (t.len(), t.stable_items(), t.durable_items(), t.late_items()),
+        (3, 0, 0, 1),
+        "read by tick, never stable"
+    );
+    assert!(snap.backfill.is_none(), "nothing rerouted");
+    let mut f = RunFollower::new(w.dir(), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    f.refresh().expect("refresh");
+    let theirs = f.snapshot();
+    let theirs = &theirs.tracks[&common::state_id()];
+    assert_eq!((theirs.len(), theirs.stable_items()), (3, 0), "a follower's state items are never stable either");
     let done = w.finish().expect("finish");
+    assert!(done.backfill.is_none(), "nothing in a backfill run");
     assert_eq!(done.late_items.get(&common::state_id()), Some(&1));
+    assert_eq!(states(&done.dir), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
+}
+
+#[test]
+fn a_recovered_run_reads_the_state_a_late_put_set() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, _) = three_puts(root.path(), 20);
+    let dir = w.dir().clone();
+    drop(w);
+    let done = RunWriter::recover(root.path(), dir.id(), &options(100, 64)).expect("recover");
+    assert!(done.backfill.is_none());
+    assert_eq!(states(&dir), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
 }
 
 #[test]
@@ -238,5 +265,23 @@ fn with_the_log_written_every_final_item_is_durable() {
     w.tick().expect("tick");
     let t = live.snapshot().tracks[&track_id()].clone();
     assert_eq!((t.durable_items(), t.stable_items()), (3, 3));
+    w.finish().expect("finish");
+}
+
+#[test]
+fn a_backfill_runs_open_items_are_sealed_by_the_byte_cap() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = options(4096, 0);
+    o.chunk_bytes = 1024;
+    let mut w = writer(root.path(), 21, o);
+    let live = w.live();
+    w.push(1, Tick(1_000_000), Tick(1_000_000), 0, b"x").expect("push");
+    for i in 0..3000i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[0u8; 256]).expect("a late item");
+    }
+    let snap = live.snapshot();
+    let b = &snap.backfill.as_deref().expect("a backfill run").tracks[&track_id()];
+    // sealed four at a time by the cap of 1024 bytes: fewer than four left open
+    assert!(b.len() == 3000 && b.sealed_items() > 2996, "sealed {} of {}", b.sealed_items(), b.len());
     w.finish().expect("finish");
 }

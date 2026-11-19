@@ -290,15 +290,11 @@ impl RunFollower {
             let id = track_def_id(def);
             let number = def.number.0;
             let followed = self.tracks.get(&id);
-            // a state track's items are puts, in no chunk: they show as open, and are final; a logged item's ordinal is
-            // provisional, as the follower knows no window
-            let (open, final_open) = match state_items(&self.described, &self.records, &self.lost_states, id) {
-                Some(items) => {
-                    let open = state_part(items).0;
-                    let n = open.len();
-                    (Arc::new(open), n)
-                }
-                None => (self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)), 0),
+            // a state track's items are puts, in no chunk: they show as open, read by tick and never stable; a logged
+            // item's ordinal is provisional, as the follower knows no window
+            let open = match state_items(&self.described, &self.records, &self.lost_states, id) {
+                Some(items) => Arc::new(state_part(items).0),
+                None => self.log.open(number, kind).map_or_else(|| Arc::clone(&self.empty), |(_, o)| Arc::new(o)),
             };
             let snap = TrackSnapshot::followed(
                 id,
@@ -306,7 +302,6 @@ impl RunFollower {
                 self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
                 followed.map_or_else(|| ChunkList::new(self.verdicts.track(self.run, id)), |t| t.sealed.clone()),
                 open,
-                final_open,
                 followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
             );
             tracks.insert(id, snap);
@@ -315,7 +310,7 @@ impl RunFollower {
         for (id, t) in &self.tracks {
             tracks
                 .entry(*id)
-                .or_insert_with(|| TrackSnapshot::followed(*id, t.number, None, t.sealed.clone(), Arc::clone(&self.empty), 0, t.version));
+                .or_insert_with(|| TrackSnapshot::followed(*id, t.number, None, t.sealed.clone(), Arc::clone(&self.empty), t.version));
         }
         RunSnapshot { run: self.run, tracks, backfill: None }
     }

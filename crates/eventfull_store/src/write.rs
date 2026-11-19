@@ -155,6 +155,10 @@ pub struct EventsOptions {
     /// run. 0 is a producer's promise of order, as a capture stamped by one clock in one task makes: every item is
     /// final at once, so a reader of [TrackSnapshot::stable_items](crate::TrackSnapshot::stable_items) lags it by
     /// none.
+    ///
+    /// An item out of order is inserted among the open items, up to chunk + W of them. At W = 4096 with items up to
+    /// 2048 places out of order a push takes about 2 µs more than at W = 64 (store-live bench): a large window suits
+    /// tracks below a few hundred thousand items a second.
     pub window: Option<u32>,
 }
 

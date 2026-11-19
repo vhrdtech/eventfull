@@ -21,7 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - An item starting before the newest final item is late, though its chunk is open: W places, not a chunk (CORE-85).
-- A state track's put before its newest is late: it goes to the backfill run (CORE-85).
+- A state track's put before its newest stays in the run and is counted late (CORE-85).
 
 ### Fixed
 

@@ -388,13 +388,15 @@ the note says so.
 - ✅ **CORE-85 final-items**: an events track's reorder window W is set per track (`EventsOptions::window`, the run's
   `RunOptions::window` by default, 64). An open item is final once W later items exist, at once when W is 0; an item
   starting before the newest final one goes to the backfill run, one at or after it goes in after every item with
-  its start, so a final item never moves; a state track's put before its newest is late too. W is at most
-  `REORDER_WINDOW_MAX` (4096). `TrackSnapshot::stable_items()` counts the sealed and final open items, stable in the
+  its start, so a final item never moves. W is at most `REORDER_WINDOW_MAX` (4096); a backfill run's track seals by
+  count and bytes past W like any other. A state track is read by tick and has no stable items; a put before its
+  newest stays in the run and is counted late. `TrackSnapshot::stable_items()` counts the sealed and final open items, stable in the
   writer's process; `durable_items()` those also in the files (live log records written), which a crash keeps. A
   follower's are the sealed ones (and a state track's), a backfill run's open items are never final. Late items are
   counted per track (`late_items()`, `RunFinished::late_items`), in memory only (`events.rs`, `live.rs`;
   `tests/it/window.rs`: stable prefixes nest under random interleavings, the late boundary, state tracks, the
-  largest window, a follower, a crash with a record waiting; `tests/it/live.rs`: a naive model at every step).
+  largest window, a backfill run's byte cap, a follower, a crash with a record waiting; `live.rs` unit test: the
+  durable count across the log's switch-off; `tests/it/live.rs`: a naive model at every step).
   Relations design: tpm `prj/P2555-eventfull/design/relations-format.md` (*The stable prefix*).
 - ✅ **CORE-73 provisional-item-names**: an item gets an `ItemRef` only once its chunk is sealed; one still open,
   in a run or its backfill run, gets a `ProvisionalItem` (`item_name.rs`). `TimelineItem::name` and the join's
