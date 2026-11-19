@@ -1046,18 +1046,20 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
   them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a row's 3.6 ms of shapes.
   `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a row (`gpu-rows`).
-- 🐛 **TL-70 point-columns-vanish**: an envelope column a point long can vanish. The painter widens a short column
-  to a point, but egui pulls a segment's ends in a quarter pixel and rounds them to pixel centres; a point long
-  segment can round to no length, and egui draws nothing for it. A flat stretch shows only its mean line there
-  (`frame4_cursor_h_light`, `frame4_off_range_h_light`). The painter keeps that picture until it is decided
-  (`series::quad`).
+- ✅ **TL-70 point-columns-vanish**: fixed. An envelope column a point long could vanish: the painter widens a
+  short column to a point, but egui pulls a segment's ends in a quarter pixel and rounds them to pixel centres, so a
+  point long segment could round to no length, which egui draws as nothing. A flat stretch showed only its mean
+  line (`frame4_cursor_h_light`, `frame4_off_range_h_light`). Such a column now fills its one pixel on every way of
+  drawing the band (`series::Band`): the quad covers the pixel, the strip keeps the column's direction so its caps
+  cover it, and the per-column segment path draws the pixel as a mesh, since egui turns a rect that thin back into
+  a segment (`series::tests::every_column_covers_a_pixel`).
 - ✅ **TL-71 series-envelope-mesh**: a series row's envelope band is one egui mesh (`series::Band`): a quad a
   column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
   egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
   options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)
-  keep a line segment a column. The picture is the segments' pixel for pixel: every series snapshot at 1, 1.5 and
+  keep a line segment a column. The picture is the segments' pixel for pixel, but for TL-70's one-pixel columns: every series snapshot at 1, 1.5 and
   2 pixels a point, both orientations (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`); the strips are
-  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3 (`series::tests`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
+  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3, those columns aside (`series::tests`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
   8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
   `series-row` times whole frames since: layout, painting and tessellation take at most 1.55 ms a row against its
   3 ms budget (10 h at 48 kHz, whole run, vertical overlay: 0.49 + 0.22 + 0.34 ms).
