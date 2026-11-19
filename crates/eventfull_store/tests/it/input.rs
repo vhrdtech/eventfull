@@ -76,7 +76,6 @@ fn source_hash(dir: &eventfull_store::RunDir, track: TrackId, first: u64, end: u
 fn hash_of(cp: &InputCheckpoint) -> [u8; 32] {
     match cp.hash {
         RangeHashed::Folded { hash, .. } => hash,
-        RangeHashed::NotFolded { why } => panic!("no hash: {why:?} in {cp:?}"),
         RangeHashed::Unknown(_) => panic!("a hash of a later kind in {cp:?}"),
     }
 }

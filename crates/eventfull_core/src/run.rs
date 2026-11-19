@@ -118,12 +118,9 @@ pub enum RangeHashed {
     /// seal (what their index entries state too), a statement that only a verify read proves; `read` chunks read and
     /// hashed. The store's writer folds stated units only: `read` is 0.
     Folded { hash: [u8; 32], stated: u64, read: u64 },
-    /// No hash: a fold over a finished source piece met what it can't vouch for. The store's writer, whose fold reads
-    /// no file, never writes it.
-    NotFolded { why: Unfolded },
 }
 
-/// Why a checkpoint's range has no hash.
+/// Why a source's pieces don't fold over a range.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum Unfolded {
     /// Bytes of the source's pieces walked without their index that no block explains: chunks of the range may be lost.

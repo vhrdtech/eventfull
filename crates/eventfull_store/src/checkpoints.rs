@@ -84,8 +84,6 @@ pub enum Unchecked {
     /// Lineage items in this stretch of the lineage track (by ordinal) don't read: the range's checkpoints may be
     /// among them.
     LineageDamaged { items: core::ops::Range<u64> },
-    /// The checkpoint has no hash, and why: its writer met what it couldn't vouch for.
-    NotFolded(Unfolded),
     /// The checkpoint's hash is of a kind this build doesn't know.
     OtherHash,
 }
@@ -215,7 +213,6 @@ fn walk(
         if c.end > c.first {
             let check = match c.hash {
                 RangeHashed::Folded { hash, .. } => source(c, TrackHash(hash))?,
-                RangeHashed::NotFolded { why } => SpanCheck::Unchecked(Unchecked::NotFolded(why)),
                 RangeHashed::Unknown(_) => SpanCheck::Unchecked(Unchecked::OtherHash),
             };
             spans.push(verdict(c.first, c.end, check));
@@ -548,8 +545,8 @@ mod tests {
     }
 
     /// Ranges between checkpoints are not read, ranges before the first one lost with the run's head pieces are
-    /// lineage gone, ranges across lineage items that don't read are lineage damaged, a checkpoint without a hash
-    /// says why, and late items among a tail read before make it stale.
+    /// lineage gone, ranges across lineage items that don't read are lineage damaged, and late items among a tail
+    /// read before make it stale.
     #[test]
     fn a_walk_names_every_range_from_0_and_the_stale_reads() {
         let folded = RangeHashed::Folded { hash: [2; 32], stated: 1, read: 0 };
@@ -557,7 +554,7 @@ mod tests {
         let cps = [
             (0, checkpoint(0, 16, folded, Some(tail), 0)),
             (1, checkpoint(16, 32, folded, None, 2)),
-            (2, checkpoint(48, 64, RangeHashed::NotFolded { why: Unfolded::Skipped { bytes: 3 } }, None, 0)),
+            (2, checkpoint(48, 64, folded, None, 0)),
             (3, checkpoint(64, 64, folded, None, 0)),
         ];
         let (spans, stale) = walked(&cps, false, &[]);
@@ -567,7 +564,7 @@ mod tests {
                 (0, 16, SpanCheck::StatedEqual),
                 (16, 32, SpanCheck::StatedEqual),
                 (32, 48, unchecked(Unchecked::NotRead)),
-                (48, 64, unchecked(Unchecked::NotFolded(Unfolded::Skipped { bytes: 3 }))),
+                (48, 64, SpanCheck::StatedEqual),
             ],
             "an empty checkpoint names no range"
         );

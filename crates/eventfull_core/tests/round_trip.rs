@@ -236,14 +236,6 @@ fn input_checkpoints() {
     c.late = 3;
     c.at_finish = true;
     rt(&c);
-    for why in [
-        Unfolded::Skipped { bytes: 9 },
-        Unfolded::Headless { pieces: 1 },
-        Unfolded::Unreadable,
-    ] {
-        c.hash = RangeHashed::NotFolded { why };
-        rt(&c);
-    }
     rt(&LineageOff { run: run(2), track: TrackId(9) });
 }
 

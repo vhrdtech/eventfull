@@ -476,8 +476,8 @@ the note says so.
   `checkpoint_chunks` source chunks (64, at least `CHECKPOINT_ITEMS_MIN` items), after `checkpoint_interval` of the
   writer's clock (10 s), and at the finish (`at_finish`). A checkpoint states what was read, never what output was
   derived from: whole chunks `first..end`, their hash (`RangeHashed::Folded` with the chunks stated by the source's
-  index and read, or `NotFolded` and why for a finished piece that can't vouch for them), the tail read past them,
-  the late items found and the source's own late count. Off, the run notes `LineageOff` when it opens an input.
+  writer at seal), the tail read past them, the late items found and the source's own late count. Off, the run notes
+  `LineageOff` when it opens an input.
   `run_lineage` reads it back: per reader how far it is covered and whether reads after are known
   (`ReadsAfter::Unknown` after a crash). Code: `crates/eventfull_store/src/input.rs`, `write.rs`
   (`Core::write_checkpoints`). Tested: `tests/it/input.rs`, `input::tests`. The fold reopens the source's piece:
