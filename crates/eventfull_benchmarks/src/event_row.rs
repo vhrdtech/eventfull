@@ -26,6 +26,8 @@ const EVENTS_DEFAULT: usize = 120_000_000;
 const ROW_PX: f64 = 2000.0;
 /// The frame budget of a layout, in milliseconds.
 const BUDGET_MS: f64 = 2.0;
+/// Fresh readers a case's cold frame is timed on: the first layout after opening the run, nothing parsed yet.
+const COLD_FRAMES: usize = 5;
 /// The windows timed, by the items they hold per point of the row: single items, merged items, a leaf block of 2048
 /// items a point and the summaries above it.
 const ITEMS_PER_PX: [f64; 7] = [1.0, 10.0, 100.0, 500.0, 2000.0, 5000.0, 50_000.0];
@@ -52,8 +54,8 @@ pub fn run(events: Option<usize>) -> Res<()> {
     let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
     let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
-    let mut worst: f64 = 0.0;
-    println!("items/pt      window      items  store | horizontal A B C | vertical A B C");
+    let (mut worst, mut worst_cold): (f64, f64) = (0.0, 0.0);
+    println!("items/pt      window      items  store | horizontal A B C | vertical A B C | cold horizontal A");
     for per_px in ITEMS_PER_PX {
         let want = per_px * ROW_PX;
         if want > run.len() as f64 {
@@ -98,8 +100,35 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 line.push_str(&format!("  {median:.3}/{slowest:.3} {}{cut}", row.segments_read));
             }
         }
+        // cold: the first frame on a reader just opened, the histogram glyph across
+        let mut cold = Vec::with_capacity(COLD_FRAMES);
+        for _ in 0..COLD_FRAMES {
+            let reader = run.reopen()?;
+            let fresh = reader.event_reads(run.track())?;
+            let input = EventRowInput {
+                axis: &axis,
+                clock,
+                orientation: Orientation::Horizontal,
+                across_px: 40.0,
+                flags: &flags,
+                glyph: GroupGlyph::Histogram,
+                labels: true,
+                width: &width,
+                line_px: 14.0,
+                look: &look,
+            };
+            let t = Instant::now();
+            std::hint::black_box(layout(&fresh, &input).ok());
+            cold.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        cold.sort_by(f64::total_cmp);
+        let (median, slowest) = (cold.get(cold.len() / 2).copied().unwrap_or_default(), cold.last().copied().unwrap_or_default());
+        worst_cold = worst_cold.max(median);
+        line.push_str(&format!(" | {median:.3}/{slowest:.3}"));
         println!("{line}");
     }
-    println!("worst median {worst:.3} ms against a budget of {BUDGET_MS} ms");
+    println!(
+        "worst median {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first frame on a new reader, worst median {worst_cold:.3} ms"
+    );
     Ok(())
 }

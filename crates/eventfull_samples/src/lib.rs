@@ -108,6 +108,7 @@ pub struct EventsRun {
     track: TrackId,
     clock: Clock,
     items: u64,
+    chain: std::path::PathBuf,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -115,6 +116,11 @@ impl EventsRun {
     /// The track's reads.
     pub fn reads(&self) -> Result<EventReads<'_>, StoreError> {
         self.reader.event_reads(self.track)
+    }
+
+    /// A new reader of the run, nothing read yet: what a frame after opening the run reads through, cold.
+    pub fn reopen(&self) -> Result<ChainReader<PieceFiles>, StoreError> {
+        ChainReader::open_dir(&self.chain, ReadMode::Prefix)
     }
 
     /// The track's clock.
@@ -223,10 +229,11 @@ fn write_events(dir: &std::path::Path, clock: &Clock, label: &str, items: impl I
 
 /// The events run in folder `dir`, opened read-only; `keep` is deleted with it.
 fn open_events(dir: &std::path::Path, clock: Clock, keep: Option<tempfile::TempDir>) -> Result<EventsRun, SampleError> {
-    let reader = ChainReader::open_dir(&cache::run_dir(dir)?.events(), ReadMode::Prefix)?;
+    let chain = cache::run_dir(dir)?.events();
+    let reader = ChainReader::open_dir(&chain, ReadMode::Prefix)?;
     let track = reader.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
     let items = reader.event_reads(track)?.len();
-    Ok(EventsRun { reader, track, clock, items, _dir: keep })
+    Ok(EventsRun { reader, track, clock, items, chain, _dir: keep })
 }
 
 /// An events run of `items` streamed into a scratch folder in the system's temporary folder, deleted with the run:
