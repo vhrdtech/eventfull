@@ -7,7 +7,7 @@ use eventfull_datagen::series::Stretch;
 use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, stretches_run};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::series::{
-    self, Channels, NODES_PER_PX_MAX, RAW_SAMPLES_PER_PX_MAX, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange, round_up,
+    self, Channels, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, Round, SeriesRow, SeriesRowInput, SeriesTrack, ValueRange, round_up,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -330,5 +330,67 @@ fn a_pan_never_changes_an_envelope_in_view() {
                 assert_eq!((x.0, x.2, x.3, x.4), (y.0, y.2, y.3, y.4), "{at}: at {}", y.1);
             }
         }
+    }
+}
+
+/// [eventfull_samples::series::non_finite_run]: a sine with NaN and infinities among its samples.
+fn floats() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = eventfull_samples::series::non_finite_run().expect("a run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
+        (run, track)
+    })
+}
+
+/// The samples of `r`'s marks of each kind, where they were read one by one.
+fn marked(r: &SeriesRow, off: Off) -> Option<u64> {
+    r.marks.iter().filter(|m| m.off == off).map(|m| m.count).sum()
+}
+
+/// NaN and infinite samples stay out of envelopes, lines and the value range, and are counted and marked at the
+/// lane's edge: zoomed out and zoomed in.
+#[test]
+fn non_finite_samples_are_counted_and_marked() {
+    let f = floats();
+    let r = row(f, &axis(f.0.clock(), 0.0, 20.0, 200.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(tick_texts(&r), [["2 V", "0", "\u{2212}2"]], "the range of the finite samples");
+    assert!(r.level.is_some(), "zoomed out reads summaries");
+    for c in r.envelopes.iter().flat_map(|e| &e.columns) {
+        assert!(c.min.is_finite() && c.max.is_finite() && c.mean.is_finite(), "{c:?}");
+    }
+    assert_eq!(marked(&r, Off::NotANumber), Some(1003));
+    assert_eq!(marked(&r, Off::Above), Some(1));
+    assert_eq!(marked(&r, Off::Below), Some(2));
+    let nan = r.marks.iter().filter(|m| m.off == Off::NotANumber).collect::<Vec<_>>();
+    assert_eq!(nan.len(), 2, "one mark per run of columns: {nan:?}");
+    let px = |s: f64| s / 20.0 * 200.0;
+    assert!(
+        nan.iter()
+            .any(|m| m.along0 >= px(15.0) - 1.0 && m.along1 <= px(16.0) + 1.0 && m.along1 - m.along0 > 8.0),
+        "{nan:?}"
+    );
+    let around = |s: f64| {
+        r.envelopes
+            .iter()
+            .filter(|e| e.columns.first().is_some_and(|c| c.along < px(s)) && e.columns.last().is_some_and(|c| c.along > px(s)))
+            .count()
+    };
+    assert_eq!(around(15.5), 0, "no envelope runs through a second of NaN");
+    let zoomed = row(f, &axis(f.0.clock(), 4.99, 0.02, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(zoomed.level, None);
+    assert_eq!(zoomed.traces.len(), 2, "the line breaks at the NaN");
+    assert!(zoomed.traces.iter().flat_map(|t| &t.points).all(|p| p.value.is_finite()));
+    assert_eq!(marked(&zoomed, Off::NotANumber), Some(3));
+    assert_eq!(zoomed.marks.len(), 1);
+    let texts = |r: &SeriesRow, off: Off| r.marks.iter().filter(|m| m.off == off).map(|m| m.texts.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&zoomed, Off::NotANumber), [["3 NaN", "3"]]);
+    assert_eq!(texts(&r, Off::Above), [["1 over", "1"]]);
+    assert_eq!(texts(&r, Off::Below), [["2 under", "2"]]);
+    assert!(texts(&r, Off::NotANumber).contains(&vec!["1\u{202f}000 NaN".to_owned(), "1\u{202f}000".to_owned()]));
+    let lane = r.lanes.first().expect("a lane");
+    for m in &r.marks {
+        let edge = if m.off == Off::Above { lane.across0 } else { lane.across1 };
+        assert_eq!(m.across, edge, "over at the top edge, under and NaN at the bottom: {m:?}");
     }
 }

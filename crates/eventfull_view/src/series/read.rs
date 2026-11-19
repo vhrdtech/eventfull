@@ -9,7 +9,7 @@ use eventfull_store::{ChainReader, PieceSources, StoreError};
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
-use super::{Column, TracePoint};
+use super::{Column, Off, TracePoint};
 
 /// A stretch's samples inside the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +69,18 @@ struct Acc {
     max: f64,
     sum: f64,
     n: f64,
+    /// Samples left out, by [Off] as an index.
+    off: [u64; 3],
 }
 
 impl Acc {
-    const EMPTY: Acc = Acc { min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0, n: 0.0 };
+    const EMPTY: Acc = Acc {
+        min: f64::INFINITY,
+        max: f64::NEG_INFINITY,
+        sum: 0.0,
+        n: 0.0,
+        off: [0; 3],
+    };
 
     fn add(&mut self, (min, max, sum, n): (f64, f64, f64, f64)) {
         self.min = self.min.min(min);
@@ -80,6 +88,56 @@ impl Acc {
         self.sum += sum;
         self.n += n;
     }
+
+    /// Adds a sample as read: a number to the statistics, anything else to the samples left out.
+    fn sample(&mut self, x: f64) {
+        if x.is_finite() {
+            self.min = self.min.min(x);
+            self.max = self.max.max(x);
+            self.sum += x;
+            self.n += 1.0;
+        } else {
+            *self.off.get_mut(off_of(x) as usize).expect("an index of Off") += 1;
+        }
+    }
+}
+
+/// Where a sample that is not a finite number is marked.
+fn off_of(x: f64) -> Off {
+    if x.is_nan() {
+        Off::NotANumber
+    } else if x > 0.0 {
+        Off::Above
+    } else {
+        Off::Below
+    }
+}
+
+/// A run of one channel's samples of one kind left out of its columns or line, along the row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OffRun {
+    pub off: Off,
+    pub along0: f64,
+    pub along1: f64,
+    /// How many, where read one by one.
+    pub count: Option<u64>,
+    /// The column or sample that extends it.
+    next: u64,
+}
+
+/// Adds `count` samples of kind `off` at `along`, in column or sample `k`, to `runs`: to the last run of that kind
+/// where `k` follows it, else as a run of its own. Runs of the three kinds interleave, so the last of a kind is among
+/// the last three.
+fn mark(runs: &mut Vec<OffRun>, (off, count): (Off, Option<u64>), along: f64, k: u64) {
+    if let Some(r) = runs.iter_mut().rev().take(3).find(|r| r.off == off)
+        && r.next == k
+    {
+        r.along1 = along;
+        r.next = k + 1;
+        r.count = r.count.zip(count).map(|(a, b)| a + b);
+        return;
+    }
+    runs.push(OffRun { off, along0: along, along1: along, count, next: k + 1 });
 }
 
 /// A stretch's samples in columns of `per` samples each, numbered from its sample `origin`: column `j` holds the
@@ -138,6 +196,8 @@ pub(super) struct Columns<'a> {
     acc: Vec<Acc>,
     /// Per channel, its runs of columns.
     pub runs: Vec<Vec<Vec<Column>>>,
+    /// Per channel, its samples left out.
+    pub marks: Vec<Vec<OffRun>>,
 }
 
 impl<'a> Columns<'a> {
@@ -150,6 +210,7 @@ impl<'a> Columns<'a> {
             at: None,
             acc: vec![Acc::EMPTY; channels],
             runs: vec![vec![Vec::new()]; channels],
+            marks: vec![Vec::new(); channels],
         }
     }
 
@@ -178,28 +239,31 @@ impl<'a> Columns<'a> {
     }
 
     /// Adds raw samples from sample `first` on, `channels` values each, times `scale`. Each column's samples are
-    /// folded at once.
+    /// folded at once; NaN and infinite samples are left out and counted.
     pub fn add_samples(&mut self, first: u64, block: &[f64], channels: usize, scale: f64) {
         let ch = channels.max(1);
         let m = block.len() / ch;
-        let mut acc = vec![(f64::INFINITY, f64::NEG_INFINITY, 0.0); ch];
+        let mut acc = vec![Acc::EMPTY; ch];
         let mut i = 0;
         while i < m {
             let index = first + i as u64;
             let j = self.grid.of(index);
             let next = self.grid.start(j + 1);
             let e = usize::try_from(next - first).map_or(m, |e| e.min(m)).max(i + 1);
-            acc.fill((f64::INFINITY, f64::NEG_INFINITY, 0.0));
+            acc.fill(Acc::EMPTY);
             for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
                 for (s, &x) in acc.iter_mut().zip(sample) {
-                    *s = (s.0.min(x), s.1.max(x), s.2 + x);
+                    s.sample(x);
                 }
             }
-            #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
-            let n = (e - i) as f64;
             self.enter(j, (index, first + e as u64 - 1));
-            for ((mn, mx, sum), a) in acc.iter().zip(&mut self.acc) {
-                a.add((mn * scale, mx * scale, sum * scale, n));
+            for (s, a) in acc.iter().zip(&mut self.acc) {
+                if s.n > 0.0 {
+                    a.add((s.min * scale, s.max * scale, s.sum * scale, s.n));
+                }
+                for (o, n) in a.off.iter_mut().zip(s.off) {
+                    *o += n;
+                }
             }
             i = e;
         }
@@ -217,17 +281,26 @@ impl<'a> Columns<'a> {
     }
 
     fn flush(&mut self) {
-        let Some((_, first, last)) = self.at else { return };
+        let Some((j, first, last)) = self.at else { return };
         let place = match ((self.along)(first), (self.along)(last)) {
             (Some(a), Some(b)) => Some((a + b) / 2.0).filter(|x| *x >= 0.0 && *x <= self.len_px),
             _ => None,
         };
-        for (a, runs) in self.acc.iter_mut().zip(&mut self.runs) {
-            if let Some(along) = place
-                && a.n > 0.0
-                && let Some(r) = runs.last_mut()
-            {
-                r.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
+        for ((a, runs), marks) in self.acc.iter_mut().zip(&mut self.runs).zip(&mut self.marks) {
+            if let Some(along) = place {
+                if a.n > 0.0
+                    && let Some(r) = runs.last_mut()
+                {
+                    r.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
+                } else if runs.last().is_some_and(|r| !r.is_empty()) {
+                    // a column of no number breaks the channel's line
+                    runs.push(Vec::new());
+                }
+                for (off, n) in Off::ALL.into_iter().zip(a.off) {
+                    if n > 0 {
+                        mark(marks, (off, Some(n)), along, j);
+                    }
+                }
             }
             *a = Acc::EMPTY;
         }
@@ -267,14 +340,16 @@ pub(super) fn samples<P: PieceSources>(
 }
 
 /// Raw sample runs as points per channel, `scale` making a count a value, `along` placing a sample by its index; a
-/// run that does not follow the one before starts a new trace.
+/// run that does not follow the one before starts a new trace. A sample that is not a finite number breaks its
+/// channel's trace and is marked instead.
 pub(super) fn points(
     runs: &[(u64, Vec<f64>)],
     channels: usize,
     scale: f64,
     along: &dyn Fn(u64) -> Option<(f64, i64)>,
-) -> Vec<Vec<Vec<TracePoint>>> {
+) -> (Vec<Vec<Vec<TracePoint>>>, Vec<Vec<OffRun>>) {
     let mut out: Vec<Vec<Vec<TracePoint>>> = vec![Vec::new(); channels];
+    let mut marks: Vec<Vec<OffRun>> = vec![Vec::new(); channels];
     let mut next = None;
     for (first, values) in runs {
         if next != Some(*first) {
@@ -285,8 +360,13 @@ pub(super) fn points(
         let mut index = *first;
         for sample in values.chunks_exact(channels.max(1)) {
             if let Some((a, tick)) = along(index) {
-                for (c, v) in sample.iter().enumerate() {
-                    if let Some(t) = out.get_mut(c).and_then(|o| o.last_mut()) {
+                for ((&v, o), m) in sample.iter().zip(&mut out).zip(&mut marks) {
+                    if !v.is_finite() {
+                        mark(m, (off_of(v), Some(1)), a, index);
+                        if o.last().is_some_and(|t| !t.is_empty()) {
+                            o.push(Vec::new());
+                        }
+                    } else if let Some(t) = o.last_mut() {
                         t.push(TracePoint { along: a, value: v * scale, index, tick });
                     }
                 }
@@ -298,7 +378,7 @@ pub(super) fn points(
     for o in &mut out {
         o.retain(|t| !t.is_empty());
     }
-    out
+    (out, marks)
 }
 
 /// Index of the last sample of `s`: a stretch of a timeline holds one at least.
@@ -343,9 +423,19 @@ impl Pieces {
     }
 }
 
+/// Whether every statistic of `n` is a finite number: the store leaves NaN out of a node's minimum and maximum
+/// but not its sum, and keeps infinities.
+fn finite(n: &SummaryNode) -> bool {
+    n.node
+        .channels
+        .iter()
+        .all(|c| c.min[0].as_f64().is_finite() && c.max[0].as_f64().is_finite() && c.sum[0].is_finite())
+}
+
 /// The pieces of samples `range` of the stretch holding samples `stretch`, from summary level `levels[at]` down
 /// (`levels` ascending): a node reaching past the stretch holds samples of another, maybe on a common scale, so its
-/// part in the stretch comes from the level below, and from raw samples under level 0. Returns the nodes read.
+/// part in the stretch comes from the level below, and from raw samples under level 0; so does a node over samples
+/// that are not finite numbers. Returns the nodes read.
 pub(super) fn pieces<P: PieceSources>(
     chain: &ChainReader<P>,
     track: TrackId,
@@ -363,11 +453,17 @@ pub(super) fn pieces<P: PieceSources>(
     out.raw.extend(read.uncovered);
     for n in read.nodes {
         let end = n.first_item + n.items;
-        if n.first_item >= stretch.start && end <= stretch.end {
+        let inside = n.first_item >= stretch.start && end <= stretch.end;
+        if inside && finite(&n) {
             out.nodes.push(n);
             continue;
         }
-        let part = n.first_item.max(range.start).max(stretch.start)..end.min(range.end).min(stretch.end);
+        // a node over NaN or an infinity is read whole from below: its samples are counted one by one
+        let part = if inside {
+            n.first_item..end
+        } else {
+            n.first_item.max(range.start).max(stretch.start)..end.min(range.end).min(stretch.end)
+        };
         if part.is_empty() {
             continue;
         }

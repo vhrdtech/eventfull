@@ -10,7 +10,7 @@ use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{DimensionOwned, Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape::{DimensionOwned, Element, Sample, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::{SampleError, ns_clock, record};
@@ -51,9 +51,15 @@ impl SeriesRun {
     }
 }
 
-fn def(label: &str, clock: u32, channels: usize, period: Ratio64, scale: Magnitude) -> Result<TrackDefOwned, SampleError> {
+fn def(
+    label: &str,
+    clock: u32,
+    (channels, element): (usize, Element),
+    period: Ratio64,
+    scale: Magnitude,
+) -> Result<TrackDefOwned, SampleError> {
     let channels = u16::try_from(channels).map_err(|_| SampleError::Shape { channels })?;
-    let shape = SampleShape::new(Element::I16, u32::from(channels));
+    let shape = SampleShape::new(element, u32::from(channels));
     Ok(TrackDefOwned {
         number: UNib32(1),
         key: ww_tape::track_key(0x5a3e, &[ww_tape::Segment::Name(label)]),
@@ -73,7 +79,7 @@ fn def(label: &str, clock: u32, channels: usize, period: Ratio64, scale: Magnitu
             scale,
             summaries: Some(SeriesSummarySpec {
                 base_shift: BASE_SHIFT,
-                stats: SeriesStats::all(Element::I16),
+                stats: SeriesStats::all(element),
                 clip: None,
             }),
             media: None,
@@ -95,12 +101,12 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 
 /// A finished run of the series track `label` on `clock`, `channels` per sample at `rate_hz`, from the blocks `fill`
 /// gives in order: a block starting a new stretch (its start in seconds and its scale given) follows a restart.
-fn series_run(
+fn series_run<T: Sample + Send + 'static>(
     dir: tempfile::TempDir,
     clock: Clock,
     label: &str,
     (channels, rate_hz): (usize, u32),
-    mut fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[i16]) -> Result<(), SampleError>) -> Result<(), SampleError>,
+    mut fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<SeriesRun, SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
     let (n, d) = clock.ticks_per_second().parts();
@@ -110,11 +116,11 @@ fn series_run(
     let mut track_def = None;
     let mut writer = None;
     let mut started = false;
-    let mut push = |stretch: Option<(f64, (u32, u32))>, counts: &[i16]| -> Result<(), SampleError> {
+    let mut push = |stretch: Option<(f64, (u32, u32))>, counts: &[T]| -> Result<(), SampleError> {
         if let Some((start_s, per_count)) = stretch {
             match writer.as_mut() {
                 None => {
-                    let d = def(label, number, channels, period, magnitude(per_count))?;
+                    let d = def(label, number, (channels, T::ELEMENT), period, magnitude(per_count))?;
                     writer = Some(w.add_series_track(&d, tick_of(&clock, start_s), None, SeriesChain::Own)?);
                     track_def = Some(d);
                 }
@@ -151,6 +157,34 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
         }
         Ok(())
     })
+}
+
+/// A finished run of one stretch of `values` from 0 s on `clock`, `channels` per sample at `rate_hz`, each value
+/// worth itself: f32 samples, NaN and infinities kept as written.
+pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[f32]) -> Result<SeriesRun, SampleError> {
+    series_run(tempfile::tempdir()?, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
+}
+
+/// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it
+/// and a whole second of NaN from 15 s, as sample ranges.
+pub const NON_FINITE_AT: [(std::ops::Range<usize>, f32); 4] = [
+    (5000..5003, f32::NAN),
+    (9000..9001, f32::INFINITY),
+    (9001..9003, f32::NEG_INFINITY),
+    (15_000..16_000, f32::NAN),
+];
+
+/// 20 s of a 1.9 V sine at 1 kHz on the nanosecond clock as `v`, with NaN and infinities among its samples where
+/// [NON_FINITE_AT] says.
+pub fn non_finite_run() -> Result<SeriesRun, SampleError> {
+    #[expect(clippy::cast_precision_loss, reason = "a sample index, under 2^24")]
+    let mut v: Vec<f32> = (0..20_000).map(|i| 1.9 * (i as f32 * 0.01).sin()).collect();
+    for (r, x) in NON_FINITE_AT {
+        if let Some(part) = v.get_mut(r) {
+            part.fill(x);
+        }
+    }
+    floats_run(ns_clock()?, "v", 1, 1000, &v)
 }
 
 /// Frame 4's phase currents of `seed` as `phase.current`, three channels at 48 kHz with a restart.

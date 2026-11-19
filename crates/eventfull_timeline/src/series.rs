@@ -3,11 +3,12 @@
 //! The layout answers along the axis and across the row; [Frame] turns both into screen points by [Orientation]. An
 //! envelope is a band of min-max strokes a point wide with its mean as a line; zoomed in, a line through the samples
 //! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; a
-//! rescaled stretch is named by a pill. The value axis is painted in the row's head ([paint_value_axis]).
+//! rescaled stretch is named by a pill. Samples a lane cannot draw (NaN, infinities) are a bar inside its edge with
+//! their count. The value axis is painted in the row's head ([paint_value_axis]).
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 use eventfull_view::Orientation;
-use eventfull_view::series::{Envelope, SeriesRow, Trace, ValueMap};
+use eventfull_view::series::{EdgeMark, Envelope, Off, SeriesRow, Trace, ValueMap};
 
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Theme};
@@ -32,6 +33,11 @@ const VALUE_TICK_PX: f32 = 3.0;
 const VALUE_TEXT_GAP_PX: f32 = 2.0;
 /// Room "no data" needs beyond its text to be drawn in a gap, in points.
 const NO_DATA_ROOM_PX: f32 = 12.0;
+/// An edge mark's bar: its thickness inward from the lane's edge and its least length, in points.
+const EDGE_MARK_PX: f32 = 3.0;
+const EDGE_MARK_MIN_PX: f64 = 3.0;
+/// Between an edge mark's bar and its text, and between its text and the next mark, in points.
+const EDGE_TEXT_GAP_PX: f32 = 2.0;
 
 /// The colour of channel `c`.
 fn colour(theme: &Theme, c: usize) -> Color32 {
@@ -53,6 +59,16 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     }
     for t in &row.traces {
         trace(&painter, &f, theme, t, row.dots);
+    }
+    for (i, m) in row.marks.iter().enumerate() {
+        // its text reaches to the next mark on the same edge, or the row's end
+        let next = row
+            .marks
+            .iter()
+            .skip(i + 1)
+            .find(|n| n.lane == m.lane && n.across == m.across)
+            .map_or(f.len(), |n| n.along0);
+        edge_mark(&painter, &f, theme, row, m, next);
     }
     let thick = f.thick();
     for c in &row.cuts {
@@ -109,6 +125,45 @@ fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
     } else {
         painter.add(Shape::line(pts, Stroke::new(LINE_PX, c)));
     }
+}
+
+/// Samples a lane cannot draw: a bar inward from its edge, warn for values past the range and error for NaN, and
+/// the longest of its texts that fits before `next` along and in the lane across.
+fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &EdgeMark, next: f64) {
+    let Some(lane) = row.lanes.get(m.lane) else { return };
+    let inward: f32 = if m.across <= (lane.across0 + lane.across1) / 2.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let colour = match m.off {
+        Off::NotANumber => theme.colors.error,
+        Off::Above | Off::Below => theme.colors.warn,
+    };
+    let middle = (m.along0 + m.along1) / 2.0;
+    let half = ((m.along1 - m.along0) / 2.0).max(EDGE_MARK_MIN_PX / 2.0);
+    let (a0, a1) = (middle - half, middle + half);
+    let edge = m.across as f32;
+    let inner = edge + inward * EDGE_MARK_PX;
+    painter.rect_filled(f.rect(a0, a1, edge.min(inner), edge.max(inner)), CornerRadius::ZERO, colour);
+    let room_along = (next - a0) as f32 - EDGE_TEXT_GAP_PX;
+    let room_across = (lane.across1 - lane.across0) as f32 - EDGE_MARK_PX - EDGE_TEXT_GAP_PX;
+    let fits = m.texts.iter().map(|t| painter.layout_no_wrap(t.clone(), theme.tick_font(), colour)).find(|g| {
+        let (along, across) = match f.o {
+            Orientation::Horizontal => (g.size().x, g.size().y),
+            Orientation::Vertical => (g.size().y, g.size().x),
+        };
+        along <= room_along && across <= room_across
+    });
+    let Some(text) = fits else { return };
+    let at = f.pt(a0, inner + inward * EDGE_TEXT_GAP_PX);
+    let size = text.size();
+    let top_left = match (f.o, inward > 0.0) {
+        (_, true) => at,
+        (Orientation::Horizontal, false) => at - vec2(0.0, size.y),
+        (Orientation::Vertical, false) => at - vec2(size.x, 0.0),
+    };
+    painter.galley(top_left, text, colour);
 }
 
 fn across(map: &ValueMap, v: f64) -> f32 {

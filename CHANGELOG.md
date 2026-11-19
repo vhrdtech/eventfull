@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A series row's columns are fixed sets of samples, so a pan never changes an envelope (TL-45).
+- Series rows leave NaN and infinite samples out of envelopes, lines and ranges; they are counted and marked (TL-45).
 
 ## [0.12.27] - 2026-11-19
 

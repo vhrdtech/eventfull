@@ -2,6 +2,7 @@
 //!
 //! Put each PNG beside the frame's: `frame4_series_h_*` ↔ `04-series-wide-*` (panels Zoomed out, Zoomed in, Change
 //! of rate and of scale, N channels B); the `_v_` ones are the same rows with time running down, as `v05-series-*`.
+//! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
 use std::sync::OnceLock;
@@ -9,7 +10,7 @@ use std::sync::OnceLock;
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run};
+use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
@@ -45,6 +46,11 @@ fn phase() -> &'static Track {
 fn mic() -> &'static Track {
     static RUN: OnceLock<Track> = OnceLock::new();
     RUN.get_or_init(|| open(frame4_mic_run().expect("frame 4's microphone run")))
+}
+
+fn non_finite() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| open(non_finite_run().expect("a run with NaN and infinities")))
 }
 
 /// One panel of the board: its caption, track, unit, window and channels.
@@ -89,6 +95,26 @@ const PANELS: [Panel; 4] = [
         unit: "A",
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
+    },
+];
+
+/// Panels past frame 4: samples that are not finite numbers, zoomed out and in.
+const OFF_RANGE_PANELS: [Panel; 2] = [
+    Panel {
+        caption: "NaN and infinities: counted, marked at the lane's edge",
+        track: non_finite,
+        name: "v",
+        unit: "V",
+        window_s: (0.0, 20.0),
+        channels: Channels::Overlay,
+    },
+    Panel {
+        caption: "Zoomed in: the line breaks at NaN",
+        track: non_finite,
+        name: "v",
+        unit: "V",
+        window_s: (4.99, 0.02),
+        channels: Channels::Overlay,
     },
 ];
 
@@ -162,13 +188,13 @@ fn panel_across(theme: &Theme, o: Orientation) -> f32 {
     CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + row + GAP
 }
 
-fn board(ui: &Ui, theme: &Theme, o: Orientation) {
+fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
     if !theme::install_fonts(ui.ctx()) {
         return;
     }
     let p = ui.ctx().layer_painter(LayerId::background());
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
-    for (k, pl) in PANELS.iter().enumerate() {
+    for (k, pl) in panels.iter().enumerate() {
         let at = k as f32 * panel_across(theme, o);
         let (c, origin) = match o {
             Orientation::Horizontal => (pos2(4.0, at), pos2(0.0, at + CAPTION_PX)),
@@ -179,33 +205,43 @@ fn board(ui: &Ui, theme: &Theme, o: Orientation) {
     }
 }
 
-fn snapshot(theme: Theme, o: Orientation, name: &str) {
-    let across = PANELS.len() as f32 * panel_across(&theme, o);
+fn snapshot(theme: Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
+    let across = panels.len() as f32 * panel_across(&theme, o);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
         Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
     };
-    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o));
+    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o, panels));
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
 
 #[test]
 fn frame4_series_h_light() {
-    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_series_h_light");
+    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_series_h_light", &PANELS);
 }
 
 #[test]
 fn frame4_series_h_dark() {
-    snapshot(Theme::DARK, Orientation::Horizontal, "frame4_series_h_dark");
+    snapshot(Theme::DARK, Orientation::Horizontal, "frame4_series_h_dark", &PANELS);
 }
 
 #[test]
 fn frame4_series_v_light() {
-    snapshot(Theme::LIGHT, Orientation::Vertical, "frame4_series_v_light");
+    snapshot(Theme::LIGHT, Orientation::Vertical, "frame4_series_v_light", &PANELS);
 }
 
 #[test]
 fn frame4_series_v_dark() {
-    snapshot(Theme::DARK, Orientation::Vertical, "frame4_series_v_dark");
+    snapshot(Theme::DARK, Orientation::Vertical, "frame4_series_v_dark", &PANELS);
+}
+
+#[test]
+fn frame4_off_range_h_light() {
+    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_off_range_h_light", &OFF_RANGE_PANELS);
+}
+
+#[test]
+fn frame4_off_range_v_dark() {
+    snapshot(Theme::DARK, Orientation::Vertical, "frame4_off_range_v_dark", &OFF_RANGE_PANELS);
 }

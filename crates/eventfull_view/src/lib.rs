@@ -24,6 +24,7 @@
 mod axis;
 mod command;
 mod context;
+mod digits;
 mod exact;
 mod intent;
 mod layout;

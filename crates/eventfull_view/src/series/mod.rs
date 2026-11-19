@@ -189,7 +189,7 @@ impl SeriesTrack {
     }
 }
 
-/// The lowest minimum and highest maximum over every channel of stretch `s`, in the unit: from its nodes at summary
+/// The lowest minimum and highest maximum over every channel of stretch `s`, in the unit, finite samples only: from its nodes at summary
 /// level `levels[top]`, the level below at its ends, and its samples under level 0.
 fn stretch_extent<P: PieceSources>(
     chain: &ChainReader<P>,
@@ -219,7 +219,9 @@ fn stretch_extent<P: PieceSources>(
                 let k = s.grid.scale.to_f64();
                 for (_, values) in read::samples(chain, track, element, r)? {
                     for v in values {
-                        take(v * k, v * k);
+                        if v.is_finite() {
+                            take(v * k, v * k);
+                        }
                     }
                 }
             }
@@ -338,6 +340,60 @@ pub struct Trace {
     pub points: Vec<TracePoint>,
 }
 
+/// What a mark at a lane's edge stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Off {
+    /// Samples above the lane's range: positive infinity.
+    Above,
+    /// Samples below it: negative infinity.
+    Below,
+    /// Samples that are not a number.
+    NotANumber,
+}
+
+impl Off {
+    /// Every kind, in index order.
+    pub const ALL: [Off; 3] = [Off::Above, Off::Below, Off::NotANumber];
+}
+
+/// Samples a lane cannot draw, marked at its edge instead: [Off::Above] at the edge of its highest values, the others
+/// at the edge of its lowest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeMark {
+    /// The channel.
+    pub channel: usize,
+    /// Its lane.
+    pub lane: usize,
+    /// What the samples are.
+    pub off: Off,
+    /// Where the first of them lies along the axis: the middle of its column, zoomed out.
+    pub along0: f64,
+    /// ... the last.
+    pub along1: f64,
+    /// How many samples; None where they were not read one by one.
+    pub count: Option<u64>,
+    /// The lane's edge it is drawn at, across; a painter draws it inward from there.
+    pub across: f64,
+    /// Its texts, longest first, for a painter to draw the longest that fits: "3 NaN", "3"; "NaN" without a count.
+    pub texts: Vec<String>,
+}
+
+/// An edge mark's texts for `count` samples of kind `off`, longest first.
+pub fn edge_texts(off: Off, count: Option<u64>) -> Vec<String> {
+    let word = match off {
+        Off::Above => "over",
+        Off::Below => "under",
+        Off::NotANumber => "NaN",
+    };
+    match count {
+        Some(n) => {
+            let g = crate::digits::group_digits(n);
+            vec![format!("{g} {word}"), g]
+        }
+        None => vec![word.to_owned()],
+    }
+}
+
 /// A restart: no samples between its last sample before and its first after, along the axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cut {
@@ -370,6 +426,8 @@ pub struct SeriesRow {
     pub traces: Vec<Trace>,
     /// Whether each sample of a trace gets a dot.
     pub dots: bool,
+    /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line.
+    pub marks: Vec<EdgeMark>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
     /// Stretches named.
@@ -501,8 +559,11 @@ pub fn layout<P: PieceSources>(
             .map(|l| ValueMap::new(track.range_of(s.grid.scale), (l.across0, l.across1), VALUE_PAD_PX, input.orientation))
             .collect();
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
+        let edges = lane_edges(&row.lanes, &maps);
         if envelope {
-            let runs = fold_stretch(chain, track, (s, v.range.clone(), row.samples_per_px), level, &at, axis.len_px(), &mut reads)?;
+            let (runs, marks) =
+                fold_stretch(chain, track, (s, v.range.clone(), row.samples_per_px), level, &at, axis.len_px(), &mut reads)?;
+            row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
             for (c, runs) in runs.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
                 let lane = lane_of(c);
@@ -516,7 +577,9 @@ pub fn layout<P: PieceSources>(
             let r = reads.clip_raw(v.range.clone(), &at);
             let runs = read::samples(chain, track.track, track.element, r)?;
             reads.took_raw(runs.iter().map(|(_, v)| v.len() / track.channels.max(1)).sum());
-            for (c, traces) in read::points(&runs, track.channels, s.grid.scale.to_f64(), &at).into_iter().enumerate() {
+            let (traces, marks) = read::points(&runs, track.channels, s.grid.scale.to_f64(), &at);
+            row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
+            for (c, traces) in traces.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
                 let lane = lane_of(c);
                 row.traces.extend(traces.into_iter().map(|points| Trace { channel: c, lane, map, points }));
@@ -583,6 +646,48 @@ impl Reads {
     }
 }
 
+/// Per channel, its runs of columns and its samples left out of them.
+type Folded = (Vec<Vec<Vec<Column>>>, Vec<Vec<read::OffRun>>);
+
+/// The marks of each channel's samples left out, in its lane, those touching a row `len_px` long.
+/// `edges` gives each lane's edge of its highest values and of its lowest, across.
+fn edge_marks<'a>(
+    marks: Vec<Vec<read::OffRun>>,
+    lane_of: &'a dyn Fn(usize) -> usize,
+    edges: &'a [(f64, f64)],
+    len_px: f64,
+) -> impl Iterator<Item = EdgeMark> + 'a {
+    marks.into_iter().enumerate().flat_map(move |(channel, runs)| {
+        let lane = lane_of(channel);
+        let (hi, lo) = edges.get(lane).copied().unwrap_or_default();
+        runs.into_iter().filter(move |r| r.along1 >= 0.0 && r.along0 <= len_px).map(move |r| EdgeMark {
+            channel,
+            lane,
+            off: r.off,
+            along0: r.along0,
+            along1: r.along1,
+            count: r.count,
+            across: if r.off == Off::Above { hi } else { lo },
+            texts: edge_texts(r.off, r.count),
+        })
+    })
+}
+
+/// Each lane's edge of its highest values and of its lowest, across, as `maps` place values in it.
+fn lane_edges(lanes: &[Lane], maps: &[ValueMap]) -> Vec<(f64, f64)> {
+    lanes
+        .iter()
+        .zip(maps)
+        .map(|(l, m)| {
+            if m.across_hi < m.across_lo {
+                (l.across0, l.across1)
+            } else {
+                (l.across1, l.across0)
+            }
+        })
+        .collect()
+}
+
 /// Folds samples `range` of stretch `s` into columns of `per` samples per channel, on the stretch's own column grid
 /// and read whole: from summary level `track.levels[at]` down, or raw where no level is given, within what `reads`
 /// has left. A node falls in the column of its middle sample.
@@ -594,7 +699,7 @@ fn fold_stretch<P: PieceSources>(
     at: &dyn Fn(u64) -> Option<(f64, i64)>,
     len_px: f64,
     reads: &mut Reads,
-) -> Result<Vec<Vec<Vec<Column>>>, StoreError> {
+) -> Result<Folded, StoreError> {
     let channels = track.channels.max(1);
     let grid = read::Grid { origin: s.first_item, per };
     let along = |i: u64| at(i).map(|(a, _)| a);
@@ -637,7 +742,7 @@ fn fold_stretch<P: PieceSources>(
         }
     }
     cols.end_runs();
-    Ok(cols.runs)
+    Ok((cols.runs, cols.marks))
 }
 
 /// A pill's texts for stretch `n` at `rate` over `range`, longest first.
