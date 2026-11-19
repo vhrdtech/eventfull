@@ -11,6 +11,8 @@
 //! items are scanned; they are at most a chunk and the window.
 //!
 //! A damaged chunk or a value a salvage could not vouch for is [StoreError::Damaged]: an answer is exact or refused.
+//! A chain read in [ReadMode::Salvage](super::ReadMode::Salvage) lists no chunk it could not salvage: its lookups
+//! cover the chunks it holds.
 //! A state track has no backfill run (a late put stays in its run), so [ChainReader::state_at] needs none.
 
 use core::ops::ControlFlow;

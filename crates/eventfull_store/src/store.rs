@@ -567,12 +567,18 @@ impl Store {
     /// `options` (the ones it was written with), and journal it finished, not complete. A user's command: it appends
     /// to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
     pub fn recover(&self, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+        self.recover_with(id, options, crate::recover::Breaks::Refuse)
+    }
+
+    /// [Self::recover], with `breaks` saying what to do where a track's newest value of a relation that never
+    /// decreases is in a chunk that doesn't read ([RunWriter::recover_with]).
+    pub fn recover_with(&self, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunFinished, StoreError> {
         if self.inner.writes(id) {
             return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
         }
         // gc leaves the files in place while they are written
         let hold = self.inner.holds.take(id)?;
-        let done = RunWriter::recover(&self.inner.roots.runs, id, options)?;
+        let done = RunWriter::recover_with(&self.inner.roots.runs, id, options, breaks)?;
         let extent = self.inner.extent_of(id);
         self.inner.lock_runs().insert(id, Entry::Finished);
         drop(hold);

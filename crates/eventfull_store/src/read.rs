@@ -1164,6 +1164,12 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
+    /// Whether chunk `c` reads with every check holding, as a writer resuming the chain needs it to.
+    pub(crate) fn chunk_reads(&self, c: &ChunkRef) -> bool {
+        let mut buf = Vec::new();
+        self.chunk_bytes(c, &mut buf).is_ok() && Block::read(&buf).is_ok()
+    }
+
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
         let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);

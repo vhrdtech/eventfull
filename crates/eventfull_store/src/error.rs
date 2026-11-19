@@ -155,6 +155,10 @@ pub enum Refused {
     /// A lookup by relation value would scan `chunks` chunks of a part, above
     /// [RELATION_SCAN_CHUNKS_MAX](crate::read::RELATION_SCAN_CHUNKS_MAX): it is refused, never answered in part.
     ScanAboveMax { chunks: usize, max: usize },
+    /// Recovering the run would write a chunk of track `track` whose newest value of relation `relation`, which never
+    /// decreases, is in a chunk that doesn't read: ww_tape can't check the new chunk against it. A recovery that
+    /// accepts a break ([Breaks::Accept](crate::recover::Breaks::Accept)) goes on.
+    RelationUnread { track: u32, relation: u16 },
     /// Values of relation `relation` in the chunk starting at item `first_item` were salvaged in part: a lookup by
     /// value can't vouch for them.
     SuspectValues { relation: u16, first_item: u64 },

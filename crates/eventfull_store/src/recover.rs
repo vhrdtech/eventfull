@@ -11,6 +11,12 @@
 //! chain holds them again and puts what it uses, which writes nothing where the same lies close behind. The items the live log holds past each events track's last chunk are sealed into
 //! chunks of a new piece, with summaries of their own; the resumed piece keeps the summaries it had. Every chain then
 //! ends aborted, [RECOVERED_REASON] in its describe records: the open chunks of tracks the log did not hold are lost.
+//!
+//! A track whose items the log holds and whose last chunk doesn't read has lost the newest values of its relations
+//! that never decrease, which ww_tape checks a new chunk against (but for the range relation, whose newest value the
+//! chunk's index entry states). Recovery refuses such a run ([Refused::RelationUnread]) before it writes anything,
+//! unless the caller accepts a break ([Breaks::Accept]): the new chunk is then checked from its own first value and
+//! marked as a break, where lookups by value start a new stretch. The store never accepts one by itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -31,9 +37,21 @@ use crate::events::EventTrack;
 use crate::layout::{RunDir, piece_files};
 use crate::live::PieceLoc;
 use crate::read::{ChainReader, ReadMode, RunReader, read_err};
+use crate::relations::StoredValues;
 use crate::sink::Sinks;
 use crate::sources::PieceFiles;
 use crate::write::{Core, EVENTS_CHAIN, RunFinished, RunOptions, Shared};
+
+/// What a recovery does where a track's newest value of a relation that never decreases is in a chunk that doesn't
+/// read, see the [module docs](self).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Breaks {
+    /// Refuse the recovery: [Refused::RelationUnread].
+    #[default]
+    Refuse,
+    /// Go on: the track's recovered chunk starts a new stretch of the relation, marked as a break.
+    Accept,
+}
 
 /// The abort reason of a recovered run.
 pub const RECOVERED_REASON: &str = "the writer stopped before the finish; recovered";
@@ -143,7 +161,7 @@ pub(crate) fn remove_writer_lock(dir: &RunDir) -> Result<(), StoreError> {
 }
 
 /// Recover the run `id` under `root`, see the [module docs](self); `options` are the ones it was written with.
-pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOptions, breaks: Breaks) -> Result<RunFinished, StoreError> {
     let dir = RunDir::new(root, id);
     if !dir.path().is_dir() {
         return Err(StoreError::Runs(RunRefused::NotFound { run: id }));
@@ -162,6 +180,10 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     let run = reader.events.described().run.clone();
     if run.is_none() && reader.events.finish_state().is_none() {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
+    }
+    let unread = unread_relations(&reader.events);
+    if let (Some((track, relation, _)), Breaks::Refuse) = (unread.first(), breaks) {
+        return Err(StoreError::Refused(Refused::RelationUnread { track: *track, relation: *relation }));
     }
     let mut own = Vec::with_capacity(series.len());
     for (track, _) in &series {
@@ -194,7 +216,8 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), lock)?;
-            let done = shared.end(state, Some(RECOVERED_REASON))?;
+            accept_breaks(&shared, &unread)?;
+            let done = shared.end(state, Some(RECOVERED_REASON)).map_err(unread_refused)?;
             (done, Holder::Shared(shared))
         }
         (Some(_), None) => unreachable!("an unfinished shared chain without a run record was refused above"),
@@ -222,6 +245,52 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     }
     remove_writer_lock(&done.dir)?;
     Ok(done)
+}
+
+/// Per events track whose items the live log holds past a last chunk that doesn't read, each relation that never
+/// decreases and doesn't feed the range index: (track number, relation, the first logged value), see the
+/// [module docs](self).
+fn unread_relations(events: &ChainReader<PieceFiles>) -> Vec<(u32, u16, u64)> {
+    let mut out = Vec::new();
+    for def in events.described().tracks.values() {
+        let id = track_def_id(def);
+        let stored = StoredValues::of(def);
+        let (Some(last), Some((_, open))) = (events.chunks(id).last(), events.unsealed(id)) else {
+            continue;
+        };
+        if stored.0.iter().all(|r| !r.monotone || r.range) || events.chunk_reads(last) {
+            continue;
+        }
+        for (k, r) in stored.0.iter().enumerate() {
+            if let (true, false, Some(from)) = (r.monotone, r.range, open.relations.get(k).and_then(|c| c.first())) {
+                out.push((def.number.0, r.index, *from));
+            }
+        }
+    }
+    out
+}
+
+/// Accept a break of each relation of `unread` in the writer of `shared`: the track's next chunk is checked from its
+/// first value.
+fn accept_breaks(shared: &Shared, unread: &[(u32, u16, u64)]) -> Result<(), StoreError> {
+    let mut guard = shared.core();
+    let core: &mut Core = &mut guard;
+    for (track, relation, from) in unread {
+        core.before_chunk(shared, *track)?;
+        let out = core.chain.out()?;
+        out.w.accept_relation_break(out.defs, *track, *relation, *from)?;
+    }
+    Ok(())
+}
+
+/// ww_tape's refusal of a chunk whose track's newest relation value doesn't read as [Refused::RelationUnread].
+fn unread_refused(e: StoreError) -> StoreError {
+    match e {
+        StoreError::Write(ww_tape::WriteError::Describe(ww_tape::DescribeError::RelationUnread { track, relation })) => {
+            StoreError::Refused(Refused::RelationUnread { track, relation })
+        }
+        e => e,
+    }
 }
 
 /// Where the describe state is once the shared chain ended: in its writer, or alone.

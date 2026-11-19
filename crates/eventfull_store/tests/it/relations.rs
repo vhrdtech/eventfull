@@ -440,3 +440,67 @@ fn a_scan_past_its_max_is_refused_not_answered_in_part() {
     drop(h);
     w.finish().expect("finish");
 }
+
+/// Track 1 with one relation, `seq`: stored, never decreasing, no index.
+fn seq_def() -> TrackDefOwned {
+    let mut def = common::track(1, 1, "seq", "a", EventsDef::INSTANTS);
+    def.relations = vec![RelationDefOwned {
+        name: "seq".into(),
+        target: None,
+        values: RelationValues::Stored,
+        monotone: true,
+        index: RelationIndex::None,
+    }];
+    def
+}
+
+#[test]
+fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut o = options(4, 0);
+    o.cut.chunks = 1;
+    o.live_log = Some(LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) });
+    let mut w = common::W::create(root.path(), &common::run_record(39), o.clone()).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let mut h = w.add_events_track(&seq_def()).map(|()| w.events.remove(&1).expect("added")).expect("track");
+    let id = eventfull_store::describe::track_def_id(&seq_def());
+    // two chunks of 64-byte payloads with seq 10..18, then two items only the live log holds
+    for i in 0..10u64 {
+        h.push_related(Tick(i as i64), Tick(i as i64), 0, &[i as u8; 64], &[10 + i]).expect("push");
+    }
+    clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+    w.tick().expect("tick");
+    let snap = w.live().snapshot();
+    let last = snap.tracks[&id].sealed.iter().last().expect("two chunks").clone();
+    assert_eq!((last.first_item, snap.tracks[&id].len()), (4, 10));
+    let dir = w.dir().clone();
+    drop(h);
+    drop(w);
+    // a byte of the last chunk's payloads flipped: the chunk fails its check, its seq column is intact
+    let (path, _) = crate::damage::agreement::hurt_file(&last, u64::from(last.len) / 2);
+    let partial = eventfull_store::layout::piece_files(&dir.events())
+        .expect("pieces")
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "partial"))
+        .expect("an unfinished piece");
+    assert_ne!(path, partial, "the damaged chunk is in a finished piece");
+    let before = std::fs::read(&partial).expect("piece");
+    let first = RunWriter::recover(root.path(), dir.id(), &o);
+    assert_eq!(refused(first), Refused::RelationUnread { track: 1, relation: 0 });
+    assert_eq!(std::fs::read(&partial).expect("piece"), before, "a refused recovery writes nothing");
+    RunWriter::recover_with(root.path(), dir.id(), &o, eventfull_store::recover::Breaks::Accept).expect("recover with a break");
+    // a prefix read lists the damaged chunk: a lookup reaching it is refused, never answered without it
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let flags: Vec<bool> = r.events.chunks(id).iter().map(|c| c.relation_break).collect();
+    assert_eq!(flags, [false, false, true], "the recovered chunk starts a stretch");
+    let rel = Relations::of_chain(&r.events, None, id).expect("relations");
+    assert!(matches!(rel.find(0, 12, 19), Err(StoreError::Damaged(_))));
+    // a salvage read leaves the damaged chunk out: the stretches before and after the break
+    let r = RunReader::open(&dir, ReadMode::Salvage).expect("open");
+    let rel = Relations::of_chain(&r.events, None, id).expect("relations");
+    let across = rel.find(0, 12, 19).expect("find across the break");
+    assert_eq!((across.items, across.break_in_span), (vec![2, 3, 8, 9], true));
+    let after = rel.find(0, 18, 19).expect("find after the break");
+    assert_eq!((after.items, after.break_in_span), (vec![8, 9], false));
+}

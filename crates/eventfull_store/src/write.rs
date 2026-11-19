@@ -904,7 +904,13 @@ impl RunWriter {
     /// [RunRefused::WouldDrop](crate::RunRefused::WouldDrop) where recovering would drop data a reader may take, and
     /// [Refused::Ended] for a run whose chains all ended.
     pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
-        crate::recover::recover(&Sinks, root, id, options)
+        Self::recover_with(root, id, options, crate::recover::Breaks::Refuse)
+    }
+
+    /// [Self::recover], with `breaks` saying what to do where a track's newest value of a relation that never
+    /// decreases is in a chunk that doesn't read ([Refused::RelationUnread] unless accepted).
+    pub fn recover_with(root: &Path, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunFinished, StoreError> {
+        crate::recover::recover(&Sinks, root, id, options, breaks)
     }
 
     /// Seal everything and end the run as complete: every piece of every chain finished, the last ones renamed to
