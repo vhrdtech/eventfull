@@ -35,13 +35,16 @@ pub struct ColumnStats {
     /// Samples of the nodes folded in; 0 for a column no node starts in.
     pub samples: u64,
     /// Smallest and largest value per component (I, Q; the second NaN for a real element); NaN when none is known.
+    /// As the summary nodes hold them: NaN samples left out, infinities taken, so a column holding an infinity has it
+    /// as its extreme.
     pub min: [f64; 2],
     pub max: [f64; 2],
     /// Sum of the values per component, and of their squares, in the unit and its square; the second 0 for a real
-    /// element.
+    /// element. Every sample is in the nodes' sums: an infinity makes them infinite, a NaN makes them NaN.
     pub sum: [f64; 2],
     pub sum_sq: [f64; 2],
-    /// Samples at the clip limits.
+    /// Samples at the clip limits, or NaN: for floats with no clip range declared, the infinities and NaN, so a
+    /// column whose sums are not finite says how many samples made them so.
     pub clipped: u64,
     /// The OR of the nodes' flags.
     pub flags: u32,

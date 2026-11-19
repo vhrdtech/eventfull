@@ -1095,7 +1095,9 @@ impl StoreSnapshot {
 pub enum Change {
     /// A run seen for the first time, or seen finished.
     Run { run: RunId, finished: bool },
-    /// A track got items or chunks; `version` counts its changes.
+    /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
+    /// may hold no item yet: a reader following another process's run can be raised for the track before its items
+    /// reach the files, and is raised again when they do. A wait for items waits for them, not for the first change.
     Track { run: RunId, track: TrackId, version: u64 },
     /// Current pointers were set, or runs deleted or collected; `version` counts these changes.
     Journal { version: u64 },

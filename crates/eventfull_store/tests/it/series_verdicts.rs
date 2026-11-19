@@ -1290,7 +1290,12 @@ const LONG: usize = 1 << 18;
 /// A run of [volts] of [LONG] samples in chunks of the default size, so each chunk's summary blocks lie side by side;
 /// its scale goes to micro after `rescale_at` samples, no rescale for None.
 fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunFinished {
-    let mut w = common::start(root, seed, RunOptions::deterministic());
+    write_long_in(root, seed, rescale_at, RunOptions::deterministic())
+}
+
+/// [write_long] with options `o`.
+fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o: RunOptions) -> RunFinished {
+    let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
     let wave = wave_i32(LONG, 1);
@@ -1434,4 +1439,93 @@ fn neighbouring_summary_blocks_are_read_at_once() {
     assert_eq!(read.blocks, blocks.len());
     assert!(runs < blocks.len(), "{runs} runs of {} blocks", blocks.len());
     assert_eq!(reads.load(Ordering::Relaxed), runs, "a read per run of {} blocks", blocks.len());
+}
+
+/// Columns of a float series fold infinities and NaN as the summary nodes hold them, the contract
+/// [eventfull_store::ColumnStats] states: an infinity is a column's extreme and makes its sums infinite, a NaN is
+/// left out of the extremes and makes the sums NaN, and both count as clipped; the other columns are finite with
+/// nothing clipped. Fails when a column skips them or a merged group drops them.
+#[test]
+fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 73, RunOptions::deterministic());
+    w.chain = eventfull_store::SeriesChain::Own;
+    let def = series_track(
+        12,
+        1,
+        "adc.f",
+        SampleShape::scalar(Element::F32),
+        Ratio64::new(1000, 1).expect("positive"),
+        Magnitude::ONE,
+    );
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(Element::F32)).expect("track");
+    let mut values: Vec<f32> = (0..8192).map(|i| i as f32 * 0.25).collect();
+    let (up, down, nan) = (1000, 3000, 5000);
+    values[up] = f32::INFINITY;
+    values[down] = f32::NEG_INFINITY;
+    values[nan] = f32::NAN;
+    w.push_samples(12, &values).expect("samples");
+    let done = w.finish().expect("finish");
+    let r = open(&done, ReadMode::Prefix);
+    // 16 columns of 512 samples: level 0, merged groups of 8 nodes
+    let cols = r.series[&id(&def)].series_columns(id(&def), 0..8192, 16).expect("columns");
+    assert_eq!((cols.level, cols.width, cols.columns), (Some(0), 512, 16));
+    assert!(cols.nodes < 128, "merged groups: {} folded", cols.nodes);
+    let column = |i: usize| cols.get(i / 512, 0).expect("a column");
+    let (c, d, n) = (column(up), column(down), column(nan));
+    assert_eq!((c.max[0], c.sum[0], c.clipped), (f64::INFINITY, f64::INFINITY, 1), "+inf: {c:?}");
+    assert_eq!((d.min[0], d.sum[0], d.clipped), (f64::NEG_INFINITY, f64::NEG_INFINITY, 1), "-inf: {d:?}");
+    assert!(n.min[0].is_finite() && n.max[0].is_finite() && n.sum[0].is_nan() && n.clipped == 1, "NaN: {n:?}");
+    for j in (0..16).filter(|j| ![up, down, nan].contains(&(j * 512 + 100)) && ![up / 512, down / 512, nan / 512].contains(j)) {
+        let s = cols.get(j, 0).expect("a column");
+        assert!(
+            s.min[0].is_finite() && s.max[0].is_finite() && s.sum[0].is_finite() && s.clipped == 0,
+            "column {j}: {s:?}"
+        );
+    }
+}
+
+/// Where a chunk was found bad, columns fold the nodes one by one, as the nodes read alone give them: a merged group
+/// over a bad chunk and good ones would lose its good nodes with the bad. Fails when groups are used over a bad chunk.
+#[test]
+fn columns_over_a_bad_chunk_lose_only_its_nodes() {
+    for mode in [ReadMode::Prefix, ReadMode::Salvage] {
+        let root = tempfile::tempdir().expect("scratch");
+        // chunks of 15 000 samples: their ends lie off the groups' 512 samples
+        let mut o = RunOptions::deterministic();
+        o.chunk_bytes = 60_000;
+        let done = write_long_in(root.path(), 79, None, o);
+        let r = open(&done, ReadMode::Prefix);
+        let chunks = chain(&r).chunks(id(&volts())).to_vec();
+        assert!(chunks.len() >= 3, "{} chunks", chunks.len());
+        drop(r);
+        let k = chunks.len() / 2;
+        rot_chunk(&done, k);
+        let r = open(&done, mode);
+        let series = chain(&r).series_reads(id(&volts())).expect("a series");
+        series.verify(0..LONG as u64).expect("verify");
+        let l = LONG as u64;
+        let cols = series.columns(0..l, 500).expect("columns");
+        let Some(level) = cols.level else { panic!("a level") };
+        let nodes = series.summaries(level, cols.range.clone()).expect("nodes");
+        let mut want = vec![0u64; cols.columns];
+        for n in &nodes.nodes {
+            want[((n.first_item - cols.range.start) / cols.width) as usize] += n.items;
+        }
+        let got: Vec<u64> = (0..cols.columns).map(|j| cols.get(j, 0).map_or(0, |c| c.samples)).collect();
+        assert_eq!(got, want, "{mode:?}: the samples of each column, as the nodes alone give them");
+        assert_eq!(cols.uncovered, nodes.uncovered, "{mode:?}");
+    }
+}
+
+/// Flip a byte in the payload of chunk `k` of [write_long]'s run, keeping the file's change time.
+fn rot_chunk(done: &RunFinished, k: usize) {
+    let r = open(done, ReadMode::Prefix);
+    let c = chain(&r).chunks(id(&volts()))[k];
+    let path = &done.series[&id(&volts())][chain(&r).pieces()[c.piece].source].path;
+    let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
+    let mut bytes = std::fs::read(path).expect("piece");
+    bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0x20;
+    std::fs::write(path, bytes).expect("write");
+    std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
 }

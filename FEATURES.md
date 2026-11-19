@@ -267,7 +267,10 @@ the note says so.
   octave of window (`series-sweep`): warm 0.08 to 0.29 ms (2.3 ms before at 16 392 nodes), cold 0.6 to 7.3 ms.
   Tested: `series_verdicts.rs` (a kept block reads no file, a block gone bad is bad for every reader, one wrong read
   is no damage, columns are exact folds on a grid that does not move and nests, a rescaled series, columns fold
-  merged groups as their nodes, nodes are what ww_tape decodes, neighbouring blocks read at once).
+  merged groups as their nodes, nodes are what ww_tape decodes, neighbouring blocks read at once, columns over a
+  bad chunk lose only its nodes, in prefix and salvage). Float columns take infinities as the nodes hold them: an
+  infinity is the column's extreme and makes its sums infinite, a NaN makes the sums NaN, and `clipped` counts both;
+  this is the contract, not skipped (`float_columns_fold_infinities_and_nan_as_the_nodes_hold_them`).
 - 🚧 **CORE-51 sync-track**: a track usable from a plain thread, without tokio: the store's sync API (tpm P2555
   `#7oct-1749`, same consumer as CORE-50; P2555#13nov-1920). `RunWriter` keeps each events track's open chunk in a
   `LiveTrack` (`crates/eventfull_store/src/live.rs`): items may come out of order by start, sorted into the open chunk;
