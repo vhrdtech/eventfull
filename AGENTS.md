@@ -73,17 +73,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   timeline: layers merged on read, track states), `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part
   streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run), `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per run root). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_view/` — the view model, no egui: `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops), `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches), `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event row's layout: cells, store reads, merge rule, labels), `series/` (a series row's layout: envelopes, lines, cuts, value ranges).
-- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only;
-  `crates/eventfull_samples/` writes them to a finished store run for the gallery, tests and benches, once each into a
-  cache every process shares (`cache.rs`).
-- `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the
-  parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
-- `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p
-  eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
+- `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only; `crates/eventfull_samples/` writes them to a finished store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`).
+- `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
+- `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page: theme, view model, ruler, event row, series row; `panel.rs` what the element pages share).
-- `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows,
-  pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`, `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event row's painter), `series.rs` (the series row's painter), `theme/` (the new UI's colour
-  tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
+- `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows, pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`, `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event row's painter), `series.rs` (the series row's painter), `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI): a protocol decoder
 belongs in the app that knows the protocol, registered with `eventfull_timeline` through the `TooltipDecoder` /
