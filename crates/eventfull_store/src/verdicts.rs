@@ -228,9 +228,20 @@ impl PieceId {
         })
     }
 
-    /// Whether `m`, an open file's metadata, is of this file, written again or not.
-    pub(crate) fn is_file(&self, path: &Path, m: &std::fs::Metadata) -> bool {
-        FileKey::of(path, m).is_some_and(|k| k == self.key)
+    /// Whether `m`, an open file's metadata, is of this file, written again or not: its device and inode on unix.
+    /// Elsewhere std gives no stable file identity, so it never is: a name can't tell the file kept open from one
+    /// renamed over it.
+    pub(crate) fn is_file(&self, m: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.key == (FileKey::Inode { dev: m.dev(), ino: m.ino() })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = m;
+            false
+        }
     }
 
     /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and

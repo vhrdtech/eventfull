@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
+use ww_tape_fs::{FileSource, FsError};
 
-use crate::error::{StoreError, io};
+use crate::error::{StoreError, fs_err, io};
 use crate::verdicts::PieceId;
 
 /// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
@@ -70,7 +71,7 @@ impl PieceSources for PieceBytes {
 /// One open piece file, counted in its [OpenFiles] while it lives.
 #[derive(Debug)]
 pub struct PieceFile {
-    file: std::fs::File,
+    source: FileSource,
     live: Arc<AtomicUsize>,
 }
 
@@ -81,36 +82,15 @@ impl Drop for PieceFile {
 }
 
 impl ByteSource for PieceFile {
-    type Error = std::io::Error;
+    type Error = FsError;
 
-    fn size(&self) -> Result<u64, std::io::Error> {
-        Ok(self.file.metadata()?.len())
+    fn size(&self) -> Result<u64, FsError> {
+        self.source.size()
     }
 
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), std::io::Error> {
-        read_file_at(&self.file, offset, buf)
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        self.source.read_at(offset, buf)
     }
-}
-
-// ww_tape_fs::FileSource reads the same way but hides its file, whose metadata OpenFiles::look needs.
-#[cfg(unix)]
-fn read_file_at(file: &std::fs::File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-}
-
-#[cfg(windows)]
-fn read_file_at(file: &std::fs::File, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
-    let past_end = || std::io::Error::from(std::io::ErrorKind::InvalidData);
-    while !buf.is_empty() {
-        match std::os::windows::fs::FileExt::seek_read(file, buf, offset)? {
-            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            n => {
-                buf = core::mem::take(&mut buf).get_mut(n..).ok_or_else(past_end)?;
-                offset = offset.checked_add(u64::try_from(n).map_err(std::io::Error::other)?).ok_or_else(past_end)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// A bounded set of open piece files, the least recently read closed first; shared by the chains of a run.
@@ -151,11 +131,11 @@ impl OpenFiles {
 
     /// The file at `path`, opened unless it is open already.
     pub(crate) fn get(&self, path: &Path) -> Result<Arc<PieceFile>, StoreError> {
-        self.get_io(path).map_err(io("opening a piece", path))
+        self.get_fs(path).map_err(fs_err)
     }
 
-    /// [Self::get] with the error as the file system gave it.
-    pub(crate) fn get_io(&self, path: &Path) -> std::io::Result<Arc<PieceFile>> {
+    /// [Self::get] with the error as the file layer gave it.
+    pub(crate) fn get_fs(&self, path: &Path) -> Result<Arc<PieceFile>, FsError> {
         let evicted = {
             let mut open = self.lock();
             if let Some(at) = open.iter().position(|(p, _)| p == path) {
@@ -168,9 +148,9 @@ impl OpenFiles {
             if open.len() >= self.max_open { open.pop_front() } else { None }
         };
         drop(evicted);
-        let file = std::fs::File::open(path)?;
+        let source = FileSource::open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
-        let file = Arc::new(PieceFile { file, live: Arc::clone(&self.live) });
+        let file = Arc::new(PieceFile { source, live: Arc::clone(&self.live) });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
         let evicted = {
             let mut open = self.lock();
@@ -184,13 +164,14 @@ impl OpenFiles {
     }
 
     /// The piece file at `path` as it is now, for its chain's verdicts; a file kept open that is no longer the one at
-    /// `path` (replaced from outside) is closed first, so reads from now on open the one there. None when the file
-    /// can't be looked at.
+    /// `path` (replaced from outside), told by the open handle's metadata, is closed first, so reads from now on open
+    /// the one there. Where the system gives no file identity ([PieceId::is_file]) a kept file is always closed: it
+    /// is opened again rather than trusted. None when the file can't be looked at.
     pub(crate) fn look(&self, path: &Path) -> Option<PieceId> {
         let now = PieceId::of(path)?;
         let kept = self.lock().iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
         if let Some(kept) = kept
-            && !kept.file.metadata().is_ok_and(|m| now.is_file(path, &m))
+            && !kept.source.metadata().is_ok_and(|m| now.is_file(&m))
         {
             let mut gone = None;
             {
@@ -251,7 +232,7 @@ impl PieceFiles {
 }
 
 impl PieceSources for PieceFiles {
-    type Error = std::io::Error;
+    type Error = FsError;
     type Source = PieceFile;
 
     fn count(&self) -> usize {
@@ -266,4 +247,43 @@ impl PieceSources for PieceFiles {
 /// The default set of open files, [OPEN_FILES_MAX].
 pub(crate) fn default_open_files() -> Arc<OpenFiles> {
     OpenFiles::new(OPEN_FILES_MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_all(f: &PieceFile) -> Vec<u8> {
+        let mut buf = vec![0; usize::try_from(f.size().expect("size")).expect("small")];
+        f.read_at(0, &mut buf).expect("read");
+        buf
+    }
+
+    /// A piece replaced by a rename while a reader holds it open: a look by path closes the kept file, the next get
+    /// opens the new one, and the reader still holding the old handle reads the old bytes, never a mix.
+    #[test]
+    fn a_piece_renamed_over_is_dropped_and_opened_again() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join(ww_tape_fs::piece_name(0));
+        std::fs::write(&path, b"old bytes").expect("write");
+        let open = OpenFiles::new(NonZeroUsize::new(4).expect("4"));
+        let held = open.get(&path).expect("open");
+        assert_eq!(read_all(&held), b"old bytes");
+        assert!(open.look(&path).is_some());
+        // elsewhere a look can't tell the file and always closes it
+        #[cfg(unix)]
+        assert!(Arc::ptr_eq(&held, &open.get(&path).expect("open")), "an unchanged file stays open");
+
+        let aside = dir.path().join("copy.tmp");
+        std::fs::write(&aside, b"new bytes, longer").expect("write");
+        std::fs::rename(&aside, &path).expect("rename");
+        assert!(Arc::ptr_eq(&held, &open.get(&path).expect("open")), "kept until a look");
+        assert!(open.look(&path).is_some());
+        let again = open.get(&path).expect("open");
+        assert!(!Arc::ptr_eq(&held, &again), "the replaced file is closed");
+        assert_eq!(read_all(&again), b"new bytes, longer");
+        assert_eq!(read_all(&held), b"old bytes", "the reader of the old file keeps it");
+        drop(held);
+        assert_eq!(open.open_now(), 1);
+    }
 }

@@ -105,16 +105,34 @@ pub fn piece_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 /// Open the piece whose final name is `done`, or its partial file: the final name, else the partial, else the final
 /// again (renamed between the two). None when neither is there.
-pub(crate) fn open_piece<T>(done: &Path, mut open: impl FnMut(&Path) -> std::io::Result<T>) -> std::io::Result<Option<T>> {
+pub(crate) fn open_piece<T, E: Missing>(done: &Path, mut open: impl FnMut(&Path) -> Result<T, E>) -> Result<Option<T>, E> {
     let partial = ww_tape_fs::partial_name(done);
     for path in [done, partial.as_path(), done] {
         match open(path) {
             Ok(f) => return Ok(Some(f)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.missing() => {}
             Err(e) => return Err(e),
         }
     }
     Ok(None)
+}
+
+/// An open's error that can say the file isn't there.
+pub(crate) trait Missing {
+    /// Whether the open failed because no file has the name.
+    fn missing(&self) -> bool;
+}
+
+impl Missing for std::io::Error {
+    fn missing(&self) -> bool {
+        self.kind() == std::io::ErrorKind::NotFound
+    }
+}
+
+impl Missing for ww_tape_fs::FsError {
+    fn missing(&self) -> bool {
+        matches!(self, ww_tape_fs::FsError::Io { error, .. } if error.kind() == std::io::ErrorKind::NotFound)
+    }
 }
 
 /// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not; never
@@ -149,16 +167,16 @@ mod tests {
         let opened = open_piece(done, |p| {
             tried.push(p.to_path_buf());
             if tried.len() < 3 {
-                Err(std::io::ErrorKind::NotFound.into())
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
             } else {
                 Ok(p.to_path_buf())
             }
         });
         assert_eq!(opened.expect("opened"), Some(done.to_path_buf()));
         assert_eq!(tried, [done.to_path_buf(), ww_tape_fs::partial_name(done), done.to_path_buf()]);
-        let none = open_piece(done, |_| Err::<(), _>(std::io::ErrorKind::NotFound.into()));
+        let none = open_piece(done, |_| Err::<(), std::io::Error>(std::io::ErrorKind::NotFound.into()));
         assert_eq!(none.expect("no error"), None);
-        let denied = open_piece(done, |_| Err::<(), _>(std::io::ErrorKind::PermissionDenied.into()));
+        let denied = open_piece(done, |_| Err::<(), std::io::Error>(std::io::ErrorKind::PermissionDenied.into()));
         assert_eq!(denied.expect_err("not a missing file").kind(), std::io::ErrorKind::PermissionDenied);
     }
 
