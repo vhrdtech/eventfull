@@ -22,7 +22,7 @@
 use std::ops::Range;
 
 use ww_tape::Magnitude;
-use ww_tape::summary::{ChannelStats, Stat};
+use ww_tape_summary::{ChannelStats, Stat};
 
 use super::explain::Answered;
 use super::series_summaries::{GROUP_SHIFT_MAX, NodeView, SummaryRead};

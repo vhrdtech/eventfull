@@ -8,9 +8,9 @@ use eventfull_time::Tick;
 use ww_tape::chunk::chunk_len;
 use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::EncodedPayloads;
-use ww_tape::summary::EventTree;
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{BlockKind, ChunkHead, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::EventTree;
 
 /// An events chunk head: what a chunk's length is measured with (an events chunk carries no grid).
 const EVENTS_HEAD: ChunkHead = ChunkHead {

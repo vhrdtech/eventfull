@@ -53,8 +53,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::summary::{EventTree, SeriesStart};
 use ww_tape::{Codec, CutPolicy, FinishState, IndexPolicy, SyncPolicy, TrackDefOwned};
+use ww_tape_summary::{EventTree, SeriesStart};
 
 use crate::chain::{Chain, FinishedPiece};
 use crate::describe::{DescribeState, Scope};

@@ -4,8 +4,8 @@
 use eventfull_store::{ChainReader, PieceFiles, ReadMode, RunDir, RunOptions, RunReader, RunWriter, SampleRun, SeriesChain, SummaryNode};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::summary::{SeriesStats, SeriesSummarySpec, Value};
 use ww_tape::{Codec, Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec, Value};
 
 use crate::common::{self, HOST};
 
@@ -142,14 +142,14 @@ fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
 }
 
 /// The statistics of samples `from..from + items` of `w`, channel `ch`, as ww_tape keeps them.
-fn naive(w: &Written, complex: bool, ch: usize, from: u64, items: u64) -> ww_tape::summary::ChannelStats {
+fn naive(w: &Written, complex: bool, ch: usize, from: u64, items: u64) -> ww_tape_summary::ChannelStats {
     let parts = if complex { 2 } else { 1 };
     let (lo, hi) = if complex {
         (i64::from(i16::MIN), i64::from(i16::MAX))
     } else {
         (i64::from(i32::MIN), i64::from(i32::MAX))
     };
-    let mut s = ww_tape::summary::ChannelStats::empty(if complex { Element::ComplexI16 } else { Element::I32 });
+    let mut s = ww_tape_summary::ChannelStats::empty(if complex { Element::ComplexI16 } else { Element::I32 });
     let (mut sum, mut sq, mut pow, mut pmax) = ([0i128; 2], [0i128; 2], 0i128, 0i128);
     let (mut min, mut max) = ([i64::MAX; 2], [i64::MIN; 2]);
     for f in from..from + items {
@@ -204,9 +204,9 @@ fn check_levels(r: &ChainReader<PieceFiles>, def: &TrackDefOwned, w: &Written, c
                 assert!(near(got.power_mean, want.power_mean), "level {level} node at {first_item}: {got:?} vs {want:?}");
                 // a real element stores no power: it reads as none, NaN, which equals nothing
                 let power_max = if complex { got.power_max } else { 0.0 };
-                let want = ww_tape::summary::ChannelStats { power_max, ..want };
+                let want = ww_tape_summary::ChannelStats { power_max, ..want };
                 assert_eq!(
-                    ww_tape::summary::ChannelStats { power_mean: want.power_mean, power_max, ..*got },
+                    ww_tape_summary::ChannelStats { power_mean: want.power_mean, power_max, ..*got },
                     want,
                     "level {level} node at {first_item} channel {ch}"
                 );

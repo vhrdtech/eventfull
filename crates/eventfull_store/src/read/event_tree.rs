@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use ww_tape::TrackKindOwned;
-use ww_tape::summary::{EVENT_BASE_SHIFT, LEVEL_MAX};
+use ww_tape_summary::{EVENT_BASE_SHIFT, LEVEL_MAX};
 
 use super::series_summaries::{Placed, node_shift};
 use super::{ChainReader, Damage, EventSummary};

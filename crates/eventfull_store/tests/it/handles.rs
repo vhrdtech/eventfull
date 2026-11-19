@@ -8,8 +8,8 @@ use eventfull_core::EventsDef;
 use eventfull_store::{ReadMode, Refused, RunOptions, RunReader, RunWriter, SeriesChain, StoreError, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 
 use crate::common::{self, HOST};
 use crate::live::cache;

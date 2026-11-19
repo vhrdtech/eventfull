@@ -16,11 +16,11 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
-use ww_tape::summary::SeriesStart;
 use ww_tape::{
     ALIGNMENT, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, FinishState, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
     SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
 };
+use ww_tape_summary::SeriesStart;
 
 use crate::chain::{Chain, FinishedPiece};
 use crate::describe::{DescribeState, Scope};

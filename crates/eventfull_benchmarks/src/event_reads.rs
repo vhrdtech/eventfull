@@ -17,8 +17,8 @@ use eventfull_store::{ChainReader, ReadMode, RunOptions, RunWriter, tree_node_it
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
-use ww_tape::summary::EventNode;
 use ww_tape::{TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::EventNode;
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::data::Rng;

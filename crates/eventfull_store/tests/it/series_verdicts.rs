@@ -1391,7 +1391,7 @@ fn summary_nodes_are_what_ww_tape_decodes() {
     for (level, b) in chain(&r).series_blocks_in(id(&volts()), &all) {
         let bytes = std::fs::read(&files[chain(&r).pieces()[b.piece].source].path).expect("piece");
         let block = ww_tape::Block::read(&bytes[b.offset as usize..(b.offset + u64::from(b.len)) as usize]).expect("a block");
-        let s = block.summary().expect("a summary");
+        let s = ww_tape_summary::Summary::of_block(&block).expect("a summary");
         let read = summ(&r, level, b.first_item..b.first_item + b.count, ChunkChecks::Overview);
         for i in 0..s.node_count() {
             let (first, items) = s.head().node_items(i as u64).expect("a node");

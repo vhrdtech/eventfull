@@ -32,8 +32,8 @@ use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
 use ww_tape::chunk::EndMode;
 use ww_tape::payloads::Payloads;
-use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode};
 use ww_tape::times::{Ends, EventTimes};
+use ww_tape_summary::{EVENT_BASE_SHIFT, EventNode};
 
 use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;

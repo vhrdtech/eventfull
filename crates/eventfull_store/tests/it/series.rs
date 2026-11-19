@@ -7,8 +7,8 @@ use eventfull_store::{ChainReader, Damage, ReadMode, Refused, RunFinished, RunOp
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
-use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 
 use crate::common::{self, Written};
 
@@ -180,7 +180,7 @@ fn a_run_with_events_and_two_series_round_trips() {
         for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
             let mut buf = Vec::new();
             let block = t.read_block(0, e, &mut buf).expect("block");
-            let head = block.summary().expect("a summary").head();
+            let head = block.summary_head().expect("a summary");
             if head.level != 0 {
                 continue;
             }
@@ -188,7 +188,11 @@ fn a_run_with_events_and_two_series_round_trips() {
                 let (from, n) = head.node_items(i).expect("i is below the node count");
                 if from < 5500 && from + n > 5500 {
                     across += 1;
-                    assert_eq!(block.summary().and_then(|s| s.scale()), Some(Magnitude::pow10(-6)), "the common scale");
+                    assert_eq!(
+                        ww_tape_summary::Summary::of_block(&block).and_then(|s| s.scale()),
+                        Some(Magnitude::pow10(-6)),
+                        "the common scale"
+                    );
                 }
             }
         }

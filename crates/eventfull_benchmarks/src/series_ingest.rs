@@ -14,8 +14,8 @@ use eventfull_store::{RunOptions, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
-use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{Codec, DimensionOwned, Element, SampleShape, SeriesDefOwned, SyncPolicy, TrackDefOwned, TrackKindOwned};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Bytes of samples each case writes.

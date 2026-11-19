@@ -5,7 +5,7 @@ use eventfull_store::{
     ChainReader, Damage, EventItem, EventReads, EventSummary, ItemTimes, ReadMode, RunOptions, StoreError, TreeNode, tree_node_items,
 };
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::summary::EventNode;
+use ww_tape_summary::EventNode;
 
 use crate::common::{self, HOST};
 use crate::live::{cache, track_id, writer};

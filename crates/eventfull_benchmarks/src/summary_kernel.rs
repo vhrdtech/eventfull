@@ -16,8 +16,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::summary::{SeriesStart, SeriesStats, SeriesSummaries, SeriesSummarySpec};
 use ww_tape::{Element, SampleShape, SeriesGrid};
+use ww_tape_summary::{SeriesStart, SeriesStats, SeriesSummaries, SeriesSummarySpec};
 
 /// Frames a block sums in narrow lanes before the block's sums go to the node totals.
 const BLOCK_FRAMES: usize = 64;

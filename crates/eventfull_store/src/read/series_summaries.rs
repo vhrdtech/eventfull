@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use ww_tape::Magnitude;
-use ww_tape::summary::Summary;
-use ww_tape::summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 use ww_tape::{SummaryError, TrackKindOwned};
+use ww_tape_summary::Summary;
+use ww_tape_summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 
 use super::{ChainReader, ChunkBlock, ChunkRef, Damage, ReadMode};
 use crate::error::{CodecError, Refused, StoreError};
@@ -502,7 +502,7 @@ impl<P: PieceSources> ChainReader<P> {
             // a summary is only as good as all its bytes: a salvaged one is not used
             ChunkBlock::Read(_) | ChunkBlock::Skip => return Err(bad),
         };
-        let Some(s) = block.summary() else { return Err(bad) };
+        let Some(s) = Summary::of_block(&block) else { return Err(bad) };
         let head = s.head();
         let Some(scale) = s.scale().filter(|_| Some(head.node_shift) == shift && head.level == level) else {
             return Err(bad);
@@ -622,7 +622,7 @@ impl<P: PieceSources> ChainReader<P> {
             // a summary is only as good as all its bytes: a salvaged one is not used
             ChunkBlock::Read(_) | ChunkBlock::Skip => return Ok(Err(bad)),
         };
-        let Some(s) = block.summary() else { return Ok(Err(bad)) };
+        let Some(s) = Summary::of_block(&block) else { return Ok(Err(bad)) };
         let head = s.head();
         if Some(head.node_shift) != shift || head.level != level {
             return Ok(Err(bad));
@@ -739,12 +739,14 @@ pub(super) fn node_shift(base_shift: u8, level: u8) -> Option<u8> {
     FANOUT_SHIFT
         .checked_mul(level)?
         .checked_add(base_shift)
-        .filter(|s| *s <= ww_tape::summary::NODE_SHIFT_MAX)
+        .filter(|s| *s <= ww_tape_summary::NODE_SHIFT_MAX)
 }
 
 /// Summary blocks the track's definition doesn't declare, or at a level it can't have.
 fn undeclared() -> StoreError {
-    StoreError::Codec(CodecError::Summary(SummaryError::Invalid("summary blocks the track's definition doesn't declare")))
+    StoreError::Codec(CodecError::SummaryBlock(SummaryError::Invalid(
+        "summary blocks the track's definition doesn't declare",
+    )))
 }
 
 /// The parts of `gaps` (ascending, disjoint) that no node of `nodes` (ascending) covers.
@@ -769,8 +771,8 @@ fn uncovered<N: Placed>(gaps: &[Range<u64>], nodes: &[N]) -> Vec<Range<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ww_tape::summary::ChannelStats;
     use ww_tape::{Element, Magnitude};
+    use ww_tape_summary::ChannelStats;
 
     fn node(first_item: u64, items: u64) -> SummaryNode {
         let node = SeriesNode {

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use ww_tape::summary::{EVENT_BASE_SHIFT, EventNode};
+use ww_tape_summary::{EVENT_BASE_SHIFT, EventNode};
 
 use super::events::LeafNode;
 

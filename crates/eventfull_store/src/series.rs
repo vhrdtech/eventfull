@@ -9,8 +9,8 @@
 use std::any::Any;
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
-use ww_tape::summary::{Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
-use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesGrid, SummaryError};
+use ww_tape::{BlockKind, ChunkHead, Codec, Element, EndMode, Sample, SampleShape, SeriesGrid};
+use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
 
 use crate::sink::Out;
 
@@ -18,20 +18,20 @@ use crate::error::{CodecError, StoreError};
 
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
-    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError>;
-    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), SummaryError>;
-    fn finish(&mut self) -> Result<(), SummaryError>;
+    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), BuildError>;
+    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), BuildError>;
+    fn finish(&mut self) -> Result<(), BuildError>;
     fn take_blocks(&mut self) -> Vec<Vec<u8>>;
 }
 
 impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
-    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), SummaryError> {
+    fn push(&mut self, samples: &[T], flags: u32) -> Result<(), BuildError> {
         SeriesSummaries::push(self, samples, flags)
     }
-    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), SummaryError> {
+    fn set_grid(&mut self, g: SeriesGrid) -> Result<(), BuildError> {
         SeriesSummaries::set_grid(self, g)
     }
-    fn finish(&mut self) -> Result<(), SummaryError> {
+    fn finish(&mut self) -> Result<(), BuildError> {
         SeriesSummaries::finish(self)
     }
     fn take_blocks(&mut self) -> Vec<Vec<u8>> {
@@ -40,14 +40,14 @@ impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
 }
 
 /// Makes the summary builder of a stretch; refuses for a type ww_tape keeps no summaries of.
-type MakeSummaries<T> = fn(SeriesStart, SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError>;
+type MakeSummaries<T> = fn(SeriesStart, SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError>;
 
-fn summaries_of<T: Scalar + Send>(start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError> {
+fn summaries_of<T: Scalar + Send>(start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError> {
     Ok(Box::new(SeriesSummaries::<T>::new(start, spec)?))
 }
 
-fn no_summaries<T>(_start: SeriesStart, _spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, SummaryError> {
-    Err(SummaryError::Invalid("no summaries of a series of bits"))
+fn no_summaries<T>(_start: SeriesStart, _spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError> {
+    Err(BuildError::Invalid("no summaries of a series of bits"))
 }
 
 /// A series chunk to write: which samples, where on the grid, in which codec.
@@ -256,7 +256,7 @@ impl<T: Sample + Send + 'static> AnySummaries for SeriesSums<T> {
         match summaries.set_grid(g) {
             Ok(()) => Ok(()),
             // no scale both are whole multiples of: the refused grid left the summaries as they were
-            Err(SummaryError::Scale(_)) => self.restart(out, Some(start)),
+            Err(BuildError::Scale(_)) => self.restart(out, Some(start)),
             Err(e) => Err(StoreError::Codec(CodecError::Summary(e))),
         }
     }

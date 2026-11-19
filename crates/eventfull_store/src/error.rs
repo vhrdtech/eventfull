@@ -76,8 +76,10 @@ pub enum CodecError {
     Samples(ww_tape::SampleError),
     /// A series definition, grid or chunk breaks a rule of ww_tape's series.
     Series(ww_tape::SeriesError),
-    /// A summary tree refused an item.
-    Summary(ww_tape::SummaryError),
+    /// A summary tree refused an item or couldn't write a block.
+    Summary(ww_tape_summary::BuildError),
+    /// A summary block doesn't read as the track's definition declares it.
+    SummaryBlock(ww_tape::SummaryError),
     /// An event's record item doesn't encode or decode.
     EventRecord(ww_tape::EventRecordError),
     /// A chunk's relation values don't encode.
