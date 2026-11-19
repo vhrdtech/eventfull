@@ -688,18 +688,19 @@ pub const CONTEXT: &str = "context";
 pub const TARGET_RUN_LEN: usize = 16;
 
 /// The bytes a relation target names run `run` by. Two runs of one record (a decoder run twice over one input) give
-/// the same bytes: a target naming them is ambiguous, refused by the store's resolver, never guessed.
+/// the same bytes: a target naming them is ambiguous, refused by [Store::context_at](crate::Store::context_at),
+/// never guessed.
 pub fn target_run(run: RunId) -> [u8; TARGET_RUN_LEN] {
     run.record
 }
 
-/// A context of a track at a tick, see [RunReader::context_at].
+/// A context of a track at a tick, see [Store::context_at](crate::Store::context_at).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextAt {
     /// The relation's place in the track's definition.
     pub relation: u16,
     pub target: RelationTarget,
-    /// The target's item in force; None for a target in another run, which only the store reads.
+    /// The target's item in force; None where the store holds no run the target names.
     pub state: Option<StateAt>,
 }
 
@@ -709,39 +710,38 @@ fn is_context(name: &str) -> bool {
 }
 
 impl RunReader {
-    /// What `track` is read with at tick `at`: each context relation of its definition ([CONTEXT], no values), in its
-    /// order, with the target state track's item in force there ([ChainReader::state_at]). A target naming this run
-    /// ([target_run]) is read from its shared chain; one naming another run comes without a state. A late put stays in its state track's
-    /// run, so no backfill run changes the answer. Refuses a target this run doesn't hold or that is not a state
-    /// events track.
-    pub fn context_at(&self, track: TrackId, at: Tick) -> Result<Vec<ContextAt>, StoreError> {
-        let chain = self.chain_of(track);
-        let def = chain
+    /// The context relations of `track` ([CONTEXT], no values), in the order of its definition, with their place.
+    pub(crate) fn context_relations(&self, track: TrackId) -> Result<Vec<(u16, RelationTarget)>, StoreError> {
+        let def = self
+            .chain_of(track)
             .described
             .track_by_id(track)
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
-        let mut out = Vec::new();
-        for (i, r) in def.relations.iter().enumerate() {
-            let (true, ww_tape::RelationValues::None, Some(target)) = (is_context(&r.name), r.values, r.target) else {
-                continue;
-            };
-            let relation = u16::try_from(i).expect("a definition holds at most RELATIONS_MAX relations");
-            if target.run != target_run(self.events.run) {
-                out.push(ContextAt { relation, target, state: None });
-                continue;
-            }
-            let id = TrackId(target.track);
-            let number = self
-                .events
-                .described
-                .track_by_id(id)
-                .ok_or(StoreError::Refused(Refused::UnknownTrackId { id }))?
-                .number
-                .0;
-            let state = self.events.state_at(id, at).ok_or(StoreError::Refused(Refused::WrongKind { number }))?;
-            out.push(ContextAt { relation, target, state: Some(state) });
-        }
-        Ok(out)
+        Ok(def
+            .relations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match (is_context(&r.name), r.values, r.target) {
+                (true, ww_tape::RelationValues::None, Some(target)) => {
+                    Some((u16::try_from(i).expect("a definition holds at most RELATIONS_MAX relations"), target))
+                }
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// The item in force at tick `at` of state track `track` of this run ([ChainReader::state_at]). A late put stays
+    /// in its state track's run, so no backfill run changes the answer. Refuses a track this run doesn't hold or that
+    /// is not a state events track.
+    pub(crate) fn target_state(&self, track: TrackId, at: Tick) -> Result<StateAt, StoreError> {
+        let number = self
+            .events
+            .described
+            .track_by_id(track)
+            .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?
+            .number
+            .0;
+        self.events.state_at(track, at).ok_or(StoreError::Refused(Refused::WrongKind { number }))
     }
 }
 

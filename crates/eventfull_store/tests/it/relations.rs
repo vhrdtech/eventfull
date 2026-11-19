@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
     ChunkCache, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, OpenFiles, Placed, ReadMode, Refused, Related, Relations,
-    RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, StoreError, TrackSnapshot,
+    RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, Store, StoreError, StoreOptions, StoreRoots, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -609,47 +609,74 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     assert_eq!((after.items.iter().map(ord).collect(), after.break_in_span), (vec![8, 9], false));
 }
 
+/// A run of `store` with record `seed` and `nonce`, its state track's puts `(tick, mode)` and, when `contexts` holds any, track 1
+/// with those context relations and one item at 60; finished.
+fn context_run(store: &Store, (seed, nonce): (u64, u64), puts: &[(i64, &[u8])], contexts: &[(&str, RelationTarget)]) -> (RunId, TrackId) {
+    let mut o = options(8, 0);
+    o.nonce = nonce;
+    let mut w = common::W::new(store.begin_run(&common::run_record(seed), o).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::state_track()).expect("state");
+    let mut def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
+    def.relations = contexts
+        .iter()
+        .map(|(name, target)| RelationDefOwned {
+            name: (*name).into(),
+            target: Some(*target),
+            values: RelationValues::None,
+            monotone: false,
+            index: RelationIndex::None,
+        })
+        .collect();
+    if !contexts.is_empty() {
+        w.add_events_track(&def).expect("track");
+    }
+    for (t, mode) in puts {
+        w.push(2, Tick(*t), Tick(*t), 0, mode).expect("put");
+    }
+    if !contexts.is_empty() {
+        w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
+    }
+    let id = w.dir().id();
+    w.finish().expect("finish");
+    (id, eventfull_store::describe::track_def_id(&def))
+}
+
 #[test]
 fn a_track_is_read_with_the_state_its_context_relations_name() {
     let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::W::create(root.path(), &common::run_record(40), options(8, 0)).expect("create");
-    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    w.add_events_track(&common::state_track()).expect("state");
-    let here = RelationTarget {
-        run: eventfull_store::read::target_run(w.dir().id()),
-        track: common::state_id().0,
-    };
-    let elsewhere = RelationTarget { run: [9; 16], track: 5 };
-    let context = |name: &str, target| RelationDefOwned {
-        name: name.into(),
-        target: Some(target),
-        values: RelationValues::None,
-        monotone: false,
-        index: RelationIndex::None,
-    };
-    let mut def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
-    def.relations = vec![
-        context("context.mode", here),
-        context("context.remote", elsewhere),
-        context("contextual", here),
-    ];
-    w.add_events_track(&def).expect("track");
+    let store =
+        Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");
+    let state = common::state_id().0;
+    // another run's state track, named by its record
+    let (other, _) = context_run(&store, (41, 0), &[(0, b"far")], &[]);
+    let record = common::run_record(40).run_id(0).expect("a record").record;
+    let here = RelationTarget { run: record, track: state };
+    let there = RelationTarget { run: eventfull_store::read::target_run(other), track: state };
+    let nowhere = RelationTarget { run: [9; 16], track: 5 };
     // a put at 30 after the one at 50 is late: it stays in the state track's run and changes the state from 30 on
-    for (t, mode) in [(10, b"idle"), (50, b"busy"), (30, b"warm")] {
-        w.push(2, Tick(t), Tick(t), 0, mode).expect("put");
-    }
-    w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
-    let done = w.finish().expect("finish");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-    let id = eventfull_store::describe::track_def_id(&def);
+    let puts: [(i64, &[u8]); 3] = [(10, b"idle"), (50, b"busy"), (30, b"warm")];
+    let (run, track) = context_run(
+        &store,
+        (40, 0),
+        &puts,
+        &[
+            ("context.mode", here),
+            ("context.remote", there),
+            ("context.gone", nowhere),
+            ("contextual", here),
+        ],
+    );
     let at = |t| {
-        let c = r.context_at(id, Tick(t)).expect("context");
+        let c = store.context_at(run, track, Tick(t)).expect("context");
+        let targets: Vec<_> = c.iter().map(|c| (c.relation, c.target)).collect();
+        assert_eq!(targets, [(0, here), (1, there), (2, nowhere)], "contextual is no context");
         assert_eq!(
-            c.iter().map(|c| (c.relation, c.target)).collect::<Vec<_>>(),
-            [(0, here), (1, elsewhere)],
-            "contextual is no context"
+            c[1].state.clone().and_then(common::whole).map(|i| i.payload),
+            Some(b"far".to_vec()),
+            "read from the other run"
         );
-        assert_eq!(c[1].state, None, "another run's state is the store's to read");
+        assert_eq!(c[2].state, None, "no run of the store has that record");
         c[0].state.clone().and_then(common::whole).map(|i| i.payload)
     };
     assert_eq!(
@@ -662,6 +689,14 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
             Some(b"warm".to_vec()),
             Some(b"busy".to_vec())
         ]
+    );
+    // a second run of record 40, with another nonce: which one `here` names is not known
+    let (twin, _) = context_run(&store, (40, 1), &[(0, b"twin")], &[]);
+    assert_ne!(twin, run);
+    assert_eq!(
+        refused(store.context_at(run, track, Tick(40))),
+        Refused::AmbiguousTarget { run: here.run, claimants: 2 },
+        "never picked"
     );
 }
 

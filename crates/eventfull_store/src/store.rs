@@ -554,6 +554,33 @@ impl Store {
         Ok(HeldRun { reader, _hold: hold })
     }
 
+    /// What events track `track` of run `id` is read with at tick `at`: each context relation of its definition
+    /// ([CONTEXT](crate::read::CONTEXT), no values), in its order, with the target state track's item in force there.
+    /// A target names a run by its record ([target_run](crate::read::target_run)): the one run of the store with that
+    /// record is read, this one or another; with none the state is None. Refused
+    /// ([Refused::AmbiguousTarget](crate::Refused::AmbiguousTarget)) where several runs have the record, and for a
+    /// target that is not a state events track of its run.
+    pub fn context_at(&self, id: RunId, track: TrackId, at: Tick) -> Result<Vec<crate::read::ContextAt>, StoreError> {
+        let reader = self.read_run(id)?;
+        let relations = reader.context_relations(track)?;
+        let runs: Vec<RunId> = self.inner.lock_runs().keys().copied().collect();
+        let mut out = Vec::with_capacity(relations.len());
+        for (relation, target) in relations {
+            let claimants: Vec<RunId> = runs.iter().copied().filter(|r| crate::read::target_run(*r) == target.run).collect();
+            let state = match claimants[..] {
+                [] => None,
+                [one] if one == id => Some(reader.target_state(TrackId(target.track), at)?),
+                [one] => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
+                _ => {
+                    let why = crate::Refused::AmbiguousTarget { run: target.run, claimants: claimants.len() };
+                    return Err(StoreError::Refused(why));
+                }
+            };
+            out.push(crate::read::ContextAt { relation, target, state });
+        }
+        Ok(out)
+    }
+
     /// Read the run `id` and its backfill run, if it has one, from their files, held while the readers live: the
     /// lookups by relation value of a finished run ([HeldRelations::relations]) cover its late items.
     pub fn read_relations(&self, id: RunId) -> Result<HeldRelations, StoreError> {

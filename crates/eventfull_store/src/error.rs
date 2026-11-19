@@ -159,6 +159,12 @@ pub enum Refused {
     /// decreases, is in a chunk that doesn't read: ww_tape can't check the new chunk against it. A recovery that
     /// accepts a break ([Breaks::Accept](crate::recover::Breaks::Accept)) goes on.
     RelationUnread { track: u32, relation: u16 },
+    /// A relation target names run `run` (a run record's hash, [target_run](crate::read::target_run)), and
+    /// `claimants` runs of the store have that record: which one it means is not known, and none is picked.
+    AmbiguousTarget {
+        run: [u8; crate::read::TARGET_RUN_LEN],
+        claimants: usize,
+    },
     /// Values of relation `relation` in the chunk starting at item `first_item` were salvaged in part: a lookup by
     /// value can't vouch for them.
     SuspectValues { relation: u16, first_item: u64 },
