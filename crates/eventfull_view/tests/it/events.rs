@@ -678,72 +678,129 @@ fn extent(run: &EventsRun) -> (f64, f64) {
     (a as f64 / 1e9, b as f64 / 1e9)
 }
 
-/// What a glyph shows, by its ordinals and its pass (severity, shape): its count and flags, and its label's text if
-/// it has one.
-type Seen = (std::ops::Range<u64>, u64, u32, String, Option<String>);
+/// What a mark shows apart from where it sits and what reads have checked: shape, count, flags, height, over-full
+/// mark, bars, width and where its bars start against it, in hundredths of a point and millionths of the band.
+type Shows = (String, u64, u32, i64, bool, Vec<i64>, i64, i64);
 
-fn seen(r: &EventRow) -> Vec<Seen> {
-    r.marks
-        .iter()
-        .map(|m| {
-            // what the reader has checked changes as reads check chunks, a pan's among them: a glyph known as
-            // checked differs from the same unchecked
-            let shape = match &m.glyph {
-                Glyph::Group(g) => format!("{:?} {:?} {:?}", m.severity, g.shape, m.checked()),
-                g => format!("{:?} {g:?} {:?}", m.severity, m.checked()),
-            };
-            let label = r
-                .labels
-                .iter()
-                .find(|l| l.ordinals == m.ordinals && l.severity == m.severity)
-                .map(|l| l.text.clone());
-            (m.ordinals.clone(), m.count, m.flags, shape, label)
-        })
-        .collect()
+fn shows(m: &Mark) -> Shows {
+    let px = |x: f64| (x * 100.0).round() as i64;
+    let (shape, level, over, bins, from) = match &m.glyph {
+        Glyph::Group(g) => (
+            format!("{:?} {:?} exact {}", m.severity, g.shape, g.exact),
+            (g.level * 1e6).round() as i64,
+            g.over,
+            g.bins.iter().map(|b| (b * 1e4).round() as i64).collect(),
+            px(g.bins_from - m.reach.0),
+        ),
+        g => (format!("{:?} {g:?}", m.severity), 0, false, Vec::new(), 0),
+    };
+    (shape, m.count, m.flags, level, over, bins, px(m.reach.1 - m.reach.0), from)
+}
+
+/// What one pan by `d` points changed from row `p` to row `c` over a row `len` long, one line a change: a mark of the
+/// same ordinals and pass that shows otherwise or moved by other than `d`, a mark regrouping ordinals of the other
+/// row, a mark wholly inside both windows that only one row has, and a label wholly inside both windows whose text,
+/// place or kind changed or that only one row has. A read the pan made may check chunks: the label of a mark whose
+/// checked state changed may say so.
+fn pan_changes(p: &EventRow, c: &EventRow, d: f64, len: f64) -> Vec<String> {
+    let mut out = Vec::new();
+    let inside = |r: (f64, f64)| r.0 >= 0.0 && r.1 <= len;
+    let pass = |r: &EventRow, i: usize| i >= r.errors_from;
+    let mut checked = Vec::new();
+    for (i, m) in c.marks.iter().enumerate() {
+        let same = p.marks.iter().enumerate().find(|(j, q)| q.ordinals == m.ordinals && pass(p, *j) == pass(c, i));
+        match same {
+            Some((_, q)) => {
+                if m.checked() != q.checked() {
+                    checked.push(m.ordinals.clone());
+                }
+                if shows(m) != shows(q) {
+                    out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(m), shows(q)));
+                }
+                if ((m.reach.0 + d) - q.reach.0).abs() > 1e-6 {
+                    out.push(format!("{:?} at {:?}, was {:?}", m.ordinals, m.reach, q.reach));
+                }
+            }
+            None => {
+                let overlaps = p
+                    .marks
+                    .iter()
+                    .enumerate()
+                    .any(|(j, q)| pass(p, j) == pass(c, i) && q.ordinals.start < m.ordinals.end && m.ordinals.start < q.ordinals.end);
+                if overlaps {
+                    out.push(format!("{:?} ×{} regroups", m.ordinals, m.count));
+                } else if inside(m.reach) && inside((m.reach.0 + d, m.reach.1 + d)) {
+                    out.push(format!("{:?} appears at {:?}", m.ordinals, m.reach));
+                }
+            }
+        }
+    }
+    let key = |l: &events::Label| (l.ordinals.clone(), l.severity, l.kind);
+    for l in &c.labels {
+        if !(inside(l.reach) && inside((l.reach.0 + d, l.reach.1 + d))) || checked.contains(&l.ordinals) {
+            continue;
+        }
+        match p.labels.iter().find(|q| key(q) == key(l)) {
+            Some(q)
+                if q.text == l.text
+                    && q.inside == l.inside
+                    && q.backed == l.backed
+                    && q.across0 == l.across0
+                    && ((l.reach.0 + d) - q.reach.0).abs() < 1e-6 => {}
+            Some(q) => out.push(format!("label {:?} {:?} at {:?}, was {:?} at {:?}", l.ordinals, l.text, l.reach, q.text, q.reach)),
+            None => out.push(format!("label {:?} {:?} appears at {:?}", l.ordinals, l.text, l.reach)),
+        }
+    }
+    for q in &p.labels {
+        let kept = inside(q.reach) && inside((q.reach.0 - d, q.reach.1 - d)) && !checked.contains(&q.ordinals);
+        if kept && !c.labels.iter().any(|l| key(l) == key(q)) {
+            out.push(format!("label {:?} {:?} goes from {:?}", q.ordinals, q.text, q.reach));
+        }
+    }
+    out
 }
 
 /// The owner's rule: panning never changes what is shown of the same items. At scales from three times a run's
-/// length to a few items, one-point pans over three screens of frame 2 and two busy buses: every glyph in both rows
-/// has the same ordinals, count, flags and shape, and the same label where both rows draw one; a group the edge cuts
-/// counts the whole group, the cells at the edges read whole.
+/// length to a few items, one-point pans over three screens of frame 2 and two busy buses, in both orientations:
+/// every mark in both rows shows the same (shape, count, flags, height, bars) and moves by the pan alone, no mark
+/// regroups, and a mark or label wholly inside both windows is in both rows, the same; a group the edge cuts counts
+/// the whole group, the cells at the edges read whole. The busy bus of a million frames is panned horizontally only.
 #[test]
 fn a_pan_never_changes_a_glyph_or_its_label() {
     let flags = can();
     let len = 400.0;
     let mut rng = eventfull_datagen::Rng::new(19);
-    let mut total_labelled = 0;
-    for (name, run) in [("frame 2", frame2()), ("busy", busy()), ("busy with errors", busy_errors())] {
+    let (mut marks, mut labels) = (0, 0);
+    let both = [Orientation::Horizontal, Orientation::Vertical];
+    for (name, run, orientations) in [
+        ("frame 2", frame2(), &both[..]),
+        ("busy", busy(), &both[..1]),
+        ("busy with errors", busy_errors(), &both[..]),
+    ] {
         let (t0, t1) = extent(run);
         // three times the run, the run, a tenth and a hundredth about 37 % in, then random scales and places
         let fixed = [3.0, 1.0, 0.1, 0.01].map(|f| ((t1 - t0) * f, 0.37));
         let random: Vec<(f64, f64)> = (0..3).map(|_| ((t1 - t0) * 3.0 * 10f64.powf(-6.0 * rng.unit()), rng.unit())).collect();
         for (span, at) in fixed.into_iter().chain(random) {
-            let base = t0 + at * (t1 - t0) - span / 2.0;
-            let mut prev: Option<Vec<Seen>> = None;
-            let (mut compared, mut labelled) = (0, 0);
-            for k in 0..(3 * len as usize) {
-                let a = axis(run.clock(), base + k as f64 * span / len, span, len);
-                let cur = seen(&row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags));
-                if let Some(p) = &prev {
-                    for g in &cur {
-                        let Some(q) = p.iter().find(|q| q.0 == g.0 && q.3 == g.3) else {
-                            continue;
-                        };
-                        compared += 1;
-                        assert_eq!((&g.0, g.1, g.2), (&q.0, q.1, q.2), "{name}, span {span} s, step {k}");
-                        if let (Some(x), Some(y)) = (&g.4, &q.4) {
-                            labelled += 1;
-                            assert_eq!(x, y, "{name}, span {span} s, step {k}: {:?}", g.0);
-                        }
+            for &o in orientations {
+                let across = if o == Orientation::Horizontal { ROW_PX } else { 110.0 };
+                let base = t0 + at * (t1 - t0) - span / 2.0;
+                let mut prev: Option<EventRow> = None;
+                for k in 0..(3 * len as usize) {
+                    let a = axis(run.clock(), base + k as f64 * span / len, span, len);
+                    let cur = row(run, &a, o, across, GroupGlyph::Histogram, &flags);
+                    if let Some(p) = &prev {
+                        let changes = pan_changes(p, &cur, 1.0, len);
+                        assert!(changes.is_empty(), "{name}, span {span} s, {o:?}, step {k}: {changes:#?}");
+                        marks += cur.marks.len();
+                        labels += cur.labels.len();
                     }
+                    prev = Some(cur);
                 }
-                prev = Some(cur);
             }
-            assert!(compared > 0, "{name}, span {span} s: glyphs in view");
-            total_labelled += labelled;
         }
     }
-    assert!(total_labelled > 1000, "labels compared: {total_labelled}");
+    assert!(marks > 10_000 && labels > 1000, "compared {marks} marks and {labels} labels");
 }
 
 /// A group's height rises at every decade of its count, from one item at [events::LEVEL_MIN] to the scale's full
