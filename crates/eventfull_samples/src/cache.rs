@@ -1,0 +1,178 @@
+//! Sample runs written once into a cache every process shares, then opened read-only.
+//!
+//! The runs are deterministic: the same generator with the same parameters writes the same bytes (the same run id).
+//! So each is written once, into a folder under the system's temporary folder named by a [Key]: a hash of the
+//! generator's name, its parameters or its data, [GENERATION] and the crate's version (the store's format comes
+//! with it). A process that finds the folder opens it; one that does not writes the run into a temporary sibling
+//! and renames it into place, which is atomic: a folder under its final name is always whole, ending with its
+//! [COMPLETE] mark. A process that loses the race to rename removes its own copy and opens the winner's. Nothing is
+//! kept per process, so nothing leaks: the cache holds one folder per run asked for. On its first use a process
+//! removes the folders of other generations and versions, and temporary siblings older than [TEMP_STALE_S] (left
+//! by a process killed while writing); an error doing so is returned, never dropped.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+use eventfull_store::layout::RunDir;
+
+use crate::SampleError;
+
+/// Bumped whenever a generator or the way runs are written changes, so a cached run is never one of an older form.
+pub const GENERATION: u32 = 1;
+/// The cache's folder under the system's temporary folder.
+pub const CACHE_DIR: &str = "eventfull-samples";
+/// The file a cached run's folder ends with: written last, before the folder takes its final name.
+pub const COMPLETE: &str = "COMPLETE";
+/// A temporary sibling this old is left by a process that ended while writing, in seconds.
+pub const TEMP_STALE_S: u64 = 3600;
+/// The start of a temporary sibling's name.
+const TEMP_PREFIX: &str = ".tmp-";
+
+/// What names a cached run: a generator's name and a 64-bit FNV-1a hash of everything its run depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    name: &'static str,
+    hash: u64,
+}
+
+impl Key {
+    /// The key of generator `name`, before its parameters: [GENERATION] and the crate's version folded in.
+    pub fn new(name: &'static str) -> Key {
+        Key { name, hash: 0xcbf2_9ce4_8422_2325 }
+            .bytes(&GENERATION.to_le_bytes())
+            .str(env!("CARGO_PKG_VERSION"))
+            .str(name)
+    }
+
+    /// `b` folded in.
+    #[must_use]
+    pub fn bytes(mut self, b: &[u8]) -> Key {
+        for x in b {
+            self.hash ^= u64::from(*x);
+            self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self
+    }
+
+    /// `s` folded in, with its length so two strings never run together.
+    #[must_use]
+    pub fn str(self, s: &str) -> Key {
+        self.str_bytes(s.as_bytes())
+    }
+
+    /// Bytes `b` folded in, with their length.
+    #[must_use]
+    pub fn str_bytes(self, b: &[u8]) -> Key {
+        self.u64(b.len() as u64).bytes(b)
+    }
+
+    /// `v` folded in.
+    #[must_use]
+    pub fn u64(self, v: u64) -> Key {
+        self.bytes(&v.to_le_bytes())
+    }
+
+    /// The name of the run's folder.
+    pub fn folder_name(&self) -> String {
+        format!("{}-{:016x}", self.name, self.hash)
+    }
+}
+
+/// The cache's folder of this generation and version.
+pub fn generation_dir() -> PathBuf {
+    std::env::temp_dir().join(CACHE_DIR).join(format!("g{GENERATION}-v{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// The folder of `key`'s run: found whole in the cache, or written by `write` into a temporary sibling and renamed
+/// into place. `write` gets an empty folder to write the run into.
+pub fn folder(key: &Key, write: impl FnOnce(&Path) -> Result<(), SampleError>) -> Result<PathBuf, SampleError> {
+    let generation = generation_dir();
+    fs::create_dir_all(&generation)?;
+    prune_once(&generation)?;
+    let target = generation.join(key.folder_name());
+    if is_whole(&target) {
+        return Ok(target);
+    }
+    let temp = tempfile::Builder::new()
+        .prefix(&format!("{TEMP_PREFIX}{}-", key.folder_name()))
+        .tempdir_in(&generation)?;
+    write(temp.path())?;
+    fs::File::create(temp.path().join(COMPLETE))?.sync_all()?;
+    match fs::rename(temp.path(), &target) {
+        Ok(()) => {
+            // the folder is the cache's now
+            let _kept = temp.keep();
+            Ok(target)
+        }
+        // another process renamed its copy first: ours goes with `temp`
+        Err(_) if is_whole(&target) => Ok(target),
+        Err(_) => {
+            // a folder under the final name without its mark was not written by this cache: replace it
+            fs::remove_dir_all(&target)?;
+            fs::rename(temp.path(), &target)?;
+            let _kept = temp.keep();
+            Ok(target)
+        }
+    }
+}
+
+/// Whether `dir` is a whole cached run: its [COMPLETE] mark is there.
+pub fn is_whole(dir: &Path) -> bool {
+    dir.join(COMPLETE).is_file()
+}
+
+/// The run folder in cached folder `dir`: the one entry named as a run.
+pub fn run_dir(dir: &Path) -> Result<RunDir, SampleError> {
+    let mut runs = fs::read_dir(dir)?.filter_map(|e| e.ok().and_then(|e| RunDir::at(&e.path())));
+    match (runs.next(), runs.next()) {
+        (Some(r), None) => Ok(r),
+        _ => Err(SampleError::Io(io::Error::other(format!("{} holds no single run", dir.display())))),
+    }
+}
+
+/// [prune] once per process: its outcome, an error included, is kept and returned to every caller.
+fn prune_once(generation: &Path) -> Result<(), SampleError> {
+    static PRUNED: OnceLock<Result<(), String>> = OnceLock::new();
+    PRUNED
+        .get_or_init(|| prune(generation, Duration::from_secs(TEMP_STALE_S)).map_err(|e| e.to_string()))
+        .clone()
+        .map_err(|e| SampleError::Io(io::Error::other(format!("pruning the sample cache: {e}"))))
+}
+
+/// Removes the folders beside `generation` (other generations and versions) and the temporary siblings in it older
+/// than `stale`.
+pub fn prune(generation: &Path, stale: Duration) -> io::Result<()> {
+    let Some(root) = generation.parent() else { return Ok(()) };
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.path() != generation {
+            remove(&entry.path()).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.path().display())))?;
+        }
+    }
+    let now = SystemTime::now();
+    for entry in fs::read_dir(generation)? {
+        let entry = entry?;
+        let temp = entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX));
+        let age = entry.metadata()?.modified().ok().and_then(|m| now.duration_since(m).ok());
+        if temp && age.is_some_and(|a| a > stale) {
+            remove(&entry.path()).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.path().display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes `path`, a folder or a file; one gone already is no error (another process pruned it first).
+fn remove(path: &Path) -> io::Result<()> {
+    let r = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}

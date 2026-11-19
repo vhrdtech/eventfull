@@ -13,6 +13,7 @@ use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{DimensionOwned, Element, Sample, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+use crate::cache::Key;
 use crate::{SampleError, ns_clock, record};
 
 /// A level-0 summary node holds 2^this samples; each level up 16 times more.
@@ -20,13 +21,14 @@ const BASE_SHIFT: u8 = 6;
 /// Samples pushed at a time when streaming a long run.
 const BLOCK_SAMPLES: usize = 1 << 16;
 
-/// A finished run of one series track in a scratch folder, deleted when dropped.
+/// A finished run of one series track: opened read-only from the [cache](crate::cache), or the bench's long run in
+/// its scratch folder, deleted when dropped.
 pub struct SeriesRun {
     reader: RunReader,
     track: TrackId,
     clock: Clock,
     channels: usize,
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
 }
 
 impl SeriesRun {
@@ -99,20 +101,20 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
     Tick((s * n as f64 / d as f64).round() as i64)
 }
 
-/// A finished run of the series track `label` on `clock`, `channels` per sample at `rate_hz`, from the blocks `fill`
-/// gives in order: a block starting a new stretch (its start in seconds and its scale given) follows a restart.
-fn series_run<T: Sample + Send + 'static>(
-    dir: tempfile::TempDir,
-    clock: Clock,
+/// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
+/// from the blocks `fill` gives in order: a block starting a new stretch (its start in seconds and scale) follows a restart.
+fn write_series<T: Sample + Send + 'static>(
+    dir: &Path,
+    clock: &Clock,
     label: &str,
     (channels, rate_hz): (usize, u32),
     mut fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
-) -> Result<SeriesRun, SampleError> {
+) -> Result<(), SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
     let (n, d) = clock.ticks_per_second().parts();
     let period = d.checked_mul(u64::from(rate_hz)).and_then(|den| Ratio64::new(n, den)).ok_or(SampleError::Empty)?;
-    let mut w = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
-    let number = w.add_clock(&clock)?;
+    let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
+    let number = w.add_clock(clock)?;
     let mut track_def = None;
     let mut writer = None;
     let mut started = false;
@@ -121,11 +123,11 @@ fn series_run<T: Sample + Send + 'static>(
             match writer.as_mut() {
                 None => {
                     let d = def(label, number, (channels, T::ELEMENT), period, magnitude(per_count))?;
-                    writer = Some(w.add_series_track(&d, tick_of(&clock, start_s), None, SeriesChain::Own)?);
+                    writer = Some(w.add_series_track(&d, tick_of(clock, start_s), None, SeriesChain::Own)?);
                     track_def = Some(d);
                 }
                 Some(s) => {
-                    s.restart(tick_of(&clock, start_s), magnitude(per_count))?;
+                    s.restart(tick_of(clock, start_s), magnitude(per_count))?;
                 }
             }
             started = true;
@@ -138,20 +140,47 @@ fn series_run<T: Sample + Send + 'static>(
     fill(&mut push)?;
     drop(push);
     drop(writer);
-    let def = track_def.ok_or(SampleError::Empty)?;
-    let done = w.finish()?;
-    Ok(SeriesRun {
-        reader: RunReader::open(&done.dir, ReadMode::Prefix)?,
-        track: eventfull_store::describe::track_def_id(&def),
-        clock,
-        channels,
-        _dir: dir,
-    })
+    track_def.ok_or(SampleError::Empty)?;
+    w.finish()?;
+    Ok(())
+}
+
+/// The series run in folder `dir` (a cached folder or a scratch one, kept by `keep`), opened read-only.
+fn open_series(dir: &Path, clock: Clock, channels: usize, keep: Option<tempfile::TempDir>) -> Result<SeriesRun, SampleError> {
+    let reader = RunReader::open(&crate::cache::run_dir(dir)?, ReadMode::Prefix)?;
+    let track = reader.series.keys().next().copied().ok_or(SampleError::Empty)?;
+    Ok(SeriesRun { reader, track, clock, channels, _dir: keep })
+}
+
+/// The series run of `key` from the [cache](crate::cache), written by [write_series] from what `fill` gives when it
+/// is not there yet.
+fn series_cached<T: Sample + Send + 'static>(
+    key: &Key,
+    clock: Clock,
+    label: &str,
+    (channels, rate_hz): (usize, u32),
+    fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
+) -> Result<SeriesRun, SampleError> {
+    let dir = crate::cache::folder(key, |dir| write_series(dir, &clock, label, (channels, rate_hz), fill))?;
+    open_series(&dir, clock, channels, None)
+}
+
+/// The key of a series run of `label` on `clock`, `channels` at `rate_hz`, under generator `name`.
+fn series_key(name: &'static str, clock: &Clock, label: &str, (channels, rate_hz): (usize, u32)) -> Key {
+    Key::new(name).str(&format!("{clock:?}")).str(label).u64(channels as u64).u64(u64::from(rate_hz))
 }
 
 /// A finished run of `stretches` on `clock`, `channels` per sample at `rate_hz`.
 pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
-    series_run(crate::scratch()?, clock, label, (channels, rate_hz), |push| {
+    let mut key = series_key("stretches", &clock, label, (channels, rate_hz));
+    for s in stretches {
+        key = key.bytes(&s.start_s.to_le_bytes()).u64(u64::from(s.per_count.0)).u64(u64::from(s.per_count.1));
+        key = key.u64(s.counts.len() as u64);
+        for c in &s.counts {
+            key = key.bytes(&c.to_le_bytes());
+        }
+    }
+    series_cached(&key, clock, label, (channels, rate_hz), |push| {
         for s in stretches {
             push(Some((s.start_s, s.per_count)), &s.counts)?;
         }
@@ -162,7 +191,11 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
 /// A finished run of one stretch of `values` from 0 s on `clock`, `channels` per sample at `rate_hz`, each value
 /// worth itself: f32 samples, NaN and infinities kept as written.
 pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[f32]) -> Result<SeriesRun, SampleError> {
-    series_run(crate::scratch()?, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
+    let mut key = series_key("floats", &clock, label, (channels, rate_hz)).u64(values.len() as u64);
+    for v in values {
+        key = key.bytes(&v.to_bits().to_le_bytes());
+    }
+    series_cached(&key, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
 }
 
 /// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it
@@ -214,12 +247,26 @@ pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
 
 /// Frame 4's phase currents of `seed` as `phase.current`, three channels at 48 kHz with a restart.
 pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
-    stretches_run(ns_clock()?, "phase.current", PHASE_CHANNELS, PHASE_RATE_HZ, &frame4_phase(seed))
+    let clock = ns_clock()?;
+    let key = series_key("frame4_phase", &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ)).u64(seed);
+    series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
+        for s in frame4_phase(seed) {
+            push(Some((s.start_s, s.per_count)), &s.counts)?;
+        }
+        Ok(())
+    })
 }
 
 /// Frame 4's microphone level as `mic.level`, one channel at 48 kHz, rescaled after a restart.
 pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
-    stretches_run(ns_clock()?, "mic.level", 1, MIC_RATE_HZ, &frame4_mic())
+    let clock = ns_clock()?;
+    let key = series_key("frame4_mic", &clock, "mic.level", (1, MIC_RATE_HZ));
+    series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ), |push| {
+        for s in frame4_mic() {
+            push(Some((s.start_s, s.per_count)), &s.counts)?;
+        }
+        Ok(())
+    })
 }
 
 /// The longest run [long_phase_run] writes, in hours: about 24 GB on disk.
@@ -232,25 +279,23 @@ pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun
         return Err(SampleError::Hours { hours });
     }
     let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
-    series_run(
-        tempfile::tempdir_in(scratch)?,
-        ns_clock()?,
-        "phase.current",
-        (PHASE_CHANNELS, PHASE_RATE_HZ),
-        |push| {
-            let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
-            let mut at = 0;
-            while at < total {
-                let n = (total - at).min(BLOCK_SAMPLES as u64);
-                block.clear();
-                phase_currents(seed, at, n as usize, &mut block);
-                let first = (at == 0).then_some((0.0, eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
-                push(first, &block)?;
-                at += n;
-            }
-            Ok(())
-        },
-    )
+    let dir = tempfile::tempdir_in(scratch)?;
+    let clock = ns_clock()?;
+    write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ), |push| {
+        let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
+        let mut at = 0;
+        while at < total {
+            let n = (total - at).min(BLOCK_SAMPLES as u64);
+            block.clear();
+            phase_currents(seed, at, n as usize, &mut block);
+            let first = (at == 0).then_some((0.0, eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
+            push(first, &block)?;
+            at += n;
+        }
+        Ok(())
+    })?;
+    let path = dir.path().to_path_buf();
+    open_series(&path, clock, PHASE_CHANNELS, Some(dir))
 }
 
 #[cfg(test)]

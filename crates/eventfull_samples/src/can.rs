@@ -44,20 +44,25 @@ fn flags(f: &Frame) -> u32 {
     }
 }
 
-/// A finished run of `frames` as the 1 GHz track `can0.frames`.
-pub fn run(frames: &[Frame]) -> Result<EventsRun, SampleError> {
-    let items = frames.iter().map(|f| Item {
+/// Frame `f` as an item: its ticks, flags and payload.
+fn item(f: &Frame) -> Item {
+    Item {
         start: Tick(f.start),
         end: Tick(f.end),
         flags: flags(f),
         payload: payload(f),
-    });
-    events_run(ns_clock()?, "can0.frames", items)
+    }
+}
+
+/// A finished run of `frames` as the 1 GHz track `can0.frames`.
+pub fn run(frames: &[Frame]) -> Result<EventsRun, SampleError> {
+    events_run(ns_clock()?, "can0.frames", frames.iter().map(item))
 }
 
 /// Frame 2's run of `seed` (`eventfull_datagen::can::traffic`) as [run] writes it.
 pub fn frame2_run(seed: u64) -> Result<EventsRun, SampleError> {
-    run(&traffic(seed))
+    let key = crate::cache::Key::new("can.frame2").u64(seed);
+    crate::events_cached(&key, ns_clock()?, "can0.frames", || Ok(traffic(seed).iter().map(item).collect()))
 }
 
 /// The labels of a frame from its payload: `0x123 [8] 11 22 ..`, `0x123 [8]`, `123`; an error frame names its

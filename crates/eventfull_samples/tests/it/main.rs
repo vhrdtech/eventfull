@@ -55,21 +55,4 @@ fn frame4_phase_run_reads_back() {
     assert_eq!(read.runs.iter().flat_map(|r| r.values.iter().copied()).collect::<Vec<_>>(), want);
 }
 
-/// Runs kept in statics are never dropped, so their folders outlive the process: a sweep removes the run folders of
-/// processes that have ended and keeps this process's and anything not named as a run folder.
-#[test]
-#[cfg(target_os = "linux")]
-fn a_sweep_removes_the_folders_of_ended_processes() {
-    let root = tempfile::tempdir().expect("a folder");
-    // past the kernel's largest process id, 2^22
-    let ended = root.path().join("eventfull-samples-4294967-a1b2");
-    let mine = root.path().join(format!("eventfull-samples-{}-c3d4", std::process::id()));
-    let other = root.path().join("eventfull-samples-x");
-    for d in [&ended, &mine, &other] {
-        std::fs::create_dir_all(d.join("run")).expect("a folder");
-    }
-    eventfull_samples::sweep(root.path());
-    assert!(!ended.exists(), "an ended process's run folder is removed");
-    assert!(mine.exists(), "this process's run folder stays");
-    assert!(other.exists(), "a folder not named by a process stays");
-}
+mod cache;

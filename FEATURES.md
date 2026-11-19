@@ -1304,8 +1304,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **BUILD-5 synthetic-workloads**: `eventfull_datagen`, seeded generators of event and span tracks: bursty
   traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
   small tracks (`crates/eventfull_datagen/src/lib.rs`), and CAN traffic with ids, data, warnings and errors, frame 2's
-  run among it (`can.rs`); `eventfull_samples` writes them to a finished store run, in a scratch folder named by
-  its process; the first run of a process removes the folders of processes that have ended (`scratch`, `sweep`).
+  run among it (`can.rs`); `eventfull_samples` writes each run once into a cache every process shares, keyed by
+  generator, parameters, `GENERATION` and version, renamed into place whole and opened read-only (`cache.rs`).
   Taken from the P2555 time-storage bench.
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and

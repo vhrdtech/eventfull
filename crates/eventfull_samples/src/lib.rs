@@ -5,7 +5,7 @@
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
-//! widget will read. Runs are written to [scratch] folders, named by the process that writes them.
+//! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
 
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_store::{ChainReader, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, StoreError};
@@ -15,44 +15,9 @@ use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+pub mod cache;
 pub mod can;
 pub mod series;
-
-/// The start of a [scratch] folder's name, followed by the writing process's id and a dash.
-pub const SCRATCH_PREFIX: &str = "eventfull-samples-";
-
-/// A new folder for a run in the system's temporary folder, named by this process. A run kept to the end of its
-/// process, as a static's is, is never dropped and its folder outlives the process; so the first call [sweep]s the
-/// folders of processes that have ended.
-pub fn scratch() -> std::io::Result<tempfile::TempDir> {
-    static SWEPT: std::sync::Once = std::sync::Once::new();
-    let tmp = std::env::temp_dir();
-    SWEPT.call_once(|| sweep(&tmp));
-    tempfile::Builder::new()
-        .prefix(&format!("{SCRATCH_PREFIX}{}-", std::process::id()))
-        .tempdir_in(&tmp)
-}
-
-/// Removes the [scratch] folders in `dir` whose process has ended, as `/proc` tells (Linux); elsewhere nothing. A
-/// folder whose process id is in use, by its writer or another process, stays.
-pub fn sweep(dir: &std::path::Path) {
-    let proc = std::path::Path::new("/proc");
-    if !proc.join("self").exists() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(SCRATCH_PREFIX)).and_then(|r| r.split('-').next()) else {
-            continue;
-        };
-        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || proc.join(pid).exists() {
-            continue;
-        }
-        // another sweeper may remove it first; what stays is swept next time
-        let _ = std::fs::remove_dir_all(entry.path());
-    }
-}
 
 /// The key of the clock [ns_clock] makes.
 pub const HOST: ClockKey = ClockKey(0x4057);
@@ -137,13 +102,12 @@ pub struct Item {
     pub payload: Vec<u8>,
 }
 
-/// A finished run of one events track in a scratch folder, deleted when dropped.
+/// A finished run of one events track, opened read-only from the [cache].
 pub struct EventsRun {
     reader: ChainReader<PieceFiles>,
     track: TrackId,
     clock: Clock,
     items: u64,
-    _dir: tempfile::TempDir,
 }
 
 impl EventsRun {
@@ -218,26 +182,40 @@ fn def(label: &str, clock: u32) -> TrackDefOwned {
     }
 }
 
-/// A finished run of one events track `label` on `clock` holding `items`, in start order.
+/// A finished run of one events track `label` on `clock` holding `items`, in start order, cached by its content.
 pub fn events_run(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<EventsRun, SampleError> {
-    let dir = scratch()?;
-    let mut w = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
-    let number = w.add_clock(&clock)?;
-    let def = def(label, number);
-    let mut h = w.add_events_track(&def)?;
-    let mut n = 0u64;
-    for it in items {
-        h.push(it.start, it.end, it.flags, &it.payload)?;
-        n += 1;
+    let items: Vec<Item> = items.into_iter().collect();
+    let mut key = cache::Key::new("events").str(&format!("{clock:?}")).str(label).u64(items.len() as u64);
+    for it in &items {
+        key = key
+            .bytes(&it.start.0.to_le_bytes())
+            .bytes(&it.end.0.to_le_bytes())
+            .bytes(&it.flags.to_le_bytes())
+            .str_bytes(&it.payload);
     }
-    drop(h);
-    let done = w.finish()?;
-    let reader = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
-    Ok(EventsRun {
-        reader,
-        track: eventfull_store::describe::track_def_id(&def),
-        clock,
-        items: n,
-        _dir: dir,
-    })
+    events_cached(&key, clock, label, || Ok(items))
+}
+
+/// The events run of `key` from the [cache], written from what `items` gives when it is not there yet.
+pub(crate) fn events_cached(
+    key: &cache::Key,
+    clock: Clock,
+    label: &str,
+    items: impl FnOnce() -> Result<Vec<Item>, SampleError>,
+) -> Result<EventsRun, SampleError> {
+    let dir = cache::folder(key, |dir| {
+        let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
+        let number = w.add_clock(&clock)?;
+        let mut h = w.add_events_track(&def(label, number))?;
+        for it in items()? {
+            h.push(it.start, it.end, it.flags, &it.payload)?;
+        }
+        drop(h);
+        w.finish()?;
+        Ok(())
+    })?;
+    let reader = ChainReader::open_dir(&cache::run_dir(&dir)?.events(), ReadMode::Prefix)?;
+    let track = reader.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
+    let items = reader.event_reads(track)?.len();
+    Ok(EventsRun { reader, track, clock, items })
 }

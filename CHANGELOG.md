@@ -29,7 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- Sample runs kept to a process's end no longer leak their folders: ended processes' folders are swept (BUILD-5).
+- Sample runs are written once into a shared cache and opened read-only, so test processes no longer leak them (BUILD-5).
 - A series row's columns are fixed sets of samples, so a pan never changes an envelope (TL-45).
 - Series columns folded from samples lie on the store's grid: a pan at any scale moves whole columns (TL-45).
 - Zoomed out, a series row draws the store's columns, a power of two samples wide, read in one call (TL-45).
