@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.32] - 2026-11-19
+
 ### Added
 
 - `eventfull_samples::LiveEvents`: an events track read while it is written, for rows over a run still growing (BUILD-5).
