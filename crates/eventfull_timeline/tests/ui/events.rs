@@ -229,7 +229,9 @@ fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
 }
 
 /// Frame 2's whole run on the scale to 10^4, its groups past it chevroned; then a window from the middle of one of
-/// them, which the row's edge cuts: its chevron at the middle of the whole group, held to the part shown.
+/// them, which the row's edge cuts: its chevron at the middle of the whole group, held to the part shown. The
+/// snapshots show the looks only: a chevron put back at the middle of the part shown moves 9 to 14 pixels, under the
+/// snapshot's tolerance, so the unit test `events::tests::the_chevron_moves_with_its_group` guards its place.
 fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     let z = &frame2_zooms(2)[0];
