@@ -129,6 +129,9 @@ pub enum InputRefused {
     PastStable { run: RunId, track: TrackId, number: u32 },
     /// The source has no events track `track`.
     NoTrack { track: TrackId },
+    /// The source's track `track` carries an owner (`owner`, a track of a ww_tape file of another kind): a checkpoint
+    /// names a track by run and id alone, which wouldn't say which track it means.
+    ForeignOwner { track: TrackId, owner: [u8; 32] },
 }
 
 /// How an input is read.
@@ -408,8 +411,11 @@ pub(crate) fn open(
 ) -> Result<InputReader, StoreError> {
     shared.check_open()?;
     let refused = |why| Err(StoreError::Refused(Refused::Input(why)));
-    if source.live.track_snapshot(track).is_none() {
+    let Some(def) = source.live.tracks().into_iter().find(|t| t.id == track) else {
         return refused(InputRefused::NoTrack { track });
+    };
+    if def.def.owner != [0; 32] {
+        return refused(InputRefused::ForeignOwner { track, owner: def.def.owner });
     }
     let run = source.run();
     let reader = {

@@ -13,6 +13,7 @@
 //! A piece being written is `<seq>.wwt.partial` until it is finished.
 
 mod chain;
+pub mod checkpoints;
 pub mod claims;
 pub mod describe;
 mod error;
@@ -47,6 +48,7 @@ pub mod verdicts;
 pub mod write;
 
 pub use chain::FinishedPiece;
+pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use describe::Described;
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};

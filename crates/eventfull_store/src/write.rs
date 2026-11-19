@@ -921,7 +921,8 @@ impl RunWriter {
     /// # Errors
     ///
     /// [InputRefused::InputsAboveMax] past [INPUTS_MAX](crate::input::INPUTS_MAX) inputs,
-    /// [InputRefused::PastStable] for a read past the final items of a run this run's relation values point into.
+    /// [InputRefused::PastStable] for a read past the final items of a run this run's relation values point into,
+    /// [InputRefused::NoTrack] and [InputRefused::ForeignOwner] for a track the source lacks or holds with an owner.
     pub fn open_input(
         &mut self,
         source: &InputSource,

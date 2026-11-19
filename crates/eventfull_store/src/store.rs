@@ -36,6 +36,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
 use ww_tape_fs::FileSink;
 
+use crate::checkpoints::{LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy};
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -45,7 +46,7 @@ use crate::layout::RunDir;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveRun, RunSnapshot};
 use crate::notify::{Attached, Hub, Registry, Signal};
 use crate::parts::Readers;
-use crate::read::{ReadMode, RunReader};
+use crate::read::{ChunkChecks, ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::timeline::Timeline;
 use crate::verdicts::VerdictTable;
@@ -578,6 +579,27 @@ impl Store {
     pub fn read_by(&self, run: RunId, track: TrackId) -> Result<ReadBy, StoreError> {
         self.inner.input_graph()?;
         Ok(self.inner.lock_index().read_by(run, track))
+    }
+
+    /// Check the lineage of run `id` against its sources ([checkpoints](crate::checkpoints)): each checkpoint's source
+    /// run is the one claiming its id ([Self::claim]), read with `checks`.
+    pub fn verify_lineage(&self, id: RunId, checks: ChunkChecks) -> Result<LineageCheck, StoreError> {
+        let run = self.read_run(id)?;
+        self.inner.input_graph()?;
+        let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs)> = BTreeMap::new();
+        check_lineage(&run.events, checks, |c, hash, checks| {
+            let claim = self.inner.lock_index().claim(c.run);
+            let source = match claim {
+                Claim::Run(source) => source,
+                Claim::None => return Ok(SpanCheck::Unresolved),
+                Claim::Ambiguous { claimants } => return Ok(SpanCheck::Ambiguous { claimants }),
+            };
+            let (reader, proofs) = match sources.entry(source) {
+                std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+                std::collections::btree_map::Entry::Vacant(v) => v.insert((self.read_run(source)?, SourceProofs::default())),
+            };
+            check_span(reader.chain_of(c.track), c.track, c.first..c.end, hash, checks, proofs)
+        })
     }
 
     /// What events track `track` of run `id` is read with at tick `at`: each context relation of its definition

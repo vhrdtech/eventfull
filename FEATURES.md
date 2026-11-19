@@ -486,7 +486,14 @@ the note says so.
   map and aliases (`claims.rs`): `Store::read_by` gives the runs whose records name a run's track as an input, by its
   id or an alias; `Store::claim` and `claim_record` give the run claiming an id or a target's record, `Claim::None`
   or `Claim::Ambiguous` with every claimant, never one picked. Learned at registration from run records, and from
-  run folders not learned yet. Tested: `tests/it/claims.rs`. Next: verification (stated against proven, R3-3b).
+  run folders not learned yet. Tested: `tests/it/claims.rs`. Verification (`checkpoints.rs`):
+  `Store::verify_lineage(run, ChunkChecks)` checks each checkpoint against the run claiming its source: `StatedEqual`
+  by the source's index (`Overview`), `ProvenEqual` once each unit hash is proven from its bytes (`Strict` verifies
+  the source's pieces whole), `Changed { proven }`, `SourceGone` (the source's head pieces removed), `Damaged`,
+  `Unresolved`, `Ambiguous`, `ForeignOwner`; ranges the lineage can't speak for are `NotRead` (between checkpoints)
+  and `LineageGone` (with the run's own head pieces); reads after the last checkpoint and stale reads past the
+  final items are reported apart, never acted on. A source track with an owner is refused as an input
+  (`InputRefused::ForeignOwner`). Tested: `tests/it/checkpoints.rs`, `checkpoints::tests`.
 - ✅ **CORE-88 index-only-late-refusal**: a track with a relation the store can't build yet (values for an index
   only, `RelationValues::IndexOnly`, until R4) is refused when it is added, with `DescribeError::RelationNotBuilt`;
   it was accepted and then failed the chain's next describe flush and every later write. Code:
