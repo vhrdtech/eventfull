@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.25] - 2026-11-19
+
 ### Added
 
 - `Segments::items_decoded`: the items a segments cut decoded, only under blocks of 16 items (CORE-81).
