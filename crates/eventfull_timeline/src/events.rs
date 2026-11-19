@@ -81,7 +81,13 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     if let Some(at) = row.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
         painter.rect_filled(r, CornerRadius::ZERO, theme.colors.stripe);
-        hatch(&painter, r, theme.colors.ink4);
+        hatch(
+            &painter,
+            r,
+            hatch_anchor(&f, (at, f.len()), band, painter.pixels_per_point()),
+            Slant::Falling,
+            theme.colors.ink4,
+        );
     }
     errors.iter().for_each(mark);
     row.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
@@ -123,6 +129,8 @@ fn from_foot(f: &Frame, along0: f64, along1: f64, band: (f32, f32), share: f32) 
 fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, band: (f32, f32)) {
     let (fg, bg) = colours(&theme.colors, m);
     let r = f.rect(m.along0, m.along1, band.0, band.1);
+    // a hatch keeps its phase with the whole group, so it moves with the group while the lane's edge cuts it
+    let anchor = hatch_anchor(f, m.reach, band, painter.pixels_per_point());
     let line = Stroke::new(theme.sizes.hairline_px, fg);
     match g.shape {
         GroupShape::Solid => {
@@ -135,7 +143,7 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         }
         GroupShape::Hatched => {
             painter.rect_filled(r, CornerRadius::same(1), bg);
-            hatch(painter, r, fg);
+            hatch(painter, r, anchor, Slant::Rising, fg);
             painter.rect_stroke(r, CornerRadius::same(1), line, StrokeKind::Inside);
         }
     }
@@ -146,9 +154,9 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         over(painter, f, fg, m, band);
     }
     // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
-    // hatched as unknown, as the row past its read bound is
+    // hatched as unknown, as the row past its read bound is, across the slant of a hatched group's own hatch
     if m.checked() != Checked::Read {
-        hatch(painter, r, theme.colors.ink4);
+        hatch(painter, r, anchor, Slant::Falling, theme.colors.ink4);
         painter.rect_stroke(
             r,
             CornerRadius::same(1),
@@ -222,37 +230,77 @@ fn over(painter: &Painter, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
     painter.add(Shape::line(pts.to_vec(), Stroke::new(HISTOGRAM_LINE_PX, fg)));
 }
 
-/// Lines at 45 degrees every [HATCH_STEP_PX] across `r`, drawn so that every renderer covers the same pixels.
+/// Which way a hatch's lines lean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slant {
+    /// Up to the right: a hatched group's own glyph.
+    Rising,
+    /// Down to the right: unknown, unread or past the read bound, so it crosses a hatched group's lines.
+    Falling,
+}
+
+impl Slant {
+    /// How much `y` adds to `x` along a line's normal: lines are where `x + k y` is constant.
+    fn k(self) -> f32 {
+        match self {
+            Self::Rising => 1.0,
+            Self::Falling => -1.0,
+        }
+    }
+}
+
+/// A hatch's line spacing in pixels at `ppp` pixels a point.
+fn hatch_step(ppp: f32) -> f32 {
+    (HATCH_STEP_PX * ppp).round().max(1.0)
+}
+
+/// Where a hatch over the glyph reaching `reach` along and `band` across takes its phase: the whole glyph's corner at
+/// the foot of its start (the bottom left on screen), moved along by whole periods of the hatch to within one period
+/// of the window's start, so a glyph far outside the window keeps exact points.
+fn hatch_anchor(f: &Frame, reach: (f64, f64), band: (f32, f32), ppp: f32) -> Pos2 {
+    let period = f64::from(hatch_step(ppp) / ppp);
+    match f.o {
+        Orientation::Horizontal => f.pt(reach.0.rem_euclid(period), band.1),
+        Orientation::Vertical => f.pt(reach.1.rem_euclid(period), band.0),
+    }
+}
+
+/// Lines at 45 degrees every [HATCH_STEP_PX] across `shown`, in phase with `anchor`, drawn so that every renderer
+/// covers the same pixels.
 ///
 /// Each line is a band of whole pixels, one pixel per pixel row for each point of width, filled as a mesh with no
-/// feathering. Its edges keep half a pixel clear of every pixel centre and the bands are cut to `r` rounded to pixels,
-/// so no centre lies on an edge: a GPU and a software rasteriser cannot round a pixel differently, where an
-/// anti-aliased line under a scissor can.
-fn hatch(painter: &Painter, r: Rect, colour: Color32) {
+/// feathering. Its edges keep half a pixel clear of every pixel centre and the bands are cut to `shown` rounded to
+/// pixels, so no centre lies on an edge: a GPU and a software rasteriser cannot round a pixel differently, where an
+/// anti-aliased line under a scissor can. The bands' phase comes from `anchor` alone, so a hatch moves with its glyph
+/// whatever part of it is shown.
+fn hatch(painter: &Painter, shown: Rect, anchor: Pos2, slant: Slant, colour: Color32) {
     let ppp = painter.pixels_per_point();
-    let clip = r.intersect(painter.clip_rect());
+    let clip = shown.intersect(painter.clip_rect());
     let (x0, y0) = ((clip.left() * ppp).round(), (clip.top() * ppp).round());
     let (x1, y1) = ((clip.right() * ppp).round(), (clip.bottom() * ppp).round());
     if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let step = (HATCH_STEP_PX * ppp).round().max(1.0);
+    let k = slant.k();
+    let step = hatch_step(ppp);
     let width = ppp.round().max(1.0);
     let corners = [Pos2::new(x0, y0), Pos2::new(x1, y0), Pos2::new(x1, y1), Pos2::new(x0, y1)];
+    let at = |p: &Pos2| p.x + k * p.y;
+    let lo = corners.iter().map(at).fold(f32::INFINITY, f32::min);
+    let hi = corners.iter().map(at).fold(f32::NEG_INFINITY, f32::max);
+    // a band holds the pixels whose centres' x + k y lie between its two edges, half a pixel off whole values
+    let phase = (anchor.x * ppp).round() + k * (anchor.y * ppp).round();
+    let mut edge = phase - 0.5 - ((phase - lo) / step).ceil() * step;
     let mut mesh = Mesh::default();
-    // a band holds the pixels whose centres' x + y lie between its two edges; the bands start at the bottom left
-    // corner, as the glyph does, so they move with it
-    let corner = x0 + y1;
-    let mut edge = corner - 0.5 - ((corner - (x0 + y0)) / step).ceil() * step;
-    while edge < x1 + y1 {
-        let band = cut_band(&corners, edge, edge + width);
+    while edge < hi {
+        let band = cut_band(&corners, k, edge, edge + width);
         if band.len() >= 3 {
-            let at = mesh.vertices.len() as u32;
+            let first = mesh.vertices.len() as u32;
             for p in &band {
                 mesh.colored_vertex(Pos2::new(p.x / ppp, p.y / ppp), colour);
             }
             for i in 1..band.len() as u32 - 1 {
-                mesh.add_triangle(at, at + i, at + i + 1);
+                mesh.add_triangle(first, first + i, first + i + 1);
             }
         }
         edge += step;
@@ -260,8 +308,8 @@ fn hatch(painter: &Painter, r: Rect, colour: Color32) {
     painter.add(Shape::mesh(mesh));
 }
 
-/// The part of the convex polygon `pts` where `lo <= x + y <= hi`.
-fn cut_band(pts: &[Pos2], lo: f32, hi: f32) -> Vec<Pos2> {
+/// The part of the convex polygon `pts` where `lo <= x + k y <= hi`.
+fn cut_band(pts: &[Pos2], k: f32, lo: f32, hi: f32) -> Vec<Pos2> {
     let keep = |pts: &[Pos2], side: &dyn Fn(Pos2) -> f32| {
         let mut out = Vec::with_capacity(pts.len() + 2);
         for (i, &a) in pts.iter().enumerate() {
@@ -276,8 +324,8 @@ fn cut_band(pts: &[Pos2], lo: f32, hi: f32) -> Vec<Pos2> {
         }
         out
     };
-    let low = keep(pts, &|p| p.x + p.y - lo);
-    keep(&low, &|p| hi - p.x - p.y)
+    let low = keep(pts, &|p| p.x + k * p.y - lo);
+    keep(&low, &|p| hi - p.x - k * p.y)
 }
 
 /// Paints `l`; the cut where the row's edge cuts it.
@@ -311,7 +359,9 @@ mod tests {
     use egui::epaint::Primitive;
     use egui::{Color32, Pos2, Rect, pos2};
 
-    use super::{hatch, over_at};
+    use super::{Slant, hatch, hatch_anchor, over_at};
+    use crate::frame::Frame;
+    use eventfull_view::Orientation;
 
     fn mark(reach: (f64, f64), len: f64) -> Mark {
         Mark {
@@ -347,11 +397,17 @@ mod tests {
     const INK: Color32 = Color32::from_rgb(200, 120, 40);
 
     /// The triangles a hatch of `r` under the clip `clip` comes to at `ppp` pixels a point, in pixels.
-    fn hatched(r: Rect, clip: Rect, ppp: f32) -> Vec<[Pos2; 3]> {
+    fn hatched(r: Rect, clip: Rect, slant: Slant, ppp: f32) -> Vec<[Pos2; 3]> {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            hatch(&ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(clip), r, INK);
+            hatch(
+                &ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(clip),
+                r,
+                r.left_bottom(),
+                slant,
+                INK,
+            );
         });
         out.textures_delta.clear();
         assert_eq!(out.pixels_per_point, ppp, "drawn at the scale asked");
@@ -386,7 +442,8 @@ mod tests {
                 let f = k as f32 * 0.37;
                 let r = Rect::from_min_max(pos2(10.3 + f, 4.6 + f * 0.5), pos2(31.7 + f * 3.0, 22.2 + f));
                 let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(26.45 + f * 2.0, 40.0));
-                let tris = hatched(r, clip, ppp);
+                let slant = if k % 2 == 0 { Slant::Rising } else { Slant::Falling };
+                let tris = hatched(r, clip, slant, ppp);
                 assert!(!tris.is_empty(), "{r:?} at {ppp}: hatched");
                 let room = r.intersect(clip);
                 let (x0, y0) = ((room.left() * ppp).round(), (room.top() * ppp).round());
@@ -406,6 +463,83 @@ mod tests {
                     }
                 }
                 assert!(covered > 0, "{r:?} at {ppp}: some pixels hatched");
+            }
+        }
+    }
+
+    /// The pixels of `shown` a hatch in phase with `anchor` covers, by pixel centre.
+    fn covered(shown: Rect, anchor: Pos2, ppp: f32) -> std::collections::HashSet<(i32, i32)> {
+        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 1000.0));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            hatch(
+                &ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(clip),
+                shown,
+                anchor,
+                Slant::Rising,
+                INK,
+            );
+        });
+        out.textures_delta.clear();
+        let mut tris: Vec<[Pos2; 3]> = Vec::new();
+        for c in ctx.tessellate(out.shapes, ppp) {
+            let Primitive::Mesh(m) = c.primitive else {
+                panic!("a hatch is a mesh")
+            };
+            let at = |i: u32| m.vertices[i as usize].pos * ppp;
+            tris.extend(m.indices.as_chunks::<3>().0.iter().map(|t| t.map(at)));
+        }
+        let (x0, y0) = ((shown.left() * ppp) as i32, (shown.top() * ppp) as i32);
+        let (x1, y1) = ((shown.right() * ppp) as i32 + 1, (shown.bottom() * ppp) as i32 + 1);
+        (y0..y1)
+            .flat_map(|j| (x0..x1).map(move |i| (i, j)))
+            .filter(|&(i, j)| tris.iter().any(|t| inside(t, pos2(i as f32 + 0.5, j as f32 + 0.5))))
+            .collect()
+    }
+
+    /// A pan of 1 point moves a glyph's hatch with the glyph, whole in view or cut by either end of the lane, in both
+    /// orientations at 1 and 2 pixels a point: compared over the part shown both before and after.
+    #[test]
+    fn a_hatch_moves_with_its_glyph() {
+        let band = (4.0, 30.0);
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            let body = match o {
+                Orientation::Horizontal => Rect::from_min_max(pos2(20.0, 10.0), pos2(420.0, 50.0)),
+                Orientation::Vertical => Rect::from_min_max(pos2(20.0, 10.0), pos2(60.0, 410.0)),
+            };
+            let f = Frame { rect: body, o, k: 1.0 };
+            for ppp in [1.0f32, 2.0] {
+                for (what, reach0) in [("whole", 100.0), ("cut at the start", -30.0), ("cut at the end", f.len() - 50.0)] {
+                    let at = |d: f64| {
+                        let reach = (reach0 + d, reach0 + 80.0 + d);
+                        let shown = f.rect(reach.0.max(0.0), reach.1.min(f.len()), band.0, band.1);
+                        (shown, covered(shown, hatch_anchor(&f, reach, band, ppp), ppp))
+                    };
+                    let (mut was, mut prev) = at(0.0);
+                    for d in 1..4 {
+                        let (shown, now) = at(f64::from(d));
+                        let both = was.intersect(shown).shrink(2.0);
+                        let shift = ppp as i32;
+                        let back = |(i, j): (i32, i32)| match o {
+                            Orientation::Horizontal => (i - shift, j),
+                            Orientation::Vertical => (i, j - shift),
+                        };
+                        let (x0, y0) = ((both.left() * ppp) as i32, (both.top() * ppp) as i32);
+                        let (x1, y1) = ((both.right() * ppp) as i32, (both.bottom() * ppp) as i32);
+                        assert!(x1 > x0 && y1 > y0, "{o:?} at {ppp}, {what}: shown before and after");
+                        for j in y0..y1 {
+                            for i in x0..x1 {
+                                assert_eq!(
+                                    now.contains(&(i, j)),
+                                    prev.contains(&back((i, j))),
+                                    "{o:?} at {ppp}, {what}, pan {d}: pixel {i},{j} moves with the glyph"
+                                );
+                            }
+                        }
+                        (was, prev) = (shown, now);
+                    }
+                }
             }
         }
     }

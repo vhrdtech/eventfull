@@ -12,6 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An unread or unknown hatch leans across a hatched group's own lines, so the two read apart (TL-74).
 - Breaking: `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-73).
 - Breaking: `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-72).
 
@@ -21,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The gallery's row pages' ruler style switch works (TL-73).
 - An over-full group's chevron stays at the middle of the whole group while a pan cuts it (S31).
 - Hatched glyphs cover whole pixels, so event rows look the same on GPU and software renderers (TL-74).
+- A hatch moves with its glyph while the lane's edge cuts it (TL-74).
 
 ### Added
 

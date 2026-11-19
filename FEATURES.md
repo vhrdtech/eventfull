@@ -981,7 +981,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-74 hatch-per-renderer**: a hatched glyph rasterised differently on a GPU (RADV) and on the software
   renderer, so event row snapshots failed on one PC: anti-aliased lines from fractional points under a scissor.
   `events::hatch` fills bands of whole pixels as one unfeathered mesh, cut to the rect rounded to pixels, edges
-  clear of every pixel centre (`a_hatch_covers_whole_pixels`).
+  clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
+  glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
+  read bound) leans the other way, across a hatched group's own lines.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
