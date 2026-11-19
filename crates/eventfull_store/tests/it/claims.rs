@@ -2,7 +2,7 @@
 //! id, their own or an alias.
 
 use eventfull_core::{EventsDef, InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
-use eventfull_store::{AmbiguousRead, Claim, ReadBy, Store, StoreOptions, StoreRoots};
+use eventfull_store::{AmbiguousRead, Claim, ReadBy, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -86,13 +86,40 @@ fn a_copy_claims_its_old_id_and_two_claimants_are_ambiguous() {
     // a second copy claims the same id: nothing is picked
     let again = write(&store, &copy_of(6));
     let claimants = ids(vec![copy, again]);
-    assert_eq!(store.claim(original).expect("claim"), Claim::Ambiguous { claimants: claimants.clone() });
+    assert_eq!(store.claim(original).expect("claim"), Claim::Ambiguous { claimants: claimants.clone(), count: 2 });
     assert_eq!(
         store.claim_record(original.record).expect("claim"),
-        Claim::Ambiguous { claimants: claimants.clone() }
+        Claim::Ambiguous { claimants: claimants.clone(), count: 2 }
     );
-    let ambiguous = vec![AmbiguousRead { run: reader, named: original, claimants }];
+    let ambiguous = vec![AmbiguousRead { run: reader, named: original, claimants, count: 2 }];
     for of in [copy, again] {
         assert_eq!(store.read_by(of, track).expect("read by"), ReadBy { runs: vec![], ambiguous: ambiguous.clone() });
     }
+}
+
+/// A record names at most `ALIASES_MAX` aliases; an ambiguous answer lists at most `CLAIMANTS_LISTED_MAX` claimants and
+/// counts them all.
+#[test]
+fn aliases_and_listed_claimants_have_named_limits() {
+    use eventfull_store::claims::{ALIASES_MAX, CLAIMANTS_LISTED_MAX};
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let many = (0..=ALIASES_MAX as u64).map(|n| RunId { record: [3; 16], nonce: n }).collect();
+    let Err(refused) = store.begin_run(&RunRecordOwned { aliases: many, ..common::run_record(1) }, options(4, 0)) else {
+        panic!("too many aliases");
+    };
+    assert!(
+        matches!(refused, StoreError::Runs(RunRefused::AliasesAboveMax { aliases, max: ALIASES_MAX }) if aliases == ALIASES_MAX + 1),
+        "{refused:?}"
+    );
+    let original = RunId { record: [4; 16], nonce: 0 };
+    let n = CLAIMANTS_LISTED_MAX + 2;
+    for seed in 0..n as u64 {
+        write(&store, &RunRecordOwned { aliases: vec![original], ..common::run_record(100 + seed) });
+    }
+    let Claim::Ambiguous { claimants, count } = store.claim(original).expect("claim") else {
+        panic!("ambiguous");
+    };
+    assert_eq!((claimants.len(), count), (CLAIMANTS_LISTED_MAX, n));
+    assert!(claimants.windows(2).all(|w| w[0] < w[1]), "the first by id");
 }

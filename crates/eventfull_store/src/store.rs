@@ -36,7 +36,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
 use ww_tape_fs::FileSink;
 
-use crate::checkpoints::{LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
+use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy};
 use crate::error::{Refused, StoreError, io, push_error};
 use crate::follow::{Seen, Watcher};
@@ -597,12 +597,18 @@ impl Store {
             };
             let source = match claim {
                 Claim::Run(source) => source,
-                Claim::None => return Ok(SpanCheck::Unresolved),
-                Claim::Ambiguous { claimants } => return Ok(SpanCheck::Ambiguous { claimants }),
+                Claim::None => return Ok(SpanCheck::Absent(self.inner.not_here(c.run))),
+                Claim::Ambiguous { claimants, count } => return Ok(SpanCheck::Absent(Absent::Ambiguous { claimants, count })),
             };
             let (reader, proofs) = match sources.entry(source) {
                 std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-                std::collections::btree_map::Entry::Vacant(v) => v.insert((self.read_run(source)?, SourceProofs::default())),
+                std::collections::btree_map::Entry::Vacant(v) => match self.read_run(source) {
+                    Ok(r) => v.insert((r, SourceProofs::default())),
+                    Err(StoreError::Runs(crate::RunRefused::NotFound { .. })) => {
+                        return Ok(SpanCheck::Absent(self.inner.not_here(source)));
+                    }
+                    Err(e) => return Err(e),
+                },
             };
             check_span(reader.chain_of(c.track), c.track, c.first..c.end, hash, checks, proofs)
         })
@@ -627,8 +633,8 @@ impl Store {
                 Claim::None => None,
                 Claim::Run(one) if one == id => Some(reader.target_state(TrackId(target.track), at)?),
                 Claim::Run(one) => Some(self.read_run(one)?.target_state(TrackId(target.track), at)?),
-                Claim::Ambiguous { claimants } => {
-                    let why = crate::Refused::AmbiguousTarget { run: target.run, claimants: claimants.len() };
+                Claim::Ambiguous { count, .. } => {
+                    let why = crate::Refused::AmbiguousTarget { run: target.run, claimants: count };
                     return Err(StoreError::Refused(why));
                 }
             };
@@ -794,6 +800,15 @@ impl Inner {
 
     pub(crate) fn lock_index(&self) -> MutexGuard<'_, crate::claims::RecordIndex> {
         self.index.lock().expect("no panic holds the record index")
+    }
+
+    /// Why run `id` is not here: gone, as the journal says, when it ever named it; else unresolved.
+    pub(crate) fn not_here(&self, id: RunId) -> Absent {
+        match self.lock_state().status_of(id) {
+            Some((eventfull_core::RunStatus::Live, _)) => Absent::Gone(Gone::Run { removed: None }),
+            Some(removed) => Absent::Gone(Gone::Run { removed: Some(removed) }),
+            None => Absent::Unresolved,
+        }
     }
 
     /// Learn the records of the runs the store knows (the journal's, this process's) and hasn't learned yet

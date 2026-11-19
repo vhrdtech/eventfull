@@ -888,6 +888,36 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(ItemsRead { items, stopped: None })
     }
 
+    /// The items of events track `track`, its chunks in item order, each chunk read alone: one that doesn't read is
+    /// named with the ordinals of its items and where it lies, and the chunks after it are read still. Items no chunk
+    /// holds between two that do are named with no place. For a track whose items each stand alone, as the lineage
+    /// track's checkpoints do.
+    pub(crate) fn items_each_chunk(&self, track: TrackId) -> Result<(Vec<EventItem>, ChunkFaults), StoreError> {
+        let mut items = Vec::new();
+        let mut faults = Vec::new();
+        let mut next = 0u64;
+        for c in self.chunks(track) {
+            if c.first_item > next {
+                faults.push((next..c.first_item, None));
+            }
+            let skip = next.saturating_sub(c.first_item);
+            next = next.max(c.end_item());
+            if skip >= c.count {
+                continue;
+            }
+            match self.parsed_chunk(track, c)? {
+                ChunkParsed::Stop(d) => faults.push((c.first_item..c.end_item(), Some(d))),
+                ChunkParsed::Skip => {
+                    let source = self.pieces.get(c.piece).map_or(usize::MAX, |p| p.source);
+                    let d = Damage::new(source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.end_item());
+                    faults.push((c.first_item..c.end_item(), Some(d)));
+                }
+                ChunkParsed::Read(parsed) => read_items(&parsed, skip, None, &mut items)?,
+            }
+        }
+        Ok((items, faults))
+    }
+
     /// Items of chunk `c` of events track `track` from its item at place `from` on that overlap `range` and whose start `shows`, as columns
     /// ([decode_items]); the damage when a [ReadMode::Prefix] read stops at it.
     pub(crate) fn chunk_columns(
@@ -1252,6 +1282,10 @@ enum ChunkBlock<'b> {
     /// Bad: a prefix read stops here.
     Stop(Damage),
 }
+
+/// Stretches of a track's items that don't read: by ordinal, with the damage where the chunk lies, none where no
+/// chunk holds them.
+pub(crate) type ChunkFaults = Vec<(Range<u64>, Option<Damage>)>;
 
 /// A chunk as a read of items takes it.
 enum ChunkParsed {

@@ -47,7 +47,7 @@ use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::live::{ChunkCache, ChunkLoc, LiveRun, OpenChunk, TrackSnapshot};
 use crate::livelog::LiveClock;
-use crate::read::{ChainReader, EventItem, TARGET_RUN_LEN};
+use crate::read::{ChainReader, Damage, EventItem, TARGET_RUN_LEN};
 use crate::sources::{OpenFiles, PieceSources};
 use crate::write::{Core, Shared};
 
@@ -624,8 +624,33 @@ pub enum RunLineage {
     NoInputs,
     /// The run read inputs and kept no lineage: what it read is not known.
     NotKept(LineageOff),
-    /// Each reader's checkpoints, in the order the run opened them.
-    Kept(Vec<ReaderLineage>),
+    /// Each reader's checkpoints, in the order the run opened them, and the stretches of the lineage track that don't
+    /// read: checkpoints there are not known, of any reader.
+    Kept {
+        readers: Vec<ReaderLineage>,
+        faults: Vec<LineageFault>,
+    },
+}
+
+/// A stretch of a run's lineage track whose checkpoints don't read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageFault {
+    /// The lineage track's items, by ordinal.
+    pub items: core::ops::Range<u64>,
+    pub why: FaultKind,
+}
+
+/// Why lineage items don't read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FaultKind {
+    /// Their chunk doesn't read, and where it lies.
+    Damaged(Damage),
+    /// No chunk the run's pieces hold has them.
+    Missing,
+    /// The item is no checkpoint this build reads.
+    Undecodable,
+    /// The item names reader `reader`, at or above [INPUTS_MAX]: no run has that many.
+    ReaderAboveMax { reader: u32 },
 }
 
 /// One reader's lineage.
@@ -635,6 +660,8 @@ pub struct ReaderLineage {
     pub track: TrackId,
     pub reader: u32,
     pub checkpoints: Vec<InputCheckpoint>,
+    /// Each checkpoint's ordinal in the lineage track
+    pub ordinals: Vec<u64>,
     /// The end of the whole chunks the checkpoints name, from 0
     pub covered: u64,
     /// The last checkpoint's tail: read past `covered`, not hashed
@@ -650,9 +677,14 @@ pub enum ReadsAfter {
     /// Not known: the run stopped without its finish (a crash, then a recovery), and its output may rest on reads no
     /// checkpoint names.
     Unknown,
+    /// Not known: lineage items after the last checkpoint don't read ([RunLineage::Kept]'s faults), and later
+    /// checkpoints of the reader may be among them.
+    Damaged,
 }
 
-/// The lineage of the run whose events chain is `chain`: what its lineage track and describe set say.
+/// The lineage of the run whose events chain is `chain`: what its lineage track and describe set say. Each chunk of
+/// the lineage track is read alone, each checkpoint stands alone: one that doesn't read is a fault, never a shorter
+/// answer.
 pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<RunLineage, StoreError> {
     if let Some(off) = chain.described().lineage_off {
         return Ok(RunLineage::NotKept(off));
@@ -661,29 +693,64 @@ pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Run
         return Ok(RunLineage::NoInputs);
     };
     let id = crate::describe::track_def_id(def);
+    let (items, mut damaged) = chain.items_each_chunk(id)?;
+    if chain.report().head_cut {
+        // items before the first piece at hand went with the run's removed head pieces: gone, not damaged
+        damaged.retain(|(items, d)| d.is_some() || items.start != 0);
+    }
+    Ok(lineage_of(items, damaged))
+}
+
+/// The lineage the lineage track's `items` give, `damaged` the stretches of it that don't read, and where.
+fn lineage_of(items: Vec<EventItem>, damaged: crate::read::ChunkFaults) -> RunLineage {
+    let mut faults: Vec<LineageFault> = damaged
+        .into_iter()
+        .map(|(items, d)| LineageFault { items, why: d.map_or(FaultKind::Missing, FaultKind::Damaged) })
+        .collect();
     let mut readers: Vec<ReaderLineage> = Vec::new();
-    for item in chain.items(id, None)?.items {
-        let c = InputCheckpoint::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?;
-        let at = c.reader as usize;
-        while readers.len() <= at {
+    for item in items {
+        let at = item.ordinal..item.ordinal.saturating_add(1);
+        let Ok(c) = InputCheckpoint::from_ww_bytes_owned(&item.payload) else {
+            faults.push(LineageFault { items: at, why: FaultKind::Undecodable });
+            continue;
+        };
+        if item.suspect {
+            faults.push(LineageFault { items: at, why: FaultKind::Undecodable });
+            continue;
+        }
+        if c.reader as usize >= INPUTS_MAX {
+            faults.push(LineageFault { items: at, why: FaultKind::ReaderAboveMax { reader: c.reader } });
+            continue;
+        }
+        let n = c.reader as usize;
+        while readers.len() <= n {
             readers.push(ReaderLineage {
                 run: c.run,
                 track: c.track,
-                reader: u32::try_from(readers.len()).expect("at most INPUTS_MAX readers"),
+                reader: u32::try_from(readers.len()).expect("below INPUTS_MAX"),
                 checkpoints: Vec::new(),
+                ordinals: Vec::new(),
                 covered: 0,
                 tail: None,
                 after: ReadsAfter::Unknown,
             });
         }
-        let r = readers.get_mut(at).expect("made above");
+        let r = readers.get_mut(n).expect("made above");
         (r.run, r.track) = (c.run, c.track);
         r.covered = c.end;
         r.tail = c.tail;
         r.after = if c.at_finish { ReadsAfter::Nothing } else { ReadsAfter::Unknown };
         r.checkpoints.push(c);
+        r.ordinals.push(item.ordinal);
     }
-    Ok(RunLineage::Kept(readers))
+    faults.sort_by_key(|f| f.items.start);
+    for r in &mut readers {
+        let last = r.ordinals.last().copied();
+        if r.after != ReadsAfter::Nothing && faults.iter().any(|f| last.is_none_or(|l| f.items.end > l)) {
+            r.after = ReadsAfter::Damaged;
+        }
+    }
+    RunLineage::Kept { readers, faults }
 }
 
 #[cfg(test)]
@@ -707,6 +774,56 @@ mod tests {
             PieceFold::Unfolded(why) => format!("{why:?}"),
             PieceFold::Wait => "wait".to_owned(),
         }
+    }
+
+    fn item(ordinal: u64, payload: Vec<u8>) -> EventItem {
+        EventItem { ordinal, start: 0, end: 0, flags: 0, payload, suspect: false }
+    }
+
+    fn checkpoint_item(ordinal: u64, reader: u32, first: u64, end: u64) -> EventItem {
+        let c = InputCheckpoint {
+            run: RunId { record: [1; 16], nonce: 0 },
+            track: TrackId(7),
+            reader,
+            first,
+            end,
+            hash: RangeHashed::Folded { hash: [2; 32], stated: 1, read: 0 },
+            tail: None,
+            past_final: false,
+            late: 0,
+            source_late: 0,
+            at_finish: false,
+        };
+        item(ordinal, c.to_ww_bytes_owned().expect("encode"))
+    }
+
+    /// A checkpoint naming a reader no run has, or no checkpoint at all, is a fault of its own: nothing is allocated
+    /// for it, the checkpoints around it stand, and reads after the last one read are damaged, not merely unknown.
+    #[test]
+    fn a_lineage_item_out_of_bounds_is_a_fault() {
+        let items = vec![
+            checkpoint_item(0, 0, 0, 16),
+            checkpoint_item(1, u32::MAX - 1, 0, 16),
+            item(2, vec![0xff; 3]),
+            checkpoint_item(3, 0, 16, 32),
+        ];
+        let RunLineage::Kept { readers, faults } = lineage_of(items, vec![(4..6, None)]) else {
+            panic!("kept");
+        };
+        let [r] = &readers[..] else {
+            panic!("no reader made for the one out of bounds: {readers:?}");
+        };
+        assert_eq!(r.ordinals, [0, 3]);
+        assert_eq!(r.after, ReadsAfter::Damaged, "items 4 and 5 don't read");
+        let why: Vec<_> = faults.iter().map(|f| (f.items.clone(), f.why.clone())).collect();
+        assert_eq!(
+            why,
+            [
+                (1..2, FaultKind::ReaderAboveMax { reader: u32::MAX - 1 }),
+                (2..3, FaultKind::Undecodable),
+                (4..6, FaultKind::Missing)
+            ]
+        );
     }
 
     /// A hash only from a clean fold of the chunks asked; a finished piece's damage named, a written piece waited for.

@@ -489,11 +489,19 @@ the note says so.
   run, for the runs the journal names; no run folder is listed per query. Tested: `tests/it/claims.rs`. Verification (`checkpoints.rs`):
   `Store::verify_lineage(run, ChunkChecks)` checks each checkpoint against the run claiming its source: `StatedEqual`
   by the source's index (`Overview`), `ProvenEqual` once each unit hash is proven from its bytes (`Strict` verifies
-  the source's pieces whole), `Changed { proven }`, `SourceGone` (the source's head pieces removed), `Damaged`,
-  `Unresolved`, `Ambiguous`, `ForeignOwner`; ranges the lineage can't speak for are `NotRead` (between checkpoints)
-  and `LineageGone` (with the run's own head pieces); reads after the last checkpoint and stale reads past the
-  final items are reported apart, never acted on. A source track with an owner is refused as an input
-  (`InputRefused::ForeignOwner`). Tested: `tests/it/checkpoints.rs`, `checkpoints::tests`.
+  the source's pieces whole), `Changed { proven }`, `Damaged` (a piece that doesn't verify, a chain with a piece
+  lost), `Absent` (`Gone` with its head pieces or the whole run as the journal says, `Unresolved`, `Ambiguous`,
+  `ForeignOwner`); `Unchecked` ranges: `NotRead` (between checkpoints), `LineageGone` (with the run's own head
+  pieces), `LineageDamaged` (across lineage items that don't read). The lineage track is read a chunk at a time:
+  items that don't read, undecodable ones and readers at or above `INPUTS_MAX` are `LineageFault`s, and the
+  checkpoints after them stand. Reads after the last checkpoint and stale reads past the final items are reported
+  apart, never acted on. A source track with an owner is refused as an input (`InputRefused::ForeignOwner`). Named
+  limits: `ALIASES_MAX` aliases per record (`RunRefused::AliasesAboveMax`), `CLAIMANTS_LISTED_MAX` claimants listed
+  with the count of all. Tested: `tests/it/checkpoints.rs`, `checkpoints::tests`, `input::tests`.
+- 🐛 **CORE-90 collected-source-forgotten**: a checkpoint whose source run was collected reads as `Unresolved`, not
+  gone: gc compacts the journal to a snapshot that leaves collected runs out (`journal.rs`, `snapshot_entries`), so
+  the store no longer knows the run existed. Shown in `tests/it/checkpoints.rs`
+  (`a_source_the_store_knew_is_gone_never_unresolved`).
 - ✅ **CORE-88 index-only-late-refusal**: a track with a relation the store can't build yet (values for an index
   only, `RelationValues::IndexOnly`, until R4) is refused when it is added, with `DescribeError::RelationNotBuilt`;
   it was accepted and then failed the chain's next describe flush and every later write. Code:

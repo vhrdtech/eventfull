@@ -190,6 +190,8 @@ pub enum RepeatRefused {
 /// Why a store refuses a call on its runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunRefused {
+    /// A run record with `aliases` aliases, above [ALIASES_MAX](crate::claims::ALIASES_MAX).
+    AliasesAboveMax { aliases: usize, max: usize },
     /// The run root holds no such run, or gc removed it.
     NotFound { run: RunId },
     /// The run is deleted: no new pointer and no new run may name it.

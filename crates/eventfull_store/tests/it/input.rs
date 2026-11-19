@@ -319,7 +319,7 @@ fn reads_of_items_not_sealed_yet_are_named_at_the_finish() {
     assert_eq!(drain(&mut input, 100).len(), 50);
     drop(input);
     let done = w.finish().expect("finish");
-    let RunLineage::Kept(readers) = lineage(&done.dir) else {
+    let RunLineage::Kept { readers, .. } = lineage(&done.dir) else {
         panic!("kept")
     };
     let r = readers.first().expect("one reader");
@@ -361,7 +361,7 @@ fn one_input_read_twice_gives_two_readers() {
     b.read(10).expect("read");
     drop((a, b));
     let done = w.finish().expect("finish");
-    let RunLineage::Kept(readers) = lineage(&done.dir) else {
+    let RunLineage::Kept { readers, .. } = lineage(&done.dir) else {
         panic!("kept")
     };
     let ends: Vec<_> = readers.iter().map(|r| (r.reader, r.covered, r.after)).collect();
@@ -544,7 +544,7 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
             assert!(!cp.at_finish, "no finish before the crash");
             next = cp.end;
         }
-        if let RunLineage::Kept(readers) = lineage(&copy) {
+        if let RunLineage::Kept { readers, .. } = lineage(&copy) {
             let r = readers.first().expect("one reader");
             assert_eq!((r.covered, r.after), (next, ReadsAfter::Unknown), "covered so far, the rest unknown at {cut}");
         }

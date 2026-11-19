@@ -19,7 +19,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::read_by`: the runs whose records name a run's track as an input, by its id or an alias (CORE-87).
 - `Store::verify_lineage`: each checkpoint checked against its source, stated equal by its index or proven by its bytes (CORE-87).
 - `RunWriter::open_input` refuses a source track with an owner: `InputRefused::ForeignOwner` (CORE-87).
-- `Store::claim` and `claim_record`: the run claiming an id or a target's record; `Claim::Ambiguous` lists every claimant (CORE-87).
+- `Store::claim` and `claim_record`: the run claiming an id or a target's record; `Claim::Ambiguous` lists claimants and counts all (CORE-87).
+- `run_lineage` reads its track a chunk at a time and names `LineageFault`s; `ReadsAfter::Damaged` (CORE-87).
+- A run record with more than `ALIASES_MAX` aliases is refused: `RunRefused::AliasesAboveMax` (CORE-87).
 
 ### Changed
 

@@ -208,6 +208,10 @@ pub(crate) fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwne
 /// The id of the run of `run` with `nonce` and the store's `note` about it: a straightened run's id hashes its note
 /// too, so it never meets a producer's run; a backfill run's record already names its run.
 pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNote>) -> Result<RunId, StoreError> {
+    if run.aliases.len() > crate::claims::ALIASES_MAX {
+        let refused = crate::RunRefused::AliasesAboveMax { aliases: run.aliases.len(), max: crate::claims::ALIASES_MAX };
+        return Err(StoreError::Runs(refused));
+    }
     run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let id = match note {
         Some(n @ StoreNote::Straightened { .. }) => {

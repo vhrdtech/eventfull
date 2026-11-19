@@ -472,6 +472,11 @@ impl JournalState {
         self.named.get(&run).and_then(|t| t.first().copied())
     }
 
+    /// The status of run `run` and the entry that set it; None for a run the journal never named.
+    pub fn status_of(&self, run: RunId) -> Option<(RunStatus, JournalStamp)> {
+        self.runs.get(&run).map(|(stamp, status)| (*status, *stamp))
+    }
+
     /// Every run the journal names as started and not collected.
     pub fn started(&self) -> impl Iterator<Item = RunId> + '_ {
         self.times.keys().copied()

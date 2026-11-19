@@ -5,10 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_core::{EventsDef, RunId, RunRecordOwned};
+use eventfull_store::checkpoints::{Absent, Gone, Unchecked};
+use eventfull_store::input::{FaultKind, LINEAGE_TRACK};
 use eventfull_store::{
     ChunkChecks, InputOptions, InputReader, InputRefused, LineageCheck, LineageOptions, LiveClock, ReadMode, ReaderCheck, ReadsAfter,
     Refused, RunReader, RunWriter, SpanCheck, Store, StoreError, StoreOptions, StoreRoots,
 };
+use eventfull_store::{RunLineage, run_lineage};
 use eventfull_time::Tick;
 use ww_tape::TrackDefOwned;
 
@@ -26,17 +29,25 @@ fn source_def(owner: [u8; 32]) -> TrackDefOwned {
     }
 }
 
-/// The source run (always the same id), its items holding `payload`, its track owned by `owner`; not finished.
-fn source(root: &Path, owner: [u8; 32]) -> common::W {
+/// The source's options: chunks of 16 items, pieces of 16 chunks.
+fn source_options() -> eventfull_store::RunOptions {
     let mut o = options(16, 0);
     o.cut.chunks = 16;
-    let mut w = common::W::create(root, &common::run_record(1), o).expect("create");
+    o
+}
+
+/// The source run (always the same id), its track owned by `owner`; not finished.
+fn source(root: &Path, owner: [u8; 32]) -> common::W {
+    with_track(common::W::create(root, &common::run_record(1), source_options()).expect("create"), owner)
+}
+
+fn with_track<R: common::Finish>(mut w: common::W<R>, owner: [u8; 32]) -> common::W<R> {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&source_def(owner)).expect("track");
     w
 }
 
-fn push_source(src: &mut common::W, from: u64, to: u64, payload: &[u8]) {
+fn push_source<R: common::Finish>(src: &mut common::W<R>, from: u64, to: u64, payload: &[u8]) {
     for i in from..to {
         let t = Tick(i64::try_from(i).expect("small"));
         src.push(1, t, t, 0, payload).expect("push");
@@ -57,7 +68,11 @@ fn drain(r: &mut InputReader) {
 /// A source and a run reading all of it as it is written, a checkpoint every 1024 items, its own pieces cut every
 /// two chunks of its output; `finish` says whether the reading run finishes.
 fn read_whole(root: &Path, finish: bool) -> (RunId, RunId) {
-    let mut src = source(root, [0; 32]);
+    read_from(source(root, [0; 32]), root, finish)
+}
+
+/// [read_whole] from the source `src` writes.
+fn read_from<R: common::Finish>(mut src: common::W<R>, root: &Path, finish: bool) -> (RunId, RunId) {
     let mut o = options(16, 0);
     o.cut.chunks = 2;
     o.lineage = Some(LineageOptions {
@@ -95,7 +110,9 @@ fn store(root: &Path, session: u64) -> Store {
 /// The one reader of run `id`, its lineage checked with `checks` by a store opened now.
 fn checked(root: &Path, id: RunId, checks: ChunkChecks) -> ReaderCheck {
     match store(root, 9).verify_lineage(id, checks).expect("verify") {
-        LineageCheck::Checked { mut readers, lost } if readers.len() == 1 && lost.is_empty() => readers.remove(0),
+        LineageCheck::Checked { mut readers, lost, faults } if readers.len() == 1 && lost.is_empty() && faults.is_empty() => {
+            readers.remove(0)
+        }
         other => panic!("one reader: {other:?}"),
     }
 }
@@ -188,7 +205,7 @@ fn removed_pieces_leave_the_source_gone_or_the_lineage_gone() {
     let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
     for (first, end, check) in &got {
         let want = if *first < 256 {
-            SpanCheck::SourceGone
+            SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))
         } else {
             SpanCheck::StatedEqual
         };
@@ -199,14 +216,14 @@ fn removed_pieces_leave_the_source_gone_or_the_lineage_gone() {
     for _ in 0..eventfull_store::layout::piece_files(&own).expect("pieces").len() {
         remove_first_piece(&own);
         let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
-        if got.first().is_some_and(|(_, _, c)| *c == SpanCheck::LineageGone) {
-            assert!(got.iter().skip(1).all(|(_, _, c)| *c != SpanCheck::LineageGone), "{got:?}");
+        if got.first().is_some_and(|(_, _, c)| *c == SpanCheck::Unchecked(Unchecked::LineageGone)) {
+            assert!(got.iter().skip(1).all(|(_, _, c)| *c != SpanCheck::Unchecked(Unchecked::LineageGone)), "{got:?}");
             assert_eq!(got.last().map(|(_, end, _)| *end), Some(ITEMS), "{got:?}");
             return;
         }
         assert_eq!(
             got.first().map(|(_, _, c)| c),
-            Some(&SpanCheck::SourceGone),
+            Some(&SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))),
             "the first checkpoint is there: {got:?}"
         );
     }
@@ -228,10 +245,13 @@ fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
     };
     let mut both = vec![source, copy];
     both.sort();
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Ambiguous { claimants: both });
+    all(
+        &checked(root.path(), run, ChunkChecks::Strict),
+        &SpanCheck::Absent(Absent::Ambiguous { claimants: both, count: 2 }),
+    );
     std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), copy).path()).expect("remove");
     std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), source).path()).expect("remove");
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Unresolved);
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
 }
 
 /// A run stopped without its finish says what it read up to its last checkpoint, and that its reads after it are not
@@ -267,5 +287,130 @@ fn a_track_with_an_owner_is_named_by_no_checkpoint() {
     let dir = eventfull_store::RunDir::new(root.path(), source);
     std::fs::remove_dir_all(dir.path()).expect("remove");
     crate::recover::copy_dir(eventfull_store::RunDir::new(other.path(), source).path(), dir.path());
-    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ForeignOwner { owner: [5; 32] });
+    all(
+        &checked(root.path(), run, ChunkChecks::Strict),
+        &SpanCheck::Absent(Absent::ForeignOwner { owner: [5; 32] }),
+    );
+}
+
+/// A byte of `piece` flipped near the end of the block at `offset` of `len` bytes.
+fn flip(piece: &Path, offset: u64, len: u32) {
+    let mut bytes = std::fs::read(piece).expect("piece");
+    let at = usize::try_from(offset).expect("small") + usize::try_from(len).expect("small") - 8;
+    bytes[at] ^= 0xff;
+    std::fs::write(piece, bytes).expect("damage");
+}
+
+/// A lineage chunk that doesn't read is a fault named by its items, never a shorter answer: the gap it leaves is
+/// lineage damaged, and the checkpoints after it are checked still.
+#[test]
+fn a_damaged_lineage_chunk_is_a_fault_and_the_checkpoints_after_it_stand() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (_, run) = read_whole(root.path(), true);
+    let tmp_root = root.path().to_path_buf();
+    let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");
+    let id = eventfull_store::describe::track_def_id(r.events.described().tracks.get(&LINEAGE_TRACK).expect("lineage"));
+    // the lineage item of the checkpoint naming 1024..2048
+    let RunLineage::Kept { readers, .. } = run_lineage(&r.events).expect("lineage") else {
+        panic!("kept");
+    };
+    let at = readers[0]
+        .checkpoints
+        .iter()
+        .position(|c| (c.first, c.end) == (1024, 2048))
+        .expect("a checkpoint of 1024..2048");
+    let ordinal = readers[0].ordinals[at];
+    let c = *r
+        .events
+        .chunks(id)
+        .iter()
+        .find(|c| c.first_item <= ordinal && ordinal < c.first_item + c.count)
+        .expect("a chunk");
+    let piece = r.events.sources().paths()[r.events.pieces()[c.piece].source].clone();
+    drop(r);
+    // checked on a copy at a fresh path: the verdicts this process keeps of the root it wrote would take the chunk
+    // as written
+    let fresh = tempfile::tempdir().expect("scratch");
+    for e in std::fs::read_dir(root.path()).expect("list") {
+        let e = e.expect("entry");
+        if e.file_type().expect("type").is_dir() {
+            crate::recover::copy_dir(&e.path(), &fresh.path().join(e.file_name()));
+        }
+    }
+    let root = fresh;
+    flip(&root.path().join(piece.strip_prefix(&tmp_root).expect("in the root")), c.offset, c.len);
+    let lost = c.first_item..c.first_item + c.count;
+    let LineageCheck::Checked { readers, faults, .. } = store(root.path(), 9).verify_lineage(run, ChunkChecks::Overview).expect("verify")
+    else {
+        panic!("checked");
+    };
+    assert!(
+        matches!(&faults[..], [f] if f.items == lost && matches!(f.why, FaultKind::Damaged(_))),
+        "{faults:?}"
+    );
+    let r = &readers[0];
+    let got = spans(r);
+    let damaged = SpanCheck::Unchecked(Unchecked::LineageDamaged { items: lost });
+    assert_eq!(got.iter().filter(|(_, _, c)| *c == damaged).count(), 1, "{got:?}");
+    assert!(got.iter().all(|(_, _, c)| *c == damaged || *c == SpanCheck::StatedEqual), "{got:?}");
+    assert_eq!((r.covered, r.after), (ITEMS, ReadsAfter::Nothing), "the checkpoints after the fault read");
+}
+
+/// A source the store's journal knows is gone, never unresolved; a deleted one is checked while its files are kept.
+#[test]
+fn a_source_the_store_knew_is_gone_never_unresolved() {
+    let root = tempfile::tempdir().expect("scratch");
+    let s = store(root.path(), 1);
+    let src = with_track(common::W::new(s.begin_run(&common::run_record(1), source_options()).expect("begin")), [0; 32]);
+    let (source, run) = read_from(src, root.path(), true);
+    s.close().expect("close");
+    let dir = eventfull_store::RunDir::new(root.path(), source);
+    let aside = root.path().join("aside");
+    std::fs::rename(dir.path(), &aside).expect("move away");
+    all(
+        &checked(root.path(), run, ChunkChecks::Strict),
+        &SpanCheck::Absent(Absent::Gone(Gone::Run { removed: None })),
+    );
+    std::fs::rename(&aside, dir.path()).expect("move back");
+    let s = store(root.path(), 2);
+    // deleted, its files kept until gc: still checked
+    s.delete(source).expect("delete");
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
+    // collected: gc compacts the journal to a snapshot without collected runs, so the store no longer knows it (CORE-90)
+    s.gc().expect("gc");
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
+    drop(s);
+}
+
+/// A source piece lost from the middle of its chain leaves its ranges damaged: neither gone nor changed.
+#[test]
+fn a_source_piece_lost_mid_chain_is_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (source, run) = read_whole(root.path(), true);
+    let mut pieces = eventfull_store::layout::piece_files(&eventfull_store::RunDir::new(root.path(), source).events()).expect("pieces");
+    pieces.sort();
+    std::fs::remove_file(&pieces[5]).expect("remove");
+    let got = spans(&checked(root.path(), run, ChunkChecks::Overview));
+    for (first, end, check) in &got {
+        let holds = *first < 6 * 256 && *end > 5 * 256;
+        assert!(!holds || *check == SpanCheck::Damaged, "{first}..{end}: {got:?}");
+        assert!(holds || *first >= 6 * 256 || *check == SpanCheck::StatedEqual, "{first}..{end}: {got:?}");
+    }
+    assert!(got.iter().any(|(_, _, c)| *c == SpanCheck::Damaged), "{got:?}");
+}
+
+/// A source copied under a new id that names the old one as its alias stands for it once the original is gone.
+#[test]
+fn a_source_moved_under_an_alias_is_checked_through_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (source, run) = read_whole(root.path(), true);
+    let s = store(root.path(), 3);
+    let record = RunRecordOwned { aliases: vec![source], ..common::run_record(7) };
+    let mut copy = with_track(common::W::new(s.begin_run(&record, source_options()).expect("begin")), [0; 32]);
+    push_source(&mut copy, 0, ITEMS, b"in");
+    copy.finish().expect("finish");
+    s.close().expect("close");
+    std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), source).path()).expect("remove");
+    all(&checked(root.path(), run, ChunkChecks::Overview), &SpanCheck::StatedEqual);
+    all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::ProvenEqual);
 }

@@ -15,6 +15,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{RunId, RunRecordOwned, TrackId};
 
+/// Most aliases a run record carries: a copy names the ids it had, a few at most. A record with more is refused at
+/// begin ([RunRefused::AliasesAboveMax](crate::RunRefused::AliasesAboveMax)).
+pub const ALIASES_MAX: usize = 256;
+
+/// Most claimants an ambiguous answer lists, the first by id; it keeps the count of all.
+pub const CLAIMANTS_LISTED_MAX: usize = 64;
+
 /// The runs that claim an id, or a run record's 16 bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
@@ -22,8 +29,9 @@ pub enum Claim {
     Run(RunId),
     /// No run of the store claims it: the reference is unresolved here, never bound by name, number or default.
     None,
-    /// Several runs claim it; none is picked.
-    Ambiguous { claimants: Vec<RunId> },
+    /// Several runs claim it; none is picked. `claimants` lists at most [CLAIMANTS_LISTED_MAX] of them, the first by
+    /// id; `count` is how many there are.
+    Ambiguous { claimants: Vec<RunId>, count: usize },
 }
 
 impl Claim {
@@ -32,7 +40,13 @@ impl Claim {
         match (runs.next(), runs.next()) {
             (None, _) => Claim::None,
             (Some(one), None) => Claim::Run(one),
-            (Some(a), Some(b)) => Claim::Ambiguous { claimants: [a, b].into_iter().chain(runs).collect() },
+            (Some(a), Some(b)) => {
+                let count = runs.len().saturating_add(2);
+                Claim::Ambiguous {
+                    claimants: [a, b].into_iter().chain(runs).take(CLAIMANTS_LISTED_MAX).collect(),
+                    count,
+                }
+            }
         }
     }
 }
@@ -53,8 +67,10 @@ pub struct AmbiguousRead {
     pub run: RunId,
     /// The id its record names.
     pub named: RunId,
-    /// Every run claiming that id, ascending.
+    /// The runs claiming that id, ascending, at most [CLAIMANTS_LISTED_MAX].
     pub claimants: Vec<RunId>,
+    /// How many runs claim it.
+    pub count: usize,
 }
 
 /// What one run's record put in the index, to take it out again.
@@ -144,9 +160,9 @@ impl RecordIndex {
                 continue;
             };
             match self.claim(*n) {
-                Claim::Ambiguous { claimants } => {
+                Claim::Ambiguous { claimants, count } => {
                     out.ambiguous
-                        .extend(readers.iter().map(|r| AmbiguousRead { run: *r, named: *n, claimants: claimants.clone() }));
+                        .extend(readers.iter().map(|r| AmbiguousRead { run: *r, named: *n, claimants: claimants.clone(), count }));
                 }
                 // claimed by `run` alone, or by no run when `run` isn't learned
                 Claim::Run(_) | Claim::None => runs.extend(readers.iter().copied()),

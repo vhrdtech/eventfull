@@ -9,22 +9,23 @@
 //! [SpanCheck::ProvenEqual]. A fold that read and hashed every chunk is proven with either.
 //!
 //! A range is checked only where the run's lineage names it: a range between two checkpoints is
-//! [SpanCheck::NotRead], one whose checkpoints went with the run's removed pieces [SpanCheck::LineageGone], and what
-//! the run read after its last checkpoint is [ReaderCheck::after]. Nothing is decided from a check: a stale read is
-//! reported ([StaleRead]), never acted on.
+//! [Unchecked::NotRead], one whose checkpoints went with the run's removed pieces [Unchecked::LineageGone], one
+//! across lineage items that don't read [Unchecked::LineageDamaged], and what the run read after its last checkpoint
+//! is [ReaderCheck::after]. Nothing is decided from a check: a stale read is reported ([StaleRead]), never acted on.
 
 use std::collections::BTreeMap;
 
-use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
+use eventfull_core::{InputCheckpoint, JournalStamp, LineageOff, OpenRead, RangeHashed, RunId, RunStatus, TrackId, Unfolded};
 use ww_tape::TapeReader;
 use ww_tape::piece::TrackHash;
 
 use crate::error::StoreError;
-use crate::input::{ReaderLineage, ReadsAfter, RunLineage, run_lineage};
+use crate::input::{LineageFault, ReaderLineage, ReadsAfter, RunLineage, run_lineage};
 use crate::read::{ChainReader, ChunkChecks, read_err};
 use crate::sources::PieceSources;
 
-/// What the source holds over a checkpoint's range, against the checkpoint's hash.
+/// What the source holds over a checkpoint's range, against the checkpoint's hash. The two equal answers are apart:
+/// only [SpanCheck::ProvenEqual] rests on the source's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpanCheck {
     /// Equal to the unit hashes the source's index states: the source writer's statement, not proven.
@@ -34,28 +35,56 @@ pub enum SpanCheck {
     /// The source holds other chunks over the range, or not all of them; `proven` when every unit hash compared was
     /// proven from its bytes.
     Changed { proven: bool },
-    /// The source's pieces holding the range were removed from the head of its chain: known gone, not changed.
-    SourceGone,
     /// A source piece holding the range doesn't verify ([ChunkChecks::Strict]), or the source's reads met damage
     /// where the range lies: neither equal nor changed can be said.
     Damaged,
     /// The source's pieces don't fold over the range, and why.
     SourceUnfolded(Unfolded),
-    /// The checkpoint has no hash, and why: its writer met what it couldn't vouch for.
-    NotFolded(Unfolded),
-    /// The checkpoint's hash is of a kind this build doesn't know.
-    OtherHash,
+    /// The source isn't here to compare with, and why.
+    Absent(Absent),
+    /// The range isn't compared, and why.
+    Unchecked(Unchecked),
+}
+
+/// Why a range's source isn't here to compare with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Absent {
+    /// The store knew the source, and it is gone.
+    Gone(Gone),
+    /// No run of the store claims the source run's id, and its journal never named it: the source is not here.
+    Unresolved,
+    /// Several runs claim the source run's id; none is picked. `claimants` lists at most
+    /// [CLAIMANTS_LISTED_MAX](crate::claims::CLAIMANTS_LISTED_MAX) of them, `count` says how many.
+    Ambiguous { claimants: Vec<RunId>, count: usize },
+    /// The source track carries an owner (`owner`, a ww_tape file of another kind): a checkpoint names a track by
+    /// run and id alone, so which track it means there is not known.
+    ForeignOwner { owner: [u8; 32] },
+}
+
+/// How a source the store knew went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// Its pieces holding the range were removed from the head of its chain.
+    HeadPieces,
+    /// The whole run: deleted or collected as the journal entry `at` says, or, with none, its folder removed outside
+    /// the store.
+    Run { removed: Option<(RunStatus, JournalStamp)> },
+}
+
+/// Why a range isn't compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unchecked {
     /// The range lies between two checkpoints: the run didn't read it.
     NotRead,
     /// The range's checkpoints went with pieces of the run's own chain, removed from its head.
     LineageGone,
-    /// No run of the store claims the source run's id: the source is not here.
-    Unresolved,
-    /// Several runs claim the source run's id; none is picked.
-    Ambiguous { claimants: Vec<RunId> },
-    /// The source track carries an owner (`owner`, a ww_tape file of another kind): a checkpoint names a track by
-    /// run and id alone, so which track it means there is not known.
-    ForeignOwner { owner: [u8; 32] },
+    /// Lineage items in this stretch of the lineage track (by ordinal) don't read: the range's checkpoints may be
+    /// among them.
+    LineageDamaged { items: core::ops::Range<u64> },
+    /// The checkpoint has no hash, and why: its writer met what it couldn't vouch for.
+    NotFolded(Unfolded),
+    /// The checkpoint's hash is of a kind this build doesn't know.
+    OtherHash,
 }
 
 /// A range of a source track's items, by ordinal, and what its check found.
@@ -109,9 +138,13 @@ pub enum LineageCheck {
     NoInputs,
     /// The run read inputs and kept no lineage: what it read is not known, never taken as verified.
     NotKept(LineageOff),
-    /// Each reader checked, in the order the run opened them; `lost` the readers whose every checkpoint went with
-    /// the run's removed pieces.
-    Checked { readers: Vec<ReaderCheck>, lost: Vec<u32> },
+    /// Each reader checked, in the order the run opened them; `lost` the readers with no checkpoint that reads;
+    /// `faults` the stretches of the lineage track that don't read, whichever readers they held.
+    Checked {
+        readers: Vec<ReaderCheck>,
+        lost: Vec<u32>,
+        faults: Vec<LineageFault>,
+    },
 }
 
 /// Check the lineage of the run whose events chain is `lineage`: each checkpoint with a hash goes to `source` with
@@ -124,8 +157,9 @@ pub fn check_lineage<P: PieceSources + Sync>(
     let readers = match run_lineage(lineage)? {
         RunLineage::NoInputs => return Ok(LineageCheck::NoInputs),
         RunLineage::NotKept(off) => return Ok(LineageCheck::NotKept(off)),
-        RunLineage::Kept(readers) => readers,
+        RunLineage::Kept { readers, faults } => (readers, faults),
     };
+    let (readers, faults) = readers;
     let head_cut = lineage.report().head_cut;
     let mut out = Vec::with_capacity(readers.len());
     let mut lost = Vec::new();
@@ -134,7 +168,7 @@ pub fn check_lineage<P: PieceSources + Sync>(
             lost.push(r.reader);
             continue;
         }
-        let (spans, stale) = walk(&r, head_cut, |c, hash| source(c, hash, checks))?;
+        let (spans, stale) = walk(&r, head_cut, &faults, |c, hash| source(c, hash, checks))?;
         out.push(ReaderCheck {
             run: r.run,
             track: r.track,
@@ -146,14 +180,15 @@ pub fn check_lineage<P: PieceSources + Sync>(
             stale,
         });
     }
-    Ok(LineageCheck::Checked { readers: out, lost })
+    Ok(LineageCheck::Checked { readers: out, lost, faults })
 }
 
 /// The ranges of reader `r`'s checkpoints from item 0, each checked by `source` where it has a hash, and its stale
-/// reads; `head_cut` when the run's chain lost its first pieces.
+/// reads; `head_cut` when the run's chain lost its first pieces, `faults` the lineage items that don't read.
 fn walk(
     r: &ReaderLineage,
     head_cut: bool,
+    faults: &[LineageFault],
     mut source: impl FnMut(&InputCheckpoint, TrackHash) -> Result<SpanCheck, StoreError>,
 ) -> Result<(Vec<SpanVerdict>, Vec<StaleRead>), StoreError> {
     let verdict = |first, end, check| SpanVerdict { run: r.run, track: r.track, first, end, check };
@@ -161,20 +196,24 @@ fn walk(
     let mut stale = Vec::new();
     let mut at = 0u64;
     let mut tail_before: Option<(u64, OpenRead)> = None;
-    for (i, c) in r.checkpoints.iter().enumerate() {
+    let mut ordinal_before: Option<u64> = None;
+    for (c, ordinal) in r.checkpoints.iter().zip(&r.ordinals) {
         if c.first > at {
-            let gap = if i == 0 && head_cut {
-                SpanCheck::LineageGone
-            } else {
-                SpanCheck::NotRead
+            // a checkpoint of the gap may be in lineage items that don't read, between this one and the one before
+            let fault = faults.iter().find(|f| f.items.start < *ordinal && ordinal_before.is_none_or(|b| f.items.end > b));
+            let gap = match fault {
+                Some(f) => Unchecked::LineageDamaged { items: f.items.clone() },
+                None if ordinal_before.is_none() && head_cut => Unchecked::LineageGone,
+                None => Unchecked::NotRead,
             };
-            spans.push(verdict(at, c.first, gap));
+            spans.push(verdict(at, c.first, SpanCheck::Unchecked(gap)));
         }
+        ordinal_before = Some(*ordinal);
         if c.end > c.first {
             let check = match c.hash {
                 RangeHashed::Folded { hash, .. } => source(c, TrackHash(hash))?,
-                RangeHashed::NotFolded { why } => SpanCheck::NotFolded(why),
-                RangeHashed::Unknown(_) => SpanCheck::OtherHash,
+                RangeHashed::NotFolded { why } => SpanCheck::Unchecked(Unchecked::NotFolded(why)),
+                RangeHashed::Unknown(_) => SpanCheck::Unchecked(Unchecked::OtherHash),
             };
             spans.push(verdict(c.first, c.end, check));
         }
@@ -221,7 +260,7 @@ pub fn check_span<P: PieceSources + Sync>(
         .map(|d| d.owner)
         && owner != [0; 32]
     {
-        return Ok(SpanCheck::ForeignOwner { owner });
+        return Ok(SpanCheck::Absent(Absent::ForeignOwner { owner }));
     }
     let all = chain.chunks(track);
     let lo = all.partition_point(|k| k.first_item.saturating_add(k.count) <= items.start);
@@ -229,11 +268,19 @@ pub fn check_span<P: PieceSources + Sync>(
     let chunks = all.get(lo..hi).unwrap_or_default();
     let covers = chunks.first().is_some_and(|k| k.first_item <= items.start)
         && chunks.last().is_some_and(|k| k.first_item.saturating_add(k.count) >= items.end);
-    if !covers {
+    let whole = chunks
+        .windows(2)
+        .all(|w| matches!(w, [a, b] if a.first_item.saturating_add(a.count) >= b.first_item));
+    if !covers || !whole {
         let before_all = lo == 0 && chunks.first().is_none_or(|k| k.first_item > items.start);
-        return Ok(if before_all && chain.report().head_cut {
-            SpanCheck::SourceGone
-        } else if !chain.damage().is_empty() || !chain.unread().is_empty() {
+        let report = chain.report();
+        let broken = !chain.damage().is_empty()
+            || !chain.unread().is_empty()
+            || !report.strays.is_empty()
+            || report.links.iter().any(|l| *l != ww_tape::piece::ChainLink::Linked);
+        return Ok(if !covers && before_all && report.head_cut {
+            SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))
+        } else if broken {
             SpanCheck::Damaged
         } else {
             SpanCheck::Changed { proven: false }
@@ -314,6 +361,7 @@ fn verified<P: PieceSources, S: ww_tape::ByteSource<Error: core::fmt::Debug + Se
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::FaultKind;
 
     fn checkpoint(first: u64, end: u64, hash: RangeHashed, tail: Option<OpenRead>, late: u64) -> InputCheckpoint {
         InputCheckpoint {
@@ -331,40 +379,47 @@ mod tests {
         }
     }
 
-    fn walked(checkpoints: Vec<InputCheckpoint>, head_cut: bool) -> (Vec<(u64, u64, SpanCheck)>, Vec<StaleRead>) {
+    /// The ranges `cps` give, each checkpoint `(ordinal, checkpoint)` in the lineage track.
+    fn walked(cps: &[(u64, InputCheckpoint)], head_cut: bool, faults: &[LineageFault]) -> (Vec<(u64, u64, SpanCheck)>, Vec<StaleRead>) {
         let r = ReaderLineage {
             run: RunId { record: [1; 16], nonce: 0 },
             track: TrackId(7),
             reader: 0,
-            checkpoints,
+            checkpoints: cps.iter().map(|(_, c)| *c).collect(),
+            ordinals: cps.iter().map(|(o, _)| *o).collect(),
             covered: 0,
             tail: None,
             after: ReadsAfter::Unknown,
         };
-        let (spans, stale) = walk(&r, head_cut, |_, _| Ok(SpanCheck::StatedEqual)).expect("walk");
+        let (spans, stale) = walk(&r, head_cut, faults, |_, _| Ok(SpanCheck::StatedEqual)).expect("walk");
         (spans.into_iter().map(|s| (s.first, s.end, s.check)).collect(), stale)
     }
 
+    fn unchecked(why: Unchecked) -> SpanCheck {
+        SpanCheck::Unchecked(why)
+    }
+
     /// Ranges between checkpoints are not read, ranges before the first one lost with the run's head pieces are
-    /// lineage gone, a checkpoint without a hash says why, and late items among a tail read before make it stale.
+    /// lineage gone, ranges across lineage items that don't read are lineage damaged, a checkpoint without a hash
+    /// says why, and late items among a tail read before make it stale.
     #[test]
     fn a_walk_names_every_range_from_0_and_the_stale_reads() {
         let folded = RangeHashed::Folded { hash: [2; 32], stated: 1, read: 0 };
         let tail = OpenRead { count: 5, last_start: 100 };
-        let cps = vec![
-            checkpoint(0, 16, folded, Some(tail), 0),
-            checkpoint(16, 32, folded, None, 2),
-            checkpoint(48, 64, RangeHashed::NotFolded { why: Unfolded::Skipped { bytes: 3 } }, None, 0),
-            checkpoint(64, 64, folded, None, 0),
+        let cps = [
+            (0, checkpoint(0, 16, folded, Some(tail), 0)),
+            (1, checkpoint(16, 32, folded, None, 2)),
+            (2, checkpoint(48, 64, RangeHashed::NotFolded { why: Unfolded::Skipped { bytes: 3 } }, None, 0)),
+            (3, checkpoint(64, 64, folded, None, 0)),
         ];
-        let (spans, stale) = walked(cps.clone(), false);
+        let (spans, stale) = walked(&cps, false, &[]);
         assert_eq!(
             spans,
             [
                 (0, 16, SpanCheck::StatedEqual),
                 (16, 32, SpanCheck::StatedEqual),
-                (32, 48, SpanCheck::NotRead),
-                (48, 64, SpanCheck::NotFolded(Unfolded::Skipped { bytes: 3 })),
+                (32, 48, unchecked(Unchecked::NotRead)),
+                (48, 64, unchecked(Unchecked::NotFolded(Unfolded::Skipped { bytes: 3 }))),
             ],
             "an empty checkpoint names no range"
         );
@@ -377,10 +432,32 @@ mod tests {
             late: 2,
         };
         assert_eq!(stale, [want]);
-        let (spans, _) = walked(cps.iter().skip(1).cloned().collect(), true);
-        assert_eq!(spans.first(), Some(&(0, 16, SpanCheck::LineageGone)));
-        assert_eq!(spans.get(2), Some(&(32, 48, SpanCheck::NotRead)), "only before the first checkpoint left");
-        let (spans, _) = walked(cps.iter().skip(1).cloned().collect(), false);
-        assert_eq!(spans.first(), Some(&(0, 16, SpanCheck::NotRead)), "a whole chain: the run didn't read it");
+        let rest = &cps[1..];
+        let (spans, _) = walked(rest, true, &[]);
+        assert_eq!(spans.first(), Some(&(0, 16, unchecked(Unchecked::LineageGone))));
+        assert_eq!(
+            spans.get(2),
+            Some(&(32, 48, unchecked(Unchecked::NotRead))),
+            "only before the first checkpoint left"
+        );
+        let (spans, _) = walked(rest, false, &[]);
+        assert_eq!(
+            spans.first(),
+            Some(&(0, 16, unchecked(Unchecked::NotRead))),
+            "a whole chain: the run didn't read it"
+        );
+        // checkpoints 10 and 11 of the lineage track don't read: the gaps across them are lineage damaged
+        let fault = LineageFault { items: 10..12, why: FaultKind::Missing };
+        let spaced = [(5, cps[0].1), (9, cps[1].1), (13, cps[2].1)];
+        let (spans, _) = walked(&spaced, true, core::slice::from_ref(&fault));
+        assert_eq!(spans.get(2), Some(&(32, 48, unchecked(Unchecked::LineageDamaged { items: 10..12 }))));
+        let (spans, _) = walked(&spaced[1..], true, core::slice::from_ref(&fault));
+        assert_eq!(spans.first(), Some(&(0, 16, unchecked(Unchecked::LineageGone))), "the fault lies after it");
+        let (spans, _) = walked(&spaced[2..], true, core::slice::from_ref(&fault));
+        assert_eq!(
+            spans.first(),
+            Some(&(0, 48, unchecked(Unchecked::LineageDamaged { items: 10..12 }))),
+            "damage before gone"
+        );
     }
 }
