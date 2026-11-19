@@ -474,13 +474,18 @@ the note says so.
   `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory
   keeps its gaps, `read/directory.rs` `gaps_in`, and counts those between the range's end chunks without a walk;
   `lost_stretches` is exact, `lost_spans` lists the first `LOST_SPANS_MAX`). A lost last chunk, which leaves no gap,
-  comes from the reader: a `LostSpan` to where the item tree ends, else open-ended (`past: None`) when damage follows
-  the track's last chunk (`ChainReader::lost_tail`). Count reads at most the two end chunks and a damaged one fails it with
+  comes from the reader (`ChainReader::lost_tail`): lost to the furthest end its item tree, an index entry or a chunk
+  head names. Damage after the track's last chunk that no head or index ties to a block is `tail_damage`, apart: the
+  track may go on there, and it never counts as lost items. Count reads at most the two end chunks and a damaged one fails it with
   its damage, whose `ordinals` name the chunk's items (`Damage::with_ordinals`, set where a chunk entry is known; the
   directory keeps its 64 B entry by building the damage on demand); `node` reads the chunks of its two end leaf blocks, up to 8 an end at 256 items a chunk. Tested:
   `read::events::tests` `a_lost_chunk_is_never_a_smaller_count`, `a_lost_last_chunk_is_never_a_smaller_count`,
-  `lost_spans_are_bounded_and_counted`, `count_and_node_read_only_the_end_chunks`,
+  `lost_spans_are_bounded_and_counted`, `tests/it/salvage.rs` `another_tracks_lost_chunk_is_never_a_tracks_lost_items`,
+  `tests/it/recover.rs` `a_lost_last_chunk_before_the_live_log_costs_no_item`, `count_and_node_read_only_the_end_chunks`,
   `a_damaged_end_chunk_fails_count_and_node`.
+- 🐛 **CORE-89 follower-lost-tail**: a `RunFollower` snapshot's count says nothing of a track's last chunk lost in a
+  finished piece: snapshot reads take no lost tail and no `tail_damage` from the follower's damage (`follow.rs`),
+  which only `ChainReader` gives (CORE-86). A lost chunk between two held ones shows as a gap there too.
 - 🐛 **CORE-75 live-hammer-append-slower**: on ww_tape format 1, `eventfull_benchmarks store-live` with one writer and
   a reader snapshotting without pause appends at 233 to 337 ns per item, against 167 to 170 ns on v0.12.1 (gpd-omarchy,
   load 5 to 6, 17 Nov 2026). Every other case, 4 and 16 writers included, is within noise. Suspected: ww_tape's

@@ -167,20 +167,14 @@ pub struct EventCount {
     pub lost_spans: Vec<Range<u64>>,
     /// Lost stretches at the range's ends, at most two, in order: their items may start in the range or outside it,
     /// how many of each is unknown.
-    pub lost_at_ends: Vec<LostSpan>,
+    pub lost_at_ends: Vec<Range<u64>>,
+    /// When the range reaches past the last held item's start: damage after the track's last chunk that nothing ties
+    /// to a block of any track. The track may go on there, how far is unknown; at most [LOST_SPANS_MAX] places.
+    pub tail_damage: Vec<Damage>,
 }
 
-/// Most stretches [EventCount::lost_spans] lists.
+/// Most stretches [EventCount::lost_spans] lists, and most places [EventCount::tail_damage] does.
 pub const LOST_SPANS_MAX: usize = 64;
-
-/// Lost ordinals at an end of a track's held items or of a range: from `first`, before `past` where known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LostSpan {
-    pub first: u64,
-    /// None past the last held item when the items lost there are not counted anywhere: damage follows the last
-    /// held chunk, and no summary says where the track ends.
-    pub past: Option<u64>,
-}
 
 /// What [EventReads::verify] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -353,7 +347,9 @@ pub struct EventReads<'a> {
     /// Whether a block that fails its check is salvaged instead of refused
     salvage: bool,
     /// Ordinals lost past the last chunk, with no open items after them
-    lost_tail: Option<LostSpan>,
+    lost_tail: Option<Range<u64>>,
+    /// Damage past the last chunk no reader tied to a block, with no open items after it
+    tail_damage: Vec<Damage>,
     /// What holds the chunks in memory besides these reads
     ram: Ram<'a>,
 }
@@ -431,15 +427,19 @@ impl<'a> EventReads<'a> {
             open_suspect,
             salvage,
             lost_tail: None,
+            tail_damage: Vec::new(),
             ram: Ram::Own,
         })
     }
 
-    /// Items lost past the last chunk from ordinal `tail.first`: what [Self::count] says of a range reaching past the
-    /// last chunk's last start, when there are no open items. A reader knows them from its item tree or the damage
-    /// that follows the chunk; the directory alone does not.
-    pub(crate) fn with_lost_tail(mut self, tail: Option<LostSpan>) -> Self {
-        self.lost_tail = tail.filter(|_| self.open.is_empty());
+    /// Items `lost` past the last chunk, and damage `unknown` after it that no block is known to own: what
+    /// [Self::count] says of a range reaching past the last chunk's last start, when there are no open items. A reader
+    /// knows them from its item tree, index entries and chunk heads; the directory alone does not.
+    pub(crate) fn with_lost_tail(mut self, lost: Option<Range<u64>>, unknown: Vec<Damage>) -> Self {
+        if self.open.is_empty() {
+            self.lost_tail = lost;
+            self.tail_damage = unknown;
+        }
         self
     }
 
@@ -806,15 +806,13 @@ impl<'a> EventReads<'a> {
         let first = self.dir.starting_from(t0).min(last);
         // gap `i`, before chunk `i` (`n`: past the last chunk): the last start before it, its ordinals and the first
         // start after it, where known
-        let gap = |i: usize| -> Option<(Option<i64>, LostSpan, Option<i64>)> {
+        let gap = |i: usize| -> Option<(Option<i64>, Range<u64>, Option<i64>)> {
             let prev = i.checked_sub(1).and_then(|p| self.dir.entry(p));
             let (lo, from) = prev.map_or((None, 0), |p| (Some(p.last_tick), p.end_item()));
             match (self.dir.entry(i), self.open.starts.first()) {
-                (Some(e), _) => Some((lo, LostSpan { first: from, past: Some(e.first_item) }, Some(e.first_tick))),
-                (None, Some(s)) => {
-                    (self.open_first > from).then_some((lo, LostSpan { first: from, past: Some(self.open_first) }, Some(*s)))
-                }
-                (None, None) => self.lost_tail.map(|t| (lo, t, None)),
+                (Some(e), _) => Some((lo, from..e.first_item, Some(e.first_tick))),
+                (None, Some(s)) => (self.open_first > from).then_some((lo, from..self.open_first, Some(*s))),
+                (None, None) => self.lost_tail.clone().map(|t| (lo, t, None)),
             }
         };
         let edge = |i: usize, count: &mut EventCount| {
@@ -824,12 +822,12 @@ impl<'a> EventReads<'a> {
             if hi.is_some_and(|h| h < t0) || lo.is_some_and(|l| !before(l)) {
                 return;
             }
-            match (lo, hi, span.past) {
-                (Some(l), Some(h), Some(p)) if l >= t0 && before(h) => {
-                    count.lost += p - span.first;
+            match (lo, hi) {
+                (Some(l), Some(h)) if l >= t0 && before(h) => {
+                    count.lost += span.end - span.start;
                     count.lost_stretches += 1;
                     if count.lost_spans.len() < LOST_SPANS_MAX {
-                        count.lost_spans.push(span.first..p);
+                        count.lost_spans.push(span);
                     }
                 }
                 _ => count.lost_at_ends.push(span),
@@ -852,6 +850,10 @@ impl<'a> EventReads<'a> {
         }
         if last != first {
             edge(last, count);
+        }
+        // past the last held item: damage that may hide more of the track
+        if n.checked_sub(1).and_then(|l| self.dir.entry(l)).is_none_or(|l| before(l.last_tick)) {
+            count.tail_damage.clone_from(&self.tail_damage);
         }
     }
 

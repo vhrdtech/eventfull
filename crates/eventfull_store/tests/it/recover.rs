@@ -457,3 +457,31 @@ fn a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives() {
     drop(child);
     recovered.expect("the run is taken while the child holds the dropped writer's descriptors");
 }
+
+/// A stopped writer's last chunk lost to a salvaging read, its live log after it: the log still holds the chunk's
+/// items, so the count is whole and says nothing lost.
+#[test]
+fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(AtomicU64::new(0));
+    let (dir, want) = stopped(root.path(), 7, 100, logged_options(&clock, 1000), &clock);
+    let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
+    let last = *r.events.chunks(track_id()).last().expect("chunks");
+    let (first, _) = r.events.unsealed(track_id()).expect("the live log holds items past the chunks");
+    assert_eq!(first, last.first_item + last.count, "the log follows the last chunk");
+    let files = eventfull_store::layout::piece_files(&dir.events()).expect("pieces");
+    let piece = files.last().expect("a piece");
+    let mut bytes = std::fs::read(piece).expect("the piece");
+    bytes[(last.offset + 12) as usize] ^= 0x5a;
+    std::fs::write(piece, &bytes).expect("hurt");
+    let r = RunReader::open(&dir, ReadMode::Salvage).expect("open");
+    assert_eq!(
+        r.events.chunks(track_id()).last().map(|c| c.first_item + c.count),
+        Some(last.first_item),
+        "the chunk lost"
+    );
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(want.len() as i64 * 3)).expect("a span");
+    let c = reads.count(all).expect("count");
+    assert_eq!((c.items, c.lost, c.lost_at_ends.len(), c.tail_damage.len()), (want.len() as u64, 0, 0, 0), "{c:?}");
+}

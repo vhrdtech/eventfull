@@ -205,3 +205,58 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
         "another track reads whole"
     );
 }
+
+/// The blocks of a clean piece, back to back: offset and kind.
+fn blocks_of(piece: &[u8]) -> Vec<(u64, ww_tape::BlockKind)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < piece.len() {
+        let Ok(b) = ww_tape::Block::read(&piece[at..]) else { break };
+        out.push((at as u64, b.kind));
+        at += b.bytes().len();
+    }
+    out
+}
+
+/// In a chain the tracks share, another track's chunk lost after a track's last chunk costs that track nothing: the
+/// piece's index ties the bytes to their block. Without the index the bytes are no block's: the count says the
+/// damage follows the track's end, never that it lost items.
+#[test]
+fn another_tracks_lost_chunk_is_never_a_tracks_lost_items() {
+    let (_root, clean, written) = written();
+    let full = ChainReader::from_bytes(vec![clean.clone()], ReadMode::Prefix).expect("open");
+    let id = |w: &common::Written| eventfull_store::describe::track_def_id(&w.def);
+    // the track whose last chunk comes first, and a chunk of another track after it
+    let (w, last) = written
+        .iter()
+        .map(|w| (w, *full.chunks(id(w)).last().expect("chunks")))
+        .min_by_key(|(_, c)| c.offset)
+        .expect("tracks");
+    let other = written
+        .iter()
+        .filter(|o| id(o) != id(w))
+        .flat_map(|o| full.chunks(id(o)).iter().copied())
+        .find(|c| c.offset > last.offset)
+        .expect("a chunk of another track after it");
+    let head = |bytes: &mut Vec<u8>, offset: u64| bytes[(offset + 12) as usize] ^= 0x5a;
+    let count = |bytes: &[u8]| {
+        let r = ChainReader::from_bytes(vec![bytes.to_vec()], ReadMode::Salvage).expect("open");
+        let reads = r.event_reads(id(w)).expect("reads");
+        let all = eventfull_time::TickSpan::new(eventfull_time::Tick(i64::MIN), eventfull_time::Tick(i64::MAX)).expect("a span");
+        reads.count(all).expect("count")
+    };
+    let mut hurt = clean.clone();
+    head(&mut hurt, other.offset);
+    let c = count(&hurt);
+    assert_eq!(
+        (c.items, c.lost, &c.lost_at_ends, c.tail_damage.len()),
+        (w.items.len() as u64, 0, &vec![], 0),
+        "{c:?}"
+    );
+    for (o, _) in blocks_of(&clean).into_iter().filter(|(_, k)| *k == ww_tape::BlockKind::Index) {
+        head(&mut hurt, o);
+    }
+    let c = count(&hurt);
+    assert_eq!((c.items, c.lost, &c.lost_at_ends), (w.items.len() as u64, 0, &vec![]), "{c:?}");
+    assert!(!c.tail_damage.is_empty(), "the bytes no block owns after its end are said");
+}

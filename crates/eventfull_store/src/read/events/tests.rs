@@ -910,7 +910,8 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         lost,
         lost_stretches: spans.len() as u64,
         lost_spans: spans.to_vec(),
-        lost_at_ends: ends.iter().map(|e| LostSpan { first: e.start, past: Some(e.end) }).collect(),
+        lost_at_ends: ends.to_vec(),
+        tail_damage: Vec::new(),
     };
     for (span, want) in [
         (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
@@ -935,7 +936,7 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         let c = reads.count(span).expect("count");
         let walk = reads.iter_times(reads.span_ordinals(span).expect("ordinals")).count() as u64;
         assert_eq!(c.items, walk, "{a}..{b}");
-        let ends: u64 = c.lost_at_ends.iter().map(|e| e.past.expect("a gap the directory sees") - e.first).sum();
+        let ends: u64 = c.lost_at_ends.iter().map(|e| e.end - e.start).sum();
         assert!(c.items + c.lost <= b - a && b - a <= c.items + c.lost + ends, "{a}..{b}: {c:?}");
         assert_eq!(c.lost, c.lost_spans.iter().map(|s| s.end - s.start).sum::<u64>());
     }
@@ -961,9 +962,24 @@ fn lost_spans_are_bounded_and_counted() {
     assert!(c.lost_at_ends.is_empty(), "{:?}", c.lost_at_ends);
 }
 
-/// A track's last chunk lost to a salvaging read leaves no gap the directory sees: the reader says it from the item
-/// tree, which covers the lost items, or, without a tree, from the damage after the last chunk, the end unknown.
+/// The blocks of a clean piece, back to back: offset and kind.
+fn blocks_of(piece: &[u8]) -> Vec<(u64, ww_tape::BlockKind)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < piece.len() {
+        let Ok(b) = ww_tape::Block::read(&piece[at..]) else { break };
+        out.push((at as u64, b.kind));
+        at += b.bytes().len();
+    }
+    out
+}
+
+/// A track's last chunk lost to a salvaging read leaves no gap the directory sees: the reader names the lost items
+/// from what still says where the track ends (its item tree, the piece's index), never from damage it can't tie to
+/// a block. Bytes no block owns after the last chunk are said apart: the track may go on there. A healthy track
+/// whose other blocks are damaged has lost nothing.
 #[test]
+#[allow(clippy::single_range_in_vec_init)]
 fn a_lost_last_chunk_is_never_a_smaller_count() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 50, 1000));
@@ -977,30 +993,48 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
     let id = crate::describe::track_def_id(&def());
     let r = ChainReader::from_bytes(vec![clean.clone()], ReadMode::Salvage).expect("open");
     let last = *r.chunks(id).last().expect("chunks");
-    let tree: Vec<crate::ChunkRef> = r.summaries.range((id.0, 0)..=(id.0, u8::MAX)).flat_map(|(_, v)| v.clone()).collect();
-    assert!(!tree.is_empty(), "the run has an item tree");
-    // the block of the last chunk, items 950 to 999, no longer reads
-    let mut hurt = clean.clone();
-    hurt[(last.offset + 12) as usize] ^= 0x5a;
-    let tail = |bytes: Vec<u8>| {
-        let r = ChainReader::from_bytes(vec![bytes], ReadMode::Salvage).expect("open");
-        assert_eq!(r.chunks(id).last().map(crate::ChunkRef::end_item), Some(950), "the last chunk lost");
+    let blocks = blocks_of(&clean);
+    let of = |kind: ww_tape::BlockKind| blocks.iter().filter(move |(_, k)| *k == kind).map(|(o, _)| *o);
+    assert!(
+        of(ww_tape::BlockKind::Summary).count() > 0 && of(ww_tape::BlockKind::Index).count() > 0,
+        "a tree and an index"
+    );
+    let head = |bytes: &mut Vec<u8>, offset: u64| bytes[(offset + 12) as usize] ^= 0x5a;
+    // items held, lost at the ends, and how many places of damage no block owns, over items 900 to 979 and 100 to 199
+    let tail = |bytes: &[u8]| {
+        let r = ChainReader::from_bytes(vec![bytes.to_vec()], ReadMode::Salvage).expect("open");
         let reads = r.event_reads(id).expect("reads");
         let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
-        let c = reads.count(span(9_000, 9_800)).expect("count");
         let quiet = reads.count(span(1_000, 2_000)).expect("count");
-        assert!(quiet.lost_at_ends.is_empty() && quiet.lost == 0, "{quiet:?}");
-        (c.items, c.lost_at_ends)
+        assert!(quiet.lost_at_ends.is_empty() && quiet.lost == 0 && quiet.tail_damage.is_empty(), "{quiet:?}");
+        let c = reads.count(span(9_000, 9_800)).expect("count");
+        (c.items, c.lost_at_ends, c.tail_damage.len())
     };
-    assert_eq!(
-        tail(hurt.clone()),
-        (50, vec![LostSpan { first: 950, past: Some(1000) }]),
-        "the item tree says where the track ends"
-    );
-    for t in &tree {
-        hurt[(t.offset + 12) as usize] ^= 0x5a;
+    assert_eq!(tail(&clean), (80, vec![], 0), "a clean run");
+    // the block of the last chunk, items 950 to 999, no longer reads
+    let mut hurt = clean.clone();
+    head(&mut hurt, last.offset);
+    assert_eq!(tail(&hurt), (50, vec![950..1000], 0), "the tree and the index name the lost items");
+    for o in of(ww_tape::BlockKind::Summary) {
+        head(&mut hurt, o);
     }
-    assert_eq!(tail(hurt), (50, vec![LostSpan { first: 950, past: None }]), "without a tree: the end unknown");
+    assert_eq!(tail(&hurt), (50, vec![950..1000], 0), "the index alone names them");
+    for o in of(ww_tape::BlockKind::Index) {
+        head(&mut hurt, o);
+    }
+    let (items, ends, places) = tail(&hurt);
+    assert_eq!((items, ends), (50, vec![]), "nothing names them: not lost items");
+    assert!(places > 0, "the damage after the last chunk is said");
+    // a healthy track: its tree blocks lost, or a byte of the piece's last block flipped
+    let mut tree = clean.clone();
+    for o in of(ww_tape::BlockKind::Summary) {
+        head(&mut tree, o);
+    }
+    assert_eq!(tail(&tree), (80, vec![], 0), "its tree blocks, which the index lists");
+    let mut end = clean.clone();
+    let at = end.len() - 20;
+    end[at] ^= 0x10;
+    assert_eq!(tail(&end), (80, vec![], 0), "a byte of the last block");
 }
 
 /// The owner's rule on damage: what a query says of a chunk depends only on what reads found out about that chunk,
