@@ -384,3 +384,85 @@ fn histogram(o: &mut Out, body: Rect, (fg, bg): (Color32, Color32), m: &Mark, g:
         o.segment([ends.right_top(), ends.right_bottom()], HISTOGRAM_LINE_PX, fg, None);
     }
 }
+
+/// The quads egui fills for `shape`, at one pixel a point: `Some` of none where egui draws nothing, `None` where it
+/// is not rect-like (corners, a stroke, a slanted or dashed or fractional-width line, anything else).
+fn quads(shape: &egui::Shape, clip: Rect) -> Option<Vec<(Rect, Color32)>> {
+    let mut v = Vec::new();
+    let mut out = Out { v: &mut v, clip };
+    match shape {
+        egui::Shape::Rect(r)
+            if r.corner_radius == egui::CornerRadius::ZERO
+                && r.stroke.is_empty()
+                && r.blur_width == 0.0
+                && r.round_to_pixels != Some(false) =>
+        {
+            out.fill(r.rect, 0, r.fill);
+        }
+        egui::Shape::LineSegment { points, stroke } => out.segment(*points, stroke.width, stroke.color, None),
+        _ => return None,
+    }
+    let f = |bits: u32| f32::from_bits(bits);
+    let mut q = Vec::with_capacity(v.len());
+    for i in &v {
+        let colour = |w: u32| {
+            let [r, g, b, a] = w.to_le_bytes();
+            Color32::from_rgba_premultiplied(r, g, b, a)
+        };
+        let ([ax, ay, bx, by], [width, radius, dash, _]) = ([f(i[0]), f(i[1]), f(i[2]), f(i[3])], [f(i[8]), f(i[9]), f(i[10]), f(i[11])]);
+        match i[12] {
+            KIND_RECT if width == 0.0 && radius == 0.0 => q.push((Rect::from_min_max(pos2(ax, ay), pos2(bx, by)), colour(i[13]))),
+            KIND_SEGMENT if dash == 0.0 && width >= 1.0 && width.fract() == 0.0 => {
+                let half = width / 2.0;
+                // egui draws a line rounded to no length as nothing; past its ends it fills half a pixel
+                if ax == bx && ay != by {
+                    q.push((
+                        Rect::from_min_max(pos2(ax - half, ay.min(by) - 0.5), pos2(ax + half, ay.max(by) + 0.5)),
+                        colour(i[14]),
+                    ));
+                } else if ay == by && ax != bx {
+                    q.push((
+                        Rect::from_min_max(pos2(ax.min(bx) - 0.5, ay - half), pos2(ax.max(bx) + 0.5, ay + half)),
+                        colour(i[14]),
+                    ));
+                } else if ax != bx || ay != by {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(q)
+}
+
+/// The shapes painted on `list` from `from` on, their rect-like ones moved into one mesh per clip rect: filled rects
+/// without corners or stroke, and solid axis-aligned lines a whole number of pixels wide, placed as egui's tessellator
+/// places them at one pixel a point. Each mesh takes the place of its first shape, so rect-like marks painted after a
+/// diamond or a hatch now draw under it; texts and the rest stay as painted. Answers the quads moved.
+pub(crate) fn rects_into_mesh(list: &mut egui::layers::PaintList, from: usize) -> usize {
+    let mut groups: Vec<(Rect, usize, egui::Mesh)> = Vec::new();
+    let mut moved = Vec::new();
+    let mut n = 0;
+    for (i, c) in list.all_entries().enumerate().skip(from) {
+        let Some(q) = quads(&c.shape, c.clip_rect) else { continue };
+        moved.push(i);
+        let at = match groups.iter().position(|(clip, _, _)| *clip == c.clip_rect) {
+            Some(k) => k,
+            None => {
+                groups.push((c.clip_rect, i, egui::Mesh::default()));
+                groups.len() - 1
+            }
+        };
+        for (r, colour) in q {
+            groups[at].2.add_colored_rect(r, colour);
+            n += 1;
+        }
+    }
+    for i in moved {
+        list.reset_shape(egui::layers::ShapeIdx(i));
+    }
+    for (clip, first, mesh) in groups {
+        list.set(egui::layers::ShapeIdx(first), clip, egui::Shape::mesh(mesh));
+    }
+    n
+}

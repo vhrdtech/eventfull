@@ -40,11 +40,16 @@ const FRAMES_DEFAULT: usize = 60;
 const WARM_FRAMES: usize = 5;
 /// Rows a case draws.
 const ROWS: [usize; 3] = [1, 10, 100];
+/// Dense event cases: rows, and egui shapes a row about ([scene::DENSE_SHAPES]).
+const DENSE_CASES: [(usize, usize); 4] = [(10, 1000), (50, 1000), (50, 200), (200, 1000)];
 
 /// The path a frame draws its rows through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
     Egui,
+    /// egui with an event lane's rect-like marks as one mesh, its other glyphs and texts as the painter's shapes.
+    /// Series lanes have none: their painter draws the band as one mesh already (TL-71).
+    EguiMesh,
     Direct,
 }
 
@@ -106,6 +111,15 @@ impl Bench {
             for (body, laid) in &scene.rows {
                 match path {
                     Path::Egui => paint(&p, *body, theme, laid),
+                    Path::EguiMesh => {
+                        let from = ui.ctx().graphics_mut(|g| g.entry(p.layer_id()).next_idx().0);
+                        paint(&p, *body, theme, laid);
+                        if matches!(laid, Laid::Events(_)) {
+                            let t = Instant::now();
+                            ui.ctx().graphics_mut(|g| build::rects_into_mesh(g.entry(p.layer_id()), from));
+                            instances_s += t.elapsed().as_secs_f64();
+                        }
+                    }
                     Path::Direct => {
                         let t = Instant::now();
                         let made = match laid {
@@ -291,6 +305,9 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     let columns: Vec<usize> = b.layouts.series.iter().map(|r| r.envelopes.iter().map(|e| e.columns.len()).sum()).collect();
     let marks: Vec<usize> = b.layouts.events.iter().map(|r| r.marks.len()).collect();
     println!("series rows cycle through {columns:?} envelope columns, event rows through {marks:?} marks");
+    for d in &b.layouts.dense {
+        println!("dense event rows of about {} shapes: {}", d.shapes, d.mix);
+    }
     let calls = b.layouts.series.iter().flat_map(|r| &r.envelopes).map(|e| 3 * e.columns.len()).sum::<usize>();
     let t = Instant::now();
     for e in b.layouts.series.iter().flat_map(|r| &r.envelopes) {
@@ -302,40 +319,58 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     println!("ValueMap::across, three a column as the series painter calls it: {ns:.0} ns a call (TL-67)");
     println!("median of {frames} frames after {WARM_FRAMES}, ms; bytes written to the GPU and draw calls a frame");
     println!("kind    rows path    build  (inst.)  tessel.   encode      gpu     wall       bytes  draws");
-    for kind in [Kind::Series, Kind::Events] {
-        for n in ROWS {
-            let scene = b.layouts.scene(kind, n);
-            for path in [Path::Egui, Path::Direct] {
-                let c = b.case(&scene, path, frames)?;
-                let gpu = c.gpu_ms.map_or_else(|| "      -".to_owned(), ms);
-                let inst = if path != Path::Egui {
-                    ms(c.instances_ms)
-                } else {
-                    "       ".to_owned()
-                };
-                println!(
-                    "{:<7} {n:>4} {:<6} {} {} {} {} {} {} {:>11} {:>6}",
-                    format!("{kind:?}"),
-                    format!("{path:?}"),
-                    ms(c.build_ms),
-                    inst,
-                    ms(c.tessellate_ms),
-                    ms(c.encode_ms),
-                    gpu,
-                    ms(c.wall_ms),
-                    c.bytes,
-                    c.draws
-                );
-            }
+    let cases = [Kind::Series, Kind::Events]
+        .into_iter()
+        .flat_map(|k| ROWS.map(|n| (k, n)))
+        .chain(DENSE_CASES.map(|(n, m)| (Kind::Dense(m), n)));
+    for (kind, n) in cases {
+        let scene = b.layouts.scene(kind, n);
+        let paths: &[Path] = match kind {
+            Kind::Series => &[Path::Egui, Path::Direct],
+            _ => &[Path::Egui, Path::EguiMesh, Path::Direct],
+        };
+        for &path in paths {
+            let c = b.case(&scene, path, frames)?;
+            let gpu = c.gpu_ms.map_or_else(|| "      -".to_owned(), ms);
+            let inst = if path != Path::Egui {
+                ms(c.instances_ms)
+            } else {
+                "       ".to_owned()
+            };
+            let name = match kind {
+                Kind::Dense(m) => format!("Ev{m}"),
+                k => format!("{k:?}"),
+            };
+            println!(
+                "{name:<7} {n:>4} {:<6} {} {} {} {} {} {} {:>11} {:>6}",
+                format!("{path:?}"),
+                ms(c.build_ms),
+                inst,
+                ms(c.tessellate_ms),
+                ms(c.encode_ms),
+                gpu,
+                ms(c.wall_ms),
+                c.bytes,
+                c.draws
+            );
         }
     }
     println!("pictures of 10 rows against egui's: max channel difference, mean, pixels more than {DIFF_LOUD} apart");
-    for kind in [Kind::Series, Kind::Events] {
+    for kind in [Kind::Series, Kind::Events, Kind::Dense(1000), Kind::Dense(200)] {
         let scene = b.layouts.scene(kind, 10);
         let a = b.picture(&scene, Path::Egui)?;
         let d = b.picture(&scene, Path::Direct)?;
-        let diff = diff(&a, &d);
-        println!("  {kind:?}: {} {:.3} {:.4} %", diff.max, diff.mean, diff.loud_share * 100.0);
+        // a series lane's painter is a mesh already (TL-71)
+        let mesh = if kind == Kind::Series {
+            None
+        } else {
+            Some(b.picture(&scene, Path::EguiMesh)?)
+        };
+        for (path, px) in [(Path::Direct, Some(&d)), (Path::EguiMesh, mesh.as_ref())] {
+            let Some(px) = px else { continue };
+            let diff = diff(&a, px);
+            println!("  {kind:?} {path:?}: {} {:.3} {:.4} %", diff.max, diff.mean, diff.loud_share * 100.0);
+        }
         if let Some(dir) = save {
             for (name, px) in [("egui", &a), ("direct", &d)] {
                 let path = dir.join(format!("gpu-rows-{kind:?}-{name}.ppm").to_lowercase());
@@ -372,12 +407,24 @@ mod tests {
     /// The tolerance of a picture: the mean channel difference, of 255, and the share of pixels more than
     /// [DIFF_LOUD] apart. What remains is antialiasing: the mean line's joins over the band's top (egui mitres a
     /// polyline, the shader draws each piece with butt ends), rounded corners (egui's are polygons, the shader's
-    /// exact) and a diamond's tips. Measured on a Radeon 890M and on llvmpipe: series up to 0.8 % of pixels, events
-    /// up to 0.3 %.
+    /// exact) and a diamond's tips; for the event mesh, rect-like marks drawn under a diamond or label painted before
+    /// them. Measured on a Radeon 890M and on llvmpipe: series up to 0.8 % of pixels, events up to 0.3 %. Lanes of
+    /// about 200 span bars are mostly rounded corners, a dozen loud pixels each on the direct path: 3.2 % on both
+    /// adapters. The event mesh keeps egui's corners: 0.0024 %, so it keeps the event tolerance.
     const SERIES_MEAN_MAX: f64 = 1.0;
     const SERIES_LOUD_MAX: f64 = 0.01;
     const EVENTS_MEAN_MAX: f64 = 0.1;
     const EVENTS_LOUD_MAX: f64 = 0.005;
+    const SPANS_MEAN_MAX: f64 = 1.0;
+    const SPANS_LOUD_MAX: f64 = 0.04;
+
+    /// The tolerance of an event scene drawn through `path`.
+    fn events_max(kind: Kind, path: Path) -> (f64, f64) {
+        match (kind, path) {
+            (Kind::Dense(200), Path::Direct) => (SPANS_MEAN_MAX, SPANS_LOUD_MAX),
+            _ => (EVENTS_MEAN_MAX, EVENTS_LOUD_MAX),
+        }
+    }
 
     #[test]
     fn both_paths_draw_the_same_series_rows() {
@@ -388,18 +435,24 @@ mod tests {
 
     #[test]
     fn both_paths_draw_the_same_event_rows() {
-        let d = compare(Pick::Any, Kind::Events, 12, Path::Direct).expect("both pictures");
-        assert!(d.mean <= EVENTS_MEAN_MAX, "{d:?}");
-        assert!(d.loud_share <= EVENTS_LOUD_MAX, "{d:?}");
+        for (kind, n) in [(Kind::Events, 12), (Kind::Dense(1000), 10), (Kind::Dense(200), 10)] {
+            for path in [Path::Direct, Path::EguiMesh] {
+                let d = compare(Pick::Any, kind, n, path).expect("both pictures");
+                let (mean_max, loud_max) = events_max(kind, path);
+                assert!(d.mean <= mean_max, "{kind:?} {path:?}: {d:?}");
+                assert!(d.loud_share <= loud_max, "{kind:?} {path:?}: {d:?}");
+            }
+        }
     }
 
     /// The tolerance tells rows apart: the same rows one place down fail it.
     #[test]
     fn rows_one_place_down_fail_the_tolerance() {
         let mut b = Bench::new(Pick::Any).expect("a device");
-        for (kind, mean_max, loud_max) in [
-            (Kind::Series, SERIES_MEAN_MAX, SERIES_LOUD_MAX),
-            (Kind::Events, EVENTS_MEAN_MAX, EVENTS_LOUD_MAX),
+        for (kind, (mean_max, loud_max)) in [
+            (Kind::Series, (SERIES_MEAN_MAX, SERIES_LOUD_MAX)),
+            (Kind::Events, events_max(Kind::Events, Path::Direct)),
+            (Kind::Dense(200), events_max(Kind::Dense(200), Path::Direct)),
         ] {
             let scene = b.layouts.scene(kind, 10);
             let mut moved = b.layouts.scene(kind, 11);

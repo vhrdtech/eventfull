@@ -140,3 +140,23 @@ On llvmpipe the same frames take 18, 13 and 7.3 ms for one series row, 1583, 933
 (`gpu_rows::tests`) draw both paths and hold them together: a mean channel difference of at most 1 of 255 and at
 most 1 % of pixels more than 24 apart for series rows, 0.1 and 0.5 % for event rows; the differences are
 antialiasing of joins, rounded corners and diamond tips.
+
+Dense event scenes come at the end, with a third path for them: 10, 50 and 200 lanes of about 1000 egui shapes a
+lane, and 50 lanes of about 200. The layout merges marks a few points apart, so a 2000 point lane holds at most
+about 210 marks; the scenes count shapes instead. The 1000 shape lanes are windows of a busy CAN bus (bursts of 12
+frames every 2 ms) drawn as histogram and hatched groups: 50 marks and 925 shapes a lane, 59 % rects (histogram
+bars), 39 % line segments (hatch lines), 2 % texts. A block or solid glyph lane caps at about 210 to 400 shapes, so
+those windows give way to the histogram. The 200 shape lanes are single-frame span bars with rounded corners.
+`EguiMesh` puts each event lane's rect-like shapes into one mesh and leaves the rest to egui. Median wall ms of a
+frame:
+
+| Lanes x shapes | Radeon egui | Radeon mesh | Radeon direct | llvmpipe egui | llvmpipe mesh | llvmpipe direct |
+|---|---|---|---|---|---|---|
+| 10 x 1000 | 1.7 | 1.8 | 0.73 | 12 | 11 | 6.5 |
+| 50 x 1000 | 10.0 | 10.8 | 3.8 | 60 | 57 | 29 |
+| 50 x 200 | 7.9 | 7.9 | 0.80 | 78 | 81 | 12 |
+| 200 x 1000 | 41 | 44 | 14 | 233 | 224 | 103 |
+
+A rounded span costs egui about 2.5 KB of vertices, the shader one instance. The direct path's span pictures
+differ from egui's in 3.2 % of pixels, a dozen at each rounded corner, so its test allows 4 %; the mesh keeps egui's
+corners (0.0024 %) and the event tolerance.

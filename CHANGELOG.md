@@ -13,6 +13,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_benchmarks gpu-rows`: rows drawn through egui shapes, an egui mesh and wgpu directly, timed and compared (TL-66).
+- `gpu-rows` dense event scenes, up to 200 lanes of 1000 shapes, and an event mesh path (TL-66).
 
 ### Changed
 
