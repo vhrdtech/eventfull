@@ -302,14 +302,15 @@ fn facts(e: &Entry, state: Residency, codec: Option<ChunkCodec>) -> ChunkFacts {
 
 /// The stretches of chunks `chunks`, `gaps` the chunks after a lost stretch, in order: runs of unread chunks joined
 /// (a lost stretch cuts a run), each damaged chunk alone; of each kind the first [EXPLAIN_STRETCHES_MAX], then the
-/// rest joined in one. Returns the unread stretches counted.
+/// rest joined in one. Returns the unread stretches counted. A run's end is found by skipping the directory's
+/// segments and by binary search in `gaps`: O(stretches) searches, not O(chunks).
 fn stretches(dir: &Directory, chunks: Range<usize>, gaps: &[usize], out: &mut Vec<Stretch>) -> usize {
     let entry = |i: usize| dir.entry(i).expect("a chunk of the range");
     let mut list = Listed::default();
     let mut at = chunks.start;
     while let Some(i) = dir.first_unverified(at..chunks.end) {
         let checked = dir.first_verified(i + 1..chunks.end).unwrap_or(chunks.end);
-        let gap = gaps.iter().copied().find(|g| *g > i).unwrap_or(chunks.end);
+        let gap = gaps.get(gaps.partition_point(|g| *g <= i)).copied().unwrap_or(chunks.end);
         let j = checked.min(gap);
         let (a, b) = (entry(i), entry(j - 1));
         list.add(
