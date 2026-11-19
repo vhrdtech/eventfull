@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ValueMap`'s fields are private: `range()`, `bounds()`, `across_lo()`, `across_hi()` read them (TL-67).
 - The series row draws an envelope's band as one mesh at whole-pixel scales: the same picture, a row's frame 4.4 to 2.0 ms (TL-71).
+- `eventfull_benchmarks series-row` and `event-row` time the painter and tessellation too, against the row budgets (TL-65, TL-71).
 
 ### Fixed
 

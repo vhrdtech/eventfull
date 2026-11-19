@@ -22,10 +22,11 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use egui::{CornerRadius, LayerId, Rect, pos2, vec2};
-use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
 use eventfull_view::Orientation;
 
+use crate::painting::{bind_fonts, input};
 use callback::{Direct, RowCallback};
 pub(crate) use device::Pick;
 use device::{Gpu, Target};
@@ -39,8 +40,6 @@ const FRAMES_DEFAULT: usize = 60;
 const WARM_FRAMES: usize = 5;
 /// Rows a case draws.
 const ROWS: [usize; 3] = [1, 10, 100];
-/// Frames egui needs to bind the theme's fonts, at most.
-const FONT_FRAMES_MAX: usize = 4;
 
 /// The path a frame draws its rows through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,21 +81,14 @@ impl Bench {
         let mut renderer = egui_wgpu::Renderer::new(&gpu.device, device::FORMAT, egui_wgpu::RendererOptions::PREDICTABLE);
         renderer.callback_resources.insert(Direct::new(&gpu.device));
         let theme = Theme::LIGHT;
-        let mut layouts = None;
-        for _ in 0..FONT_FRAMES_MAX {
-            let mut out = ctx.run_ui(input(Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0))), |ui| {
-                if theme::install_fonts(ui.ctx()) && layouts.is_none() {
-                    layouts = Some(Layouts::new(&ui.ctx().layer_painter(LayerId::background()), &theme));
-                }
-            });
-            for (id, images) in &out.textures_delta.set {
+        let textures = |delta: &egui::TexturesDelta| {
+            for (id, images) in &delta.set {
                 for image in images {
                     renderer.update_texture(&gpu.device, &gpu.queue, *id, image);
                 }
             }
-            out.textures_delta.clear();
-        }
-        let layouts = layouts.ok_or("the theme's fonts never bound")??;
+        };
+        let layouts = bind_fonts(&ctx, textures, |p| Layouts::new(p, &theme))??;
         Ok(Bench { gpu, ctx, renderer, theme, layouts })
     }
 
@@ -221,10 +213,6 @@ impl Bench {
         }
         target.read(&self.gpu)
     }
-}
-
-fn input(screen: Rect) -> egui::RawInput {
-    egui::RawInput { screen_rect: Some(screen), ..Default::default() }
 }
 
 fn paint(p: &egui::Painter, body: Rect, theme: &Theme, laid: &Laid) {

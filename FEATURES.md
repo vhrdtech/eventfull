@@ -1029,6 +1029,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
   glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
   read bound) leans the other way, across a hatched group's own lines.
+  `event-row` times whole warm frames since 19 Nov 2026: layout, the painter's egui frame and tessellation, without
+  the GPU (load 8 to 12): 0.3 to 0.9 ms up to 2000 items a point, but 3.8 to 5.4 ms at 5000, where 2560 marks a row
+  take 1.6 to 2.8 ms to tessellate beside 1.8 ms of layout, and 0.8 to 3.9 ms at 50 000.
 - ✅ **TL-66 gpu-rows-measure**: `eventfull_benchmarks gpu-rows` draws series and event rows headless three ways and
   times each frame: through the painters' egui shapes, through egui with each envelope's columns as one mesh, and
   through wgpu directly in an egui paint callback (`src/gpu_rows/`: instanced columns and shapes, antialiasing in
@@ -1051,6 +1054,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   segments' pixel for pixel: every series snapshot at 1, 1.5 and 2 pixels a point, both orientations
   (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
   8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
+  `series-row` times whole frames since: layout, painting and tessellation take at most 1.55 ms a row against its
+  3 ms budget (10 h at 48 kHz, whole run, vertical overlay: 0.49 + 0.22 + 0.34 ms).
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom

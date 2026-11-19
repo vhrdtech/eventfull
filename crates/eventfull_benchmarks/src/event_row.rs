@@ -1,22 +1,29 @@
-//! The event row's layout, timed: what a frame pays to lay out a 2000 point row of an event track read through the
-//! store (E3, budget 2 ms), in every regime of items per point.
+//! The event row's frame, timed: what a frame pays to lay out a 2000 point row of an event track read through the
+//! store, paint it with egui and tessellate it (E3, budget 2 ms), in every regime of items per point; the GPU's
+//! upload and drawing are not in it (`gpu-rows` has them).
 //!
 //! The track is a busy CAN bus (`eventfull_datagen::can::busy`): bursts every 2 ms of about 12 frames, a CRC error
 //! in 20 000; [EVENTS_DEFAULT] of them, so the window of the densest case fits. Windows: [ITEMS_PER_PX] items a
 //! point, from single frames to whole summary blocks, each at a random start of a fixed seed, both orientations, each
-//! group glyph; the median and the slowest of [FRAMES](crate::timing::FRAMES) layouts, and the segments read. Labels are on and their widths are 6.5 points a character, so no font is involved; the decoder reads each
-//! labelled frame's payload, as the widget's does.
+//! group glyph; the median of up to [FRAMES] layouts alone, of the painter's egui frame and of its tessellation, the
+//! median and the slowest of whole frames, and the segments read. Labels are on; the layout takes their widths as 6.5
+//! points a character, the painter lays them out in the theme's fonts. The decoder reads each labelled frame's
+//! payload, as the widget's does. The cold column is the layout alone, the first on a reader just opened.
 
 use std::time::Instant;
 
+use egui::vec2;
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::events;
+use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-use crate::timing::{FRAMES, time};
+use crate::painting::Painting;
+use crate::timing::{FRAMES, frame_text, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -24,7 +31,7 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const EVENTS_DEFAULT: usize = 120_000_000;
 /// The row's length, in points.
 const ROW_PX: f64 = 2000.0;
-/// The frame budget of a layout, in milliseconds.
+/// The frame budget of a row: layout, painting and tessellation, in milliseconds.
 const BUDGET_MS: f64 = 2.0;
 /// Fresh readers a case's cold frame is timed on: the first layout after opening the run, nothing parsed yet.
 const COLD_FRAMES: usize = 5;
@@ -41,11 +48,12 @@ pub fn run(events: Option<usize>) -> Res<()> {
     let start = Instant::now();
     let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(events.unwrap_or(EVENTS_DEFAULT)).map(|f| item(&f)))?;
     let reads = run.reads()?;
+    let painting = Painting::new(Theme::LIGHT)?;
     let clock = run.clock();
     let last = reads.len().checked_sub(1).ok_or("an empty track")?;
     let end_s = reads.get(last)?.ok_or("the last item")?.start as f64 / 1e9;
     println!(
-        "== event row layout, {} events over {end_s:.0} s written in {:.1} s; {ROW_PX} points, median / slowest of up to {FRAMES} (ms), segments read",
+        "== event row frame, {} events over {end_s:.0} s written in {:.1} s; {ROW_PX} points, medians of layout+paint+tessellate=frame/slowest frame of up to {FRAMES} (ms), segments read",
         run.len(),
         start.elapsed().as_secs_f64()
     );
@@ -94,12 +102,24 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     explain: false,
                 };
                 let row = layout(&reads, &input)?;
-                let (median, slowest) = time(|| {
+                let (layout_ms, _) = time(|| {
                     std::hint::black_box(layout(&reads, &input).ok());
                 });
-                worst = worst.max(median);
+                let size = match o {
+                    Orientation::Horizontal => vec2(ROW_PX as f32, input.across_px as f32),
+                    Orientation::Vertical => vec2(input.across_px as f32, ROW_PX as f32),
+                };
+                let mut painted = Vec::new();
+                let frame = time(|| {
+                    if let Ok(row) = layout(&reads, &input) {
+                        painted.push(painting.frame(size, |p, body, theme| {
+                            events::paint(p, body, o, theme, &row);
+                        }));
+                    }
+                });
+                worst = worst.max(frame.0);
                 let cut = if row.truncated_at.is_some() { " cut" } else { "" };
-                line.push_str(&format!("  {median:.3}/{slowest:.3} {}{cut}", row.segments_read));
+                line.push_str(&format!("  {} {}{cut}", frame_text(layout_ms, &painted, frame), row.segments_read));
             }
         }
         // cold: the first frame on a reader just opened, the histogram glyph across
@@ -134,7 +154,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         println!("{line}");
     }
     println!(
-        "worst median {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first frame on a new reader, worst median {worst_cold:.3} ms"
+        "worst median frame {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first layout on a new reader, worst median {worst_cold:.3} ms"
     );
     Ok(())
 }

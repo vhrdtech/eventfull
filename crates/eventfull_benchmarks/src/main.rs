@@ -13,7 +13,8 @@
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
-//! - `series-row [SCRATCH [HOURS]]`: a series row's layout over a 10 h, 48 kHz, three channel track at five zooms.
+//! - `series-row [SCRATCH [HOURS]]`: a series row's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
+//!   three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
@@ -42,6 +43,7 @@ mod gpu_rows;
 mod inputs;
 mod lineage;
 mod live;
+mod painting;
 mod read_path;
 mod relations;
 mod render;

@@ -1,4 +1,4 @@
-//! Timing shared by the row benchmarks: the median and the slowest of a case's layouts.
+//! Timing shared by the row benchmarks: the median and the slowest of a case's frames.
 
 use std::time::Instant;
 
@@ -20,4 +20,18 @@ pub(crate) fn time(mut f: impl FnMut()) -> (f64, f64) {
     }
     t.sort_by(f64::total_cmp);
     (t.get(t.len() / 2).copied().unwrap_or_default(), t.last().copied().unwrap_or_default())
+}
+
+/// The median of `ms`, 0 when there is none.
+pub(crate) fn median(ms: impl Iterator<Item = f64>) -> f64 {
+    let mut v: Vec<f64> = ms.collect();
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied().unwrap_or_default()
+}
+
+/// A frame's medians: layout, egui's frame with the painter, tessellation; then the whole frame's median and slowest.
+pub(crate) fn frame_text(layout_ms: f64, painted: &[crate::painting::Painted], (frame_ms, slowest_ms): (f64, f64)) -> String {
+    let paint = median(painted.iter().map(|p| p.paint_ms));
+    let tessellate = median(painted.iter().map(|p| p.tessellate_ms));
+    format!("{layout_ms:.2}+{paint:.2}+{tessellate:.2}={frame_ms:.2}/{slowest_ms:.2}")
 }
