@@ -326,6 +326,10 @@ impl OpenChunk {
     }
 
     /// Each item's payload, in order.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the lengths add up to the payload bytes.
     pub fn payloads(&self) -> impl Iterator<Item = &[u8]> {
         let mut at = 0usize;
         self.lengths.iter().map(move |&len| {
@@ -1098,6 +1102,10 @@ impl TrackSnapshot {
 
     /// Reads on the packed chunks ([EventReads]): the sealed chunks through `cache`, then the open items. Refuses a
     /// track whose chunks overlap in time (a backfill run's).
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the directory is made of the sealed chunks.
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
         let dir = self.sealed.directory(self.id)?;
         let sealed = self.sealed.clone();
@@ -1344,6 +1352,10 @@ impl LiveRun {
     /// Every track whose writer doesn't hold it now, without waiting, and the busy ones: a reader takes these later
     /// ([LiveTrack::snapshot], [LiveTrack::try_snapshot]) or draws them from its last snapshot. The backfill run's
     /// tracks are all taken, waiting where busy.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the backfill list (a poisoned lock).
     pub fn snapshot_ready(&self) -> (RunSnapshot, Vec<Arc<LiveTrack>>) {
         let backfill = self.backfill.lock().expect("no panic holds the backfill").clone();
         let mut tracks = BTreeMap::new();

@@ -140,6 +140,10 @@ impl SeriesColumns {
 impl<P: PieceSources> SeriesReads<'_, P> {
     /// Samples `range` in about `columns` columns (at least 1) on the node grid of the highest summary level whose
     /// nodes hold at most `range`'s samples over `columns`, see the module docs of `read/series_columns.rs`.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the grid holds about the columns asked for.
     pub fn columns(&self, range: Range<u64>, columns: usize) -> Result<SeriesColumns, StoreError> {
         let mut out = SeriesColumns {
             range: range.clone(),

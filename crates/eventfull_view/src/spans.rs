@@ -13,6 +13,10 @@ pub const NO_SPANS: &Spans = &Spans(Vec::new());
 
 impl Spans {
     /// The stretches of `spans` in order, those that overlap or touch merged into one.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: a merged stretch ends after the start it keeps.
     pub fn new(spans: impl IntoIterator<Item = TickSpan>) -> Self {
         let mut v: Vec<TickSpan> = spans.into_iter().collect();
         v.sort_by_key(|s| s.start());

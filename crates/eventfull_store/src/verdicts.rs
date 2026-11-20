@@ -441,6 +441,10 @@ impl VerdictTable {
     /// collects or straightens the run or makes its folder again, and what an application does that put back the
     /// run's files the store can't tell from the ones it read (restored from a backup in place, bytes for bytes).
     /// Readers holding some keep theirs.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the chains' files (a poisoned lock).
     pub fn forget(&self, run: RunId) {
         self.lock().retain(|k, _| k.run != run);
         self.sums.forget(|k| k.run == run);

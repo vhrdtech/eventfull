@@ -712,6 +712,10 @@ impl<P: PieceSources> ChainReader<P> {
     /// may hide suspect. Refuses a track of another kind, and a track whose chunks overlap in time (a backfill run's).
     /// A chunk that doesn't read is [StoreError::Damaged] for the queries that reach it, in either [ReadMode]: unlike
     /// [Self::items], a [ReadMode::Prefix] read doesn't stop there (see [EventReads]).
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the directory is made of the track's chunks.
     pub fn event_reads(&self, track: TrackId) -> Result<EventReads<'_>, StoreError>
     where
         P: Sync,

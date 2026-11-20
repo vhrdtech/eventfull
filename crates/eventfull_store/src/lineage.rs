@@ -234,6 +234,10 @@ impl JoinCursor {
     /// The next results, at most about `max` pairs and unmatched items together; None once the join is done.
     /// Holds only the items still in reach of the other side. A side's read failing ends the batch as in
     /// [Cursor::next_batch].
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the head found an item, so the pulled queue holds it.
     pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<JoinBatch>, StoreError> {
         let mut b = JoinBatch::default();
         while !self.finished && b.matched.len() + b.dropped.len() + b.added.len() < max.get() {
@@ -290,7 +294,7 @@ impl JoinCursor {
     /// Every result left, collected: for a bounded join.
     pub fn collect(mut self) -> Result<JoinBatch, StoreError> {
         let mut all = JoinBatch::default();
-        while let Some(b) = self.next_batch(NonZeroUsize::new(4096).expect("not zero"))? {
+        while let Some(b) = self.next_batch(const { NonZeroUsize::new(4096).expect("not zero") })? {
             all.matched.extend(b.matched);
             all.dropped.extend(b.dropped);
             all.added.extend(b.added);

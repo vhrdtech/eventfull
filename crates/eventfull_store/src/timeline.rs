@@ -241,6 +241,10 @@ impl core::fmt::Debug for TimelineTrack {
 impl TimelineTrack {
     /// The sub-ranges of `range` and the run owning each, in order, gaps where no layer reaches: the spans cover
     /// all of `range`. An instant `range` gives the owner of its tick.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the spans it builds are ordered.
     pub fn coverage(&self, range: TickSpan) -> Vec<Covered> {
         let mut out = Vec::new();
         let instant = range.is_instant();
@@ -394,6 +398,10 @@ impl Cursor {
     /// A part that fails to load ends the batch: what was found before it comes first, and the next call tries it
     /// again and gives the error when it fails again. A read whose parts came out of order gives that error from
     /// then on ([Refused::PartsOutOfOrder]).
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: every stream names a source.
     pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Batch>, StoreError> {
         let mut b = Batch::default();
         while b.items.len() + b.holes.len() < max.get() {
@@ -441,7 +449,7 @@ impl Cursor {
     /// Every item and hole left, collected.
     pub fn collect(mut self) -> Result<TimelineItems, StoreError> {
         let mut all = Batch::default();
-        let step = NonZeroUsize::new(4096).expect("not zero");
+        let step = const { NonZeroUsize::new(4096).expect("not zero") };
         while let Some(b) = self.next_batch(step)? {
             all.items.extend(b.items);
             all.holes.extend(b.holes);
@@ -493,6 +501,10 @@ impl Timeline {
 
     /// Track `track` as its layers give it; one with no pointer has no layers and covers nothing. Built once per
     /// timeline, its runs read then; no lock a writer or another reader takes is held while files are read.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the built tracks (a poisoned lock).
     pub fn track(&self, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
         if let Some(t) = self.built.lock().expect("no panic holds the built tracks").get(&track) {
             return Ok(Arc::clone(t));

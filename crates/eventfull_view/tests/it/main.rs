@@ -22,16 +22,16 @@ use exact_units::Magnitude;
 static ALLOCATOR: alloc::Counting = alloc::Counting;
 
 /// The 1 ns host clock every view here counts.
-pub fn ns() -> Clock {
+pub(crate) fn ns() -> Clock {
     Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_owned()).expect("valid")
 }
 
-pub fn span(a: i64, b: i64) -> TickSpan {
+pub(crate) fn span(a: i64, b: i64) -> TickSpan {
     TickSpan::new(Tick(a), Tick(b)).expect("ordered")
 }
 
 /// A view on [ns] showing `start_s` for `span_s` seconds after tick 0.
-pub fn view(start_s: f64, span_s: f64) -> ViewState {
+pub(crate) fn view(start_s: f64, span_s: f64) -> ViewState {
     let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), start_s, span_s).expect("valid window");
     ViewState::new(ns(), w).expect("same clock")
 }

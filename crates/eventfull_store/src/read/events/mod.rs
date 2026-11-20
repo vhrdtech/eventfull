@@ -1146,6 +1146,10 @@ impl<'a> EventReads<'a> {
     /// Call `f` with the times of items `ordinals` a decoded group at a time (at most 128 items), in order, or from
     /// the last back with `back`; each batch is in order of ordinal either way. Stops when `f` breaks. The fastest
     /// walk: no item is copied out one by one.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: a group buffer is loaded before it is read.
     pub fn scan(
         &self,
         ordinals: Range<u64>,
@@ -1455,6 +1459,10 @@ impl<'a> EventReads<'a> {
     /// damage already is read again from its backing, an intact one too, whatever copy a cache keeps: one that no
     /// longer reads moves forward to failed (damaged in a salvaging read). [ChunkChecks::Strict] differs: it checks
     /// only the chunks no read checked yet. An error of the source (a file that won't open) stops it.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: each chunk index names a chunk of the directory.
     pub fn verify(&self, ordinals: Range<u64>) -> Result<Verified, StoreError> {
         let chunks = self.chunks_in(&ordinals);
         let mut checked = 0;

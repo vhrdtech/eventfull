@@ -86,6 +86,7 @@ incremental = true
 opt-level = 2
 
 [workspace.lints.clippy]
+missing_panics_doc = "warn"               # a public function that can panic says when in a # Panics section; the docs keep up with the asserts
 print_stdout = "warn"                     # agents leave debugging prints behind
 use_self = "warn"                         # Self follows a rename
 self_named_module_files = "warn"          # one module layout, mod.rs, across the workspace

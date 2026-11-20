@@ -150,6 +150,10 @@ impl LayoutOwned {
     }
 
     /// The settings of `track`'s row, added at the end of the order when missing.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the index was found or just pushed.
     pub fn row_mut(&mut self, track: TrackId) -> &mut RowDef {
         let i = match self.rows.iter().position(|r| r.track == track) {
             Some(i) => i,

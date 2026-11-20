@@ -170,6 +170,10 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// the chunks before it, so verify also builds it up to the range's end: the heads of the chunks before the range,
     /// never their bodies, once per reader ([ChainReader::series_timeline] gives the cost); a refusal is recorded as
     /// the chunk failing.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: each chunk index names a chunk of the directory.
     pub fn verify(&self, range: Range<u64>) -> Result<Verified, StoreError> {
         let chunks = self.chunks_in(&range);
         let mut checked = 0;

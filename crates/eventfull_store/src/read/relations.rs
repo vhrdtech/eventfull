@@ -574,6 +574,10 @@ impl<'a> Relations<'a> {
     }
 
     /// The place of relation `name` among the track's relations; None when it has none of that name.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: a definition holds at most `RELATIONS_MAX` relations.
     pub fn relation(&self, name: &str) -> Option<u16> {
         self.def
             .relations

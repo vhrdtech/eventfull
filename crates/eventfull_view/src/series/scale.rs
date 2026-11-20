@@ -25,6 +25,10 @@ impl Round {
     pub const ZERO: Self = Self { mantissa: 0, exp10: 0 };
 
     /// The nearest `f64`.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the digits of a `Round` are a plain decimal.
     pub fn value(self) -> f64 {
         #[cfg(test)]
         tests::PARSES.with(|n| n.set(n.get() + 1));

@@ -382,6 +382,10 @@ impl LogReader {
     /// The logged items of track `track` (kind `kind`, `values` relation values per item) not in a chunk, sorted as
     /// the writer's open chunk, and the ordinal of the first; None when its log is off and empty, or when its base
     /// can't number its items (past u64, damage). Records that don't decode are left out.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: a record is shorter than a block.
     pub fn open(&self, track: u32, kind: EventsDef, values: usize) -> Option<(u64, OpenChunk)> {
         let t = self.tracks.get(&track).filter(|t| !t.items.is_empty())?;
         t.base.checked_add(t.items.len() as u64)?;

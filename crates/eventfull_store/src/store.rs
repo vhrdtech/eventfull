@@ -725,6 +725,10 @@ impl Store {
     }
 
     /// Stop the watcher and finish this session's journal.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the journal (a poisoned lock).
     pub fn close(mut self) -> Result<(), StoreError> {
         self.stop_watcher();
         let journal = std::mem::replace(&mut *self.inner.journal.lock().expect("no panic holds the journal"), JournalSlot::Closed);

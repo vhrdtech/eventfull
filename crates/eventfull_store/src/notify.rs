@@ -61,6 +61,10 @@ impl Hub {
     }
 
     /// A new subscriber, its flag raised so its first look sees everything.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the subscriber list (a poisoned lock).
     pub fn subscribe(&self) -> Arc<Signal> {
         let s = Arc::new(Signal {
             raised: AtomicBool::new(true),
@@ -115,6 +119,10 @@ impl Signal {
 
     /// Wake `task` at the next raise, in place of the task stored before unless that one wakes the same task. A poll
     /// stores its task, then checks [Self::is_raised] again, so a raise between its look and the store is not lost.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the task (a poisoned lock).
     pub fn set_task(&self, task: &std::task::Waker) {
         let mut slot = self.task.lock().expect("no panic holds the task");
         if !slot.as_ref().is_some_and(|t| t.will_wake(task)) {
@@ -123,6 +131,10 @@ impl Signal {
     }
 
     /// Let go of the stored task: its future is gone, so no raise wakes it.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the task (a poisoned lock).
     pub fn clear_task(&self) {
         let task = self.task.lock().expect("no panic holds the task").take();
         drop(task);
@@ -145,6 +157,10 @@ impl Signal {
     }
 
     /// Wait until the flag is raised or `timeout` is over, then clear it; true when it was raised.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the signal's lock (a poisoned lock).
     pub fn wait(&self, timeout: Duration) -> bool {
         let guard = self.lock.lock().expect("no panic holds a signal's lock");
         let (guard, _) = self
@@ -156,6 +172,10 @@ impl Signal {
     }
 
     /// Run `waker` at every raise from now on.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the wakers (a poisoned lock).
     pub fn on_raise(&self, waker: Waker) {
         self.wakers.lock().expect("no panic holds the wakers").push(waker);
     }
