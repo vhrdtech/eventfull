@@ -227,6 +227,7 @@ impl Gallery {
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));
         Panel::left("gallery-pages").resizable(true).default_size(170.0).show(ui, |ui| self.list(ui));
         let chosen = self.chosen();
+        // spirit-level: allow(egui-panel-api) egui 0.36: `show` takes the Ui, `show_inside` is its deprecated name
         CentralPanel::default()
             .frame(Frame::new().fill(g.theme.colors.bg).inner_margin(12.0))
             .show(ui, |ui| {
