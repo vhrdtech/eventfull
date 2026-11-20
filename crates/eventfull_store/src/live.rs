@@ -1004,7 +1004,7 @@ pub struct TrackSnapshot {
     pub clock: Option<ClockKey>,
     pub sealed: ChunkList,
     /// Items after the sealed ones, sorted by start. Their ordinals follow the sealed items. Past the final ones
-    /// ([Self::final_open]) they are provisional: an item that comes later with an earlier start goes before them and
+    /// (`final_open`) they are provisional: an item that comes later with an earlier start goes before them and
     /// moves them up by one. An ordinal below [Self::stable_items] is final.
     pub open: Arc<OpenChunk>,
     /// The first open items that are final ([Self::stable_items]); at most the open items

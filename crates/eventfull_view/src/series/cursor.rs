@@ -97,7 +97,7 @@ pub(super) fn texts<P: PieceSources>(
 }
 
 /// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`: exact where its decimal
-/// ends, else "~" and [APPROX_DIGITS] significant digits; NaN and infinities by name. A float sample at scale 1 is
+/// ends, else "~" and `APPROX_DIGITS` significant digits; NaN and infinities by name. A float sample at scale 1 is
 /// written in the shortest form that reads back as the same float.
 pub fn value_text(element: Element, v: f64, scale: Magnitude, unit: &str) -> String {
     let t = number_text(element, v, scale);

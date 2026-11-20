@@ -95,7 +95,7 @@ use super::pyramid::level_shift;
 use super::{ChunkChecks, EventReads, EventSummary};
 use crate::error::StoreError;
 
-/// One piece of an events track to draw, see the [module docs](self).
+/// One piece of an events track to draw, see the module docs of `read/segments.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Segment {
     /// An item alone.
@@ -561,7 +561,7 @@ impl<'a> EventReads<'a> {
 
     /// The segments to draw `range` with, where items closer than `window` ticks can't be told apart: those holding
     /// items that start before `range` and end after its start, then the segments of the items starting in `range`
-    /// (an instant range: those starting at its tick). See the [module docs](self) for the rule, what each checks
+    /// (an instant range: those starting at its tick). See the module docs of `read/segments.rs` for the rule, what each checks
     /// mode reads and gives at the ends, the bound and how a view draws a window. Window 0 gives every item alone:
     /// take what fits from the iterator.
     pub fn segments(&self, range: TickSpan, window: u64) -> Result<Segments<'_, 'a>, StoreError> {
@@ -622,7 +622,7 @@ impl<'a> EventReads<'a> {
 }
 
 impl Segments<'_, '_> {
-    /// Blocks and chunk entries looked at so far: what the [module docs](self) bound.
+    /// Blocks and chunk entries looked at so far: what the module docs of `read/segments.rs` bound.
     pub fn visits(&self) -> usize {
         self.visits
     }

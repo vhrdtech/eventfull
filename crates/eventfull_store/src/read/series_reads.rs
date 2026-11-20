@@ -26,7 +26,7 @@ use crate::error::StoreError;
 use crate::sources::PieceSources;
 use crate::verdicts::{Answer, Verdict};
 
-/// Reads of series track `track` of a chain, see the [module docs](self).
+/// Reads of series track `track` of a chain, see the module docs of `read/series_reads.rs`.
 pub struct SeriesReads<'a, P: PieceSources> {
     chain: &'a ChainReader<P>,
     track: TrackId,
@@ -196,7 +196,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         ResidencyVersion { verdicts: self.dir.verdicts().changes(), held: 0 }
     }
 
-    /// Where the samples `range` are, in `columns` columns of equal samples ([residency](super::residency)): a chunk
+    /// Where the samples `range` are, in `columns` columns of equal samples (`read/residency.rs`): a chunk
     /// counts in the columns its samples reach. Series chunks are read and let go, no cache keeps them: on disk
     /// checked, unread or damaged, all in RAM when the pieces are in memory. Reads nothing: O(log chunks) a column
     /// and a sixty-fourth of the chunks of the range.
@@ -218,7 +218,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     }
 
     /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them
-    /// ([explain](super::explain)): reads nothing, from the directory, the verdicts and the chain's block lists.
+    /// (`read/explain.rs`): reads nothing, from the directory, the verdicts and the chain's block lists.
     pub fn explain(&self, range: Range<u64>) -> ChunksExplain {
         let none = |_: Range<usize>| Vec::new();
         let codec = |_: usize| None;

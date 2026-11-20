@@ -361,7 +361,7 @@ const DUR_APPROX_DIGITS: u32 = 3;
 const DUR_EXPONENTS: [u32; 6] = [0, 3, 6, 9, 12, 15];
 
 /// A duration of `units / per_s` seconds in full: fraction digits in groups of three, as many as write it exactly
-/// ("3.990 µs", "23.500 ms", "30.517 578 125 µs"); [DUR_APPROX_DIGITS] and [APPROX] where its decimal does not
+/// ("3.990 µs", "23.500 ms", "30.517 578 125 µs"); `DUR_APPROX_DIGITS` and [APPROX] where its decimal does not
 /// terminate ("~333.333 ms"). From 2 min on it reads as a clock: "m:ss min", "h:mm:ss h", "d d hh:mm:ss", with the
 /// same fraction.
 pub fn fmt_dur_exact(units: i128, per_s: i128) -> String {

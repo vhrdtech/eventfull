@@ -19,7 +19,7 @@
 //! verdict is final for the life of the table, whatever a later read of the same bytes finds. Damaged bytes stay in
 //! the file as they are: the store never repairs, rewrites, truncates or drops a damaged chunk; it reports it and
 //! reads around it. What a read answers of a chunk follows from its verdict and the read's mode alone
-//! ([Verdict::answer]), so the order of reads never changes an answer. An overview counts unread every chunk still
+//! (`Verdict::answer`), so the order of reads never changes an answer. An overview counts unread every chunk still
 //! unverified, a chunk this process wrote too: the writer knew its items, not the bytes its backing holds.
 //!
 //! A strict check reads only the chunks still unverified. A verify is a check now: it reads again every chunk of its
@@ -85,7 +85,7 @@ pub enum Verdict {
     Damaged = 4,
 }
 
-/// What a read answers of a chunk, from its verdict ([Verdict::answer]).
+/// What a read answers of a chunk, from its verdict (`Verdict::answer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     /// Read its bytes (a copy kept, or the backing's) and check them.
@@ -378,7 +378,7 @@ impl VerdictTable {
         }))
     }
 
-    /// What the store of block sums apart from the chunk bodies holds ([crate::read::group_sums]).
+    /// What the store of block sums apart from the chunk bodies holds (`read/group_sums.rs`).
     pub fn group_sums(&self) -> crate::GroupSumsStats {
         self.sums.stats()
     }

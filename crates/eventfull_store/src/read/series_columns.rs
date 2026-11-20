@@ -81,7 +81,7 @@ impl ColumnStats {
     }
 }
 
-/// A range of samples cut into columns, see the [module docs](self).
+/// A range of samples cut into columns, see the module docs of `read/series_columns.rs`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeriesColumns {
     /// The samples of the grid's columns returned, column `j` holding [Self::column_range]`(j)`: whole columns
@@ -123,7 +123,7 @@ impl SeriesColumns {
         at..at + self.width
     }
 
-    /// Which store level answered the columns ([explain](super::explain)).
+    /// Which store level answered the columns (`read/explain.rs`).
     pub fn answered(&self) -> Answered {
         match self.level {
             Some(level) => Answered::Nodes { level, group: self.group },
@@ -139,7 +139,7 @@ impl SeriesColumns {
 
 impl<P: PieceSources> SeriesReads<'_, P> {
     /// Samples `range` in about `columns` columns (at least 1) on the node grid of the highest summary level whose
-    /// nodes hold at most `range`'s samples over `columns`, see the [module docs](super::series_columns).
+    /// nodes hold at most `range`'s samples over `columns`, see the module docs of `read/series_columns.rs`.
     pub fn columns(&self, range: Range<u64>, columns: usize) -> Result<SeriesColumns, StoreError> {
         let mut out = SeriesColumns {
             range: range.clone(),

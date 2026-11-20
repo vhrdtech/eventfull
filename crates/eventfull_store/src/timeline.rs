@@ -122,7 +122,7 @@ pub struct Covered {
 /// One item of the timeline: its name, the layer it shows in, and what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineItem {
-    /// An [ItemRef](eventfull_core::ItemRef) for an item of a sealed chunk, a provisional name for one still open
+    /// An [eventfull_core::ItemRef] for an item of a sealed chunk, a provisional name for one still open
     /// ([crate::item_name]); it names the run holding the item, a layer's run or one of its backfill runs.
     pub name: ItemName,
     /// The run of the layer it shows in: the item's run, or the run that is a backfill run of.

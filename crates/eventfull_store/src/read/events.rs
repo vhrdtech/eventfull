@@ -330,7 +330,7 @@ impl<T> Slots<T> {
     }
 }
 
-/// Reads of one ordered events track, see the [module docs](self).
+/// Reads of one ordered events track, see the module docs of `read/events.rs`.
 pub struct EventReads<'a> {
     track: TrackId,
     dir: Arc<Directory>,
@@ -491,7 +491,7 @@ impl<'a> EventReads<'a> {
         }
     }
 
-    /// Where the items of ticks `range` are, in `columns` columns of equal ticks ([residency](super::residency)): each
+    /// Where the items of ticks `range` are, in `columns` columns of equal ticks (`read/residency.rs`): each
     /// sealed chunk counts in the columns its items' starts reach, the open items, in memory, as one chunk in those
     /// from their first start to past their latest end. Reads nothing: O(log chunks) a column, a sixty-fourth of the
     /// chunks of the range, and the chunks held in memory there.
@@ -552,7 +552,7 @@ impl<'a> EventReads<'a> {
         self.parses.load(Ordering::Relaxed)
     }
 
-    /// The read counters of all calls so far ([explain](super::explain)): a view takes their difference over a frame.
+    /// The read counters of all calls so far (`read/explain.rs`): a view takes their difference over a frame.
     pub fn counters(&self) -> ReadCounters {
         ReadCounters {
             parses: self.parses(),
@@ -562,7 +562,7 @@ impl<'a> EventReads<'a> {
         }
     }
 
-    /// The chunks whose starts reach ticks `range` and what is wrong with them ([explain](super::explain)): reads
+    /// The chunks whose starts reach ticks `range` and what is wrong with them (`read/explain.rs`): reads
     /// nothing, counts nothing, from the directory, the verdicts and what is held.
     pub fn explain(&self, range: TickSpan) -> ChunksExplain {
         let chunks = self.dir.reaching_start(range.start().0)..self.dir.starting_from(range.end().0);

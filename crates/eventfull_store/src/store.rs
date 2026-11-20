@@ -106,7 +106,7 @@ pub struct StoreOptions {
     /// [Store::item_straightened]: past it, the least recently used chunk is let go. One chunk larger than this is
     /// kept alone.
     pub origin_cache_bytes_max: usize,
-    /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies ([crate::read::group_sums]), at
+    /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies (`read/group_sums.rs`), at
     /// most [GROUP_SUMS_BYTES_MAX](crate::GROUP_SUMS_BYTES_MAX). Stores and readers of one run root share them, under
     /// the least bound any of its stores set.
     pub group_sums_bytes_max: usize,
@@ -640,7 +640,7 @@ impl Store {
     /// ([CONTEXT](crate::read::CONTEXT), no values), in its order, with the target state track's item in force there.
     /// A target names a run by its record ([target_run](crate::read::target_run)): the one run of the store claiming
     /// it ([Self::claim_record]) is read, this one or another; with none the state is None. Refused
-    /// ([Refused::AmbiguousTarget](crate::Refused::AmbiguousTarget)) where several runs claim the record, and for a
+    /// ([crate::Refused::AmbiguousTarget]) where several runs claim the record, and for a
     /// target that is not a state events track of its run.
     pub fn context_at(&self, id: RunId, track: TrackId, at: Tick) -> Result<Vec<crate::read::ContextAt>, StoreError> {
         let reader = self.read_run(id)?;

@@ -34,7 +34,7 @@ impl ChunkSums {
     }
 }
 
-/// What a store holds, see [GroupSums::stats].
+/// What a store holds, see `GroupSums::stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GroupSumsStats {
     /// Chunks whose sums are kept.

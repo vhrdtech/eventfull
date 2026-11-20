@@ -44,7 +44,7 @@ pub enum Answered {
 }
 
 impl Answered {
-    /// The level a segment's block is judged from ([segments](super::segments)): a block of 2048 items or more from the
+    /// The level a segment's block is judged from (`read/segments.rs`): a block of 2048 items or more from the
     /// item tree, down to 128 from the sums of 128, down to 16 from the sums of 16, below from the items. The block is
     /// the smallest aligned block holding the segment's ordinals; an item alone counts as items.
     pub fn of_segment(s: &Segment) -> Answered {
@@ -163,7 +163,7 @@ pub struct Stretch {
     pub stretches: usize,
 }
 
-/// The chunks of a range of a track and what is wrong with them, see the [module docs](self).
+/// The chunks of a range of a track and what is wrong with them, see the module docs of `read/explain.rs`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChunksExplain {
     /// Chunks of the range.
