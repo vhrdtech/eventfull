@@ -318,7 +318,7 @@ pub fn check_span<P: PieceSources + Sync>(
     let all = chain.chunks(track);
     let lo = all.partition_point(|k| k.first_item.saturating_add(k.count) <= items.start);
     let hi = all.partition_point(|k| k.first_item < items.end);
-    let chunks = all.get(lo..hi).unwrap_or_default();
+    let chunks: Vec<crate::ChunkRef> = all.iter_in(lo..hi).cloned().collect();
     let covers = chunks.first().is_some_and(|k| k.first_item <= items.start)
         && chunks.last().is_some_and(|k| k.first_item.saturating_add(k.count) >= items.end);
     let whole = chunks

@@ -27,6 +27,7 @@ use ww_tape::{Block, SummaryError, TrackKindOwned};
 use ww_tape_summary::Summary;
 use ww_tape_summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 
+use super::held::Held;
 use super::{ChainReader, ChunkBlock, ChunkRef, Damage, ReadMode};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::sources::PieceSources;
@@ -168,6 +169,13 @@ pub(super) struct SeriesBlocks {
 }
 
 impl SeriesBlocks {
+    /// Drop the blocks of the pieces before number `piece`, dropped from the chain.
+    pub(super) fn drop_before(&mut self, piece: usize) {
+        self.kept.retain(|(p, _), _| *p >= piece);
+        self.order.retain(|(p, _)| *p >= piece);
+        self.bytes = self.kept.values().map(|b| b.bytes()).sum();
+    }
+
     /// Drop the block at `key`, found bad.
     fn drop_block(&mut self, key: (usize, u64)) {
         if let Some(b) = self.kept.remove(&key) {
@@ -635,8 +643,9 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The summary blocks of `track` at `level`, by first sample.
-    fn summary_refs(&self, track: TrackId, level: u8) -> &[ChunkRef] {
-        self.summaries.get(&(track.0, level)).map_or(&[], Vec::as_slice)
+    fn summary_refs(&self, track: TrackId, level: u8) -> &Held<ChunkRef> {
+        static NONE: Held<ChunkRef> = Held::new();
+        self.summaries.get(&(track.0, level)).unwrap_or(&NONE)
     }
 }
 
@@ -691,11 +700,11 @@ impl Placed for SummaryNode {
 }
 
 /// The indexes of the blocks of `refs` (ascending, not overlapping) reaching into `gaps` (ascending), each once.
-fn picks(refs: &[ChunkRef], gaps: &[Range<u64>]) -> impl Iterator<Item = usize> {
+fn picks(refs: &Held<ChunkRef>, gaps: &[Range<u64>]) -> impl Iterator<Item = usize> {
     let mut picks: Vec<usize> = Vec::new();
     for gap in gaps {
         let from = refs.partition_point(|r| r.first_item.saturating_add(r.count) <= gap.start);
-        let reaching = refs.get(from..).unwrap_or_default().iter().take_while(|r| r.first_item < gap.end).count();
+        let reaching = refs.iter_in(from..usize::MAX).take_while(|r| r.first_item < gap.end).count();
         let past = picks.last().map_or(0, |last| last + 1);
         picks.extend(from.max(past)..from + reaching);
     }

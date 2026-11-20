@@ -20,6 +20,7 @@
 
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
@@ -99,6 +100,14 @@ impl<K: Ord + Copy, V> Kept<K, V> {
         }
     }
 
+    /// Drop the entries `keep` refuses.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        let gone: Vec<K> = self.entries.keys().filter(|k| !keep(k)).copied().collect();
+        for k in &gone {
+            self.remove(k);
+        }
+    }
+
     pub(crate) fn remove(&mut self, key: &K) {
         if let Some((_, used, bytes)) = self.entries.remove(key) {
             self.by_use.remove(&used);
@@ -120,6 +129,22 @@ impl<K> Default for BoundsKept<K> {
 impl<K: Ord> BoundsKept<K> {
     pub(crate) fn get(&self, key: &K) -> Option<(u64, u64)> {
         self.0.get(key).copied()
+    }
+
+    /// Drop the bounds of the keys in `range`.
+    pub(crate) fn remove_range(&mut self, range: Range<K>)
+    where
+        K: Clone,
+    {
+        let gone: Vec<K> = self.0.range(range).map(|(k, _)| k.clone()).collect();
+        for k in &gone {
+            self.0.remove(k);
+        }
+    }
+
+    /// Drop the bounds `keep` refuses.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.0.retain(|k, _| keep(k));
     }
 
     /// Keep `bounds` as `key`; at the max every bound kept is dropped first: they are learnt again from the columns.
@@ -489,7 +514,7 @@ fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cac
 /// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks
 /// and bounds `r` keeps.
 fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Part<'_> {
-    let refs: &[ChunkRef] = r.chunks(track);
+    let refs: &super::Held<ChunkRef> = r.chunks(track);
     let chunks = refs
         .iter()
         .map(|c| Meta {

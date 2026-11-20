@@ -29,7 +29,7 @@ fn write_step(store: &Store, seed: u64, step: i64) -> RunId {
     for i in 0..5000i64 {
         w.push(1, Tick(i * step), Tick(i * step), (i % 3) as u32, b"x").expect("push");
     }
-    w.finish().expect("finish").dir.id()
+    w.finish().expect("finish").id
 }
 
 /// Run `id`'s events pieces in `to` replaced from outside by those of `from`, as a restore or rsync does it: each
@@ -293,9 +293,9 @@ fn a_run_folder_made_again_forgets_the_old_verdicts() {
     o.chunk_items = 256;
     let (done, written) = common::write(root.path(), 5000, 41, o.clone());
     let id = eventfull_store::describe::track_def_id(&written[2].def);
-    let reader = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let reader = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let c = reader.events.chunks(id)[3];
-    let piece = done.events[0].path.clone();
+    let piece = done.events[0].path.clone().expect("a file");
     let mut bytes = std::fs::read(&piece).expect("piece");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
     std::fs::write(&piece, bytes).expect("write");
@@ -304,10 +304,10 @@ fn a_run_folder_made_again_forgets_the_old_verdicts() {
         Err(StoreError::Damaged(_))
     ));
     drop(reader);
-    std::fs::remove_dir_all(done.dir.path()).expect("rm");
+    std::fs::remove_dir_all(done.dir.as_ref().expect("a folder").path()).expect("rm");
     let (again, _) = common::write(root.path(), 5000, 41, o);
-    assert_eq!(again.dir.id(), done.dir.id(), "the same run");
-    let reader = RunReader::open(&again.dir, ReadMode::Prefix).expect("open");
+    assert_eq!(again.id, done.id, "the same run");
+    let reader = RunReader::open(again.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert!(reader.events.event_reads(id).expect("reads").get(c.first_item + 5).expect("good bytes").is_some());
 }
 
@@ -429,7 +429,7 @@ fn segments_from_kept_sums_count_unchecked_chunks_unread() {
     for i in 0..100_000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), (i % 7 == 0) as u32, b"x").expect("push");
     }
-    let id = w.finish().expect("finish").dir.id();
+    let id = w.finish().expect("finish").id;
     assert!(s.group_sums().chunks >= 100, "sums kept at seal: {:?}", s.group_sums());
     let dir = eventfull_store::layout::RunDir::new(&s.roots().runs, id);
     let piece = eventfull_store::layout::piece_files(&dir.events()).expect("pieces")[0].clone();

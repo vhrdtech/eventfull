@@ -193,6 +193,9 @@ pub struct ChunksExplain {
     pub open: Option<(u64, i64, i64)>,
     /// A series track's summary blocks reaching into the range, per level that has any.
     pub summary_blocks: Vec<SummaryBlocks>,
+    /// Items a run kept in memory dropped with its oldest pieces, all before the first held, when the range reaches
+    /// before the first chunk held: neither held nor lost.
+    pub dropped: u64,
 }
 
 /// A series track's summary blocks of one level over a range.
@@ -251,13 +254,14 @@ pub(crate) struct Holding<'h> {
 /// The explain of chunks `chunks` of `dir`.
 pub(crate) fn chunks(dir: &Directory, chunks: Range<usize>, holding: &Holding<'_>) -> ChunksExplain {
     let chunks = chunks.start..chunks.end.min(dir.len());
-    let mut out = ChunksExplain { total: chunks.len(), ..ChunksExplain::default() };
+    let dropped = if chunks.start == 0 { dir.dropped() } else { 0 };
+    let mut out = ChunksExplain { total: chunks.len(), dropped, ..ChunksExplain::default() };
     let (Some(first), Some(last)) = (dir.entry(chunks.start), chunks.end.checked_sub(1).and_then(|i| dir.entry(i))) else {
         return out;
     };
     out.items = dir.held_before(chunks.end) - dir.held_before(chunks.start);
     out.lost = (last.end_item() - first.first_item).saturating_sub(out.items);
-    let gaps = dir.gaps_in(chunks.start + 1..chunks.end);
+    let gaps: Vec<usize> = dir.gaps_in(chunks.start + 1..chunks.end).collect();
     out.lost_stretches = gaps.len();
     let listed = chunks.start..chunks.end.min(chunks.start + EXPLAIN_CHUNKS_MAX);
     let held = (holding.held)(listed.clone());
@@ -273,7 +277,7 @@ pub(crate) fn chunks(dir: &Directory, chunks: Range<usize>, holding: &Holding<'_
     };
     let tally = dir.tally(chunks.clone());
     (out.unread, out.damaged) = (tally.unverified, tally.bad);
-    out.unread_stretches = stretches(dir, chunks, gaps, &mut out.stretches);
+    out.unread_stretches = stretches(dir, chunks, &gaps, &mut out.stretches);
     out
 }
 

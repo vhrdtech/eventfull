@@ -137,7 +137,7 @@ fn a_state_put_before_the_newest_stays_in_the_run_and_is_counted_late() {
         "read by tick, never stable"
     );
     assert!(snap.backfill.is_none(), "nothing rerouted");
-    let mut f = RunFollower::new(w.dir(), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
     f.refresh().expect("refresh");
     let theirs = f.snapshot();
     let theirs = &theirs.tracks[&common::state_id()];
@@ -145,14 +145,14 @@ fn a_state_put_before_the_newest_stays_in_the_run_and_is_counted_late() {
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "nothing in a backfill run");
     assert_eq!(done.late_items.get(&common::state_id()), Some(&1));
-    assert_eq!(states(&done.dir), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
+    assert_eq!(states(done.dir.as_ref().expect("a folder")), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
 }
 
 #[test]
 fn a_recovered_run_reads_the_state_a_late_put_set() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, _) = three_puts(root.path(), 20);
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
     let done = RunWriter::recover(root.path(), dir.id(), &options(100, 64)).expect("recover");
     assert!(done.backfill.is_none());
@@ -203,7 +203,7 @@ fn a_follower_takes_the_sealed_items_as_stable() {
     for i in 0..30i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let mut f = RunFollower::new(w.dir(), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
     f.refresh().expect("refresh");
     let mine = w.live().snapshot();
     let theirs = f.snapshot();
@@ -236,7 +236,7 @@ fn a_crash_keeps_the_durable_items_and_may_shift_the_stable_ones_past_them() {
     let t = &snap.tracks[&track_id()];
     let items = t.items(None, &cache).expect("items").items;
     assert_eq!((t.sealed_items(), t.durable_items(), t.stable_items()), (0, 1, 2));
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     // the writer stops without a finish: its waiting records are lost
     drop(w);
     RunWriter::recover(root.path(), dir.id(), &o).expect("recover");

@@ -317,7 +317,7 @@ impl SelfPerf {
 
     /// The run's folder while it records.
     pub fn run_dir(&self) -> Option<&RunDir> {
-        self.rec.as_ref().map(|r| r.run.dir())
+        self.rec.as_ref().map(|r| r.run.dir().expect("a folder"))
     }
 
     /// What it counted so far; zeros when off.
@@ -682,7 +682,7 @@ impl Recording {
 
     /// Seals the open chunks, after checking the run's folder is still there.
     fn flush(&mut self) -> Result<(), SelfPerfError> {
-        let dir = self.run.dir().path();
+        let dir = self.run.dir().expect("a folder").path();
         // a folder whose check fails is left to the writes, which say why
         if !dir.try_exists().unwrap_or(true) {
             return Err(SelfPerfError::RunRemoved(dir.to_owned()));

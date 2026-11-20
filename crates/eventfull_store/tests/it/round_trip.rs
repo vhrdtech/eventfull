@@ -10,8 +10,8 @@ fn events_spans_and_flags_read_back() {
     let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::RunOptions::deterministic());
     assert_eq!(done.close, ww_tape::CloseReason::Closed);
     assert_eq!(done.events.len(), 1, "one piece at the default cut size");
-    assert!(done.dir.events().join("00000000.wwt").is_file());
-    let r = common::read_dir(&done.dir.events());
+    assert!(done.dir.as_ref().expect("a folder").events().join("00000000.wwt").is_file());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert!(r.report().is_whole(), "{:?}", r.report());
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     common::assert_items(&r, &written);
@@ -22,7 +22,7 @@ fn events_spans_and_flags_read_back() {
 fn the_description_reads_back() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::RunOptions::deterministic());
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let d = r.described();
     assert_eq!(d.producer.as_deref(), Some("test"));
     assert_eq!(d.run, Some(common::run_record(7)));
@@ -42,7 +42,7 @@ fn the_description_reads_back() {
 fn ranges_select_overlapping_items() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written) = common::write(root.path(), 3000, 3, eventfull_store::RunOptions::deterministic());
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
         let (a, b) = (w.items[1000].start, w.items[2000].start);
@@ -63,12 +63,12 @@ fn summaries_and_chunk_directory() {
     let mut options = eventfull_store::RunOptions::deterministic();
     options.chunk_items = 512;
     let (done, written) = common::write(root.path(), 5000, 11, options);
-    let r = eventfull_store::ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open");
+    let r = eventfull_store::ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open");
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
         let chunks = r.chunks(id);
         assert_eq!(chunks.len(), 5000usize.div_ceil(512));
-        assert!(chunks.windows(2).all(|c| c[0].first_item + c[0].count == c[1].first_item));
+        assert!(chunks.iter().zip(chunks.iter().skip(1)).all(|(a, b)| a.first_item + a.count == b.first_item));
     }
     // the item tree's blocks are in the piece's index beside the chunks
     let info = r.piece_info(0).expect("a piece");
@@ -91,7 +91,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
     }
     let done = w.abort("out of memory").expect("abort");
     assert_eq!(done.close, ww_tape::CloseReason::Aborted);
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("out of memory"));
     assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items);
@@ -103,7 +103,7 @@ fn a_run_aborted_before_any_item_keeps_its_reason() {
     let root = tempfile::tempdir().expect("scratch");
     let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
     let done = w.abort("no input").expect("abort");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("no input"));
     // a clock is put only before data on it
     assert_eq!(r.described().clocks.len(), 0);
@@ -169,7 +169,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_run_still_finishes() {
     w.push(1, Tick(3), Tick(3), 0, &large).expect("a large item");
     w.push(1, Tick(4), Tick(4), 0, b"after").expect("push");
     let done = w.finish().expect("the run finishes");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     let items = r.events.items(id, None).expect("items").items;
     let payloads: Vec<&[u8]> = items.iter().map(|i| i.payload.as_slice()).collect();
@@ -195,7 +195,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
         w.push(1, Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, p).expect("push");
     }
     let done = w.finish().expect("finish");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");
     let back = r.events.items(id, None).expect("items").items;

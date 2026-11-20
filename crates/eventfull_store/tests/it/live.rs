@@ -136,7 +136,7 @@ fn items_out_of_order_inside_the_window_read_back_sorted() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "nothing came late");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let got: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
     let mut want = starts.clone();
     want.sort_unstable();
@@ -151,15 +151,15 @@ fn a_late_item_goes_to_the_backfill_run_which_names_this_one() {
         w.push(1, Tick(s * 10), Tick(s * 10), 0, b"on time").expect("push");
     }
     w.push(1, Tick(5), Tick(5), 0, b"late").expect("a late item is taken");
-    let live_id = w.dir().id();
+    let live_id = w.id();
     let done = w.finish().expect("finish");
     let b = done.backfill.as_ref().expect("a backfill run");
-    let r = RunReader::open(&b.dir, ReadMode::Prefix).expect("open the backfill");
+    let r = RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open the backfill");
     let items = r.events.items(track_id(), None).expect("items").items;
     assert_eq!(items.iter().map(|i| (i.start, i.payload.as_slice())).collect::<Vec<_>>(), [(5, &b"late"[..])]);
     let run = r.events.described().run.as_ref().expect("a run record");
     assert_eq!(run.inputs.last().map(|i| i.run), Some(live_id), "the backfill names the live run");
-    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(main.events.items(track_id(), None).expect("items").items.len(), 8);
 }
 
@@ -196,7 +196,7 @@ fn an_item_further_out_of_order_than_the_window_is_late_though_its_chunk_is_open
     w.push(1, Tick(20), Tick(20), 0, b"second 20").expect("push");
     w.push(1, Tick(25), Tick(25), 0, b"25").expect("push");
     let done = w.finish().expect("finish");
-    let got = starts_in(&done.dir);
+    let got = starts_in(done.dir.as_ref().expect("a folder"));
     let want: Vec<(i64, Vec<u8>)> = [
         (10, "on time"),
         (20, "on time"),
@@ -210,7 +210,7 @@ fn an_item_further_out_of_order_than_the_window_is_late_though_its_chunk_is_open
     .collect();
     assert_eq!(got, want);
     let b = done.backfill.as_deref().expect("a backfill run");
-    assert_eq!(starts_in(&b.dir), [(15, b"late".to_vec())]);
+    assert_eq!(starts_in(b.dir.as_ref().expect("a folder")), [(15, b"late".to_vec())]);
 }
 
 #[test]
@@ -258,10 +258,10 @@ fn a_track_window_of_zero_makes_every_item_final_at_once() {
     h.push(Tick(30), Tick(30), 0, b"equal start").expect("an equal start is in order");
     drop(h);
     let done = w.finish().expect("finish");
-    let got: Vec<i64> = starts_in(&done.dir).into_iter().map(|(s, _)| s).collect();
+    let got: Vec<i64> = starts_in(done.dir.as_ref().expect("a folder")).into_iter().map(|(s, _)| s).collect();
     assert_eq!(got, [10, 20, 20, 30, 30]);
     let b = done.backfill.as_deref().expect("a backfill run");
-    assert_eq!(starts_in(&b.dir), [(25, b"late".to_vec())]);
+    assert_eq!(starts_in(b.dir.as_ref().expect("a folder")), [(25, b"late".to_vec())]);
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn items_late_by_any_amount_go_to_one_backfill_run() {
     let done = w.finish().expect("finish");
     let b = done.backfill.as_deref().expect("a backfill run");
     assert!(b.backfill.is_none(), "one backfill run, no nesting");
-    let r = RunReader::open(&b.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let sealed: Vec<i64> = r.events.chunks(track_id()).iter().map(|c| c.first_tick).collect();
     assert_eq!(sealed, (801..1000).rev().collect::<Vec<_>>(), "each chunk of one, written as it came");
     let starts: Vec<i64> = r.events.items(track_id(), None).expect("items").items.iter().map(|i| i.start).collect();
@@ -407,7 +407,7 @@ fn a_sealed_chunk_keeps_the_unit_the_index_states() {
     assert_eq!(sealed.len(), 3, "100 items a chunk");
     for c in &sealed {
         assert_ne!(c.unit, ww_tape::UnitHash::NONE, "a chunk the writer sealed has a unit");
-        let path = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+        let path = c.piece.path().expect("a file");
         let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&path).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
         let e = entries.iter().find(|e| e.offset == c.offset).expect("the chunk's entry");
@@ -433,7 +433,7 @@ fn a_dropped_chunk_is_checked_again_and_a_damaged_one_stays_damaged() {
     assert_eq!(small.checks(), 6, "a budget of 1 byte keeps no chunk: 3 chunks checked at each read");
 
     let c = t.sealed.iter().next().expect("chunk 0").clone();
-    let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+    let done = c.piece.path().expect("a file");
     let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
@@ -483,12 +483,12 @@ proptest! {
         }
         let done = w.finish().expect("finish");
         seal_model(&mut model);
-        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
         prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, model.items());
         prop_assert_eq!(done.backfill.is_some(), model.backfill.is_some());
         if let (Some(bd), Some(md)) = (done.backfill.as_deref(), model.backfill.as_deref()) {
             prop_assert!(bd.backfill.is_none(), "one backfill run");
-            let r = RunReader::open(&bd.dir, ReadMode::Prefix).expect("open");
+            let r = RunReader::open(bd.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
             // its chunks overlap: a file read gives the items in order of start
             prop_assert_eq!(r.events.items(track_id(), None).expect("items").items, md.items_by_start());
         }
@@ -521,7 +521,7 @@ fn a_big_item_out_of_order_is_held_by_the_window() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "inside the window: nothing late");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let items = r.events.items(track_id(), None).expect("items").items;
     let starts: Vec<i64> = items.iter().map(|i| i.start).collect();
     assert_eq!(starts, std::iter::once(50).chain(100..120).collect::<Vec<_>>());
@@ -543,7 +543,7 @@ fn the_byte_cap_keeps_the_window_and_fills_chunks() {
     }
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_none(), "the window held every item");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let chunks = r.events.chunks(track_id());
     // a 1 MiB cap and 32 KiB items: 32 to a chunk, the last one less
     let counts: Vec<u64> = chunks.iter().map(|c| c.count).collect();
@@ -564,7 +564,7 @@ fn a_backfill_run_with_a_bad_chunk_reads_the_items_starting_before_it_in_order()
     .expect("open");
     let items: Vec<(i64, i64)> = (0..400i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
     let done = crate::straighten::begin(&store, &common::run_record(1), &items).finish().expect("finish");
-    let dir = done.backfill.as_ref().expect("a backfill run").dir.clone();
+    let dir = done.backfill.as_ref().expect("a backfill run").dir.clone().expect("a folder");
     let clean = RunReader::open(&dir, ReadMode::Prefix).expect("open");
     let chunks = clean.events.chunks(track_id()).to_vec();
     assert!(chunks.windows(2).any(|w| w[0].last_tick > w[1].first_tick), "the chunks overlap");
@@ -614,7 +614,7 @@ fn a_live_snapshot_shows_a_state_tracks_items() {
     let want = [(5, b"a".to_vec()), (8, b"b".to_vec()), (12, b"a".to_vec())];
     assert_eq!(common::starts_payloads(&read.items), want, "the payload in force pushed again is no item");
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(
         common::starts_payloads(&r.items(common::state_id(), None).expect("items").items),
         want,
@@ -651,7 +651,7 @@ fn a_live_cut_of_128_item_blocks_parses_no_chunk() {
             .any(|s| matches!(s, eventfull_store::Segment::Group { count, .. } if (128..2048).contains(count)))
     );
     let done = w.finish().expect("finish");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let files: Vec<_> = r
         .events
         .event_reads(track_id())

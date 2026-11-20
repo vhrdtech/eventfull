@@ -71,7 +71,7 @@ fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
     assert!(reader.join().expect("the reader") > 0, "the reader read while the workers wrote");
     let done = w.finish().expect("finish once every handle is dropped");
     assert!(done.events.len() > 1, "the shared chain was cut");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     for n in 1..=WORKERS {
         let id = eventfull_store::describe::track_def_id(&events_track(n));
         let items = r.events.items(id, None).expect("items").items;
@@ -104,7 +104,7 @@ fn a_run_finishes_once_its_handles_are_back() {
     assert!(matches!(e, StoreError::Refused(Refused::TrackHeld { number: 2 })), "{e}");
     drop(second);
     let done = w.finish().expect("finished once the handle is back");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&events_track(1));
     assert_eq!(r.events.items(id, None).expect("items").items.len(), 2);
     assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::Ended))), "ended");
@@ -131,7 +131,7 @@ fn an_abort_ends_the_run_with_handles_out() {
     assert!(matches!(e, StoreError::Refused(Refused::Ended)), "{e}");
     assert!(matches!(hung.seal(), Err(StoreError::Refused(Refused::Ended))));
     drop(hung);
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let items = |n| {
         r.events
             .items(eventfull_store::describe::track_def_id(&events_track(n)), None)
@@ -163,7 +163,7 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
     let mut w = RunWriter::create(root.path(), &common::run_record(58), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = fast(1);
-    let folder = w.dir().series(eventfull_store::describe::track_def_id(&def));
+    let folder = w.dir().expect("a folder").series(eventfull_store::describe::track_def_id(&def));
     // a file where the chain's folder goes: as a full disk or no file handles left, the chain can't be made
     std::fs::write(&folder, b"in the way").expect("a file");
     w.add_series_track(&def, Tick(0), Some(default_codec(Element::I16)), SeriesChain::Own)
@@ -272,8 +272,8 @@ fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
         let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
         r.events.items(id, None).expect("items").items.iter().map(|i| i.start).collect::<Vec<_>>()
     };
-    assert_eq!(starts(&done.dir), [10, 20, 30, 40, 50, 60]);
-    assert_eq!(starts(&backfill.dir), [5]);
+    assert_eq!(starts(done.dir.as_ref().expect("a folder")), [10, 20, 30, 40, 50, 60]);
+    assert_eq!(starts(backfill.dir.as_ref().expect("a folder")), [5]);
 }
 
 /// A slow series: one sample a second of `i16`.
@@ -368,12 +368,12 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     let done = w.finish().expect("finish");
     assert_eq!(done.series.len(), FAST as usize);
     assert_eq!(
-        std::fs::read_dir(done.dir.path()).expect("list").count(),
+        std::fs::read_dir(done.dir.as_ref().expect("a folder").path()).expect("list").count(),
         1 + FAST as usize,
         "the shared chain and 4 own"
     );
 
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert!(r.missing.is_empty() && r.failed.is_empty());
     for n in [1, 2, 5000, SLOW] {
         let id = eventfull_store::describe::track_def_id(&slow(n));
@@ -403,7 +403,7 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     }
     drop(first);
     let done = w.finish().expect("finish");
-    let piece = std::fs::read(&done.events[0].path).expect("read");
+    let piece = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
     // a block of puts has an index entry per record
     let put_blocks: std::collections::BTreeMap<u64, u32> =
@@ -411,7 +411,7 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     let put_bytes: u64 = put_blocks.values().map(|l| u64::from(*l)).sum();
     // a track definition and a manifest entry are some 200 bytes; the whole set each time would be some 16 MB
     assert!(put_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{put_bytes} bytes of put blocks");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     // a track is defined in the files only before its data; the manifest names every track
     assert_eq!(r.events.described().tracks.len(), 1);
     assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);

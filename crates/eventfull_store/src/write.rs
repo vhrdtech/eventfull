@@ -39,6 +39,11 @@
 //! carries the summaries of its own items, so a piece reads alone and a chain whose first pieces were deleted keeps its
 //! summaries.
 //!
+//! A run kept in memory ([RunWriter::create_in_memory]) has no folder, writer lock or verdict files: its one chain,
+//! every series in it, is pieces in memory, cut by bytes, and once they hold more than its [MemoryBound] its oldest
+//! pieces are dropped, counted in [RunWriter::memory_held]. A reader in the process reads it through
+//! [RunWriter::memory_chain]. Late items are refused there: such a run has no backfill run.
+//!
 //! In deterministic mode ([RunOptions::deterministic]) the same calls in the same order give the same bytes: the
 //! nonce is 0, chunks and pieces are cut by counts and bytes only, tracks are sealed in order of number at the finish.
 //! The calls may come from several threads, in turns: the order of the calls fixes the bytes, not the thread making
@@ -56,18 +61,19 @@ use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
 use ww_tape_summary::{EventTree, SeriesStart};
 
-use crate::chain::{Chain, FinishedPiece};
+use crate::chain::{Chain, FinishedPiece, MemoryBound, MemoryHeld};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError, io};
 use crate::events::{EventTrack, EventsWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::layout::RunDir;
-use crate::live::{LiveRun, LogAt, PieceLoc};
+use crate::live::{LiveRun, LogAt, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::recover::writer_lock;
 use crate::series::AnySummaries;
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sink::Sinks;
+use crate::sources::MemoryChain;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
 
@@ -253,7 +259,9 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
 /// What a finished or aborted run is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFinished {
-    pub dir: RunDir,
+    pub id: RunId,
+    /// The run's folder; None for a run kept in memory.
+    pub dir: Option<RunDir>,
     /// Why its chains closed: [CloseReason::Closed] for a finished run, [CloseReason::Aborted] for an aborted one.
     pub close: CloseReason,
     /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
@@ -265,6 +273,9 @@ pub struct RunFinished {
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
+    /// Items that came late to a run kept in memory and were refused ([Refused::LateInMemory]), by track id: tracks
+    /// with any.
+    pub refused_late_items: BTreeMap<TrackId, u64>,
 }
 
 /// The summaries of a series in the shared chain, kept under its lock so a cut ends them in their piece.
@@ -450,7 +461,9 @@ fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
 
 /// What a run's handles share, see the [module docs](self).
 pub(crate) struct Shared {
-    pub dir: RunDir,
+    pub id: RunId,
+    /// The run's folder; None for a run kept in memory
+    pub dir: Option<RunDir>,
     /// Where the run's pieces go
     pub sinks: Sinks,
     pub options: RunOptions,
@@ -475,24 +488,25 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`, its chunks' verdicts kept
-    /// in `verdicts`.
+    /// The run in `dir` written with `core` from here on, holding its writer lock `lock`, seen by readers in this
+    /// process through `live`.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is a part of the writer made before it, by its two makers"
     )]
     pub(crate) fn new(
-        dir: RunDir,
+        (id, dir): (RunId, Option<RunDir>),
         sinks: Sinks,
         options: RunOptions,
         run: RunRecordOwned,
         unordered: bool,
         core: Core,
         lock: Option<crate::recover::WriterLock>,
-        verdicts: Arc<VerdictTable>,
+        live: Arc<LiveRun>,
     ) -> Self {
         Self {
-            live: LiveRun::new(dir.id(), verdicts),
+            live,
+            id,
             dir,
             sinks,
             options,
@@ -581,13 +595,16 @@ impl Shared {
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
-        let run = backfill_run(&self.run, self.dir.id());
-        let root = self.dir.path().parent().expect("a run folder is under its root").to_path_buf();
+        let Some(dir) = self.dir.as_ref() else {
+            return Err(StoreError::Refused(Refused::LateInMemory));
+        };
+        let run = backfill_run(&self.run, self.id);
+        let root = dir.path().parent().expect("a run folder is under its root").to_path_buf();
         let (clocks, maps) = {
             let core = self.core();
             (core.clocks.clone(), core.maps.clone())
         };
-        let note = Some(StoreNote::Backfill { of: self.dir.id() });
+        let note = Some(StoreNote::Backfill { of: self.id });
         let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), note, Arc::clone(self.live.verdicts()))?;
         let ready = (|| {
             for c in &clocks {
@@ -818,17 +835,21 @@ impl Shared {
         }
         let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
         let events = chain.close(close)?;
-        if self.lock.is_some() {
-            crate::recover::remove_writer_lock(&self.dir)?;
+        if let (Some(_), Some(dir)) = (&self.lock, &self.dir) {
+            crate::recover::remove_writer_lock(dir)?;
         }
-        let late_items = self.live.tracks().iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
+        let tracks = self.live.tracks();
+        let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
+        let refused_late_items = tracks.iter().map(|t| (t.id, t.refused_late_items())).filter(|(_, n)| *n > 0).collect();
         Ok(RunFinished {
+            id: self.id,
             dir: self.dir.clone(),
             close,
             events,
             series,
             backfill,
             late_items,
+            refused_late_items,
         })
     }
 }
@@ -915,7 +936,52 @@ impl RunWriter {
             describe.add_live_log()?;
         }
         let chain = Chain::create(sinks, &dir.events(), (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
-        let piece = Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq: 0 });
+        let piece = Arc::new(PieceLoc {
+            run: id,
+            chain: EVENTS_CHAIN,
+            home: PieceHome::Dir(dir.events()),
+            seq: 0,
+        });
+        let core = Self::core_of(describe, chain, piece)?;
+        let live = LiveRun::new(id, verdicts);
+        let shared = Shared::new((id, Some(dir)), *sinks, options, run.clone(), unordered, core, Some(lock), live);
+        Ok(RunWriter { shared: Arc::new(shared) })
+    }
+
+    /// Start a run of `run` kept in memory, as `options` say but bounded by `bound`: no folder, no writer lock, no
+    /// verdict files. Its one chain holds every track, a series asking for a chain of its own ([SeriesChain::Own]) is
+    /// refused; its pieces are cut at [RunOptions::cut] bytes or an eighth of the bound, whichever is less, and its
+    /// oldest pieces are dropped once they hold more than the bound ([Self::memory_held]). A late item is refused
+    /// ([Refused::LateInMemory]). It keeps no live log ([RunOptions::live_log]) and places no checkpoint index blocks
+    /// ([RunOptions::index]): what they recover after a crash goes with the process, and a reader following it reads
+    /// on past each block anyway. [Self::finish] ends it as for files; nothing is renamed.
+    pub fn create_in_memory(run: &RunRecordOwned, mut options: RunOptions, bound: MemoryBound) -> Result<Self, StoreError> {
+        check_window(options.window)?;
+        if let Some(l) = options.lineage.as_ref() {
+            l.check()?;
+        }
+        options.own_chains_max = 0;
+        options.live_log = None;
+        options.index = IndexPolicy::NONE;
+        let id = run_id_of(run, options.nonce, None)?;
+        let describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), None)?;
+        let tapes = ww_tape::sink::MemTapes::new();
+        let live = LiveRun::new(id, VerdictTable::new());
+        let ring = (tapes.clone(), bound, Arc::clone(&live));
+        let chain = Chain::create_in_memory(ring, (Scope::Events, &run.producer.id), id, EVENTS_CHAIN, &options)?;
+        let piece = Arc::new(PieceLoc {
+            run: id,
+            chain: EVENTS_CHAIN,
+            home: PieceHome::Memory(MemoryHome { tapes, first_piece: live.first_piece() }),
+            seq: 0,
+        });
+        let core = Self::core_of(describe, chain, piece)?;
+        let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
+        Ok(RunWriter { shared: Arc::new(shared) })
+    }
+
+    /// The shared lock's state of a run just started, its describe set in its first piece.
+    fn core_of(describe: DescribeState, chain: Chain, piece: Arc<PieceLoc>) -> Result<Core, StoreError> {
         let mut core = Core {
             describe,
             clocks: Vec::new(),
@@ -933,20 +999,43 @@ impl RunWriter {
             targets: Vec::new(),
         };
         core.flush_describe()?;
-        let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock), verdicts);
-        Ok(Self { shared: Arc::new(shared) })
+        Ok(core)
     }
 
     /// Drop a run just made and remove its folder: a later try makes it again.
     pub(crate) fn discard(self) {
-        let path = self.shared.dir.path().to_path_buf();
+        let path = self.shared.dir.as_ref().map(|d| d.path().to_path_buf());
         drop(self);
-        std::fs::remove_dir_all(&path).ok();
+        if let Some(path) = path {
+            std::fs::remove_dir_all(&path).ok();
+        }
     }
 
-    /// The run's folder.
-    pub fn dir(&self) -> &RunDir {
-        &self.shared.dir
+    /// The run's folder; None for a run kept in memory.
+    pub fn dir(&self) -> Option<&RunDir> {
+        self.shared.dir.as_ref()
+    }
+
+    /// The run's id.
+    pub fn id(&self) -> RunId {
+        self.shared.id
+    }
+
+    /// The pieces of a run kept in memory, as a reader in this process reads them ([ChainReader](crate::ChainReader)
+    /// over [MemoryChain]); None for a run in a folder.
+    pub fn memory_chain(&self) -> Option<MemoryChain> {
+        self.shared.core().chain.memory_tapes().map(|t| MemoryChain::new(t.clone()))
+    }
+
+    /// What a run kept in memory holds and what its bound dropped; None for a run in a folder, and once it ended.
+    pub fn memory_held(&self) -> Option<Result<MemoryHeld, StoreError>> {
+        self.shared.core().chain.memory_held()
+    }
+
+    /// The first tick of track `id`'s chunks in the pieces a run kept in memory holds, or of any track's for None: what
+    /// its bound left of the track. None for a run in a folder, once it ended, and while no piece holds a chunk of it.
+    pub fn memory_first_tick(&self, id: Option<TrackId>) -> Option<i64> {
+        self.shared.core().chain.memory_first_tick(id.map(|t| t.0))
     }
 
     /// The run as readers in this process see it while it is written ([LiveRun::snapshot]).
@@ -1159,7 +1248,7 @@ mod tests {
             h.push(Tick(*s), Tick(*s), 0, b"x").expect("push");
         }
         drop(h);
-        let id = w.dir().id();
+        let id = w.id();
         w.finish().expect("finish");
         id
     }
@@ -1184,7 +1273,7 @@ mod tests {
             h.push(Tick(s), Tick(s), 0, b"x").expect("push");
         }
         drop(h);
-        let dir = w.dir().clone();
+        let dir = w.dir().expect("a folder").clone();
         w.finish().expect("finish");
         let r = crate::RunReader::open(&dir, crate::ReadMode::Prefix).expect("open");
         let id = crate::describe::track_def_id(&track());

@@ -62,7 +62,7 @@
 
 use crate::read::group_sums::{ChunkSums, GroupSums};
 use crate::sync::{Guarded, Shared};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::Path;
@@ -552,12 +552,31 @@ pub(crate) struct TrackVerdicts {
     changes: AtomicU64,
 }
 
-#[derive(Debug, Default)]
+/// The cells given: numbered from 0 in the order given, never again; the oldest go when their chunks drop
+/// ([TrackVerdicts::drop_below]), and the cells left keep their numbers.
+#[derive(Debug)]
 struct Arena {
-    segments: Vec<Arc<Cells>>,
+    /// The segments from segment `seg_front` on
+    segments: VecDeque<Arc<Cells>>,
+    seg_front: usize,
+    /// Cells given
     len: usize,
-    /// Each chunk's first item and its cell, by first item
-    by_first: Vec<(u64, u32)>,
+    /// Each chunk's first item and its cell, by first item, for the chunks not dropped
+    by_first: VecDeque<(u64, u32)>,
+    /// Whether each cell was given to a chunk after every one with a cell: cells then follow first items
+    ordered: bool,
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Arena {
+            segments: VecDeque::new(),
+            seg_front: 0,
+            len: 0,
+            by_first: VecDeque::new(),
+            ordered: true,
+        }
+    }
 }
 
 impl Arena {
@@ -570,16 +589,38 @@ impl Arena {
             return *c;
         }
         let c = u32::try_from(self.len).expect("a track has fewer than u32::MAX chunks");
-        if self.len == self.segments.len() * CELLS {
-            self.segments.push(Arc::default());
+        if self.len == (self.seg_front + self.segments.len()) * CELLS {
+            self.segments.push_back(Arc::default());
         }
         self.len += 1;
+        self.ordered &= at == self.by_first.len();
         self.by_first.insert(at, (first_item, c));
         c
     }
 
     fn segment(&self, c: u32) -> &Arc<Cells> {
-        self.segments.get(c as usize / CELLS).expect("c is a cell given")
+        let s = (c as usize / CELLS).checked_sub(self.seg_front).expect("c is a cell not dropped");
+        self.segments.get(s).expect("c is a cell given")
+    }
+
+    /// Drop the chunks starting before `first_item`, and each segment no cell left is in; the cells dropped.
+    fn drop_below(&mut self, first_item: u64) -> Vec<u32> {
+        let n = self.by_first.partition_point(|(f, _)| *f < first_item);
+        let gone: Vec<u32> = self.by_first.drain(..n).map(|(_, c)| c).collect();
+        // the cell given next is in the last segment, which stays
+        let next = u32::try_from(self.len).unwrap_or(u32::MAX);
+        let least = match self.ordered {
+            true => self.by_first.front().map_or(next, |(_, c)| *c),
+            false => self.by_first.iter().map(|(_, c)| *c).min().unwrap_or(next),
+        };
+        let keep = least as usize / CELLS;
+        let drop = keep.saturating_sub(self.seg_front).min(self.segments.len().saturating_sub(1));
+        self.segments.drain(..drop);
+        self.seg_front += drop;
+        if self.by_first.is_empty() {
+            self.ordered = true;
+        }
+        gone
     }
 }
 
@@ -608,9 +649,30 @@ impl TrackVerdicts {
         first_items.into_iter().map(|f| a.cell_of(f)).collect()
     }
 
-    /// The segments from segment `from` on.
+    /// The segments from segment `from` on; a segment dropped is an empty one, which holds no cell of a chunk held.
     pub(crate) fn segments_from(&self, from: usize) -> Vec<Arc<Cells>> {
-        self.read().segments.get(from..).unwrap_or_default().to_vec()
+        let a = self.read();
+        let gap = a.seg_front.saturating_sub(from);
+        let mut out = Vec::with_capacity(gap + a.segments.len());
+        if gap > 0 {
+            out.extend(std::iter::repeat_n(Arc::<Cells>::default(), gap));
+        }
+        out.extend(a.segments.iter().skip(from.saturating_sub(a.seg_front)).cloned());
+        out
+    }
+
+    /// The first segment not dropped.
+    #[cfg(test)]
+    pub(crate) fn first_segment(&self) -> usize {
+        self.read().seg_front
+    }
+
+    /// Drop the verdicts and sums of the chunks starting before `first_item`, which a run kept in memory dropped with
+    /// their pieces: whole segments go, the cells left keep their numbers. A chunk dropped that a reader reads again
+    /// gets a new cell.
+    pub(crate) fn drop_below(&self, first_item: u64) {
+        let gone = self.write().drop_below(first_item);
+        self.sums.forget_cells(self.key, gone);
     }
 
     /// The verdict cell of the chunk starting at `first_item`.
@@ -693,12 +755,20 @@ impl VerdictCell for Cell {
 
 /// How the cells `range` of a track's verdicts stand, judged a segment at a time where a segment is inside whole and
 /// cell by cell at the edges: `f` gets each stretch of cells, with its segment and whether it is a whole segment.
-pub(crate) fn by_segment(segments: &[Arc<Cells>], range: Range<usize>, mut f: impl FnMut(&Cells, Range<usize>, bool) -> bool) {
+/// `segments` start at segment `front`.
+pub(crate) fn by_segment(
+    segments: &[Arc<Cells>],
+    front: usize,
+    range: Range<usize>,
+    mut f: impl FnMut(&Cells, Range<usize>, bool) -> bool,
+) {
     let mut at = range.start;
     while at < range.end {
         let s = at / CELLS;
         let end = ((s + 1) * CELLS).min(range.end);
-        let Some(seg) = segments.get(s) else { return };
+        let Some(seg) = s.checked_sub(front).and_then(|i| segments.get(i)) else {
+            return;
+        };
         if !f(seg, at..end, at.is_multiple_of(CELLS) && end - at == CELLS) {
             return;
         }
@@ -755,13 +825,13 @@ mod tests {
         t.cell(20).advance(Verdict::Intact);
         assert_eq!((first.known(), first.bad(), first.damaged()), (3, 3, 1), "each cell counted once");
         let mut whole = Vec::new();
-        by_segment(&segs, 3..CELLS + 2, |_, r, w| {
+        by_segment(&segs, 0, 3..CELLS + 2, |_, r, w| {
             whole.push((r, w));
             true
         });
         assert_eq!(whole, vec![(3..CELLS, false), (CELLS..CELLS + 2, false)]);
         whole.clear();
-        by_segment(&segs, 0..CELLS, |_, r, w| {
+        by_segment(&segs, 0, 0..CELLS, |_, r, w| {
             whole.push((r, w));
             true
         });
@@ -794,6 +864,35 @@ mod tests {
         t.cell(10).advance(Verdict::Damaged);
         assert_eq!(t.cells_of([10]), vec![2]);
         assert_eq!(t.cell(10).get(), Verdict::Damaged);
+    }
+
+    /// Chunks dropped with their piece take their verdicts, sums and whole segments with them; the cells left keep
+    /// their numbers and verdicts, and the next cell given follows the last.
+    #[test]
+    fn a_drop_lets_the_oldest_cells_go() {
+        let table = VerdictTable::new();
+        let t = table.track(run(1), TrackId(1));
+        let n = 3 * CELLS as u64 + 5;
+        t.cells_of((0..n).map(|i| i * 10));
+        for i in 0..n {
+            t.keep_group_sums(i as u32, ChunkSums { first_item: i * 10, groups: Box::default() });
+        }
+        let kept = 2 * CELLS as u64 + 1;
+        t.cell(kept * 10).advance(Verdict::Damaged);
+        t.drop_below(kept * 10);
+        assert_eq!(t.first_segment(), 2, "whole segments below the first cell held go");
+        assert_eq!(table.group_sums().chunks, (n - kept) as usize, "the sums of the chunks dropped go");
+        assert!(t.group_sums(0, 0).is_none());
+        assert!(t.group_sums(kept as u32, kept * 10).is_some());
+        assert_eq!(t.cell(kept * 10).get(), Verdict::Damaged, "a cell held keeps its verdict");
+        assert_eq!(t.cells_of([kept * 10, n * 10]), vec![kept as u32, n as u32], "cells keep their numbers");
+        let segs = t.segments_from(0);
+        assert_eq!(segs.len(), 4, "segments dropped read as empty ones");
+        assert_eq!(segs.first().map(|s| s.known()), Some(0));
+        t.drop_below(u64::MAX);
+        assert_eq!(t.first_segment(), 3, "the last segment, where cells are given, stays");
+        assert_eq!(table.group_sums().chunks, 0);
+        assert_eq!(t.cells_of([0]), vec![n as u32 + 1], "a chunk dropped read again gets a new cell");
     }
 
     #[cfg(unix)]

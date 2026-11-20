@@ -178,6 +178,9 @@ pub struct EventCount {
     pub tail_damage: Vec<Damage>,
     /// The places of such damage: [Self::tail_damage] lists the first of them.
     pub tail_damage_places: u64,
+    /// The ordinals a run kept in memory dropped with its oldest pieces, when the range reaches before the first item
+    /// held: their items start before it, how many in the range is unknown. Not in [Self::lost_at_ends].
+    pub dropped: Option<Range<u64>>,
 }
 
 /// Most stretches [EventCount::lost_spans] lists, and most places [EventCount::tail_damage] does.
@@ -900,12 +903,20 @@ impl<'a> EventReads<'a> {
                 (None, None) => self.lost_tail.clone().map(|t| (lo, t, None)),
             }
         };
+        let dropped = self.dir.dropped();
         let edge = |i: usize, count: &mut EventCount| {
-            let Some((lo, span, hi)) = gap(i).filter(|_| i == n || self.dir.gaps_in(i..i + 1).len() == 1) else {
+            let Some((lo, mut span, hi)) = gap(i).filter(|_| i == n || self.dir.gaps_in(i..i + 1).len() == 1) else {
                 return;
             };
             if hi.is_some_and(|h| h < t0) || lo.is_some_and(|l| !before(l)) {
                 return;
+            }
+            if span.start < dropped {
+                count.dropped = Some(span.start..dropped.min(span.end));
+                span.start = dropped.min(span.end);
+                if span.is_empty() {
+                    return;
+                }
             }
             match (lo, hi) {
                 (Some(l), Some(h)) if l >= t0 && before(h) => {
@@ -919,6 +930,10 @@ impl<'a> EventReads<'a> {
             }
         };
         edge(first, count);
+        // the range reaches before the first chunk held: the items dropped before it may start in it
+        if first == 0 && dropped > 0 {
+            count.dropped = Some(0..dropped);
+        }
         // between: every gap there lies inside the range
         if first + 1 < last {
             let inner = self.dir.gaps_in(first + 1..last);
@@ -926,8 +941,8 @@ impl<'a> EventReads<'a> {
             let held = self.dir.held_before(last) - self.dir.held_before(first);
             count.lost += b.end_item() - a.first_item - held;
             count.lost_stretches += inner.len() as u64;
-            for i in inner.iter().take(LOST_SPANS_MAX.saturating_sub(count.lost_spans.len())) {
-                let (Some(p), Some(e)) = (self.dir.entry(i - 1), self.dir.entry(*i)) else {
+            for i in inner.take(LOST_SPANS_MAX.saturating_sub(count.lost_spans.len())) {
+                let (Some(p), Some(e)) = (self.dir.entry(i - 1), self.dir.entry(i)) else {
                     continue;
                 };
                 count.lost_spans.push(p.end_item()..e.first_item);

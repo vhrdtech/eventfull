@@ -58,7 +58,7 @@ fn push_source<R: common::Finish>(src: &mut common::W<R>, from: u64, to: u64, pa
 fn finished_source(root: &Path, payload: &[u8], owner: [u8; 32]) -> RunId {
     let mut src = source(root, owner);
     push_source(&mut src, 0, ITEMS, payload);
-    src.finish().expect("finish").dir.id()
+    src.finish().expect("finish").id
 }
 
 fn drain(r: &mut InputReader) {
@@ -92,11 +92,11 @@ fn read_from<R: common::Finish>(mut src: common::W<R>, root: &Path, finish: bool
             out.push(t, t, 0, b"out").expect("push");
         }
     }
-    let source = src.dir().id();
+    let source = src.id();
     src.finish().expect("finish source");
     drain(&mut input);
     drop((input, out));
-    let id = w.dir().id();
+    let id = w.id();
     if finish {
         w.finish().expect("finish");
     }
@@ -241,7 +241,7 @@ fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
         let record = RunRecordOwned { aliases: vec![source], ..common::run_record(5) };
         let mut w = common::W::new(s.begin_run(&record, options(16, 0)).expect("begin"));
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
-        w.finish().expect("finish").dir.id()
+        w.finish().expect("finish").id
     };
     let mut both = vec![source, copy];
     both.sort();
@@ -407,7 +407,7 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
     let root = tempfile::tempdir().expect("scratch");
     let mut src = source(root.path(), [0; 32]);
     push_source(&mut src, 0, ITEMS, b"in");
-    let (piece, offset, len) = chunk_of(root.path(), src.dir().id(), 5 * 256 + 40);
+    let (piece, offset, len) = chunk_of(root.path(), src.id(), 5 * 256 + 40);
     flip(&piece, offset, len);
     let mut o = options(16, 0);
     o.lineage = Some(LineageOptions {
@@ -432,7 +432,7 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
     let StoreError::Damaged(d) = err else { panic!("damaged: {err:?}") };
     assert_eq!(d.ordinals.map(|o| (o.first, o.past)), Some((1312, 1328)), "{d:?}");
     drop(input);
-    let run = w.dir().id();
+    let run = w.id();
     w.finish().expect("finish");
     src.finish().expect("finish source");
     let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");

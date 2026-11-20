@@ -164,7 +164,7 @@ impl Store {
             ..RunOptions::deterministic()
         };
         let mut w = self.begin_noted(&record, options, Some(note))?;
-        debug_assert_eq!(w.dir().id(), id, "the writer derives the same id");
+        debug_assert_eq!(w.id(), id, "the writer derives the same id");
         // this straighten's own: a folder a stopped one left goes first
         let scratch = self.inner.roots.runs.join(SCRATCH_DIR).join(crate::layout::run_dir_name(&id));
         remove_scratch(&scratch)?;

@@ -251,7 +251,7 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
     push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
     drop(hs);
     let done = w.finish()?;
-    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     let span = 20_000u64;
     let walk = |budget: Option<usize>| -> Res<f64> {
         let (median, _) = timed(5, || {
@@ -355,7 +355,7 @@ fn nodes(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.finish()?;
-    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     for ((slices, snap), snap_ns) in cases.into_iter().zip(snap_ns) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, (slices, snap)))?;
         let edges = if snap { "leaf edges" } else { "exact" };
@@ -367,7 +367,7 @@ fn nodes(scratch: &str) -> Res<()> {
     }
     // the first look at a run not opened before, 1600 nodes at leaf edges: overview checks read no chunk, strict
     // checks check every chunk once; and the pass that checks the whole run
-    let path = done.dir.events();
+    let path = done.dir.as_ref().expect("a folder").events();
     let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
     let (first_ns, _) = timed(5, || {
         let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
@@ -446,7 +446,7 @@ fn segments(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.finish()?;
-    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     for (segments, (snap_ns, _)) in [160, 1600].into_iter().zip(snap) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, segments))?;
         println!(
@@ -456,7 +456,7 @@ fn segments(scratch: &str) -> Res<()> {
         );
     }
     // the first look at a run not opened before: a reader opened per frame
-    let path = done.dir.events();
+    let path = done.dir.as_ref().expect("a folder").events();
     let (open_ns, _) = timed(5, || ChainReader::open_dir(&path, ReadMode::Prefix).map(|_| 0).map_err(Into::into))?;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         let (first_ns, _) = timed(5, || {
@@ -509,7 +509,7 @@ fn zoom(scratch: &str) -> Res<()> {
     can_bursts(hs.first_mut().ok_or("a track")?, n)?;
     drop(hs);
     let done = w.finish()?;
-    let path = done.dir.events();
+    let path = done.dir.as_ref().expect("a folder").events();
     let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         zoom_frames(&r, id, n, checks)?;
@@ -592,7 +592,7 @@ fn residency(scratch: &str) -> Res<()> {
     }
     drop(hs);
     let done = w.finish()?;
-    let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix)?;
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     let reads = r.event_reads(id(1))?;
     reads.verify(0..(n / 2) as u64)?;
     held(&reads)?;
@@ -642,7 +642,7 @@ fn timeline(scratch: &str) -> Res<()> {
         println!("{name:<9} cursor: {items} items, {ns:6.1} ns/item");
         Ok(())
     };
-    store.set_current(w.dir().id())?;
+    store.set_current(w.id())?;
     row("live", &store)?;
     let live = w.live();
     let snap = live.snapshot();
@@ -672,7 +672,7 @@ fn timeline(scratch: &str) -> Res<()> {
     drop(reads);
     drop(snap);
     drop(hs);
-    let run = w.dir().id();
+    let run = w.id();
     w.finish()?;
     store.set_current(run)?;
     row("finished", &store)?;
@@ -712,7 +712,7 @@ fn series(scratch: &str) -> Res<()> {
     }
     drop(s);
     let done = w.finish()?;
-    let r = RunReader::open(&done.dir, ReadMode::Prefix)?;
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
     let chain = r.chain_of(id);
     println!("== series summaries of {SERIES_FRAMES} frames of 3 i16 channels, {SERIES_COLUMNS} columns, reader kept");
     for zoom in [1u64, 10, 100] {
@@ -766,7 +766,7 @@ fn sweep(scratch: &str) -> Res<()> {
             let (mut w, mut hs) = begin_defs(&store, &[spans])?;
             can_bursts(hs.first_mut().ok_or("a track")?, n)?;
             drop(hs);
-            let events = w.finish()?.dir.events();
+            let events = w.finish()?.dir.as_ref().expect("a folder").events();
             if let Some(p) = &kept_run {
                 std::fs::create_dir_all(p)?;
                 std::os::unix::fs::symlink(&events, p.join("events"))?;

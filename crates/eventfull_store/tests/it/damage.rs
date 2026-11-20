@@ -17,7 +17,7 @@ pub(crate) fn hurt_chain() -> (Vec<u8>, eventfull_core::TrackId, u64) {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 256;
     let (done, written) = common::write(root.path(), 5000, 41, o);
-    let mut bytes = std::fs::read(&done.events[0].path).expect("read");
+    let mut bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     let id = eventfull_store::describe::track_def_id(&written[2].def);
     let hit = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open").chunks(id)[3];
     bytes[(hit.offset + u64::from(hit.len) - 40) as usize] ^= 0x10;
@@ -89,7 +89,7 @@ fn a_snapshot_says_damage_from_the_read_that_finds_it() {
     let snap = live.snapshot();
     let t = &snap.tracks[&track_id()];
     let c = t.sealed.iter().nth(3).expect("chunk 3").clone();
-    let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+    let done = c.piece.path().expect("a file");
     let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
     let mut bytes = std::fs::read(&path).expect("read piece");
     bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
@@ -134,7 +134,7 @@ pub(crate) mod agreement {
 
     /// The piece file holding chunk `c` and its bytes before a byte `at_end` from the chunk's end was flipped.
     pub(crate) fn hurt_file(c: &eventfull_store::ChunkLoc, at_end: u64) -> (std::path::PathBuf, Vec<u8>) {
-        let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+        let done = c.piece.path().expect("a file");
         let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
         let whole = std::fs::read(&path).expect("read piece");
         let mut bad = whole.clone();
@@ -226,7 +226,7 @@ pub(crate) mod agreement {
         let c = live.tracks.get(&track_id()).expect("track").sealed.iter().next().expect("chunk 0").clone();
         let done = w.finish().expect("finish");
         hurt_file(&c, 8);
-        let r = store.read_run(done.dir.id()).expect("read");
+        let r = store.read_run(done.id).expect("read");
         let strict = r.events.event_reads(track_id()).expect("reads").with_checks(ChunkChecks::Strict);
         assert!(damaged(&strict.node(0..200).expect_err("strict reads the file")));
         let v = r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify");
@@ -245,10 +245,10 @@ pub(crate) mod agreement {
             w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
         }
         let done = w.finish().expect("finish");
-        let id = done.dir.id();
+        let id = done.id;
         let ra = a.read_run(id).expect("a reads");
         let c = ra.events.chunks(track_id())[0];
-        let piece = eventfull_store::layout::piece_files(&done.dir.events()).expect("pieces")[0].clone();
+        let piece = eventfull_store::layout::piece_files(&done.dir.as_ref().expect("a folder").events()).expect("pieces")[0].clone();
         let whole = std::fs::read(&piece).expect("piece");
         let mut bad = whole.clone();
         bad[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
@@ -290,11 +290,11 @@ pub(crate) mod agreement {
         let unread = |r: &eventfull_store::RunReader| {
             r.events.event_reads(track_id()).expect("reads").node(0..4096).expect("node").expect("items").unread
         };
-        let r = store.read_run(done.dir.id()).expect("read");
+        let r = store.read_run(done.id).expect("read");
         assert!(r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify").checked > 0);
         assert_eq!(unread(&r), 0);
         drop(r);
-        assert_eq!(unread(&store.read_run(done.dir.id()).expect("read")), 0, "the verdicts outlive the reader");
+        assert_eq!(unread(&store.read_run(done.id).expect("read")), 0, "the verdicts outlive the reader");
     }
 
     /// A walk holding a chunk across batches gives the damage another read found while it held it.
@@ -347,8 +347,8 @@ pub(crate) mod agreement {
             w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
         }
         let done = w.finish().expect("finish");
-        let (r1, r2) = (store.read_run(done.dir.id()).expect("read"), store.read_run(done.dir.id()).expect("read"));
-        let piece = eventfull_store::layout::piece_files(&done.dir.events()).expect("pieces")[0].clone();
+        let (r1, r2) = (store.read_run(done.id).expect("read"), store.read_run(done.id).expect("read"));
+        let piece = eventfull_store::layout::piece_files(&done.dir.as_ref().expect("a folder").events()).expect("pieces")[0].clone();
         let c = r1.events.chunks(track_id())[0];
         let mut bytes = std::fs::read(&piece).expect("piece");
         bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;

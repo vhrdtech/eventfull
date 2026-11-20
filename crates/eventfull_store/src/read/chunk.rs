@@ -753,7 +753,7 @@ mod tests {
         }
         drop(ev);
         let done = w.finish().expect("finish");
-        let r = ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open");
+        let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open");
         let c = *r.chunks(crate::describe::track_def_id(&def)).first().expect("a chunk");
         let mut buf = Vec::new();
         r.chunk_bytes(&c, &mut buf).expect("bytes");

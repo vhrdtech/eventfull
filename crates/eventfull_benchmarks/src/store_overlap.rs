@@ -91,7 +91,7 @@ fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, B
         h.push(Tick(s), Tick(s), 0, &[1u8; 8])?;
     }
     drop(h);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish()?;
     store.set_current(main)?;
     store.close()?;

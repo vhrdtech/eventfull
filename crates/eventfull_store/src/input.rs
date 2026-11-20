@@ -185,9 +185,8 @@ pub(crate) struct InputState {
     last_start: Option<i64>,
     /// Stretches folded since the last checkpoint, in order; the last one may grow
     folded: Vec<Folded>,
-    /// The end of the whole chunks folded, and how many chunks of the source's list that is
+    /// The end of the whole chunks folded
     end: u64,
-    end_chunk: usize,
     /// The first item of the next checkpoint
     first: u64,
     /// The tail the last checkpoint carried past its `end`, for a reader past the final items: counted once folded
@@ -233,8 +232,10 @@ impl InputState {
     fn unfolded(&self, snap: &TrackSnapshot) -> (usize, u64) {
         let mut chunks = 0;
         let mut end = self.end;
-        while let Some(c) = snap.sealed.get(self.end_chunk + chunks)
-            && c.first_item.saturating_add(c.count) <= self.next
+        for c in snap
+            .sealed
+            .starting_at_item(self.end)
+            .take_while(|c| c.first_item.saturating_add(c.count) <= self.next)
         {
             end = c.first_item.saturating_add(c.count);
             chunks += 1;
@@ -246,7 +247,7 @@ impl InputState {
     fn fold(&mut self) -> Result<(), StoreError> {
         let snap = self.snapshot()?;
         let (n, _) = self.unfolded(&snap);
-        let whole: Vec<&ChunkLoc> = (self.end_chunk..self.end_chunk + n).filter_map(|i| snap.sealed.get(i)).collect();
+        let whole: Vec<&ChunkLoc> = snap.sealed.starting_at_item(self.end).take(n).collect();
         if let Some(last) = whole.last() {
             let end = last.first_item.saturating_add(last.count);
             let stated = whole.len() as u64;
@@ -262,7 +263,6 @@ impl InputState {
                 }),
             }
             self.end = end;
-            self.end_chunk += whole.len();
         }
         // the tail the last checkpoint carried past the final items, now hashed: the source's items starting at or
         // before its last start, from where it began
@@ -426,7 +426,6 @@ pub(crate) fn open(
         last_start: None,
         folded: Vec::new(),
         end: 0,
-        end_chunk: 0,
         first: 0,
         counted: None,
         late: 0,

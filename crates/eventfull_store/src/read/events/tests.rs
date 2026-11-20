@@ -95,7 +95,7 @@ fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader
     }
     drop(ev);
     let done = w.finish().expect("finish");
-    ChainReader::open_dir(&done.dir.events(), ReadMode::Prefix).expect("open")
+    ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open")
 }
 
 /// Verdicts of `track` in a table of their own: a directory changed by a test says nothing to the reader's.
@@ -913,6 +913,7 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         lost_at_ends: ends.to_vec(),
         tail_damage: Vec::new(),
         tail_damage_places: 0,
+        dropped: None,
     };
     for (span, want) in [
         (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
@@ -1425,7 +1426,7 @@ mod damage_rule {
             let t = snap.tracks.get(&crate::describe::track_def_id(&def())).expect("the track");
             for ci in &hurt {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
-                let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+                let done = c.piece.path().expect("a file");
                 let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
@@ -1940,7 +1941,7 @@ mod every_shape {
             let t = live.tracks.get(&id).expect("the track");
             for ci in &hurt.crc {
                 let c = t.sealed.get(*ci).expect("a sealed chunk");
-                let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+                let done = c.piece.path().expect("a file");
                 let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
                 let mut bytes = std::fs::read(&path).expect("the piece");
                 bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
@@ -1988,7 +1989,7 @@ mod every_shape {
                 .expect("store");
             let (mut w, ev) = write_fixture(&store);
             drop(ev);
-            let run = w.finish().expect("finish").dir;
+            let run = w.finish().expect("finish").dir.clone().expect("a folder");
             store.set_current(run.id()).expect("current");
             let walking = store.read_run(run.id()).expect("read");
             let reads = walking.events.event_reads(id).expect("reads");

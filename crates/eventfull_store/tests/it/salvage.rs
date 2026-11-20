@@ -10,7 +10,7 @@ fn written() -> (tempfile::TempDir, Vec<u8>, Vec<common::Written>) {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 256;
     let (done, written) = common::write(root.path(), 2000, 41, o);
-    let bytes = std::fs::read(&done.events[0].path).expect("read");
+    let bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     (root, bytes, written)
 }
 
@@ -86,7 +86,7 @@ fn damaged_describe(pick: impl Fn(&[ww_tape::IndexEntry]) -> Vec<ww_tape::IndexE
     o.cut.chunks = 5;
     let (done, written) = common::write(root.path(), 2000, 43, o);
     assert!(done.events.len() >= 3, "{} pieces", done.events.len());
-    let mut pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let mut pieces: Vec<Vec<u8>> = done.events.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
     let piece = pieces.get(1).expect("a second piece").clone();
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
     // a block of puts has an index entry per record: each block once
@@ -153,7 +153,7 @@ fn a_salvage_takes_neither_of_two_chunks_of_one_seq() {
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 256;
     let (done, _) = common::write(other.path(), 2000, 42, o);
-    let theirs = std::fs::read(&done.events[0].path).expect("read");
+    let theirs = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     let w = &written[2];
     let id = eventfull_store::describe::track_def_id(&w.def);
     let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
@@ -284,7 +284,7 @@ fn a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end() {
         w.push(2, eventfull_time::Tick(i * 10), eventfull_time::Tick(i * 10), 0, b"").expect("push");
     }
     let done = w.finish().expect("finish");
-    let clean: Vec<Vec<u8>> = done.events.iter().map(|p| std::fs::read(&p.path).expect("read")).collect();
+    let clean: Vec<Vec<u8>> = done.events.iter().map(|p| std::fs::read(p.path.as_ref().expect("a file")).expect("read")).collect();
     let full = ChainReader::from_bytes(clean.clone(), ReadMode::Prefix).expect("open");
     let (a, b) = (eventfull_store::describe::track_def_id(&short), eventfull_store::describe::track_def_id(&long));
     let source = |c: &eventfull_store::ChunkRef| full.pieces()[c.piece].source;

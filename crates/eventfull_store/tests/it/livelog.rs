@@ -44,7 +44,7 @@ fn written(w: &crate::common::W) -> Vec<EventItem> {
 fn a_slow_tracks_items_reach_a_follower_before_their_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let (mut w, clock) = logged(root.path(), 21, 16, 4);
-    let mut f = RunFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
     for i in 0..3i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 1, &[i as u8]).expect("push");
     }
@@ -69,7 +69,7 @@ fn a_slow_tracks_items_reach_a_follower_before_their_chunk() {
 fn a_fast_track_stops_logging_and_starts_again_when_it_slows() {
     let root = tempfile::tempdir().expect("scratch");
     let (mut w, clock) = logged(root.path(), 22, 8, 2);
-    let mut f = RunFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
     // ten items at once: the first chunk fills within the latency, the log switches off
     for i in 0..10i64 {
         w.push(1, Tick(i), Tick(i), 0, b"fast").expect("push");
@@ -96,7 +96,7 @@ fn a_writer_that_stops_leaves_its_logged_items_to_read() {
         w.tick().expect("tick");
     }
     let want = written(&w);
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     // no finish: the pieces stay partial, as after a kill
     drop(w);
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
@@ -123,11 +123,11 @@ fn a_finished_run_reads_the_same_with_or_without_the_log() {
         w.tick().expect("tick");
     }
     let (a, b) = (w.finish().expect("finish"), plain.finish().expect("finish"));
-    let ra = RunReader::open(&a.dir, ReadMode::Prefix).expect("open");
-    let rb = RunReader::open(&b.dir, ReadMode::Prefix).expect("open");
+    let ra = RunReader::open(a.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let rb = RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(ra.events.items(track_id(), None).expect("items"), rb.events.items(track_id(), None).expect("items"));
     assert_eq!(ra.events.unsealed(track_id()), None, "everything is sealed at the finish");
-    let rs = RunReader::open(&a.dir, ReadMode::Salvage).expect("salvage");
+    let rs = RunReader::open(a.dir.as_ref().expect("a folder"), ReadMode::Salvage).expect("salvage");
     assert_eq!(rs.events.items(track_id(), None).expect("items").items.len(), 50);
     assert_eq!(rs.events.unsealed(track_id()), None);
 }
@@ -140,7 +140,7 @@ fn tracks_on_several_clocks_are_logged_in_one_block() {
     let def = crate::common::track(2, dev, "tx", "b", eventfull_core::EventsDef::INSTANTS);
     let id = eventfull_store::describe::track_def_id(&def);
     w.add_events_track(&def).expect("track");
-    let mut f = RunFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
     // the tracks' marks go first, then a block whose first record is on the later clock
     advance(&clock, LATENCY / 2);
     w.tick().expect("tick");
@@ -167,7 +167,7 @@ proptest! {
     ) {
         let root = tempfile::tempdir().expect("scratch");
         let (mut w, clock) = logged(root.path(), 25, chunk, window);
-        let mut f = RunFollower::new(w.dir(), files());
+        let mut f = RunFollower::new(w.dir().expect("a folder"), files());
         let mut at = 0i64;
         for (jitter, wait_ms, burst) in steps {
             for _ in 0..burst {

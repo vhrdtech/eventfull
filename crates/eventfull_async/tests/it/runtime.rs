@@ -81,7 +81,7 @@ fn changed_on_tokio_is_woken_by_a_push_on_another_thread() {
 #[test]
 fn items_on_tokio_are_woken_by_the_push_that_reaches_the_count() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let rt = runtime();
     let tee = Arc::new(Tee::default());

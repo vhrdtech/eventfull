@@ -247,7 +247,7 @@ fn segments_of(
         })
         .collect();
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let mut parses = Vec::new();
     let finished: Vec<Vec<Segment>> = queries
         .iter()
@@ -668,7 +668,7 @@ fn bursts(n: i64, chunk: u32) -> (tempfile::TempDir, eventfull_store::ChainReade
         w.push(1, Tick(t), Tick(t + 2), u32::from(i % 1000 == 0), b"").expect("push");
     }
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     (root, r)
 }
 
@@ -715,7 +715,7 @@ fn below_a_leaf_block_the_cut_decodes_no_item_down_to_16() {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), u32::from(i % 97 == 0), b"").expect("push");
     }
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let id = track_def_id(&def());
     // items 30 000 to 33 999
     let range = span(300_000, 340_000);
@@ -768,7 +768,7 @@ fn a_block_over_lost_ordinals_counts_the_items_held() {
     for i in 0..4000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), 0, b"").expect("push");
     }
-    let events = w.finish().expect("finish").dir.events();
+    let events = w.finish().expect("finish").dir.as_ref().expect("a folder").events();
     let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&events).expect("list").map(|e| e.expect("entry").path()).collect();
     pieces.sort();
     let middle = pieces.get(pieces.len() / 2).expect("pieces");
@@ -908,7 +908,7 @@ fn items_reaching_in_are_found_lazily() {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1_000_000_000), 0, b"").expect("push");
     }
     let done = w.finish().expect("finish");
-    let r = common::read_dir(&done.dir.events());
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let id = track_def_id(&def());
     let range = span(55_000 * 10 + 5, 55_010 * 10);
     let levels = top(n as u64) as usize + 1;

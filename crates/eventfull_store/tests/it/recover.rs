@@ -33,7 +33,7 @@ fn stopped(root: &Path, seed: u64, n: i64, o: RunOptions, clock: &AtomicU64) -> 
         w.tick().expect("tick");
     }
     let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
     (dir, want)
 }
@@ -168,7 +168,7 @@ fn a_run_being_written_is_not_recovered() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 43, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
-    let id = w.dir().id();
+    let id = w.id();
     assert!(matches!(
         RunWriter::recover(root.path(), id, &options(8, 0)),
         Err(StoreError::Runs(RunRefused::Writing { run })) if run == id
@@ -214,7 +214,7 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
         w.tick().expect("tick");
     }
     let want = w.live().snapshot().tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items;
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
     let volts_id = eventfull_store::describe::track_def_id(&volts);
     let before = RunReader::open(&dir, ReadMode::Prefix).expect("open").series[&volts_id]
@@ -249,7 +249,7 @@ fn a_store_recovers_a_run_another_session_left_and_journals_it() {
     for i in 0..20 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let id = w.dir().id();
+    let id = w.id();
     assert!(
         matches!(first.recover(id, &options(8, 0)), Err(StoreError::Runs(RunRefused::Writing { .. }))),
         "the store writing it refuses"
@@ -297,7 +297,7 @@ fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
         clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
-    let main = w.dir().id();
+    let main = w.id();
     let snapshot = w.live().snapshot();
     let b = snapshot.backfill.as_ref().expect("a backfill run");
     late.extend(b.tracks[&track_id()].items(None, &crate::live::cache()).expect("items").items);
@@ -336,7 +336,7 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
         clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
     let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     let id = eventfull_store::describe::track_def_id(&state);
@@ -346,7 +346,7 @@ fn a_recovered_run_puts_its_state_tracks_item_in_its_new_piece() {
         newest
     );
     // the piece the recovery wrote the open items to reads the state alone
-    let last = std::fs::read(&done.events.last().expect("a piece").path).expect("read");
+    let last = std::fs::read(done.events.last().expect("a piece").path.as_ref().expect("a file")).expect("read");
     let alone = eventfull_store::ChainReader::from_bytes(vec![last], ReadMode::Prefix).expect("a piece");
     assert_eq!(
         alone.state_at(id, Tick(i64::MAX)).and_then(crate::common::whole).map(|i| (i.start, i.payload)),
@@ -367,7 +367,7 @@ fn a_recovered_run_keeps_a_track_that_holds_no_data() {
         clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
     RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
@@ -403,7 +403,7 @@ fn a_pieces_lock_file_is_no_piece_and_a_finished_run_leaves_none() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 47, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     let partial = partial(&dir);
     let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
     assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock], "the run's and the piece's");
@@ -446,7 +446,7 @@ fn a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 46, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     for _ in 0..2 {
         let refused = RunWriter::recover(root.path(), dir.id(), &options(8, 0));
         assert!(matches!(refused, Err(StoreError::Runs(RunRefused::Writing { .. }))), "{refused:?}");

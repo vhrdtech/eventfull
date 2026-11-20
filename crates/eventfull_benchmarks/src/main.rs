@@ -17,6 +17,9 @@
 //!   three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
+//! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
+//!   rate (self-perf's): a follow's time at a drop, at a cut and else, and the resident set until it is flat, also
+//!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `gpu-rows [FRAMES] [--software | --any] [--save DIR]`: series and event rows drawn through egui's shapes and
@@ -45,6 +48,7 @@ mod gpu_rows;
 mod inputs;
 mod lineage;
 mod live;
+mod memory_run;
 mod painting;
 mod read_path;
 mod relations;
@@ -431,6 +435,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
+        Some("memory-run") => {
+            let writer = args.get(2).map(String::as_str) == Some("--writer");
+            let rest = args.get(2 + usize::from(writer)..).unwrap_or_default();
+            let mib = rest
+                .first()
+                .map(|b| b.parse::<u64>())
+                .transpose()?
+                .map_or(eventfull_store::MEMORY_BYTES_DEFAULT, |m| m << 20);
+            let rate = rest.get(1).map(|r| r.parse::<memory_run::Rate>()).transpose()?.unwrap_or(memory_run::Rate::Perf);
+            memory_run::run(!writer, mib, rate)?
+        }
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

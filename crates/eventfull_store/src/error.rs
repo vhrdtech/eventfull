@@ -14,10 +14,15 @@ pub enum StoreError {
         path: PathBuf,
         error: std::io::Error,
     },
-    /// The tape writer failed; the run takes no more items.
-    Write(ww_tape::WriteError<ww_tape_fs::FsError>),
+    /// The tape writer of a run's chain failed; the run takes no more items.
+    Write(ww_tape::WriteError<crate::sink::SinkError>),
+    /// The tape writer of the store's journal failed.
+    Journal(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
+    /// Piece `piece` of a run kept in memory was dropped by its bound
+    /// ([MemoryBound](crate::MemoryBound)): what a reader held of it is no longer held.
+    NoLongerHeld { piece: u64 },
     /// A block's records don't read.
     Block(ww_tape::BlockError),
     /// The describe set refused a record.
@@ -129,6 +134,10 @@ pub enum Refused {
     WindowAboveMax { window: u32, max: u32 },
     /// The run was finished or aborted.
     Ended,
+    /// A late item in a run kept in memory, which has no backfill run.
+    LateInMemory,
+    /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
+    MemoryBoundTooSmall { bytes_max: u64 },
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
     /// A run's parts of a track came out of order of first start: a part starting at `first` after one at `after`.
@@ -308,6 +317,7 @@ impl core::fmt::Display for StoreError {
         match self {
             Self::Io { what, path, error } => write!(f, "{what} {}: {error}", path.display()),
             Self::Write(e) => write!(f, "writing a tape piece: {e}"),
+            Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),
             Self::Describe(e) => write!(f, "describe set: {e}"),
@@ -321,6 +331,7 @@ impl core::fmt::Display for StoreError {
             }
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
+            Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),
         }
     }
 }
@@ -330,6 +341,7 @@ impl std::error::Error for StoreError {
         match self {
             Self::Io { error, .. } => Some(error),
             Self::Write(e) => Some(e),
+            Self::Journal(e) => Some(e),
             Self::Read(e) => Some(e.as_ref()),
             Self::Clock(e) => Some(e),
             _ => None,
@@ -337,9 +349,15 @@ impl std::error::Error for StoreError {
     }
 }
 
+impl From<ww_tape::WriteError<crate::sink::SinkError>> for StoreError {
+    fn from(e: ww_tape::WriteError<crate::sink::SinkError>) -> Self {
+        StoreError::Write(e)
+    }
+}
+
 impl From<ww_tape::WriteError<ww_tape_fs::FsError>> for StoreError {
     fn from(e: ww_tape::WriteError<ww_tape_fs::FsError>) -> Self {
-        Self::Write(e)
+        Self::Journal(e)
     }
 }
 

@@ -237,8 +237,8 @@ proptest! {
         check_snapshot(&live.snapshot(), &model, &asks, &cache, &mut exact)?;
         drop(h);
         let done = w.finish().expect("finish");
-        let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-        let back = done.backfill.as_ref().map(|b| RunReader::open(&b.dir, ReadMode::Prefix).expect("open backfill"));
+        let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+        let back = done.backfill.as_ref().map(|b| RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open backfill"));
         let rel = Relations::of_chain(&main.events, back.as_ref().map(|b| &b.events), related_id()).expect("relations");
         let run = main.events.items(related_id(), None).expect("items").items;
         let late = back.as_ref().map(|b| b.events.items(related_id(), None).expect("items").items).unwrap_or_default();
@@ -248,7 +248,7 @@ proptest! {
             prop_assert_eq!(found.late_scanned.is_some(), back.is_some());
             prop_assert_eq!(ids(&found, &run, &late), naive(&model, PARENT, *lo, lo + span), "finished, parent");
             prop_assert!(found.items.iter().chain(&found.late).all(|n| !n.is_provisional()), "a finished run's items are sealed");
-            check_exact(&mut exact, &found, (done.dir.id(), &run), &late)?;
+            check_exact(&mut exact, &found, (done.id, &run), &late)?;
             let found = rel.find(KEY, *lo % 8, *lo % 8).expect("find");
             prop_assert_eq!(ids(&found, &run, &late), naive(&model, KEY, *lo % 8, *lo % 8), "finished, key");
         }
@@ -279,8 +279,9 @@ fn late_values_that_decrease_read_back() {
     check_snapshot(&w.live().snapshot(), &model, &asks, &cache, &mut Exact::new()).expect("live");
     drop(h);
     let done = w.finish().expect("finish");
-    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-    let back = RunReader::open(&done.backfill.as_ref().expect("late items").dir, ReadMode::Prefix).expect("open backfill");
+    let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
+        .expect("open backfill");
     let rel = Relations::of_chain(&main.events, Some(&back.events), related_id()).expect("relations");
     let run = main.events.items(related_id(), None).expect("items").items;
     let late = back.events.items(related_id(), None).expect("items").items;
@@ -396,7 +397,7 @@ fn stopped(root: &std::path::Path, o: RunOptions, clock: &AtomicU64, n: i64) -> 
     }
     let snap = w.live().snapshot();
     let want = values_of(&snap, &cache());
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(h);
     drop(w);
     (dir, want)
@@ -501,7 +502,7 @@ fn a_follower_reads_the_values_of_logged_items() {
     }
     clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
     w.tick().expect("tick");
-    let mut f = RunFollower::new(w.dir(), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
+    let mut f = RunFollower::new(w.dir().expect("a folder"), OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
     f.refresh().expect("refresh");
     let snap = f.snapshot();
     let cache = cache();
@@ -609,7 +610,7 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     let snap = w.live().snapshot();
     let last = snap.tracks[&id].sealed.iter().last().expect("two chunks").clone();
     assert_eq!((last.first_item, snap.tracks[&id].len()), (4, 10));
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(h);
     drop(w);
     // a byte of the last chunk's payloads flipped: the chunk fails its check, its seq column is intact
@@ -668,7 +669,7 @@ fn context_run(store: &Store, (seed, nonce): (u64, u64), puts: &[(i64, &[u8])], 
     if !contexts.is_empty() {
         w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
     }
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     (id, eventfull_store::describe::track_def_id(&def))
 }
@@ -813,8 +814,9 @@ fn a_lookup_outside_every_late_value_reads_no_backfill_chunk() {
     assert_eq!((found, scanned.map(|s| s.chunks)), (None, Some(0)), "every late item ends before it");
     drop(h);
     let done = w.finish().expect("finish");
-    let main = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-    let back = RunReader::open(&done.backfill.as_ref().expect("late items").dir, ReadMode::Prefix).expect("open backfill");
+    let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
+        .expect("open backfill");
     let scanned = || {
         let rel = Relations::of_chain(&main.events, Some(&back.events), id).expect("relations");
         rel.find(PARENT, 100, 200).expect("find").late_scanned.map(|s| s.chunks)
@@ -837,7 +839,7 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     let first = w.live().snapshot().tracks[&related_id()].sealed.iter().next().expect("a chunk").clone();
     drop(h);
     let done = w.finish().expect("finish");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
     assert_eq!(rel.find(PARENT, 0, 5).expect("find").items.iter().map(ord).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     let second = rel.name(Placed::Run(1)).expect("held");

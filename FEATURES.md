@@ -694,6 +694,62 @@ the note says so.
   bytes read after 100 and 3000 seconds of many pieces), eventfull_view `tests/it/follow.rs` (`SeriesTrack::refresh`:
   the same allocations and bytes read after 100 and 3000 seconds, on `eventfull_samples::series::LiveSeries`),
   `read::directory::tests::nodes_added_in_steps_are_those_added_at_once`.
+- ✅ **CORE-98 memory-run**: a run kept in memory, bounded by bytes, for the self-performance recording (TL-69, owner
+  decision Q253): `RunWriter::create_in_memory(run, options, MemoryBound { bytes_max })` (32 MiB default,
+  `MEMORY_BYTES_DEFAULT`, at least `MEMORY_BYTES_MIN`, 1 MiB, else `Refused::MemoryBoundTooSmall`). No folder
+  (`RunWriter::dir()` and `RunFinished::dir` are None, `RunWriter::id()` names the run), no writer lock, no verdict
+  files, no live log and no checkpoint index blocks (what they recover after a crash goes with the process). Its one
+  chain holds every track: `SeriesChain::Own` is refused, `Auto` goes to it; a late item is refused and counted
+  (`Refused::LateInMemory`, `refused_late_items`), as the run has no backfill run. Its pieces are ww_tape `MemTapes`
+  (`sink.rs`: `RunTapes`, `RunSink`, `RunSource`, `SinkError`; a piece reserves its cut and a quarter), cut at
+  `RunOptions::cut` bytes, an eighth of the bound or `MEMORY_PIECE_BYTES_MAX` (1 MiB), whichever is least. At each
+  cut the oldest whole pieces are dropped while the pieces hold more than the bound (`chain.rs`, `Ring`), so held
+  bytes stay at most the bound plus the piece being written. What the writer and each reader keep per chunk, block,
+  record or piece goes with its piece: live chunk lists, directories, verdict cells and group sums, the chunk cache,
+  series blocks and relation caches. The bound does not cover what stays per track or definition, the caches' own
+  bounds, open chunks, snapshots a caller keeps, nor the pieces a reader not refreshed since a drop still holds
+  (`MemoryBound` docs). `RunWriter::memory_held` counts what is held and dropped; `memory_first_tick` names the first
+  tick each track, or any track, still has. Ordinals count from a track's end, never lowered: a track whose chunks
+  were all dropped keeps its count, and `Dropped { items, first_tick_held }` names what went
+  (`TrackSnapshot::dropped`, `ChainReader::dropped`, `EventCount::dropped`, `ChunksExplain::dropped`); a reader takes
+  its base from the first held piece's head. A read through an older snapshot of a chunk no cache holds answers
+  `StoreError::NoLongerHeld { piece }`. A reader in the process reads it through `RunWriter::memory_chain`
+  (`MemoryChain`, a `PieceSources` in memory whose source `i` is piece `i`, `PieceSources::first` the first held);
+  `refresh` drops the dropped pieces in place (`read/refresh.rs`, `drop_front`), also when it fell behind the whole
+  chain, at the cost of the segments dropped (`Held`, `Numbered`, `Pyramid::drop_before`). It reads the chain again
+  whole only when it can't number the pieces held as an open would, holds live log or lost state records, or a
+  source was cut back below its walk. A refresh takes what it found only at its end: one that fails leaves the reader
+  as it was. Measured with the review's probe (writer and a reader refreshed each frame, 150 s, release, load about
+  20; resident set above the baseline, heap growth per GiB dropped; no reopen in any run):
+
+  | Bound | Rate | Resident set | x bound | Heap per GiB dropped |
+  |---|---|---|---|---|
+  | 8 MiB | self-perf | 39.8 MiB | 4.98 | 0.67 MiB |
+  | 32 MiB | self-perf | 74.0 MiB | 2.31 | 0.75 MiB |
+  | 128 MiB | self-perf | 189.3 MiB | 1.48 | 0.96 MiB |
+  | 8 MiB | high | 28.1 MiB | 3.51 | 0.68 MiB |
+  | 32 MiB | high | 64.0 MiB | 2.00 | 0.67 MiB |
+  | 128 MiB | high | 185.9 MiB | 1.45 | 0.72 MiB |
+
+  The heap grows only by the entry ww_tape keeps per piece cut (CORE-99). Before, at 32 MiB and the high rate, the
+  resident set reached 13.7 times the bound in 20 minutes. Open: CORE-99, CORE-100. Tested: `tests/it/memory.rs`
+  (held bytes within the bound and a piece, drops counted; a reader refreshed across drops never read again and equal
+  to a fresh open at each step; a refresh that drops costs what a cut costs, with the bound and 8 times it; a chain
+  without its first pieces; the live chunk cache, also letting go of dropped pieces; the live lists after drops and
+  `NoLongerHeld`; a track wholly dropped keeps its count; a refresh meeting a read error leaves its reader whole; a
+  reader behind its whole chain drops it in place; records of dropped pieces go; late items and own chains refused),
+  `tests/it/refresh.rs` (a piece cut back under a reader), `live::tests` (a list cut short at the front),
+  `verdicts::tests` (a drop lets the oldest cells go), `read::directory::tests`, `read::pyramid::tests`,
+  `read::held::tests`.
+- 🐛 **CORE-99 memory-run-piece-entries**: a run in memory still grows by about 0.7 KB per piece dropped, 0.7 MiB per
+  GiB, past its bound: ww_tape's `PieceChain` keeps a `ChainPiece` with its track starts for every piece ever
+  finished and has no way to let them go (tpm P2646#20nov-1222). Verdict cells, group sums and the caches, which grew
+  the same way before, now go with their piece.
+- 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
+  600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
+  describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
+  reader's thread. Tens of microseconds needs ww_tape to open a piece without its definitions or look them up by
+  hash, and the frees off the follow.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

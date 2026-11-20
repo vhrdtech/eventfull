@@ -438,7 +438,7 @@ impl Store {
             e
         };
         let writer = RunWriter::create_in(&self.inner.roots.runs, run, options, note, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
-        let id = writer.dir().id();
+        let id = writer.id();
         let started = self.inner.holds.take(id).and_then(|h| {
             self.inner.lock_writing().insert(id, h);
             self.inner.journal(JournalKindOwned::Started { run: id })
@@ -1303,7 +1303,7 @@ impl StoreWriter {
         cache: &Arc<ChunkCache>,
     ) -> Result<crate::InputReader, StoreError> {
         let reader = self.writer.open_input(source, track, options, cache)?;
-        self.inner.lock_index().add_read(self.writer.dir().id(), (source.run(), track));
+        self.inner.lock_index().add_read(self.writer.id(), (source.run(), track));
         Ok(reader)
     }
 
@@ -1331,9 +1331,9 @@ impl Inner {
     /// The run of `claims` is `done`: it and the backfill runs it got are finished, the others never come.
     fn finished(&self, claims: &[RunId], done: &RunFinished, complete: bool) -> Result<(), StoreError> {
         let mut backfill = done.backfill.as_deref();
-        let mut ids = vec![done.dir.id()];
+        let mut ids = vec![done.id];
         while let Some(b) = backfill {
-            ids.push(b.dir.id());
+            ids.push(b.id);
             backfill = b.backfill.as_deref();
         }
         // read while the writer's holds keep the files: what a reader bounds a missing run by once they are gone
@@ -1833,7 +1833,7 @@ mod tests {
     fn a_reached_wait_leaves_the_list_at_its_wake() {
         let root = tempfile::tempdir().expect("scratch");
         let (store, writer, track) = live_store(root.path(), RunOptions::deterministic());
-        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let (run, id) = (writer.id(), track.borrow().id());
         let live = writer.writer.live().track(id).expect("the track");
         let mut sub = store.subscribe();
         let wakes = Arc::new(Wakes::default());
@@ -1873,7 +1873,7 @@ mod tests {
             clock: crate::LiveClock::Manual(Arc::clone(&ns)),
         });
         let (store, writer, track) = live_store(root.path(), options);
-        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let (run, id) = (writer.id(), track.borrow().id());
         let mut sub = store.subscribe();
         let probe = Arc::new(LockProbe {
             free: Box::new(writer.writer.lock_probe()),
@@ -1905,7 +1905,7 @@ mod tests {
     fn a_push_between_the_wait_and_the_count_is_not_lost() {
         let root = tempfile::tempdir().expect("scratch");
         let (store, writer, track) = live_store(root.path(), RunOptions::deterministic());
-        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let (run, id) = (writer.id(), track.borrow().id());
         let mut sub = store.subscribe();
         push_at_pause(&track);
         let wakes = Arc::new(Wakes::default());

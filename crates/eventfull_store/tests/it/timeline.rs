@@ -74,14 +74,14 @@ fn begin(store: &Store, record: &RunRecordOwned, opts: RunOptions, starts: &[i64
 
 fn write(store: &Store, record: &RunRecordOwned, starts: &[i64]) -> RunId {
     let w = begin(store, record, options(4, 0), starts);
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
 
 fn write_spans(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> RunId {
     let (w, _) = begin_on(store, record, options(4, 0), items, 1);
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
@@ -222,7 +222,7 @@ fn a_live_run_over_older_data_shows_both() {
     let store = open(root.path(), 1);
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let w = begin(&store, &record(2, None), options(4, 0), &(6..16).collect::<Vec<_>>());
-    let live = w.dir().id();
+    let live = w.id();
     layers(&store, &[whole(old), whole(live)]);
     let mut want: Vec<(i64, RunId)> = (0..6).map(|s| (s, old)).collect();
     want.extend((6..16).map(|s| (s, live)));
@@ -250,7 +250,7 @@ fn late_items_read_in_place_from_the_backfill_run() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 40, 50, 5, 15, 25, 60]);
-    let main = w.dir().id();
+    let main = w.id();
     store.set_current(main).expect("current");
     let get = |t: &Timeline| starts_and_runs(t).into_iter().map(|(s, r)| (s, r == main)).collect::<Vec<_>>();
     let want: Vec<(i64, bool)> = [
@@ -283,7 +283,7 @@ fn equal_starts_in_a_run_and_its_backfill_come_run_first() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 10]);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.set_current(main).expect("current");
     let items = read(&open(root.path(), 2).timeline().expect("timeline"), None).items;
@@ -374,7 +374,7 @@ fn write_outside(root: &std::path::Path, record: &RunRecordOwned, starts: &[i64]
     for s in starts {
         w.push(1, Tick(*s), Tick(*s), 0, b"o").expect("push");
     }
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
@@ -453,7 +453,7 @@ fn write_clocks(store: &Store, seed: u64, more: u32) -> RunId {
         w.add_events_track(&common::track(n + 2, n + 2, &format!("t{n}"), "a", SPANS)).expect("track");
         w.push(n + 2, Tick(1), Tick(1), 0, b"c").expect("push");
     }
-    let run = w.dir().id();
+    let run = w.id();
     w.finish().expect("finish");
     run
 }
@@ -513,9 +513,9 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let store = open(root.path(), 1);
     let old = write(&store, &record(1, None), &(0..10).collect::<Vec<_>>());
     let mut w = begin(&store, &record(2, None), options(4, 0), &(0..8).collect::<Vec<_>>());
-    let run = w.dir().id();
+    let run = w.id();
     // a byte of a block of puts flipped while the run is written: a prefix read passes over it as damage
-    let partial = w.dir().events().join("00000000.wwt.partial");
+    let partial = w.dir().expect("a folder").events().join("00000000.wwt.partial");
     let at = {
         let bytes = std::fs::read(&partial).expect("piece");
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
@@ -526,7 +526,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     let piece = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(w.dir().events().join("00000000.wwt.partial"))
+        .open(w.dir().expect("a folder").events().join("00000000.wwt.partial"))
         .expect("piece");
     let mut byte = [0u8];
     std::os::unix::fs::FileExt::read_exact_at(&piece, &mut byte, at).expect("read");
@@ -549,7 +549,7 @@ fn a_missing_backfill_run_makes_its_layer_partial() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.set_current(main).expect("current");
     let backfill = store
@@ -588,7 +588,7 @@ fn deleting_a_run_deletes_its_backfill_runs() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.close().expect("close");
     let store = open(root.path(), 2);
@@ -631,7 +631,7 @@ fn a_backfill_run_whose_run_is_collected_or_gone_is_deleted_alone() {
         let root = tempfile::tempdir().expect("scratch");
         let store = open(root.path(), 1);
         let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
-        let main = w.dir().id();
+        let main = w.id();
         w.finish().expect("finish");
         let backfill = store
             .snapshot()
@@ -724,7 +724,7 @@ fn another_clock_in_a_journal_is_missing_not_merged() {
     let store = open(root.path(), 1);
     let host = write(&store, &record(1, None), &[0, 1, 2]);
     let (w, _) = begin_on(&store, &record(2, None), options(4, 0), &[(5, 5)], 2);
-    let dev = w.dir().id();
+    let dev = w.id();
     w.finish().expect("finish");
     assert!(matches!(
         refused(
@@ -826,7 +826,7 @@ fn a_read_holds_about_one_chunk_per_source() {
         }
     }
     let w = begin(&store, &record(1, None), options(64, 0), &starts);
-    let a = w.dir().id();
+    let a = w.id();
     w.finish().expect("finish");
     let b = write(&store, &record(2, None), &(10_000..10_100).collect::<Vec<_>>());
     layers(&store, &[whole(a), ranged(b, 10_000, 10_100)]);
@@ -867,7 +867,7 @@ fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>]
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(2, 1, label, "a", EventsDef::INSTANTS)).expect("track");
     w.push(2, Tick(1), Tick(1), 0, b"d").expect("push");
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
@@ -979,7 +979,7 @@ fn a_run_read_then_written_on_then_finished_reads_anew() {
     let writer = open(root.path(), 1);
     let far = write(&writer, &record(9, None), &[1000]);
     let mut w = begin(&writer, &record(1, None), options(4, 0), &(0..8).collect::<Vec<_>>());
-    let run = w.dir().id();
+    let run = w.id();
     // another opener of the root, reading the run from its files only
     let reader = open(root.path(), 2);
     let sealed = |r: &Store| -> Vec<u64> {
@@ -1095,7 +1095,7 @@ proptest! {
         for (i, items) in runs.iter().enumerate() {
             let items: Vec<(i64, i64)> = items.iter().map(|(s, len)| (*s, s + len)).collect();
             let (w, _) = begin_on(&store, &record(10 + i as u64, None), options(4, 0), &items, 1);
-            ids.push(w.dir().id());
+            ids.push(w.id());
             w.finish().expect("finish");
         }
         let layers: Vec<Layer> = ranges
@@ -1201,7 +1201,7 @@ proptest! {
             }
         }
         want.sort();
-        let main = w.dir().id();
+        let main = w.id();
         store.set_current(main).expect("current");
         let ranges: Vec<TickSpan> = ranges.iter().map(|(a, len)| TickSpan::new(Tick(*a), Tick(a + len)).expect("ordered")).collect();
         let check = |t: &Timeline, at: &str| -> Result<(), TestCaseError> {
@@ -1285,7 +1285,7 @@ fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open_with_read_bytes(root.path(), 1, BUDGET);
     let (w, want) = deeply_overlapping(&store, SPANS, 4000);
-    let main = w.dir().id();
+    let main = w.id();
     store.set_current(main).expect("current");
     // a chunk of 8 items and the two open chunks fit in a quarter of the budget; a chunk let go takes its place and
     // what decodes it again, under 256 bytes
@@ -1318,7 +1318,7 @@ fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
     for s in 0..64i64 {
         w.push(1, Tick(s * 10), Tick(s * 10 + 1), 0, &[0u8; PAYLOAD]).expect("push");
     }
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.set_current(main).expect("current");
     let (got, stats) = read_starts(&store, None);
@@ -1336,10 +1336,10 @@ fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let (w, want) = deeply_overlapping(&store, EventsDef::INSTANTS, 8000);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
     store.set_current(main).expect("current");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.clone();
+    let backfill = done.backfill.as_ref().expect("a backfill run").dir.clone().expect("a folder");
     let mut all = Vec::new();
     for dir in [backfill, eventfull_store::RunDir::new(root.path(), main)] {
         let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
@@ -1445,7 +1445,7 @@ fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let mut w = begin(&store, &record(1, None), options(4, 4), &[0, 10, 20, 30, 40, 50]);
-    let main = w.dir().id();
+    let main = w.id();
     store.set_current(main).expect("current");
     let t = store.timeline().expect("timeline");
     assert!(read(&t, None).items.iter().all(|i| i.name.is_provisional()), "nothing sealed: no item reference");
@@ -1487,7 +1487,7 @@ fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let mut w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 40, 50, 5]);
-    let main = w.dir().id();
+    let main = w.id();
     store.set_current(main).expect("current");
     let t = store.timeline().expect("timeline");
     let ItemName::Provisional(p) = name_at(&t, 5) else {
@@ -1513,7 +1513,7 @@ fn an_open_item_a_stopped_writer_never_sealed_is_gone_after_recovery() {
     let root = tempfile::tempdir().expect("scratch");
     let first = open(root.path(), 1);
     let w = begin(&first, &record(1, None), options(8, 0), &(0..20).collect::<Vec<_>>());
-    let id = w.dir().id();
+    let id = w.id();
     first.set_current(id).expect("current");
     let ItemName::Provisional(p) = name_at(&first.timeline().expect("timeline"), 18) else {
         panic!("open")
@@ -1558,7 +1558,7 @@ fn a_state_track_reads_in_the_timeline_live_and_finished() {
     for (t, p) in [(5, b"a"), (8, b"b"), (12, b"a")] {
         w.push(2, Tick(t), Tick(t), 0, p).expect("put");
     }
-    let run = w.dir().id();
+    let run = w.id();
     store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
     let want = vec![(5, b"a".to_vec(), false), (8, b"b".to_vec(), false), (12, b"a".to_vec(), false)];
     assert_eq!(state_items(&store.timeline().expect("timeline")), want, "live, from the writer");
@@ -1579,7 +1579,7 @@ fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
         w.push(1, Tick(t), Tick(t), 0, b"x").expect("push");
     }
     w.push(2, Tick(30), Tick(30), 0, b"b").expect("put");
-    let run = w.dir().id();
+    let run = w.id();
     w.finish().expect("finish");
     store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
     store.close().expect("close");

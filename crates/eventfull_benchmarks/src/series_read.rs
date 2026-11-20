@@ -55,7 +55,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     drop(s);
     let done = w.finish()?;
-    let open = || RunReader::open(&done.dir, ReadMode::Prefix).expect("the run opens");
+    let open = || RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("the run opens");
     let r = open();
     let level = r.chain_of(id).series_level(id, SAMPLES as u64 / NODES)?.unwrap_or(0);
     let all = 0..SAMPLES as u64;

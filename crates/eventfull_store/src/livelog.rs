@@ -364,6 +364,11 @@ impl LogReader {
         t.base = t.base.max(end);
     }
 
+    /// Whether no record of the live log was read: no mark, no item, nothing damaged.
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty() && self.damaged.is_empty()
+    }
+
     /// Changes of track `track`'s logged items so far.
     pub fn changes(&self, track: u32) -> u64 {
         self.tracks.get(&track).map_or(0, |t| t.changes)

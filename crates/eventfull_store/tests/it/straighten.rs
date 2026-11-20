@@ -51,9 +51,9 @@ fn a_straightened_run_holds_every_item_in_order_and_nothing_else_moves() {
     // rising items, and every fifth one far back: late by any amount, so the backfill run's chunks overlap
     let items: Vec<(i64, i64)> = (0..500i64).map(|i| if i % 5 == 4 { (1000 - i, 1003 - i) } else { (i * 10, i * 10 + 2) }).collect();
     let w = begin(&store, &common::run_record(1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
     store.set_current(main).expect("current");
     let want = timeline_items(&store);
     assert_eq!(want.len(), items.len());
@@ -92,7 +92,7 @@ fn a_run_without_backfill_needs_no_straighten() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &common::run_record(1), &[(0, 1), (5, 6), (10, 11)]);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     assert_eq!(store.straighten(main).expect("straighten"), None);
 }
@@ -102,10 +102,10 @@ fn a_run_being_written_or_a_backfill_run_is_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &common::run_record(1), &[(0, 1), (10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
-    let main = w.dir().id();
+    let main = w.id();
     assert_eq!(refused(store.straighten(main).expect_err("live")), RunRefused::NotFinished { run: main });
     let done = w.finish().expect("finish");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
     assert_eq!(
         refused(store.straighten(backfill).expect_err("a backfill run")),
         RunRefused::IsBackfill { run: backfill, of: main }
@@ -119,9 +119,9 @@ fn many_pieces(store: &Store) -> (eventfull_core::RunId, eventfull_core::RunId) 
     let mut o = options(4, 1);
     o.cut.chunks = 2;
     let w = begin_with(store, &common::run_record(1), o, &items);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
-    (main, done.backfill.as_ref().expect("a backfill run").dir.id())
+    (main, done.backfill.as_ref().expect("a backfill run").id)
 }
 
 /// The middle piece of `run`'s events chain overwritten with zeros: its index doesn't read, so a prefix read passes
@@ -228,7 +228,7 @@ fn a_second_straighten_returns_the_first_and_two_stores_write_the_same_bytes() {
         let store = open(root.path(), 1);
         let items: Vec<(i64, i64)> = (0..300i64).map(|i| if i % 7 == 6 { (900 - i, 905 - i) } else { (i * 10, i * 10 + 3) }).collect();
         let w = begin(&store, &common::run_record(1), &items);
-        let main = w.dir().id();
+        let main = w.id();
         w.finish().expect("finish");
         let first = store.straighten(main).expect("straighten").expect("a backfill run");
         assert!(first.written);
@@ -247,7 +247,7 @@ fn a_producer_run_with_the_next_nonce_does_not_block_a_straighten() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path(), 1);
     let w = begin(&store, &common::run_record(1), &[(0, 1), (10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     let mut o = options(4, 1);
     o.nonce = main.nonce + 1;
@@ -268,7 +268,7 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
     w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
         .expect("series");
     w.push_samples(10, &(0..3000i32).collect::<Vec<_>>()).expect("samples");
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.set_current(main).expect("current");
 
@@ -347,9 +347,9 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
         })
         .collect();
     let w = begin(&store, &common::run_record(1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
     let before: Vec<_> = [main, backfill].into_iter().flat_map(|run| refs_of(root.path(), run)).collect();
     assert_eq!(before.len(), items.len());
     let some = before.first().expect("an item").0;
@@ -394,7 +394,7 @@ fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
     let first = open(root.path(), 1);
     let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
     let w = begin(&first, &common::run_record(1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     let backfill = w.live().snapshot().backfill.as_ref().expect("a backfill run").run;
     // the writer stops without a finish, its store with it
     drop(w);
@@ -435,9 +435,9 @@ fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
     let n = 10_000i64;
     let items: Vec<(i64, i64)> = (0..n).map(|k| (k * 20, k * 20 + 1)).chain((0..n).map(|k| (k * 20 + 10, k * 20 + 11))).collect();
     let w = begin_with(&store, &common::run_record(1), options(256, 1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
     let before: Vec<_> = [main, backfill].into_iter().flat_map(|run| refs_of(root.path(), run)).collect();
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
 
@@ -481,9 +481,9 @@ fn a_lookup_in_a_straightened_run_with_lost_chunks_names_the_run() {
     let n = 5_000i64;
     let items: Vec<(i64, i64)> = (0..n).map(|k| (k * 20, k * 20 + 1)).chain((0..n).map(|k| (k * 20 + 10, k * 20 + 11))).collect();
     let w = begin_with(&store, &common::run_record(1), options(256, 1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
-    let backfill = done.backfill.as_ref().expect("a backfill run").dir.id();
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
     let late = *refs_of(root.path(), backfill).last().map(|(r, _)| r).expect("late items");
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let last = eventfull_core::ItemRef { run: s.run, track: track_id(), ordinal: 2 * n as u64 - 1 };
@@ -511,7 +511,7 @@ fn a_straighten_stopped_mid_copy_is_written_again_and_gc_removes_stale_scratch()
         .map(|i| if i % 7 == 6 { (9_000 - i, 9_005 - i) } else { (i * 10, i * 10 + 3) })
         .collect();
     let w = begin(&store, &common::run_record(1), &items);
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let whole = files_of(root.path(), s.run);
@@ -561,7 +561,7 @@ fn a_run_whose_first_clock_counts_no_data_is_straightened() {
     for (i, s) in [10i64, 20, 30, 40, 50, 60, 5, 70].iter().enumerate() {
         w.push(1, Tick(*s), Tick(*s), 0, &(i as u32).to_le_bytes()).expect("push");
     }
-    let main = w.dir().id();
+    let main = w.id();
     w.finish().expect("finish");
     store.set_current(main).expect("current");
     let want = timeline_items(&store);
@@ -580,7 +580,7 @@ fn a_straightened_run_keeps_a_state_track_as_puts() {
     for (t, p) in [(12, b"a"), (35, b"b")] {
         w.push(2, Tick(t), Tick(t), 0, p).expect("put");
     }
-    let main = w.dir().id();
+    let main = w.id();
     let done = w.finish().expect("finish");
     assert!(done.backfill.is_some(), "a backfill run");
     let s = store.straighten(main).expect("straighten").expect("there was a backfill run");
@@ -590,7 +590,7 @@ fn a_straightened_run_keeps_a_state_track_as_puts() {
     assert!(def.repeat.state().is_some(), "a state track in the new run");
     let want = [(12, b"a".to_vec()), (35, b"b".to_vec())];
     assert_eq!(common::starts_payloads(&r.events.items(common::state_id(), None).expect("items").items), want);
-    assert_eq!(r.events.chunks(common::state_id()), [], "puts, no chunk");
+    assert!(r.events.chunks(common::state_id()).is_empty(), "puts, no chunk");
     assert_eq!(
         r.events.state_at(common::state_id(), Tick(40)).and_then(common::whole).map(|i| i.payload),
         Some(b"b".to_vec())

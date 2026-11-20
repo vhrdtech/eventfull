@@ -29,7 +29,7 @@ use ww_tape_fs::piece_name;
 use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
 use crate::layout::{RunDir, open_piece, piece_files};
-use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
+use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
 use crate::read::{
     Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, piece_end, state_items, state_part, take_records,
@@ -198,6 +198,7 @@ impl RunFollower {
                 log: &mut self.log,
                 damage: &mut self.damage,
                 lost_states: &mut self.lost_states,
+                known: &[],
             };
             let tracks = &mut self.tracks;
             let (verdicts, run) = (&self.verdicts, self.run);
@@ -269,7 +270,12 @@ impl RunFollower {
     }
 
     fn piece_loc(&self, seq: u64) -> PieceLoc {
-        PieceLoc { run: self.run, chain: EVENTS_CHAIN, dir: self.dir.clone(), seq }
+        PieceLoc {
+            run: self.run,
+            chain: EVENTS_CHAIN,
+            home: PieceHome::Dir(self.dir.clone()),
+            seq,
+        }
     }
 
     /// Chunks taken, log changes and state records so far.

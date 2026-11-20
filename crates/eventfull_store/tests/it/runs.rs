@@ -22,7 +22,7 @@ fn write(store: &Store, run: &RunRecordOwned, opts: RunOptions) -> RunId {
     for i in 0..4i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
@@ -83,7 +83,7 @@ fn a_live_run_is_layered_over_an_older_one() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true }))
         .expect("track");
-    let live = w.dir().id();
+    let live = w.id();
     let layers = [Layer { run: old, range: None }, Layer { run: live, range: None }];
     store.set_pointer(&[track_id()], &layers, Aborted::Refuse).expect("a live run reads");
     assert_eq!(store.pointer(track_id()).expect("pointer"), layers);
@@ -262,7 +262,7 @@ fn a_pointer_names_no_aborted_or_partial_run_unless_allowed() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
     w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
-    let aborted = w.dir().id();
+    let aborted = w.id();
     w.abort("cable pulled").expect("abort");
     assert_eq!(refused(store.set_current(aborted).expect_err("aborted")), RunRefused::Aborted { run: aborted });
     let layer = [Layer { run: aborted, range: None }];
@@ -274,8 +274,8 @@ fn a_pointer_names_no_aborted_or_partial_run_unless_allowed() {
     w.add_series_track(&volts, Tick(crate::series::V_START), eventfull_store::default_codec(ww_tape::Element::I32))
         .expect("series");
     w.push_samples(10, &crate::series::wave_i32(100, 1)).expect("samples");
-    let partial = w.dir().id();
-    let series_dir = w.dir().series(crate::series::id(&volts));
+    let partial = w.id();
+    let series_dir = w.dir().expect("a folder").series(crate::series::id(&volts));
     w.finish().expect("finish");
     std::fs::remove_dir_all(series_dir).expect("lose the chain");
     assert_eq!(refused(store.set_current(partial).expect_err("not whole")), RunRefused::Unreadable { run: partial });
@@ -500,7 +500,7 @@ fn gc_keeps_what_a_stopped_session_points_at_and_what_this_process_writes() {
     let a = write(&store, &common::run_record(1), options(4, 0));
     store.delete(a).expect("delete");
     let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
-    let writing = w.dir().id();
+    let writing = w.id();
     let pointer = JournalKindOwned::SetPointer {
         tracks: vec![track_id()],
         layers: vec![Layer { run: a, range: None }],
@@ -522,7 +522,7 @@ fn a_snapshot_holds_a_run_written_in_this_process() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", EventsDef::INSTANTS)).expect("track");
     w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
-    let id = w.dir().id();
+    let id = w.id();
     let snap = store.snapshot().expect("snapshot");
     assert!(snap.runs.contains_key(&id));
     w.finish().expect("finish");

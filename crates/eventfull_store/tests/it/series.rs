@@ -135,12 +135,12 @@ fn voltage_timeline(v: &ChainReader<eventfull_store::PieceFiles>) {
 /// Each of `pieces` holds summary blocks, and every series chunk's payload starts aligned.
 fn summaries_and_aligned_payloads(pieces: &[eventfull_store::FinishedPiece]) {
     for f in pieces {
-        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
         assert!(
             entries.iter().any(|e| e.kind == ww_tape::BlockKind::Summary),
             "summary blocks in {}",
-            f.path.display()
+            f.path.as_ref().expect("a file").display()
         );
         let block = |e: &ww_tape::index::IndexEntry| {
             t.read_block(0, e, &mut Vec::new()).map(|b| {
@@ -159,7 +159,7 @@ fn summaries_and_aligned_payloads(pieces: &[eventfull_store::FinishedPiece]) {
 fn nodes_across_5500(pieces: &[eventfull_store::FinishedPiece]) -> usize {
     let mut across = 0;
     for f in pieces {
-        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
         for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
             let mut buf = Vec::new();
             let block = t.read_block(0, e, &mut buf).expect("block");
@@ -188,7 +188,7 @@ fn a_run_with_events_and_two_series_round_trips() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
     assert_eq!(done.series.len(), 2);
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert_eq!(r.series.len(), 2);
@@ -254,7 +254,10 @@ fn a_series_chain_cut_at_its_head_keeps_its_grids() {
     let pieces = &done.series[&id(&voltage())];
     assert!(pieces.len() > 3);
     // the pieces after the gap, alone
-    let tail: Vec<Vec<u8>> = pieces[pieces.len() - 2..].iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let tail: Vec<Vec<u8>> = pieces[pieces.len() - 2..]
+        .iter()
+        .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read"))
+        .collect();
     let r = ChainReader::from_bytes(tail, ReadMode::Prefix).expect("open");
     let runs = r.samples::<i32>(id(&voltage()), None).expect("samples").runs;
     assert_eq!(runs.len(), 1);
@@ -321,11 +324,11 @@ fn a_gap_writes_no_puts_of_the_series() {
     w.push_samples(10, &[0]).expect("a sample");
     let done = w.finish().expect("finish");
     let grids = gaps as usize + 1;
-    let (puts, other) = record_blocks(&done.series[&id(&def)][0].path);
+    let (puts, other) = record_blocks(done.series[&id(&def)][0].path.as_ref().expect("a file"));
     assert_eq!(other, 0, "a series chain's records are all puts");
     // the chunk heads carry the grids: puts only for the definitions and the run's items
     assert!(puts < 10, "{puts} blocks of puts for {grids} grids");
-    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.stretches().len(), grids);
 }
 
@@ -342,7 +345,7 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
     let refused = w.series_gap(10, Tick(2 * V_GAP)).and_then(|()| w.series_rescale(10, Magnitude::pow10(-3)));
     assert!(matches!(refused, Err(StoreError::Refused(Refused::BadItem { .. }))), "{refused:?}");
     let done = w.finish().expect("finish");
-    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
     let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
@@ -376,7 +379,7 @@ fn series_chunks_stay_within_a_block() {
     let values: Vec<i64> = (0..130 * i64::from(channels)).collect();
     w.push_samples(10, &values).expect("samples");
     let done = w.finish().expect("finish");
-    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     assert!(r.chunks(id(&def)).len() >= 2);
     assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
     let runs = r.samples::<i64>(id(&def), None).expect("samples").runs;
@@ -391,15 +394,15 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
     for gone in chains {
         let root = tempfile::tempdir().expect("scratch");
         let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
-        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+        let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
         assert!(r.missing.is_empty() && r.failed.is_empty());
         assert_eq!(r.manifest.keys().copied().collect::<Vec<_>>(), chains);
         let dir = match gone {
-            ChainRef::Series(t) => done.dir.series(t),
-            _ => done.dir.events(),
+            ChainRef::Series(t) => done.dir.as_ref().expect("a folder").series(t),
+            _ => done.dir.as_ref().expect("a folder").events(),
         };
         std::fs::remove_dir_all(dir).expect("remove a chain");
-        let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("a missing chain is no error");
+        let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("a missing chain is no error");
         assert_eq!(r.missing, [gone], "{gone:?} removed");
         assert!(r.failed.is_empty());
         // what is there still reads
@@ -419,16 +422,16 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
 fn damage_in_one_chain_hides_no_other() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
-    let clean = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let clean = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let v = &clean.series[&id(&voltage())];
     let hit = v.chunks(id(&voltage()))[3];
     let at = v.pieces()[hit.piece];
-    let path = &done.series[&id(&voltage())][at.source].path;
+    let path = &done.series[&id(&voltage())][at.source].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
     bytes[(hit.offset + u64::from(hit.len) - 8) as usize] ^= 0x20;
     std::fs::write(path, bytes).expect("write");
 
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("damage is no error");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("damage is no error");
     assert!(r.missing.is_empty() && r.failed.is_empty());
     let read = r.series[&id(&voltage())].samples::<i32>(id(&voltage()), None).expect("samples");
     assert_eq!(
@@ -452,11 +455,11 @@ fn damage_in_one_chain_hides_no_other() {
 fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, _, _, iq_values) = write_all(root.path(), small_chunks());
-    std::fs::remove_dir_all(done.dir.events()).expect("remove the events chain");
+    std::fs::remove_dir_all(done.dir.as_ref().expect("a folder").events()).expect("remove the events chain");
     // what a crash right after the events folder was made leaves
-    std::fs::create_dir(done.dir.events()).expect("an empty events chain");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
-    assert_eq!(r.events.pieces(), []);
+    std::fs::create_dir(done.dir.as_ref().expect("a folder").events()).expect("an empty events chain");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("an empty events chain is no error");
+    assert!(r.events.pieces().is_empty());
     assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Unclosed);
     assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
     assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
@@ -482,7 +485,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     w.push_samples(10, &after).expect("samples");
     let done = w.finish().expect("finish");
 
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(r.missing, [] as [eventfull_core::ChainRef; 0]);
     // the manifest is ordered by chain, series chains by track id
     let mut chains = vec![ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))];
@@ -501,9 +504,15 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     };
     let pieces = &done.series[&id(&v)];
     assert!(pieces.len() > 2, "{} pieces", pieces.len());
-    assert!(!lists_late(&pieces[0].path), "a piece written before the late track doesn't name it");
-    assert!(lists_late(&pieces[pieces.len() - 1].path), "the newest piece names it");
-    assert!(lists_late(&done.events[done.events.len() - 1].path), "the events chain's finish names it");
+    assert!(
+        !lists_late(pieces[0].path.as_ref().expect("a file")),
+        "a piece written before the late track doesn't name it"
+    );
+    assert!(lists_late(pieces[pieces.len() - 1].path.as_ref().expect("a file")), "the newest piece names it");
+    assert!(
+        lists_late(done.events[done.events.len() - 1].path.as_ref().expect("a file")),
+        "the events chain's finish names it"
+    );
 }
 
 #[test]
@@ -520,7 +529,7 @@ fn a_float_series_is_noted_in_every_chain() {
     w.push_samples(12, &values).expect("samples");
     let done = w.finish().expect("finish");
 
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let want = [StoreNote::FloatSeries { track: id(&float) }];
     assert_eq!(r.events.described().notes, want, "the events chain");
     assert_eq!(r.series[&id(&fixed)].described().notes, want, "the fixed-point track's chain");
@@ -538,7 +547,7 @@ fn own_chains_past_the_limit_are_refused() {
     w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
     let e = w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect_err("past the limit");
     assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
-    let chains = std::fs::read_dir(w.dir().path())
+    let chains = std::fs::read_dir(w.dir().expect("a folder").path())
         .expect("list")
         .filter(|e| e.as_ref().is_ok_and(|e| e.path().is_dir()))
         .count();
@@ -558,9 +567,12 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     let (done, written, volts, iq_values) = write_all_in(root.path(), o, eventfull_store::SeriesChain::Shared);
     assert!(done.series.is_empty(), "no chain of their own");
     assert!(done.events.len() > 3, "{} pieces", done.events.len());
-    let names: Vec<_> = std::fs::read_dir(done.dir.path()).expect("list").map(|e| e.expect("entry").file_name()).collect();
+    let names: Vec<_> = std::fs::read_dir(done.dir.as_ref().expect("a folder").path())
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
     assert_eq!(names, ["events"], "one chain folder");
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     let v = r.chain_of(id(&voltage()));
     assert_eq!(
@@ -582,15 +594,20 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     // every piece holding a voltage chunk holds its summaries, and reads alone with its grids
     let mut pieces_with_chunks = 0;
     for f in &done.events {
-        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
         let ours = |kind| entries.iter().any(|e| e.kind == kind && e.track_number == 10);
         if ours(ww_tape::BlockKind::Series) {
             pieces_with_chunks += 1;
-            assert!(ours(ww_tape::BlockKind::Summary), "summaries in {}", f.path.display());
-            let alone = ChainReader::from_bytes(vec![std::fs::read(&f.path).expect("read")], ReadMode::Prefix).expect("alone");
+            assert!(ours(ww_tape::BlockKind::Summary), "summaries in {}", f.path.as_ref().expect("a file").display());
+            let alone = ChainReader::from_bytes(vec![std::fs::read(f.path.as_ref().expect("a file")).expect("read")], ReadMode::Prefix)
+                .expect("alone");
             let (timeline, errors) = alone.series_timeline(id(&voltage())).expect("timeline");
-            assert!(errors.is_empty() && !timeline.stretches().is_empty(), "the grids in {}", f.path.display());
+            assert!(
+                errors.is_empty() && !timeline.stretches().is_empty(),
+                "the grids in {}",
+                f.path.as_ref().expect("a file").display()
+            );
         }
     }
     assert!(pieces_with_chunks > 1, "the series spans pieces");
@@ -616,7 +633,7 @@ fn set_current_points_every_series_track_at_the_run_in_any_chain() {
     for chain in [eventfull_store::SeriesChain::Own, eventfull_store::SeriesChain::Shared] {
         let root = tempfile::tempdir().expect("scratch");
         let (done, _, _, _) = write_all_in(root.path(), small_chunks(), chain);
-        let run = done.dir.id();
+        let run = done.id;
         let store = eventfull_store::Store::open(
             eventfull_store::StoreRoots::one(root.path()),
             eventfull_store::StoreOptions {
@@ -644,7 +661,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     w.push_samples(10, &wave_i32(100, 2)).expect("samples");
     let done = w.finish().expect("finish");
     // the series' own chain, one piece: a byte of the second grid's chunk head flipped
-    let path = &done.series[&id(&def)][0].path;
+    let path = &done.series[&id(&def)][0].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
     let clean = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let second = clean
@@ -674,7 +691,10 @@ fn voltage_pieces(root: &Path, start: i64, samples: usize, frames: usize) -> Vec
     w.add_series_track(&voltage(), Tick(start), default_codec(Element::I32)).expect("track");
     w.push_samples(10, &wave_i32(samples, 1)).expect("samples");
     let done = w.finish().expect("finish");
-    done.series[&id(&voltage())].iter().map(|f| std::fs::read(&f.path).expect("read")).collect()
+    done.series[&id(&voltage())]
+        .iter()
+        .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read"))
+        .collect()
 }
 
 #[test]

@@ -100,7 +100,7 @@ fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) 
     }
     drop((a, r));
     let done = w.finish().expect("finish");
-    (done.dir, aw, rw)
+    (done.dir.clone().expect("a folder"), aw, rw)
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     }
     drop(s);
     let done = w.finish().expect("finish");
-    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     let mut cost = Vec::new();
     for (span, samples) in [("1 min", 6_000u64), ("10 h", 3_600_000)] {
         let level = r.series_level(id(&def), samples / PIXELS).expect("levels").expect("a level");
@@ -296,7 +296,8 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     let codec_of = |files: &[eventfull_store::FinishedPiece], kind_track: u32| -> Vec<Codec> {
         let mut codecs = Vec::new();
         for f in files {
-            let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+            let t =
+                ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
             for e in t
                 .entries(0)
                 .expect("entries")
@@ -326,7 +327,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     }
     drop(s);
     let done = w.finish().expect("finish");
-    let r = ChainReader::open_dir(&done.dir.series(id(&def)), ReadMode::Prefix).expect("open");
+    let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     // 4096 runs of flags at most in an open chunk: 10 000 frames are three chunks, not one
     assert_eq!(r.chunks(id(&def)).len(), 3);
     let nodes = r.series_summaries(id(&def), 0, 0..10_000).expect("level 0").nodes;
@@ -352,7 +353,7 @@ fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store
 fn a_read_names_what_no_summary_covers() {
     let root = tempfile::tempdir().expect("scratch");
     let (def, _, files) = hour(root.path());
-    let dir = files[0].path.parent().expect("the chain folder").to_path_buf();
+    let dir = files[0].path.as_ref().expect("a file").parent().expect("the chain folder").to_path_buf();
     let r = ChainReader::open_dir(&dir, ReadMode::Prefix).expect("open");
     let read = r.series_summaries(id(&def), 0, 0..400_000).expect("level 0");
     // past the last sample nothing is summarised: a caller reads samples there, and finds none
@@ -365,7 +366,7 @@ fn a_read_names_what_no_summary_covers() {
 fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let root = tempfile::tempdir().expect("scratch");
     let (def, values, files) = hour(root.path());
-    let path = &files[0].path;
+    let path = files[0].path.as_ref().expect("a file");
     let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(path).expect("open")).expect("a piece");
     let entries = t.entries(0).expect("entries");
     let level0: Vec<_> = entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Summary && e.level == 0).collect();

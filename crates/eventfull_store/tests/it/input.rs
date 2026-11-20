@@ -134,7 +134,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
             clock.fetch_add(1, Ordering::Release);
         }
     }
-    let src_dir = src.dir().clone();
+    let src_dir = src.dir().expect("a folder").clone();
     let finished = src.finish().expect("finish source");
     read.extend(drain(&mut input, 64));
     assert_eq!((read.len() as u64).cast_signed(), n, "every item, once the source finished");
@@ -146,9 +146,9 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     );
     drop(input);
     let done = w.finish().expect("finish");
-    let cps = checkpoints(&done.dir);
+    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
     assert!(cps.len() > 3, "checkpoints along the way: {}", cps.len());
-    checkpoints_follow(&cps, finished.dir.id(), &src_dir, n as u64);
+    checkpoints_follow(&cps, finished.id, &src_dir, n as u64);
 }
 
 /// A run without lineage writes no lineage track and says so in its files; one that read nothing has nothing to say.
@@ -164,11 +164,13 @@ fn a_run_without_lineage_says_its_reads_are_unknown() {
     assert_eq!(drain(&mut input, 3).len(), 20, "window 0: every item is final at once");
     drop(input);
     let done = w.finish().expect("finish");
-    assert_eq!(checkpoints(&done.dir), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
-    assert!(matches!(lineage(&done.dir), RunLineage::NotKept(off) if off.run == src.dir().id() && off.track == track_id()));
+    assert_eq!(checkpoints(done.dir.as_ref().expect("a folder")), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
+    assert!(
+        matches!(lineage(done.dir.as_ref().expect("a folder")), RunLineage::NotKept(off) if off.run == src.id() && off.track == track_id())
+    );
     let root2 = tempfile::tempdir().expect("scratch");
     let mut quiet = consumer(root2.path(), Some(LineageOptions::deterministic()));
-    assert_eq!(lineage(&quiet.finish().expect("finish").dir), RunLineage::NoInputs);
+    assert_eq!(lineage(quiet.finish().expect("finish").dir.as_ref().expect("a folder")), RunLineage::NoInputs);
     src.finish().expect("finish source");
 }
 
@@ -202,7 +204,7 @@ fn a_checkpoint_comes_after_the_interval_of_the_writers_clock() {
     drop(input);
     clock.store(ns(40), Ordering::Release);
     let done = w.finish().expect("finish");
-    let cps = checkpoints(&done.dir);
+    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
     let got: Vec<_> = cps.iter().map(|(t, c)| (*t, c.first, c.end, c.at_finish)).collect();
     assert_eq!(
         got,
@@ -239,9 +241,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
         let mut w = RunWriter::create(root.path(), &common::run_record(seed), options(16, 0)).expect("create");
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
         let input = w.open_input(&src.input_source(), track_id(), past, &cache()).expect("open past");
-        let refused = w
-            .add_events_track(&into(src.dir().id(), 2, values))
-            .expect_err("a reference into a source read past");
+        let refused = w.add_events_track(&into(src.id(), 2, values)).expect_err("a reference into a source read past");
         assert!(
             matches!(refused, StoreError::Refused(Refused::Input(InputRefused::PastStable { number: 2, .. }))),
             "{values:?}: {refused:?}"
@@ -253,7 +253,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
         }
         let mut w2 = RunWriter::create(root.path(), &common::run_record(seed + 10), options(16, 0)).expect("create");
         w2.add_clock(&common::clock(HOST, "host")).expect("clock");
-        drop(w2.add_events_track(&into(src.dir().id(), 3, values)).expect("a track with references"));
+        drop(w2.add_events_track(&into(src.id(), 3, values)).expect("a track with references"));
         let refused = w2.open_input(&src.input_source(), track_id(), past, &cache()).expect_err("refused");
         assert!(
             matches!(refused, StoreError::Refused(Refused::Input(InputRefused::PastStable { number: 3, .. }))),
@@ -301,7 +301,7 @@ fn a_reader_past_the_final_items_counts_late_items_among_those_it_read() {
     drain(&mut input, 100);
     drop(input);
     let done = w.finish().expect("finish");
-    let cps = checkpoints(&done.dir);
+    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
     let first = &cps.first().expect("the checkpoint asked for").1;
     assert_eq!((first.end, first.tail, first.past_final), (0, Some(OpenRead { count: 3, last_start: 30 }), true));
     assert_eq!(
@@ -326,7 +326,7 @@ fn reads_of_items_not_sealed_yet_are_named_at_the_finish() {
     assert_eq!(drain(&mut input, 100).len(), 50);
     drop(input);
     let done = w.finish().expect("finish");
-    let RunLineage::Kept { readers, .. } = lineage(&done.dir) else {
+    let RunLineage::Kept { readers, .. } = lineage(done.dir.as_ref().expect("a folder")) else {
         panic!("kept")
     };
     let r = readers.first().expect("one reader");
@@ -348,7 +348,7 @@ fn the_sources_late_items_are_counted_for_every_reader() {
     assert_eq!(drain(&mut input, 100).iter().map(|i| i.start).collect::<Vec<_>>(), [10, 20, 30, 40], "5 came late");
     drop(input);
     let done = w.finish().expect("finish");
-    assert_eq!(checkpoints(&done.dir).last().map(|(_, c)| c.source_late), Some(1));
+    assert_eq!(checkpoints(done.dir.as_ref().expect("a folder")).last().map(|(_, c)| c.source_late), Some(1));
     src.finish().expect("finish source");
 }
 
@@ -368,7 +368,7 @@ fn one_input_read_twice_gives_two_readers() {
     b.read(10).expect("read");
     drop((a, b));
     let done = w.finish().expect("finish");
-    let RunLineage::Kept { readers, .. } = lineage(&done.dir) else {
+    let RunLineage::Kept { readers, .. } = lineage(done.dir.as_ref().expect("a folder")) else {
         panic!("kept")
     };
     let ends: Vec<_> = readers.iter().map(|r| (r.reader, r.covered, r.after)).collect();
@@ -389,7 +389,7 @@ fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
         src.push(1, Tick(i), Tick(i), 0, &[7; 64]).expect("push");
     }
     src.seal_all().expect("seal");
-    let src_dir = src.dir().clone();
+    let src_dir = src.dir().expect("a folder").clone();
     drop(src);
     assert_eq!(drain(&mut input, 100).len(), 40);
     drop(input);
@@ -407,7 +407,7 @@ fn a_source_damaged_after_its_read_keeps_the_hash_its_writer_stated() {
     }
     std::fs::write(&piece, &bytes).expect("damage");
     let done = w.finish().expect("finish");
-    let cps = checkpoints(&done.dir);
+    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
     let folded: Vec<_> = cps.iter().filter(|(_, c)| c.end > c.first).map(|(_, c)| *c).collect();
     assert!(
         folded
@@ -475,11 +475,11 @@ fn every_piece_carries_the_lineage_read_before_its_cut() {
     o.lineage = Some(by_chunks(CHECKPOINT_CHUNKS_MAX, &Arc::default()));
     let (mut w, src) = read_and_write(root.path(), o, 10, 8);
     let done = w.finish().expect("finish");
-    let per_piece = lineage_chunks_per_piece(&done.dir);
+    let per_piece = lineage_chunks_per_piece(done.dir.as_ref().expect("a folder"));
     assert!(per_piece.len() > 3, "several pieces: {per_piece:?}");
     // the last piece holds what was written after the last read: nothing new to checkpoint there but the finish's
     assert!(per_piece.iter().all(|n| *n >= 1), "a checkpoint in every piece: {per_piece:?}");
-    let cps = checkpoints(&done.dir);
+    let cps = checkpoints(done.dir.as_ref().expect("a folder"));
     assert_eq!(
         cps.last().map(|(_, c)| (c.end, c.at_finish)),
         Some((80, true)),
@@ -499,9 +499,9 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
     o.cut.chunks = 0;
     o.lineage = Some(by_chunks(1, &clock));
     let (w, mut src) = read_and_write(root.path(), o.clone(), 12, 400);
-    let dir = w.dir().clone();
+    let dir = w.dir().expect("a folder").clone();
     drop(w);
-    let src_dir = src.dir().clone();
+    let src_dir = src.dir().expect("a folder").clone();
     src.seal_all().expect("seal");
     let piece = eventfull_store::layout::piece_files(&dir.events())
         .expect("pieces")
@@ -565,8 +565,8 @@ fn a_run_with_inputs_writes_the_same_bytes_again() {
         o.cut.chunks = 3;
         let (mut w, mut src) = read_and_write(root.path(), o, 6, 8);
         let done = w.finish().expect("finish");
-        assert_ne!(checkpoints(&done.dir), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
-        runs.push(crate::determinism::files(done.dir.path()));
+        assert_ne!(checkpoints(done.dir.as_ref().expect("a folder")), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
+        runs.push(crate::determinism::files(done.dir.as_ref().expect("a folder").path()));
         src.seal_all().expect("seal");
         drop(root);
     }

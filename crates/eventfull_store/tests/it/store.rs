@@ -41,11 +41,11 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     let store = Store::open(roots.clone(), StoreOptions { wall_ns: counting_wall, ..session(7) }).expect("open");
     assert!(roots.user.is_dir(), "the user root is made");
     let w = begin(&store, 1, 4);
-    let a = w.dir().id();
-    assert!(w.dir().path().starts_with(&roots.runs));
+    let a = w.id();
+    assert!(w.dir().expect("a folder").path().starts_with(&roots.runs));
     w.finish().expect("finish");
     let w = begin(&store, 2, 4);
-    let b = w.dir().id();
+    let b = w.id();
     w.abort("cable pulled").expect("abort");
     let twin = Store::open(roots.clone(), session(7)).expect("a session number opens again");
     assert!(
@@ -57,7 +57,7 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     // a store dropped without close leaves its journal partial, read all the same
     let other = Store::open(roots.clone(), session(8)).expect("open");
     let w = begin(&other, 3, 4);
-    let c = w.dir().id();
+    let c = w.id();
     drop(other);
     drop(w);
     let read = Store::open(roots, session(9)).expect("open").journal().expect("journal");
@@ -99,7 +99,7 @@ fn a_subscriber_sees_each_change_once() {
         n.fetch_add(1, Ordering::Relaxed);
     });
     let mut w = begin(&store, 1, 4);
-    let id = w.dir().id();
+    let id = w.id();
     let first = sub.take();
     assert!(first.contains(&Change::Run { run: id, finished: false }), "{first:?}");
     assert_eq!(sub.take(), [], "nothing new");
@@ -125,7 +125,7 @@ fn a_store_follows_a_run_another_store_writes() {
     let mut sub = reading.subscribe();
     sub.take();
     let mut w = begin(&writing, 1, 4);
-    let id = w.dir().id();
+    let id = w.id();
     for i in 0..10i64 {
         w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
     }
@@ -160,7 +160,7 @@ fn the_watcher_thread_finds_a_new_run_by_itself() {
     .expect("open");
     let mut sub = reading.subscribe();
     let mut w = begin(&writing, 1, 4);
-    let id = w.dir().id();
+    let id = w.id();
     for i in 0..4i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
@@ -189,7 +189,7 @@ fn a_run_folder_seen_before_its_first_piece_is_looked_at_again() {
     for i in 0..4i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let from = w.dir().clone();
+    let from = w.dir().expect("a folder").clone();
     let id = from.id();
     let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
     let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
@@ -217,7 +217,7 @@ fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), following(3)).expect("open");
     let mut w = begin(&store, 1, 4);
-    let id = w.dir().id();
+    let id = w.id();
     for i in 0..8i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, b"x").expect("push");
     }
@@ -289,7 +289,7 @@ fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     for i in 0..12i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let from = w.dir().clone();
+    let from = w.dir().expect("a folder").clone();
     let id = from.id();
     let reading = Store::open(StoreRoots::one(root.path().join("b")), following(2)).expect("open");
     let to = eventfull_store::RunDir::new(&reading.roots().runs, id);
@@ -316,7 +316,7 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");
     let w = begin(&store, 1, 4);
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     // a journal file of session 6 that points nowhere
     std::os::unix::fs::symlink(root.path().join("gone"), root.path().join("journal").join(format!("{:016x}.wwt", 6))).expect("link");
@@ -349,7 +349,7 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     let (run, live) = snap.runs.iter().next().expect("the run written");
     let t = live.tracks.get(&track_id()).expect("the track");
     let c = t.sealed.iter().next().expect("chunk 0").clone();
-    let done = c.piece.dir.join(ww_tape_fs::piece_name(c.piece.seq));
+    let done = c.piece.path().expect("a file");
     let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
     let whole = std::fs::read(&path).expect("the piece");
     let mut bad = whole.clone();
@@ -374,8 +374,8 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
             .any(|v| v.track == track_id() && v.first_item == 0 && v.verdict == eventfull_store::Verdict::Failed),
         "a read that doesn't salvage finds the chunk failed: {verdicts:?}"
     );
-    let alone = eventfull_store::RunReader::open(&done.dir, eventfull_store::ReadMode::Prefix).expect("open");
+    let alone = eventfull_store::RunReader::open(done.dir.as_ref().expect("a folder"), eventfull_store::ReadMode::Prefix).expect("open");
     assert!(damaged(&alone), "a reader opened on the folder alone uses the root's table");
-    let salvage = eventfull_store::RunReader::open(&done.dir, eventfull_store::ReadMode::Salvage).expect("open");
+    let salvage = eventfull_store::RunReader::open(done.dir.as_ref().expect("a folder"), eventfull_store::ReadMode::Salvage).expect("open");
     assert!(!damaged(&salvage), "a salvaging reader, with a table of its own, reads the bytes as they are");
 }

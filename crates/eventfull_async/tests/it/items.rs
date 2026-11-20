@@ -11,7 +11,7 @@ use crate::{Live, Poller};
 #[test]
 fn items_are_woken_only_when_the_count_is_reached() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let p = Poller::new();
     let mut f = sub.items(run, track, 1000, Count::Stable);
@@ -29,7 +29,7 @@ fn items_are_woken_only_when_the_count_is_reached() {
 fn items_already_there_are_ready_at_once() {
     let mut live = Live::new();
     live.push(1);
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let p = Poller::new();
     assert!(matches!(p.poll(&mut sub.items(run, track, 1, Count::Stable)), Poll::Ready(ItemsWait::Reached(1))));
@@ -45,7 +45,7 @@ fn items_of_an_unknown_run_or_track_say_which() {
     let nowhere = RunId { record: [9; 16], nonce: 9 };
     let got = p.poll(&mut sub.items(nowhere, track, 1, Count::Stable));
     assert!(matches!(got, Poll::Ready(ItemsWait::ReadFiles)), "a run the store holds no count of: {got:?}");
-    let run = live.writer.dir().id();
+    let run = live.writer.id();
     let other = eventfull_core::TrackId(track.0 ^ 1);
     let got = p.poll(&mut sub.items(run, other, 1, Count::Stable));
     assert!(matches!(got, Poll::Ready(ItemsWait::NoSuchTrack)), "{got:?}");
@@ -54,7 +54,7 @@ fn items_of_an_unknown_run_or_track_say_which() {
 #[test]
 fn a_dropped_items_future_misses_nothing_and_lets_go_of_its_task() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let p = Poller::new();
     let held = Arc::strong_count(&p.count);
@@ -71,7 +71,7 @@ fn a_dropped_items_future_misses_nothing_and_lets_go_of_its_task() {
 #[test]
 fn an_items_future_leaves_the_changes_to_changed() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     sub.take();
     live.push(1);
@@ -89,7 +89,7 @@ fn an_items_future_leaves_the_changes_to_changed() {
 #[test]
 fn the_task_of_the_latest_items_poll_is_woken() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let (old, new) = (Poller::new(), Poller::new());
     let mut f = sub.items(run, track, 1, Count::Stable);
@@ -102,7 +102,7 @@ fn the_task_of_the_latest_items_poll_is_woken() {
 #[test]
 fn a_run_closed_below_the_count_ends_the_wait_with_its_count() {
     let Live { _dir, store, mut writer, mut track } = Live::new();
-    let (run, id) = (writer.dir().id(), track.id());
+    let (run, id) = (writer.id(), track.id());
     let mut sub = store.subscribe();
     let p = Poller::new();
     let mut f = sub.items(run, id, 5, Count::Stable);
@@ -119,7 +119,7 @@ fn a_run_closed_below_the_count_ends_the_wait_with_its_count() {
 #[test]
 fn items_reached_before_the_close_read_as_reached_after_it() {
     let Live { _dir, store, mut writer, mut track } = Live::new();
-    let (run, id) = (writer.dir().id(), track.id());
+    let (run, id) = (writer.id(), track.id());
     let mut sub = store.subscribe();
     for t in 0..3 {
         track.push(eventfull_time::Tick(t), eventfull_time::Tick(t), 0, &[1]).expect("pushed");
@@ -136,7 +136,7 @@ fn items_reached_before_the_close_read_as_reached_after_it() {
 #[test]
 fn an_items_future_ends_when_the_store_is_gone() {
     let Live { _dir, store, writer, track } = Live::new();
-    let (run, id) = (writer.dir().id(), track.id());
+    let (run, id) = (writer.id(), track.id());
     let mut sub = store.subscribe();
     let p = Poller::new();
     let mut f = sub.items(run, id, 5, Count::Stable);
@@ -149,7 +149,7 @@ fn an_items_future_ends_when_the_store_is_gone() {
 #[test]
 fn two_waits_at_different_counts_are_each_woken_once_at_their_own() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let (mut a, mut b) = (live.store.subscribe(), live.store.subscribe());
     let (pa, pb) = (Poller::new(), Poller::new());
     let mut fa = a.items(run, track, 3, Count::Stable);
@@ -171,7 +171,7 @@ fn two_waits_at_different_counts_are_each_woken_once_at_their_own() {
 #[test]
 fn a_wait_for_sealed_items_is_woken_by_the_seal() {
     let mut live = Live::new();
-    let (run, track) = (live.writer.dir().id(), live.track.id());
+    let (run, track) = (live.writer.id(), live.track.id());
     let mut sub = live.store.subscribe();
     let p = Poller::new();
     let mut f = sub.items(run, track, 3, Count::Sealed);
@@ -188,7 +188,7 @@ fn a_wait_for_sealed_items_is_woken_by_the_seal() {
 #[test]
 fn a_writer_dropped_without_a_close_ends_the_wait() {
     let Live { _dir, store, writer, track } = Live::new();
-    let (run, id) = (writer.dir().id(), track.id());
+    let (run, id) = (writer.id(), track.id());
     let mut sub = store.subscribe();
     let p = Poller::new();
     let mut f = sub.items(run, id, 5, Count::Stable);

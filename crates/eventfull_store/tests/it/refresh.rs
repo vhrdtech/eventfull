@@ -17,7 +17,7 @@ use crate::follow::{grow, written};
 use crate::series::{id, voltage, wave_i32};
 
 /// Every read a view makes of `r` gives what it gives of `fresh`, a reader opened on the same bytes.
-fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainReader<P>, fresh: &ChainReader<Q>, at: &str) {
+pub(crate) fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainReader<P>, fresh: &ChainReader<Q>, at: &str) {
     assert_eq!(r.pieces(), fresh.pieces(), "{at}: pieces");
     assert_eq!(r.end(), fresh.end(), "{at}: end");
     assert_eq!(r.described(), fresh.described(), "{at}: definitions");
@@ -74,7 +74,7 @@ fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainReader<P
 }
 
 /// Every events track's reads and every series' timeline made, so a refresh has kept caches to extend.
-fn warm<P: PieceSources + Sync>(r: &ChainReader<P>) {
+pub(crate) fn warm<P: PieceSources + Sync>(r: &ChainReader<P>) {
     let tracks: Vec<_> = r.tracks().map(|(id, d)| (id, d.map(|d| d.kind.clone()))).collect();
     for (id, kind) in tracks {
         match kind {
@@ -114,7 +114,7 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
     let mut w = live_writer(root.path(), live_options(9));
     let tracks = common::workloads(3000, 31);
     let late = common::track(4, 1, "late", "c", eventfull_core::EventsDef::INSTANTS);
-    let events = w.dir().events();
+    let events = w.dir().expect("a folder").events();
     w.seal_all().expect("seal");
     let mut r = ChainReader::open_dir(&events, ReadMode::Prefix).expect("open");
     let mut samples = 0;
@@ -182,7 +182,7 @@ fn a_salvaging_reader_reads_the_chain_again_whole() {
     let mut w = live_writer(root.path(), live_options(0));
     w.push(1, Tick(1), Tick(1), 0, b"a").expect("push");
     w.seal_all().expect("seal");
-    let events = w.dir().events();
+    let events = w.dir().expect("a folder").events();
     let mut r = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
     w.push(1, Tick(2), Tick(2), 0, b"b").expect("push");
     w.seal_all().expect("seal");
@@ -247,7 +247,11 @@ fn refresh_bytes(n: usize) -> (u64, Refreshed) {
         w.seal_all().expect("seal");
     }
     let bytes = Arc::new(AtomicU64::new(0));
-    let files = PieceFiles::in_dir(&w.dir().events(), eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX)).expect("list");
+    let files = PieceFiles::in_dir(
+        &w.dir().expect("a folder").events(),
+        eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
+    )
+    .expect("list");
     let mut r = ChainReader::open(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
     warm(&r);
     w.push(track, Tick(n as i64), Tick(n as i64), 0, &n.to_le_bytes()).expect("push");
@@ -290,21 +294,25 @@ fn second_seals(root: &Path, seals: usize) -> (W, ChainReader<Counted>, Arc<Atom
         second(&mut w, s);
     }
     let bytes = Arc::new(AtomicU64::new(0));
-    let files = PieceFiles::in_dir(&w.dir().events(), eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX)).expect("list");
+    let files = PieceFiles::in_dir(
+        &w.dir().expect("a folder").events(),
+        eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
+    )
+    .expect("list");
     let r = ChainReader::open(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
     warm(&r);
     (w, r, bytes)
 }
 
 /// Series track `n` of [second_seals]: `i32` on a 1 ms grid.
-fn ms_series(n: u32) -> ww_tape::TrackDefOwned {
+pub(crate) fn ms_series(n: u32) -> ww_tape::TrackDefOwned {
     let ms = exact_units::Ratio64::new(1_000_000, 1).expect("positive");
     let scalar = ww_tape::SampleShape::scalar(Element::I32);
     crate::series::series_track(20 + n, 1, &format!("s{n}"), scalar, ms, exact_units::Magnitude::ONE)
 }
 
 /// One second of the run of [second_seals], sealed.
-fn second(w: &mut W, s: usize) {
+pub(crate) fn second(w: &mut W, s: usize) {
     for n in 0..4 {
         w.push_samples(20 + n, &wave_i32(1000, (s as i32) * 4 + n as i32)).expect("samples");
     }
@@ -355,4 +363,22 @@ fn a_refresh_does_the_same_work_however_long_the_run() {
     ] {
         assert!(b <= a + a / 4, "{what}: {a} after 100 seconds, {b} after 3000");
     }
+}
+
+/// A piece cut back below what a reader read reads the chain again whole: the reader no longer lists items the bytes
+/// lost (review M3).
+#[test]
+fn a_piece_cut_back_under_a_reader_reads_the_chain_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (w, mut r, _) = second_seals(root.path(), 5);
+    let dir = w.dir().expect("a folder").events();
+    let mut files: Vec<_> = std::fs::read_dir(&dir).expect("list").map(|e| e.expect("entry").path()).collect();
+    files.sort();
+    let last = files.iter().find(|p| p.to_string_lossy().ends_with(".partial")).expect("the piece being written");
+    let len = std::fs::metadata(last).expect("size").len();
+    std::fs::OpenOptions::new().write(true).open(last).expect("open").set_len(len / 2).expect("cut");
+    let got = r.refresh().expect("refresh");
+    assert!(got.reopened, "{got:?}");
+    let files = PieceFiles::in_dir(&dir, eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX)).expect("list");
+    assert_same(&r, &ChainReader::open(files, ReadMode::Prefix).expect("open"), "cut back");
 }

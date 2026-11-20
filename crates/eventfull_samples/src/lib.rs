@@ -323,7 +323,7 @@ impl StoredEvents {
             h.push(it.start, it.end, it.flags, &it.payload)?;
         }
         drop(h);
-        let id = w.finish()?.dir.id();
+        let id = w.finish()?.id;
         let run = store.read_run(id)?;
         let track = run.events.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
         Ok(Self { run, track, clock, _store: store, _dir: dir })

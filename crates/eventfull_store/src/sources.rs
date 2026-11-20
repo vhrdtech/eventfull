@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
+use ww_tape::sink::{MemError, MemTape, MemTapes};
 use ww_tape_fs::{FileSource, FsError};
 
 use crate::error::{StoreError, fs_err, io};
@@ -29,10 +30,16 @@ pub trait PieceSources {
     /// The bytes of one source.
     type Source: ByteSource<Error = Self::Error> + ?Sized;
 
-    /// How many sources there are.
+    /// How many sources there have been: they are numbered from 0, those below [Self::first] no longer held.
     fn count(&self) -> usize;
 
-    /// Source `i`, below [Self::count]; the reader drops it before it asks for another.
+    /// The number of the first source held: those before it were dropped ([MemoryChain], whose run's bound drops its
+    /// oldest pieces). Sources that never drop any hold them all.
+    fn first(&self) -> usize {
+        0
+    }
+
+    /// Source `i`, from [Self::first] to below [Self::count]; the reader drops it before it asks for another.
     fn open(&self, i: usize) -> Result<Arc<Self::Source>, StoreError>;
 
     /// Whether the sources' bytes are all in memory, each the only copy: a residency read gives their chunks as in
@@ -43,7 +50,7 @@ pub trait PieceSources {
 
     /// Look for sources again, for a reader that follows a chain still being written
     /// ([ChainReader::refresh](crate::ChainReader::refresh)): a source moved (a piece renamed once finished) keeps its
-    /// number, a new one is appended. Sources that never change find nothing.
+    /// number, a new one is appended, the first ones may be dropped. Sources that never change find nothing.
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         Ok(Rescanned::default())
     }
@@ -56,6 +63,8 @@ pub struct Rescanned {
     pub moved: Vec<usize>,
     /// Sources appended, from the old count on.
     pub added: usize,
+    /// Sources dropped from the front, from the old [first](PieceSources::first) on: the others keep their numbers.
+    pub dropped: usize,
     /// A source is no longer there: the chain was cut or deleted, a reader reads it again whole.
     pub gone: bool,
 }
@@ -84,6 +93,91 @@ impl PieceSources for PieceBytes {
 
     fn in_memory(&self) -> bool {
         true
+    }
+}
+
+/// The pieces of a run kept in memory ([RunWriter::memory_chain](crate::RunWriter::memory_chain)), as its reader
+/// reads them: source `i` is the run's piece `i`. It holds the pieces it found until a
+/// [rescan](PieceSources::rescan) finds them dropped: their bytes are freed then, with the last reader holding them.
+#[derive(Debug, Clone)]
+pub struct MemoryChain {
+    tapes: MemTapes,
+    /// The seq of the first piece held: the pieces before it were dropped
+    first: u64,
+    /// The pieces found from `first` on, in order
+    held: Vec<MemTape>,
+}
+
+impl MemoryChain {
+    /// The pieces of `tapes` there now.
+    pub(crate) fn new(tapes: MemTapes) -> Self {
+        let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
+        let mut chain = MemoryChain { tapes, first, held: Vec::new() };
+        chain.find_on();
+        chain
+    }
+
+    /// The seqs of the pieces held, in order.
+    pub fn seqs(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.first..).take(self.held.len())
+    }
+
+    /// The seq the next piece found gets.
+    fn end(&self) -> u64 {
+        self.first + self.held.len() as u64
+    }
+
+    /// Append the pieces there past the last one held: how many.
+    fn find_on(&mut self) -> usize {
+        let mut added = 0;
+        while let Ok(Some(tape)) = self.tapes.get(&self.end()) {
+            self.held.push(tape);
+            added += 1;
+        }
+        added
+    }
+}
+
+impl PieceSources for MemoryChain {
+    type Error = MemError;
+    type Source = MemTape;
+
+    fn count(&self) -> usize {
+        usize::try_from(self.end()).expect("a run in memory holds fewer pieces than an address")
+    }
+
+    fn first(&self) -> usize {
+        usize::try_from(self.first).expect("a run in memory holds fewer pieces than an address")
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<MemTape>, StoreError> {
+        let seq = i as u64;
+        match seq.checked_sub(self.first) {
+            Some(k) => {
+                let tape = usize::try_from(k).ok().and_then(|k| self.held.get(k));
+                Ok(Arc::new(tape.expect("the reader asks only for sources below the count").clone()))
+            }
+            None => Err(StoreError::NoLongerHeld { piece: seq }),
+        }
+    }
+
+    fn in_memory(&self) -> bool {
+        true
+    }
+
+    /// The pieces the run's bound dropped are let go from the front, the others keep their numbers; new pieces are
+    /// appended. Pieces dropped before this chain found them count as dropped too.
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        let mut found = Rescanned::default();
+        let first_there = self.tapes.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+        if let Some(first) = first_there.filter(|f| *f > self.first) {
+            let gone = (first - self.first) as usize;
+            self.held.drain(..gone.min(self.held.len()));
+            found.dropped = gone;
+            self.first = first;
+        }
+        found.added = self.find_on();
+        Ok(found)
     }
 }
 

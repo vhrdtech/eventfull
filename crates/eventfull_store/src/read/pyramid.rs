@@ -65,13 +65,18 @@ impl Level {
     }
 
     fn get(&self, k: u64) -> Option<&Block> {
-        // a level without gaps, the common case: block k is at its distance from the first
-        let first = self.segments.first()?.first()?.k;
-        if let Some(i) = k.checked_sub(first).and_then(|d| usize::try_from(d).ok())
-            && let Some(b) = self.segments.get(i / SEGMENT).and_then(|s| s.get(i % SEGMENT))
-            && b.k == k
-        {
-            return Some(b);
+        // a level without gaps, the common case: block k is at its distance from the first; the first segment may
+        // hold fewer, its front dropped
+        let head = self.segments.first()?;
+        let first = head.first()?.k;
+        if let Some(i) = k.checked_sub(first).and_then(|d| usize::try_from(d).ok()) {
+            let at = match i.checked_sub(head.len()) {
+                None => head.get(i),
+                Some(i) => self.segments.get(1 + i / SEGMENT).and_then(|s| s.get(i % SEGMENT)),
+            };
+            if let Some(b) = at.filter(|b| b.k == k) {
+                return Some(b);
+            }
         }
         let s = self.segments.partition_point(|s| s.last().is_some_and(|b| b.k < k));
         let seg = self.segments.get(s)?;
@@ -80,6 +85,56 @@ impl Level {
 
     fn iter(&self) -> impl Iterator<Item = &Block> {
         self.segments.iter().flat_map(|s| s.iter())
+    }
+
+    /// Drop the blocks before block `k`: whole segments go, the first one held is cut.
+    fn drop_below(&mut self, k: u64) {
+        let gone = self.segments.partition_point(|s| s.last().is_some_and(|b| b.k < k));
+        self.segments.drain(..gone);
+        if let Some(head) = self.segments.first_mut() {
+            let n = head.partition_point(|b| b.k < k);
+            if n > 0 {
+                Arc::make_mut(head).drain(..n);
+            }
+        }
+    }
+
+    /// Make `block` the first block, in place of a first block of the same `k` (None: that block goes).
+    fn set_first(&mut self, k: u64, block: Option<Block>) {
+        let held = self.segments.first().and_then(|s| s.first()).is_some_and(|b| b.k == k);
+        match (held, block) {
+            (true, Some(b)) => {
+                let head = self.segments.first_mut().expect("a first block is held");
+                *Arc::make_mut(head).first_mut().expect("a first block is held") = b;
+            }
+            (true, None) => {
+                let head = self.segments.first_mut().expect("a first block is held");
+                Arc::make_mut(head).remove(0);
+                if head.is_empty() {
+                    self.segments.remove(0);
+                }
+            }
+            (false, Some(b)) => match self.segments.first_mut() {
+                Some(head) if head.len() < SEGMENT => Arc::make_mut(head).insert(0, b),
+                _ => self.segments.insert(0, Arc::new(vec![b])),
+            },
+            (false, None) => {}
+        }
+    }
+
+    /// The block one level up holding block `k` of this level, merged from this level's first blocks inside it.
+    fn up_of_first(&self, k: u64) -> Option<Block> {
+        let mut up: Option<Block> = None;
+        for b in self.iter().take_while(|b| b.k >> 1 == k >> 1) {
+            match up.as_mut() {
+                Some(u) => {
+                    u.summary.merge(&b.summary);
+                    u.covered += b.covered;
+                }
+                None => up = Some(Block { k: b.k >> 1, ..*b }),
+            }
+        }
+        up
     }
 }
 
@@ -118,6 +173,40 @@ impl Pyramid {
                 up.add(b.k >> 1, b.summary, b.covered);
             }
             self.levels.push(up);
+        }
+    }
+
+    /// Drop the blocks of the nodes before item `first`, where the first node held starts; `inside` are the nodes
+    /// held in level 0's block holding `first`, in order. Blocks before the one holding `first` go a segment at a time;
+    /// the one holding it is merged again, at level 0 from `inside`, above from the blocks under it; the levels above
+    /// the first holding one block go. What [Self::add] makes of the nodes held, at O(levels) and the segments
+    /// dropped.
+    pub(crate) fn drop_before<'a>(&mut self, first: u64, inside: impl IntoIterator<Item = &'a LeafNode>) {
+        let mut again: Option<Block> = None;
+        for n in inside {
+            let last = n.first_item + (n.items - 1);
+            if n.first_item >> level_shift(0) != last >> level_shift(0) {
+                continue;
+            }
+            let summary = EventNode::from(n.summary);
+            match again.as_mut() {
+                Some(b) => {
+                    b.summary.merge(&summary);
+                    b.covered += n.items;
+                }
+                None => again = Some(Block { k: first >> level_shift(0), summary, covered: n.items }),
+            }
+        }
+        for (j, level) in self.levels.iter_mut().enumerate() {
+            let k = first >> level_shift(j);
+            level.drop_below(k);
+            level.set_first(k, again);
+            again = level.up_of_first(k);
+        }
+        match self.levels.iter().position(|l| l.len() <= 1) {
+            Some(0) if self.levels.first().is_some_and(|l| l.len() == 0) => self.levels.clear(),
+            Some(top) => self.levels.truncate(top + 1),
+            None => {}
         }
     }
 
@@ -179,6 +268,35 @@ mod tests {
         assert_eq!(p.whole(0, 2 * leaf), None, "seven items of 2048");
         assert_eq!(p.whole(2, 0), None);
         assert_eq!(p.top().map(|b| (b.k, b.covered)), Some((0, 2 * leaf + 7)));
+    }
+
+    /// Dropping the nodes before any of them leaves the blocks a pyramid of the others has, level by level.
+    #[test]
+    fn dropped_nodes_leave_the_blocks_of_the_rest() {
+        // nodes of 700 items, some crossing a level-0 edge, a gap of lost chunks in the middle
+        let nodes: Vec<LeafNode> = (0..400u64).filter(|i| !(150..170).contains(i)).map(|i| node(i * 700, 700)).collect();
+        for cut in [1, 2, 3, 5, 64, 149, 150, 151, 200, 330, 378, 379] {
+            let mut dropped = Pyramid::default();
+            for n in &nodes {
+                dropped.add(n);
+            }
+            let held = nodes.get(cut..).expect("a cut inside the nodes");
+            let first = held.first().expect("a node held").first_item;
+            let end = ((first >> level_shift(0)) + 1) << level_shift(0);
+            dropped.drop_before(first, held.iter().take_while(|n| n.first_item < end));
+            let mut fresh = Pyramid::default();
+            for n in held {
+                fresh.add(n);
+            }
+            assert_eq!(dropped.levels(), fresh.levels(), "cut {cut}: levels");
+            for j in 0..fresh.levels() {
+                assert_eq!(dropped.blocks(j), fresh.blocks(j), "cut {cut}: level {j}");
+                for b in fresh.blocks(j) {
+                    let at = b.k << level_shift(j);
+                    assert_eq!(dropped.whole(j, at), fresh.whole(j, at), "cut {cut}: level {j} block {}", b.k);
+                }
+            }
+        }
     }
 
     /// A node crossing a level-0 edge is left out; ordinals between nodes cost no entry.

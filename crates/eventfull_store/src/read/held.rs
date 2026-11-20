@@ -1,0 +1,414 @@
+//! [Held]: a reader's list of a track's chunks (or summary blocks), whose first ones are dropped as cheaply as the
+//! last ones are added: what a reader of a chain whose oldest pieces go needs.
+//!
+//! The list is kept in segments of `SEGMENT` items. Appending fills the last segment; dropping the first `n` lets go
+//! of the segments they fill whole and reads the first one from an offset. So a drop costs the segments dropped,
+//! never the items held, and an item keeps its place among those after it.
+
+use std::ops::Index;
+
+/// Items a segment holds.
+const SEGMENT: usize = 1024;
+
+/// A list in order whose first items can be dropped, see the [module docs](self).
+#[derive(Clone)]
+pub struct Held<T> {
+    segments: Vec<Vec<T>>,
+    /// Items dropped at the start of the first segment
+    skip: usize,
+    len: usize,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Held::new()
+    }
+}
+
+impl<T: core::fmt::Debug> core::fmt::Debug for Held<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl<T: PartialEq> PartialEq for Held<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+impl<T: Eq> Eq for Held<T> {}
+
+impl<T: PartialEq> PartialEq<[T]> for Held<T> {
+    fn eq(&self, other: &[T]) -> bool {
+        self.len == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl<T> From<Vec<T>> for Held<T> {
+    fn from(items: Vec<T>) -> Self {
+        let mut h = Held::default();
+        h.extend(items);
+        h
+    }
+}
+
+impl<T> Extend<T> for Held<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
+        for t in items {
+            self.push(t);
+        }
+    }
+}
+
+impl<T> Index<usize> for Held<T> {
+    type Output = T;
+
+    fn index(&self, i: usize) -> &T {
+        self.get(i).expect("an index below the length")
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Held<T> {
+    type Item = &'a T;
+    type IntoIter = Iter<'a, T>;
+
+    fn into_iter(self) -> Iter<'a, T> {
+        self.iter()
+    }
+}
+
+/// The items of a [Held] in order, from a place on.
+#[derive(Debug, Clone)]
+pub struct Iter<'a, T> {
+    held: &'a Held<T>,
+    at: usize,
+    end: usize,
+}
+
+impl<'a, T> Iterator for Iter<'a, T> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<&'a T> {
+        let t = (self.at < self.end).then(|| self.held.get(self.at)).flatten()?;
+        self.at += 1;
+        Some(t)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.end - self.at;
+        (n, Some(n))
+    }
+}
+
+impl<T> DoubleEndedIterator for Iter<'_, T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        (self.at < self.end).then_some(())?;
+        self.end -= 1;
+        self.held.get(self.end)
+    }
+}
+
+impl<T> ExactSizeIterator for Iter<'_, T> {}
+
+impl<T> Held<T> {
+    /// An empty list.
+    pub const fn new() -> Self {
+        Held { segments: Vec::new(), skip: 0, len: 0 }
+    }
+
+    /// How many items are held.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no item is held.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Item `i`, counted from the first held; None past the last.
+    pub fn get(&self, i: usize) -> Option<&T> {
+        let i = i.checked_add(self.skip).filter(|_| i < self.len)?;
+        self.segments.get(i / SEGMENT)?.get(i % SEGMENT)
+    }
+
+    /// The first item held.
+    pub fn first(&self) -> Option<&T> {
+        self.get(0)
+    }
+
+    /// The last item held.
+    pub fn last(&self) -> Option<&T> {
+        self.len.checked_sub(1).and_then(|i| self.get(i))
+    }
+
+    /// The items held, in order.
+    pub fn iter(&self) -> Iter<'_, T> {
+        self.iter_in(0..self.len)
+    }
+
+    /// The items of places `range`, in order.
+    pub fn iter_in(&self, range: core::ops::Range<usize>) -> Iter<'_, T> {
+        let end = range.end.min(self.len);
+        Iter { held: self, at: range.start.min(end), end }
+    }
+
+    /// The index of the first item for which `pred` is false, `pred` true for a prefix of the items.
+    pub fn partition_point(&self, pred: impl Fn(&T) -> bool) -> usize {
+        let s = self.segments.partition_point(|seg| seg.last().is_some_and(&pred));
+        let Some(seg) = self.segments.get(s) else { return self.len };
+        let (live, before) = match s {
+            0 => (seg.get(self.skip..).unwrap_or_default(), 0),
+            _ => (seg.as_slice(), s * SEGMENT - self.skip),
+        };
+        before + live.partition_point(&pred)
+    }
+
+    pub(crate) fn push(&mut self, t: T) {
+        match self.segments.last_mut() {
+            Some(last) if last.len() < SEGMENT => last.push(t),
+            _ => {
+                let mut seg = Vec::with_capacity(SEGMENT);
+                seg.push(t);
+                self.segments.push(seg);
+            }
+        }
+        self.len += 1;
+    }
+
+    pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        let i = i.checked_add(self.skip).filter(|_| i < self.len)?;
+        self.segments.get_mut(i / SEGMENT)?.get_mut(i % SEGMENT)
+    }
+
+    /// Where an item of key `key` is, or would go to keep the order, as [slice::binary_search_by_key].
+    pub fn binary_search_by_key<K: Ord>(&self, key: &K, f: impl Fn(&T) -> K) -> Result<usize, usize> {
+        let p = self.partition_point(|t| f(t) < *key);
+        match self.get(p) {
+            Some(t) if f(t) == *key => Ok(p),
+            _ => Err(p),
+        }
+    }
+
+    /// Put `t` at place `p`: a push at the end, else O(items), for what comes out of order.
+    pub(crate) fn insert(&mut self, p: usize, t: T) {
+        if p >= self.len {
+            self.push(t);
+            return;
+        }
+        let mut v = std::mem::take(self).into_vec();
+        v.insert(p, t);
+        *self = Held::from(v);
+    }
+
+    /// Keep only the items `keep` is true of: O(items), for salvage.
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        let mut v = std::mem::take(self).into_vec();
+        v.retain(keep);
+        *self = Held::from(v);
+    }
+
+    /// Take the last item off.
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        let t = self.segments.last_mut()?.pop()?;
+        if self.segments.last().is_some_and(Vec::is_empty) {
+            self.segments.pop();
+        }
+        self.len -= 1;
+        if self.len == 0 {
+            *self = Held::default();
+        }
+        Some(t)
+    }
+
+    /// Drop the first `n` items: the segments they fill whole go.
+    pub(crate) fn drop_front(&mut self, n: usize) {
+        if n >= self.len {
+            *self = Held::default();
+            return;
+        }
+        let skip = self.skip + n;
+        self.segments.drain(..skip / SEGMENT);
+        self.skip = skip % SEGMENT;
+        self.len -= n;
+    }
+
+    /// The items as one list, for what changes them in the middle: O(items).
+    pub fn into_vec(self) -> Vec<T> {
+        let skip = self.skip;
+        self.segments.into_iter().flatten().skip(skip).collect()
+    }
+}
+
+impl<T: Clone> Held<T> {
+    /// A copy of the items held, in order.
+    pub fn to_vec(&self) -> Vec<T> {
+        self.iter().cloned().collect()
+    }
+}
+
+/// A list numbered from its first item on, whose first items can be dropped: each item keeps its number, so what
+/// names an item by number never changes when those before it go. For a chain's sources and pieces, a few dozen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Numbered<T> {
+    first: usize,
+    items: Vec<T>,
+}
+
+impl<T> Default for Numbered<T> {
+    fn default() -> Self {
+        Numbered::starting_at(0)
+    }
+}
+
+impl<T> Index<usize> for Numbered<T> {
+    type Output = T;
+
+    fn index(&self, i: usize) -> &T {
+        self.get(i).expect("a number of an item held")
+    }
+}
+
+impl<T> Numbered<T> {
+    /// An empty list whose first item will be number `first`.
+    pub(crate) const fn starting_at(first: usize) -> Self {
+        Numbered { first, items: Vec::new() }
+    }
+
+    /// The number of the first item held: those before it were dropped.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// The number the next item pushed gets.
+    pub fn end(&self) -> usize {
+        self.first + self.items.len()
+    }
+
+    /// How many items are held.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether no item is held.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Item number `i`; None when it was dropped or is past the last.
+    pub fn get(&self, i: usize) -> Option<&T> {
+        self.items.get(i.checked_sub(self.first)?)
+    }
+
+    pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        self.items.get_mut(i.checked_sub(self.first)?)
+    }
+
+    /// The last item and its number.
+    pub fn last(&self) -> Option<(usize, &T)> {
+        Some((self.end().checked_sub(1)?, self.items.last()?))
+    }
+
+    /// The items held, in order.
+    pub fn iter(&self) -> core::slice::Iter<'_, T> {
+        self.items.iter()
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> core::slice::IterMut<'_, T> {
+        self.items.iter_mut()
+    }
+
+    /// The items held with their numbers, in order.
+    pub fn numbered(&self) -> impl DoubleEndedIterator<Item = (usize, &T)> + ExactSizeIterator {
+        let first = self.first;
+        self.items.iter().enumerate().map(move |(i, t)| (first + i, t))
+    }
+
+    /// The items held, as a slice: the first is number [Self::first].
+    pub fn as_slice(&self) -> &[T] {
+        &self.items
+    }
+
+    pub(crate) fn push(&mut self, t: T) {
+        self.items.push(t);
+    }
+
+    /// Drop the items numbered `end` and after.
+    pub(crate) fn truncate(&mut self, end: usize) {
+        self.items.truncate(end.saturating_sub(self.first));
+    }
+
+    /// Drop the items numbered below `first`; a list that held none of them starts at `first` empty.
+    pub(crate) fn drop_before(&mut self, first: usize) {
+        if first <= self.first {
+            return;
+        }
+        let n = first - self.first;
+        self.items.drain(..n.min(self.items.len()));
+        self.first = first;
+    }
+
+    /// The list of `items`, the first numbered `first`.
+    pub(crate) fn from_vec(first: usize, items: Vec<T>) -> Self {
+        Numbered { first, items }
+    }
+}
+
+impl<T: Clone> Numbered<T> {
+    /// A copy of the items held, in order.
+    pub fn to_vec(&self) -> Vec<T> {
+        self.items.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drops, pushes and searches agree with a plain list across segment edges.
+    #[test]
+    fn a_held_list_is_a_list_with_its_front_dropped() {
+        let mut h = Held::default();
+        let mut v: Vec<u64> = Vec::new();
+        let mut next = 0;
+        for (push, drop) in [(3000, 1), (10, 1023), (2048, 1024), (5, 0), (1, 2000), (4000, 4000), (7, 3)] {
+            for _ in 0..push {
+                h.push(next);
+                v.push(next);
+                next += 1;
+            }
+            h.drop_front(drop);
+            v.drain(..drop.min(v.len()));
+            assert_eq!(h.to_vec(), v);
+            assert_eq!(h.len(), v.len());
+            assert_eq!(h.first(), v.first());
+            assert_eq!(h.last(), v.last());
+            assert_eq!(h.iter().rev().copied().collect::<Vec<_>>(), v.iter().rev().copied().collect::<Vec<_>>());
+            for probe in [0, next / 3, next / 2, next.saturating_sub(1), next + 1] {
+                assert_eq!(h.partition_point(|x| *x < probe), v.partition_point(|x| *x < probe), "{probe}");
+            }
+        }
+        assert_eq!(h.pop(), v.pop());
+        assert_eq!(h.clone().into_vec(), v);
+    }
+
+    /// Items keep their numbers when those before them are dropped.
+    #[test]
+    fn a_numbered_list_keeps_numbers_across_drops() {
+        let mut n = Numbered::starting_at(3);
+        for t in [10, 11, 12, 13] {
+            n.push(t);
+        }
+        assert_eq!((n.first(), n.end(), n.get(4), n.get(2)), (3, 7, Some(&11), None));
+        n.drop_before(5);
+        assert_eq!((n.first(), n.end(), n.get(5), n.get(4), n.last()), (5, 7, Some(&12), None, Some((6, &13))));
+        n.drop_before(9);
+        assert!(n.is_empty());
+        assert_eq!((n.first(), n.end()), (9, 9));
+        n.push(20);
+        assert_eq!(n.numbered().collect::<Vec<_>>(), [(9, &20)]);
+        n.truncate(9);
+        assert_eq!(n.end(), 9);
+    }
+}

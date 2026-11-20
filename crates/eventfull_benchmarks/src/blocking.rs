@@ -337,7 +337,7 @@ fn per_item_wait(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for waits in [0usize, 1, 1000] {
         let (_dir, store, mut w) = begin(scratch, RunOptions { sync: SyncPolicy::None, ..live() })?;
         let mut h = w.add_events_track(&events_def(1))?;
-        let (run, track) = (w.dir().id(), h.id());
+        let (run, track) = (w.id(), h.id());
         let mut subs: Vec<_> = (0..waits).map(|_| store.subscribe()).collect();
         let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
         for s in &mut subs {

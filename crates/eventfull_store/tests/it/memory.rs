@@ -1,0 +1,571 @@
+//! A run kept in memory ([RunWriter::create_in_memory]): its pieces stay within its bound, what it drops is counted,
+//! and a reader in the process reads and follows it as it reads a chain of files.
+
+use eventfull_store::{
+    ChainReader, ChunkCache, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ReadMode, Refused, Rescanned,
+    RunOptions, RunWriter, SeriesChain, StoreError, default_codec,
+};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use eventfull_time::{Tick, TickSpan};
+use ww_tape::sink::MemTape;
+use ww_tape::{ByteSource, Element, SyncPolicy};
+
+use crate::common::{self, W};
+use crate::refresh::{assert_same, ms_series, second, warm};
+use crate::series::id;
+
+/// The bound of these tests' runs, the smallest one taken: a piece is cut at an eighth of it.
+const BOUND: u64 = MEMORY_BYTES_MIN;
+
+fn events_track() -> ww_tape::TrackDefOwned {
+    common::track(1, 1, "ev", "a", eventfull_core::EventsDef::INSTANTS)
+}
+
+/// A run in memory of [second]'s four 1 ms series and one events track, all in the one chain.
+fn memory_run() -> W {
+    memory_run_of(BOUND)
+}
+
+/// [memory_run] bounded at `bytes_max`.
+fn memory_run_of(bytes_max: u64) -> W {
+    let mut o = RunOptions::deterministic();
+    o.sync = SyncPolicy::None;
+    let w = RunWriter::create_in_memory(&common::run_record(51), o, MemoryBound { bytes_max }).expect("create");
+    let mut w = W::new(w);
+    w.chain = SeriesChain::Auto;
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    for n in 0..4 {
+        w.add_series_track(&ms_series(n), Tick(0), default_codec(Element::I32)).expect("series");
+    }
+    w.add_events_track(&events_track()).expect("events");
+    w
+}
+
+fn chain(w: &W) -> MemoryChain {
+    w.memory_chain().expect("a run in memory")
+}
+
+/// Whatever how long the run, its pieces hold at most the bound and the piece being written, and every piece is either
+/// held or counted as dropped.
+#[test]
+fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
+    let mut w = memory_run();
+    assert!(w.dir().is_none(), "no folder");
+    let mut largest = 0;
+    let mut s = 0;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces <= 20 {
+        assert!(s < 3000, "{s} seconds and fewer than 21 pieces dropped");
+        second(&mut w, s);
+        s += 1;
+        let held = w.memory_held().expect("in memory").expect("held");
+        let c = chain(&w);
+        let sizes: Vec<u64> = (c.first()..c.count()).map(|i| c.open(i).expect("held").size().expect("size")).collect();
+        largest = largest.max(sizes.iter().copied().max().unwrap_or(0));
+        assert!(held.bytes <= BOUND + largest, "second {s}: {held:?}, pieces up to {largest} bytes");
+        assert_eq!(held.first_piece, held.dropped_pieces, "second {s}: the oldest are dropped, in order");
+        assert_eq!(c.first() as u64, held.first_piece, "second {s}: sources numbered by piece");
+        assert_eq!(held.pieces, sizes.len() as u64, "second {s}: a reader finds every piece held");
+        assert_eq!(held.bytes, sizes.iter().sum::<u64>(), "second {s}");
+    }
+    let held = w.memory_held().expect("in memory").expect("held");
+    assert!(held.dropped_pieces > 20, "{held:?}");
+    assert!(held.dropped_bytes > 20 * BOUND / 16, "{held:?}");
+    assert!(largest <= BOUND / 8 + (64 << 10), "a piece is cut at an eighth of the bound: {largest}");
+    let done = w.finish().expect("finish");
+    assert!(done.dir.is_none());
+    assert!(done.events.iter().all(|p| p.path.is_none()), "pieces in memory have no file");
+}
+
+/// A reader of a run in memory, refreshed each second while the bound drops pieces, reads what a fresh open reads, in
+/// place: the pieces dropped leave its lists, the others keep their numbers.
+#[test]
+fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
+    let mut w = memory_run();
+    second(&mut w, 0);
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut drops = 0;
+    let mut s = 0;
+    while drops <= 5 {
+        assert!(s < 3000, "{s} seconds and {drops} refreshes dropped pieces");
+        s += 1;
+        let dropped = w.memory_held().expect("in memory").expect("held").dropped_pieces;
+        second(&mut w, s);
+        warm(&r);
+        let got = r.refresh().expect("refresh");
+        let now = w.memory_held().expect("in memory").expect("held").dropped_pieces;
+        assert!(!got.reopened, "second {s}: read on in place");
+        drops += usize::from(now != dropped);
+        assert!(got.tracks.contains(&id(&ms_series(0))), "second {s}: {got:?}");
+        assert_eq!(r.pieces().first() as u64, now, "second {s}: pieces numbered by the run's");
+        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        assert_same(&r, &fresh, &format!("second {s}"));
+        let ev = eventfull_store::describe::track_def_id(&events_track());
+        let writer = w.live().snapshot().tracks[&ev].dropped();
+        assert_eq!(r.dropped(ev), fresh.dropped(ev), "second {s}");
+        assert_eq!(
+            r.dropped(ev).map(|d| d.items),
+            writer.map(|d| d.items),
+            "second {s}: the writer drops what the reader does"
+        );
+        if let Some(d) = r.dropped(ev) {
+            let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+            let count = r.event_reads(ev).expect("reads").count(all).expect("count");
+            assert_eq!((count.dropped.clone(), count.lost_at_ends.len()), (Some(d.items), 0), "second {s}: {count:?}");
+        }
+    }
+    w.finish().expect("finish");
+    r.refresh().expect("refresh");
+    assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::piece::CloseReason::Closed });
+    assert_same(&r, &ChainReader::open(chain_of_finished(&r), ReadMode::Prefix).expect("open"), "finished");
+}
+
+/// The chain a reader reads, for a fresh open after its writer ended.
+fn chain_of_finished(r: &ChainReader<MemoryChain>) -> MemoryChain {
+    r.sources().clone()
+}
+
+/// A chain whose first pieces were dropped reads from the first piece held: each track from its first chunk there,
+/// which the writer names ([RunWriter::memory_first_tick]).
+#[test]
+fn a_memory_chain_whose_first_pieces_are_gone_reads() {
+    let mut w = memory_run();
+    let mut seconds = 0;
+    while w.memory_held().expect("in memory").expect("held").first_piece <= 10 {
+        assert!(seconds < 3000, "{seconds} seconds and 10 pieces held");
+        second(&mut w, seconds);
+        seconds += 1;
+    }
+    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    assert!(r.damage().is_empty(), "{:?}", r.damage());
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let items = r.items(ev, None).expect("items");
+    assert_eq!(items.stopped, None);
+    let first = items.items.first().expect("events held").start;
+    assert_eq!(w.memory_first_tick(Some(ev)), Some(first));
+    assert!(first > 0, "the first seconds' events are gone");
+    // five events a second, at 0 to 400 ms: none missing after the first one held
+    let want: Vec<i64> = (0..seconds as i64)
+        .flat_map(|s| (0..5).map(move |k| s * 1_000_000_000 + k * 100_000_000))
+        .filter(|t| *t >= first)
+        .collect();
+    assert_eq!(items.items.iter().map(|i| i.start).collect::<Vec<_>>(), want);
+    let samples = r.samples::<i32>(id(&ms_series(0)), None).expect("samples");
+    let s0 = &samples.runs[0];
+    assert_eq!(
+        s0.values.len() as u64,
+        seconds as u64 * 1000 - s0.first_index,
+        "every sample from the first one held"
+    );
+    assert_eq!(w.memory_first_tick(Some(id(&ms_series(0)))), Some(s0.first_index as i64 * 1_000_000));
+    assert!(w.memory_first_tick(None) <= Some(first));
+}
+
+/// The writer's own live reads read sealed chunks of a run in memory through the chunk cache.
+#[test]
+fn the_live_chunk_cache_reads_a_memory_run() {
+    let mut w = memory_run();
+    for s in 0..3 {
+        second(&mut w, s);
+    }
+    let cache = ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let snapshot = w.live().snapshot();
+    let t = &snapshot.tracks[&ev];
+    assert!(t.sealed.len() >= 3, "sealed chunks");
+    let read = t.items(None, &cache).expect("items");
+    assert_eq!(read.stopped, None);
+    let starts: Vec<i64> = read.items.iter().map(|i| i.start).collect();
+    let want: Vec<i64> = (0..3).flat_map(|s| (0..5).map(move |k| s * 1_000_000_000 + k * 100_000_000)).collect();
+    assert_eq!(starts, want);
+    assert!(cache.bytes() > 0, "the chunks are in the cache");
+}
+
+/// A run in memory has no backfill run and no chain of its own: a late item and an own chain are refused.
+#[test]
+fn a_memory_run_refuses_late_items_and_chains_of_their_own() {
+    let mut w = memory_run();
+    w.chain = SeriesChain::Own;
+    assert!(matches!(
+        w.add_series_track(&ms_series(9), Tick(0), default_codec(Element::I32)),
+        Err(StoreError::Refused(Refused::OwnChainsMax { max: 0 }))
+    ));
+    let mut o = RunOptions::deterministic();
+    o.window = 0;
+    let mut w = W::new(RunWriter::create_in_memory(&common::run_record(52), o, MemoryBound::default()).expect("create"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&events_track()).expect("events");
+    w.push(1, Tick(10), Tick(10), 0, b"a").expect("push");
+    assert!(matches!(w.push(1, Tick(5), Tick(5), 0, b"late"), Err(StoreError::Refused(Refused::LateInMemory))));
+    w.push(1, Tick(10), Tick(10), 0, b"b").expect("an equal start is not late");
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let t = &w.live().snapshot().tracks[&ev];
+    assert_eq!(
+        (t.late_items(), t.refused_late_items()),
+        (0, 1),
+        "a refused item is not one that went to a backfill run"
+    );
+    let done = w.finish().expect("finish");
+    assert!(done.late_items.is_empty() && done.backfill.is_none());
+    assert_eq!(done.refused_late_items.get(&ev), Some(&1));
+}
+
+/// Once the bound drops pieces, the writer's live lists name no chunk of them: a snapshot taken after reads every
+/// sealed item still held, and a read through a snapshot taken before, of a chunk no cache holds, answers that it is no
+/// longer held.
+#[test]
+fn the_live_lists_drop_the_chunks_of_dropped_pieces() {
+    let mut w = memory_run();
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    second(&mut w, 0);
+    let before = w.live().snapshot();
+    let mut s = 1;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces < 3 {
+        second(&mut w, s);
+        s += 1;
+    }
+    let first = w.memory_held().expect("in memory").expect("held").first_piece;
+    let after = w.live().snapshot();
+    let t = &after.tracks[&ev];
+    assert!(t.sealed.iter().all(|c| c.piece.seq >= first), "no chunk of a dropped piece is named");
+    let cache = ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let read = t.items(None, &cache).expect("items");
+    assert_eq!(read.stopped, None);
+    let starts: Vec<i64> = read.items.iter().map(|i| i.start).collect();
+    let held_from = w.memory_first_tick(Some(ev)).expect("events held");
+    let want: Vec<i64> = (0..s as i64)
+        .flat_map(|s| (0..5).map(move |k| s * 1_000_000_000 + k * 100_000_000))
+        .filter(|t| *t >= held_from)
+        .collect();
+    assert_eq!(starts, want);
+    let old = before.tracks[&ev].items(None, &ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX)));
+    assert!(matches!(old, Err(StoreError::NoLongerHeld { piece: 0 })), "{old:?}");
+}
+
+/// A piece in memory whose reads are counted.
+struct CountedTape {
+    tape: Arc<MemTape>,
+    bytes: Arc<AtomicU64>,
+}
+
+impl ByteSource for CountedTape {
+    type Error = <MemoryChain as PieceSources>::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        self.tape.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        self.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        self.tape.read_at(offset, buf)
+    }
+}
+
+/// A run's pieces in memory whose reads are counted.
+#[derive(Clone)]
+struct Counted {
+    chain: MemoryChain,
+    bytes: Arc<AtomicU64>,
+}
+
+impl PieceSources for Counted {
+    type Error = <MemoryChain as PieceSources>::Error;
+    type Source = CountedTape;
+
+    fn count(&self) -> usize {
+        self.chain.count()
+    }
+
+    fn first(&self) -> usize {
+        self.chain.first()
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<CountedTape>, StoreError> {
+        Ok(Arc::new(CountedTape { tape: self.chain.open(i)?, bytes: Arc::clone(&self.bytes) }))
+    }
+
+    fn in_memory(&self) -> bool {
+        true
+    }
+
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        self.chain.rescan()
+    }
+}
+
+/// What the refreshes of a reader of a run in memory bounded at `bytes_max` cost, one after each second while its
+/// bound drops pieces: the most allocations, bytes allocated and bytes read of a refresh that dropped pieces, and of
+/// one that didn't but started a new piece.
+fn drop_work(bytes_max: u64) -> ([u64; 3], [u64; 3]) {
+    let mut w = memory_run_of(bytes_max);
+    second(&mut w, 0);
+    let bytes = Arc::new(AtomicU64::new(0));
+    let mut r = ChainReader::open(Counted { chain: chain(&w), bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
+    let (mut drops, mut cuts) = ([0; 3], [0; 3]);
+    let (mut dropping, mut cutting) = (0, 0);
+    let mut s = 1;
+    while dropping < 12 {
+        let before = w.memory_held().expect("in memory").expect("held");
+        second(&mut w, s);
+        s += 1;
+        warm(&r);
+        let now = w.memory_held().expect("in memory").expect("held");
+        bytes.store(0, Ordering::Relaxed);
+        let (n0, b0) = crate::alloc::counts();
+        let got = r.refresh().expect("refresh");
+        let (n1, b1) = crate::alloc::counts();
+        assert!(!got.reopened, "second {s}: read on in place");
+        let step = [n1 - n0, b1 - b0, bytes.load(Ordering::Relaxed)];
+        let most = match (
+            now.dropped_pieces != before.dropped_pieces,
+            now.first_piece + now.pieces != before.first_piece + before.pieces,
+        ) {
+            (true, _) => {
+                dropping += 1;
+                &mut drops
+            }
+            (false, true) => {
+                cutting += 1;
+                &mut cuts
+            }
+            (false, false) => continue,
+        };
+        for (m, v) in most.iter_mut().zip(step) {
+            *m = (*m).max(v);
+        }
+    }
+    assert!(cutting >= 4, "{cutting} pieces started before the bound dropped any");
+    (drops, cuts)
+}
+
+/// A refresh that drops pieces does the work of one that starts a piece: no more allocations, bytes allocated or bytes
+/// read beyond a quarter. With eight times the bound, so eight times the chunks held, the same allocations and bytes
+/// allocated; reading the chain again would read every piece held.
+#[test]
+fn a_refresh_that_drops_pieces_costs_what_a_cut_costs_whatever_the_bound() {
+    let small = drop_work(BOUND);
+    let big = drop_work(8 * BOUND);
+    for (i, what) in ["allocations", "bytes allocated", "bytes read"].iter().enumerate() {
+        for (bound, (drops, cuts)) in [(BOUND, small), (8 * BOUND, big)] {
+            let (d, c) = (drops[i], cuts[i]);
+            assert!(d <= c + c / 4, "{what}, bound {bound}: {d} at a drop, {c} at a cut");
+        }
+    }
+    for (i, what) in ["allocations", "bytes allocated"].iter().enumerate() {
+        let (d, big) = (small.0[i], big.0[i]);
+        assert!(big <= d + d / 4, "{what}: {big} at a drop with 8 times the bound, {d} with the bound");
+    }
+}
+
+/// A track quiet since its first items, all dropped with their piece, keeps its count: its next item takes the ordinal
+/// after them, and its snapshot names what was dropped.
+#[test]
+fn a_track_wholly_dropped_keeps_its_count() {
+    let mut w = memory_run();
+    w.add_events_track(&common::track(2, 1, "quiet", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("events");
+    let quiet = eventfull_store::describe::track_def_id(&common::track(2, 1, "quiet", "a", eventfull_core::EventsDef::INSTANTS));
+    for k in 0..15 {
+        w.push(2, Tick(k), Tick(k), 0, b"q").expect("push");
+    }
+    let mut s = 0;
+    while !w.live().snapshot().tracks[&quiet].sealed.is_empty() || s == 0 {
+        assert!(
+            s < 3000,
+            "{s} seconds and the quiet track's chunks still held: {:?} {:?}",
+            w.live().snapshot().tracks[&quiet].sealed.iter().map(|c| c.piece.seq).collect::<Vec<_>>(),
+            w.memory_held()
+        );
+        second(&mut w, s);
+        s += 1;
+    }
+    let t = &w.live().snapshot().tracks[&quiet];
+    assert_eq!(t.len(), 15);
+    assert_eq!(t.dropped(), Some(Dropped { items: 0..15, first_tick_held: None }));
+    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's");
+    assert_eq!(r.dropped(quiet), t.dropped(), "the reader names what the writer dropped");
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let count = r.event_reads(quiet).expect("reads").count(all).expect("count");
+    assert_eq!(
+        (count.items, count.dropped.clone(), count.lost_at_ends.clone()),
+        (0, Some(0..15), Vec::new()),
+        "{count:?}"
+    );
+    let t0 = s as i64 * 1_000_000_000;
+    w.push(2, Tick(t0), Tick(t0), 0, b"q").expect("push");
+    let t = &w.live().snapshot().tracks[&quiet];
+    assert_eq!(t.dropped(), Some(Dropped { items: 0..15, first_tick_held: Some(t0) }));
+    let cache = ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let read = t.items(None, &cache).expect("items");
+    assert_eq!(read.items.iter().map(|i| (i.ordinal, i.start)).collect::<Vec<_>>(), [(15, t0)]);
+    w.seal_all().expect("seal");
+    let t = &w.live().snapshot().tracks[&quiet];
+    assert_eq!(t.sealed_items(), 16);
+    assert_eq!(t.items(None, &cache).expect("items").items.first().map(|i| i.ordinal), Some(15));
+}
+
+/// A chunk cache read from while the bound drops pieces lets go of their chunks: it ends holding what a cache that
+/// read only the chunks still held holds.
+#[test]
+fn the_chunk_cache_lets_go_of_dropped_pieces() {
+    let mut w = memory_run();
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let cache = ChunkCache::new(64 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let mut s = 0;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces < 5 {
+        assert!(s < 3000, "{s} seconds and fewer than 5 pieces dropped");
+        second(&mut w, s);
+        s += 1;
+        w.live().snapshot().tracks[&ev].items(None, &cache).expect("items");
+    }
+    let fresh = ChunkCache::new(64 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    w.live().snapshot().tracks[&ev].items(None, &fresh).expect("items");
+    assert!(fresh.bytes() > 0);
+    assert_eq!(cache.bytes(), fresh.bytes());
+}
+
+/// A piece in memory whose read number `fail_at` of all fails, once.
+struct FailingTape {
+    tape: Arc<MemTape>,
+    reads: Arc<AtomicU64>,
+    fail_at: Arc<AtomicU64>,
+}
+
+impl ByteSource for FailingTape {
+    type Error = <MemoryChain as PieceSources>::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        self.tape.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        if self.reads.fetch_add(1, Ordering::Relaxed) == self.fail_at.load(Ordering::Relaxed) {
+            return Err(ww_tape::sink::MemError::OutOfRange);
+        }
+        self.tape.read_at(offset, buf)
+    }
+}
+
+/// A run's pieces in memory, one of whose reads fails ([FailingTape]).
+#[derive(Clone)]
+struct Failing {
+    chain: MemoryChain,
+    reads: Arc<AtomicU64>,
+    fail_at: Arc<AtomicU64>,
+}
+
+impl PieceSources for Failing {
+    type Error = <MemoryChain as PieceSources>::Error;
+    type Source = FailingTape;
+
+    fn count(&self) -> usize {
+        self.chain.count()
+    }
+
+    fn first(&self) -> usize {
+        self.chain.first()
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<FailingTape>, StoreError> {
+        let (reads, fail_at) = (Arc::clone(&self.reads), Arc::clone(&self.fail_at));
+        Ok(Arc::new(FailingTape { tape: self.chain.open(i)?, reads, fail_at }))
+    }
+
+    fn in_memory(&self) -> bool {
+        true
+    }
+
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        self.chain.rescan()
+    }
+}
+
+/// A refresh one of whose reads fails returns the error and leaves its reader as it was, or reads past it; either
+/// way the next refresh reads what a fresh open reads, across cuts and drops (review probe T8).
+#[test]
+fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
+    let mut w = memory_run();
+    second(&mut w, 0);
+    let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+    let sources = Failing {
+        chain: chain(&w),
+        reads: Arc::clone(&reads),
+        fail_at: Arc::clone(&fail_at),
+    };
+    let mut r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
+    let (mut failed, mut s) = (0, 1);
+    for k in 0..90 {
+        for _ in 0..3 {
+            second(&mut w, s);
+            s += 1;
+        }
+        reads.store(0, Ordering::Relaxed);
+        fail_at.store(k % 30, Ordering::Relaxed);
+        let got = r.refresh();
+        fail_at.store(u64::MAX, Ordering::Relaxed);
+        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        match got {
+            Ok(got) => {
+                assert!(!got.reopened, "case {k}");
+                assert_same(&r, &fresh, &format!("case {k}: a refresh that returned"));
+            }
+            Err(_) => failed += 1,
+        }
+        let got = r.refresh().expect("refresh");
+        assert!(!got.reopened, "case {k}");
+        assert_same(&r, &fresh, &format!("case {k}: the refresh after"));
+    }
+    assert!(w.memory_held().expect("in memory").expect("held").dropped_pieces > 5);
+    assert!(failed > 10, "{failed} refreshes failed");
+}
+
+/// A reader not refreshed while the bound dropped every piece it read drops them all in place and reads the pieces
+/// held, as a fresh open does.
+#[test]
+fn a_reader_behind_its_whole_chain_drops_it_in_place() {
+    let mut w = memory_run();
+    second(&mut w, 0);
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let read = r.pieces().end() as u64;
+    let mut s = 1;
+    while w.memory_held().expect("in memory").expect("held").first_piece <= read + 2 {
+        assert!(s < 3000, "{s} seconds and the pieces read still held");
+        second(&mut w, s);
+        s += 1;
+    }
+    let got = r.refresh().expect("refresh");
+    assert!(!got.reopened, "{got:?}");
+    assert_same(&r, &ChainReader::open(chain(&w), ReadMode::Prefix).expect("open"), "behind");
+}
+
+/// A state track's puts in the pieces dropped leave a reader's records with them, as a fresh open finds none of them
+/// (review mutant M7).
+#[test]
+fn the_records_of_dropped_pieces_go_with_them() {
+    let mut w = memory_run();
+    w.add_events_track(&common::state_track()).expect("state");
+    second(&mut w, 0);
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let (mut drops, mut s) = (0, 1);
+    while drops < 4 {
+        assert!(s < 3000, "{s} seconds and {drops} refreshes dropped pieces");
+        let before = w.memory_held().expect("in memory").expect("held").dropped_pieces;
+        let t = s as i64 * 1_000_000_000;
+        w.push(2, Tick(t), Tick(t), 0, &t.to_le_bytes()).expect("put");
+        second(&mut w, s);
+        s += 1;
+        let got = r.refresh().expect("refresh");
+        assert!(!got.reopened, "second {s}");
+        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        assert_same(&r, &fresh, &format!("second {s}"));
+        assert_eq!(r.records(2), fresh.records(2), "second {s}");
+        let t = Tick(s as i64 * 1_000_000_000);
+        assert_eq!(
+            r.state_at(common::state_id(), t).expect("state"),
+            fresh.state_at(common::state_id(), t).expect("state")
+        );
+        drops += usize::from(w.memory_held().expect("in memory").expect("held").dropped_pieces != before);
+    }
+}

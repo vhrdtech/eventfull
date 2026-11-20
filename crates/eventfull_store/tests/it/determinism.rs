@@ -27,8 +27,8 @@ fn the_same_input_writes_the_same_bytes() {
     options.cut.chunks = 7;
     let (done_a, _) = common::write(a.path(), 4000, 5, options.clone());
     let (done_b, _) = common::write(b.path(), 4000, 5, options);
-    assert_eq!(done_a.dir.id(), done_b.dir.id());
-    assert_eq!(done_a.dir.id().nonce, 0);
+    assert_eq!(done_a.id, done_b.id);
+    assert_eq!(done_a.id.nonce, 0);
     assert!(done_a.events.len() > 3, "several pieces");
     let (fa, fb) = (files(a.path()), files(b.path()));
     assert_ne!(fa, [] as [(std::string::String, std::vec::Vec<u8>); 0]);
@@ -44,8 +44,8 @@ fn a_live_writer_makes_its_own_id() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let (done_a, _) = common::write(a.path(), 10, 5, eventfull_store::RunOptions::live());
     let (done_b, _) = common::write(b.path(), 10, 5, eventfull_store::RunOptions::live());
-    assert_eq!(done_a.dir.id().record, done_b.dir.id().record);
-    assert_ne!(done_a.dir.id().nonce, done_b.dir.id().nonce);
+    assert_eq!(done_a.id.record, done_b.id.record);
+    assert_ne!(done_a.id.nonce, done_b.id.nonce);
 }
 
 /// Three tracks written from three threads that take turns, a batch each: the order of the calls fixes the bytes,

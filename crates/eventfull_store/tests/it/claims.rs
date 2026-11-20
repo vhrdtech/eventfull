@@ -20,7 +20,7 @@ fn write(store: &Store, run: &RunRecordOwned) -> RunId {
     for i in 0..4i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let id = w.dir().id();
+    let id = w.id();
     w.finish().expect("finish");
     id
 }
@@ -104,14 +104,14 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
     for i in 0..64 {
         src.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
-    let source = src.dir().id();
+    let source = src.id();
     let s = (&src, source);
     let kept = reader(&store, (2, vec![]), s, true, Some(lineage_on()));
     let off = reader(&store, (3, vec![]), s, true, None);
     let declared = reader(&store, (4, vec![rx()]), s, false, Some(lineage_on()));
     let both = reader(&store, (5, vec![rx()]), s, true, Some(lineage_on()));
     let open = reader(&store, (6, vec![]), s, true, Some(lineage_on()));
-    let ids_of = |ws: &[&common::W<eventfull_store::StoreWriter>]| ids(ws.iter().map(|w| w.dir().id()).collect());
+    let ids_of = |ws: &[&common::W<eventfull_store::StoreWriter>]| ids(ws.iter().map(|w| w.id()).collect());
     let want = ReadBy {
         runs: ids_of(&[&kept, &off, &both, &open]),
         ambiguous: vec![],
@@ -119,10 +119,7 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
     };
     assert_eq!(store.read_by(source, track_id()).expect("read by"), want, "runs begun here, one still open");
     assert_eq!(store.read_by(source, identity("b").id()).expect("read by"), ReadBy::default());
-    let all: Vec<RunId> = [kept, off, declared, both, open]
-        .into_iter()
-        .map(|w| w.finish().expect("finish").dir.id())
-        .collect();
+    let all: Vec<RunId> = [kept, off, declared, both, open].into_iter().map(|w| w.finish().expect("finish").id).collect();
     src.finish().expect("finish");
     store.close().expect("close");
     let naive: Vec<RunId> = all

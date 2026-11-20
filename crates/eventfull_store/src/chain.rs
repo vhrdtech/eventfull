@@ -5,19 +5,23 @@
 //! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes, abort reason)
 //! in each of its pieces, so each piece reads alone.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
 use ww_tape::piece::ChainEnd;
+use ww_tape::sink::{MemError, MemTapes};
 use ww_tape::{
-    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, HEAD_ENTRIES, Layout, PieceChain, WriterOptions,
+    ByteSource, ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, HEAD_ENTRIES, Layout, PieceChain,
+    WriterOptions,
 };
-use ww_tape_fs::Files;
 
 use crate::describe::{DescribeState, Scope};
-use crate::error::StoreError;
-use crate::sink::{Out, Sinks};
+use crate::error::{Refused, StoreError};
+use crate::live::LiveRun;
+use crate::sink::{Out, RunTapes, SinkError, Sinks};
 use crate::write::RunOptions;
 
 /// Puts beside a sync and a record's definitions that [Chain::cut_due] leaves room for: a state item, an abort reason.
@@ -27,7 +31,7 @@ const PUTS_MARGIN: usize = 4;
 pub(crate) struct Chain {
     pub(crate) scope: Scope,
     /// None once the chain ended
-    pieces: Option<PieceChain<Files>>,
+    pieces: Option<PieceChain<RunTapes>>,
     /// The definitions of the run this chain's files need, given with every write
     defs: Definitions,
     /// Definitions an epoch clock waits with for its link, in the order taken
@@ -40,12 +44,138 @@ pub(crate) struct Chain {
     items: Vec<Vec<u8>>,
     /// Most state entries a piece lists ([ww_tape::IndexPolicy::state_entries_max])
     state_entries_max: usize,
+    /// The bound of a chain in memory, None for files
+    ring: Option<Ring>,
+}
+
+/// The bound of a run kept in memory ([RunWriter::create_in_memory](crate::RunWriter::create_in_memory)).
+///
+/// It bounds the bytes of the run's pieces: past it at a cut, the oldest pieces are dropped, and held bytes stay at
+/// most the bound plus the piece being written. A piece is cut at [RunOptions::cut](crate::RunOptions::cut) bytes,
+/// an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least. What the writer and each reader in the
+/// process keep per chunk, block, record or piece (verdict cells, group sums, chunk lists, directories, caches) goes
+/// when its piece is dropped, so the process's memory stops growing once the bound is first reached, but for the
+/// entry ww_tape keeps for each piece ever cut (CORE-99). The bound does not cover what stays per track or per
+/// definition, the caches' own bounds ([ChunkCache](crate::ChunkCache),
+/// [SERIES_BLOCKS_KEPT](crate::SERIES_BLOCKS_KEPT)) filled with pieces held, the open chunks, live snapshots a
+/// caller keeps (each holds what it names), nor the pieces a reader not refreshed since a drop still holds: a
+/// [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryBound {
+    /// Bytes the run's pieces may hold, at least [MEMORY_BYTES_MIN].
+    pub bytes_max: u64,
+}
+
+/// Default of [MemoryBound::bytes_max]: 32 MiB.
+pub const MEMORY_BYTES_DEFAULT: u64 = 32 << 20;
+
+/// Least [MemoryBound::bytes_max]: 1 MiB, eight pieces of 128 KiB, each more than a piece's head and definitions.
+pub const MEMORY_BYTES_MIN: u64 = 1 << 20;
+
+/// Most bytes a piece of a run kept in memory is cut at: 1 MiB, so a drop lets go of a bounded part of the run
+/// whatever its bound.
+pub const MEMORY_PIECE_BYTES_MAX: u64 = 1 << 20;
+
+impl Default for MemoryBound {
+    fn default() -> Self {
+        MemoryBound { bytes_max: MEMORY_BYTES_DEFAULT }
+    }
+}
+
+/// What a run kept in memory holds now and what its bound dropped ([RunWriter::memory_held](crate::RunWriter::memory_held)).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryHeld {
+    /// Bytes of the pieces held, the one being written too.
+    pub bytes: u64,
+    /// Pieces held.
+    pub pieces: u64,
+    /// The seq of the oldest piece held: pieces before it were dropped.
+    pub first_piece: u64,
+    /// Pieces dropped, oldest first, since the run started.
+    pub dropped_pieces: u64,
+    /// Bytes of the pieces dropped.
+    pub dropped_bytes: u64,
+}
+
+/// The pieces of a chain in memory, its oldest dropped at a cut while they hold more than the bound.
+pub(crate) struct Ring {
+    tapes: MemTapes,
+    bytes_max: u64,
+    dropped_pieces: u64,
+    dropped_bytes: u64,
+    /// For each piece held, oldest first: its seq and the first tick of each track with a chunk in it, by track id
+    firsts: VecDeque<(u64, BTreeMap<u64, i64>)>,
+    /// What readers in the writer's process see of the run: its tracks drop the chunks of the pieces dropped
+    live: Arc<LiveRun>,
+}
+
+fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
+    move |e| StoreError::Write(ww_tape::WriteError::Sink { what, error: SinkError::Memory(e) })
+}
+
+impl Ring {
+    /// Drop the oldest finished pieces while the pieces hold more than the bound; the one being written stays.
+    fn trim(&mut self) -> Result<(), StoreError> {
+        let keys = self.tapes.keys().map_err(mem_err("listing the pieces"))?;
+        let mut sizes = Vec::with_capacity(keys.len());
+        for k in &keys {
+            let tape = self.tapes.get(k).map_err(mem_err("listing the pieces"))?;
+            sizes.push(tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?);
+        }
+        let mut held: u64 = sizes.iter().sum();
+        let mut first = None;
+        for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
+            if held <= self.bytes_max {
+                break;
+            }
+            if self.tapes.remove(k).map_err(mem_err("dropping a piece"))? {
+                held -= size;
+                self.dropped_pieces += 1;
+                self.dropped_bytes += size;
+                first = Some(k + 1);
+            }
+            while self.firsts.front().is_some_and(|(seq, _)| seq <= k) {
+                self.firsts.pop_front();
+            }
+        }
+        if let Some(first) = first {
+            self.live.drop_pieces_before(first);
+        }
+        Ok(())
+    }
+
+    fn held(&self) -> Result<MemoryHeld, StoreError> {
+        let keys = self.tapes.keys().map_err(mem_err("listing the pieces"))?;
+        let mut bytes = 0;
+        for k in &keys {
+            let tape = self.tapes.get(k).map_err(mem_err("listing the pieces"))?;
+            bytes += tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?;
+        }
+        Ok(MemoryHeld {
+            bytes,
+            pieces: keys.len() as u64,
+            first_piece: keys.first().copied().unwrap_or(0),
+            dropped_pieces: self.dropped_pieces,
+            dropped_bytes: self.dropped_bytes,
+        })
+    }
+
+    /// The first tick of track `id` in the pieces held; None when none holds a chunk of it.
+    fn first_tick(&self, id: u64) -> Option<i64> {
+        self.firsts.iter().find_map(|(_, f)| f.get(&id).copied())
+    }
+
+    /// The first tick of any track in the pieces held.
+    fn first_tick_any(&self) -> Option<i64> {
+        self.firsts.iter().find_map(|(_, f)| f.values().min().copied())
+    }
 }
 
 /// A finished piece of a run's chain: its file and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedPiece {
-    pub path: PathBuf,
+    /// Its file; None for a piece in memory.
+    pub path: Option<PathBuf>,
     pub piece: Closed,
 }
 
@@ -72,7 +202,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
 }
 
 impl Chain {
-    fn with(scope: Scope, pieces: Option<PieceChain<Files>>, options: &RunOptions) -> Self {
+    fn with(scope: Scope, pieces: Option<PieceChain<RunTapes>>, options: &RunOptions) -> Self {
         Self {
             scope,
             pieces,
@@ -82,6 +212,7 @@ impl Chain {
             items_in: None,
             items: Vec::new(),
             state_entries_max: options.index.state_entries_max,
+            ring: None,
         }
     }
 
@@ -99,6 +230,56 @@ impl Chain {
         crate::sink::create_dir(dir)?;
         let pieces = PieceChain::create_on(sinks.at(dir), id.to_tape(), number, &[], chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
+    }
+
+    /// Start chain `number` of run `id` in memory, its pieces cut as [MemoryBound] says and its oldest
+    /// dropped past it, and with them their chunks from the lists of `live`; the pieces are kept in `tapes`.
+    pub(crate) fn create_in_memory(
+        (tapes, bound, live): (MemTapes, MemoryBound, Arc<LiveRun>),
+        (scope, producer): (Scope, &str),
+        id: RunId,
+        number: u64,
+        options: &RunOptions,
+    ) -> Result<Self, StoreError> {
+        let mut chain_options = chain_options(scope, options, producer);
+        if bound.bytes_max < MEMORY_BYTES_MIN {
+            return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
+        }
+        let cut = chain_options.cut.bytes;
+        let most = (bound.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX);
+        // a cut of 0 is no cut by bytes
+        chain_options.cut.bytes = if cut == 0 { most } else { cut.min(most) };
+        let pieces = PieceChain::create_on(RunTapes::Memory(tapes.clone()), id.to_tape(), number, &[], chain_options)?;
+        let mut chain = Self::with(scope, Some(pieces), options);
+        chain.ring = Some(Ring {
+            tapes,
+            bytes_max: bound.bytes_max,
+            dropped_pieces: 0,
+            dropped_bytes: 0,
+            firsts: VecDeque::from([(0, BTreeMap::new())]),
+            live,
+        });
+        Ok(chain)
+    }
+
+    /// What the chain holds in memory and what its bound dropped; None for files.
+    pub(crate) fn memory_held(&self) -> Option<Result<MemoryHeld, StoreError>> {
+        self.ring.as_ref().map(Ring::held)
+    }
+
+    /// The pieces of a chain in memory; None for files.
+    pub(crate) fn memory_tapes(&self) -> Option<&MemTapes> {
+        self.ring.as_ref().map(|r| &r.tapes)
+    }
+
+    /// The first tick of track `id` in the pieces a chain in memory holds, or of any track for None; None for files
+    /// and when no piece holds a chunk.
+    pub(crate) fn memory_first_tick(&self, id: Option<u64>) -> Option<i64> {
+        let ring = self.ring.as_ref()?;
+        match id {
+            Some(id) => ring.first_tick(id),
+            None => ring.first_tick_any(),
+        }
     }
 
     /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]); it takes the
@@ -130,6 +311,7 @@ impl Chain {
             items_in: None,
             items: Vec::new(),
             state_entries_max: 0,
+            ring: None,
         }
     }
 
@@ -138,14 +320,15 @@ impl Chain {
         self.pieces.is_none()
     }
 
-    fn pieces(&mut self) -> Result<&mut PieceChain<Files>, StoreError> {
+    fn pieces(&mut self) -> Result<&mut PieceChain<RunTapes>, StoreError> {
         self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))
     }
 
     /// The piece being written, with the definitions the chain holds.
     pub(crate) fn out(&mut self) -> Result<Out<'_>, StoreError> {
         let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
-        Ok(Out { w, defs: &self.defs })
+        let firsts = self.ring.as_mut().and_then(|r| r.firsts.back_mut()).map(|(_, f)| f);
+        Ok(Out { w, defs: &self.defs, firsts })
     }
 
     /// Sequence number of the piece being written.
@@ -182,6 +365,11 @@ impl Chain {
         self.pieces()?.cut_now()?;
         self.items.clear();
         self.items_in = None;
+        let seq = self.seq();
+        if let Some(ring) = self.ring.as_mut() {
+            ring.firsts.push_back((seq, BTreeMap::new()));
+            ring.trim()?;
+        }
         Ok(())
     }
 

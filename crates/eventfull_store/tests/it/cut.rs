@@ -66,7 +66,7 @@ fn a_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written) = common::write(root.path(), 60, 31, options());
     assert_eq!(done.events.len(), 1);
-    let bytes = std::fs::read(&done.events[0].path).expect("read");
+    let bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let mut found = 0;
     assert_eq!(read(&bytes, &written, &mut found), written.iter().map(|w| w.items.clone()).collect::<Vec<_>>());
@@ -86,9 +86,11 @@ fn the_last_piece_of_a_chain_cut_at_every_byte() {
     assert!(done.events.len() >= 2, "{} pieces", done.events.len());
     let mut chain = Vec::new();
     for f in &done.events {
-        chain.extend(std::fs::read(&f.path).expect("read"));
+        chain.extend(std::fs::read(f.path.as_ref().expect("a file")).expect("read"));
     }
-    let last_len = std::fs::metadata(&done.events[done.events.len() - 1].path).expect("stat").len() as usize;
+    let last_len = std::fs::metadata(done.events[done.events.len() - 1].path.as_ref().expect("a file"))
+        .expect("stat")
+        .len() as usize;
     let base = chain.len() - last_len;
     let full = ChainReader::from_bytes(vec![chain.clone()], ReadMode::Prefix).expect("open");
     for len in 0..last_len {
@@ -116,7 +118,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let done = w.finish().expect("finish");
     let pieces = &done.series[&id(&def)];
     assert_eq!(pieces.len(), 1);
-    let bytes = std::fs::read(&pieces[0].path).expect("read");
+    let bytes = std::fs::read(pieces[0].path.as_ref().expect("a file")).expect("read");
     let full = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
     let chunks = full.chunks(id(&def)).to_vec();
     assert!(chunks.len() > 5, "{} chunks", chunks.len());
@@ -155,7 +157,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let done = w.finish().expect("finish");
     let files = &done.series[&id(&def)];
     assert!(files.len() >= 2, "{} pieces", files.len());
-    let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(&f.path).expect("read")).collect();
+    let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();
     let last = pieces.pop().expect("a last piece");
     let source = pieces.len();
     let full = ChainReader::from_bytes([pieces.clone(), vec![last.clone()]].concat(), ReadMode::Prefix).expect("open");

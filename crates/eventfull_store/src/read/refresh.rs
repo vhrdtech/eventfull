@@ -11,7 +11,12 @@
 //! What a refresh can't extend in place, it reads again whole, as [ChainReader::open] would, and says so
 //! ([Refreshed::reopened]): a [ReadMode::Salvage] reader always; a source gone; a chain whose pieces no longer link
 //! up in the order read; a block the walk can't place (a replaced copy, a piece head inside the piece); a bad block
-//! in a piece that has since finished or been followed by another one; a chunk older than the newest of its track.
+//! in a piece that has since finished or been followed by another one; a chunk older than the newest of its track;
+//! a source cut back below what was read.
+//!
+//! A refresh takes what it found only at its end: one that fails returns the error and leaves the reader as it was,
+//! and the next refresh reads the same bytes again. The pieces a chain kept in memory dropped are let go first, in
+//! place, also when a reader fell behind its whole chain ([ChainReader::refresh]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,6 +25,7 @@ use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
 use ww_tape::{Block, BlockKind, ByteSource, Cut, FileBlocks, FileError, TapeReader};
 
+use super::held::Held;
 use super::{ChainReader, ChunkRef, LeafNode, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
 use crate::describe::track_def_id;
 use crate::error::StoreError;
@@ -59,6 +65,26 @@ pub(super) struct Added {
     pub summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
 }
 
+/// What a refresh changes before it takes what it found, kept to put back when it fails.
+pub(super) struct Saved {
+    walk: Option<Walk>,
+    /// The walked piece's source: its pieces and length
+    walked: Option<(usize, Vec<ww_tape::PieceInfo>, Option<u64>)>,
+    infos_end: usize,
+    lens_end: usize,
+    pieces_end: usize,
+    marks_end: usize,
+    /// Kept when the refresh links the chain again
+    report: Option<ww_tape::piece::ChainReport>,
+    described: super::Described,
+    definitions: Option<Vec<Vec<u8>>>,
+    /// Records found of each track, and live log changes ([ChainReader::record_counts])
+    counts: (BTreeMap<u32, usize>, BTreeMap<u32, u64>),
+    log: crate::livelog::LogReader,
+    damage_len: usize,
+    lost_states: super::LostStates,
+}
+
 /// How a walk of the piece being written ended.
 enum Walked {
     /// At the end of its bytes now, or before a block that doesn't read whole (`bad` when the block's bytes are all
@@ -77,8 +103,7 @@ impl<P: PieceSources> ChainReader<P> {
         if self.mode != ReadMode::Prefix || !indexed {
             return None;
         }
-        let pos = self.pieces.len().checked_sub(1)?;
-        let at = self.pieces.get(pos)?;
+        let (pos, at) = self.pieces.last()?;
         let infos = self.infos.get(at.source)?;
         let info = infos.get(at.piece)?;
         (at.piece + 1 == infos.len() && info.tail.is_none()).then_some(Walk { pos, at: info.end })
@@ -96,11 +121,13 @@ impl<P: PieceSources> ChainReader<P> {
             log: &mut self.log,
             damage: &mut self.damage,
             lost_states: &mut self.lost_states,
+            known: &self.definitions,
         };
         let chunks = &mut added.chunks;
         super::index_piece(&*src, at.source, info, found, into, |e| {
             chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, e))
         })?;
+        self.definitions.clone_from(&found.definitions);
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
             added.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
@@ -112,43 +139,139 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// Read what was added to the chain since it was opened or last refreshed, keeping what was read before: the new
     /// blocks of the piece being written, pieces renamed once finished, new pieces. The result is what a fresh
     /// [Self::open] of the same bytes reads; the cost is that of the bytes added, whatever the run holds before them.
-    /// See the [module docs](self) for when it reads the chain again whole instead.
+    /// It reads the chain again whole instead, and says so ([Refreshed::reopened]), when it can't go on in place: a
+    /// [ReadMode::Salvage] reader, a source gone or cut back, pieces no longer linking up, a block it can't place.
+    ///
+    /// A refresh takes what it found only at its end: one that returns an error leaves the reader as it was before it,
+    /// but for the pieces it dropped, and the next refresh reads the same bytes again. The tracks of a drop are
+    /// reported by the next refresh that returns.
     pub fn refresh(&mut self) -> Result<Refreshed, StoreError> {
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }
         let rescanned = self.sources.rescan()?;
+        self.moved |= !rescanned.moved.is_empty();
         if rescanned.gone {
             return self.reopen();
         }
+        let mut out = Refreshed::default();
+        let mut unreported = std::mem::take(&mut self.unreported);
+        let dropped = self.sources.first() <= self.infos.first() || self.drop_front(&mut unreported);
+        self.unreported = unreported;
+        if !dropped {
+            return self.reopen();
+        }
         self.unsettle_last();
-        let described = self.described.clone();
-        let counts = self.record_counts();
+        let mut saved = self.save();
         let mut added = Added::default();
-        let mut rechain = self.infos.len() < self.sources.count();
+        let taken = self.take_new(&mut saved, &mut added);
+        if !matches!(taken, Ok(true)) {
+            let reopened = match taken {
+                Ok(_) => self.reopen(),
+                Err(e) => Err(e),
+            };
+            if reopened.is_err() {
+                self.restore(saved);
+            }
+            return reopened;
+        }
+        out.described = self.described != saved.described;
+        self.forget_redefined(&saved.described);
+        self.merge(added, &mut out.tracks);
+        self.changed_records(&saved.counts, &mut out.tracks);
+        out.tracks.append(&mut self.unreported);
+        self.moved = false;
+        Ok(out)
+    }
+
+    /// What a refresh changes before it takes what it found: put back by [Self::restore] when it fails.
+    fn save(&self) -> Saved {
+        let walked = self.walk.and_then(|w| {
+            let source = self.pieces.get(w.pos)?.source;
+            Some((source, self.infos.get(source)?.clone(), self.lens.get(source).copied()))
+        });
+        Saved {
+            walk: self.walk,
+            walked,
+            infos_end: self.infos.end(),
+            lens_end: self.lens.end(),
+            pieces_end: self.pieces.end(),
+            marks_end: self.record_marks.end(),
+            report: None,
+            described: self.described.clone(),
+            definitions: None,
+            counts: self.record_counts(),
+            log: self.log.clone(),
+            damage_len: self.damage.len(),
+            lost_states: self.lost_states.clone(),
+        }
+    }
+
+    /// Put back what [Self::save] kept: the reader as it was before the refresh began.
+    fn restore(&mut self, saved: Saved) {
+        self.walk = saved.walk;
+        self.infos.truncate(saved.infos_end);
+        self.lens.truncate(saved.lens_end);
+        if let Some((source, infos, len)) = saved.walked {
+            if let Some(p) = self.infos.get_mut(source) {
+                *p = infos;
+            }
+            if let (Some(l), Some(len)) = (self.lens.get_mut(source), len) {
+                *l = len;
+            }
+        }
+        self.pieces.truncate(saved.pieces_end);
+        self.record_marks.truncate(saved.marks_end);
+        if let Some(report) = saved.report {
+            self.report = report;
+        }
+        self.described = saved.described;
+        if let Some(definitions) = saved.definitions {
+            self.definitions = definitions;
+        }
+        let lens = saved.counts.0;
+        self.records.retain(|n, r| match lens.get(n) {
+            Some(len) => {
+                r.truncate(*len);
+                true
+            }
+            None => false,
+        });
+        self.log = saved.log;
+        self.damage.truncate(saved.damage_len);
+        self.lost_states = saved.lost_states;
+    }
+
+    /// Read what was added since the last refresh into `added` and the reader's records, definitions and pieces;
+    /// false when the chain must be read again whole.
+    fn take_new(&mut self, saved: &mut Saved, added: &mut Added) -> Result<bool, StoreError> {
+        let mut rechain = self.infos.end() < self.sources.count();
         if let Some(w) = self.walk {
-            match self.walk_on(w, &mut added)? {
+            // a piece followed by another, or moved, is likely finished: the walk stops where its final index starts
+            let bound = match rechain || self.moved {
+                true => self.final_index_at(w)?,
+                false => None,
+            };
+            match self.walk_on(w, bound, added)? {
                 Walked::Waiting { bad: false } => {}
                 // a bad block no later write completes: a fresh open reads past it once the piece is followed
-                Walked::Waiting { bad: true } if !rechain && rescanned.moved.is_empty() => {}
-                Walked::Waiting { bad: true } | Walked::Unexpected => return self.reopen(),
+                Walked::Waiting { bad: true } if !rechain && !self.moved => {}
+                Walked::Waiting { bad: true } | Walked::Unexpected => return Ok(false),
                 Walked::Finished => {
                     if !self.find_again(w)? {
-                        return self.reopen();
+                        return Ok(false);
                     }
                     self.walk = None;
                     rechain = true;
                 }
             }
         }
-        if rechain && !self.add_sources(&mut added)? {
-            return self.reopen();
+        if rechain {
+            saved.report = Some(self.report.clone());
+            saved.definitions = Some(self.definitions.clone());
+            return self.add_sources(added);
         }
-        let mut out = Refreshed { described: self.described != described, ..Refreshed::default() };
-        self.forget_redefined(&described);
-        self.merge(added, &mut out.tracks)?;
-        self.changed_records(&counts, &mut out.tracks);
-        Ok(out)
+        Ok(true)
     }
 
     /// The chain read again whole from its sources, its verdicts kept where they were.
@@ -160,8 +283,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         Ok(Refreshed { tracks, described: true, reopened: true })
     }
 
-    /// Walk the piece being written on from `w`, taking each block as an open does, to the end of its bytes now.
-    fn walk_on(&mut self, w: Walk, added: &mut Added) -> Result<Walked, StoreError> {
+    /// Where the final index of the piece `w` walks starts in its source, when the piece is finished and the walk is
+    /// not past it: no data block comes after it, and it lists every block of the piece, which the walk took already.
+    fn final_index_at(&self, w: Walk) -> Result<Option<u64>, StoreError> {
+        let at = *self.pieces.get(w.pos).expect("the walk names a piece of this reader");
+        let src = self.sources.open(at.source)?;
+        let t = TapeReader::open(&*src).map_err(read_err)?;
+        let Some(p) = t.pieces().get(at.piece) else { return Ok(None) };
+        let index = p.tail.and(p.close.as_ref()).and_then(|(c, _)| c.final_index);
+        Ok(index.map(|o| p.start + o).filter(|o| *o >= w.at))
+    }
+
+    /// Walk the piece being written on from `w`, taking each block as an open does, to the end of its bytes now or to
+    /// `bound`, where its final index starts ([Self::final_index_at]): there the piece is finished.
+    fn walk_on(&mut self, w: Walk, bound: Option<u64>, added: &mut Added) -> Result<Walked, StoreError> {
         let at = *self.pieces.get(w.pos).expect("the walk names a piece of this reader");
         let start = self
             .infos
@@ -171,12 +306,17 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             .start;
         let src = self.sources.open(at.source)?;
         let len = src.size().map_err(source_err)?;
+        // cut back below what was read: the chain is read again whole
+        if len < w.at {
+            return Ok(Walked::Unexpected);
+        }
+        let stop = bound.map_or(len, |b| b.min(len));
         // a close record read: the piece is closed, its tail may not be written yet
         let mut close = None;
-        let walked = if len <= w.at {
+        let walked = if stop <= w.at {
             Walked::Waiting { bad: false }
         } else {
-            let rd = SourceRead { src: &*src, at: w.at, len };
+            let rd = SourceRead { src: &*src, at: w.at, len: stop };
             let mut blocks = FileBlocks::new(rd).starting_at(w.at);
             loop {
                 // the block borrows the walk: its bytes are taken out before the walk says where it was
@@ -225,6 +365,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         };
         // the piece as an open finds it now: its good bytes end where the walk is
         let end = self.walk.map_or(w.at, |w| w.at);
+        let walked = match walked {
+            Walked::Waiting { bad: false } if bound == Some(end) => Walked::Finished,
+            walked => walked,
+        };
         if let Some(p) = self.infos.get_mut(at.source).and_then(|p| p.get_mut(at.piece)) {
             p.end = end;
             p.cut = (end < len).then_some(end);
@@ -266,8 +410,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// Leave the last source to be found again when it holds no piece with a head: a piece being started, its head not
     /// whole yet when it was looked at.
     fn unsettle_last(&mut self) {
-        let Some(last) = self.infos.len().checked_sub(1) else { return };
-        if self.infos.get(last).is_some_and(|p| p.iter().all(|p| p.summary().is_none())) && self.pieces.iter().all(|p| p.source != last) {
+        let Some((last, infos)) = self.infos.last() else { return };
+        if infos.iter().all(|p| p.summary().is_none()) && self.pieces.iter().all(|p| p.source != last) {
             self.infos.truncate(last);
             self.lens.truncate(last);
         }
@@ -277,23 +421,16 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// chain no longer starts with the pieces read before. A last source without a piece head yet (a piece being
     /// started) is left for the next refresh.
     fn add_sources(&mut self, added: &mut Added) -> Result<bool, StoreError> {
-        let from = self.infos.len();
-        // a source looked at before without a piece is found again
-        self.unread.retain(|(s, _)| *s < from);
+        let from = self.infos.end();
         let mut found = Vec::new();
+        // a source that doesn't open fails the refresh: the next one looks at it again
         for i in from..self.sources.count() {
-            let (infos, len, f) = match self.find(i) {
-                Ok(f) => f,
-                Err(e) => {
-                    self.unread.push((i, e));
-                    (Vec::new(), 0, Vec::new())
-                }
-            };
+            let (infos, len, f) = self.find(i)?;
             self.infos.push(infos);
             self.lens.push(len);
             found.push(f);
         }
-        let last = self.infos.len().checked_sub(1);
+        let last = self.infos.end().checked_sub(1);
         if last.is_some_and(|l| l >= from && self.infos.get(l).is_none_or(|p| p.iter().all(|p| p.summary().is_none()))) {
             let l = last.expect("checked above");
             self.infos.truncate(l);
@@ -301,30 +438,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             found.pop();
         }
         // another format or layout: an open refuses it
-        let new = self.infos.get(from..).unwrap_or_default().iter().flatten();
-        if new.clone().any(|p| p.version.is_some() || p.head_error.is_some() || p.close_error.is_some()) {
+        let refused = |p: &ww_tape::PieceInfo| p.version.is_some() || p.head_error.is_some() || p.close_error.is_some();
+        if self.infos.numbered().filter(|(s, _)| *s >= from).flat_map(|(_, p)| p).any(refused) {
             return Ok(false);
         }
-        let mut all: Vec<PieceAt> = Vec::new();
-        let mut summaries = Vec::new();
-        for (source, infos) in self.infos.iter().enumerate() {
-            for (piece, p) in infos.iter().enumerate() {
-                if let Some(s) = p.summary() {
-                    summaries.push(s);
-                    all.push(PieceAt { source, piece });
-                }
-            }
-        }
-        let report = ww_tape::piece::check_chain(&summaries);
-        let order: Vec<PieceAt> = report.order.iter().filter_map(|&i| all.get(i).copied()).collect();
+        let (report, order) = self.link();
         let read = self.pieces.len();
-        if order.get(..read) != Some(&self.pieces[..]) {
+        if order.get(..read) != Some(self.pieces.as_slice()) {
             return Ok(false);
         }
         self.report = report;
-        self.pieces = order;
+        self.pieces = super::Numbered::from_vec(self.pieces.first(), order);
         let mut indexed = true;
-        for i in read..self.pieces.len() {
+        for i in self.pieces.first() + read..self.pieces.end() {
+            self.mark_records(i);
             let at = *self.pieces.get(i).expect("i is below the count");
             // a new piece of a source read before: not one this reader can add
             let Some(f) = at.source.checked_sub(from).and_then(|s| found.get_mut(s)) else {
@@ -344,7 +471,168 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if self.pieces.len() > read {
             self.walk = self.open_piece(indexed);
         }
+        // a source looked at before without a piece was found again
+        self.unread.retain(|(s, _)| *s < from);
         Ok(true)
+    }
+
+    /// The pieces of the sources held linked up as an open links them: how, and the pieces in chain order.
+    fn link(&self) -> (ww_tape::piece::ChainReport, Vec<PieceAt>) {
+        let mut all: Vec<PieceAt> = Vec::new();
+        let mut summaries = Vec::new();
+        for (source, infos) in self.infos.numbered() {
+            for (piece, p) in infos.iter().enumerate() {
+                if let Some(s) = p.summary() {
+                    summaries.push(s);
+                    all.push(PieceAt { source, piece });
+                }
+            }
+        }
+        let report = ww_tape::piece::check_chain(&summaries);
+        let order = report.order.iter().filter_map(|&i| all.get(i).copied()).collect();
+        (report, order)
+    }
+
+    /// Drop what the reader holds of the sources dropped below [PieceSources::first], in place: the pieces before
+    /// the first one held and everything read of them, as an open of the sources held reads them. The tracks that
+    /// lost chunks, summary blocks or records go to `tracks`. A drop costs the pieces and tracks held and the
+    /// segments of their lists dropped, never the chunks held. A reader behind its whole chain drops all it read. False
+    /// when the reader can't drop them in place and reads the chain again whole: a dropped source that held no piece or a piece out of
+    /// chain order, so the pieces held would be numbered otherwise by an open; live log records, whose open items a
+    /// dropped piece may hold the start of; state records lost; the pieces held no longer linking up.
+    fn drop_front(&mut self, tracks: &mut BTreeSet<TrackId>) -> bool {
+        let first = self.sources.first();
+        let dropped = self.pieces.iter().take_while(|p| p.source < first).count();
+        // every piece read dropped: the pieces held are numbered from the first source held, as an open numbers them
+        let all = dropped == self.pieces.len();
+        let piece = if all { first } else { self.pieces.first() + dropped };
+        if piece != first
+            || self.pieces.iter().skip(dropped).any(|p| p.source < first)
+            || !self.log.is_empty()
+            || !self.lost_states.is_empty()
+        {
+            return false;
+        }
+        self.infos.drop_before(first);
+        self.lens.drop_before(first);
+        let (report, order) = self.link();
+        if order.as_slice() != self.pieces.as_slice().get(dropped..).unwrap_or_default() {
+            return false;
+        }
+        self.report = report;
+        self.pieces.drop_before(piece);
+        if self.walk.is_some_and(|w| w.pos < piece) {
+            self.walk = None;
+        }
+        self.unread.retain(|(s, _)| *s >= first);
+        self.damage.retain(|d| d.source >= first);
+        self.attributed.retain(|(s, _)| *s >= first);
+        self.drop_records(piece, tracks);
+        // each track's chunks are in chain order: those of the dropped pieces come first
+        let mut lost: BTreeMap<TrackId, usize> = BTreeMap::new();
+        let (verdicts, run, generation) = (&self.verdicts, self.run, self.generation);
+        // the first item held, else past the last dropped: the verdicts of the chunks before it go
+        let held_from = |list: &Held<ChunkRef>, n: usize| {
+            list.get(n)
+                .map(|c| c.first_item)
+                .or_else(|| n.checked_sub(1).and_then(|i| list.get(i)).map(ChunkRef::end_item))
+        };
+        self.chunks.retain(|id, list| {
+            let n = list.partition_point(|c| c.piece < piece);
+            if n > 0 {
+                if let Some(below) = held_from(list, n) {
+                    verdicts.track_in(run, generation, TrackId(*id)).drop_below(below);
+                }
+                lost.insert(TrackId(*id), n);
+            }
+            list.drop_front(n);
+            !list.is_empty()
+        });
+        self.summaries.retain(|(id, level), list| {
+            let n = list.partition_point(|c| c.piece < piece);
+            if n > 0 {
+                if let Some(below) = held_from(list, n) {
+                    verdicts.summaries_in(run, generation, TrackId(*id), *level).drop_below(below);
+                }
+                tracks.insert(TrackId(*id));
+            }
+            list.drop_front(n);
+            !list.is_empty()
+        });
+        self.series_blocks.get_mut().expect("no panic holds the series blocks").drop_before(piece);
+        self.relation_chunks
+            .get_mut()
+            .expect("no panic holds the relation chunks")
+            .retain(|(_, p, _)| *p >= piece);
+        self.relation_bounds
+            .get_mut()
+            .expect("no panic holds the bounds kept")
+            .retain(|(_, p, _, _)| *p >= piece);
+        tracks.extend(lost.keys());
+        self.drop_kept(&lost);
+        true
+    }
+
+    /// Drop the records found in the pieces before number `piece`, by the marks kept per piece.
+    fn drop_records(&mut self, piece: usize, tracks: &mut BTreeSet<TrackId>) {
+        // past the pieces taken: every record found goes
+        let marks = match self.record_marks.get(piece) {
+            Some(m) => m.clone(),
+            None if piece >= self.record_marks.end() => self.records.iter().map(|(n, r)| (*n, r.len())).collect(),
+            None => BTreeMap::new(),
+        };
+        self.record_marks.drop_before(piece);
+        for (n, before) in &marks {
+            let Some(list) = self.records.get_mut(n) else { continue };
+            list.drain(..(*before).min(list.len()));
+            if *before > 0
+                && let Some(def) = self.described.tracks.get(n)
+            {
+                tracks.insert(track_def_id(def));
+            }
+            if list.is_empty() {
+                self.records.remove(n);
+            }
+        }
+        for later in self.record_marks.iter_mut() {
+            for (n, m) in later.iter_mut() {
+                *m -= marks.get(n).copied().unwrap_or(0);
+            }
+        }
+    }
+
+    /// Drop from the kept per-track caches what they hold of the dropped pieces; `lost` names how many chunks each
+    /// track lost. A directory drops its first chunks in place; a series timeline its first samples, made again
+    /// from its stretches past them. A cache whose dropped chunks may have changed what it holds of the others (a
+    /// failed directory, a timeline that refused a chunk) is let go, made again by the next read.
+    fn drop_kept(&mut self, lost: &BTreeMap<TrackId, usize>) {
+        let dirs = self.directories.get_mut().expect("no panic holds the directories");
+        for (track, n) in lost {
+            if !self.chunks.contains_key(&track.0) {
+                dirs.remove(track);
+                continue;
+            }
+            let Some((d, nodes)) = dirs.remove(track) else { continue };
+            if d.is_failed() {
+                continue;
+            }
+            // dropped in place unless a read still holds it: a copy shares all but its last segments
+            let mut d = Arc::try_unwrap(d).unwrap_or_else(|held| (*held).clone());
+            d.drop_pushed(*n);
+            dirs.insert(*track, (Arc::new(d), nodes));
+        }
+        let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+        for (track, n) in lost {
+            let Some(read) = timelines.remove(track) else { continue };
+            let held = self.chunks.get(&track.0).and_then(|list| list.first().map(|c| c.first_item));
+            let (Some(from), true) = (held, read.refused.is_empty()) else {
+                continue;
+            };
+            let mut read = Arc::unwrap_or_clone(read);
+            read.built = read.built.saturating_sub(*n);
+            read.timeline = timeline_from(&read.timeline, from);
+            timelines.insert(*track, Arc::new(read));
+        }
     }
 
     /// Records found of each track by number.
@@ -396,7 +684,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 
     /// Merge the blocks `added` into the reader's lists as an open sorts them, and extend the kept caches of each track
     /// with them; a track that got a chunk before its newest has its caches dropped, made again by the next read.
-    fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) -> Result<(), StoreError> {
+    fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) {
         // tracks whose chunks were all appended, with how many they had, and those whose order changed
         let mut appended: BTreeMap<TrackId, usize> = BTreeMap::new();
         let mut reordered = BTreeSet::new();
@@ -460,15 +748,14 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         let grown = appended.keys().chain(&trees).filter(|t| !reordered.contains(*t)).copied().collect::<BTreeSet<_>>();
         for track in grown {
-            self.extend_directory(track, appended.get(&track).copied())?;
+            self.extend_directory(track, appended.get(&track).copied());
         }
-        Ok(())
     }
 
     /// Extend the kept directory of `track` with its chunks from `from` on (None: no new chunk), and its leaf nodes
     /// with those of the item tree past the last one kept when it holds nodes. A series timeline is extended by the
     /// next read that reaches past it.
-    fn extend_directory(&mut self, track: TrackId, from: Option<usize>) -> Result<(), StoreError> {
+    fn extend_directory(&mut self, track: TrackId, from: Option<usize>) {
         let Some((start, nodes)) = self
             .directories
             .get_mut()
@@ -476,23 +763,17 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             .get(&track)
             .map(|(d, nodes)| (d.nodes_end(), *nodes))
         else {
-            return Ok(());
+            return;
         };
         // what the directory takes is read before it leaves the map, so no read in between makes another one
-        let entries: Vec<_> = self
-            .chunks(track)
-            .get(from.unwrap_or(usize::MAX)..)
-            .unwrap_or_default()
-            .iter()
-            .map(|c| self.entry(c))
-            .collect();
+        let entries: Vec<_> = self.chunks(track).iter_in(from.unwrap_or(usize::MAX)..usize::MAX).map(|c| self.entry(c)).collect();
         let end = self.chunks(track).last().map_or(0, ChunkRef::end_item);
         let leaves = match nodes && end > start {
             true => self.leaf_nodes_in(track, start..end),
             false => Vec::new(),
         };
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
-        let Some((d, _)) = dirs.remove(&track) else { return Ok(()) };
+        let Some((d, _)) = dirs.remove(&track) else { return };
         // extended in place unless a read still holds it: a copy shares all but its last segments
         let mut d = Arc::try_unwrap(d).unwrap_or_else(|held| (*held).clone());
         for e in entries {
@@ -500,7 +781,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         d.add_nodes(leaves);
         dirs.insert(track, (Arc::new(d), nodes));
-        Ok(())
     }
 
     /// The level-0 nodes of events track `track`'s item tree starting in `items`, see [Self::leaf_nodes].
@@ -508,4 +788,18 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let start = items.start;
         self.leaf_nodes_of(track, items).into_iter().filter(|n| n.first_item >= start).collect()
     }
+}
+
+/// `timeline` without its samples before `from`: the stretches past it pushed again, the first one cut at `from`.
+fn timeline_from(timeline: &ww_tape::SeriesTimeline, from: u64) -> ww_tape::SeriesTimeline {
+    let mut out = ww_tape::SeriesTimeline::new(timeline.period());
+    for s in timeline.stretches().iter().filter(|s| s.end_item > from) {
+        let mut at = s.first_item.max(from);
+        while at < s.end_item {
+            let count = u32::try_from(s.end_item - at).unwrap_or(u32::MAX);
+            out.push(at, count, s.grid).expect("a stretch of a timeline is pushed again as it was taken");
+            at += u64::from(count);
+        }
+    }
+    out
 }

@@ -8,6 +8,11 @@
 //! seal costs O(1) however many chunks came before. A chunk that can't join (ordinals or ticks that can't be, or a
 //! chunk out of order in time) fails the directory for good: the failure is kept, not found again at each read.
 //!
+//! A directory of a chain whose oldest pieces are dropped drops its first chunks too ([Directory::drop_pushed]): whole
+//! segments are let go and the first one is read from an offset, so a drop costs the segments dropped, not the chunks
+//! held. Positions it keeps (a chunk's place among those pushed, the items before it, the chunks after a gap or
+//! without a node) are kept as counted from its first push and read from the first chunk held.
+//!
 //! Each chunk's [Verdict] is a cell of the track's [TrackVerdicts], shared by every copy of the directory, every reads
 //! over it and every other reader of the store's [VerdictTable](crate::verdicts::VerdictTable). A summary that takes a
 //! chunk's items from the leaf nodes without reading it gives a chunk whose verdict answers damage as damage, and
@@ -23,7 +28,7 @@ use eventfull_core::TrackId;
 
 use super::Damage;
 use super::events::LeafNode;
-use super::pyramid::Pyramid;
+use super::pyramid::{Pyramid, level_shift};
 use crate::error::{Refused, StoreError};
 use crate::read::group_sums::ChunkSums;
 pub(crate) use crate::verdicts::Verdict;
@@ -81,16 +86,19 @@ impl Entry {
 }
 
 /// A growing array kept as shared segments of [SEGMENT] items: a copy shares all of them, and appending to a copy
-/// copies only its last segment. Every segment but the last is full.
+/// copies only its last segment. Every segment but the last is full. Its first items can be dropped
+/// ([Self::drop_front]): whole segments go, and the first is read from `skip` on.
 #[derive(Debug, Clone)]
 struct Segmented<T> {
     segments: Vec<Arc<Vec<T>>>,
+    /// Items dropped at the start of the first segment
+    skip: usize,
     len: usize,
 }
 
 impl<T> Default for Segmented<T> {
     fn default() -> Self {
-        Self { segments: Vec::new(), len: 0 }
+        Self { segments: Vec::new(), skip: 0, len: 0 }
     }
 }
 
@@ -104,11 +112,12 @@ impl<T: Clone> Segmented<T> {
     }
 
     fn get(&self, i: usize) -> Option<&T> {
+        let i = i.checked_add(self.skip).filter(|_| i < self.len)?;
         self.segments.get(i / SEGMENT)?.get(i % SEGMENT)
     }
 
     fn last(&self) -> Option<&T> {
-        self.segments.last()?.last()
+        self.len.checked_sub(1).and_then(|i| self.get(i))
     }
 
     /// Keep the first `len` items; a copy shares the segments before the cut.
@@ -116,11 +125,28 @@ impl<T: Clone> Segmented<T> {
         if len >= self.len {
             return;
         }
-        self.segments.truncate(len.div_ceil(SEGMENT));
+        if len == 0 {
+            *self = Segmented::default();
+            return;
+        }
+        let end = self.skip + len;
+        self.segments.truncate(end.div_ceil(SEGMENT));
         if let Some(last) = self.segments.last_mut() {
-            Arc::make_mut(last).truncate(len - (len - 1) / SEGMENT * SEGMENT);
+            Arc::make_mut(last).truncate(end - (end - 1) / SEGMENT * SEGMENT);
         }
         self.len = len;
+    }
+
+    /// Drop the first `n` items: the segments they fill whole go, a copy keeps them.
+    fn drop_front(&mut self, n: usize) {
+        if n >= self.len {
+            *self = Segmented::default();
+            return;
+        }
+        let skip = self.skip + n;
+        self.segments.drain(..skip / SEGMENT);
+        self.skip = skip % SEGMENT;
+        self.len -= n;
     }
 
     /// The items from `i` on, in order.
@@ -130,9 +156,15 @@ impl<T: Clone> Segmented<T> {
 
     /// The index of the first item for which `pred` is false, `pred` true for a prefix of the items.
     fn partition_point(&self, pred: impl Fn(&T) -> bool) -> usize {
-        let s = self.segments.partition_point(|s| s.last().is_some_and(&pred));
+        let live = |k: usize| -> &[T] {
+            let seg = self.segments.get(k).map_or(&[][..], |s| s.as_slice());
+            if k == 0 { seg.get(self.skip..).unwrap_or_default() } else { seg }
+        };
+        let s = self.segments.partition_point(|seg| seg.last().is_some_and(&pred));
+        // the first segment's last item may be live while its dropped ones don't hold to the order
+        let before = |k: usize| if k == 0 { 0 } else { k * SEGMENT - self.skip };
         match self.segments.get(s) {
-            Some(seg) => s * SEGMENT + seg.partition_point(&pred),
+            Some(_) => (before(s) + live(s).partition_point(&pred)).min(self.len),
             None => self.len,
         }
     }
@@ -169,31 +201,41 @@ enum Failed {
 #[derive(Debug, Clone)]
 pub(crate) struct Directory {
     entries: Segmented<Entry>,
-    /// Each chunk's place among the chunks pushed, which a fetch takes
+    /// Each chunk's place among the chunks pushed, counted from the first push: less `given_front`, what a fetch takes
     given: Segmented<usize>,
-    /// Items of the chunks before each chunk
+    /// Chunks pushed and dropped since ([Self::drop_pushed])
+    given_front: usize,
+    /// Items of the chunks before each chunk, counted from the first push: less `held_front`, those held before it
     held: Segmented<u64>,
-    /// Items of all the chunks
+    /// Items of the chunks dropped
+    held_front: u64,
+    /// Items of all the chunks held
     total: u64,
-    /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order
+    /// Chunks dropped: the index, counted from the first push, of the first chunk held
+    front: usize,
+    /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order, counted
+    /// from the first push
     gaps: Vec<usize>,
     /// Nodes of sealed items known without reading their chunks, by first item, disjoint, each inside the chunks
     nodes: Segmented<LeafNode>,
     /// The summaries of aligned blocks over `nodes`
     pyramid: Pyramid,
-    /// The chunks no node covers an item of, in order
+    /// The chunks no node covers an item of, in order, counted from the first push
     nodeless: Segmented<usize>,
     verdicts: Arc<TrackVerdicts>,
     /// Each chunk's verdict cell in `verdicts`
     cells: Segmented<u32>,
-    /// The segments of `verdicts` up to the last holding a cell of a chunk here
+    /// The segments of `verdicts` from segment `view_front`, the first holding a cell of a chunk here, up to the last
     view: Vec<Arc<Cells>>,
+    view_front: usize,
     /// The first chunk's cell, while each chunk's cell follows the one before: a range of chunks is then a range of
     /// cells
     base: Option<u32>,
     stretch: bool,
     /// Chunks pushed, kept or passed over
     pushed: usize,
+    /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was
+    dropped: u64,
     /// Whether a chunk starting before the last tick of the one before fails the directory: an events track's rule;
     /// a series' chunks are judged by its timeline's grid instead
     ticks_ordered: bool,
@@ -206,8 +248,11 @@ impl Directory {
         Self {
             entries: Segmented::default(),
             given: Segmented::default(),
+            given_front: 0,
             held: Segmented::default(),
+            held_front: 0,
             total: 0,
+            front: 0,
             gaps: Vec::new(),
             nodes: Segmented::default(),
             pyramid: Pyramid::default(),
@@ -215,9 +260,11 @@ impl Directory {
             verdicts,
             cells: Segmented::default(),
             view: Vec::new(),
+            view_front: 0,
             base: None,
             stretch: true,
             pushed: 0,
+            dropped: 0,
             ticks_ordered: true,
             failed: None,
         }
@@ -273,7 +320,7 @@ impl Directory {
         d.nodeless = Segmented::default();
         for i in 0..d.len() {
             if d.covers_none(i) {
-                d.nodeless.push(i);
+                d.nodeless.push(d.front + i);
             }
         }
         d
@@ -297,10 +344,10 @@ impl Directory {
         let Some(first) = first else { return };
         // a chunk ending at or before the first node added is covered as it was
         let from = self.ending_after(first);
-        self.nodeless.truncate(self.nodeless.partition_point(|c| *c < from));
+        self.nodeless.truncate(self.nodeless.partition_point(|c| *c < self.front + from));
         for i in from..self.len() {
             if self.covers_none(i) {
-                self.nodeless.push(i);
+                self.nodeless.push(self.front + i);
             }
         }
     }
@@ -366,25 +413,22 @@ impl Directory {
             self.failed = Some(Failed::Unordered);
             return;
         }
-        if self.view.len() * CELLS <= c as usize {
-            let more = self.verdicts.segments_from(self.view.len());
-            self.view.extend(more);
-        }
-        let seg = self.view.get(c as usize / CELLS).expect("the view holds every cell's segment");
+        self.view_cell(c);
+        let seg = self.view.get(c as usize / CELLS - self.view_front).expect("the view holds every cell's segment");
         if !seg.claim(c as usize % CELLS, e.mark()) {
             self.failed = Some(Failed::EntryDiffers { first_item: e.first_item });
             return;
         }
         let i = self.entries.len;
         if e.first_item > end {
-            self.gaps.push(i);
+            self.gaps.push(self.front + i);
         }
         self.stretch &= self.base.is_none_or(|b| b as usize + i == c as usize);
         self.base.get_or_insert(c);
         self.cells.push(c);
         self.entries.push(e);
         self.given.push(at);
-        self.held.push(self.total);
+        self.held.push(self.held_front + self.total);
         // counts of chunks with disjoint ordinals below u64::MAX: no sum overflows
         self.total += e.count;
         for n in written.unwrap_or_default() {
@@ -397,8 +441,101 @@ impl Directory {
         }
         // a later chunk's nodes are inside it: whether a node covers this one is known now
         if self.covers_none(i) {
-            self.nodeless.push(i);
+            self.nodeless.push(self.front + i);
         }
+    }
+
+    /// Every item before `end` was dropped with its piece.
+    pub(crate) fn set_dropped(&mut self, end: u64) {
+        self.dropped = self.dropped.max(end);
+    }
+
+    /// Past the last item dropped with its piece; 0 when none was.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Drop the view's segments before the one with the first cell of a chunk held.
+    fn drop_view(&mut self) {
+        let least = match self.stretch {
+            true => self.base,
+            false => self.cells.iter_from(0).copied().min(),
+        };
+        let Some(least) = least else {
+            self.view.clear();
+            return;
+        };
+        let n = (least as usize / CELLS).saturating_sub(self.view_front).min(self.view.len());
+        self.view.drain(..n);
+        self.view_front += n;
+    }
+
+    /// Drop the first `p` chunks pushed, kept or passed over, and the leaf nodes inside them: what a chain whose oldest
+    /// pieces were dropped holds, as a directory of its other chunks would. Whole segments of the arrays go, so the
+    /// cost is the segments dropped, not the chunks held; the block summaries drop theirs too ([Pyramid::drop_before]).
+    /// A failed directory stays failed: [Self::is_failed], its maker builds it again.
+    pub(crate) fn drop_pushed(&mut self, p: usize) {
+        let cut = self.given_front + p;
+        self.given_front = cut;
+        let n = self.given.partition_point(|g| *g < cut);
+        let dropped_end = n.checked_sub(1).and_then(|i| self.entries.get(i)).map(Entry::end_item);
+        let held_n = self.held.get(n).copied().unwrap_or(self.held_front + self.total);
+        self.total -= held_n - self.held_front;
+        self.held_front = held_n;
+        self.entries.drop_front(n);
+        self.given.drop_front(n);
+        self.held.drop_front(n);
+        self.cells.drop_front(n);
+        self.front += n;
+        self.base = self.cells.get(0).copied();
+        self.drop_view();
+        if let Some(below) = self.entries.get(0).map(|e| e.first_item).or(dropped_end) {
+            self.verdicts.drop_below(below);
+        }
+        if let Some(end) = dropped_end {
+            self.set_dropped(end);
+        }
+        // a chunk first held after a drop starts past 0: a gap, as it would be first pushed
+        let front = self.front;
+        self.gaps.drain(..self.gaps.partition_point(|g| *g < front));
+        if self.entries.get(0).is_some_and(|e| e.first_item > 0) && self.gaps.first() != Some(&front) {
+            self.gaps.insert(0, front);
+        }
+        self.nodeless.drop_front(self.nodeless.partition_point(|c| *c < front));
+        // the nodes of the chunks dropped: those starting before the first chunk held
+        let first = self.entries.get(0).map_or(u64::MAX, |e| e.first_item);
+        let gone = self.nodes.partition_point(|n| n.first_item < first);
+        if gone > 0 {
+            let reach = self.nodes.get(gone - 1).map_or(0, |n| n.first_item.saturating_add(n.items));
+            self.nodes.drop_front(gone);
+            match self.nodes.get(0).map(|n| n.first_item) {
+                Some(f) => {
+                    let edge = 1u64 << level_shift(0);
+                    let end = (f / edge).checked_add(1).and_then(|k| k.checked_mul(edge)).unwrap_or(u64::MAX);
+                    self.pyramid.drop_before(f, self.nodes.iter_from(0).take_while(|n| n.first_item < end));
+                }
+                None => self.pyramid = Pyramid::default(),
+            }
+            // chunks a dropped node reached into: none when nodes lie inside pieces, as an item tree's do
+            let reached = self.entries.partition_point(|e| e.first_item < reach);
+            if reached > 0 {
+                let mut nodeless = Segmented::default();
+                for i in 0..reached {
+                    if self.covers_none(i) {
+                        nodeless.push(front + i);
+                    }
+                }
+                for c in self.nodeless.iter_from(self.nodeless.partition_point(|c| *c < front + reached)) {
+                    nodeless.push(*c);
+                }
+                self.nodeless = nodeless;
+            }
+        }
+    }
+
+    /// Whether a chunk failed the directory.
+    pub(crate) fn is_failed(&self) -> bool {
+        self.failed.is_some()
     }
 
     /// Whether no node covers an item of chunk `i`.
@@ -409,16 +546,19 @@ impl Directory {
 
     /// Whether no leaf node covers an item of chunk `i`, as when the item tree does not read.
     pub(crate) fn nodeless(&self, i: usize) -> bool {
+        let i = self.front + i;
         let at = self.nodeless.partition_point(|c| *c < i);
         self.nodeless.get(at) == Some(&i)
     }
 
     /// The chunks of `chunks` no leaf node covers an item of, in order.
     pub(crate) fn nodeless_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> {
+        let (front, chunks) = (self.front, self.front + chunks.start..self.front + chunks.end);
         self.nodeless
             .iter_from(self.nodeless.partition_point(|c| *c < chunks.start))
             .copied()
             .take_while(move |c| *c < chunks.end)
+            .map(move |c| c - front)
     }
 
     /// The directory as reads take it: refused when a chunk failed it.
@@ -455,19 +595,19 @@ impl Directory {
 
     /// Chunk `i`'s place among the chunks pushed.
     pub(crate) fn given(&self, i: usize) -> usize {
-        *self.given.get(i).expect("i names a chunk of the directory")
+        *self.given.get(i).expect("i names a chunk of the directory") - self.given_front
     }
 
     /// Items of the chunks before chunk `i`; all of them for `i` past the last.
     pub(crate) fn held_before(&self, i: usize) -> u64 {
-        self.held.get(i).copied().unwrap_or(self.total)
+        self.held.get(i).map_or(self.total, |h| h - self.held_front)
     }
 
     /// The chunks of `chunks` with ordinals no chunk holds right before them, in order.
-    pub(crate) fn gaps_in(&self, chunks: Range<usize>) -> &[usize] {
-        let from = self.gaps.partition_point(|g| *g < chunks.start);
-        let to = self.gaps.partition_point(|g| *g < chunks.end);
-        self.gaps.get(from..to.max(from)).unwrap_or_default()
+    pub(crate) fn gaps_in(&self, chunks: Range<usize>) -> impl ExactSizeIterator<Item = usize> + '_ {
+        let from = self.gaps.partition_point(|g| *g < self.front + chunks.start);
+        let to = self.gaps.partition_point(|g| *g < self.front + chunks.end);
+        self.gaps.get(from..to.max(from)).unwrap_or_default().iter().map(|g| g - self.front)
     }
 
     /// Items of all the chunks.
@@ -502,6 +642,7 @@ impl Directory {
 
     /// The index of the chunk the directory took as chunk `given` of those pushed; None for one passed over.
     pub(crate) fn index_of(&self, given: usize) -> Option<usize> {
+        let given = given + self.given_front;
         let i = self.given.partition_point(|g| *g < given);
         (self.given.get(i) == Some(&given)).then_some(i)
     }
@@ -553,7 +694,25 @@ impl Directory {
     /// Chunk `i`'s verdict cell: its segment and place in it.
     fn cell_at(&self, i: usize) -> (&Cells, usize) {
         let c = *self.cells.get(i).expect("i names a chunk of the directory") as usize;
-        (self.view.get(c / CELLS).expect("the view holds every chunk's segment"), c % CELLS)
+        let seg = (c / CELLS).checked_sub(self.view_front).and_then(|s| self.view.get(s));
+        (seg.expect("the view holds every chunk's segment"), c % CELLS)
+    }
+
+    /// Take the segments of `verdicts` into the view so it holds cell `c`'s.
+    fn view_cell(&mut self, c: u32) {
+        let s = c as usize / CELLS;
+        if self.view.is_empty() {
+            self.view_front = s;
+        }
+        if s < self.view_front {
+            let before: Vec<_> = self.verdicts.segments_from(s).into_iter().take(self.view_front - s).collect();
+            self.view.splice(0..0, before);
+            self.view_front = s;
+        }
+        if self.view_front + self.view.len() <= s {
+            let more = self.verdicts.segments_from(self.view_front + self.view.len());
+            self.view.extend(more);
+        }
     }
 
     /// The sums kept apart of chunk `i`'s blocks of 128 items, made for its first item.
@@ -605,7 +764,7 @@ impl Directory {
             Some(base) => {
                 let base = base as usize;
                 let mut found = None;
-                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, whole| {
+                by_segment(&self.view, self.view_front, base + chunks.start..base + chunks.end, |seg, cells, whole| {
                     if whole && skip(seg) {
                         return true;
                     }
@@ -655,7 +814,7 @@ impl Directory {
             Some(base) => {
                 let base = base as usize;
                 let mut n = 0;
-                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, whole| {
+                by_segment(&self.view, self.view_front, base + chunks.start..base + chunks.end, |seg, cells, whole| {
                     n += if whole {
                         CELLS - seg.known() as usize
                     } else {
@@ -699,7 +858,7 @@ impl Directory {
             Some(base) => {
                 let base = base as usize;
                 let mut whole = Tally::default();
-                by_segment(&self.view, base + chunks.start..base + chunks.end, |seg, cells, all| {
+                by_segment(&self.view, self.view_front, base + chunks.start..base + chunks.end, |seg, cells, all| {
                     if all {
                         whole.unverified += CELLS - seg.known() as usize;
                         whole.bad += seg.bad() as usize;
@@ -926,5 +1085,59 @@ mod tests {
         let nodeless = |d: &Directory| d.nodeless_in(0..d.len()).collect::<Vec<_>>();
         assert_eq!(nodeless(&steps), nodeless(&at_once));
         assert!(!nodeless(&at_once).is_empty());
+    }
+
+    /// A directory whose first chunks were dropped answers as one of the chunks after them: entries, places among
+    /// those pushed, items before each chunk, gaps, nodes, chunks without a node and the block summaries.
+    #[test]
+    fn dropped_chunks_leave_the_directory_of_the_rest() {
+        let summary = crate::EventSummary {
+            first_start: 0,
+            last_start: 0,
+            flags: 0,
+            latest_end: 0,
+            unread: 0,
+        };
+        let node = |k: u64| LeafNode { first_item: k * 2048, items: 2048, summary };
+        // chunks of 20 items, the 500th and 1700th lost, with a node per 2048 items the chunks hold all of
+        let chunks: Vec<Entry> = (0..2000u64).filter(|i| *i != 500 && *i != 1700).map(|i| entry(i * 20, 20)).collect();
+        let nodes: Vec<LeafNode> = (0..2000 * 20 / 2048).map(node).collect();
+        let full = Directory::build(dir().verdicts, chunks.clone()).with_nodes(|| nodes.clone());
+        for p in [1, 63, 64, 65, 300, 501, 1300, chunks.len() - 1, chunks.len()] {
+            let mut dropped = full.clone();
+            dropped.drop_pushed(p);
+            let rest = chunks.get(p..).unwrap_or_default().to_vec();
+            let first = rest.first().map_or(u64::MAX, |e| e.first_item);
+            let fresh =
+                Directory::build(dir().verdicts, rest).with_nodes(|| nodes.iter().copied().filter(|n| n.first_item >= first).collect());
+            assert_eq!(dropped.entries(), fresh.entries(), "{p}");
+            assert_eq!(dropped.held(), fresh.held(), "{p}");
+            let n = fresh.len();
+            for i in 0..=n {
+                assert_eq!(dropped.held_before(i), fresh.held_before(i), "{p}: {i}");
+            }
+            for i in 0..n {
+                assert_eq!(dropped.given(i), fresh.given(i), "{p}: {i}");
+                assert_eq!(dropped.index_of(i), fresh.index_of(i), "{p}: {i}");
+                assert_eq!(dropped.nodeless(i), fresh.nodeless(i), "{p}: {i}");
+            }
+            assert_eq!(dropped.gaps_in(0..n).collect::<Vec<_>>(), fresh.gaps_in(0..n).collect::<Vec<_>>(), "{p}");
+            assert_eq!(dropped.nodes(), fresh.nodes(), "{p}");
+            assert_eq!(dropped.nodeless_in(0..n).collect::<Vec<_>>(), fresh.nodeless_in(0..n).collect::<Vec<_>>(), "{p}");
+            for j in 0..fresh.pyramid().levels().max(dropped.pyramid().levels()) {
+                assert_eq!(dropped.pyramid().blocks(j), fresh.pyramid().blocks(j), "{p}: level {j}");
+            }
+            assert_eq!(dropped.ending_after(first.saturating_add(30)), fresh.ending_after(first.saturating_add(30)), "{p}");
+            // a chunk pushed after the drop joins both alike
+            let next = entry(2000 * 20, 20);
+            let (mut a, mut b) = (dropped.clone(), fresh.clone());
+            a.push(next, None);
+            b.push(next, None);
+            assert_eq!(
+                (a.entries(), a.given(a.len() - 1), a.held_before(a.len() - 1)),
+                (b.entries(), b.given(b.len() - 1), b.held_before(b.len() - 1)),
+                "{p}"
+            );
+        }
     }
 }

@@ -26,7 +26,7 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     o.cut.chunks = 3;
     let mut w = writer(root.path(), 11, o);
     let live = w.live();
-    let mut f = RunFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
     assert!(!f.refresh().expect("refresh"), "nothing sealed yet");
     for i in 0..1000i64 {
         w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
@@ -43,7 +43,7 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     let done = w.finish().expect("finish");
     f.refresh().expect("refresh");
     assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
-    let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(followed(&f), r.events.items(track_id(), None).expect("items").items);
     assert!(f.damage().is_empty(), "{:?}", f.damage());
 }
@@ -81,7 +81,7 @@ pub(crate) fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     for i in 0..200i64 {
         w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
     }
-    w.finish().expect("finish").dir
+    w.finish().expect("finish").dir.expect("a folder")
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn a_follower_sees_a_state_tracks_items() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 32, options(4, 0));
     w.add_events_track(&crate::common::state_track()).expect("state track");
-    let mut f = RunFollower::new(w.dir(), files());
+    let mut f = RunFollower::new(w.dir().expect("a folder"), files());
     let state = |f: &RunFollower| {
         let snap = f.snapshot();
         let Some(t) = snap.tracks.get(&crate::common::state_id()) else {

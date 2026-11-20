@@ -14,14 +14,32 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-
 - `eventfull_store::ReadTimes`: time in piece file reads and parses, counted while a `count_read_times` guard lives (CORE-95).
 - Gallery: Self-performance switch with its runs' size and `self_perf_root` setting; Live page showing the lanes (TL-69).
-- `ChainReader::refresh` reads only what a growing chain added, keeping and extending its caches (CORE-97).
+- `ChainReader::refresh` reads only what a growing chain added; a failed refresh leaves its reader unchanged (CORE-97).
 - `PieceSources::rescan` finds renamed and new piece files; `PieceFiles::in_dir` looks at the next piece names (CORE-97).
+- `RunWriter::create_in_memory`: a run kept in memory, its oldest pieces and their state dropped past a byte bound (CORE-98).
+- `RunWriter::memory_held`, `memory_first_tick`, `memory_chain`: what a memory run holds, dropped, and a reader's sources (CORE-98).
 - `LiveRun::group_sums`, `ChainReader::group_sums`, `LiveEvents::held_bytes`: memory a reader holds (TL-69).
 - `eventfull_selfperf`: frame, store, memory and ingest series and hitch events recorded as a run of their own (TL-69).
 - `eventfull_benchmarks selfperf`: the recorder's time and bytes per frame, and the cost of showing its lanes (TL-69).
+- `ChainReader::refresh` drops a memory run's dropped pieces in place, also when behind its whole chain (CORE-98).
+- `PieceSources::first`, `Rescanned::dropped`: sources numbered from the first held; `MemoryChain` source `i` is piece `i` (CORE-98).
+- `StoreError::NoLongerHeld`: a read through an old live snapshot of a chunk its run's bound dropped (CORE-98).
+- `Dropped`, `TrackSnapshot::dropped`, `ChainReader::dropped`, `EventCount::dropped`, `ChunksExplain::dropped`: what a memory run dropped (CORE-98).
+- `MEMORY_BYTES_MIN`, `MEMORY_PIECE_BYTES_MAX`: a memory run's smallest bound and largest piece, both 1 MiB (CORE-98).
+- `refused_late_items` on `LiveTrack`, `TrackSnapshot`, `RunFinished`: late items a memory run refused (CORE-98).
+- `eventfull_benchmarks memory-run`: a memory run's follow at a drop, a cut and else, and its peak resident set (CORE-98).
+
+### Changed
+
+- **Breaking:** `RunWriter::dir()` and `RunFinished::dir` are `Option<RunDir>`, None in memory; use `RunWriter::id()`, `RunFinished::id` (CORE-98).
+- **Breaking:** `FinishedPiece::path` is `Option<PathBuf>`; `PieceLoc::dir` is `PieceLoc::home`, a `PieceHome` (CORE-98).
+- **Breaking:** `StoreError::Write` wraps `SinkError` (file or memory); journal writes fail as `StoreError::Journal` (CORE-98).
+- **Breaking:** `ChainReader::chunks` returns `&Held<ChunkRef>`, `ChainReader::pieces` `&Numbered<PieceAt>`, numbered from the first held (CORE-98).
+- **Breaking:** new variants `StoreError::Journal`, `NoLongerHeld`, `Refused::LateInMemory`, `MemoryBoundTooSmall`; matches need arms (CORE-98).
+- **Breaking:** new public fields `Rescanned::dropped`, `RunFinished::{id, refused_late_items}`, `EventCount::dropped`, `ChunksExplain::dropped` (CORE-98).
+- A memory run keeps no live log and no checkpoint index blocks; its live snapshots drop dropped pieces' chunks (CORE-98).
 
 ## [0.14.0] - 2026-11-21
 

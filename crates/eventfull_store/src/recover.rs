@@ -36,7 +36,7 @@ use crate::describe::{DescribeState, Scope, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError, fs_err, io};
 use crate::events::EventTrack;
 use crate::layout::{RunDir, piece_files};
-use crate::live::PieceLoc;
+use crate::live::{LiveRun, PieceHome, PieceLoc};
 use crate::read::{ChainReader, ReadMode, RunReader, read_err};
 use crate::relations::StoredValues;
 use crate::sink::Sinks;
@@ -229,12 +229,14 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             let mut describe = describe;
             describe.add_abort(RECOVERED_REASON)?;
             let done = RunFinished {
-                dir,
+                id: dir.id(),
+                dir: Some(dir),
                 close,
                 events: Vec::new(),
                 series: BTreeMap::new(),
                 backfill: None,
                 late_items: BTreeMap::new(),
+                refused_late_items: BTreeMap::new(),
             };
             (done, Holder::Own(describe))
         }
@@ -246,7 +248,9 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         })?;
         done.series.insert(track, finished);
     }
-    remove_writer_lock(&done.dir)?;
+    if let Some(dir) = &done.dir {
+        remove_writer_lock(dir)?;
+    }
     Ok(done)
 }
 
@@ -338,7 +342,12 @@ fn shared_chain(
         clocks: Vec::new(),
         maps: Vec::new(),
         chain,
-        piece: Arc::new(PieceLoc { run: id, chain: EVENTS_CHAIN, dir: dir.events(), seq }),
+        piece: Arc::new(PieceLoc {
+            run: id,
+            chain: EVENTS_CHAIN,
+            home: PieceHome::Dir(dir.events()),
+            seq,
+        }),
         trees: BTreeMap::new(),
         series: BTreeMap::new(),
         ids: d.tracks.values().map(|t| track_def_id(t).0).collect::<BTreeSet<_>>(),
@@ -363,14 +372,14 @@ fn shared_chain(
     // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
     let shared = Arc::new(Shared::new(
-        dir.clone(),
+        (dir.id(), Some(dir.clone())),
         *sinks,
         options,
         run,
         unordered,
         core,
         Some(lock),
-        crate::VerdictTable::new(),
+        LiveRun::new(dir.id(), crate::VerdictTable::new()),
     ));
     for (def, kind, (first, items)) in open {
         let track = track_def_id(&def);

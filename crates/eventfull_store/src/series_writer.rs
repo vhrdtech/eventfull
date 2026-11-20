@@ -374,8 +374,12 @@ impl SeriesWriter {
         let scope = if own { Scope::Series(number) } else { Scope::Events };
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
         let own_chain = if own {
-            let dir = shared.dir.series(TrackId(id));
-            let made = Chain::create(&shared.sinks, &dir, (scope, shared.producer()), shared.dir.id(), id, &shared.options);
+            let dir = shared
+                .dir
+                .as_ref()
+                .expect("a run kept in memory gives no series a chain of its own")
+                .series(TrackId(id));
+            let made = Chain::create(&shared.sinks, &dir, (scope, shared.producer()), shared.id, id, &shared.options);
             let added = made.and_then(|chain| {
                 let mut core = shared.core();
                 shared.add_track(&mut core, def, scope, note).map(|_| (chain, core))

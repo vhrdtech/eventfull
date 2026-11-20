@@ -161,6 +161,19 @@ impl<K: Ord + Copy> GroupSums<K> {
         }
     }
 
+    /// Drop the sums of the chunks of `track` with cells `cells`: chunks dropped with their piece.
+    pub(crate) fn forget_cells(&self, track: K, cells: impl IntoIterator<Item = u32>) {
+        let mut g = self.lock();
+        let inner = &mut *g;
+        for cell in cells {
+            if let Some((s, used)) = inner.by_chunk.remove(&(track, cell)) {
+                inner.by_use.remove(&used);
+                inner.stats.bytes -= s.bytes();
+                inner.stats.chunks -= 1;
+            }
+        }
+    }
+
     pub(crate) fn stats(&self) -> GroupSumsStats {
         GroupSumsStats { bytes_max: self.max(), ..self.lock().stats }
     }

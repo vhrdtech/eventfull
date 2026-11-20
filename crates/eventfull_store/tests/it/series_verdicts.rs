@@ -42,7 +42,7 @@ fn write(root: &std::path::Path, seed: u64) -> RunFinished {
 }
 
 fn open(done: &RunFinished, mode: ReadMode) -> RunReader {
-    RunReader::open(&done.dir, mode).expect("open")
+    RunReader::open(done.dir.as_ref().expect("a folder"), mode).expect("open")
 }
 
 fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
@@ -55,7 +55,7 @@ fn rot(done: &RunFinished, k: usize, from_end: bool) -> (u64, Damage) {
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
-    let path = &done.series[&id(&volts())][at.source].path;
+    let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     let byte = if from_end { c.offset + u64::from(c.len) - 8 } else { c.offset + 12 };
@@ -226,9 +226,9 @@ fn a_series_restored_from_a_good_copy_is_read_anew() {
     let from = &good.series[&id(&volts())];
     let to = &done.series[&id(&volts())];
     for (f, t) in from.iter().zip(to) {
-        let aside = t.path.with_extension("tmp");
-        std::fs::copy(&f.path, &aside).expect("copy");
-        std::fs::rename(&aside, &t.path).expect("rename");
+        let aside = t.path.as_ref().expect("a file").with_extension("tmp");
+        std::fs::copy(f.path.as_ref().expect("a file"), &aside).expect("copy");
+        std::fs::rename(&aside, t.path.as_ref().expect("a file")).expect("rename");
     }
     let again = open(&done, ReadMode::Prefix);
     assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, None);
@@ -277,7 +277,7 @@ fn rewrite(done: &RunFinished, k: usize, change: impl FnOnce(&mut ww_tape::Chunk
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
-    let path = &done.series[&id(&volts())][at.source].path;
+    let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     let place = c.offset as usize..(c.offset + u64::from(c.len)) as usize;
@@ -446,7 +446,10 @@ fn a_head_hurt_in_flight_is_no_damage() {
     let files = &done.series[&id(&volts())];
     let hurt = Arc::new(AtomicUsize::new(0));
     let flaky = Flaky {
-        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        pieces: files
+            .iter()
+            .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
+            .collect(),
         at: (at.source, c.offset + 12),
         hurt: Arc::clone(&hurt),
     };
@@ -495,7 +498,10 @@ fn an_overview_reads_no_chunk() {
     let files = &done.series[&id(&volts())];
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = Counted {
-        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        pieces: files
+            .iter()
+            .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
+            .collect(),
         chunks: Arc::new(Mutex::new(
             refs.iter().map(|c| (pieces[c.piece].source, c.offset..c.offset + u64::from(c.len))).collect(),
         )),
@@ -515,7 +521,7 @@ fn an_overview_reads_no_chunk() {
     }
     assert_eq!(reads.load(Ordering::Relaxed), 0, "chunk reads made by an overview");
     // counted now: the bodies of the chunks before 5 (their heads judge 5's grid) and all of each chunk after it
-    let bytes: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(&f.path).expect("piece")).collect();
+    let bytes: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("piece")).collect();
     let outside: Vec<(usize, Range<u64>)> = refs
         .iter()
         .enumerate()
@@ -659,9 +665,9 @@ fn a_series_run_written_again_starts_without_verdicts() {
     let r = open(&done, ReadMode::Prefix);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     drop(r);
-    std::fs::remove_dir_all(done.dir.path()).expect("rm");
+    std::fs::remove_dir_all(done.dir.as_ref().expect("a folder").path()).expect("rm");
     let again = write(root.path(), 27);
-    assert_eq!(again.dir.id(), done.dir.id(), "the same run");
+    assert_eq!(again.id, done.id, "the same run");
     let r = open(&again, ReadMode::Prefix);
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, None);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
@@ -697,7 +703,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     let c = chain(&r, &def).chunks(id(&def))[2];
     let at = chain(&r, &def).pieces()[c.piece];
     let bad = Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.first_item + c.count);
-    let path = &done.series[&id(&def)][at.source].path;
+    let path = &done.series[&id(&def)][at.source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
@@ -743,7 +749,10 @@ fn series_residency_shows_what_reads_found() {
     assert!(got[4..].iter().all(|s| *s == Unread), "{got:?}");
     let other = open(&done, ReadMode::Prefix);
     assert_eq!(states(&chain(&other).series_reads(id(&volts())).expect("a series")), got, "a second reader");
-    let bytes: Vec<Vec<u8>> = done.series[&id(&volts())].iter().map(|f| std::fs::read(&f.path).expect("piece")).collect();
+    let bytes: Vec<Vec<u8>> = done.series[&id(&volts())]
+        .iter()
+        .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("piece"))
+        .collect();
     let mem = ChainReader::from_bytes(bytes, ReadMode::Prefix).expect("open");
     let in_mem = mem.series_reads(id(&volts())).expect("a series");
     let all: Vec<Residency> = in_mem.residency(0..SAMPLES as u64, 9).columns.iter().map(|c| c.state()).collect();
@@ -995,7 +1004,10 @@ fn a_kept_summary_block_reads_no_file() {
     let reads = Arc::new(AtomicUsize::new(0));
     let watched = Arc::new(Mutex::new(Vec::new()));
     let counted = Counted {
-        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        pieces: files
+            .iter()
+            .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
+            .collect(),
         chunks: Arc::clone(&watched),
         reads: Arc::clone(&reads),
     };
@@ -1111,7 +1123,7 @@ fn rot_summaries(done: &RunFinished) {
     assert!(!blocks.is_empty(), "summary blocks");
     for (_, b) in blocks {
         let at = chain(&r).pieces()[b.piece];
-        let path = &done.series[&id(&volts())][at.source].path;
+        let path = &done.series[&id(&volts())][at.source].path.as_ref().expect("a file");
         let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
         let mut bytes = std::fs::read(path).expect("piece");
         bytes[(b.offset + u64::from(b.len) / 2) as usize] ^= 0x10;
@@ -1207,7 +1219,10 @@ fn a_summary_block_read_wrong_once_is_no_damage() {
     let once = Arc::new(Mutex::new(Vec::new()));
     let reader = ChainReader::open(
         FlakyOnce {
-            pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+            pieces: files
+                .iter()
+                .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
+                .collect(),
             once: Arc::clone(&once),
         },
         ReadMode::Prefix,
@@ -1394,7 +1409,7 @@ fn summary_nodes_are_what_ww_tape_decodes() {
     let all = 0..SAMPLES as u64;
     let files = &done.series[&id(&volts())];
     for (level, b) in chain(&r).series_blocks_in(id(&volts()), &all) {
-        let bytes = std::fs::read(&files[chain(&r).pieces()[b.piece].source].path).expect("piece");
+        let bytes = std::fs::read(files[chain(&r).pieces()[b.piece].source].path.as_ref().expect("a file")).expect("piece");
         let block = ww_tape::Block::read(&bytes[b.offset as usize..(b.offset + u64::from(b.len)) as usize]).expect("a block");
         let s = ww_tape_summary::Summary::of_block(&block).expect("a summary");
         let read = summ(&r, level, b.first_item..b.first_item + b.count, ChunkChecks::Overview);
@@ -1421,7 +1436,10 @@ fn neighbouring_summary_blocks_are_read_at_once() {
     let reads = Arc::new(AtomicUsize::new(0));
     let watched = Arc::new(Mutex::new(Vec::new()));
     let counted = Counted {
-        pieces: files.iter().map(|f| Arc::from(std::fs::read(&f.path).expect("piece"))).collect(),
+        pieces: files
+            .iter()
+            .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
+            .collect(),
         chunks: Arc::clone(&watched),
         reads: Arc::clone(&reads),
     };
@@ -1527,7 +1545,7 @@ fn columns_over_a_bad_chunk_lose_only_its_nodes() {
 fn rot_chunk(done: &RunFinished, k: usize) {
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
-    let path = &done.series[&id(&volts())][chain(&r).pieces()[c.piece].source].path;
+    let path = &done.series[&id(&volts())][chain(&r).pieces()[c.piece].source].path.as_ref().expect("a file");
     let was = std::fs::metadata(path).expect("piece").modified().expect("mtime");
     let mut bytes = std::fs::read(path).expect("piece");
     bytes[(c.offset + u64::from(c.len) / 2) as usize] ^= 0x20;

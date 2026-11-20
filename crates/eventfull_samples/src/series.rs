@@ -381,7 +381,7 @@ impl LiveSeries {
 
     /// The shared chain's folder, for a [ChainReader::open_dir] that follows it.
     pub fn chain_dir(&self) -> std::path::PathBuf {
-        self.run.dir().events()
+        self.run.dir().expect("a folder").events()
     }
 
     /// A reader of the shared chain whose reads of its files are counted ([CountedFiles::bytes_read]).

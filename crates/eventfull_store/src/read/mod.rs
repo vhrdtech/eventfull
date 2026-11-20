@@ -36,7 +36,7 @@ use ww_tape_codecs::samples::SampleError as SampleColumnError;
 use crate::describe::Described;
 use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
-use crate::live::OpenChunk;
+use crate::live::{Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::relations::StoredValues;
 use crate::sync::Guarded;
@@ -49,6 +49,7 @@ mod event_tree;
 mod events;
 mod explain;
 pub(crate) mod group_sums;
+pub mod held;
 mod pyramid;
 mod refresh;
 mod relations;
@@ -72,6 +73,7 @@ pub use explain::{
     StretchKind, SummaryBlocks,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub use held::{Held, Numbered};
 pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
 pub use relations::{
@@ -204,21 +206,26 @@ pub struct SamplesRead<T> {
 pub struct ChainReader<P: PieceSources> {
     sources: P,
     mode: ReadMode,
-    /// What ww_tape found in each source; empty for one that didn't open
-    infos: Vec<Vec<PieceInfo>>,
-    /// Length of each source when it was opened
-    lens: Vec<u64>,
-    /// The pieces holding data, in chain order
-    pieces: Vec<PieceAt>,
+    /// What ww_tape found in each source held, by source number; empty for one that didn't open
+    infos: Numbered<Vec<PieceInfo>>,
+    /// Length of each source held when it was opened
+    lens: Numbered<u64>,
+    /// The pieces holding data, in chain order, numbered from the first source held: a [ChunkRef] names its piece by
+    /// that number, which stays when the pieces before it are dropped
+    pieces: Numbered<PieceAt>,
     report: ChainReport,
     described: Described,
     /// Chunks of every track by identity id, by first item
-    chunks: BTreeMap<u64, Vec<ChunkRef>>,
+    chunks: BTreeMap<u64, Held<ChunkRef>>,
     /// Summary blocks by (track id, level), by first item: read by [series_summaries] and [event_tree]
-    summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
+    summaries: BTreeMap<(u64, u8), Held<ChunkRef>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
     /// state tracks (an item once per piece and copy)
     records: BTreeMap<u32, Vec<(i64, Vec<u8>)>>,
+    /// Per piece by number, the records of each track found before it: where a dropped piece's records end
+    record_marks: Numbered<BTreeMap<u32, usize>>,
+    /// The definitions of the last piece taken by its index: each piece repeats those in force, decoded once
+    definitions: Vec<Vec<u8>>,
     /// Items of the live log not in a chunk
     log: LogReader,
     damage: Vec<Damage>,
@@ -249,6 +256,10 @@ pub struct ChainReader<P: PieceSources> {
     relation_bounds: Mutex<relations::BoundsKept<(TrackId, usize, u64, u16)>>,
     /// The piece still being written that [Self::refresh] reads on, and where
     walk: Option<refresh::Walk>,
+    /// A rescan found a piece moved since the last refresh that returned
+    moved: bool,
+    /// Tracks a drop changed that no refresh reported yet
+    unreported: BTreeSet<TrackId>,
 }
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
@@ -265,7 +276,7 @@ struct SeriesRead {
 }
 
 /// State records a read didn't get, for [ChainReader::state_at].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct LostStates {
     /// Records of each state track by number, as (tick, item hash), whose block of puts didn't read
     records: BTreeMap<u32, Vec<(i64, ItemHash)>>,
@@ -352,17 +363,20 @@ impl<P: PieceSources> ChainReader<P> {
     /// Read the pieces of `sources`, the files of one chain in any order. Damage never fails it: a source that
     /// doesn't open is [unread](Self::unread), and a bad block stops its piece there ([Self::damage]).
     pub fn open(sources: P, mode: ReadMode) -> Result<Self, StoreError> {
+        let first = sources.first();
         let mut r = Self {
             sources,
             mode,
-            infos: Vec::new(),
-            lens: Vec::new(),
-            pieces: Vec::new(),
+            infos: Numbered::starting_at(first),
+            lens: Numbered::starting_at(first),
+            pieces: Numbered::starting_at(first),
             report: ww_tape::piece::check_chain(&[]),
             described: Described::default(),
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
             records: BTreeMap::new(),
+            record_marks: Numbered::starting_at(first),
+            definitions: Vec::new(),
             log: LogReader::default(),
             damage: Vec::new(),
             attributed: BTreeSet::new(),
@@ -378,10 +392,12 @@ impl<P: PieceSources> ChainReader<P> {
             relation_chunks: Mutex::new(relations::Kept::new(relations::RELATION_CHUNKS_KEPT_BYTES_MAX)),
             relation_bounds: Mutex::default(),
             walk: None,
+            moved: false,
+            unreported: BTreeSet::new(),
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
-        for i in 0..r.sources.count() {
+        for i in r.sources.first()..r.sources.count() {
             let (infos, len, found) = match r.find(i) {
                 Ok(f) => f,
                 Err(e) => {
@@ -404,7 +420,7 @@ impl<P: PieceSources> ChainReader<P> {
         let mut all: Vec<PieceAt> = Vec::new();
         let mut summaries = Vec::new();
         let mut headless = Vec::new();
-        for (source, infos) in r.infos.iter().enumerate() {
+        for (source, infos) in r.infos.numbered() {
             for (piece, p) in infos.iter().enumerate() {
                 match p.summary() {
                     Some(s) => {
@@ -416,27 +432,33 @@ impl<P: PieceSources> ChainReader<P> {
             }
         }
         r.report = ww_tape::piece::check_chain(&summaries);
-        r.pieces = r.report.order.iter().filter_map(|&i| all.get(i).copied()).collect();
+        let mut order: Vec<PieceAt> = r.report.order.iter().filter_map(|&i| all.get(i).copied()).collect();
         if mode == ReadMode::Salvage {
             // a piece whose head is lost still holds self-locating chunks
-            r.pieces.extend(headless);
+            order.extend(headless);
         }
+        r.pieces = Numbered::from_vec(r.infos.first(), order);
         // the piece a refresh walks on needs its index read
-        let indexed = r
-            .pieces
-            .last()
-            .is_some_and(|at| entries.get(at.source).and_then(|e| e.get(at.piece)).is_some_and(Option::is_some));
+        let first = r.infos.first();
+        let found = |at: &PieceAt| entries.get(at.source - first).and_then(|e| e.get(at.piece));
+        let indexed = r.pieces.last().is_some_and(|(_, at)| found(at).is_some_and(Option::is_some));
         // pass two, in chain order: definitions and records, so the newest of each wins
         match mode {
             ReadMode::Prefix => r.index_by_entries(entries)?,
             ReadMode::Salvage => r.index_by_walk()?,
         }
         for list in r.chunks.values_mut() {
-            list.sort_by_key(|c| c.first_item);
+            let mut v = std::mem::take(list).into_vec();
+            v.sort_by_key(|c| c.first_item);
             // the same chunk found twice (a concatenated copy, a salvaged headless piece): the first one stays
-            list.dedup_by_key(|c| c.first_item);
+            v.dedup_by_key(|c| c.first_item);
+            *list = Held::from(v);
         }
-        r.summaries.values_mut().for_each(series_summaries::keep_fullest);
+        for list in r.summaries.values_mut() {
+            let mut v = std::mem::take(list).into_vec();
+            series_summaries::keep_fullest(&mut v);
+            *list = Held::from(v);
+        }
         r.walk = r.open_piece(indexed);
         Ok(r)
     }
@@ -450,17 +472,19 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunk and record blocks each piece's index lists, see [index_piece].
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
         let mut added = refresh::Added::default();
-        for i in 0..self.pieces.len() {
+        let first = self.infos.first();
+        for i in self.pieces.first()..self.pieces.end() {
+            self.mark_records(i);
             let at = *self.pieces.get(i).expect("i is below the count");
-            let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
+            let Some(found) = entries.get_mut(at.source - first).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
                 // a piece whose index doesn't read: its state records are not known
                 self.lost_states.unknown = true;
                 continue;
             };
             self.index_found(i, &found, &mut added)?;
         }
-        self.chunks = added.chunks;
-        self.summaries = added.summaries;
+        self.chunks = added.chunks.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
+        self.summaries = added.summaries.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
         Ok(())
     }
 
@@ -510,7 +534,9 @@ impl<P: PieceSources> ChainReader<P> {
     fn index_by_walk(&mut self) -> Result<(), StoreError> {
         // the blocks index blocks list, (source, offset): bytes passed over that hold one are that block's
         let mut listed: Vec<(usize, u64)> = Vec::new();
-        for (i, at) in self.pieces.clone().into_iter().enumerate() {
+        for (i, at) in self.pieces.clone().numbered() {
+            self.mark_records(i);
+            let at = *at;
             let Some(infos) = self.infos.get(at.source) else { continue };
             // owned, so the walk can hand the reader itself to what it takes
             let Some(info) = infos.get(at.piece).cloned() else { continue };
@@ -551,7 +577,7 @@ impl<P: PieceSources> ChainReader<P> {
                     Err(FileError::Replaced { .. }) => {
                         // the block before had the same run and seq; the copy that comes next wins
                         if let Some(track) = last_chunk.take() {
-                            self.chunks.get_mut(&track).and_then(Vec::pop);
+                            self.chunks.get_mut(&track).and_then(Held::pop);
                         }
                         continue;
                     }
@@ -637,12 +663,13 @@ impl<P: PieceSources> ChainReader<P> {
         &self.report
     }
 
-    /// The pieces read, in chain order (in [ReadMode::Salvage] those without a head after them).
-    pub fn pieces(&self) -> &[PieceAt] {
+    /// The pieces read, in chain order (in [ReadMode::Salvage] those without a head after them), numbered from the
+    /// first source held: of a chain whose first pieces were dropped, the first is not number 0.
+    pub fn pieces(&self) -> &Numbered<PieceAt> {
         &self.pieces
     }
 
-    /// What ww_tape found of piece `i` of [Self::pieces].
+    /// What ww_tape found of piece number `i` of [Self::pieces].
     pub fn piece_info(&self, i: usize) -> Option<&PieceInfo> {
         let at = self.pieces.get(i)?;
         self.infos.get(at.source)?.get(at.piece)
@@ -654,9 +681,35 @@ impl<P: PieceSources> ChainReader<P> {
         self.report.end
     }
 
-    /// The tracks the chain holds chunks of, by id, with their definitions where the definitions have them.
+    /// The tracks the chain holds chunks of, or held chunks of that a run kept in memory dropped ([Self::dropped]),
+    /// by id, with their definitions where the definitions have them.
     pub fn tracks(&self) -> impl Iterator<Item = (TrackId, Option<&ww_tape::TrackDefOwned>)> + '_ {
-        self.chunks.keys().map(|id| (TrackId(*id), self.described.track_by_id(TrackId(*id))))
+        let dropped = self.first_starts().iter().filter(|s| s.next_item > 0).map(|s| s.track_id);
+        let ids: BTreeSet<u64> = self.chunks.keys().copied().chain(dropped).collect();
+        ids.into_iter().map(|id| (TrackId(id), self.described.track_by_id(TrackId(id))))
+    }
+
+    /// The tracks' rows in the head of the first piece held: where each one's items go on from.
+    fn first_starts(&self) -> &[ww_tape::TrackStart] {
+        self.piece_info(self.pieces.first())
+            .and_then(|p| p.head.as_ref())
+            .map_or(&[], |(_, starts)| starts.as_slice())
+    }
+
+    /// Past the last item of track `track` that the chain's dropped pieces held: from the head of the first piece held,
+    /// which names every track written before it; 0 when none was dropped.
+    fn dropped_end(&self, track: TrackId) -> u64 {
+        self.first_starts().iter().find(|s| s.track_id == track.0).map_or(0, |s| s.next_item)
+    }
+
+    /// The items of track `track` that a run kept in memory dropped with its oldest pieces; None when none was. The
+    /// writer's [TrackSnapshot::dropped](crate::TrackSnapshot::dropped) names the same.
+    pub fn dropped(&self, track: TrackId) -> Option<Dropped> {
+        let end = self.dropped_end(track);
+        (end > 0).then(|| Dropped {
+            items: 0..end,
+            first_tick_held: self.chunks(track).first().map(|c| c.first_tick),
+        })
     }
 
     /// What the block sums kept for this reader's run root hold: chunks, bytes, the most bytes kept.
@@ -699,7 +752,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// per chunk): it finds a block a CRC can't, one swapped or left out. Reads every closed piece whole, a source
     /// at a time.
     pub fn verify_pieces(&self) -> Result<Option<usize>, StoreError> {
-        for (source, infos) in self.infos.iter().enumerate() {
+        for (source, infos) in self.infos.numbered() {
             if infos.iter().all(|p| p.close.is_none()) {
                 continue;
             }
@@ -720,8 +773,9 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The chunks of track `track`, by first item.
-    pub fn chunks(&self, track: TrackId) -> &[ChunkRef] {
-        self.chunks.get(&track.0).map_or(&[], Vec::as_slice)
+    pub fn chunks(&self, track: TrackId) -> &Held<ChunkRef> {
+        static NONE: Held<ChunkRef> = Held::new();
+        self.chunks.get(&track.0).unwrap_or(&NONE)
     }
 
     /// Reads of events track `track` on its packed chunks ([EventReads]), with the items of the live log past its
@@ -752,7 +806,7 @@ impl<P: PieceSources> ChainReader<P> {
         let dir = self.directory(track)?;
         let (open_first, open) = match self.unsealed(track) {
             Some((first, open)) => (first, open),
-            None => (chunks.last().map_or(0, ChunkRef::end_item), OpenChunk::default()),
+            None => (chunks.last().map_or_else(|| self.dropped_end(track), ChunkRef::end_item), OpenChunk::default()),
         };
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch: events::Fetch<'_> = Box::new(move |i, _copy, _keep| {
@@ -818,12 +872,20 @@ impl<P: PieceSources> ChainReader<P> {
         let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let series = self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)));
-        let d = Arc::new(if series {
+        let mut d = if series {
             Directory::build_series(verdicts, entries)
         } else {
             Directory::build(verdicts, entries)
-        });
+        };
+        d.set_dropped(self.dropped_end(track));
+        let d = Arc::new(d);
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
+    }
+
+    /// Mark where the records found before piece number `piece` end, as the piece is taken.
+    fn mark_records(&mut self, piece: usize) {
+        debug_assert_eq!(self.record_marks.end(), piece, "pieces are taken in order, each once");
+        self.record_marks.push(self.records.iter().map(|(n, r)| (*n, r.len())).collect());
     }
 
     /// Chunk `c` as the directory takes it.
@@ -874,13 +936,13 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(ItemsRead { items: items.into_iter().filter(shown).collect(), stopped: None });
         }
         let chunks = self.chunks(track);
-        let ordered = chunks.windows(2).all(|w| matches!(w, [a, b] if a.last_tick <= b.first_tick));
+        let ordered = chunks.iter().zip(chunks.iter().skip(1)).all(|(a, b)| a.last_tick <= b.first_tick);
         let by_start;
-        let chunks = if ordered {
-            chunks
+        let chunks: Box<dyn Iterator<Item = &ChunkRef>> = if ordered {
+            Box::new(chunks.iter())
         } else {
             by_start = crate::parts::ChunkOrder::new(chunks.iter());
-            by_start.chunks()
+            Box::new(by_start.chunks().iter())
         };
         let mut items = Vec::new();
         let mut next_item = None;
@@ -1073,7 +1135,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
         };
         let mut buf = Vec::new();
-        for c in order.get(read.built..upto).unwrap_or_default() {
+        for c in order.iter_in(read.built..upto) {
             let head = match self.chunk_head(c, &mut buf)? {
                 Ok(h) => Some(h),
                 // bytes that read and are no chunk head: the one check reads the chunk, from its backing again before
@@ -1479,6 +1541,8 @@ pub(crate) struct Taken<'a> {
     pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
     pub lost_states: &'a mut LostStates,
+    /// The definitions of the piece taken before, each slot's record: one of the same bytes is in force already
+    pub known: &'a [Vec<u8>],
 }
 
 /// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
@@ -1495,7 +1559,7 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    for item in &found.definitions {
+    for item in found.definitions.iter().filter(|d| !into.known.contains(d)) {
         into.described.take(item)?;
     }
     into.lost_states.unknown |= found.partial;
@@ -1542,6 +1606,11 @@ where
 }
 
 impl LostStates {
+    /// Whether the chain lost no state record.
+    fn is_empty(&self) -> bool {
+        !self.unknown && self.records.is_empty()
+    }
+
     /// The state records of the block of puts at `offset` in a piece, from its index `entries`, as lost.
     fn block(&mut self, entries: &[IndexEntry], offset: u64) {
         for s in entries.iter().filter(|e| e.offset == offset).filter_map(IndexEntry::state) {

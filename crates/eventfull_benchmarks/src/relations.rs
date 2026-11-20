@@ -137,7 +137,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     let done = w.finish()?;
     let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
-    let r = RunReader::open(&done.dir, ReadMode::Prefix)?;
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
     let rel = Relations::of_chain(&r.events, None, id)?;
     let key = rel.relation("key").ok_or("key")?;
     let (children_ns, value_ns) = lookups(&rel, n)?;

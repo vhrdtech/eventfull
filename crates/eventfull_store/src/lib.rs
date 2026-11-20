@@ -49,7 +49,7 @@ pub mod timeline;
 pub mod verdicts;
 pub mod write;
 
-pub use chain::FinishedPiece;
+pub use chain::{FinishedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use describe::Described;
@@ -63,7 +63,10 @@ pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use journal::JournalRead;
 pub use layout::RunDir;
 pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
-pub use live::{ChunkCache, ChunkList, ChunkLoc, Count, ItemCounts, LiveRun, LiveTrack, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
+pub use live::{
+    ChunkCache, ChunkList, ChunkLoc, Count, Dropped, ItemCounts, LiveRun, LiveTrack, MemoryHome, OpenChunk, PieceHome, PieceLoc,
+    RunSnapshot, TrackSnapshot,
+};
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
@@ -86,7 +89,7 @@ pub use repeating::{
 };
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
-pub use sources::{OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
+pub use sources::{MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
 pub use store::{Change, FollowOthers, HeldRelations, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use timeline::{
