@@ -29,6 +29,10 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, self.gallery.settings());
     }
+
+    fn on_exit(&mut self) {
+        self.gallery.close();
+    }
 }
 
 fn main() -> eframe::Result {

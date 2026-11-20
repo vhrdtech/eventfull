@@ -2,6 +2,7 @@
 
 mod cut;
 mod events;
+mod live;
 mod overlay;
 mod pages;
 mod panel;

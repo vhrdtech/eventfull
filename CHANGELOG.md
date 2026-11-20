@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `PieceSources::rescan` finds renamed and new piece files; `PieceFiles::in_dir` looks at the next piece names (CORE-97).
 - `LiveRun::group_sums`, `ChainReader::group_sums`, `LiveEvents::held_bytes`: memory a reader holds (TL-69).
 - `eventfull_selfperf`: frame, store, memory and ingest series and hitch events recorded as a run of their own (TL-69).
+- `eventfull_benchmarks selfperf`: the recorder's time and bytes per frame, and the cost of showing its lanes (TL-69).
 
 ## [0.14.0] - 2026-11-21
 

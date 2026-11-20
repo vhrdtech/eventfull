@@ -8,6 +8,44 @@ use crate::Globals;
 pub trait Page {
     /// Draws the page into `ui`, honouring the switches in `g`. The theme's fonts are bound when it is called.
     fn ui(&mut self, ui: &mut Ui, g: &Globals);
+
+    /// What the page's last [Page::ui] did, for the self-performance tracks; the default, nothing to tell.
+    fn report(&self) -> FrameReport {
+        FrameReport::default()
+    }
+
+    /// The self-performance run as it is before this frame's [Page::ui]; None while the switch is off. The default
+    /// shows none of it.
+    fn self_perf(&mut self, _run: Option<&PerfRun>) {}
+}
+
+/// What a page did in a frame, as the self-performance tracks take it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameReport {
+    /// Bytes the page's chunk caches hold.
+    pub caches_bytes: u64,
+    /// Bytes its kept group sums hold.
+    pub group_sums_bytes: u64,
+    /// Items it wrote since its last frame.
+    pub ingested_items: u64,
+    /// Nanoseconds its lanes spent in layout.
+    pub layout_ns: u64,
+    /// Its slowest lane and the nanoseconds it took.
+    pub slowest_lane: Option<(&'static str, u64)>,
+}
+
+/// The self-performance run while it records: the chain its tracks are in, how often it was sealed, so a page
+/// reading it reads on when that moves, and what the recorder left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerfRun {
+    /// The run's shared chain folder.
+    pub chain: std::path::PathBuf,
+    /// Times its open chunks were sealed so far.
+    pub flushes: u64,
+    /// Grid points of long frames left out.
+    pub cut_points: u64,
+    /// Frames left out as out of order.
+    pub refused_frames: u64,
 }
 
 /// A page's registration: its name in the list, the group it is listed under, and how to make it.

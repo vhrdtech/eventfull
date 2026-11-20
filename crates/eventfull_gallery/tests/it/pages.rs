@@ -6,13 +6,14 @@ use eventfull_gallery::{Orientation, Scale, Settings, ThemeChoice, entries};
 use crate::gallery;
 
 /// The pages there are, by group then name. A new page adds its name here.
-const EXPECTED: [(&str, &str); 6] = [
+const EXPECTED: [(&str, &str); 7] = [
     ("Elements", "Debug overlay"),
     ("Elements", "Event row"),
     ("Elements", "Ruler"),
     ("Elements", "Series row"),
     ("Foundations", "Theme"),
     ("Foundations", "View model"),
+    ("Live", "Live"),
 ];
 
 #[test]

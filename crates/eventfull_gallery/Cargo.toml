@@ -19,6 +19,7 @@ egui = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
+eventfull_selfperf = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 eventfull_timeline = { workspace = true }
@@ -27,10 +28,13 @@ exact_units = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
 ve_basics = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Headless runs of every page (tests/it)
 egui_kittest = { workspace = true }
+# Self-performance runs in scratch folders (tests/it/live.rs)
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
