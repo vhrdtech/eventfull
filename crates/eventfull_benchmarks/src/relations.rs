@@ -9,7 +9,7 @@
 //! [LARGE_CACHE_BYTES]: a snapshot keeps no chunk of its own, so its lookups are as fast as the cache holds the
 //! chunks.
 
-use std::fmt::Write as _;
+use eventfull_time::push_fmt;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -133,8 +133,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let cache = ChunkCache::new(bytes, OpenFiles::new(NonZeroUsize::new(4).ok_or("4")?));
         let rel = Relations::of_snapshot(&snapshot, &related, &cache)?;
         let (children, value) = lookups(&rel, n)?;
-        write!(live, " | live, cache {} MiB: children {children:.0} ns, value {value:.0} ns", bytes >> 20)
-            .expect("writing to a String cannot fail");
+        push_fmt!(live, " | live, cache {} MiB: children {children:.0} ns, value {value:.0} ns", bytes >> 20);
     }
     let done = w.finish()?;
     let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();

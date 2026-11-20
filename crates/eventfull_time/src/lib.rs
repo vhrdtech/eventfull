@@ -38,6 +38,7 @@ mod clock;
 mod epoch;
 mod map;
 mod period;
+mod text;
 mod tick;
 #[cfg(feature = "shrink_wrap")]
 mod wire;
@@ -48,6 +49,7 @@ pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};
 pub use map::{ClockMap, ComposeError, ConvertError, MapError, MapPath, MapSegment, Mapped, Refit, SpanImage};
 pub use period::{Period, SampleRate, SeriesTiming};
+pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};
 #[cfg(feature = "shrink_wrap")]
 pub use wire::{ClockDef, ClockMapDef};

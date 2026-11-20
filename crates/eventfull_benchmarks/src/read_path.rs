@@ -18,7 +18,7 @@
 //!
 //! Chunk caches are warm: a frame after the first reads no file.
 
-use std::fmt::Write as _;
+use eventfull_time::push_fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
@@ -820,7 +820,7 @@ fn sweep(scratch: &str) -> Res<()> {
                     segs += 1;
                 }
                 visits += it.visits();
-                write!(
+                push_fmt!(
                     line,
                     "  {columns}: {:6.3} ({:6.3}) / {:7.3} ({:7.3}) {:>5} {segs:>5} {visits:>6}",
                     warm / 1e6,
@@ -828,8 +828,7 @@ fn sweep(scratch: &str) -> Res<()> {
                     cold / 1e6,
                     cold_best / 1e6,
                     fresh.parses()
-                )
-                .expect("writing to a String cannot fail");
+                );
             }
             println!("{line}");
         }

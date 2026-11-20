@@ -10,7 +10,7 @@
 //! and the slowest of whole frames. The store's column reads what the row reads alone: its columns of the summary
 //! level it picked, or the samples. A case whose frame is over budget fails the run.
 
-use std::fmt::Write as _;
+use eventfull_time::push_fmt;
 use std::path::Path;
 use std::time::Instant;
 
@@ -109,7 +109,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     Some(l) => format!("L{l} {}", row.nodes_read),
                     None => format!("raw {}", row.samples_read),
                 };
-                write!(line, "  {} {read}{cut}{verdict}", frame_text(layout_ms, &painted, frame)).expect("writing to a String cannot fail");
+                push_fmt!(line, "  {} {read}{cut}{verdict}", frame_text(layout_ms, &painted, frame));
                 store.get_or_insert(row.level);
             }
         }
@@ -123,7 +123,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 std::hint::black_box(run.chain().samples::<i16>(run.track(), Some(samples.clone())).ok());
             }),
         };
-        write!(line, "  | store {median:.3}/{slowest:.3}").expect("writing to a String cannot fail");
+        push_fmt!(line, "  | store {median:.3}/{slowest:.3}");
         println!("{line}");
     }
     println!("columns: the row horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");

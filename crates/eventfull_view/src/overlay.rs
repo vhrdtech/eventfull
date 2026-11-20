@@ -16,9 +16,9 @@ use eventfull_store::{
     ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, Residency,
     StoreError,
 };
+use eventfull_time::push_fmt;
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
-use std::fmt::Write as _;
 
 use crate::axis::TimeAxis;
 use crate::digits::group_digits;
@@ -275,8 +275,7 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
                 by.join(" \u{b7} ")
             );
             if dense {
-                write!(line, " \u{b7} cell lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len())
-                    .expect("writing to a String cannot fail");
+                push_fmt!(line, " \u{b7} cell lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len());
             }
             out.texts.push(line);
         }
@@ -307,8 +306,7 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
                 ),
             };
             if dense && !edges.is_empty() {
-                write!(line, " \u{b7} column lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", edges.len())
-                    .expect("writing to a String cannot fail");
+                push_fmt!(line, " \u{b7} column lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", edges.len());
             }
             out.texts.push(line);
         }
@@ -363,7 +361,7 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
         group_digits(e.damaged as u64)
     );
     if e.stretches.iter().any(|s| s.stretches > 1) {
-        write!(line, " \u{b7} past {EXPLAIN_STRETCHES_MAX} of a kind joined in one band").expect("writing to a String cannot fail");
+        push_fmt!(line, " \u{b7} past {EXPLAIN_STRETCHES_MAX} of a kind joined in one band");
     }
     out.texts.push(line);
 }
@@ -410,19 +408,16 @@ fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f6
         st.damaged
     );
     if !e.chunks.is_empty() {
-        write!(line, " \u{b7} {} in {} listed", bytes(e.bytes_listed), group_digits(e.chunks.len() as u64))
-            .expect("writing to a String cannot fail");
+        push_fmt!(line, " \u{b7} {} in {} listed", bytes(e.bytes_listed), group_digits(e.chunks.len() as u64));
     }
     if e.total > e.chunks.len() {
-        write!(line, " (first {EXPLAIN_CHUNKS_MAX} of {})", group_digits(e.total as u64)).expect("writing to a String cannot fail");
+        push_fmt!(line, " (first {EXPLAIN_CHUNKS_MAX} of {})", group_digits(e.total as u64));
     }
     if dense {
-        write!(line, " \u{b7} chunk lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len())
-            .expect("writing to a String cannot fail");
+        push_fmt!(line, " \u{b7} chunk lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len());
     }
     for b in &e.summary_blocks {
-        write!(line, " \u{b7} L{} {} blocks {}", b.level, group_digits(b.blocks as u64), bytes(b.bytes))
-            .expect("writing to a String cannot fail");
+        push_fmt!(line, " \u{b7} L{} {} blocks {}", b.level, group_digits(b.blocks as u64), bytes(b.bytes));
     }
     out.texts.push(line);
 }
