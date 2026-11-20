@@ -74,49 +74,8 @@ fn the_layout_and_memory_styles_of_the_whole_run() {
     let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), RowCost::default());
     let all = eventfull_time::TickSpan::new(eventfull_time::Tick(0), eventfull_time::Tick(120_000_000_000)).expect("a span");
     let e = reads.explain(all, LEN_PX as usize);
-    let c = o.lane.chunks.as_ref().expect("the chunk band");
-    assert_eq!((c.total, c.boxes.len(), c.scale), (21, 21, 51_796));
-    assert!(
-        c.boxes.iter().all(|b| b.chunks == 1 && b.state() == Residency::Ram),
-        "the cold whole run parses every chunk (TL-65)"
-    );
-    assert_eq!(c.boxes.iter().map(|b| b.items).sum::<u64>(), 83_671);
-    assert_eq!(c.boxes.iter().map(|b| b.bytes).sum::<u64>(), e.bytes);
-    let nth = |i: usize| c.boxes.get(i).expect("a box");
-    assert_eq!((nth(0).along0, nth(0).along1, nth(0).bytes), (0.0, 67.0, 51_428));
-    assert_eq!((nth(3).bytes, nth(3).fill), (51_796, 1.0), "the largest chunk fills its box");
-    assert!(
-        c.boxes.iter().zip(c.boxes.iter().skip(1)).all(|(a, b)| a.along1 <= b.along0),
-        "boxes on whole points, apart"
-    );
-    assert!(c.boxes.iter().all(|b| b.along0.fract() == 0.0 && b.along1.fract() == 0.0));
-    assert_eq!(o.lane.pieces.len(), 1);
-    let p = o.lane.pieces.first().expect("a piece");
-    assert_eq!((p.along0, p.along1, p.sources, p.chunks), (0.0, 1320.0, (0, 0), 21));
-    let lanes: Vec<(Rung, usize, usize, usize)> = o
-        .lane
-        .pyramid
-        .iter()
-        .map(|l| (l.rung, l.total, l.held, l.boxes.iter().filter(|b| b.read).count()))
-        .collect();
-    assert_eq!(
-        lanes,
-        [
-            (Rung::Tree(6), 1, 1, 0),
-            (Rung::Tree(5), 2, 2, 0),
-            (Rung::Tree(4), 3, 3, 0),
-            (Rung::Tree(3), 6, 6, 0),
-            (Rung::Tree(2), 11, 11, 0),
-            (Rung::Tree(1), 21, 21, 0),
-            (Rung::Tree(0), 41, 41, 0),
-            (Rung::Sums128, 21, 21, 14),
-            (Rung::Sums16, 21, 21, 21),
-        ],
-        "coarsest on top; the cold whole run answers from sums, no tree block"
-    );
-    let s16 = o.lane.pyramid.last().expect("sums of 16");
-    assert_eq!(s16.answered.first(), Some(&(0.0, 264.0)), "sums of 16 answered the run's start");
-    assert!(o.lane.pyramid.iter().take(7).all(|l| l.answered.is_empty()));
+    whole_run_chunk_band(&o, e.bytes);
+    whole_run_pyramid(&o);
     assert!(o.lane.memory.is_none(), "the layout style draws no memory total");
     assert!(o.lines.is_empty() && o.bands.is_empty() && !o.texts.is_empty(), "the facts go to the readout only");
 
@@ -141,6 +100,58 @@ fn the_layout_and_memory_styles_of_the_whole_run() {
     let no_chunks = OverlaySettings { chunks: false, ..style(OverlayStyle::Memory) };
     let n = overlay::events(&reads, &r, (&a, run.clock()), no_chunks, RowCost::default());
     assert!(n.lane.chunks.is_none() && n.lane.memory.is_some());
+}
+
+/// Frame 2's whole run in the layout style, its chunk band and piece: a box per chunk on whole points, apart, with
+/// its bytes and state, filled against the largest chunk; `bytes` the explain's.
+fn whole_run_chunk_band(o: &RowOverlay, bytes: u64) {
+    let c = o.lane.chunks.as_ref().expect("the chunk band");
+    assert_eq!((c.total, c.boxes.len(), c.scale), (21, 21, 51_796));
+    assert!(
+        c.boxes.iter().all(|b| b.chunks == 1 && b.state() == Residency::Ram),
+        "the cold whole run parses every chunk (TL-65)"
+    );
+    assert_eq!(c.boxes.iter().map(|b| b.items).sum::<u64>(), 83_671);
+    assert_eq!(c.boxes.iter().map(|b| b.bytes).sum::<u64>(), bytes);
+    let nth = |i: usize| c.boxes.get(i).expect("a box");
+    assert_eq!((nth(0).along0, nth(0).along1, nth(0).bytes), (0.0, 67.0, 51_428));
+    assert_eq!((nth(3).bytes, nth(3).fill), (51_796, 1.0), "the largest chunk fills its box");
+    assert!(
+        c.boxes.iter().zip(c.boxes.iter().skip(1)).all(|(a, b)| a.along1 <= b.along0),
+        "boxes on whole points, apart"
+    );
+    assert!(c.boxes.iter().all(|b| b.along0.fract() == 0.0 && b.along1.fract() == 0.0));
+    assert_eq!(o.lane.pieces.len(), 1);
+    let p = o.lane.pieces.first().expect("a piece");
+    assert_eq!((p.along0, p.along1, p.sources, p.chunks), (0.0, 1320.0, (0, 0), 21));
+}
+
+/// Frame 2's whole run in the layout style, its pyramid: coarsest level on top, the sums answered, no tree block.
+fn whole_run_pyramid(o: &RowOverlay) {
+    let lanes: Vec<(Rung, usize, usize, usize)> = o
+        .lane
+        .pyramid
+        .iter()
+        .map(|l| (l.rung, l.total, l.held, l.boxes.iter().filter(|b| b.read).count()))
+        .collect();
+    assert_eq!(
+        lanes,
+        [
+            (Rung::Tree(6), 1, 1, 0),
+            (Rung::Tree(5), 2, 2, 0),
+            (Rung::Tree(4), 3, 3, 0),
+            (Rung::Tree(3), 6, 6, 0),
+            (Rung::Tree(2), 11, 11, 0),
+            (Rung::Tree(1), 21, 21, 0),
+            (Rung::Tree(0), 41, 41, 0),
+            (Rung::Sums128, 21, 21, 14),
+            (Rung::Sums16, 21, 21, 21),
+        ],
+        "coarsest on top; the cold whole run answers from sums, no tree block"
+    );
+    let s16 = o.lane.pyramid.last().expect("sums of 16");
+    assert_eq!(s16.answered.first(), Some(&(0.0, 264.0)), "sums of 16 answered the run's start");
+    assert!(o.lane.pyramid.iter().take(7).all(|l| l.answered.is_empty()));
 }
 
 /// Frame 4's phase currents zoomed out, read cold then warm: level 0 answers the lane, every one of its blocks held
@@ -310,7 +321,7 @@ fn a_chunks_fill_does_not_move_with_the_zoom() {
     };
     let wide = fills(0.0, 120.0);
     let near = fills(30.0, 4.0);
-    assert!(!near.is_empty());
+    assert_ne!(near, [] as [((usize, u64), f64); 0]);
     for (place, fill) in &near {
         let same = wide.iter().find(|(p, _)| p == place).expect("the chunk in the wide window");
         assert_eq!(same.1, *fill, "{place:?}");

@@ -654,10 +654,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
     } else {
         (Vec::new(), Vec::new())
     };
-    let read_spans = match input.explain {
-        true => read_spans(&leaves, &along),
-        false => Vec::new(),
-    };
+    let read_spans = if input.explain { read_spans(&leaves, &along) } else { Vec::new() };
     let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {

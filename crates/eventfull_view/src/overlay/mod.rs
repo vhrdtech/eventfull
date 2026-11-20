@@ -47,12 +47,12 @@ pub enum OverlayStyle {
 
 impl OverlayStyle {
     /// Every style, in switch order.
-    pub const ALL: [OverlayStyle; 3] = [OverlayStyle::Facts, OverlayStyle::Layout, OverlayStyle::Memory];
+    pub const ALL: [Self; 3] = [Self::Facts, Self::Layout, Self::Memory];
 
     /// The style itself, or the default for one a newer layout saved that this build does not know.
-    pub fn known(self) -> OverlayStyle {
+    pub fn known(self) -> Self {
         match self {
-            OverlayStyle::Unknown(_) => OverlayStyle::Facts,
+            Self::Unknown(_) => Self::Facts,
             s => s,
         }
     }
@@ -60,8 +60,8 @@ impl OverlayStyle {
     /// Its name: "facts", "layout", "memory".
     pub fn name(self) -> &'static str {
         match self.known() {
-            OverlayStyle::Layout => "layout",
-            OverlayStyle::Memory => "memory",
+            Self::Layout => "layout",
+            Self::Memory => "memory",
             _ => "facts",
         }
     }

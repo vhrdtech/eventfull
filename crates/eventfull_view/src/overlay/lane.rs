@@ -12,6 +12,7 @@
 //! the window.
 
 use eventfull_store::{BlockFacts, ChunkCodec, ChunkGroup, ChunksExplain, LevelBlocks, Residency, ResidencyColumn, Rung};
+use eventfull_time::push_fmt;
 
 use super::{Answered, bytes};
 use crate::digits::group_digits;
@@ -185,7 +186,7 @@ impl PyramidLane {
     pub fn short(&self) -> String {
         match (self.rung, self.up_to) {
             (Rung::Tree(a), Rung::Tree(b)) if a != b => format!("L{a}\u{2013}L{b}"),
-            (Rung::Tree(a), _) | (Rung::Series(a), _) => format!("L{a}"),
+            (Rung::Tree(a) | Rung::Series(a), _) => format!("L{a}"),
             (Rung::Sums16, _) => "s16".to_owned(),
             (Rung::Sums128, _) => "s128".to_owned(),
         }
@@ -203,7 +204,7 @@ impl PyramidLane {
             out.push_str(" \u{b7} one block each");
         }
         if self.unplaced > 0 {
-            out.push_str(&format!(" \u{b7} {} not placed", group_digits(self.unplaced as u64)));
+            push_fmt!(out, " \u{b7} {} not placed", group_digits(self.unplaced as u64));
         }
         out
     }
@@ -259,7 +260,7 @@ impl BlockBox {
         };
         let mut items = format!("items {}..{}", group_digits(self.ordinals.0), group_digits(self.ordinals.1));
         if let Some(s) = self.stored {
-            items.push_str(&format!(" \u{b7} {} stored", bytes(s)));
+            push_fmt!(items, " \u{b7} {} stored", bytes(s));
         }
         let mut held = format!(
             "held {} of {} \u{b7} {} in memory{}",
