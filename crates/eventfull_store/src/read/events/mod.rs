@@ -24,7 +24,7 @@
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
@@ -286,8 +286,8 @@ const SLOTS_PAGE: usize = 64;
 /// over many chunks that touch a few allocate a little.
 struct Slots<T = Parsed> {
     pages: Vec<OnceLock<Box<[OnceLock<T>]>>>,
-    /// Slots of each page holding a chunk
-    held: Box<[AtomicU32]>,
+    /// Slots of each page holding a chunk, a bit each
+    held: Box<[AtomicU64]>,
     /// Chunks kept so far
     kept: AtomicU64,
 }
@@ -297,7 +297,7 @@ impl<T> Slots<T> {
         let pages = chunks.div_ceil(SLOTS_PAGE);
         Self {
             pages: (0..pages).map(|_| OnceLock::new()).collect(),
-            held: (0..pages).map(|_| AtomicU32::new(0)).collect(),
+            held: (0..pages).map(|_| AtomicU64::new(0)).collect(),
             kept: AtomicU64::new(0),
         }
     }
@@ -305,22 +305,26 @@ impl<T> Slots<T> {
     /// Chunk `i` was kept in its slot.
     fn kept(&self, i: usize) {
         if let Some(n) = self.held.get(i / SLOTS_PAGE) {
-            n.fetch_add(1, Ordering::Relaxed);
+            n.fetch_or(1 << (i % SLOTS_PAGE), Ordering::Release);
         }
         self.kept.fetch_add(1, Ordering::Release);
     }
 
-    /// The chunks of `chunks` kept, ascending: pages holding none are passed over whole.
+    /// The chunks of `chunks` kept, ascending, from each page's bits: O(pages + chunks kept).
     fn held_in(&self, chunks: Range<usize>) -> impl Iterator<Item = usize> + '_ {
         let pages = chunks.start / SLOTS_PAGE..chunks.end.div_ceil(SLOTS_PAGE);
-        pages
-            .filter(|p| self.held.get(*p).is_some_and(|n| n.load(Ordering::Relaxed) > 0))
-            .flat_map(move |p| {
-                let page = self.pages.get(p).and_then(OnceLock::get);
-                let from = (p * SLOTS_PAGE).max(chunks.start);
-                let to = ((p + 1) * SLOTS_PAGE).min(chunks.end);
-                (from..to).filter(move |i| page.and_then(|s| s.get(i % SLOTS_PAGE)).is_some_and(|s| s.get().is_some()))
+        pages.flat_map(move |p| {
+            let mut bits = self.held.get(p).map_or(0, |n| n.load(Ordering::Acquire));
+            std::iter::from_fn(move || {
+                let b = bits.trailing_zeros() as usize;
+                bits &= bits.wrapping_sub(1);
+                (b < SLOTS_PAGE).then_some(p * SLOTS_PAGE + b)
             })
+            .filter({
+                let chunks = chunks.clone();
+                move |i| chunks.contains(i)
+            })
+        })
     }
 
     /// Chunk `i`'s slot's content, allocating nothing.
@@ -346,6 +350,8 @@ pub struct EventReads<'a> {
     /// The sums kept apart of the chunks' blocks of 128 items, taken from the store once per reads
     sums: Slots<Arc<ChunkSums>>,
     parsed_bytes: AtomicUsize,
+    /// Bytes of the sums kept apart in `sums`
+    sums_bytes: AtomicUsize,
     /// Blocks checked and parsed by these reads, not those a cache gave
     parses: AtomicUsize,
     /// Bytes of the blocks they fetched to check
@@ -441,6 +447,7 @@ impl<'a> EventReads<'a> {
             parsed,
             sums,
             parsed_bytes: AtomicUsize::new(0),
+            sums_bytes: AtomicUsize::new(0),
             parses: AtomicUsize::new(0),
             bytes_read: AtomicU64::new(0),
             pieces: AtomicUsize::new(0),
@@ -566,6 +573,7 @@ impl<'a> EventReads<'a> {
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
             pieces: self.pieces_taken(),
             kept_bytes: self.parsed_bytes.load(Ordering::Relaxed),
+            sums_bytes: self.sums_bytes.load(Ordering::Relaxed),
         }
     }
 
@@ -1573,6 +1581,7 @@ impl<'a> EventReads<'a> {
             }));
             if new {
                 self.sums.kept(ci);
+                self.sums_bytes.fetch_add(kept.bytes(), Ordering::Relaxed);
             }
             kept
         };

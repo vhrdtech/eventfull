@@ -1561,27 +1561,33 @@ fn a_series_explain_lists_chunks_and_summary_blocks() {
     let done = write(root.path(), 21);
     let r = open(&done, ReadMode::Prefix);
     let reads = chain(&r).series_reads(id(&volts())).expect("a series");
-    let e = reads.explain(0..SAMPLES as u64);
+    let e = reads.explain(0..SAMPLES as u64, 2);
     assert_eq!(e.total, chunks(&r) as usize);
+    assert_eq!(e.groups.iter().map(|g| g.chunks).sum::<usize>(), e.total);
     assert_eq!(e.items, SAMPLES as u64);
     assert_eq!(e.unread, e.total, "no read checked them");
     let l0 = e.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
-    assert!(l0.total > 0 && l0.bytes > 0, "{l0:?}");
-    assert_eq!(l0.blocks.iter().map(|b| b.joined as usize).sum::<usize>(), l0.total, "joined blocks count them all");
+    assert!(l0.total > 2 && l0.blocks.len() <= 2, "joined per column: {l0:?}");
+    assert_eq!(l0.blocks.iter().map(|b| b.joined).sum::<usize>(), l0.total, "joined blocks count them all");
+    let listed = reads.explain(0..SAMPLES as u64, 4096);
+    let l0 = listed.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
+    assert!(l0.blocks.iter().all(|b| b.joined == 1 && b.stored.is_some_and(|s| s > 0)), "one by one: {l0:?}");
     assert!(
         e.levels.iter().all(|l| l.held == 0 && l.blocks.iter().all(|b| b.stamp == 0)),
         "nothing read, nothing held"
     );
     let stamp = reads.stamp();
-    assert_eq!(reads.explain(0..SAMPLES as u64), e, "an explain reads nothing, so moves nothing");
+    assert_eq!(reads.explain(0..SAMPLES as u64, 2), e, "an explain reads nothing, so moves nothing");
     assert_eq!(reads.stamp(), stamp, "an explain stamps no block");
     let cols = reads.columns(0..SAMPLES as u64, 10).expect("columns");
     assert_eq!(cols.node, 64);
     assert_eq!(cols.answered(), eventfull_store::Answered::Nodes { level: 0, group: 3 });
     // the columns took every level-0 block: held now, each stamped after the stamp taken before
-    let e = reads.explain(0..SAMPLES as u64);
+    let e = reads.explain(0..SAMPLES as u64, 2);
     let l0 = e.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
     assert_eq!(l0.held, l0.total, "{l0:?}");
+    assert_eq!(e.held_bytes, e.levels.iter().map(|l| l.held_bytes).sum::<u64>(), "the blocks kept are all it holds");
+    assert_eq!(e.track_held_bytes, e.held_bytes, "the whole track in view");
     assert!(l0.held_bytes > 0 && l0.blocks.iter().all(|b| b.stamp > stamp), "{l0:?}");
     assert!(reads.stamp() >= stamp + l0.total as u64);
     let fine = reads.columns(0..640, 640).expect("columns");

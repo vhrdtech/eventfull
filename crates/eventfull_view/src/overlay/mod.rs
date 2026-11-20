@@ -7,13 +7,14 @@
 //!
 //! Its parts switch separately ([OverlaySettings]): chunk and piece boundaries with each chunk's items, bytes, ratio
 //! and codec; the levels that answered and the cell or column grid; the row's timings and read counts; the unread,
-//! lost and damaged stretches. A list cut short or lines too dense to draw are said in the texts, with their full
-//! counts: the overlay never shows a smaller count than the store gave. No text is drawn over the row's data: the
+//! lost and damaged stretches. The explain answers at the lane's resolution, a column a point, chunks starting in one
+//! column merged and counted; lines too dense to draw are said in the texts, with their full counts: the overlay
+//! never shows a smaller count than the store gave. No text is drawn over the row's data: the
 //! row's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
 pub use eventfull_store::{Answered, Residency, Rung, StretchKind};
 use eventfull_store::{
-    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError,
+    ChainReader, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError,
 };
 use eventfull_time::push_fmt;
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
@@ -26,7 +27,7 @@ use crate::series::{SeriesRow, SeriesTrack};
 
 mod lane;
 
-pub use lane::{BOX_MIN_PX, BlockBox, ChunkBand, ChunkBox, LaneBands, MemoryArea, PieceBox, PyramidLane, Taken};
+pub use lane::{BOX_MIN_PX, BlockBox, ChunkBand, ChunkBox, LaneBands, MemoryArea, PieceBox, PyramidLane, Taken, nice_scale};
 
 /// Lines of one kind closer than this are not drawn, in points: the texts say how many there are.
 pub const LINE_GAP_MIN_PX: f64 = 3.0;
@@ -257,7 +258,11 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
             (RowFacts::Series(r), Some(st)) => Taken::Stamp(st, r.answered),
             (RowFacts::Series(_), None) => Taken::Unknown,
         };
-        let at = lane::Along { tick: &along, sample: input.sample_tick, len };
+        let span = |x: i128| match input.sample_tick {
+            Some(f) => f(u64::try_from(x.max(0)).unwrap_or(u64::MAX)).map(&along),
+            None => Some(along(i64::try_from(x).unwrap_or(if x < 0 { i64::MIN } else { i64::MAX }))),
+        };
+        let at = lane::Along { tick: &along, sample: input.sample_tick, span: &span, len };
         out.lane = lane::bands(e, &at, taken, parts);
     }
     out
@@ -287,7 +292,7 @@ pub fn events(
     else {
         return RowOverlay::default();
     };
-    let explain = reads.explain(span);
+    let explain = reads.explain(span, columns(axis));
     layout(&OverlayInput {
         axis,
         clock,
@@ -312,7 +317,7 @@ pub fn series<P: PieceSources>(
     let Some((lo, hi)) = window_ticks(axis, clock).filter(|_| settings.on) else {
         return Ok(RowOverlay::default());
     };
-    let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi));
+    let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi), columns(axis));
     let sample_tick = |i: u64| track.tick_of(i);
     Ok(layout(&OverlayInput {
         axis,
@@ -323,6 +328,17 @@ pub fn series<P: PieceSources>(
         row: RowFacts::Series(row),
         cost,
     }))
+}
+
+/// The columns an explain answers at for `axis`: a point each.
+fn columns(axis: &TimeAxis) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a lane's points, held to a count"
+    )]
+    let n = axis.len_px().round().clamp(1.0, eventfull_store::EXPLAIN_COLUMNS_MAX as f64) as usize;
+    n
 }
 
 /// Whether `a..b` meets the row `len` long.
@@ -448,23 +464,28 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
     out.texts.push(line);
 }
 
-/// The chunk and piece lines with the chunks' labels, the open items' band, and the row's line of chunks.
+/// The chunk and piece lines with the chunks' labels, a line per chunk or per chunks merged in a column, the open
+/// items' band, and the row's line of chunks.
 fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
-    let shown: Vec<&ChunkFacts> = e
-        .chunks
-        .iter()
-        .filter(|c| meets(along(c.ticks.0), along(c.latest_end.max(c.ticks.1)), len))
-        .collect();
-    let dense = too_dense(shown.iter().map(|c| along(c.ticks.0)), len);
+    let shown: Vec<&ChunkGroup> = e.groups.iter().filter(|g| meets(along(g.ticks.0), along(g.ticks.1), len)).collect();
+    let dense = too_dense(shown.iter().map(|g| along(g.ticks.0)), len);
     let mut prev_source = None;
-    for c in &shown {
-        let a = along(c.ticks.0);
-        let piece = prev_source.is_some_and(|p| p != c.source);
-        prev_source = Some(c.source);
+    for g in &shown {
+        let a = along(g.ticks.0);
+        let piece = prev_source.is_some_and(|p| p != g.sources.0);
+        prev_source = Some(g.sources.1);
         if dense && !piece {
             continue;
         }
-        let texts = chunk_texts(c);
+        let texts = match &g.one {
+            Some(c) => chunk_texts(c),
+            None => vec![format!(
+                "{} chunks merged \u{b7} {} items \u{b7} {}",
+                group_digits(g.chunks as u64),
+                group_digits(g.items),
+                bytes(g.bytes)
+            )],
+        };
         let kind = if piece { LineKind::Piece } else { LineKind::Chunk };
         out.lines.push(OverlayLine { along: a, kind, texts });
     }
@@ -481,25 +502,30 @@ fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f6
     }
     let st = e.states;
     let mut line = format!(
-        "chunks {} \u{b7} {} items \u{b7} RAM {} disk {} unread {} bad {}",
+        "chunks {} \u{b7} {} items \u{b7} {} \u{b7} RAM {} disk {} unread {} bad {}",
         group_digits(e.total as u64),
         group_digits(e.items),
+        bytes(e.bytes),
         st.ram,
         st.disk,
         st.unread,
         st.damaged
     );
-    if !e.chunks.is_empty() {
-        push_fmt!(line, " \u{b7} {} in {} listed", bytes(e.bytes_listed), group_digits(e.chunks.len() as u64));
-    }
-    if e.total > e.chunks.len() {
-        push_fmt!(line, " (first {EXPLAIN_CHUNKS_MAX} of {})", group_digits(e.total as u64));
+    let merged = shown.iter().filter(|g| g.chunks > 1).count();
+    if merged > 0 {
+        push_fmt!(line, " \u{b7} {} columns hold chunks merged", group_digits(merged as u64));
     }
     if dense {
         push_fmt!(line, " \u{b7} chunk lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len());
     }
     for l in e.levels.iter().filter(|l| matches!(l.rung, Rung::Series(_))) {
-        push_fmt!(line, " \u{b7} {} {} blocks {}", l.rung.short(), group_digits(l.total as u64), bytes(l.bytes));
+        push_fmt!(
+            line,
+            " \u{b7} {} {} blocks {} held",
+            l.rung.short(),
+            group_digits(l.total as u64),
+            bytes(l.held_bytes)
+        );
     }
     out.texts.push(line);
 }

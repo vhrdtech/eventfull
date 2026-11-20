@@ -677,7 +677,7 @@ const BUSY_ITEMS: usize = 1_000_000;
 
 /// A busy CAN bus of [BUSY_ITEMS] frames, as the event-row bench writes it but without errors, whose labels would win
 /// the room of the counts.
-fn busy() -> &'static EventsRun {
+pub(crate) fn busy() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
     RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), BUSY_ITEMS).expect("the busy run"))
 }

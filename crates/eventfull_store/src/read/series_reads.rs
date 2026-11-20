@@ -16,12 +16,14 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use ww_tape::Sample;
+use ww_tape_summary::LEVEL_MAX;
 
 use super::directory::Directory;
-use super::explain::{self, BlockFacts, ChunksExplain, Holding, LevelBlocks, Rung};
+use super::explain::{self, BlockFacts, ChunksExplain, Columns, EXPLAIN_COLUMNS_MAX, Holding, LevelBlocks, Rung};
+use super::held::Held;
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
-use super::series_summaries::{NodeView, SummaryRead};
-use super::{ChainReader, ChunkChecks, Damage, ReadMode, SamplesRead, Verified};
+use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
+use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
 use crate::verdicts::{Answer, Verdict};
@@ -217,40 +219,55 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         ResidencyRead { columns, version }
     }
 
-    /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them, each with what
-    /// this chain's reader keeps of it decoded and its read stamp (`read/explain.rs`): reads nothing, from the
-    /// directory, the verdicts, the chain's block lists and the blocks kept; stamps no block.
-    pub fn explain(&self, range: Range<u64>) -> ChunksExplain {
+    /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them, at the
+    /// resolution of `columns` columns of equal samples, each block with what this chain's reader keeps of it decoded
+    /// and its read stamp (`read/explain.rs`): reads nothing, from the directory, the verdicts, the chain's
+    /// block lists and the blocks kept; stamps no block. A chunk or block is in the column its first sample is in,
+    /// one starting before the range in the first.
+    pub fn explain(&self, range: Range<u64>, columns: usize) -> ChunksExplain {
+        let n = columns.clamp(1, EXPLAIN_COLUMNS_MAX);
+        let chunks = self.chunks_in(&range);
+        let span = i128::from(range.start)..i128::from(range.end);
+        let starts: Vec<u64> = column_spans(span, n).map(|s| u64::try_from(s.start.max(0)).unwrap_or(u64::MAX)).collect();
+        let starting = |s: u64| {
+            let i = self.dir.ending_after(s);
+            (i + usize::from(self.dir.entry(i).is_some_and(|e| e.first_item < s))).clamp(chunks.start, chunks.end)
+        };
+        let mut cols = Columns { chunks: vec![chunks.start], ordinals: vec![range.start] };
+        for s in starts.iter().skip(1) {
+            cols.chunks.push(starting(*s));
+            cols.ordinals.push(*s);
+        }
+        cols.chunks.push(chunks.end);
+        cols.ordinals.push(range.end);
         let none = |_: Range<usize>| Vec::new();
+        let no_sums = |_: Range<usize>| Vec::new();
         let codec = |_: usize| None;
-        let sums = |_: usize| 0;
         let holding = Holding {
             all: self.chain.sources.in_memory(),
             held: &none,
             codec: &codec,
-            sums_bytes: &sums,
+            sums: &no_sums,
         };
-        let mut out = explain::chunks(&self.dir, self.chunks_in(&range), &holding);
-        let blocks = self.chain.series_blocks_in(self.track, &range);
-        let kept = self.chain.series_blocks.lock().expect("no panic holds the series blocks");
-        let mut at = 0;
-        while let Some(&(level, _)) = blocks.get(at) {
-            let n = blocks.iter().skip(at).take_while(|(l, _)| *l == level).count();
-            let facts = blocks.iter().skip(at).take(n).map(|(_, r)| {
-                let held = kept.held((r.piece, r.offset));
-                BlockFacts {
-                    ordinals: (r.first_item, r.first_item.saturating_add(r.count)),
-                    ticks: None,
-                    joined: 1,
-                    held: u32::from(held.is_some()),
-                    bytes: u64::from(r.len),
-                    held_bytes: held.map_or(0, |(b, _)| b as u64),
-                    stamp: held.map_or(0, |(_, s)| s),
-                }
-            });
-            out.levels.extend(LevelBlocks::of(Rung::Series(level), n, facts));
-            at += n;
+        let mut out = explain::chunks(&self.dir, &cols, &holding);
+        // what the reader keeps, copied out under its lock: one look per block kept
+        let kept: Vec<KeptBlock> = self.chain.series_blocks.lock().expect("no panic holds the series blocks").each().collect();
+        out.span = (i128::from(range.start), i128::from(range.end));
+        for l in 0..=LEVEL_MAX {
+            let refs = self.chain.summary_refs(self.track, l);
+            out.levels.extend(series_level(refs, l, &cols, &range, kept.iter().filter(|k| k.level == l)));
         }
+        explain::count_memory(&mut out);
+        // the blocks of this track kept, any range: each found among its level's blocks
+        out.track_held_bytes = kept
+            .iter()
+            .filter(|k| {
+                let refs = self.chain.summary_refs(self.track, k.level);
+                refs.get(refs.partition_point(|r| r.first_item < k.first))
+                    .is_some_and(|r| (r.piece, r.offset) == k.key)
+            })
+            .map(|k| k.bytes)
+            .sum();
         out
     }
 
@@ -378,4 +395,73 @@ fn joined(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
         }
     }
     out
+}
+
+/// The blocks `refs` of series level `l` (by first sample, not overlapping) reaching into `range` as columns `cols`
+/// see them, `kept` the blocks of the level the reader keeps (of any track): listed one by one while they are no
+/// more than the columns, else joined per column. Binary searches per column and per block kept.
+fn series_level<'k>(
+    refs: &Held<ChunkRef>,
+    l: u8,
+    cols: &Columns,
+    range: &Range<u64>,
+    kept: impl Iterator<Item = &'k KeptBlock>,
+) -> Option<LevelBlocks> {
+    let lo = refs.partition_point(|r| r.first_item.saturating_add(r.count) <= range.start);
+    let hi = refs.partition_point(|r| r.first_item < range.end).max(lo);
+    if hi == lo {
+        return None;
+    }
+    let column_of = |i: usize| refs.get(i).map_or(0, |r| cols.of(r.first_item));
+    let listed = hi - lo <= cols.len();
+    let mut blocks: Vec<BlockFacts> = match listed {
+        true => (lo..hi)
+            .filter_map(|i| refs.get(i).map(|r| block(column_of(i), r, 1, Some(u64::from(r.len)))))
+            .collect(),
+        false => (0..cols.len())
+            .filter_map(|c| {
+                let from = if c == 0 {
+                    lo
+                } else {
+                    refs.partition_point(|r| r.first_item < cols.ordinals(c).start).max(lo)
+                };
+                let to = refs.partition_point(|r| r.first_item < cols.ordinals(c).end).clamp(from, hi);
+                let (a, b) = (refs.get(from)?, refs.get(to.checked_sub(1)?)?);
+                let mut f = block(c, a, to - from, None);
+                f.ordinals.1 = b.first_item.saturating_add(b.count);
+                Some(f)
+            })
+            .collect(),
+    };
+    for k in kept {
+        // a kept block of this track's level: its first sample finds it among `refs`
+        let i = refs.partition_point(|r| r.first_item < k.first);
+        if !(lo..hi).contains(&i) || refs.get(i).is_none_or(|r| (r.piece, r.offset) != k.key) {
+            continue;
+        }
+        let at = match listed {
+            true => i - lo,
+            false => blocks.partition_point(|b| b.column < column_of(i)),
+        };
+        if let Some(b) = blocks.get_mut(at) {
+            b.held += 1;
+            b.held_bytes += k.bytes;
+            b.stamp = b.stamp.max(k.stamp);
+        }
+    }
+    LevelBlocks::of(Rung::Series(l), blocks)
+}
+
+/// `count` blocks from `r` starting in column `column`, none held yet.
+fn block(column: usize, r: &ChunkRef, count: usize, stored: Option<u64>) -> BlockFacts {
+    BlockFacts {
+        column,
+        ordinals: (r.first_item, r.first_item.saturating_add(r.count)),
+        ticks: None,
+        joined: count,
+        held: 0,
+        held_bytes: 0,
+        stored,
+        stamp: 0,
+    }
 }

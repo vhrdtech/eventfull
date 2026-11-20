@@ -60,19 +60,23 @@ fn assert_events_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainR
         let span = TickSpan::new(Tick(s), Tick(e)).expect("a span");
         assert_eq!(a.count(span).expect("count"), b.count(span).expect("count"), "{at}: count of {id:?}");
         // what is in RAM depends on what each reader read before, not on the chain
-        let (x, y) = (a.explain(span), b.explain(span));
-        let facts = |e: &eventfull_store::ChunksExplain| -> Vec<_> {
-            e.chunks.iter().map(|c| (c.ordinals, c.ticks, c.latest_end, c.source, c.offset, c.bytes)).collect()
+        let (x, y) = (a.explain(span, 64), b.explain(span, 64));
+        let facts = |e: &ChunksExplain| -> Vec<_> {
+            e.groups
+                .iter()
+                .map(|g| (g.column, g.chunks, g.ordinals, g.ticks, g.items, g.bytes, g.sources))
+                .collect()
         };
         assert_eq!(facts(&x), facts(&y), "{at}: chunks explained of {id:?}");
         assert_eq!((x.total, x.items, x.lost, x.damaged), (y.total, y.items, y.lost, y.damaged), "{at}: {id:?}");
+        assert_eq!((x.bytes, x.largest, x.dropped), (y.bytes, y.largest, y.dropped), "{at}: bytes of {id:?}");
         assert_eq!((&x.stretches, chain_levels(&x)), (&y.stretches, chain_levels(&y)), "{at}: {id:?}");
     }
 }
 
 /// The block levels of `e` the chain fixes, the stored series levels: which sums a reader holds, and which leaf
 /// nodes its item tree is made of, depend on what it read before.
-fn chain_levels(e: &ChunksExplain) -> Vec<(Rung, usize, Vec<((u64, u64), Option<(i64, i64)>, u32)>)> {
+fn chain_levels(e: &ChunksExplain) -> Vec<(Rung, usize, Vec<((u64, u64), Option<(i64, i64)>, usize)>)> {
     e.levels
         .iter()
         .filter(|l| matches!(l.rung, Rung::Series(_)))

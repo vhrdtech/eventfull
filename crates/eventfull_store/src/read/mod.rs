@@ -69,8 +69,8 @@ pub use events::{
 };
 pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
 pub use explain::{
-    Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunksExplain, EXPLAIN_BLOCKS_MAX, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX,
-    LevelBlocks, RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
+    Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
+    RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};

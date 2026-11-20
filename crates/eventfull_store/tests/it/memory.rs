@@ -230,6 +230,45 @@ fn a_memory_chain_whose_first_pieces_are_gone_reads() {
     assert!(w.memory_first_tick(None) <= Some(first));
 }
 
+/// The explain of a memory run whose first pieces went, read on in place, counts the chunks held and only them: the
+/// bytes, the largest chunk and the item tree's blocks a fresh open of the same pieces counts, the items dropped
+/// apart.
+#[test]
+fn the_explain_of_a_memory_run_counts_only_the_chunks_held() {
+    let mut w = memory_run();
+    second(&mut w, 0);
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut seconds = 1;
+    while w.memory_held().expect("in memory").expect("held").first_piece <= 10 {
+        assert!(seconds < 3000, "{seconds} seconds and 10 pieces held");
+        second(&mut w, seconds);
+        seconds += 1;
+        assert!(!r.refresh().expect("refresh").reopened, "second {seconds}: read on in place");
+    }
+    let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let (x, y) = (
+        r.event_reads(ev).expect("reads").explain(all, 64),
+        fresh.event_reads(ev).expect("reads").explain(all, 64),
+    );
+    assert!(x.dropped > 0, "the first seconds' events are gone: {}", x.dropped);
+    assert_eq!(x.dropped, y.dropped);
+    assert_eq!((x.total, x.items, x.bytes, x.largest), (y.total, y.items, y.bytes, y.largest));
+    assert_eq!(x.bytes, x.groups.iter().map(|g| g.bytes).sum::<u64>(), "the groups hold every byte counted");
+    assert_eq!(x.items, x.groups.iter().map(|g| g.items).sum::<u64>());
+    assert!(x.largest > 0 && x.largest <= x.bytes, "{} of {}", x.largest, x.bytes);
+    let tree = |e: &eventfull_store::ChunksExplain| -> Vec<_> {
+        e.levels
+            .iter()
+            .filter(|l| matches!(l.rung, eventfull_store::Rung::Tree(_)))
+            .map(|l| (l.rung, l.total, l.blocks.clone()))
+            .collect()
+    };
+    assert!(!tree(&y).is_empty(), "the item tree has levels");
+    assert_eq!(tree(&x), tree(&y), "the item tree's blocks of the chunks held");
+}
+
 /// The writer's own live reads read sealed chunks of a run in memory through the chunk cache.
 #[test]
 fn the_live_chunk_cache_reads_a_memory_run() {

@@ -638,8 +638,9 @@ the note says so.
   `EventReads::explain(ticks)` and `SeriesReads::explain(samples)` give the range's chunks (`ChunksExplain`): ordinals,
   ticks, source and offset, bytes, raw-over-stored ratio, state (RAM, disk, unread, damaged) and, for a chunk the
   reads hold parsed, its codec; the unread, lost and damaged stretches with their places; the open items; for a series
-  the summary blocks per level. Lists stop at `EXPLAIN_CHUNKS_MAX` and `EXPLAIN_STRETCHES_MAX`, each beside its full
-  count. Reads nothing: the directory, the verdicts and what is held. `EventReads::counters()` gives parses, bytes
+  the summary blocks per level. Stretch lists stop at `EXPLAIN_STRETCHES_MAX`, beside the full count; chunks are
+  grouped per column (CORE-96). Reads nothing: the directory, the verdicts and what is held. `EventReads::counters()`
+  gives parses, bytes
   fetched, summary pieces and kept bytes, a failed check's fetch counted too; `Answered::of_segment` and
   `SeriesColumns::answered` name the level that answered (items, sums of 16 or 128, item tree, entry, series nodes and
   their group). Tested: `tests/it/explain.rs`, `series_verdicts.rs` `a_series_explain_lists_chunks_and_summary_blocks`.
@@ -766,16 +767,22 @@ the note says so.
   number no track has, and `SeriesWriter::gap` before the first sample moves the tick the track was added with, so a
   producer declares its tracks before it learns its first tick. Tested: `tests/it/handles.rs`
   (`a_producer_finds_a_clock_and_a_free_track_number`), `tests/it/series.rs` (`a_gap_before_the_first_sample_moves_its_tick`).
-- ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) says what each chunk holds in memory and gives every
-  summary level over the range, for the debug overlay's layout and memory styles (TL-76). `ChunkFacts::held_bytes`
-  (parsed: block, payloads, sums; held by a cache or pieces in memory: the block's bytes) and `sums_bytes` (sums of 128
-  kept apart). `ChunksExplain::levels` (`LevelBlocks` per `Rung`, finest first): an events track's sums of 16 and of
-  128 (a block per chunk holding them), its item tree's levels from the directory, all in memory; a series track's
-  stored levels, each block held or not by the reader and stamped by the last read that took it
-  (`SeriesReads::stamp`; a block stamped past the stamp before a frame was read in it). Past `EXPLAIN_BLOCKS_MAX`
-  blocks a level joins neighbours evenly, each `BlockFacts::joined` counting them. Reads nothing, makes no sums, stamps
-  nothing. Tested: `tests/it/explain.rs` `an_explain_gives_the_summary_levels_and_the_bytes_held`, `series_verdicts.rs`
-  `a_series_explain_lists_chunks_and_summary_blocks`.
+- ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
+  what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
+  columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in
+  (`ChunkGroup`: count, ordinals, ticks, items, bytes, sources, states, bytes held, the chunk itself when alone), so
+  every chunk of any range is in one group; `ChunksExplain::largest` is the track's largest chunk. `levels`
+  (`LevelBlocks` per `Rung`, finest first): an events track's sums of 16 and of 128 (an entry per group: how many of
+  its chunks have them), its item tree's levels, a series track's stored levels, each block held or not and stamped
+  by the last read that took it (`SeriesReads::stamp`); a level lists its blocks one by one while they are no more
+  than the columns, else joins them per column. Memory held has one definition, each byte once (`held_bytes`,
+  `memory` per column, `track_held_bytes` for the whole track): what the parse budget counts, sums kept apart, item
+  tree blocks, series blocks kept; the sums levels add none. Work grows with the columns, not the range: binary
+  searches, the directory's prefix sums, verdict counts per 64 chunks, one look per chunk held (0.44 ms at 100 000
+  chunks, 500 columns). Reads nothing, makes no sums, stamps nothing. Tested: `tests/it/explain.rs`
+  (`an_explain_gives_the_summary_levels_and_the_bytes_held` against the reads' own counters,
+  `an_explain_covers_a_long_run_at_the_columns_resolution`, `sums_entries_say_how_many_of_their_chunks_hold_sums`),
+  `series_verdicts.rs` `a_series_explain_lists_chunks_and_summary_blocks`.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

@@ -14,7 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- Explain gives each chunk's bytes in memory and every summary level's blocks, held or not, read stamps (CORE-96).
+- Explain answers per column: chunks grouped where they start, each level's blocks joined per column (CORE-96).
+- Explain gives memory held once per byte, per column and for the whole track, and the track's largest chunk (CORE-96).
+- `ReadCounters::sums_bytes`: bytes of the sums of 128 the reads keep apart (CORE-96).
 - Debug overlay styles facts, layout and memory laid out: chunk, piece and pyramid bands, memory total (TL-76).
 - Command `view.debug_overlay_style`; `RowCost::stamp`, `EventRow::read`, `SeriesTrack::tick_of` (TL-76).
 - Debug overlay bands painted under the lane, both orientations, with a hover readout per box (TL-76).
@@ -22,10 +24,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** `ChunksExplain::summary_blocks` and `SummaryBlocks` replaced by `levels` (`LevelBlocks`, `Rung`, `BlockFacts`) (CORE-96).
+- **Breaking:** `EventReads::explain` and `SeriesReads::explain` take the columns to answer at (CORE-96).
+- **Breaking:** `ChunksExplain` drops `chunks`, `bytes_listed` and `summary_blocks` (`SummaryBlocks`); gains `groups`, `levels` and more (CORE-96).
+- **Breaking:** `EXPLAIN_CHUNKS_MAX` is gone, `EXPLAIN_COLUMNS_MAX` bounds the columns (CORE-96).
 - **Breaking:** `ChunkFacts` gains `held_bytes` and `sums_bytes` (CORE-96).
 - **Breaking:** `OverlaySettings`, `RowCost`, `EventRow`, `RowOverlay` and `OverlayInput` gain fields (TL-76).
 - **Breaking:** `CommandArg` and `ArgKind` gain `OverlayStyle` (TL-76).
+- `EventReads` keeps a bit per chunk held, so an explain walks only the chunks held (CORE-96).
 
 ### Fixed
 

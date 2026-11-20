@@ -72,8 +72,8 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;
 pub use pointers::Aborted;
 pub use read::{
-    Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunksExplain, EXPLAIN_BLOCKS_MAX, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX,
-    LevelBlocks, RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
+    Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
+    RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
 };
 pub use read::{
     CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,

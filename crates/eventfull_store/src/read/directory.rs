@@ -213,6 +213,16 @@ pub(crate) struct Directory {
     total: u64,
     /// Chunks dropped: the index, counted from the first push, of the first chunk held
     front: usize,
+    /// Block bytes of the chunks before each chunk, counted from the first push: less `bytes_front`, those held
+    /// before it
+    bytes: Segmented<u64>,
+    /// Block bytes of the chunks dropped
+    bytes_front: u64,
+    /// Block bytes of all the chunks pushed, held or dropped
+    bytes_end: u64,
+    /// The chunks that are larger than every chunk held after them, as (index counted from the first push, block
+    /// bytes), in order: the first is the largest chunk held
+    largest: Segmented<(usize, u64)>,
     /// The chunks with ordinals no chunk holds right before them, past the chunk before or past 0, in order, counted
     /// from the first push
     gaps: Vec<usize>,
@@ -255,6 +265,10 @@ impl Directory {
             held_front: 0,
             total: 0,
             front: 0,
+            bytes: Segmented::default(),
+            bytes_front: 0,
+            bytes_end: 0,
+            largest: Segmented::default(),
             gaps: Vec::new(),
             nodes: Segmented::default(),
             pyramid: Pyramid::default(),
@@ -434,6 +448,11 @@ impl Directory {
         self.held.push(self.held_front + self.total);
         // counts of chunks with disjoint ordinals below u64::MAX: no sum overflows
         self.total += e.count;
+        self.bytes.push(self.bytes_end);
+        // lengths read from a piece's index: a sum past u64 stays at its top, the sums stay in order
+        self.bytes_end = self.bytes_end.saturating_add(e.at.len);
+        self.largest.truncate(self.largest.partition_point(|(_, len)| *len > e.at.len));
+        self.largest.push((self.front + i, e.at.len));
         for n in written.unwrap_or_default() {
             if let Some(n_end) = self.node_end(n)
                 && n.first_item >= e.first_item
@@ -499,6 +518,8 @@ impl Directory {
         self.entries.drop_front(n);
         self.given.drop_front(n);
         self.held.drop_front(n);
+        self.bytes_front = self.bytes.get(n).copied().unwrap_or(self.bytes_end);
+        self.bytes.drop_front(n);
         self.cells.drop_front(n);
         self.front += n;
         self.base = self.cells.get(0).copied();
@@ -516,6 +537,7 @@ impl Directory {
             self.gaps.insert(0, front);
         }
         self.nodeless.drop_front(self.nodeless.partition_point(|c| *c < front));
+        self.largest.drop_front(self.largest.partition_point(|(c, _)| *c < front));
         // the nodes of the chunks dropped: those starting before the first chunk held
         let first = self.entries.get(0).map_or(u64::MAX, |e| e.first_item);
         let gone = self.nodes.partition_point(|n| n.first_item < first);
@@ -615,6 +637,16 @@ impl Directory {
     /// Items of the chunks before chunk `i`; all of them for `i` past the last.
     pub(crate) fn held_before(&self, i: usize) -> u64 {
         self.held.get(i).map_or(self.total, |h| h - self.held_front)
+    }
+
+    /// Block bytes of the chunks before chunk `i`; all of them for `i` past the last.
+    pub(crate) fn bytes_before(&self, i: usize) -> u64 {
+        self.bytes.get(i).copied().unwrap_or(self.bytes_end) - self.bytes_front
+    }
+
+    /// The largest chunk's block bytes, of the chunks held; 0 for none.
+    pub(crate) fn largest(&self) -> u64 {
+        self.largest.get(0).map_or(0, |(_, len)| *len)
     }
 
     /// The chunks of `chunks` with ordinals no chunk holds right before them, in order.
@@ -1157,6 +1189,57 @@ mod tests {
                 (b.entries(), b.given(b.len() - 1), b.held_before(b.len() - 1)),
                 "{p}"
             );
+        }
+    }
+
+    /// The directory's bytes and largest chunk against a recount over the chunks held, after each of a random run of
+    /// pushes, drops of the first chunks and copies, the copies changed apart.
+    fn bytes_as_recounted(d: &Directory, lens: &[u64]) -> Result<(), proptest::test_runner::TestCaseError> {
+        proptest::prop_assert_eq!(d.len(), lens.len());
+        for i in 0..=lens.len() {
+            let before: u64 = lens.iter().take(i).sum();
+            proptest::prop_assert_eq!(d.bytes_before(i), before, "bytes before chunk {}", i);
+        }
+        proptest::prop_assert_eq!(d.bytes_before(lens.len() + 5), lens.iter().sum::<u64>());
+        proptest::prop_assert_eq!(d.largest(), lens.iter().copied().max().unwrap_or(0));
+        Ok(())
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn bytes_and_largest_follow_pushes_drops_and_copies(
+            ops in proptest::collection::vec((0u8..5, 1u64..300, 0usize..90), 1..400)
+        ) {
+            let mut slots = [(dir(), Vec::<u64>::new(), 0u64), (dir(), Vec::new(), 0)];
+            for (op, len, n) in ops {
+                let (a, b) = if n % 2 == 0 { (0, 1) } else { (1, 0) };
+                match op {
+                    0..=2 => {
+                        let (d, lens, next) = slots.get_mut(a).expect("two slots");
+                        // runs of equal lengths, so the largest is held more than once
+                        let len = if op == 2 { lens.last().copied().unwrap_or(len) } else { len };
+                        let mut e = entry(*next, 10);
+                        e.at.len = len;
+                        d.push(e, None);
+                        lens.push(len);
+                        *next += 10;
+                    }
+                    3 => {
+                        let (d, lens, _) = slots.get_mut(a).expect("two slots");
+                        // a few chunks at a time, so segments fill between drops
+                        let n = (n % 16).min(lens.len());
+                        d.drop_pushed(n);
+                        lens.drain(..n);
+                    }
+                    _ => {
+                        let copy = slots.get(a).expect("two slots").clone();
+                        *slots.get_mut(b).expect("two slots") = copy;
+                    }
+                }
+                for (d, lens, _) in &slots {
+                    bytes_as_recounted(d, lens)?;
+                }
+            }
         }
     }
 }

@@ -48,7 +48,7 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
         stamp: None,
     };
     let o = if settings.on {
-        let explain = reads.explain(ticks(run, a));
+        let explain = reads.explain(ticks(run, a), LEN_PX as usize);
         overlay::layout(&OverlayInput {
             axis: a,
             clock: run.clock(),
@@ -110,7 +110,7 @@ fn the_overlay_says_what_answered_the_row() {
         .filter_map(|b| if let BandKind::Level(l) = b.kind { Some(l) } else { None })
         .collect();
     assert!(!levels.is_empty(), "{o:?}");
-    let explain = reads.explain(ticks(run, &a));
+    let explain = reads.explain(ticks(run, &a), LEN_PX as usize);
     let chunks = o.texts.iter().find(|t| t.starts_with("chunks ")).expect("a line of chunks");
     assert!(chunks.starts_with(&format!("chunks {}", events::group_digits(explain.total as u64))), "{chunks}");
     let lines = o.lines.iter().filter(|l| l.kind != LineKind::Cell).count();
@@ -162,7 +162,11 @@ fn over_many_frames_the_overlay_reads_nothing() {
         let before = reads.counters();
         let o = overlay::events(&reads, &r, (&a, run.clock()), on, RowCost::default());
         assert_eq!(reads.counters(), before, "{start} {span}: the overlay read");
-        assert_eq!(reads.explain(ticks(run, &a)), reads.explain(ticks(run, &a)), "{start} {span}");
+        assert_eq!(
+            reads.explain(ticks(run, &a), LEN_PX as usize),
+            reads.explain(ticks(run, &a), LEN_PX as usize),
+            "{start} {span}"
+        );
         assert_ne!(o.texts, [] as [std::string::String; 0]);
     }
 }

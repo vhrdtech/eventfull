@@ -137,6 +137,37 @@ impl Level {
         up
     }
 
+    /// Blocks before segment `s`: every segment but the first and the last is full, the first cut by
+    /// [Self::drop_below] or grown by [Self::set_first], the last still filling.
+    fn before(&self, s: usize) -> usize {
+        match s.checked_sub(1) {
+            None => 0,
+            Some(full) => self.segments.first().map_or(0, |head| head.len()) + full * SEGMENT,
+        }
+    }
+
+    /// Blocks with `k` below `k`: a binary search over segments, then in one.
+    fn rank(&self, k: u64) -> usize {
+        debug_assert!(
+            self.segments.iter().skip(1).rev().skip(1).all(|s| s.len() == SEGMENT),
+            "every segment but the first and the last is full"
+        );
+        let s = self.segments.partition_point(|s| s.last().is_some_and(|b| b.k < k));
+        match self.segments.get(s) {
+            Some(seg) => self.before(s) + seg.partition_point(|b| b.k < k),
+            None => self.before(self.segments.len().saturating_sub(1)) + self.segments.last().map_or(0, |l| l.len()),
+        }
+    }
+
+    /// The block at place `i` in order.
+    fn nth(&self, i: usize) -> Option<&Block> {
+        let head = self.segments.first()?;
+        match i.checked_sub(head.len()) {
+            None => head.get(i),
+            Some(i) => self.segments.get(1 + i / SEGMENT)?.get(i % SEGMENT),
+        }
+    }
+
     /// The blocks with `k` in `ks`, in order: found by binary search, then walked.
     fn range(&self, ks: std::ops::Range<u64>) -> impl Iterator<Item = &Block> {
         let s = self.segments.partition_point(|s| s.last().is_some_and(|b| b.k < ks.start));
@@ -149,6 +180,13 @@ impl Level {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Pyramid {
     levels: Vec<Level>,
+}
+
+/// Blocks of a level in a range of ordinals, see [Pyramid::count_in].
+pub(crate) struct BlocksIn<'p> {
+    pub count: usize,
+    pub first: (u64, &'p Block),
+    pub last: (u64, &'p Block),
 }
 
 /// The shift of level `j`: its blocks hold `1 << shift` ordinals.
@@ -217,6 +255,11 @@ impl Pyramid {
         }
     }
 
+    /// Blocks held, of every level.
+    pub(crate) fn blocks_total(&self) -> usize {
+        self.levels.iter().map(Level::len).sum()
+    }
+
     /// Levels held.
     pub(crate) fn levels(&self) -> usize {
         self.levels.len()
@@ -234,6 +277,22 @@ impl Pyramid {
             .into_iter()
             .flat_map(move |l| l.range(ks.clone()))
             .map(move |b| (b.k << shift, b))
+    }
+
+    /// The blocks of level `j` with first ordinals in `ordinals`: how many, the first and the last with their
+    /// first ordinals. Two binary searches, no walk.
+    pub(crate) fn count_in(&self, j: usize, ordinals: &std::ops::Range<u64>) -> Option<BlocksIn<'_>> {
+        let shift = level_shift(j);
+        let level = self.levels.get(j)?;
+        let k = |o: u64| o.div_ceil(1 << shift);
+        let (from, to) = (level.rank(k(ordinals.start)), level.rank(k(ordinals.end)));
+        let first = level.nth(from).filter(|_| to > from)?;
+        let last = level.nth(to - 1)?;
+        Some(BlocksIn {
+            count: to - from,
+            first: (first.k << shift, first),
+            last: (last.k << shift, last),
+        })
     }
 
     /// The summary of the block of level `j` starting at ordinal `first` when it is whole: the nodes inside it
@@ -332,5 +391,73 @@ mod tests {
         assert_eq!(p.blocks(0).iter().map(|b| b.k).collect::<Vec<_>>(), vec![3, 1000]);
         assert!(p.whole(0, 1000 * leaf).is_some());
         assert_eq!(p.top().map(|b| b.covered), Some(2 * leaf));
+    }
+
+    /// A level's places, [Level::rank] and [Level::nth], against a recount over its blocks, after each of a random run
+    /// of adds, drops of the first blocks ([Level::drop_below]), first blocks set or taken ([Level::set_first]) and
+    /// copies, the copies changed apart.
+    fn places_as_recounted(level: &Level, blocks: &[(u64, u64)]) -> Result<(), proptest::test_runner::TestCaseError> {
+        proptest::prop_assert_eq!(level.len(), blocks.len());
+        for i in 0..=blocks.len() {
+            proptest::prop_assert_eq!(level.nth(i).map(|b| (b.k, b.covered)), blocks.get(i).copied(), "block at {}", i);
+        }
+        let ks = blocks.iter().flat_map(|(k, _)| [*k, k + 1]).chain([0, u64::MAX]);
+        for k in ks {
+            proptest::prop_assert_eq!(level.rank(k), blocks.partition_point(|b| b.0 < k), "rank of {}", k);
+        }
+        Ok(())
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn rank_and_nth_follow_adds_drops_and_copies(
+            ops in proptest::collection::vec((0u8..12, 0u64..4, 0usize..300), 1..800)
+        ) {
+            let summary = EventNode::from(node(0, 1).summary);
+            let mut slots = [(Level::default(), Vec::<(u64, u64)>::new()), (Level::default(), Vec::new())];
+            for (op, d, n) in ops {
+                let (a, b) = if n % 2 == 0 { (0, 1) } else { (1, 0) };
+                let (level, blocks) = slots.get_mut(a).expect("two slots");
+                match op {
+                    0..=8 => {
+                        // after the last block, or merged into it
+                        let k = blocks.last().map_or(d + 8, |l| l.0 + d.min(1) * d);
+                        level.add(k, summary, 1);
+                        match blocks.last_mut() {
+                            Some(l) if l.0 == k => l.1 += 1,
+                            _ => blocks.push((k, 1)),
+                        }
+                    }
+                    9 => {
+                        // a few blocks at a time, so segments fill between drops
+                        let k = blocks.get(n % (blocks.len() / 8 + 1)).map_or(n as u64, |b| b.0 + d.min(1));
+                        level.drop_below(k);
+                        blocks.retain(|b| b.0 >= k);
+                    }
+                    10 => {
+                        // what a drop does: the first block from the block it holds, set again, taken, or put before
+                        let Some(first) = blocks.first().map(|b| b.0) else { continue };
+                        let Some(k) = first.checked_sub(d % 3) else { continue };
+                        let block = (n % 3 != 0).then_some(Block { k, summary, covered: n as u64 });
+                        level.set_first(k, block);
+                        match (first == k, block) {
+                            (true, Some(nb)) => *blocks.first_mut().expect("a first block") = (k, nb.covered),
+                            (true, None) => {
+                                blocks.remove(0);
+                            }
+                            (false, Some(nb)) => blocks.insert(0, (k, nb.covered)),
+                            (false, None) => {}
+                        }
+                    }
+                    _ => {
+                        let copy = slots.get(a).expect("two slots").clone();
+                        *slots.get_mut(b).expect("two slots") = copy;
+                    }
+                }
+                for (level, blocks) in &slots {
+                    places_as_recounted(level, blocks)?;
+                }
+            }
+        }
     }
 }

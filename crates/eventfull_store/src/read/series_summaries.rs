@@ -162,6 +162,16 @@ impl SeriesBlock {
 
 /// The decoded series summary blocks a reader keeps, by piece and offset, oldest first, each with the stamp of the
 /// last read that took it.
+/// A summary block the chain's reader keeps decoded, see [SeriesBlocks::each].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KeptBlock {
+    pub key: (usize, u64),
+    pub level: u8,
+    pub first: u64,
+    pub bytes: u64,
+    pub stamp: u64,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct SeriesBlocks {
     kept: HashMap<(usize, u64), (Arc<SeriesBlock>, u64)>,
@@ -212,9 +222,15 @@ impl SeriesBlocks {
         }
     }
 
-    /// The bytes and the stamp of the block at `key` when it is kept.
-    pub(super) fn held(&self, key: (usize, u64)) -> Option<(usize, u64)> {
-        self.kept.get(&key).map(|(b, stamp)| (b.bytes(), *stamp))
+    /// Each block kept: its key, level, first sample, decoded bytes and read stamp, in no order.
+    pub(super) fn each(&self) -> impl Iterator<Item = KeptBlock> + '_ {
+        self.kept.iter().map(|(key, (b, stamp))| KeptBlock {
+            key: *key,
+            level: b.level,
+            first: b.places.first().map_or(0, |p| p.0),
+            bytes: b.bytes() as u64,
+            stamp: *stamp,
+        })
     }
 
     /// The last stamp given.
@@ -665,7 +681,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The summary blocks of `track` at `level`, by first sample.
-    fn summary_refs(&self, track: TrackId, level: u8) -> &Held<ChunkRef> {
+    pub(super) fn summary_refs(&self, track: TrackId, level: u8) -> &Held<ChunkRef> {
         static NONE: Held<ChunkRef> = Held::new();
         self.summaries.get(&(track.0, level)).unwrap_or(&NONE)
     }
