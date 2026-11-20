@@ -203,8 +203,10 @@ pub fn lane_bands_px(theme: &Theme, settings: OverlaySettings) -> f32 {
     slots(theme, settings).total.round()
 }
 
-/// The lane's data cell and the cell of the bands under it, cut from `body`: with time across the bands are the
-/// body's last [lane_bands_px] across, with time down its rightmost; no cell for them in the facts style.
+/// The lane's data cell and the cell of the bands under it, cut from `body`.
+///
+/// With time across the bands are the body's last [lane_bands_px] across, with time down its rightmost; no cell for
+/// them in the facts style.
 pub fn split_lane(body: Rect, o: Orientation, theme: &Theme, settings: OverlaySettings) -> (Rect, Rect) {
     let px = lane_bands_px(theme, settings);
     match o {
@@ -238,8 +240,7 @@ const BOX_GAP_FROM_PX: f64 = 3.0;
 fn state_colour(c: &Colors, r: Residency) -> Color32 {
     match r {
         Residency::Ram => c.held,
-        Residency::Disk => c.ink3,
-        Residency::Unread => c.ink3,
+        Residency::Disk | Residency::Unread => c.ink3,
         Residency::Damaged => c.error,
         Residency::NoData => c.grid,
     }
@@ -355,13 +356,14 @@ fn paint_pyramid(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), 
             let r = f.rect(b.along0, along1, a, z);
             #[expect(clippy::cast_possible_truncation, reason = "a share drawn")]
             let held = ((b.held_share() as f32) * (z - a)).round();
-            match held > 0.0 {
-                true => painter.rect_filled(f.rect(b.along0, along1, z - held, z), CornerRadius::ZERO, c.held),
-                false => painter.rect_stroke(r, CornerRadius::ZERO, outline, StrokeKind::Inside),
+            if held > 0.0 {
+                painter.rect_filled(f.rect(b.along0, along1, z - held, z), CornerRadius::ZERO, c.held)
+            } else {
+                painter.rect_stroke(r, CornerRadius::ZERO, outline, StrokeKind::Inside)
             };
             if b.merged() {
                 let ink = if held > 0.0 { c.surface } else { c.ink4 };
-                merge_mark(painter, f, (b.along0, along1), ((a + z) / 2.0).floor(), ink);
+                merge_mark(painter, f, (b.along0, along1), f32::midpoint(a, z).floor(), ink);
             }
             if b.read {
                 painter.rect_filled(f.rect(b.along0, along1, a, a + bar), CornerRadius::ZERO, c.ink);
@@ -386,9 +388,10 @@ fn paint_memory(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), m
     }
 }
 
-/// Paints the names and scales of `bands` in `head`, the lane head's cell beside the bands that [split_lane] cuts
-/// from the head as from the body: the chunk band's count and full scale with a legend of its states, each level's
-/// name, the level that answered in the warning colour, and the memory total's scale. A text is drawn where it
+/// Paints the names and scales of `bands` in `head`, the lane head's cell beside the bands.
+///
+/// [split_lane] cuts `head` from the lane head as from the body. It holds the chunk band's count and full scale, each
+/// level's name, the level that answered in the warning colour, and the memory total's scale. A text is drawn where it
 /// fits, along the head with time across, rotated with time down.
 pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, settings: OverlaySettings, bands: &LaneBands) {
     let painter = painter.with_clip_rect(head.intersect(painter.clip_rect()));
@@ -400,7 +403,7 @@ pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Th
         cell.text(slot, 0.0, "pieces", c.ink3);
     }
     if let (Some(slot), Some(band)) = (sl.chunks, &bands.chunks) {
-        let mid = (slot.0 + slot.1) / 2.0;
+        let mid = f32::midpoint(slot.0, slot.1);
         cell.text((slot.0, mid), 0.0, &format!("chunks {}", group_digits(band.total as u64)), c.ink2);
         cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(band.scale)), c.ink3);
     }
@@ -411,7 +414,7 @@ pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Th
         }
     }
     if let (Some(slot), Some(m)) = (sl.memory, &bands.memory) {
-        let mid = (slot.0 + slot.1) / 2.0;
+        let mid = f32::midpoint(slot.0, slot.1);
         cell.text((slot.0, mid), 0.0, &format!("memory {}", bytes(m.total)), c.ink2);
         cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(m.scale)), c.ink3);
     }

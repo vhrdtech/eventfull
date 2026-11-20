@@ -73,7 +73,8 @@ fn rows(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
 }
 
 /// Renders the two lanes of `live`; the picture and where each lane's dropped stretch ends.
-fn render(live: LiveSeries, theme: Theme) -> (egui::ColorImage, (f64, f64)) {
+fn render(live: LiveSeries, theme: &Theme) -> (egui::ColorImage, (f64, f64)) {
+    let theme = *theme;
     let ends = std::sync::Arc::new(std::sync::Mutex::new((0.0, 0.0)));
     let out = std::sync::Arc::clone(&ends);
     let mut h = cpu_harness().with_size(vec2(LEN_PX, 2.0 * ROW_PX)).build_ui(move |ui| {
@@ -119,7 +120,7 @@ fn dropped_stretches_are_hatched() {
         live.second().expect("a second");
     }
     let theme = Theme::LIGHT;
-    let (img, (ev_end, se_end)) = render(live, theme);
+    let (img, (ev_end, se_end)) = render(live, &theme);
     assert_ne!(theme.colors.bg, theme.colors.stripe, "the stripe tells from the background");
     for (lane, end) in [(0u32, ev_end), (1, se_end)] {
         assert!(end > 40.0, "lane {lane}: a stretch dropped, to {end}");
@@ -146,7 +147,7 @@ fn a_quiet_track_wholly_dropped_is_hatched_only_where_it_dropped() {
         live.second_without_events().expect("a second");
     }
     let theme = Theme::LIGHT;
-    let (img, (ev_end, _)) = render(live, theme);
+    let (img, (ev_end, _)) = render(live, &theme);
     assert!(ev_end > 40.0 && ev_end < f64::from(LEN_PX) / 5.0, "the events' stretch ends early: {ev_end}");
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "points of a small window")]
     let end = ev_end as u32;

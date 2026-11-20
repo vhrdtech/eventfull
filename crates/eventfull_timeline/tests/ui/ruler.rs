@@ -247,11 +247,13 @@ fn zooms_across(theme: &Theme, o: Orientation) -> f32 {
     RulerStyle::ALL.iter().map(|s| 5.0 * (ruler::thickness(theme, *s, o) + GAP)).sum()
 }
 
-fn zooms_board(theme: Theme, o: Orientation, name: &str) {
+fn zooms_board(theme: &Theme, o: Orientation, name: &str) {
+    let theme = *theme;
     snapshot(name, extent(o, zooms_across(&theme, o)), move |ui| zooms(ui, &theme, o));
 }
 
-fn extras_board(theme: Theme, o: Orientation, name: &str) {
+fn extras_board(theme: &Theme, o: Orientation, name: &str) {
+    let theme = *theme;
     let (ruler_px, comb_px) = match o {
         Orientation::Horizontal => (52.0, theme.sizes.clock_comb_px),
         Orientation::Vertical => (160.0, 84.0),
@@ -261,42 +263,42 @@ fn extras_board(theme: Theme, o: Orientation, name: &str) {
 
 #[test]
 fn ruler_zooms_h_light() {
-    zooms_board(Theme::LIGHT, Orientation::Horizontal, "ruler_zooms_h_light");
+    zooms_board(&Theme::LIGHT, Orientation::Horizontal, "ruler_zooms_h_light");
 }
 
 #[test]
 fn ruler_zooms_h_dark() {
-    zooms_board(Theme::DARK, Orientation::Horizontal, "ruler_zooms_h_dark");
+    zooms_board(&Theme::DARK, Orientation::Horizontal, "ruler_zooms_h_dark");
 }
 
 #[test]
 fn ruler_zooms_v_light() {
-    zooms_board(Theme::LIGHT, Orientation::Vertical, "ruler_zooms_v_light");
+    zooms_board(&Theme::LIGHT, Orientation::Vertical, "ruler_zooms_v_light");
 }
 
 #[test]
 fn ruler_zooms_v_dark() {
-    zooms_board(Theme::DARK, Orientation::Vertical, "ruler_zooms_v_dark");
+    zooms_board(&Theme::DARK, Orientation::Vertical, "ruler_zooms_v_dark");
 }
 
 #[test]
 fn ruler_extras_h_light() {
-    extras_board(Theme::LIGHT, Orientation::Horizontal, "ruler_extras_h_light");
+    extras_board(&Theme::LIGHT, Orientation::Horizontal, "ruler_extras_h_light");
 }
 
 #[test]
 fn ruler_extras_h_dark() {
-    extras_board(Theme::DARK, Orientation::Horizontal, "ruler_extras_h_dark");
+    extras_board(&Theme::DARK, Orientation::Horizontal, "ruler_extras_h_dark");
 }
 
 #[test]
 fn ruler_extras_v_light() {
-    extras_board(Theme::LIGHT, Orientation::Vertical, "ruler_extras_v_light");
+    extras_board(&Theme::LIGHT, Orientation::Vertical, "ruler_extras_v_light");
 }
 
 #[test]
 fn ruler_extras_v_dark() {
-    extras_board(Theme::DARK, Orientation::Vertical, "ruler_extras_v_dark");
+    extras_board(&Theme::DARK, Orientation::Vertical, "ruler_extras_v_dark");
 }
 
 /// A click on a cell of the head's switch picks that style.

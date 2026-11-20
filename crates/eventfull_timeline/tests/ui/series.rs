@@ -284,12 +284,13 @@ fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
     }
 }
 
-fn snapshot(theme: Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
+fn snapshot(theme: &Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
     snapshot_at(1.0, theme, o, name, panels);
 }
 
 /// At `ppp` pixels a point: the envelopes' quads where a column is a whole number of pixels wide.
-fn snapshot_at(ppp: f32, theme: Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
+fn snapshot_at(ppp: f32, theme: &Theme, o: Orientation, name: &str, panels: &'static [Panel]) {
+    let theme = *theme;
     let across = panels.len() as f32 * panel_across(&theme, o);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
@@ -305,50 +306,50 @@ fn snapshot_at(ppp: f32, theme: Theme, o: Orientation, name: &str, panels: &'sta
 
 #[test]
 fn frame4_series_h_light() {
-    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_series_h_light", &PANELS);
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "frame4_series_h_light", &PANELS);
 }
 
 #[test]
 fn frame4_series_h_dark() {
-    snapshot(Theme::DARK, Orientation::Horizontal, "frame4_series_h_dark", &PANELS);
+    snapshot(&Theme::DARK, Orientation::Horizontal, "frame4_series_h_dark", &PANELS);
 }
 
 #[test]
 fn frame4_series_v_light() {
-    snapshot(Theme::LIGHT, Orientation::Vertical, "frame4_series_v_light", &PANELS);
+    snapshot(&Theme::LIGHT, Orientation::Vertical, "frame4_series_v_light", &PANELS);
 }
 
 #[test]
 fn frame4_series_v_dark() {
-    snapshot(Theme::DARK, Orientation::Vertical, "frame4_series_v_dark", &PANELS);
+    snapshot(&Theme::DARK, Orientation::Vertical, "frame4_series_v_dark", &PANELS);
 }
 
 #[test]
 fn frame4_off_range_h_light() {
-    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_off_range_h_light", &OFF_RANGE_PANELS);
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "frame4_off_range_h_light", &OFF_RANGE_PANELS);
 }
 
 #[test]
 fn frame4_off_range_v_dark() {
-    snapshot(Theme::DARK, Orientation::Vertical, "frame4_off_range_v_dark", &OFF_RANGE_PANELS);
+    snapshot(&Theme::DARK, Orientation::Vertical, "frame4_off_range_v_dark", &OFF_RANGE_PANELS);
 }
 
 #[test]
 fn frame4_cursor_h_light() {
-    snapshot(Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light", &CURSOR_PANELS);
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light", &CURSOR_PANELS);
 }
 
 #[test]
 fn frame4_cursor_v_dark() {
-    snapshot(Theme::DARK, Orientation::Vertical, "frame4_cursor_v_dark", &CURSOR_PANELS);
+    snapshot(&Theme::DARK, Orientation::Vertical, "frame4_cursor_v_dark", &CURSOR_PANELS);
 }
 
 #[test]
 fn frame4_cursor_h_light_2x() {
-    snapshot_at(2.0, Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light_2x", &CURSOR_PANELS);
+    snapshot_at(2.0, &Theme::LIGHT, Orientation::Horizontal, "frame4_cursor_h_light_2x", &CURSOR_PANELS);
 }
 
 #[test]
 fn frame4_series_v_dark_2x() {
-    snapshot_at(2.0, Theme::DARK, Orientation::Vertical, "frame4_series_v_dark_2x", &PANELS);
+    snapshot_at(2.0, &Theme::DARK, Orientation::Vertical, "frame4_series_v_dark_2x", &PANELS);
 }

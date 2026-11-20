@@ -49,7 +49,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
     let start = Instant::now();
     let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(events.unwrap_or(EVENTS_DEFAULT)).map(|f| item(&f)))?;
     let reads = run.reads()?;
-    let painting = Painting::new(Theme::LIGHT)?;
+    let painting = Painting::new(&Theme::LIGHT)?;
     let clock = run.clock();
     let last = reads.len().checked_sub(1).ok_or("an empty track")?;
     let end_s = reads.get(last)?.ok_or("the last item")?.start as f64 / 1e9;

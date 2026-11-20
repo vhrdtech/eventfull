@@ -217,7 +217,8 @@ fn board(ui: &Ui, theme: &Theme, o: Orientation, style: OverlayStyle) {
     }
 }
 
-fn snapshot(theme: Theme, (o, style): (Orientation, OverlayStyle), name: &str) {
+fn snapshot(theme: &Theme, (o, style): (Orientation, OverlayStyle), name: &str) {
+    let theme = *theme;
     let across = PANELS.len() as f32 * panel_across(&theme, o, style);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
@@ -230,62 +231,62 @@ fn snapshot(theme: Theme, (o, style): (Orientation, OverlayStyle), name: &str) {
 
 #[test]
 fn overlay_h_light() {
-    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_light");
+    snapshot(&Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_light");
 }
 
 #[test]
 fn overlay_h_dark() {
-    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_dark");
+    snapshot(&Theme::DARK, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_dark");
 }
 
 #[test]
 fn overlay_v_light() {
-    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_light");
+    snapshot(&Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_light");
 }
 
 #[test]
 fn overlay_v_dark() {
-    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_dark");
+    snapshot(&Theme::DARK, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_dark");
 }
 
 #[test]
 fn overlay_layout_h_light() {
-    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_light");
+    snapshot(&Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_light");
 }
 
 #[test]
 fn overlay_layout_h_dark() {
-    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_dark");
+    snapshot(&Theme::DARK, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_dark");
 }
 
 #[test]
 fn overlay_layout_v_light() {
-    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_light");
+    snapshot(&Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_light");
 }
 
 #[test]
 fn overlay_layout_v_dark() {
-    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_dark");
+    snapshot(&Theme::DARK, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_dark");
 }
 
 #[test]
 fn overlay_memory_h_light() {
-    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_light");
+    snapshot(&Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_light");
 }
 
 #[test]
 fn overlay_memory_h_dark() {
-    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_dark");
+    snapshot(&Theme::DARK, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_dark");
 }
 
 #[test]
 fn overlay_memory_v_light() {
-    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_light");
+    snapshot(&Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_light");
 }
 
 #[test]
 fn overlay_memory_v_dark() {
-    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_dark");
+    snapshot(&Theme::DARK, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_dark");
 }
 
 /// Off, the overlay is empty and asks the store nothing: the row's reads count the same as with no overlay at all.
@@ -352,7 +353,7 @@ fn lane_hover_reads_the_box_under_the_pointer() {
         let hover = |along: f64, across: f32| overlay::lane_hover(under, o, &theme, s, &ov.lane, at(along, across));
         let band = ov.lane.chunks.as_ref().expect("the chunk band");
         let b = band.boxes.get(3).expect("a fourth chunk");
-        let mid = (b.along0 + b.along1) / 2.0;
+        let mid = f64::midpoint(b.along0, b.along1);
         let chunks = z.overlay_piece_px + z.overlay_gap_px;
         assert_eq!(hover(mid, chunks + z.overlay_chunk_px / 2.0), b.readout(), "{o:?}");
         assert!(hover(mid, chunks + z.overlay_chunk_px / 2.0)[0].starts_with("chunk at source 0 +"), "{o:?}");

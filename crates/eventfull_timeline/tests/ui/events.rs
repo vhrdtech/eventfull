@@ -276,37 +276,39 @@ fn snapshot(name: &str, size: egui::Vec2, board: impl FnMut(&mut Ui) + 'static) 
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
 
-fn zooms_board(theme: Theme, o: Orientation, name: &str) {
+fn zooms_board(theme: &Theme, o: Orientation, name: &str) {
+    let theme = *theme;
     snapshot(name, extent(&theme, o, 5), move |ui| zooms(ui, &theme, o));
 }
 
-fn glyphs_board(theme: Theme, o: Orientation, name: &str) {
+fn glyphs_board(theme: &Theme, o: Orientation, name: &str) {
+    let theme = *theme;
     snapshot(name, extent(&theme, o, 3), move |ui| glyphs(ui, &theme, o));
 }
 
 #[test]
 fn frame2_zooms_h_light() {
-    zooms_board(Theme::LIGHT, Orientation::Horizontal, "frame2_zooms_h_light");
+    zooms_board(&Theme::LIGHT, Orientation::Horizontal, "frame2_zooms_h_light");
 }
 
 #[test]
 fn frame2_zooms_h_dark() {
-    zooms_board(Theme::DARK, Orientation::Horizontal, "frame2_zooms_h_dark");
+    zooms_board(&Theme::DARK, Orientation::Horizontal, "frame2_zooms_h_dark");
 }
 
 #[test]
 fn frame2_zooms_v_light() {
-    zooms_board(Theme::LIGHT, Orientation::Vertical, "frame2_zooms_v_light");
+    zooms_board(&Theme::LIGHT, Orientation::Vertical, "frame2_zooms_v_light");
 }
 
 #[test]
 fn frame2_zooms_v_dark() {
-    zooms_board(Theme::DARK, Orientation::Vertical, "frame2_zooms_v_dark");
+    zooms_board(&Theme::DARK, Orientation::Vertical, "frame2_zooms_v_dark");
 }
 
 #[test]
 fn frame2_glyphs_h_light() {
-    glyphs_board(Theme::LIGHT, Orientation::Horizontal, "frame2_glyphs_h_light");
+    glyphs_board(&Theme::LIGHT, Orientation::Horizontal, "frame2_glyphs_h_light");
 }
 
 #[test]
@@ -325,17 +327,17 @@ fn frame2_unread_flags_v_dark() {
 
 #[test]
 fn frame2_glyphs_v_light() {
-    glyphs_board(Theme::LIGHT, Orientation::Vertical, "frame2_glyphs_v_light");
+    glyphs_board(&Theme::LIGHT, Orientation::Vertical, "frame2_glyphs_v_light");
 }
 
 #[test]
 fn frame2_glyphs_h_dark() {
-    glyphs_board(Theme::DARK, Orientation::Horizontal, "frame2_glyphs_h_dark");
+    glyphs_board(&Theme::DARK, Orientation::Horizontal, "frame2_glyphs_h_dark");
 }
 
 #[test]
 fn frame2_glyphs_v_dark() {
-    glyphs_board(Theme::DARK, Orientation::Vertical, "frame2_glyphs_v_dark");
+    glyphs_board(&Theme::DARK, Orientation::Vertical, "frame2_glyphs_v_dark");
 }
 
 #[test]

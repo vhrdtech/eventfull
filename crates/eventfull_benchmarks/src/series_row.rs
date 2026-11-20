@@ -54,7 +54,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     let clock = run.clock();
     let end_s = hours * 3600.0;
     let rate = f64::from(PHASE_RATE_HZ);
-    let painting = Painting::new(Theme::LIGHT)?;
+    let painting = Painting::new(&Theme::LIGHT)?;
     println!(
         "== series row frame, {} channels at {PHASE_RATE_HZ} Hz over {end_s:.0} s written in {written_s:.1} s; {ROW_PX} points, medians of layout+paint+tessellate=frame/slowest frame (ms), nodes or samples read",
         run.channels()

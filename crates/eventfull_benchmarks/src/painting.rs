@@ -55,7 +55,8 @@ pub(crate) struct Painted {
 }
 
 impl Painting {
-    pub(crate) fn new(theme: Theme) -> Res<Self> {
+    pub(crate) fn new(theme: &Theme) -> Res<Self> {
+        let theme = *theme;
         let ctx = egui::Context::default();
         bind_fonts(&ctx, |_| {}, |_| ())?;
         Ok(Self { ctx, theme })
