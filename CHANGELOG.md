@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Explain gives each chunk's bytes in memory and every summary level's blocks, held or not, read stamps (CORE-96).
 - Debug overlay styles facts, layout and memory laid out: chunk, piece and pyramid bands, memory total (TL-76).
 - Command `view.debug_overlay_style`; `RowCost::stamp`, `EventRow::read`, `SeriesTrack::tick_of` (TL-76).
+- Debug overlay bands painted under the lane, both orientations, with a hover readout per box (TL-76).
 
 ### Changed
 

@@ -11,10 +11,9 @@
 //! counts: the overlay never shows a smaller count than the store gave. No text is drawn over the row's data: the
 //! row's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
-pub use eventfull_store::{Answered, Rung, StretchKind};
+pub use eventfull_store::{Answered, Residency, Rung, StretchKind};
 use eventfull_store::{
-    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, Residency,
-    StoreError,
+    ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError,
 };
 use eventfull_time::push_fmt;
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};

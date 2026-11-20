@@ -1,6 +1,7 @@
 //! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
 //! and both orientations: chunk lines, the level strip, the stretch strip and the one-line readout strip beside the
-//! row, no text over the row's data. The layout
+//! lane, no text over the lane's data; in the layout and memory styles (TL-76) the bands under the lane: pieces, chunks,
+//! the summary levels, the memory total. The layout
 //! pins no time: the boards pass no measured time, so they are the same on every run. The texts are pinned by
 //! eventfull_view's tests; these show the looks.
 
@@ -16,7 +17,7 @@ use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
-use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
+use eventfull_view::overlay::{OverlaySettings, OverlayStyle, RowCost, RowOverlay};
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -65,8 +66,17 @@ enum Shown {
     Series(f64, f64),
 }
 
-fn on() -> OverlaySettings {
-    OverlaySettings { on: true, ..OverlaySettings::default() }
+fn on(style: OverlayStyle) -> OverlaySettings {
+    OverlaySettings { on: true, style, ..OverlaySettings::default() }
+}
+
+/// A panel's lane thickness in `style`: the lane's own and the bands under it.
+fn lane_px(theme: &Theme, o: Orientation, style: OverlayStyle) -> f32 {
+    let base = match o {
+        Orientation::Horizontal => ROW_H_PX,
+        Orientation::Vertical => ROW_V_PX,
+    };
+    base + overlay::lane_bands_px(theme, on(style))
 }
 
 fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64), len: f64) -> TimeAxis {
@@ -74,19 +84,21 @@ fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64), len: f64) 
     TimeAxis::new(clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
 }
 
-/// The row of `shown` and its overlay painted at `origin`; the overlay.
-fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: Shown) -> RowOverlay {
+/// The lane of `shown` and its overlay in `style` painted at `origin`; the overlay.
+fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), origin: egui::Pos2, shown: Shown) -> RowOverlay {
+    let thick = lane_px(theme, o, style);
     let (head, body) = match o {
         Orientation::Horizontal => (
-            Rect::from_min_size(origin, vec2(HEAD_H_PX, ROW_H_PX)),
-            Rect::from_min_size(origin + vec2(HEAD_H_PX, 0.0), vec2(BODY_H_PX, ROW_H_PX)),
+            Rect::from_min_size(origin, vec2(HEAD_H_PX, thick)),
+            Rect::from_min_size(origin + vec2(HEAD_H_PX, 0.0), vec2(BODY_H_PX, thick)),
         ),
         Orientation::Vertical => (
-            Rect::from_min_size(origin, vec2(ROW_V_PX, HEAD_V_PX)),
-            Rect::from_min_size(origin + vec2(0.0, HEAD_V_PX), vec2(ROW_V_PX, BODY_V_PX)),
+            Rect::from_min_size(origin, vec2(thick, HEAD_V_PX)),
+            Rect::from_min_size(origin + vec2(0.0, HEAD_V_PX), vec2(thick, BODY_V_PX)),
         ),
     };
     let (body, strip) = overlay::readout_strip(body, o, theme);
+    let (body, under) = overlay::split_lane(body, o, theme, on(style));
     let (len, across) = match o {
         Orientation::Horizontal => (f64::from(body.width()), f64::from(body.height())),
         Orientation::Vertical => (f64::from(body.height()), f64::from(body.width())),
@@ -95,6 +107,11 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
     let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
     // no time measured: the boards are the same on every run
     let cost = |reads, stamp| RowCost { layout_us: None, reads, stamp };
+    let lane = |ov: &RowOverlay| {
+        overlay::paint(p, body, o, theme, ov);
+        overlay::paint_lane(p, under, o, theme, on(style), &ov.lane);
+        overlay::paint_readout(p, strip, theme, ov);
+    };
     match shown {
         Shown::Events(k) => {
             name("can0");
@@ -122,9 +139,8 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             let row = eventfull_view::events::layout(&reads, &input).expect("a row");
             let c = cost(Some(reads.counters().since(&before)), None);
             events::paint(p, body, o, theme, &row);
-            let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(), c);
-            overlay::paint(p, body, o, theme, &ov);
-            overlay::paint_readout(p, strip, theme, &ov);
+            let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(style), c);
+            lane(&ov);
             ov
         }
         Shown::Series(start, span) => {
@@ -140,12 +156,12 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
                 unit: "A",
                 cursor: None,
             };
+            let stamp = run.chain().series_reads(track.track()).expect("series").stamp();
             let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
             series::paint(p, body, o, theme, &row);
-            let ov =
-                eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(), cost(None, None)).expect("an overlay");
-            overlay::paint(p, body, o, theme, &ov);
-            overlay::paint_readout(p, strip, theme, &ov);
+            let ov = eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(style), cost(None, Some(stamp)))
+                .expect("an overlay");
+            lane(&ov);
             ov
         }
     }
@@ -158,62 +174,98 @@ const PANELS: [(Shown, &str); 4] = [
     (Shown::Series(14.45, 0.003), "Series row, zoomed in: samples"),
 ];
 
-fn panel_across(o: Orientation) -> f32 {
-    CAPTION_PX
-        + GAP
-        + match o {
-            Orientation::Horizontal => ROW_H_PX,
-            Orientation::Vertical => ROW_V_PX,
-        }
+fn panel_across(theme: &Theme, o: Orientation, style: OverlayStyle) -> f32 {
+    CAPTION_PX + GAP + lane_px(theme, o, style)
 }
 
-fn board(ui: &Ui, theme: &Theme, o: Orientation) {
+fn board(ui: &Ui, theme: &Theme, o: Orientation, style: OverlayStyle) {
     if !theme::install_fonts(ui.ctx()) {
         return;
     }
     let p = ui.ctx().layer_painter(LayerId::background());
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
     for (k, (shown, caption)) in PANELS.iter().enumerate() {
-        let at = k as f32 * panel_across(o);
+        let at = k as f32 * panel_across(theme, o, style);
         let (c, origin) = match o {
             Orientation::Horizontal => (pos2(4.0, at), pos2(0.0, at + CAPTION_PX)),
             Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_PX)),
         };
         p.text(c, Align2::LEFT_TOP, *caption, theme.ui_font(), theme.colors.ink);
-        let ov = panel(&p, theme, o, origin, *shown);
+        let ov = panel(&p, theme, (o, style), origin, *shown);
         assert!(!ov.texts.is_empty(), "{caption}: facts");
+        assert_eq!(ov.lane.is_empty(), style == OverlayStyle::Facts, "{caption}");
     }
 }
 
-fn snapshot(theme: Theme, o: Orientation, name: &str) {
-    let across = PANELS.len() as f32 * panel_across(o);
+fn snapshot(theme: Theme, (o, style): (Orientation, OverlayStyle), name: &str) {
+    let across = PANELS.len() as f32 * panel_across(&theme, o, style);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
         Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX + overlay::readout_px(&theme)),
     };
-    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o));
+    let mut h = Harness::builder().with_size(size).build_ui(move |ui| board(ui, &theme, o, style));
     h.run();
     h.snapshot_options(name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
 
 #[test]
 fn overlay_h_light() {
-    snapshot(Theme::LIGHT, Orientation::Horizontal, "overlay_h_light");
+    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_light");
 }
 
 #[test]
 fn overlay_h_dark() {
-    snapshot(Theme::DARK, Orientation::Horizontal, "overlay_h_dark");
+    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Facts), "overlay_h_dark");
 }
 
 #[test]
 fn overlay_v_light() {
-    snapshot(Theme::LIGHT, Orientation::Vertical, "overlay_v_light");
+    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_light");
 }
 
 #[test]
 fn overlay_v_dark() {
-    snapshot(Theme::DARK, Orientation::Vertical, "overlay_v_dark");
+    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Facts), "overlay_v_dark");
+}
+
+#[test]
+fn overlay_layout_h_light() {
+    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_light");
+}
+
+#[test]
+fn overlay_layout_h_dark() {
+    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Layout), "overlay_layout_h_dark");
+}
+
+#[test]
+fn overlay_layout_v_light() {
+    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_light");
+}
+
+#[test]
+fn overlay_layout_v_dark() {
+    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Layout), "overlay_layout_v_dark");
+}
+
+#[test]
+fn overlay_memory_h_light() {
+    snapshot(Theme::LIGHT, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_light");
+}
+
+#[test]
+fn overlay_memory_h_dark() {
+    snapshot(Theme::DARK, (Orientation::Horizontal, OverlayStyle::Memory), "overlay_memory_h_dark");
+}
+
+#[test]
+fn overlay_memory_v_light() {
+    snapshot(Theme::LIGHT, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_light");
+}
+
+#[test]
+fn overlay_memory_v_dark() {
+    snapshot(Theme::DARK, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_dark");
 }
 
 /// Off, the overlay is empty and asks the store nothing: the row's reads count the same as with no overlay at all.

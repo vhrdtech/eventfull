@@ -267,6 +267,16 @@ pub struct Sizes {
     pub instant_half_px: f32,
     /// Half the size of an error instant's diamond.
     pub instant_error_half_px: f32,
+    /// The debug overlay's piece band under a lane (TL-76).
+    pub overlay_piece_px: f32,
+    /// The debug overlay's chunk band.
+    pub overlay_chunk_px: f32,
+    /// The debug overlay's pyramid band, shared by its levels.
+    pub overlay_pyramid_px: f32,
+    /// The debug overlay's memory total.
+    pub overlay_memory_px: f32,
+    /// Between the debug overlay's bands.
+    pub overlay_gap_px: f32,
 }
 
 impl Sizes {
@@ -297,6 +307,11 @@ impl Sizes {
         text_caption_px: 13.0,
         instant_half_px: 4.0,
         instant_error_half_px: 5.0,
+        overlay_piece_px: 14.0,
+        overlay_chunk_px: 24.0,
+        overlay_pyramid_px: 54.0,
+        overlay_memory_px: 36.0,
+        overlay_gap_px: 2.0,
     };
 }
 
