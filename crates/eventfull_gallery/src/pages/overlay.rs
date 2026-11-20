@@ -1,7 +1,9 @@
 //! The debug overlay page (TL-68): frame 2's event row at three zooms and frame 4's phase currents zoomed out and in,
 //! each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the row's facts
-//! with its time measured around the layout. The page's switches: the overlay and each of its parts. Each panel pans
-//! and zooms alone, and keeps its reads, so its first frame reads cold and the next warm.
+//! with its time measured around the layout. The page's switches: the overlay, its style (facts, layout, memory:
+//! TL-76) and each of its parts. In the layout and memory styles the bands lie under each lane on its time axis, and
+//! hovering a box gives its numbers. Each panel pans and zooms alone, and keeps its reads, so its first frame reads
+//! cold and the next warm.
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -15,7 +17,7 @@ use eventfull_store::EventReads;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::{cut, events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
-use eventfull_view::overlay::{OverlaySettings, RowCost, RowOverlay};
+use eventfull_view::overlay::{OverlaySettings, OverlayStyle, RowCost, RowOverlay};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
 use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
@@ -32,7 +34,9 @@ inventory::submit! { PageEntry { name: "Debug overlay", group: "Elements", make:
 /// The seeds of frame 2's run and frame 4's phase currents.
 const SEED2: u64 = 2;
 const SEED4: u64 = 4;
-/// The rows' thickness, the readout strip under a row with time across included.
+/// Chunk box starts a panel's status names.
+const BOX_STARTS_SHOWN: usize = 8;
+/// The lanes' thickness, the readout strip under a lane with time across included, the overlay's bands not.
 const ROW_H_PT: f32 = 110.0;
 const ROW_V_PT: f32 = 240.0;
 
@@ -94,7 +98,8 @@ impl Panel {
         Self { name: name.to_owned(), caption, data, view, reads, overlay: None }
     }
 
-    /// "events z1 · 0 s + 120 s · chunks 21 · 83 671 items · ...": the window and the overlay's line of chunks.
+    /// "events z1 · 0 s + 120 s · 9 lines · 30 bands · 4 facts": the window and what the overlay laid out; in the
+    /// layout and memory styles the chunk boxes' first starts, points along the lane.
     fn status(&self) -> String {
         let window = match &self.view {
             Ok(v) => {
@@ -108,6 +113,17 @@ impl Panel {
             None => "not laid out".to_owned(),
             Some(Err(e)) => format!("refused: {e}"),
             Some(Ok(o)) if o.texts.is_empty() => "overlay off".to_owned(),
+            Some(Ok(o)) if !o.lane.is_empty() => {
+                let boxes = o.lane.chunks.as_ref().map_or(&[][..], |c| c.boxes.as_slice());
+                let starts: Vec<String> = boxes.iter().take(BOX_STARTS_SHOWN).map(|b| format!("{}", b.along0)).collect();
+                format!(
+                    "{} chunk boxes at {} · {} levels · {} facts",
+                    boxes.len(),
+                    starts.join(" "),
+                    o.lane.pyramid.len(),
+                    o.texts.len()
+                )
+            }
             Some(Ok(o)) => format!("{} lines · {} bands · {} facts", o.lines.len(), o.bands.len(), o.texts.len()),
         };
         format!("{} · {window} · {o}", self.name)
@@ -178,6 +194,16 @@ impl OverlayPage {
             ui.checkbox(&mut s.on, "overlay").on_hover_text("The debug overlay over every row");
             ui.separator();
             ui.add_enabled_ui(s.on, |ui| {
+                for st in OverlayStyle::ALL {
+                    ui.selectable_value(&mut s.style, st, st.name()).on_hover_text(match st {
+                        OverlayStyle::Layout => "Chunk, piece and pyramid bands under each lane",
+                        OverlayStyle::Memory => "Bytes held in memory along each lane, with the chunk band",
+                        _ => "Lines and strips over each lane, facts in the readout",
+                    });
+                }
+            });
+            ui.separator();
+            ui.add_enabled_ui(s.on, |ui| {
                 ui.checkbox(&mut s.boundaries, "boundaries")
                     .on_hover_text("Chunk and piece lines, each chunk's items, bytes, ratio, codec")
                     .on_disabled_hover_text(OVERLAY_OFF);
@@ -190,6 +216,19 @@ impl OverlayPage {
                 ui.checkbox(&mut s.damage, "damage")
                     .on_hover_text("Unread, lost and damaged stretches")
                     .on_disabled_hover_text(OVERLAY_OFF);
+                ui.separator();
+                ui.checkbox(&mut s.chunks, "chunks")
+                    .on_hover_text("The chunk band: bytes and state of each chunk")
+                    .on_disabled_hover_text(OVERLAY_OFF);
+                ui.checkbox(&mut s.pieces, "pieces")
+                    .on_hover_text("The pieces the chunks lie in")
+                    .on_disabled_hover_text(OVERLAY_OFF);
+                ui.checkbox(&mut s.pyramid, "pyramid")
+                    .on_hover_text("A lane per summary level: blocks held, read this frame")
+                    .on_disabled_hover_text(OVERLAY_OFF);
+                ui.checkbox(&mut s.memory, "memory total")
+                    .on_hover_text("The running total of bytes held in memory")
+                    .on_disabled_hover_text(OVERLAY_OFF);
             });
         });
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
@@ -197,17 +236,23 @@ impl OverlayPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// "debug overlay · on · boundaries on · levels on · timings on · damage on · ruler C 36 pt".
+    /// "debug overlay · on · style facts · boundaries on · levels on · timings on · damage on · chunks on · pieces on ·
+    /// pyramid on · memory on · ruler C 36 pt".
     fn readout(&self) -> String {
         let s = self.layout.overlay;
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "debug overlay · {} · boundaries {} · levels {} · timings {} · damage {} · ruler {} {:.0} pt",
+            "debug overlay · {} · style {} · boundaries {} · levels {} · timings {} · damage {} · chunks {} · pieces {} · pyramid {} · memory {} · ruler {} {:.0} pt",
             on(s.on),
+            s.style.name(),
             on(s.boundaries),
             on(s.levels),
             on(s.timings),
             on(s.damage),
+            on(s.chunks),
+            on(s.pieces),
+            on(s.pyramid),
+            on(s.memory),
             self.ruler_style.letter(),
             self.ruler_px,
         )
@@ -217,7 +262,7 @@ impl OverlayPage {
         let row_px = match g.orientation {
             Orientation::Horizontal => ROW_H_PT,
             Orientation::Vertical => ROW_V_PT,
-        };
+        } + overlay::lane_bands_px(&g.theme, self.layout.overlay);
         let look = (self.ruler_style, g.orientation);
         let head = self.head.len(look, head_limits(g.orientation));
         let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (row_px, head), self.ruler_style);
@@ -274,6 +319,7 @@ fn show_panel(
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let (lane, strip) = overlay::readout_strip(band.body, vo, theme);
+    let (lane, under) = overlay::split_lane(lane, vo, theme, settings);
     band.body = lane;
     let across_px = f64::from(match vo {
         eventfull_view::Orientation::Horizontal => lane.height(),
@@ -286,8 +332,18 @@ fn show_panel(
     };
     if let Ok(o) = &ov {
         overlay::paint(painter, band.body, vo, theme, o);
+        overlay::paint_lane(painter, under, vo, theme, settings, &o.lane);
         overlay::paint_readout(painter, strip, theme, o);
         hover_readout(ui, (band.body, strip), vo, o, panel.name.as_str());
+        if !o.lane.is_empty() {
+            let r = ui.interact(under, ui.id().with(("overlay-under", panel.name.as_str())), egui::Sense::hover());
+            if let Some(p) = r.hover_pos() {
+                let texts = overlay::lane_hover(under, vo, theme, settings, &o.lane, p);
+                if !texts.is_empty() {
+                    r.on_hover_text(texts.join("\n"));
+                }
+            }
+        }
     }
     panel.overlay = Some(ov);
     Ok(())

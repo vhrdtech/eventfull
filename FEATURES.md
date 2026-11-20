@@ -1075,7 +1075,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the row, cold and warm, three zooms),
   `eventfull_timeline` `tests/ui/overlay.rs` (snapshots `overlay_{h,v}_{light,dark}`), gallery `tests/it/overlay.rs`.
   Seen with it: frame 2's whole-run row parses all 21 chunks cold (TL-65).
-- 🚧 **TL-76 overlay-styles**: the debug overlay (TL-68) in three styles, `OverlayStyle` in `OverlaySettings` (saved
+- ✅ **TL-76 overlay-styles**: the debug overlay (TL-68) in three styles, `OverlayStyle` in `OverlaySettings` (saved
   with the layout, command `view.debug_overlay_style`): facts, the first version; layout, under the lane on its time
   axis a chunk band (a box per chunk filled by its bytes over the largest shown, coloured by state: RAM, disk,
   unread, damaged) with the pieces over it, and a pyramid band (a lane per summary level, a box per block it has,
@@ -1085,10 +1085,12 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   (`EventRow::read`, series read stamps), never a read of its own; boxes on whole points, those sharing a point
   merged and counted. Each part switches alone (`chunks`, `pieces`, `pyramid`, `memory`). Layout:
   `eventfull_view::overlay::LaneBands` (`overlay/lane.rs`); painter: `eventfull_timeline::overlay::split_lane`,
-  `paint_lane`, `lane_hover`, sizes `Sizes::overlay_*_px`; both orientations. Gallery switch to come. Tested: `eventfull_view` `tests/it/overlay_styles.rs` (exact boxes, levels,
+  `paint_lane`, `lane_hover`, sizes `Sizes::overlay_*_px`; both orientations. Gallery page Debug overlay: style and
+  part switches, bands under each lane. Tested: `eventfull_view` `tests/it/overlay_styles.rs` (exact boxes, levels,
   states, totals; no read in any style; a one point pan moves the bands one point), `commands.rs`
   `the_debug_overlay_style_is_a_layout_setting`; `eventfull_timeline` `tests/ui/overlay.rs` (snapshots
-  `overlay_{layout,memory}_{h,v}_{light,dark}`).
+  `overlay_{layout,memory}_{h,v}_{light,dark}`); gallery `tests/it/overlay.rs`
+  `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
 - ✅ **TL-64 ruler-level-flip**: the labelled wall level flipped (500 ms and 1 s) while panning a short ruler. Where the
   window sat entered three ways: the fit sampled the window's start, no step of the level, whose text can be longer;
   the scale was the window's end minus its start, whose rounding moves with the pan; and a window across a coarser
