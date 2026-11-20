@@ -126,7 +126,7 @@ impl Page for ViewModelPage {
                 .font(t.ui_font())
                 .color(t.colors.ink2),
         );
-        ui.add_space(6.0);
+        ui.add_space(crate::gallery::GAP_PX);
         for s in &mut self.strips {
             s.view.sync();
         }
@@ -137,7 +137,7 @@ impl Page for ViewModelPage {
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     self.strip(ui, i, rect, g);
                     self.readout(ui, i, g);
-                    ui.add_space(10.0);
+                    ui.add_space(crate::gallery::GAP_WIDE_PX);
                 }
                 self.context_readout(ui, g);
             }
@@ -151,7 +151,7 @@ impl Page for ViewModelPage {
                     ui.vertical(|ui| {
                         for i in 0..self.strips.len() {
                             self.readout(ui, i, g);
-                            ui.add_space(10.0);
+                            ui.add_space(crate::gallery::GAP_WIDE_PX);
                         }
                         self.context_readout(ui, g);
                     });

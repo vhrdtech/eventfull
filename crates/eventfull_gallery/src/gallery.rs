@@ -151,6 +151,13 @@ impl Settings {
     }
 }
 
+/// The margin around the chosen page, in points.
+const PAGE_MARGIN_PX: f32 = 12.0;
+/// The space before a group of the page list and between a page's parts, in points.
+pub(crate) const GAP_PX: f32 = 6.0;
+/// The space between a page's blocks, in points.
+pub(crate) const GAP_WIDE_PX: f32 = 10.0;
+
 /// The switches as a page sees them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Globals {
@@ -229,7 +236,7 @@ impl Gallery {
         let chosen = self.chosen();
         // spirit-level: allow(egui-panel-api) egui 0.36: `show` takes the Ui, `show_inside` is its deprecated name
         CentralPanel::default()
-            .frame(Frame::new().fill(g.theme.colors.bg).inner_margin(12.0))
+            .frame(Frame::new().fill(g.theme.colors.bg).inner_margin(PAGE_MARGIN_PX))
             .show(ui, |ui| {
                 // text in the theme's fonts panics in egui until they are bound, from the second frame on
                 if !fonts_bound {
@@ -296,7 +303,7 @@ impl Gallery {
         for (i, slot) in self.slots.iter().enumerate() {
             if group != Some(slot.entry.group) {
                 group = Some(slot.entry.group);
-                ui.add_space(6.0);
+                ui.add_space(GAP_PX);
                 ui.label(RichText::new(slot.entry.group).strong());
             }
             if ui.selectable_label(chosen == Some(i), slot.entry.name).clicked() {
