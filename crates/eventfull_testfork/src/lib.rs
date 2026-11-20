@@ -59,7 +59,7 @@ impl Drop for HeldChild {
         // child it forked is reaped
         unsafe {
             libc::close(self.release);
-            libc::waitpid(self.pid, &mut status, 0);
+            libc::waitpid(self.pid, &raw mut status, 0);
         }
     }
 }
