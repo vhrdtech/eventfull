@@ -43,21 +43,9 @@ fn times(i: &EventItem) -> ItemTimes {
     ItemTimes { ordinal: i.ordinal, start: i.start, end: i.end, flags: i.flags }
 }
 
-/// Every query of `reads` at ticks around and between the items matches the naive model.
-fn assert_matches(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
-    let naive = Naive(items);
-    let n = items.len() as u64;
-    assert_eq!(reads.len(), n, "{label}");
-    assert_eq!(reads.end_ordinal(), n, "{label}");
-    let mut rng = eventfull_datagen::Rng::new(5);
-    let (lo, hi) = (items[0].start - 10, items[items.len() - 1].start + 10);
-    let mut ticks: Vec<i64> = (0..2000).map(|_| rng.range(lo, hi)).collect();
-    // ticks right at, before and after item starts, where off-by-one hides
-    for k in (0..items.len()).step_by(97) {
-        ticks.extend([items[k].start - 1, items[k].start, items[k].start + 1]);
-    }
-    ticks.extend([i64::MIN, i64::MAX, lo, hi]);
-    for t in &ticks {
+/// Lower bound, last at or before and count of `reads` at `ticks` match the naive model.
+fn assert_lookups(reads: &EventReads<'_>, naive: &Naive<'_>, ticks: &[i64], label: &str) {
+    for t in ticks {
         assert_eq!(reads.lower_bound(*t).expect("lower bound"), naive.lower_bound(*t), "{label} lower bound {t}");
         assert_eq!(
             reads.last_at_or_before(*t).expect("last at or before"),
@@ -75,10 +63,11 @@ fn assert_matches(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
         };
         assert_eq!(reads.count(span).expect("count").items, want, "{label} count {a}..{b}");
     }
-    for k in (0..n).step_by(13).chain([0, n - 1]) {
-        assert_eq!(reads.get(k).expect("get").as_ref(), Some(&items[k as usize]), "{label} get {k}");
-    }
-    assert_eq!(reads.get(n).expect("get past the end"), None);
+}
+
+/// Walks over every item of `reads` match `items`: forward, backward, and from both ends to the middle.
+fn assert_walks(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
+    let n = items.len() as u64;
     let forward: Vec<ItemTimes> = reads.iter_times(0..n).collect::<Result<_, _>>().expect("forward");
     assert_eq!(forward, items.iter().map(times).collect::<Vec<_>>(), "{label} forward");
     let back: Vec<ItemTimes> = reads.iter_times(0..n).rev().collect::<Result<_, _>>().expect("backward");
@@ -98,6 +87,28 @@ fn assert_matches(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
     }
     f.extend(b.into_iter().rev());
     assert_eq!(f, items[100..(n - 100) as usize].iter().map(times).collect::<Vec<_>>(), "{label} both ends");
+}
+
+/// Every query of `reads` at ticks around and between the items matches the naive model.
+fn assert_matches(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
+    let naive = Naive(items);
+    let n = items.len() as u64;
+    assert_eq!(reads.len(), n, "{label}");
+    assert_eq!(reads.end_ordinal(), n, "{label}");
+    let mut rng = eventfull_datagen::Rng::new(5);
+    let (lo, hi) = (items[0].start - 10, items[items.len() - 1].start + 10);
+    let mut ticks: Vec<i64> = (0..2000).map(|_| rng.range(lo, hi)).collect();
+    // ticks right at, before and after item starts, where off-by-one hides
+    for k in (0..items.len()).step_by(97) {
+        ticks.extend([items[k].start - 1, items[k].start, items[k].start + 1]);
+    }
+    ticks.extend([i64::MIN, i64::MAX, lo, hi]);
+    assert_lookups(reads, &naive, &ticks, label);
+    for k in (0..n).step_by(13).chain([0, n - 1]) {
+        assert_eq!(reads.get(k).expect("get").as_ref(), Some(&items[k as usize]), "{label} get {k}");
+    }
+    assert_eq!(reads.get(n).expect("get past the end"), None);
+    assert_walks(reads, items, label);
     let some: Vec<EventItem> = reads.iter_items(500..700).collect::<Result<_, _>>().expect("items");
     assert_eq!(some, items[500..700], "{label} items");
     for (a, b) in [(0, n), (1, 2), (100, 4100), (127, 129), (2047, 2049), (3000, n)] {
@@ -236,18 +247,10 @@ fn span_writer(root: &std::path::Path, options: RunOptions) -> common::W {
     w
 }
 
-/// Every query of `reads` against `items`, which are the whole track: ticks at, before and after each start and at
-/// the extremes, every ordinal, both walks, scans both ways, nodes between ordinals at group and chunk edges.
-fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
-    let naive = Naive(items);
-    let n = items.len() as u64;
-    assert_eq!(reads.len(), n, "{label} len");
-    assert_eq!(reads.end_ordinal(), n, "{label} end");
-    let mut ticks: Vec<i64> = items.iter().flat_map(|i| [i.start.saturating_sub(1), i.start, i.start.saturating_add(1)]).collect();
-    ticks.extend([i64::MIN, i64::MAX, i64::MIN + 1, i64::MAX - 1, 0]);
-    ticks.sort_unstable();
-    ticks.dedup();
-    for &t in &ticks {
+/// Lower bound, last at or before, count and walks of `reads` at each of `ticks`, and over the spans between them.
+fn check_ticks(reads: &EventReads<'_>, naive: &Naive<'_>, ticks: &[i64], label: &str) {
+    let items = naive.0;
+    for &t in ticks {
         assert_eq!(reads.lower_bound(t).expect("lower bound"), naive.lower_bound(t), "{label} lower bound {t}");
         assert_eq!(reads.last_at_or_before(t).expect("at or before"), naive.last_at_or_before(t), "{label} at {t}");
         // an instant span counts and walks the items starting at its tick
@@ -270,6 +273,11 @@ fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
             "{label} range {w:?}"
         );
     }
+}
+
+/// Every ordinal of `reads` and past its end, both walks and scans both ways, against `items`.
+fn check_ordinals(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
+    let n = items.len() as u64;
     for (k, it) in items.iter().enumerate() {
         assert_eq!(reads.get(k as u64).expect("get").as_ref(), Some(it), "{label} get {k}");
     }
@@ -291,6 +299,11 @@ fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
     for back in [false, true] {
         assert_eq!(scanned(reads, 0..n, back), want, "{label} scan back={back}");
     }
+}
+
+/// Nodes of `reads` between ordinals at group and chunk edges, and past the end.
+fn check_nodes(reads: &EventReads<'_>, naive: &Naive<'_>, label: &str) {
+    let n = naive.0.len() as u64;
     let edges: Vec<u64> = [0, 1, 3, 4, 5, 127, 128, 129, 255, 256, 4095, 4096, 4097, n.saturating_sub(1), n]
         .into_iter()
         .filter(|e| *e <= n)
@@ -301,6 +314,22 @@ fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
         }
     }
     assert_eq!(reads.node(n..u64::MAX).expect("node past"), None, "{label} node past");
+}
+
+/// Every query of `reads` against `items`, which are the whole track: ticks at, before and after each start and at
+/// the extremes, every ordinal, both walks, scans both ways, nodes between ordinals at group and chunk edges.
+fn check(reads: &EventReads<'_>, items: &[EventItem], label: &str) {
+    let naive = Naive(items);
+    let n = items.len() as u64;
+    assert_eq!(reads.len(), n, "{label} len");
+    assert_eq!(reads.end_ordinal(), n, "{label} end");
+    let mut ticks: Vec<i64> = items.iter().flat_map(|i| [i.start.saturating_sub(1), i.start, i.start.saturating_add(1)]).collect();
+    ticks.extend([i64::MIN, i64::MAX, i64::MIN + 1, i64::MAX - 1, 0]);
+    ticks.sort_unstable();
+    ticks.dedup();
+    check_ticks(reads, &naive, &ticks, label);
+    check_ordinals(reads, items, label);
+    check_nodes(reads, &naive, label);
     assert_eq!(reads.latest_end(), items.iter().map(|i| i.end.max(i.start)).max(), "{label} latest end");
 }
 
