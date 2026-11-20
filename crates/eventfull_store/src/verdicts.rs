@@ -494,11 +494,10 @@ impl Cells {
     }
 
     /// Move cell `off` forward to `v`; the verdict it moved from, None when it stayed.
-    #[expect(deprecated, reason = "try_update, its new name, is past the MSRV 1.89")]
     fn advance(&self, off: usize, v: Verdict) -> Option<Verdict> {
         let old = self
             .cell(off)
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| (Verdict::from_u8(c) < v).then_some(v as u8))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| (Verdict::from_u8(c) < v).then_some(v as u8))
             .ok()?;
         let prev = Verdict::from_u8(old);
         if prev == Verdict::Unverified {
