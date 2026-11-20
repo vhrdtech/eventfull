@@ -1100,8 +1100,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   against the reads' counters; a run of 1 200 000 frames covered whole with merged boxes counted; the answering tree
   level on its own lane; fill stable across zooms; no read in any style; a one point pan moves the bands one point),
   `commands.rs` `the_debug_overlay_style_is_a_layout_setting`; `eventfull_timeline` `tests/ui/overlay.rs` (snapshots
-  `overlay_{layout,memory}_{h,v}_{light,dark}`); gallery `tests/it/overlay.rs`
-  `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
+  `overlay_{layout,memory}_{h,v}_{light,dark}` with the long run, `lane_hover_reads_the_box_under_the_pointer`); gallery
+  `tests/it/overlay.rs` `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
 - ✅ **TL-64 ruler-level-flip**: the labelled wall level flipped (500 ms and 1 s) while panning a short ruler. Where the
   window sat entered three ways: the fit sampled the window's start, no step of the level, whose text can be longer;
   the scale was the window's end minus its start, whose rounding moves with the pan; and a window across a coarser

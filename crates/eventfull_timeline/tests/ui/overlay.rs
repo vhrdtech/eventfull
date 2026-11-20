@@ -1,7 +1,8 @@
 //! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
 //! and both orientations: chunk lines, the level strip, the stretch strip and the one-line readout strip beside the
 //! lane, no text over the lane's data; in the layout and memory styles (TL-76) the bands under the lane: pieces, chunks,
-//! the summary levels, the memory total, with their names and scales in the lane's head and a legend. The layout
+//! the summary levels, the memory total, with their names and scales in the lane's head and a legend, over a long
+//! run of 1 200 000 frames too. The layout
 //! pins no time: the boards pass no measured time, so they are the same on every run. The texts are pinned by
 //! eventfull_view's tests; these show the looks.
 
@@ -48,6 +49,18 @@ fn frame2() -> &'static EventsRun {
     RUN.get_or_init(|| frame2_run(2).expect("frame 2's run"))
 }
 
+/// A busy bus of 1 200 000 frames, in about 300 chunks.
+fn long() -> &'static EventsRun {
+    static RUN: OnceLock<EventsRun> = OnceLock::new();
+    RUN.get_or_init(|| eventfull_samples::can::busy_run(10, (0.002, 12.0, 0.0), 1_200_000).expect("the long run"))
+}
+
+/// The long run's length in seconds, its last start included.
+fn long_span_s() -> f64 {
+    let (_, last) = long().reads().expect("reads").extent().expect("items");
+    (last + 1) as f64 / 1e9
+}
+
 fn phase() -> &'static (SeriesRun, SeriesTrack) {
     static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
     RUN.get_or_init(|| {
@@ -62,6 +75,8 @@ fn phase() -> &'static (SeriesRun, SeriesTrack) {
 enum Shown {
     /// Frame 2's zoom `k`.
     Events(usize),
+    /// The long run whole.
+    Long,
     /// Frame 4's phase run from a second for seconds.
     Series(f64, f64),
 }
@@ -115,11 +130,13 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
         overlay::paint_readout(p, strip, theme, ov);
     };
     match shown {
-        Shown::Events(k) => {
+        Shown::Events(_) | Shown::Long => {
             name("can0");
-            let run = frame2();
-            let z = frame2_zooms(2)[k];
-            let a = axis(run.clock(), (z.start_s, z.span_s), len);
+            let (run, window) = match shown {
+                Shown::Events(k) => (frame2(), (frame2_zooms(2)[k].start_s, frame2_zooms(2)[k].span_s)),
+                _ => (long(), (0.0, long_span_s())),
+            };
+            let a = axis(run.clock(), window, len);
             let reads = run.reads().expect("reads");
             let width = events::label_width(p, theme);
             let none = |_: u64, _: u32| Vec::new();
@@ -169,11 +186,12 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
     }
 }
 
-const PANELS: [(Shown, &str); 4] = [
+const PANELS: [(Shown, &str); 5] = [
     (Shown::Events(0), "Event row, whole run: cells from the item tree"),
     (Shown::Events(2), "Event row, zoomed in: sums and items"),
     (Shown::Series(0.0, FRAME4_SPAN_S), "Series row, zoomed out: summary nodes"),
     (Shown::Series(14.45, 0.003), "Series row, zoomed in: samples"),
+    (Shown::Long, "Event lane, a long run of 1 200 000 frames whole"),
 ];
 
 fn panel_across(theme: &Theme, o: Orientation, style: OverlayStyle) -> f32 {
@@ -281,4 +299,69 @@ fn off_draws_nothing_and_reads_nothing() {
     let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), OverlaySettings::default(), RowCost::default());
     assert_eq!(ov, RowOverlay::default());
     assert_eq!(reads.counters(), before);
+}
+
+/// Frame 2's whole run in the layout style on a lane `len` long: its overlay, the lane laid out without a painter.
+fn layout_overlay(o: Orientation, len: f64, across: f64) -> RowOverlay {
+    let run = frame2();
+    let a = axis(run.clock(), (0.0, 120.0), len);
+    let reads = run.reads().expect("reads");
+    let none = |_: u64, _: u32| Vec::new();
+    let input = EventRowInput {
+        axis: &a,
+        clock: run.clock(),
+        orientation: o,
+        across_px: across,
+        flags: can(),
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: false,
+        width: &|t: &str| t.len() as f64 * 6.6,
+        line_px: 14.0,
+        look: &none,
+        explain: true,
+    };
+    let row = eventfull_view::events::layout(&reads, &input).expect("a row");
+    eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(OverlayStyle::Layout), RowCost::default())
+}
+
+/// In both orientations the hover readout under the lane is that of the box under the pointer: a piece's, a chunk's,
+/// the top pyramid lane's caption with its block's readout; nothing off the bands.
+#[test]
+fn lane_hover_reads_the_box_under_the_pointer() {
+    let theme = Theme::LIGHT;
+    let z = theme.sizes;
+    let s = on(OverlayStyle::Layout);
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let thick = lane_px(&theme, o, OverlayStyle::Layout);
+        let body = match o {
+            Orientation::Horizontal => Rect::from_min_size(pos2(0.0, 0.0), vec2(BODY_H_PX, thick)),
+            Orientation::Vertical => Rect::from_min_size(pos2(0.0, 0.0), vec2(thick, BODY_V_PX)),
+        };
+        let (body, _) = overlay::readout_strip(body, o, &theme);
+        let (body, under) = overlay::split_lane(body, o, &theme, s);
+        let (len, across) = match o {
+            Orientation::Horizontal => (body.width(), body.height()),
+            Orientation::Vertical => (body.height(), body.width()),
+        };
+        let ov = layout_overlay(o, f64::from(len), f64::from(across));
+        let at = |along: f64, across: f32| match o {
+            Orientation::Horizontal => pos2(under.left() + along as f32, under.top() + across),
+            Orientation::Vertical => pos2(under.left() + across, under.top() + along as f32),
+        };
+        let hover = |along: f64, across: f32| overlay::lane_hover(under, o, &theme, s, &ov.lane, at(along, across));
+        let band = ov.lane.chunks.as_ref().expect("the chunk band");
+        let b = band.boxes.get(3).expect("a fourth chunk");
+        let mid = (b.along0 + b.along1) / 2.0;
+        let chunks = z.overlay_piece_px + z.overlay_gap_px;
+        assert_eq!(hover(mid, chunks + z.overlay_chunk_px / 2.0), b.readout(), "{o:?}");
+        assert!(hover(mid, chunks + z.overlay_chunk_px / 2.0)[0].starts_with("chunk at source 0 +"), "{o:?}");
+        assert_eq!(hover(mid, z.overlay_piece_px / 2.0), ["piece 0", "21 chunks in the window"], "{o:?}");
+        let top = ov.lane.pyramid.first().expect("the top lane");
+        let pyramid = chunks + z.overlay_chunk_px + z.overlay_gap_px;
+        let t = hover(top.boxes[0].along0 + 0.5, pyramid + 1.0);
+        assert_eq!(t[0], top.caption(), "{o:?}");
+        assert_eq!(t[1..], top.boxes[0].readout()[..], "{o:?}");
+        assert!(hover(mid, -1.0).is_empty() && hover(-5.0, chunks + 1.0).is_empty(), "{o:?}");
+    }
 }
