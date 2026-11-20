@@ -116,6 +116,7 @@ Keep the justfile recipes a superset of what the workflow does.
   `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version.
 - Big data stays fast: rows draw from `EventReads::segments` and series summaries, a bounded number of shapes
   regardless of track length; don't reintroduce an O(track length) pass per frame.
+- Native build steps allowed (spl `no-sys-crates`): `cc` (blake3 through ww_tape, set `pure` so it compiles nothing; winit's android-activity and wayland-backend; psm and stacker through pest's stack guard in wire_weaver_core until P2401#20nov-1131 drops pest, by 31 Mar 2027), `pkg-config` (khronos-egl, wayland-sys, x11-dl: native windows and GL), `objc-sys` (winit on macOS), and `rayon-core` and `wasm-bindgen-shared` (a `links` key only, pure Rust).
 
 ## Tests
 

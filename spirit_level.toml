@@ -6,3 +6,8 @@ extends = ["medium", "ai", "egui"]
 # level = "deny"
 # reason = "why"
 # expires = "2027-06-30"
+
+[lints.no-sys-crates]
+allow = ["cc", "pkg-config", "objc-sys", "rayon-core", "wasm-bindgen-shared"]
+reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard need them; each named with its reason in AGENTS.md"
+expires = "2027-03-31"
