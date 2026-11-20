@@ -44,8 +44,8 @@ use crate::holds::{Hold, Holds, StoreLock};
 use crate::input::RunLineage;
 use crate::journal::{JOURNAL_CLOCK, JOURNAL_DIR, JOURNAL_TRACK, JournalRead, JournalState, journal_name, read_journals};
 use crate::layout::RunDir;
-use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, LiveRun, RunSnapshot};
-use crate::notify::{Attached, Hub, Registry, Signal};
+use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
+use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
 use crate::parts::Readers;
 use crate::read::{ChunkChecks, ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
@@ -225,6 +225,11 @@ pub(crate) struct Inner {
     /// What checks found of every chunk read, for every reader, snapshot and opened run
     pub(crate) verdicts: Arc<VerdictTable>,
     hub: Arc<Hub>,
+    /// Tasks waiting for item counts of runs not written here: followed, or not made yet
+    others: FollowedWaits,
+    /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading files.
+    /// One entry per run closed here, as the run map holds one
+    closed: Mutex<BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>>,
     /// The merged journal; taken before `journal` when both are
     pub(crate) state: Mutex<JournalState>,
     journal: Mutex<JournalSlot>,
@@ -294,6 +299,8 @@ impl Store {
             roots,
             session,
             hub: Arc::default(),
+            others: FollowedWaits::default(),
+            closed: Mutex::default(),
             state: Mutex::new(state),
             journal: Mutex::new(JournalSlot::NotYet),
             holds,
@@ -446,13 +453,22 @@ impl Store {
         });
         self.inner.lock_runs().insert(id, Entry::Live(live));
         self.inner.hub.raise();
-        Ok(StoreWriter { writer, inner: Arc::clone(&self.inner), claims, inputs })
+        self.inner.others.wake_if(|w| w.run == id, |_| None);
+        Ok(StoreWriter {
+            writer,
+            inner: Arc::clone(&self.inner),
+            claims,
+            inputs,
+            closed: false,
+        })
     }
 
     /// A new subscriber: its first look sees every run and track as changed.
     pub fn subscribe(&self) -> Subscription {
         Subscription {
             signal: self.inner.hub.subscribe(),
+            slot: Arc::default(),
+            waiting: None,
             inner: Arc::downgrade(&self.inner),
             tracks: BTreeMap::new(),
             runs: BTreeMap::new(),
@@ -678,6 +694,7 @@ impl Store {
         self.inner.lock_runs().insert(id, Entry::Finished);
         drop(hold);
         self.inner.hub.raise();
+        self.inner.others.wake_if(|w| w.run == id, |_| None);
         self.inner.journal(JournalKindOwned::Finished { run: id, complete: false })?;
         if let Some(e) = extent {
             self.inner.journal(e)?;
@@ -731,6 +748,26 @@ impl Drop for Store {
     /// Stops the watcher; the journal stays a partial file, read like a finished one.
     fn drop(&mut self) {
         self.stop_watcher();
+    }
+}
+
+impl Drop for Inner {
+    /// Wakes the subscribers and item waits waiting in a poll: the store is gone, so their next poll ends.
+    fn drop(&mut self) {
+        self.hub.raise();
+        let lives: Vec<Arc<LiveRun>> = self
+            .lock_runs()
+            .values()
+            .filter_map(|e| match e {
+                Entry::Live(l) => Some(Arc::clone(l)),
+                _ => None,
+            })
+            .collect();
+        // woken with the run map let go, as every wake is
+        for l in lives {
+            l.end_waits(|_| WaitsEnded::StoreGone);
+        }
+        self.others.wake_if(|_| true, |_| Some(ItemsWait::StoreGone));
     }
 }
 
@@ -937,6 +974,48 @@ impl Inner {
         &self.files
     }
 
+    /// Where track `track` of run `run` is counted now, from memory only: no file is read.
+    fn locate(&self, run: RunId, track: TrackId) -> Located {
+        let live = {
+            let runs = self.lock_runs();
+            match runs.get(&run) {
+                Some(Entry::Live(l)) => Arc::clone(l),
+                Some(Entry::Followed(s, _)) => {
+                    return s.tracks.get(&track).map_or(Located::NoSuchTrack, |t| {
+                        Located::Followed(ItemCounts {
+                            sealed: t.sealed_items(),
+                            stable: t.stable_items(),
+                            durable: t.durable_items(),
+                        })
+                    });
+                }
+                Some(Entry::Finished) => {
+                    return match self.lock_closed().get(&run) {
+                        Some(tracks) => tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c)),
+                        None => Located::ReadFiles,
+                    };
+                }
+                Some(Entry::Claimed) => {
+                    // a backfill run is shown inside the run it is the backfill of
+                    let backfill = runs.values().find_map(|e| match e {
+                        Entry::Live(l) => l.backfill().filter(|b| b.run == run),
+                        _ => None,
+                    });
+                    match backfill {
+                        Some(b) => b,
+                        None => return Located::NotYet,
+                    }
+                }
+                None => return Located::ReadFiles,
+            }
+        };
+        live.track(track).map_or(Located::NoSuchTrack, Located::Live)
+    }
+
+    fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
+        self.closed.lock().expect("no panic holds the closed runs' counts")
+    }
+
     fn entries(&self) -> Vec<(RunId, Entry)> {
         self.lock_runs().iter().map(|(id, e)| (*id, e.clone())).collect()
     }
@@ -1036,6 +1115,8 @@ impl Inner {
         changed |= self.refresh_journal(&mut self.lock_state())?;
         if changed {
             self.hub.raise();
+            self.others
+                .wake_if(|w| !matches!(self.locate(w.run, w.track), Located::Followed(_) | Located::NotYet), |_| None);
         }
         Ok(changed)
     }
@@ -1110,6 +1191,12 @@ impl Registry for StoreRegistry {
             None => Ok(()),
         }
     }
+
+    fn run_ready(&self, id: RunId) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.others.wake_if(|w| w.run == id, |_| None);
+        }
+    }
 }
 
 /// Poll until the store is dropped or stopped.
@@ -1134,6 +1221,17 @@ pub struct StoreWriter {
     claims: Vec<RunId>,
     /// Holds of the inputs the run record names that the run root holds, until the run is done
     inputs: Vec<Hold>,
+    /// Finished or aborted: a drop before ends the item waits on the run
+    closed: bool,
+}
+
+impl Drop for StoreWriter {
+    /// A writer dropped without a close ends the item waits on its run: no item comes any more.
+    fn drop(&mut self) {
+        if !self.closed {
+            self.writer.live().end_waits(WaitsEnded::WriterGone);
+        }
+    }
 }
 
 /// A [RunReader] (through `Deref`) of a run the store holds while it lives.
@@ -1213,6 +1311,7 @@ impl StoreWriter {
     /// being written.
     pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
         let done = self.writer.finish()?;
+        self.closed = true;
         self.inner.finished(&self.claims, &done, true)?;
         self.inputs.clear();
         Ok(done)
@@ -1221,6 +1320,7 @@ impl StoreWriter {
     /// [RunWriter::abort], journalled.
     pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
         let done = self.writer.abort(reason)?;
+        self.closed = true;
         self.inner.finished(&self.claims, &done, false)?;
         self.inputs.clear();
         Ok(done)
@@ -1238,6 +1338,26 @@ impl Inner {
         }
         // read while the writer's holds keep the files: what a reader bounds a missing run by once they are gone
         let extents: Vec<Option<JournalKindOwned>> = ids.iter().map(|id| self.extent_of(*id)).collect();
+        let lives: Vec<Arc<LiveRun>> = {
+            let runs = self.lock_runs();
+            let top = ids.first().and_then(|id| match runs.get(id) {
+                Some(Entry::Live(l)) => Some(Arc::clone(l)),
+                _ => None,
+            });
+            let mut lives = Vec::new();
+            let mut at = top;
+            while let Some(l) = at {
+                at = l.backfill();
+                lives.push(l);
+            }
+            lives
+        };
+        {
+            let mut closed = self.lock_closed();
+            for l in &lives {
+                closed.insert(l.run, l.tracks().iter().map(|t| (t.id, t.counts())).collect());
+            }
+        }
         {
             let mut runs = self.lock_runs();
             for id in claims {
@@ -1259,6 +1379,10 @@ impl Inner {
         };
         drop(released);
         self.hub.raise();
+        for l in &lives {
+            l.end_waits(WaitsEnded::Closed);
+        }
+        self.others.wake_if(|w| claims.contains(&w.run), |_| None);
         for (id, extent) in ids.into_iter().zip(extents) {
             self.journal(JournalKindOwned::Finished { run: id, complete })?;
             if let Some(e) = extent {
@@ -1336,9 +1460,67 @@ pub enum Change {
     Journal { version: u64 },
 }
 
+impl Drop for Subscription {
+    /// Its item wait goes with it.
+    fn drop(&mut self) {
+        self.forget_wait();
+    }
+}
+
+/// What [Subscription::poll_changed] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Look {
+    /// What changed since the last look, never empty.
+    Changed(Vec<Change>),
+    /// The store is gone: nothing changes any more.
+    StoreGone,
+}
+
+/// What a wait for a track's item count ([Subscription::poll_items]) came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemsWait {
+    /// The count reached what was waited for: the count then, at least that.
+    Reached(u64),
+    /// The run is closed below the count waited for: its count at the close.
+    Closed(u64),
+    /// The run has no events track with this id.
+    NoSuchTrack,
+    /// The store holds no count of the run in memory: a run closed by another process or session, or none. Read its
+    /// files ([Store::read_run]), which say which; a poll reads no file.
+    ReadFiles,
+    /// The run's writer was dropped without closing it: no item comes any more.
+    WriterGone,
+    /// The store is gone.
+    StoreGone,
+}
+
+/// Where a track is counted, as [Inner::locate] finds it.
+enum Located {
+    /// Written in this process: wait on the track.
+    Live(Arc<LiveTrack>),
+    /// Written by another process: its counts as last read.
+    Followed(ItemCounts),
+    /// Closed in this process: its counts at the close.
+    Closed(ItemCounts),
+    /// Registered and not made yet: a backfill run that may come.
+    NotYet,
+    NoSuchTrack,
+    ReadFiles,
+}
+
+/// Where a subscription's item wait is kept.
+enum Waiting {
+    Track(Weak<LiveTrack>),
+    Others,
+}
+
 /// One subscriber of a store's changes, see the [module docs](self).
 pub struct Subscription {
     signal: Arc<Signal>,
+    /// Its item wait's task and the answer an end left
+    slot: Arc<WaitSlot>,
+    /// Where its item wait is kept, and what it waits for
+    waiting: Option<(Waiting, (RunId, TrackId, u64, Count))>,
     inner: Weak<Inner>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
     runs: BTreeMap<RunId, bool>,
@@ -1361,6 +1543,148 @@ impl Subscription {
     /// Run `f` on the writing thread at every change after a look (an egui repaint request); it must not block.
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
         self.signal.on_raise(Arc::new(f));
+    }
+
+    /// Ready with what changed since the last look, as [Self::take]; Pending until something changes, `cx`'s task
+    /// woken then; [Look::StoreGone] once the store is gone. Cancel-safe: changes are found by comparing versions, so
+    /// a future dropped before it is Ready leaves every change to the next look. One task waits at a time: a poll's
+    /// task takes the place of the one before. A poll may hold the store for its length: if the last [Store] goes
+    /// meanwhile, the store's teardown runs on the polling thread.
+    pub fn poll_changed(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Look> {
+        use std::task::Poll;
+        loop {
+            if self.inner.strong_count() == 0 {
+                return Poll::Ready(Look::StoreGone);
+            }
+            if self.signal.take() {
+                let changes = self.changes();
+                if !changes.is_empty() {
+                    return Poll::Ready(Look::Changed(changes));
+                }
+            }
+            #[cfg(test)]
+            tests::pause();
+            self.signal.set_task(cx.waker());
+            // a raise between the look and the store of the task is seen here
+            if !self.signal.is_raised() && self.inner.strong_count() > 0 {
+                return Poll::Pending;
+            }
+        }
+    }
+
+    /// Ready once track `track` of run `run` holds `at_least` items by `count` ([ItemsWait::Reached]), or when the
+    /// wait can no longer be met; Pending until then, `cx`'s task woken only when the count reaches `at_least`, the run
+    /// closes, its writer is dropped or the store goes, never at a change below it. A push below every count waited
+    /// for on its track costs three atomic loads. Answers from memory: a run closed in this process by its counts at
+    /// the close, one the store holds no count of by [ItemsWait::ReadFiles]; no file is read. Leaves the
+    /// subscription's flag alone: [Self::poll_changed] on the same subscription misses nothing. One count is waited
+    /// for at a time: a poll takes the place of the one before.
+    pub fn poll_items(
+        &mut self,
+        run: RunId,
+        track: TrackId,
+        at_least: u64,
+        count: Count,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<ItemsWait> {
+        use std::task::Poll;
+        let Some(inner) = self.inner.upgrade() else {
+            self.forget_wait();
+            return Poll::Ready(ItemsWait::StoreGone);
+        };
+        let want = (run, track, at_least, count);
+        if self.waiting.as_ref().is_some_and(|(_, w)| *w != want) {
+            // another wait than the one an end may have answered
+            self.forget_wait();
+        }
+        if let Some(end) = self.slot.take_end() {
+            self.forget_wait();
+            return Poll::Ready(end);
+        }
+        self.slot.set_task(cx.waker());
+        let (key, slot) = (Arc::as_ptr(&self.slot) as usize, Arc::clone(&self.slot));
+        let wait = || ItemWait { key, at_least, count, slot: Arc::clone(&slot) };
+        let done = loop {
+            match inner.locate(run, track) {
+                Located::Live(t) => {
+                    self.move_wait(&inner, Waiting::Track(Arc::downgrade(&t)), want);
+                    // set before the count is read: a change after the read finds the wait
+                    if let Err(ended) = t.waits.set(wait()) {
+                        break ended.answer(at_least, count);
+                    }
+                    #[cfg(test)]
+                    tests::pause();
+                    let n = t.counts().get(count);
+                    if n >= at_least {
+                        break ItemsWait::Reached(n);
+                    }
+                    return Poll::Pending;
+                }
+                Located::Followed(_) | Located::NotYet => {
+                    self.move_wait(&inner, Waiting::Others, want);
+                    inner.others.set(FollowedWait { run, track, wait: wait() });
+                    #[cfg(test)]
+                    tests::pause();
+                    // read after the wait is set: a refresh after the read finds it
+                    match inner.locate(run, track) {
+                        Located::Followed(c) if c.get(count) >= at_least => break ItemsWait::Reached(c.get(count)),
+                        Located::Followed(_) | Located::NotYet => return Poll::Pending,
+                        // made meanwhile: wait on its track
+                        Located::Live(_) => {}
+                        Located::Closed(c) => break WaitsEnded::Closed(c).answer(at_least, count),
+                        Located::NoSuchTrack => break ItemsWait::NoSuchTrack,
+                        Located::ReadFiles => break ItemsWait::ReadFiles,
+                    }
+                }
+                Located::Closed(c) => break WaitsEnded::Closed(c).answer(at_least, count),
+                Located::NoSuchTrack => break ItemsWait::NoSuchTrack,
+                Located::ReadFiles => break ItemsWait::ReadFiles,
+            }
+        };
+        self.forget_wait();
+        Poll::Ready(done)
+    }
+
+    /// Let go of the task a poll stored: its future is dropped before it was Ready, so nothing wakes it.
+    pub fn cancel_wait(&mut self) {
+        self.signal.clear_task();
+        self.forget_wait();
+    }
+
+    /// Keep the item wait at `to` from now on, out of where it was.
+    fn move_wait(&mut self, inner: &Inner, to: Waiting, want: (RunId, TrackId, u64, Count)) {
+        let same = match (&self.waiting, &to) {
+            (Some((Waiting::Track(a), _)), Waiting::Track(b)) => a.ptr_eq(b),
+            (Some((Waiting::Others, _)), Waiting::Others) => true,
+            _ => false,
+        };
+        if !same {
+            self.remove_wait(inner);
+        }
+        self.waiting = Some((to, want));
+    }
+
+    /// Drop the item wait from where it is kept, its task and any answer an end left.
+    fn forget_wait(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            self.remove_wait(&inner);
+        }
+        self.waiting = None;
+        self.slot.clear_task();
+        self.slot.take_end();
+    }
+
+    fn remove_wait(&mut self, inner: &Inner) {
+        let key = Arc::as_ptr(&self.slot) as usize;
+        match self.waiting.take() {
+            Some((Waiting::Track(t), _)) => {
+                if let Some(t) = t.upgrade() {
+                    t.waits.remove(key);
+                }
+            }
+            Some((Waiting::Others, _)) => inner.others.remove(key),
+            None => {}
+        }
     }
 
     fn changes(&mut self) -> Vec<Change> {
@@ -1408,6 +1732,189 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// What this thread runs inside a poll of a [Subscription](super::Subscription), between its look and the
+        /// store of its task: a pause point for the tests.
+        pub(super) static PAUSE: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn pause() {
+        PAUSE.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f();
+            }
+        });
+    }
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Wakes(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A store with one live run and one events track of reorder window 0, its writer shared with a pause point.
+    fn live_store(
+        root: &std::path::Path,
+        options: RunOptions,
+    ) -> (Store, StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        use eventfull_core::{EventsDef, ProducerOwned};
+        use shrink_wrap::prelude::UNib32;
+        use ww_version::{FullVersionOwned, VersionOwned};
+        let store = Store::open(StoreRoots::one(root), StoreOptions::deterministic()).expect("store");
+        let record = RunRecordOwned {
+            producer: ProducerOwned {
+                id: "poll-test".into(),
+                version: FullVersionOwned::new("eventfull_store".into(), VersionOwned::new(0, 1, 0)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+        };
+        let mut writer = store.begin_run(&record, options).expect("run");
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(exact_units::Magnitude::pow10(9)), "host".into());
+        writer.add_clock(&clock.expect("clock")).expect("clock added");
+        let def = ww_tape::TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
+            clock: UNib32(1),
+            dimensions: vec![],
+            api: FullVersionOwned::new("poll-test".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+            label: "rx".into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
+        };
+        let track = writer.add_events_track_with(&def, crate::EventsOptions { window: Some(0) }).expect("track");
+        (store, writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
+    }
+
+    /// Push one item at the poll's pause point, the first time it is reached.
+    fn push_at_pause(track: &std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        let (track, done) = (std::rc::Rc::clone(track), std::cell::Cell::new(false));
+        PAUSE.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                if !done.replace(true) {
+                    track.borrow_mut().push(Tick(1), Tick(1), 0, &[1]).expect("pushed");
+                }
+            }));
+        });
+    }
+
+    /// A push between a poll's look and the store of its task is seen by the same poll: the raise found no task.
+    #[test]
+    fn a_change_between_the_look_and_the_task_is_seen_by_the_same_poll() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (store, _writer, track) = live_store(root.path(), RunOptions::deterministic());
+        let mut sub = store.subscribe();
+        sub.take();
+        push_at_pause(&track);
+        let wakes = Arc::new(Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        let got = sub.poll_changed(&mut std::task::Context::from_waker(&waker));
+        PAUSE.with(|f| f.borrow_mut().take());
+        assert!(matches!(got, std::task::Poll::Ready(Look::Changed(ref c)) if !c.is_empty()), "{got:?}");
+    }
+
+    /// A wait the count reached leaves its track's list at the wake: later pushes look at no wait.
+    #[test]
+    fn a_reached_wait_leaves_the_list_at_its_wake() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (store, writer, track) = live_store(root.path(), RunOptions::deterministic());
+        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let live = writer.writer.live().track(id).expect("the track");
+        let mut sub = store.subscribe();
+        let wakes = Arc::new(Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        assert!(sub.poll_items(run, id, 2, Count::Stable, &mut std::task::Context::from_waker(&waker)).is_pending());
+        assert_eq!(live.waits.len(), 1);
+        assert_eq!(live.waits.lowest_waited(Count::Stable), 2);
+        track.borrow_mut().push(Tick(1), Tick(1), 0, &[1]).expect("pushed");
+        assert_eq!(live.waits.len(), 1, "one of two");
+        track.borrow_mut().push(Tick(2), Tick(2), 0, &[1]).expect("pushed");
+        assert_eq!(wakes.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(live.waits.len(), 0, "woken and gone before its poll");
+        assert_eq!(live.waits.lowest_waited(Count::Stable), u64::MAX, "no wait left: a push looks at none");
+    }
+
+    /// A waker that records, at each wake, whether the run's shared lock was free.
+    struct LockProbe {
+        free: Box<dyn Fn() -> bool + Send + Sync>,
+        seen: Mutex<Vec<bool>>,
+    }
+
+    impl std::task::Wake for LockProbe {
+        fn wake(self: Arc<Self>) {
+            let free = (self.free)();
+            self.seen.lock().expect("not poisoned").push(free);
+        }
+    }
+
+    /// A wait for durable items is woken by a write of the live log, with the run's shared lock let go.
+    #[test]
+    fn a_durable_wait_is_woken_by_the_live_log_with_the_shared_lock_free() {
+        let root = tempfile::tempdir().expect("scratch");
+        let ns = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut options = RunOptions::deterministic();
+        options.live_log = Some(crate::LiveLog {
+            latency: Duration::from_millis(50),
+            clock: crate::LiveClock::Manual(Arc::clone(&ns)),
+        });
+        let (store, writer, track) = live_store(root.path(), options);
+        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let mut sub = store.subscribe();
+        let probe = Arc::new(LockProbe {
+            free: Box::new(writer.writer.lock_probe()),
+            seen: Mutex::default(),
+        });
+        let waker = std::task::Waker::from(Arc::clone(&probe));
+        let got = sub.poll_items(run, id, 1, Count::Durable, &mut std::task::Context::from_waker(&waker));
+        assert!(got.is_pending(), "nothing pushed: {got:?}");
+        // one push, then time passes with none: a chunk seals at thousands of items, so the wake can only come from
+        // a write of the log at a tick
+        track.borrow_mut().push(Tick(0), Tick(0), 0, &[1]).expect("pushed");
+        assert!(probe.seen.lock().expect("not poisoned").is_empty(), "pushed, not in the files yet");
+        for t in 1..20u64 {
+            ns.store(t * 30_000_000, std::sync::atomic::Ordering::Release);
+            writer.tick().expect("ticked");
+            if !probe.seen.lock().expect("not poisoned").is_empty() {
+                break;
+            }
+        }
+        assert_eq!(*probe.seen.lock().expect("not poisoned"), vec![true], "one wake, the shared lock free");
+        assert!(matches!(
+            sub.poll_items(run, id, 1, Count::Durable, &mut std::task::Context::from_waker(&waker)),
+            std::task::Poll::Ready(ItemsWait::Reached(_))
+        ));
+    }
+
+    /// A push between an item wait's store and its read of the count is either read or wakes the task.
+    #[test]
+    fn a_push_between_the_wait_and_the_count_is_not_lost() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (store, writer, track) = live_store(root.path(), RunOptions::deterministic());
+        let (run, id) = (writer.dir().id(), track.borrow().id());
+        let mut sub = store.subscribe();
+        push_at_pause(&track);
+        let wakes = Arc::new(Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        let got = sub.poll_items(run, id, 1, Count::Stable, &mut std::task::Context::from_waker(&waker));
+        PAUSE.with(|f| f.borrow_mut().take());
+        let woken = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(got, std::task::Poll::Ready(ItemsWait::Reached(1))) || woken == 1, "{got:?}, {woken} wakes");
+    }
 
     #[test]
     fn what_a_watcher_saw_never_replaces_a_run_of_this_process() {

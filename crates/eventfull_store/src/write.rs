@@ -246,6 +246,34 @@ pub(crate) struct SharedSeries {
     pub next: SeriesStart,
 }
 
+/// The shared lock held. Let go, it wakes the item waits a write of the live log under it reached: no task is woken
+/// while the lock is held.
+pub(crate) struct CoreGuard<'a> {
+    guard: Option<MutexGuard<'a, Core>>,
+    live: &'a LiveRun,
+}
+
+impl core::ops::Deref for CoreGuard<'_> {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        self.guard.as_ref().expect("held until the guard is dropped")
+    }
+}
+
+impl core::ops::DerefMut for CoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Core {
+        self.guard.as_mut().expect("held until the guard is dropped")
+    }
+}
+
+impl Drop for CoreGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.live.wake_durable_if_due();
+    }
+}
+
 /// What the shared lock guards: the shared chain and everything a seal or a cut of it touches.
 pub(crate) struct Core {
     pub describe: DescribeState,
@@ -304,7 +332,7 @@ impl Core {
         }
         taken.flush(&mut self.chain.out()?, log.now)?;
         // under the shared lock: logs are written in the order taken
-        log.written.fetch_max(taken.pushed(), Ordering::Release);
+        log.live.log_written_to(taken.pushed());
         Ok(())
     }
 
@@ -457,10 +485,12 @@ impl Shared {
         &self.run.producer.id
     }
 
-    pub fn core(&self) -> MutexGuard<'_, Core> {
-        self.core
+    pub fn core(&self) -> CoreGuard<'_> {
+        let guard = self
+            .core
             .lock()
-            .expect("a writer that panicked holding the shared chain leaves it in no state to trust")
+            .expect("a writer that panicked holding the shared chain leaves it in no state to trust");
+        CoreGuard { guard: Some(guard), live: &self.live }
     }
 
     /// Track `number`'s slot; the map's lock is released before the slot is locked.
@@ -488,7 +518,7 @@ impl Shared {
             log: &self.log,
             now: l.clock.now(),
             latency: l.latency,
-            written: self.live.log_written(),
+            live: &self.live,
         })
     }
 
@@ -895,6 +925,13 @@ impl RunWriter {
     }
 
     /// The run as readers in this process see it while it is written ([LiveRun::snapshot]).
+    /// Whether the run's shared lock is free at each call, for the tests: no task may be woken while it is held.
+    #[cfg(test)]
+    pub(crate) fn lock_probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || shared.core.try_lock().is_ok()
+    }
+
     pub fn live(&self) -> Arc<LiveRun> {
         Arc::clone(&self.shared.live)
     }

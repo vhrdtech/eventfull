@@ -887,6 +887,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_async"
+version = "0.12.43"
+dependencies = [
+ "eventfull_core",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "futures-core",
+ "shrink_wrap",
+ "tempfile",
+ "tokio",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_benchmarks"
 version = "0.12.43"
 dependencies = [

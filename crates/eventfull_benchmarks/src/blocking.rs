@@ -15,7 +15,7 @@
 //!   the track's lock) and a read of the newest 2000 items; the writer's pushes timed beside it.
 //! - Waits: a writer pushes one item every 50 us; a reader waiting in `Subscription::wait`, and a thread woken by an
 //!   `on_change` closure (as an async waker would be), time from the push to the wake. Then the cost a push pays per
-//!   subscriber.
+//!   subscriber, and per item wait on its track.
 //!
 //! The scratch folder decides what a sync costs: tmpfs makes it free, a disk shows it.
 
@@ -331,6 +331,26 @@ fn per_subscriber(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// What a push pays per item wait on its track: 1M events with 0, 1 and 1000 subscriptions each waiting for a count
+/// never reached.
+fn per_item_wait(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
+    for waits in [0usize, 1, 1000] {
+        let (_dir, store, mut w) = begin(scratch, RunOptions { sync: SyncPolicy::None, ..live() })?;
+        let mut h = w.add_events_track(&events_def(1))?;
+        let (run, track) = (w.dir().id(), h.id());
+        let mut subs: Vec<_> = (0..waits).map(|_| store.subscribe()).collect();
+        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        for s in &mut subs {
+            assert!(s.poll_items(run, track, u64::MAX, eventfull_store::Count::Stable, cx).is_pending(), "never reached");
+        }
+        let lat = push_events(&mut h, 0, 1_000_000)?;
+        drop((h, subs));
+        w.finish()?;
+        Tail::of(lat).print(&format!("events push, {waits} item waits on its track"));
+    }
+    Ok(())
+}
+
 /// The machine's own tail: `n` timed calls that do nothing, so preemption and timer cost show apart from the store.
 fn baseline(n: usize) {
     let mut lat = Vec::with_capacity(n);
@@ -355,5 +375,6 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     series_one(scratch, SeriesChain::Own, n)?;
     reads(scratch, n)?;
     waits(scratch)?;
-    per_subscriber(scratch)
+    per_subscriber(scratch)?;
+    per_item_wait(scratch)
 }

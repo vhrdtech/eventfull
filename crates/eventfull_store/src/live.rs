@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
-use crate::notify::{Attached, Notify};
+use crate::notify::{Attached, Notify, TrackWaits, WaitsEnded};
 use crate::parts::ChunkOrder;
 use crate::read::BoundsKept;
 use crate::read::check::read_checked;
@@ -603,8 +603,8 @@ pub(crate) struct LogAt<'a> {
     pub log: &'a Mutex<LogWriter>,
     pub now: Duration,
     pub latency: Duration,
-    /// The sequence number up to which the log's records are written ([LiveRun]'s)
-    pub written: &'a AtomicU64,
+    /// The run whose log it is: its records are written up to [LiveRun::log_written_to]
+    pub live: &'a LiveRun,
 }
 
 impl LogAt<'_> {
@@ -628,6 +628,8 @@ pub struct LiveTrack {
     state: Mutex<TrackState>,
     /// Its run's hub, raised after each change
     notify: Arc<Notify>,
+    /// Tasks waiting for its counts
+    pub(crate) waits: TrackWaits,
     /// Its run's live log, written up to this sequence number
     log_written: Arc<AtomicU64>,
 }
@@ -721,8 +723,10 @@ impl LiveTrack {
         if let Some(log) = log {
             self.slow_locked(&mut s, log)?;
         }
+        let bound = self.bound(&s, now_final);
         drop(s);
         self.notify.raise();
+        self.waits.changed(bound, || self.counts());
         Ok(Inserted { len, final_last, front_bytes })
     }
 
@@ -882,8 +886,30 @@ impl LiveTrack {
             s.open_since = now.filter(|_| !s.open.is_empty());
         }
         s.version += 1;
+        let bound = self.bound(&s, self.rules.final_open(&s.open));
         drop(s);
         self.notify.raise();
+        self.waits.changed(bound, || self.counts());
+    }
+
+    /// Each count at most: the sealed and stable ones exact, the durable one at most the stable one.
+    fn bound(&self, s: &TrackState, final_open: usize) -> ItemCounts {
+        let sealed = s.sealed.items();
+        let stable = sealed + final_open as u64;
+        ItemCounts { sealed, stable, durable: stable }
+    }
+
+    /// The track's item counts now, without copying its open items.
+    pub fn counts(&self) -> ItemCounts {
+        let mut s = self.lock();
+        let final_open = self.rules.final_open(&s.open);
+        let durable_open = self.durable(&mut s, final_open);
+        let sealed = s.sealed.items();
+        ItemCounts {
+            sealed,
+            stable: sealed + final_open as u64,
+            durable: sealed + durable_open as u64,
+        }
     }
 
     /// The track as it is now, without waiting: None while its writer holds it.
@@ -930,6 +956,39 @@ impl LiveTrack {
             s.durable += 1;
         }
         s.durable.min(upto)
+    }
+}
+
+/// Which items of a track a reader counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Count {
+    /// Items in sealed chunks ([TrackSnapshot::sealed_items]).
+    Sealed,
+    /// Items whose ordinals are final ([TrackSnapshot::stable_items]).
+    Stable,
+    /// Stable items that are also in the files ([TrackSnapshot::durable_items]).
+    Durable,
+}
+
+/// A track's item counts at one moment, as [TrackSnapshot] gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemCounts {
+    /// Items in sealed chunks.
+    pub sealed: u64,
+    /// Items whose ordinals are final: the sealed ones and the final open ones.
+    pub stable: u64,
+    /// Stable items that are also in the files: the sealed ones and those the live log has written.
+    pub durable: u64,
+}
+
+impl ItemCounts {
+    /// The count `count` names.
+    pub fn get(&self, count: Count) -> u64 {
+        match count {
+            Count::Sealed => self.sealed,
+            Count::Stable => self.stable,
+            Count::Durable => self.durable,
+        }
     }
 }
 
@@ -1144,6 +1203,8 @@ pub struct LiveRun {
     notify: Arc<Notify>,
     /// The run's live log is written up to this sequence number of its records
     log_written: Arc<AtomicU64>,
+    /// The live log was written since its tracks' durable waits were last looked at
+    durable_due: AtomicBool,
 }
 
 impl LiveRun {
@@ -1156,12 +1217,36 @@ impl LiveRun {
             backfill: Mutex::default(),
             notify: Arc::default(),
             log_written: Arc::default(),
+            durable_due: AtomicBool::new(false),
         })
     }
 
-    /// The sequence number up to which the run's live log is written.
-    pub(crate) fn log_written(&self) -> &AtomicU64 {
-        &self.log_written
+    /// The run's live log is written up to sequence number `pushed`; called under the run's shared lock, so logs
+    /// are written in the order taken. [Self::wake_durable_if_due] wakes the waits after the lock is let go.
+    pub(crate) fn log_written_to(&self, pushed: u64) {
+        self.log_written.fetch_max(pushed, Ordering::Release);
+        self.durable_due.store(true, Ordering::Release);
+    }
+
+    /// Wake the waits for durable counts the live log's writes since the last call reached; called with no lock of
+    /// the run held.
+    pub(crate) fn wake_durable_if_due(&self) {
+        if self.durable_due.swap(false, Ordering::AcqRel) {
+            for t in self.tracks() {
+                t.waits.log_written(|| t.counts());
+            }
+        }
+    }
+
+    /// End the item waits on this run's tracks and its backfill runs', now and to come: `how` from each track's
+    /// counts.
+    pub(crate) fn end_waits(&self, how: impl Fn(ItemCounts) -> WaitsEnded + core::marker::Copy) {
+        for t in self.tracks() {
+            t.waits.end(how(t.counts()));
+        }
+        if let Some(b) = self.backfill() {
+            b.end_waits(how);
+        }
     }
 
     /// A new track of this run, raising its hub at each change, its open items final per `rules`.
@@ -1181,6 +1266,7 @@ impl LiveRun {
             kind,
             rules,
             log_written: Arc::clone(&self.log_written),
+            waits: TrackWaits::default(),
             state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
             notify: Arc::clone(&self.notify),
         });
@@ -1200,8 +1286,12 @@ impl LiveRun {
             a.registry.backfill_started(b.run, self.run)?;
             b.attach(a.clone());
         }
+        let id = b.run;
         *self.backfill.lock().expect("no panic holds the backfill") = Some(b);
         self.notify.raise();
+        if let Some(a) = self.notify.attached() {
+            a.registry.run_ready(id);
+        }
         Ok(())
     }
 
@@ -1218,6 +1308,11 @@ impl LiveRun {
     pub(crate) fn versions(&self, out: &mut Vec<(TrackId, u64)>) {
         let tracks: Vec<Arc<LiveTrack>> = self.tracks.lock().expect("no panic holds the track map").values().cloned().collect();
         out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
+    }
+
+    /// Events track `id` of this run, None when it has none.
+    pub(crate) fn track(&self, id: TrackId) -> Option<Arc<LiveTrack>> {
+        self.tracks.lock().expect("no panic holds the track map").get(&id).cloned()
     }
 
     /// Track `id` as it is now, None when the run has no such events track: its lock alone is taken.
@@ -1634,7 +1729,7 @@ mod tests {
             log: &log,
             now: Duration::from_millis(ms),
             latency: Duration::from_millis(50),
-            written: run.log_written(),
+            live: &run,
         };
         for s in [10, 20, 30] {
             t.insert((s, s, 0, &[]), &[], Some(&at(0))).expect("insert");
@@ -1669,7 +1764,7 @@ mod tests {
             log: &log,
             now: Duration::from_millis(ms),
             latency: Duration::from_millis(50),
-            written: run.log_written(),
+            live: &run,
         };
         t.log_from_start(&at(0)).expect("log on");
         for s in [10, 20, 30, 40, 50] {
@@ -1677,7 +1772,7 @@ mod tests {
         }
         // the log is written: every item is durable
         let pushed = log.lock().expect("log").pushed();
-        run.log_written().store(pushed, Ordering::Release);
+        run.log_written_to(pushed);
         assert_eq!(t.snapshot().durable_items(), 5);
         // a seal of 3 would leave durable items 4 and 5 out of the log: the log stays on
         t.check_fast(&at(10), 3).expect("fast");

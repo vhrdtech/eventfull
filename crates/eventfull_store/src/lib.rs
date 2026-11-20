@@ -61,7 +61,7 @@ pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use journal::JournalRead;
 pub use layout::RunDir;
 pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
-pub use live::{ChunkCache, ChunkList, ChunkLoc, LiveRun, LiveTrack, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
+pub use live::{ChunkCache, ChunkList, ChunkLoc, Count, ItemCounts, LiveRun, LiveTrack, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use parts::RUN_READERS_MAX;

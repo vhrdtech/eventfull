@@ -10,6 +10,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Subscription::poll_changed` and `poll_items` wait for changes and item counts on any executor, with typed answers (CORE-92).
+- An item wait wakes only at its count, its run's close, its writer's drop or the store going (CORE-92).
+- A push below every count waited on its track costs three atomic loads; polls read no file (CORE-92).
+- `eventfull_benchmarks blocking` times a push with 0, 1 and 1000 item waits on its track (CORE-92).
+- Crate `eventfull_async`: cancel-safe futures and a stream over a subscription, no runtime (CORE-92).
+- `LiveTrack::counts`: a live events track's sealed, stable and durable item counts (CORE-92).
+
 ### Fixed
 
 - A push no longer pays for every idle subscriber: a raise with every flag raised costs one atomic load (CORE-93).

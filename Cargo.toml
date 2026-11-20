@@ -56,6 +56,10 @@ pollster = { version = "1", default-features = false }
 bytemuck = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
+# eventfull_async: Stream only, no runtime
+futures-core = { version = "0.3", default-features = false, features = ["std"] }
+# eventfull_async's tests: one real runtime beside the hand-polled tests
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 yoke = { version = "0.8", features = ["derive"] }
 bitfield-struct = "0.13"
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target

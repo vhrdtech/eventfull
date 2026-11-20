@@ -5,15 +5,18 @@
 //! takes the subscriber's lock and runs its wakers. The hub counts the flags that are clear, so a raise while every
 //! subscriber's flag is raised already costs one atomic load, however many subscribe. What changed is not queued: a
 //! subscriber compares versions when it looks ([Subscription](crate::store::Subscription)), so nothing grows while it
-//! doesn't.
+//! doesn't. A task polled by an executor waits on the same flag through one waker slot per subscriber
+//! ([Signal::set_task]), so the store needs no runtime.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use eventfull_core::RunId;
+use eventfull_core::{RunId, TrackId};
 
 use crate::error::StoreError;
+use crate::live::{Count, ItemCounts};
+use crate::store::ItemsWait;
 
 /// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block
 /// (an egui repaint request). It runs with no lock of the hub held, so it may subscribe or add wakers.
@@ -65,6 +68,7 @@ impl Hub {
             lock: Mutex::default(),
             cv: Condvar::default(),
             wakers: Mutex::default(),
+            task: Mutex::default(),
         });
         let mut subs = self.subscribers.write().expect("no panic holds the subscriber list");
         subs.retain(|w| w.strong_count() > 0);
@@ -81,6 +85,8 @@ pub struct Signal {
     lock: Mutex<()>,
     cv: Condvar,
     wakers: Mutex<Vec<Waker>>,
+    /// The task waiting on this flag in a poll, woken and let go at the next raise
+    task: Mutex<Option<std::task::Waker>>,
 }
 
 impl Signal {
@@ -96,6 +102,30 @@ impl Signal {
         for w in wakers {
             w();
         }
+        let task = self.task.lock().expect("no panic holds the task").take();
+        if let Some(t) = task {
+            t.wake();
+        }
+    }
+
+    /// Whether the flag is raised, without clearing it.
+    pub fn is_raised(&self) -> bool {
+        self.raised.load(Ordering::Acquire)
+    }
+
+    /// Wake `task` at the next raise, in place of the task stored before unless that one wakes the same task. A poll
+    /// stores its task, then checks [Self::is_raised] again, so a raise between its look and the store is not lost.
+    pub fn set_task(&self, task: &std::task::Waker) {
+        let mut slot = self.task.lock().expect("no panic holds the task");
+        if !slot.as_ref().is_some_and(|t| t.will_wake(task)) {
+            *slot = Some(task.clone());
+        }
+    }
+
+    /// Let go of the stored task: its future is gone, so no raise wakes it.
+    pub fn clear_task(&self) {
+        let task = self.task.lock().expect("no panic holds the task").take();
+        drop(task);
     }
 
     /// Clear the flag; true when it was raised.
@@ -139,10 +169,274 @@ impl Drop for Signal {
     }
 }
 
+/// One subscription's item wait as its poll sees it: the task to wake, and the answer when something other than the
+/// count ended the wait (a close, a dropped writer, the store going).
+#[derive(Default)]
+pub(crate) struct WaitSlot {
+    task: Mutex<Option<std::task::Waker>>,
+    end: Mutex<Option<ItemsWait>>,
+}
+
+impl WaitSlot {
+    /// Wake `task` from now on, in place of the task before unless that one wakes the same task.
+    pub(crate) fn set_task(&self, task: &std::task::Waker) {
+        let mut slot = self.task.lock().expect("no panic holds a wait's task");
+        if !slot.as_ref().is_some_and(|t| t.will_wake(task)) {
+            *slot = Some(task.clone());
+        }
+    }
+
+    /// Let go of the task.
+    pub(crate) fn clear_task(&self) {
+        let task = self.task.lock().expect("no panic holds a wait's task").take();
+        drop(task);
+    }
+
+    /// The answer an end left, taken.
+    pub(crate) fn take_end(&self) -> Option<ItemsWait> {
+        self.end.lock().expect("no panic holds a wait's end").take()
+    }
+
+    /// Wake the task, if any, after leaving `end` for its poll.
+    fn wake(&self, end: Option<ItemsWait>) {
+        if let Some(e) = end {
+            *self.end.lock().expect("no panic holds a wait's end") = Some(e);
+        }
+        let task = self.task.lock().expect("no panic holds a wait's task").take();
+        if let Some(t) = task {
+            t.wake();
+        }
+    }
+}
+
+/// One subscription waiting for a track's count by `count` to reach `at_least`.
+pub(crate) struct ItemWait {
+    /// The subscription: it waits for one count at a time
+    pub key: usize,
+    pub at_least: u64,
+    pub count: Count,
+    pub slot: Arc<WaitSlot>,
+}
+
+/// How a live track's waits ended: none is set after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitsEnded {
+    /// The run is closed with these counts.
+    Closed(ItemCounts),
+    /// The run's writer was dropped without closing it, at these counts.
+    WriterGone(ItemCounts),
+    /// The store is gone.
+    StoreGone,
+}
+
+impl WaitsEnded {
+    /// What a wait for `at_least` by `count` comes to.
+    pub(crate) fn answer(self, at_least: u64, count: Count) -> ItemsWait {
+        match self {
+            Self::Closed(c) | Self::WriterGone(c) if c.get(count) >= at_least => ItemsWait::Reached(c.get(count)),
+            Self::Closed(c) => ItemsWait::Closed(c.get(count)),
+            Self::WriterGone(_) => ItemsWait::WriterGone,
+            Self::StoreGone => ItemsWait::StoreGone,
+        }
+    }
+}
+
+/// A live track's item waits. A change of the track looks at the lowest count waited for by each [Count], read
+/// without a lock: a push below every one of them costs three atomic loads, however many wait. The list holds one
+/// wait per subscription at most, dropped with it, so the live subscriptions bound it.
+pub(crate) struct TrackWaits {
+    /// The lowest count waited for by each [Count]; `u64::MAX` with none
+    lowest: [AtomicU64; 3],
+    list: Mutex<(Vec<ItemWait>, Option<WaitsEnded>)>,
+}
+
+impl core::fmt::Debug for TrackWaits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TrackWaits").field("waits", &self.lock().0.len()).finish()
+    }
+}
+
+impl Default for TrackWaits {
+    fn default() -> Self {
+        TrackWaits {
+            lowest: [const { AtomicU64::new(u64::MAX) }; 3],
+            list: Mutex::default(),
+        }
+    }
+}
+
+impl TrackWaits {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<ItemWait>, Option<WaitsEnded>)> {
+        self.list.lock().expect("no panic holds a track's waits")
+    }
+
+    fn lowest(&self, count: Count) -> &AtomicU64 {
+        let [sealed, stable, durable] = &self.lowest;
+        match count {
+            Count::Sealed => sealed,
+            Count::Stable => stable,
+            Count::Durable => durable,
+        }
+    }
+
+    fn store_lowest(&self, list: &[ItemWait]) {
+        for c in [Count::Sealed, Count::Stable, Count::Durable] {
+            let low = list.iter().filter(|w| w.count == c).map(|w| w.at_least).min().unwrap_or(u64::MAX);
+            self.lowest(c).store(low, Ordering::SeqCst);
+        }
+    }
+
+    /// Wait `w`, in place of the wait of its subscription; how the waits ended when they did. The caller reads the
+    /// count after this: a change after the read finds the wait.
+    pub(crate) fn set(&self, w: ItemWait) -> Result<(), WaitsEnded> {
+        let mut g = self.lock();
+        let (list, ended) = &mut *g;
+        if let Some(e) = ended {
+            return Err(*e);
+        }
+        match list.iter_mut().find(|o| o.key == w.key) {
+            Some(o) => *o = w,
+            None => list.push(w),
+        }
+        self.store_lowest(list);
+        drop(g);
+        // pairs with the fence in Self::log_written: a durable count the live log publishes without the track's
+        // lock is either read by the caller or finds this wait
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The waits listed, for the tests.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().0.len()
+    }
+
+    /// The lowest count waited for by `count`, for the tests; `u64::MAX` with none.
+    #[cfg(test)]
+    pub(crate) fn lowest_waited(&self, count: Count) -> u64 {
+        self.lowest(count).load(Ordering::SeqCst)
+    }
+
+    /// Drop the wait of subscription `key`, if any.
+    pub(crate) fn remove(&self, key: usize) {
+        let mut g = self.lock();
+        let len = g.0.len();
+        g.0.retain(|w| w.key != key);
+        if g.0.len() != len {
+            self.store_lowest(&g.0);
+        }
+    }
+
+    /// The track changed with each count at most `bound`'s: wake the waits `exact`, read once, reaches. Called after
+    /// the track's lock is let go; the counts are published under it, so a wait set before the change is seen here
+    /// and a wait set after reads the new count, with no fence.
+    pub(crate) fn changed(&self, bound: ItemCounts, exact: impl FnOnce() -> ItemCounts) {
+        let below = |c: Count, n: u64| n < self.lowest(c).load(Ordering::Relaxed);
+        if below(Count::Sealed, bound.sealed) && below(Count::Stable, bound.stable) && below(Count::Durable, bound.durable) {
+            return;
+        }
+        self.wake_reached(exact);
+    }
+
+    /// The run's live log was written: durable counts may have grown without the track's lock.
+    pub(crate) fn log_written(&self, exact: impl FnOnce() -> ItemCounts) {
+        fence(Ordering::SeqCst);
+        if self.lowest(Count::Durable).load(Ordering::Relaxed) == u64::MAX {
+            return;
+        }
+        self.wake_reached(exact);
+    }
+
+    fn wake_reached(&self, exact: impl FnOnce() -> ItemCounts) {
+        let mut woken = Vec::new();
+        let mut g = self.lock();
+        let counts = exact();
+        g.0.retain(|w| {
+            let reached = counts.get(w.count) >= w.at_least;
+            if reached {
+                woken.push(Arc::clone(&w.slot));
+            }
+            !reached
+        });
+        self.store_lowest(&g.0);
+        drop(g);
+        for s in woken {
+            s.wake(None);
+        }
+    }
+
+    /// End every wait, now and to come, with `how`.
+    pub(crate) fn end(&self, how: WaitsEnded) {
+        let mut g = self.lock();
+        let (list, ended) = &mut *g;
+        if ended.is_none() {
+            *ended = Some(how);
+        }
+        let how = ended.unwrap_or(how);
+        let waits = std::mem::take(list);
+        self.store_lowest(&[]);
+        drop(g);
+        for w in waits {
+            w.slot.wake(Some(how.answer(w.at_least, w.count)));
+        }
+    }
+}
+
+/// One subscription waiting for a count of a run another process writes.
+pub(crate) struct FollowedWait {
+    pub run: RunId,
+    pub track: TrackId,
+    pub wait: ItemWait,
+}
+
+/// The waits on runs another process writes, looked at after each refresh of them: never on a push.
+#[derive(Default)]
+pub(crate) struct FollowedWaits(Mutex<Vec<FollowedWait>>);
+
+impl FollowedWaits {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<FollowedWait>> {
+        self.0.lock().expect("no panic holds the followed waits")
+    }
+
+    /// Wait `w`, in place of the wait of its subscription.
+    pub(crate) fn set(&self, w: FollowedWait) {
+        let mut l = self.lock();
+        match l.iter_mut().find(|o| o.wait.key == w.wait.key) {
+            Some(o) => *o = w,
+            None => l.push(w),
+        }
+    }
+
+    /// Drop the wait of subscription `key`, if any.
+    pub(crate) fn remove(&self, key: usize) {
+        self.lock().retain(|w| w.wait.key != key);
+    }
+
+    /// Wake and drop the waits `done` says are over, `end` left for their polls.
+    pub(crate) fn wake_if(&self, mut done: impl FnMut(&FollowedWait) -> bool, end: impl Fn(&FollowedWait) -> Option<ItemsWait>) {
+        let mut woken = Vec::new();
+        self.lock().retain(|w| {
+            let over = done(w);
+            if over {
+                woken.push((Arc::clone(&w.wait.slot), end(w)));
+            }
+            !over
+        });
+        for (s, e) in woken {
+            s.wake(e);
+        }
+    }
+}
+
 /// What a store is told about the runs it registered, beyond their changes.
 pub(crate) trait Registry: Send + Sync {
     /// Backfill run `id` of run `of`, a registered run, was made: journal its start.
     fn backfill_started(&self, id: RunId, of: RunId) -> Result<(), StoreError>;
+
+    /// Run `id`, a backfill run, is shown inside the run it is the backfill of from now on: the waits on it go to
+    /// its tracks.
+    fn run_ready(&self, id: RunId);
 }
 
 /// The store a live run is written in: its hub and its registry.
@@ -240,6 +534,42 @@ mod tests {
         hub.raise();
         assert_eq!(made.lock().expect("not poisoned").len(), 1);
         assert_eq!(s.wakers.lock().expect("not poisoned").len(), 2);
+    }
+
+    /// A waker that counts its wakes.
+    struct Count(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_stored_task_is_woken_once_at_the_next_raise_and_let_go() {
+        let hub = Arc::new(Hub::default());
+        let s = hub.subscribe();
+        s.take();
+        let count = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        let task = std::task::Waker::from(Arc::clone(&count));
+        s.set_task(&task);
+        s.set_task(&task);
+        hub.raise();
+        hub.raise();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1, "one wake for one edge, the task stored once");
+        s.take();
+        hub.raise();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1, "woken tasks are let go: a poll stores its task again");
+        assert!(s.is_raised());
+    }
+
+    #[test]
+    fn a_task_stored_while_raised_sees_the_flag() {
+        let hub = Arc::new(Hub::default());
+        let s = hub.subscribe();
+        let count = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        s.set_task(&std::task::Waker::from(Arc::clone(&count)));
+        assert!(s.is_raised(), "a poll that stored its task then checks the flag, and finds the raise");
     }
 
     #[test]

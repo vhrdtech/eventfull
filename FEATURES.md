@@ -670,6 +670,25 @@ the note says so.
   fetched, summary pieces and kept bytes, a failed check's fetch counted too; `Answered::of_segment` and
   `SeriesColumns::answered` name the level that answered (items, sums of 16 or 128, item tree, entry, series nodes and
   their group). Tested: `tests/it/explain.rs`, `series_verdicts.rs` `a_series_explain_lists_chunks_and_summary_blocks`.
+- 🚧 **CORE-92 async-handles**: track handles for async code (tpm `prj/P2555-eventfull/design/async-handles.md`).
+  Built, the reader half: `Subscription::poll_changed` (a `Look`: changes or the store gone; a subscription's flag
+  keeps one task waker, woken at the next raise, `store/src/notify.rs`) and `Subscription::poll_items` (an `ItemsWait`:
+  reached, closed below the count with its count, no such track, read the files, writer gone, store gone) over
+  `core::task` only. A live track keeps its own item waits (`TrackWaits`) and, per `Count` (sealed, stable, durable;
+  `LiveTrack::counts`), the lowest count waited for in an atomic: a push below every one costs three loads and takes no
+  store-wide lock. A wait is woken only when its count is reached (at a push, a seal, or a write of the live log, after
+  the run's shared lock is let go), its run closes, its writer is dropped or the store goes; it leaves the
+  subscription's flag alone. A poll reads no file: a run closed here answers from its counts at the close, kept in
+  memory; one the store holds no count of answers `ReadFiles`. Waits on followed runs and on backfill runs not made yet
+  are looked at after each refresh. The crate `eventfull_async` wraps them as runtime-neutral, cancel-safe futures
+  (`changed`, `items`) and a stream (`changes`); a dropped future lets go of its task. Reads stay synchronous.
+  Planned: the writer half, a writer thread per chain with room per track and `try_push` (tpm P2555#19nov-1314), and a
+  cursor stream (P2555#19nov-1315). Tested: `eventfull_async` `tests/it` (hand-polled wakes, a wait woken only at its
+  count, two waits at their own counts, a seal, drops, the latest task, a close, a dropped writer, the store gone; tokio
+  with pushes from the test's thread), `store::tests` (a change and a push inside a poll's window by a pause point, a
+  durable wait woken by a tick's log write with the shared lock free, a reached wait off the list),
+  `notify::tests::a_stored_task_is_woken_once_at_the_next_raise_and_let_go`. Bench: `eventfull_benchmarks blocking`
+  (push cost per item wait on its track).
 - ✅ **CORE-93 hub-raise-per-subscriber**: a raise of the store's hub while every subscriber's flag is raised already
   costs one atomic load and allocates nothing: the hub counts the flags that are clear (`store/src/notify.rs`). Before,
   every push collected and visited every subscriber: 3.5 us a push at p50 with 256 subscribers that never look, 190 ns
