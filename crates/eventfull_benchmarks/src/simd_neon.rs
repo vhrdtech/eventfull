@@ -11,7 +11,11 @@
 
 use crate::data::Rng;
 use crate::simd::{self, HGroup, LANES, N, ROWS, VGroup, mask32, time_groups};
-use std::arch::aarch64::*;
+use std::arch::aarch64::{
+    int32x4_t, int64x2_t, int64x2x4_t, uint8x16_t, uint8x16x2_t, uint32x4_t, uint32x4x2_t, vaddq_s64, vaddw_high_u32, vaddw_u32, vandq_u32,
+    vdupq_n_s32, vdupq_n_s64, vdupq_n_u32, vget_low_u32, vld1q_s32, vld1q_s64, vld1q_u8, vld1q_u8_x2, vld1q_u32_x4, vorrq_u32, vqtbl2q_u8,
+    vreinterpretq_s64_u64, vreinterpretq_u32_u8, vreinterpretq_u64_s64, vshlq_u32, vsraq_n_s64, vst1q_s64_x4, vst1q_u32_x2,
+};
 use std::hint::black_box;
 
 /// Residuals per step: two u32x4.
@@ -41,7 +45,7 @@ const fn window_index(b: usize) -> u8 {
     if b < WINDOW { b as u8 } else { NONE }
 }
 
-const fn h_table(w: usize) -> HTable {
+const fn h_table(w: u32) -> HTable {
     let mut t = HTable {
         lo: [[NONE; 16]; 2],
         hi: [[NONE; 16]; 2],
@@ -49,18 +53,19 @@ const fn h_table(w: usize) -> HTable {
         hi_sh: [[0; 4]; 2],
         hi_needed: false,
     };
-    let mut i = 0;
-    while i < STEP {
-        let (b, s) = (i * w / 8, i * w % 8);
-        let (reg, lane) = (i / 4, i % 4);
+    // counted in u32, so the shifts are exact as i32: `s` is below 8
+    let mut i: u32 = 0;
+    while (i as usize) < STEP {
+        let (b, s) = ((i * w / 8) as usize, i * w % 8);
+        let (reg, lane) = ((i / 4) as usize, (i % 4) as usize);
         let mut k = 0;
         while k < 4 {
             t.lo[reg][lane * 4 + k] = window_index(b + k);
             t.hi[reg][lane * 4 + k] = window_index(b + 1 + k);
             k += 1;
         }
-        t.lo_sh[reg][lane] = -(s as i32);
-        t.hi_sh[reg][lane] = 8 - s as i32;
+        t.lo_sh[reg][lane] = -s.cast_signed();
+        t.hi_sh[reg][lane] = 8 - s.cast_signed();
         if s + w > 32 {
             t.hi_needed = true;
         }
@@ -72,9 +77,9 @@ const fn h_table(w: usize) -> HTable {
 /// `H_TABLES[w]` for widths 0..=32 (0 unpacks to zeros).
 static H_TABLES: [HTable; 33] = {
     let mut t = [h_table(0); 33];
-    let mut w = 1;
+    let mut w: u32 = 1;
     while w <= 32 {
-        t[w] = h_table(w);
+        t[w as usize] = h_table(w);
         w += 1;
     }
     t
@@ -101,9 +106,9 @@ fn h_steps(src: &HGroup, w: u32, f: impl FnMut(usize, uint32x4_t, uint32x4_t)) {
     debug_assert!((1..=32).contains(&w), "width {w} outside 1..=32");
     let t = &H_TABLES[w as usize];
     if t.hi_needed {
-        h_steps_with::<true>(src, w, t, f)
+        h_steps_with::<true>(src, w, t, f);
     } else {
-        h_steps_with::<false>(src, w, t, f)
+        h_steps_with::<false>(src, w, t, f);
     }
 }
 
@@ -139,7 +144,7 @@ fn v_steps(src: &VGroup, w: u32, mut f: impl FnMut(usize, uint32x4_t, uint32x4_t
     let m = vdupq_n_u32(mask32(w));
     for r in 0..ROWS {
         let bit = r as u32 * w;
-        let (k, sh) = ((bit / 32) as usize, (bit % 32) as i32);
+        let (k, sh) = ((bit / 32) as usize, (bit % 32).cast_signed());
         let words = &src[k * LANES..(k + 2) * LANES];
         // SAFETY: `words` is 16 readable u32 (word k and k + 1 of all 8 lanes); vld1q_u32_x4 reads 16.
         let x = unsafe { vld1q_u32_x4(words.as_ptr()) };
@@ -395,20 +400,26 @@ mod tests {
                 assert_eq!(o, want, "v-rt w {w}");
                 dispatch_all!(unpack_v, w, &v, &mut o);
                 assert_eq!(o, want, "v-const w {w}");
-                for (base, slope) in [(1_000_000_000, 65_535_938), (-5_000_000_000, -1_234_567), (0, 0), (7, 1 << 40)] {
-                    let mut want64 = [0i64; N];
-                    simd::add_line(base, slope, &want, &mut want64);
-                    let mut o64 = [0i64; N];
-                    decode_h_rt(&h, w, base, slope, &mut o64);
-                    assert_eq!(o64, want64, "i64 h-rt w {w} slope {slope}");
-                    dispatch_all!(decode_h, w, &h, base, slope, &mut o64);
-                    assert_eq!(o64, want64, "i64 h-const w {w} slope {slope}");
-                    decode_v_rt(&v, w, base, slope, &mut o64);
-                    assert_eq!(o64, want64, "i64 v-rt w {w} slope {slope}");
-                    dispatch_all!(decode_v, w, &v, base, slope, &mut o64);
-                    assert_eq!(o64, want64, "i64 v-const w {w} slope {slope}");
-                }
+                decodes_as_the_scalar_line(&h, &v, w, &want);
             }
+        }
+    }
+
+    /// The decode kernels of width `w` on `h` and `v`, which hold `want`, equal the scalar line on it for a few bases
+    /// and slopes.
+    fn decodes_as_the_scalar_line(h: &HGroup, v: &VGroup, w: u32, want: &[u32; N]) {
+        for (base, slope) in [(1_000_000_000, 65_535_938), (-5_000_000_000, -1_234_567), (0, 0), (7, 1 << 40)] {
+            let mut want64 = [0i64; N];
+            simd::add_line(base, slope, want, &mut want64);
+            let mut o64 = [0i64; N];
+            decode_h_rt(h, w, base, slope, &mut o64);
+            assert_eq!(o64, want64, "i64 h-rt w {w} slope {slope}");
+            dispatch_all!(decode_h, w, h, base, slope, &mut o64);
+            assert_eq!(o64, want64, "i64 h-const w {w} slope {slope}");
+            decode_v_rt(v, w, base, slope, &mut o64);
+            assert_eq!(o64, want64, "i64 v-rt w {w} slope {slope}");
+            dispatch_all!(decode_v, w, v, base, slope, &mut o64);
+            assert_eq!(o64, want64, "i64 v-const w {w} slope {slope}");
         }
     }
 }
