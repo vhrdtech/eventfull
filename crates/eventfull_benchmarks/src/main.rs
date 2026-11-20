@@ -421,10 +421,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-row") => {
-            series_row::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
+            series_row::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
         Some("series-sweep") => {
-            series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?
+            series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,

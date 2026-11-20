@@ -447,7 +447,7 @@ impl<P: PieceSources> ChainReader<P> {
             };
             let chunks = &mut self.chunks;
             index_piece(&*src, at.source, info, &found, into, |e| {
-                chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e))
+                chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e));
             })?;
             // summary blocks: series summaries and item trees
             for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {

@@ -203,7 +203,7 @@ impl RunFollower {
             let tracks = &mut self.tracks;
             let (verdicts, run) = (&self.verdicts, self.run);
             index_piece(&*src, source, info, found, into, |e| {
-                take_chunk(tracks, (verdicts, run), &loc, info.start + e.offset, e)
+                take_chunk(tracks, (verdicts, run), &loc, info.start + e.offset, e);
             })?;
         }
         self.attributed.extend(self.damage.iter().skip(named).map(|d| (d.source, d.offset)));

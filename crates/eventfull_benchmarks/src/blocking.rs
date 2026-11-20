@@ -202,9 +202,9 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
                     std::hint::black_box(snap.items(Some(span), c)?.items.len());
                     let ns = t0.elapsed().as_nanos() as u64;
                     if snaps.len().is_multiple_of(2) {
-                        warm.push(ns)
+                        warm.push(ns);
                     } else {
-                        cold_reads.push(ns)
+                        cold_reads.push(ns);
                     }
                 }
             }

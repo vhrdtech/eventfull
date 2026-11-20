@@ -58,12 +58,12 @@ impl Codec for Raw {
     }
     fn for_each(&self, a: usize, b: usize, f: &mut impl FnMut(i64)) {
         for &x in &self.0[a..b] {
-            f(x)
+            f(x);
         }
     }
     fn for_each_rev(&self, a: usize, b: usize, f: &mut impl FnMut(i64)) {
         for &x in self.0[a..b].iter().rev() {
-            f(x)
+            f(x);
         }
     }
 }
@@ -374,7 +374,7 @@ impl<const B: usize, const MODE: u8> Codec for Lin<B, MODE> {
     fn for_each(&self, a: usize, b: usize, f: &mut impl FnMut(i64)) {
         if let Some((s, p)) = self.implicit {
             for i in a..b {
-                f(s + i as i64 * p)
+                f(s + i as i64 * p);
             }
             return;
         }
@@ -520,7 +520,7 @@ impl<const ORDER: usize> Codec for DeltaBp<ORDER> {
             let j1 = (b - blk * 128).min(self.blen(blk));
             self.decode_block(blk, j1, &mut |k, x| {
                 if k >= j0 {
-                    f(x)
+                    f(x);
                 }
                 true
             });
@@ -645,7 +645,7 @@ impl<const ORDER: usize> Codec for Varint<ORDER> {
                     return false;
                 }
                 if k >= a {
-                    f(x)
+                    f(x);
                 }
                 true
             });
