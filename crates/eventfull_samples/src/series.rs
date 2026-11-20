@@ -321,14 +321,15 @@ const LIVE_EVENTS: i64 = 5;
 /// A run written a second at a time while a reader follows it, as the gallery's Live page writes its own.
 ///
 /// [LIVE_SERIES] series of `i16` counts on a 1 ms grid and one events track, all in the shared chain, every track
-/// sealed each second, nothing synced. Written in a scratch folder deleted with it.
+/// sealed each second, nothing synced. Written in a scratch folder deleted with it, or kept in memory within a bound.
 pub struct LiveSeries {
     run: RunWriter,
     series: Vec<(TrackId, eventfull_store::SeriesWriter)>,
     events: eventfull_store::EventsWriter,
     events_track: TrackId,
     seconds: u64,
-    _dir: tempfile::TempDir,
+    /// None for a run in memory.
+    _dir: Option<tempfile::TempDir>,
 }
 
 impl LiveSeries {
@@ -338,7 +339,18 @@ impl LiveSeries {
         let mut o = RunOptions::deterministic();
         o.sync = ww_tape::SyncPolicy::None;
         o.cut.chunks = cut_chunks;
-        let mut run = RunWriter::create(dir.path(), &record(), o)?;
+        let run = RunWriter::create(dir.path(), &record(), o)?;
+        Self::with_run(run, Some(dir))
+    }
+
+    /// The run kept in memory within `bound`, its oldest pieces dropped past it; nothing written yet.
+    pub fn in_memory(bound: eventfull_store::MemoryBound) -> Result<Self, SampleError> {
+        let run = RunWriter::create_in_memory(&record(), RunOptions::deterministic(), bound)?;
+        Self::with_run(run, None)
+    }
+
+    /// The tracks added to `run`, which lives in `dir`.
+    fn with_run(mut run: RunWriter, dir: Option<tempfile::TempDir>) -> Result<Self, SampleError> {
         let clock = ns_clock()?;
         let number = run.add_clock(&clock)?;
         let period = Ratio64::new(1_000_000_000 / u64::from(LIVE_RATE_HZ), 1).ok_or(SampleError::Empty)?;
@@ -360,11 +372,17 @@ impl LiveSeries {
     }
 
     /// Writes the next second of every track and seals them.
-    ///
-    /// # Panics
-    ///
-    /// Never: its counts are below 2000.
     pub fn second(&mut self) -> Result<(), SampleError> {
+        self.write_second(true)
+    }
+
+    /// Writes the next second of the series tracks alone and seals them: the events track stays quiet.
+    pub fn second_without_events(&mut self) -> Result<(), SampleError> {
+        self.write_second(false)
+    }
+
+    /// The next second of the series tracks, and of the events track when `events`.
+    fn write_second(&mut self, events: bool) -> Result<(), SampleError> {
         let s = self.seconds;
         let mut block = vec![0i16; LIVE_RATE_HZ as usize];
         for (k, (_, h)) in self.series.iter_mut().enumerate() {
@@ -375,21 +393,34 @@ impl LiveSeries {
             h.push_samples(&block)?;
             h.seal()?;
         }
-        for e in 0..LIVE_EVENTS {
-            let t = Tick(s.cast_signed() * 1_000_000_000 + e * (1_000_000_000 / LIVE_EVENTS));
-            self.events.push(t, t, 0, b"tick")?;
+        if events {
+            for e in 0..LIVE_EVENTS {
+                let t = Tick(s.cast_signed() * 1_000_000_000 + e * (1_000_000_000 / LIVE_EVENTS));
+                self.events.push(t, t, 0, b"tick")?;
+            }
+            self.events.seal()?;
         }
-        self.events.seal()?;
         self.run.seal_all()?;
         self.seconds += 1;
         Ok(())
+    }
+
+    /// A reader of the run kept in memory ([Self::in_memory]); None for a run in a folder.
+    pub fn memory_reader(&self) -> Option<Result<ChainReader<eventfull_store::MemoryChain>, SampleError>> {
+        let chain = self.run.memory_chain()?;
+        Some(ChainReader::open(chain, ReadMode::Prefix).map_err(SampleError::from))
+    }
+
+    /// What the run kept in memory holds and dropped; None for a run in a folder.
+    pub fn memory_held(&self) -> Option<Result<eventfull_store::MemoryHeld, SampleError>> {
+        self.run.memory_held().map(|h| h.map_err(SampleError::from))
     }
 
     /// The shared chain's folder, for a [ChainReader::open_dir] that follows it.
     ///
     /// # Panics
     ///
-    /// Never: the run is written in a folder.
+    /// For a run kept in memory ([Self::in_memory]).
     pub fn chain_dir(&self) -> std::path::PathBuf {
         self.run.dir().expect("a folder").events()
     }

@@ -29,6 +29,7 @@ mod axis;
 mod command;
 mod context;
 mod digits;
+mod dropped;
 pub mod events;
 mod exact;
 mod intent;
@@ -46,6 +47,7 @@ pub use axis::{
 };
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
+pub use dropped::DroppedMark;
 pub use intent::{EditIntent, IntentError, OpStamp};
 pub use layout::{
     DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef, SavedWindow,

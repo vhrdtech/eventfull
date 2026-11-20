@@ -6,8 +6,8 @@
 //! time. Text never turns.
 
 use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
-use eventfull_view::Orientation;
 use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
+use eventfull_view::{DroppedMark, Orientation};
 
 use crate::cut::Cut;
 use crate::frame::Frame;
@@ -76,6 +76,9 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
         Glyph::Span => span(&painter, &f, theme, m, band),
         Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
     };
+    if let Some(d) = &row.dropped {
+        dropped(&painter, &f, theme, d, (0.0, f.thick()));
+    }
     normal.iter().for_each(mark);
     // past the read bound only errors are known: they go over the hatch
     if let Some(at) = row.truncated_at {
@@ -92,6 +95,49 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     errors.iter().for_each(mark);
     row.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
 }
+
+/// Paints the stretch whose items a run kept in memory dropped, `band` across (the whole lane): hatched on the stripe
+/// colour, named with the number of items dropped where the text fits, never drawn as empty or as zero. Its end is
+/// open, as the last item dropped may run past it: the stripe fades out over its last [DROPPED_OPEN_END_PX], unhatched,
+/// and no edge closes it.
+pub(crate) fn dropped(painter: &Painter, f: &Frame, theme: &Theme, d: &DroppedMark, band: (f32, f32)) {
+    let solid_end = (d.along.1 - f64::from(DROPPED_OPEN_END_PX)).max(d.along.0);
+    let r = f.rect(d.along.0, solid_end, band.0, band.1);
+    painter.rect_filled(r, CornerRadius::ZERO, theme.colors.stripe);
+    hatch(
+        painter,
+        r,
+        hatch_anchor(f, (d.along.0, solid_end), band, painter.pixels_per_point()),
+        Slant::Rising,
+        theme.colors.ink4,
+    );
+    let mut fade = Mesh::default();
+    let (from, to) = (theme.colors.stripe, Color32::TRANSPARENT);
+    fade.colored_vertex(f.pt(solid_end, band.0), from);
+    fade.colored_vertex(f.pt(solid_end, band.1), from);
+    fade.colored_vertex(f.pt(d.along.1, band.1), to);
+    fade.colored_vertex(f.pt(d.along.1, band.0), to);
+    fade.add_triangle(0, 1, 2);
+    fade.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(fade));
+    let text = format!("{} dropped", d.items);
+    let galley = painter.layout_no_wrap(text, theme.tick_font(), theme.colors.ink3);
+    let room = match f.o {
+        Orientation::Horizontal => r.width(),
+        Orientation::Vertical => r.height(),
+    };
+    if galley.size().x + 2.0 * DROPPED_TEXT_INSET_PX <= room && galley.size().y <= r.height().min(r.width()) {
+        let at = r.center() - galley.size() / 2.0;
+        painter.rect_filled(Rect::from_min_size(at, galley.size()), CornerRadius::ZERO, theme.colors.stripe);
+        painter.galley(at, galley, theme.colors.ink3);
+    }
+}
+
+/// The length over which a dropped stretch's open end fades out, in points.
+pub(crate) const DROPPED_OPEN_END_PX: f32 = 8.0;
+
+/// Room kept on each side of a dropped stretch's text, in points.
+const DROPPED_TEXT_INSET_PX: f32 = 4.0;
 
 fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
     let (fg, _) = colours(&theme.colors, m);

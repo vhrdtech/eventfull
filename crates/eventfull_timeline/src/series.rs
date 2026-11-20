@@ -53,6 +53,9 @@ fn colour(theme: &Theme, c: usize) -> Color32 {
 pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &SeriesRow) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
+    if let Some(d) = &row.dropped {
+        crate::events::dropped(&painter, &f, theme, d, (0.0, f.thick()));
+    }
     let shared = row.lanes.iter().any(|l| l.channels.len() > 1);
     for l in &row.lanes {
         if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {

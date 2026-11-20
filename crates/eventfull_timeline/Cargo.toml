@@ -17,6 +17,8 @@ eventfull_view = { workspace = true }
 [dev-dependencies]
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
+# A run kept in memory whose bound dropped pieces (tests/ui/dropped.rs)
+eventfull_store = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
 egui_kittest = { workspace = true }
 # The CPU adapter the snapshot harness picks (tests/ui/main.rs)

@@ -3,6 +3,7 @@
 mod alloc;
 mod commands;
 mod context;
+mod dropped;
 mod events;
 mod evolution;
 mod follow;

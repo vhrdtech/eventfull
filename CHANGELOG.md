@@ -33,6 +33,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `refused_late_items` on `LiveTrack`, `TrackSnapshot`, `RunFinished`: late items a memory run refused (CORE-98).
 - `eventfull_benchmarks memory-run`: a memory run's follow at a drop, a cut and else, and its peak resident set (CORE-98).
 - `RunWriter::clock_number`, `next_track_number`: a producer joining a run finds its clock and a free track number (CORE-101).
+- Event and series lanes mark what a memory run dropped up to its last item, hatched and counted (TL-78).
+- `EventReads::dropped`, `LiveSeries::in_memory`, `second_without_events`: a track's dropped items; live sample runs in memory (TL-78).
 
 ### Changed
 
@@ -44,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** new public fields `Rescanned::dropped`, `RunFinished::{id, refused_late_items}`, `EventCount::dropped`, `ChunksExplain::dropped` (CORE-98).
 - A memory run keeps no live log and no checkpoint index blocks; its live snapshots drop dropped pieces' chunks (CORE-98).
 - `SeriesWriter::gap` before the first sample moves the track's first tick instead of being refused (CORE-101).
+- **Breaking:** `EventRow` and `SeriesRow` have a `dropped` field; struct literals add `dropped: None` (TL-78).
 
 ## [0.14.0] - 2026-11-21
 

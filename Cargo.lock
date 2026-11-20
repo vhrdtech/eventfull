@@ -1031,6 +1031,7 @@ dependencies = [
  "egui_kittest",
  "eventfull_datagen",
  "eventfull_samples",
+ "eventfull_store",
  "eventfull_time",
  "eventfull_view",
  "exact_units",

@@ -39,6 +39,7 @@ use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
+use crate::dropped::DroppedMark;
 
 pub use crate::digits::group_digits;
 pub use labels::{count_texts, error_texts, group_texts};
@@ -435,6 +436,8 @@ pub struct Label {
 pub struct EventRow {
     /// The band items are drawn in across the row, from and to.
     pub band: (f64, f64),
+    /// Where a run kept in memory dropped the track's items, drawn as dropped, never as no items.
+    pub dropped: Option<DroppedMark>,
     /// The glyphs: the normal pass in along order, then the errors' pass.
     pub marks: Vec<Mark>,
     /// Where the errors' pass starts in `marks`.
@@ -519,8 +522,16 @@ pub fn level(count: u64, scale: CountScale) -> f64 {
     LEVEL_MIN + (1.0 - LEVEL_MIN) * share.clamp(0.0, 1.0)
 }
 
-/// Lays out the row of the events track `reads` over `input.axis`.
+/// Lays out the row of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
 pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
+    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
+    let mut row = layout_held(reads, input)?;
+    row.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
+    Ok(row)
+}
+
+/// The row of the items `reads` holds.
+fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
     let axis = input.axis;
     let empty = || Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
@@ -646,6 +657,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         errors_past: leaves.len() - read,
         cells: cell_marks,
         answered,
+        dropped: None,
     })
 }
 

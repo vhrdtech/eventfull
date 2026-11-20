@@ -35,6 +35,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
+use crate::dropped::DroppedMark;
 use crate::ruler::fmt_hz;
 
 pub use cursor::{CursorSample, CursorValue, value_text};
@@ -478,6 +479,8 @@ pub struct Pill {
 pub struct SeriesRow {
     /// The lanes across the row.
     pub lanes: Vec<Lane>,
+    /// Where a run kept in memory dropped the track's samples, drawn as dropped, never as no data.
+    pub dropped: Option<DroppedMark>,
     /// Envelopes, zoomed out.
     pub envelopes: Vec<Envelope>,
     /// Lines through samples, zoomed in.
@@ -600,6 +603,7 @@ pub fn layout<P: PieceSources>(
     let each = input.channels.lanes(track.channels);
     let mut row = SeriesRow {
         lanes: lanes(input.across_px, track.channels, each),
+        dropped: crate::dropped::mark(chain.dropped(track.track), axis, &aff),
         ..SeriesRow::default()
     };
     let (Some(lo), Some(hi)) = (

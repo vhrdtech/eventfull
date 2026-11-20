@@ -1143,6 +1143,16 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   and `frame2_unread_flags_h_dark` and `_v_dark` failed on gpd-omarchy. The harness takes a CPU rasteriser only,
   llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
   without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
+- ✅ **TL-78 dropped-stretch-lanes**: an event lane and a series lane over a run kept in memory mark what its bound
+  dropped (CORE-98): `EventRow::dropped` and `SeriesRow::dropped` are a `DroppedMark` (`eventfull_view` `dropped.rs`)
+  from the axis' start to the start of the last item dropped (`Dropped::last_tick_dropped`), with the number of items
+  dropped. Its end is open, as that item may run past its start: the stripe fades out over its last 8 points,
+  unhatched. Time the run still holds is never marked, also for a track whose items were all dropped. The painters
+  draw it hatched on the stripe colour across the lane, named "N dropped" where the text fits, never as empty or zero
+  (`eventfull_timeline` `events::dropped`). The marks come from `ChainReader::dropped` and `EventReads::dropped`, so
+  any lane over any memory run shows them; the gallery's Live page only uses them. Tested: eventfull_view
+  `tests/it/dropped.rs`, eventfull_timeline `tests/ui/dropped.rs` (pixels; a quiet track wholly dropped), on
+  `eventfull_samples` `LiveSeries::in_memory` and `second_without_events`.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

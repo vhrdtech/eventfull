@@ -621,6 +621,17 @@ impl<'a> EventReads<'a> {
         self.len() == 0
     }
 
+    /// The items a run kept in memory dropped with its oldest pieces, and the first tick still held; None when none
+    /// was. [ChainReader::dropped](crate::ChainReader::dropped) names the same for a chain.
+    pub fn dropped(&self) -> Option<crate::Dropped> {
+        let last_tick_dropped = self.dir.dropped_last_tick()?;
+        Some(crate::Dropped {
+            items: 0..self.dir.dropped(),
+            last_tick_dropped,
+            first_tick_held: self.dir.first().map(|e| e.first_tick).or_else(|| self.open.starts.first().copied()),
+        })
+    }
+
     /// The ordinal of the first item the reads hold; None when there is none.
     pub fn first_ordinal(&self) -> Option<u64> {
         self.next_held(0)
