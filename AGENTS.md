@@ -91,7 +91,7 @@ build is a breaking change: say so in the CHANGELOG and, if practical, open the 
 
 ```sh
 just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
-just lint        # cargo fmt --check and cargo clippy -D warnings; checks only, never edits
+just lint        # cargo fmt --check, cargo clippy -D warnings, spl check (spirit_level.toml); checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just gallery     # the gallery of the new UI elements in a native window
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNGs

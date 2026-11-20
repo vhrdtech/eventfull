@@ -15,10 +15,11 @@ test-all:
     cargo nextest run --workspace --all-targets
     cargo test --workspace --doc
 
-# Checks only, never edits (`cargo fmt --all` fixes formatting)
+# Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes)
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
+    spl check
 
 # wire_weaver evolution check of eventfull_core's and eventfull_time's types (also part of `just test`); passes on w0
 api-check:
