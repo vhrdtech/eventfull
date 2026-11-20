@@ -80,8 +80,10 @@ pub(crate) fn capture_timer(secs: u64) -> Vec<i64> {
     for i in 1..=n {
         let deadline = std::time::Duration::from_millis(i);
         let el = t0.elapsed();
-        if deadline > el + std::time::Duration::from_micros(80) {
-            std::thread::sleep(deadline - el - std::time::Duration::from_micros(80));
+        if let Some(wait) = deadline.checked_sub(el + std::time::Duration::from_micros(80))
+            && !wait.is_zero()
+        {
+            std::thread::sleep(wait);
         }
         loop {
             let el = t0.elapsed();
