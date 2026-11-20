@@ -7,8 +7,7 @@
 //! the fonts in `fonts/`.
 //!
 //! [install_fonts] adds the fonts to an egui context under their own family names; egui's `Proportional` and
-//! `Monospace` families stay as they are, so a host's other widgets and the legacy
-//! [TimelineView](crate::TimelineView) look the same with or without it.
+//! `Monospace` families stay as they are, so a host's other widgets look the same with or without it.
 
 pub mod board;
 mod fonts;

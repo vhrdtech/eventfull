@@ -12,10 +12,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
-- Crate `eventfull_legacy` (`Track`, segmentation, repeating sequences, generator, `Ty`); use `eventfull_store`, `eventfull_time`, `eventfull_datagen` (CORE-1).
-- Legacy `TimelineView`, `TimelineOptions`, decoder and colorizer hooks, `GenericTrackFlags`; the store widget replaces them (TL-1).
-- The kittest suite on `TimelineView` and its three snapshots; painter tests stay (TL-11).
-- Breaking for IOWeaver and RockFace: both must port to the store before taking this version (TL-1).
+- **Breaking:** crate `eventfull_legacy` (`Track`, segmentation, repeats, generator, `Ty`); use `eventfull_store`, `eventfull_time`, `eventfull_datagen` (CORE-1).
+- **Breaking:** `TimelineView`, `TimelineOptions`, `TooltipDecoder`, `EventDecoder`, `Colorizer`, `GenericTrackFlags`; no replacement until the store widget (TL-1).
+- **Breaking:** IOWeaver and RockFace both must port to the store before taking this version (TL-1).
 
 ## [0.12.44] - 2026-11-20
 

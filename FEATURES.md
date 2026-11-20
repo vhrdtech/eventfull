@@ -1638,7 +1638,7 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **CORE-12 Count with saturating_add**: `TrackStats` is gone with `eventfull_legacy`.
 - ❌ **CORE-13 Lazy stats**: `TrackStats` is gone with `eventfull_legacy`.
 - ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`; capture state is P2555#20nov-0714c.
-- ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the store.
+- ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the store (P2555#20nov-0744).
 - ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is widget-on-store (P2555#14nov-2105d).
 - ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type come with widget-on-store.
 - ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on widget-on-store.

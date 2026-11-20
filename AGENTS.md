@@ -82,7 +82,7 @@ inside this repo.
 ## Consumers
 
 - [IOWeaver](https://github.com/vhrdtech/io_weaver) — protocol analyzer, the original home of this code.
-- RockFace — shares the same core and timeline widget.
+- RockFace — tracer and debugger for embedded firmware, on the same core.
 
 Both take this repo as a `git` dependency (see each repo's `Cargo.toml`). A change here that breaks a consumer's
 build is a breaking change: say so in the CHANGELOG and, if practical, open the matching fix in that repo too.
