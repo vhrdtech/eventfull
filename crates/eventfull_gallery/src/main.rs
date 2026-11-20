@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
                 "{VERSION}\n\nA window with a page per UI element of eventfull, under switches for theme, orientation and UI \
                  scale.\n\nUsage: eventfull-gallery [--version | --help]"
             ),
+            #[expect(clippy::print_stderr, reason = "the binary's usage line")]
             other => eprintln!("eventfull-gallery: unknown argument {other:?}; see --help"),
         }
         return Ok(());

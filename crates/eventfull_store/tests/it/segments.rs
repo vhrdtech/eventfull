@@ -66,13 +66,19 @@ fn naive(items: &Items, range: TickSpan, window: u64) -> Vec<Segment> {
             .map(|&(s, e, f)| Sum { first: s, last: s, latest: e.max(s), flags: f, count: 1 })
             .collect(),
     ];
-    while levels.last().unwrap().len() > 1 {
-        let below = levels.last().unwrap();
+    while levels.last().expect("the items' level").len() > 1 {
+        let below = levels.last().expect("the items' level");
         levels.push(below.chunks(2).map(|p| p.iter().copied().fold(Sum::default(), join)).collect());
     }
     let segment = |n: &Sum| n.count == 1 || i128::from(n.latest) - i128::from(n.first) < i128::from(window);
     // each item's coarsest segment block
-    let key = |i: usize| (0..levels.len()).rev().find(|&s| segment(&levels[s][i >> s])).map(|s| (s, i >> s)).unwrap();
+    let key = |i: usize| {
+        (0..levels.len())
+            .rev()
+            .find(|&s| segment(&levels[s][i >> s]))
+            .map(|s| (s, i >> s))
+            .expect("the top block holds every item")
+    };
     let mut i = 0;
     while i < items.len() {
         if !inside(items[i].0) {
@@ -126,8 +132,8 @@ fn naive_overview(items: &Items, range: TickSpan, window: u64) -> Option<Vec<Seg
             .map(|&(s, e, f)| Sum { first: s, last: s, latest: e.max(s), flags: f, count: 1 })
             .collect(),
     ];
-    while levels.last().unwrap().len() > 1 {
-        let below = levels.last().unwrap();
+    while levels.last().expect("the items' level").len() > 1 {
+        let below = levels.last().expect("the items' level");
         levels.push(below.chunks(2).map(|p| p.iter().copied().fold(Sum::default(), join)).collect());
     }
     let leaf = LEAF.trailing_zeros() as usize;

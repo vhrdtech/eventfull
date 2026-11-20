@@ -196,10 +196,11 @@ fn a_panicking_update_changes_nothing() {
     let (version, before) = ctx.get();
     let c = ctx.clone();
     let r = std::panic::catch_unwind(move || {
-        let _ = c.update(|s| {
+        c.update(|s| {
             s.cursor = Some(Tick(9));
             panic!("host bug");
-        });
+        })
+        .expect("never returns: the closure panics");
     });
     assert!(r.is_err());
     assert_eq!(ctx.get(), (version, before));

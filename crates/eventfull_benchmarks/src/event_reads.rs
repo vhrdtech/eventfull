@@ -247,10 +247,12 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let scan = |back: bool| {
             ns_per(1, |_| {
                 let mut acc = 0u64;
-                let _ = reads.scan(from..from + span, back, |b| {
-                    acc = b.starts.iter().fold(acc, |a, s| a.wrapping_add(*s as u64));
-                    core::ops::ControlFlow::Continue(())
-                });
+                reads
+                    .scan(from..from + span, back, |b| {
+                        acc = b.starts.iter().fold(acc, |a, s| a.wrapping_add(*s as u64));
+                        core::ops::ControlFlow::Continue(())
+                    })
+                    .expect("the bench's run reads back");
                 acc
             }) / span as f64
         };

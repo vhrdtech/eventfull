@@ -529,6 +529,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 conversion();
             }
         }
+        #[expect(clippy::print_stderr, reason = "the binary's usage line")]
         _ => eprintln!(
             "usage: eventfull_benchmarks run DATA_DIR [--quick] [WORKLOAD] | live [WINDOW] | capture-timer OUT SECS | import-journal IN OUT"
         ),
