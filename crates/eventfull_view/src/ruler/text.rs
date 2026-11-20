@@ -117,11 +117,12 @@ fn push_year(out: &mut String, y: i128) {
     }
 }
 
-/// The wall time `t` in `shape`. `calendar`: the clock counts from the Unix epoch, so the text is a UTC date and
-/// time of day (days of 86 400 s, no leap seconds); otherwise hours count on from the origin, with a minus before
-/// it. [WallShape::Fraction] rounds to its digits (at most [EXACT_DIGITS_MAX]) and then starts with [APPROX]; the
-/// other shapes name the year, month, day, minute or second the instant lies in. Years and hours of
-/// [GROUP_FROM_DIGITS] digits and more are grouped by three.
+/// The wall time `t` in `shape`.
+///
+/// `calendar`: the clock counts from the Unix epoch, so the text is a UTC date and time of day (days of 86 400 s, no
+/// leap seconds); otherwise hours count on from the origin, with a minus before it. [WallShape::Fraction] rounds to its
+/// digits (at most [EXACT_DIGITS_MAX]) and then starts with [APPROX]; the other shapes name the year, month, day,
+/// minute or second the instant lies in. Years and hours of [GROUP_FROM_DIGITS] digits and more are grouped by three.
 pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> String {
     let digits = match shape {
         WallShape::Fraction(d) => d.min(EXACT_DIGITS_MAX),
@@ -189,9 +190,10 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
     out
 }
 
-/// The wall time of `t` in full: as many fraction digits as write it exactly, at least the grid's, so a tick's time
-/// shows down to the tick ("12:03:14.452 837 400"); [APPROX] with the grid's digits only where its decimal does not
-/// terminate.
+/// The wall time of `t` in full.
+///
+/// As many fraction digits as write it exactly, at least the grid's, so a tick's time shows down to the tick
+/// ("12:03:14.452 837 400"); [APPROX] with the grid's digits only where its decimal does not terminate.
 pub fn fmt_wall_exact(t: Instant, g: &Grid, calendar: bool) -> String {
     let d = exact_digits(t.sub, g.per_s()).map_or(g.digits(), |d| d.max(g.digits()));
     fmt_wall(t, g, WallShape::Fraction(d), calendar)
@@ -360,10 +362,12 @@ const DUR_APPROX_DIGITS: u32 = 3;
 /// SI units of a duration in full: decimal exponents below a second.
 const DUR_EXPONENTS: [u32; 6] = [0, 3, 6, 9, 12, 15];
 
-/// A duration of `units / per_s` seconds in full: fraction digits in groups of three, as many as write it exactly
-/// ("3.990 µs", "23.500 ms", "30.517 578 125 µs"); `DUR_APPROX_DIGITS` and [APPROX] where its decimal does not
-/// terminate ("~333.333 ms"). From 2 min on it reads as a clock: "m:ss min", "h:mm:ss h", "d d hh:mm:ss", with the
-/// same fraction.
+/// A duration of `units / per_s` seconds in full.
+///
+/// Fraction digits in groups of three, as many as write it exactly ("3.990 µs", "23.500 ms", "30.517 578 125 µs");
+/// `DUR_APPROX_DIGITS` and [APPROX] where its decimal does not terminate ("~333.333 ms").
+///
+/// From 2 min on it reads as a clock: "m:ss min", "h:mm:ss h", "d d hh:mm:ss", with the same fraction.
 pub fn fmt_dur_exact(units: i128, per_s: i128) -> String {
     if units == 0 {
         return "0 s".into();
@@ -521,9 +525,10 @@ pub fn dmy_prefix(prefix: &str) -> String {
     }
 }
 
-/// An ISO wall-time label past `prefix` in [DateStyle::DayMonthYear]: past "2026-", "11-18 12:00" reads "18 Nov
-/// 12:00"; past "2026-11-", "08 12:00" reads "8 12:00"; past no prefix, "2026-11-18 12:00" reads "18 Nov 2026
-/// 12:00"; past a prefix holding the date, the label is unchanged.
+/// An ISO wall-time label past `prefix` in [DateStyle::DayMonthYear].
+///
+/// Past "2026-", "11-18 12:00" reads "18 Nov 12:00"; past "2026-11-", "08 12:00" reads "8 12:00"; past no prefix,
+/// "2026-11-18 12:00" reads "18 Nov 2026 12:00"; past a prefix holding the date, the label is unchanged.
 pub fn dmy_label(prefix: &str, label: &str) -> String {
     let (date, rest) = match label.split_once(' ') {
         Some((d, r)) => (d, Some(r)),

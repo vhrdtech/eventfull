@@ -1,6 +1,8 @@
-//! What the runs of a store say about each other: which runs read which input tracks (the reverse lineage map, from
-//! each run's lineage), which declare them in their run records, and which runs claim an id, their own or one they had
-//! before they were copied under a new one (their `aliases`).
+//! What the runs of a store say about each other.
+//!
+//! Which runs read which input tracks (the reverse lineage map, from each run's lineage), which declare them in their
+//! run records, and which runs claim an id, their own or one they had before they were copied under a new one (their
+//! `aliases`).
 //!
 //! A reference names a run by id: an input of a run record, a checkpoint and a relation target (by its record, the
 //! first 16 bytes, [target_run](crate::read::target_run)). It resolves to the run that claims that id. Two runs

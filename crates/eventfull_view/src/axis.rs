@@ -18,8 +18,10 @@ pub const FOLD_MIN_PX: f64 = 2.0 * FOLD_ALONG_PX;
 pub const FOLD_SHARE_MAX: f64 = 0.5;
 /// Folds draw the true time left at most this many times as wide as the window would without folds.
 pub const FOLD_STRETCH_MAX: f64 = 8.0;
-/// Past [FOLD_MIN_PX], a fold closes over this many more points of its idle stretch in view: its band shrinks
-/// from the stretch's true length to [FOLD_ALONG_PX] as the stretch slides in, so panning never snaps the scale.
+/// Past [FOLD_MIN_PX], a fold closes over this many more points of its idle stretch in view.
+///
+/// Its band shrinks from the stretch's true length to [FOLD_ALONG_PX] as the stretch slides in, so panning never snaps
+/// the scale.
 pub const FOLD_RAMP_PX: f64 = 44.0;
 
 /// How idle stretches fold (S4 folded): the knobs of [TimeAxis::with_folds], [FoldOptions::default] the design's.

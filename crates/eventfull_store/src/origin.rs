@@ -33,8 +33,10 @@ use crate::timeline::TimelineTrack;
 /// Items a straighten reads in one batch.
 const BATCH_ITEMS: usize = 4096;
 
-/// The dimension that sets an origin track apart from the events track it maps: its name, and its value for the
-/// origin map ([StoreNote::OriginMap]) and for the stretches by source ([StoreNote::OriginBySource]).
+/// The dimension that sets an origin track apart from the events track it maps.
+///
+/// Its name, and its value for the origin map ([StoreNote::OriginMap]) and for the stretches by source
+/// ([StoreNote::OriginBySource]).
 pub const ORIGIN_DIMENSION: (&str, &str, &str) = ("eventfull.origin", "items", "sources");
 
 /// Path of [OriginStretch] in `eventfull_core`'s bundle: the item type of an origin track.

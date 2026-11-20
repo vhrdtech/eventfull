@@ -86,6 +86,7 @@ incremental = true
 opt-level = 2
 
 [workspace.lints.clippy]
+too_long_first_doc_paragraph = "warn"     # agents write long doc summaries; the first paragraph is one short sentence
 missing_panics_doc = "warn"               # a public function that can panic says when in a # Panics section; the docs keep up with the asserts
 print_stdout = "warn"                     # agents leave debugging prints behind
 use_self = "warn"                         # Self follows a rename

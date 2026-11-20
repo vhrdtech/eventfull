@@ -36,9 +36,10 @@ pub fn count_texts(count: u64) -> Vec<String> {
     v
 }
 
-/// A group's count texts, longest first, the count of the whole group wherever the window cuts it, marked "flags
-/// unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"), "unchecked"
-/// when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
+/// A group's count texts, longest first: the count of the whole group wherever the window cuts it.
+///
+/// Marked "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"),
+/// "unchecked" when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
 pub fn group_texts(count: u64, checked: Checked) -> Vec<String> {
     let v = count_texts(count);
     let why = match checked {
@@ -53,9 +54,10 @@ pub fn group_texts(count: u64, checked: Checked) -> Vec<String> {
     out
 }
 
-/// An error mark's texts, longest first, from the names of the error bits in its flags. Where its items were read
-/// (`exact`), with their count: "3 errors · CRC, form", "3 errors", "3 err", "3". Else the kinds without a number:
-/// "CRC, form", "2 kinds", "!"; "errors", "err", "!" when no bit has a name.
+/// An error mark's texts, longest first, from the names of the error bits in its flags.
+///
+/// Where its items were read (`exact`), with their count: "3 errors · CRC, form", "3 errors", "3 err", "3". Else the
+/// kinds without a number: "CRC, form", "2 kinds", "!"; "errors", "err", "!" when no bit has a name.
 pub fn error_texts(count: u64, exact: bool, kinds: &[&str]) -> Vec<String> {
     let names = kinds.join(", ");
     let mut v = Vec::new();

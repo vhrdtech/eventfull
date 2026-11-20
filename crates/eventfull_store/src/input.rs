@@ -633,9 +633,10 @@ pub enum ReadsAfter {
     Damaged,
 }
 
-/// The lineage of the run whose events chain is `chain`: what its lineage track and describe set say. Each chunk of
-/// the lineage track is read alone, each checkpoint stands alone: one that doesn't read is a fault, never a shorter
-/// answer.
+/// The lineage of the run whose events chain is `chain`: what its lineage track and describe set say.
+///
+/// Each chunk of the lineage track is read alone, each checkpoint stands alone: one that doesn't read is a fault, never
+/// a shorter answer.
 pub fn run_lineage<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<RunLineage, StoreError> {
     if let Some(off) = chain.described().lineage_off {
         return Ok(RunLineage::NotKept(off));

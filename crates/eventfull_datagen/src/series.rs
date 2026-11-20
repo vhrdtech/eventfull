@@ -94,9 +94,11 @@ pub const MIC_RATE_HZ: u32 = 48_000;
 /// The microphone's tone, hertz.
 const MIC_HZ: f64 = 400.0;
 
-/// Frame 4's microphone level: a 400 Hz tone at full scale for 40 ms, a restart of 10 ms, then the tone at 0.3 of
-/// full scale for 40 ms, rescaled so its counts span the same range: one count is 1/30 000 of full scale in the
-/// first stretch and 0.3/30 000 in the second.
+/// Frame 4's microphone level.
+///
+/// A 400 Hz tone at full scale for 40 ms, a restart of 10 ms, then the tone at 0.3 of full scale for 40 ms, rescaled so
+/// its counts span the same range: one count is 1/30 000 of full scale in the first stretch and 0.3/30 000 in the
+/// second.
 pub fn frame4_mic() -> Vec<Stretch> {
     let rate = f64::from(MIC_RATE_HZ);
     let tone = |start_s: f64, per_count: (u32, u32)| {

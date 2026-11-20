@@ -2,9 +2,10 @@
 
 use eventfull_time::{Tick, TickSpan};
 
-/// Stretches of ticks sorted by start and apart: each ends before the next starts. Built once where the stretches
-/// change, then lent to every frame's [TimeAxis](crate::TimeAxis) and ruler, which find the visible ones by
-/// bisection.
+/// Stretches of ticks sorted by start and apart: each ends before the next starts.
+///
+/// Built once where the stretches change, then lent to every frame's [TimeAxis](crate::TimeAxis) and ruler, which find
+/// the visible ones by bisection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Spans(Vec<TickSpan>);
 

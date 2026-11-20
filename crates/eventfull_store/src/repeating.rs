@@ -44,9 +44,10 @@ use crate::read::EventItem;
 
 /// The default of [RepeatOptions::history_bytes_max]: 1 MiB.
 pub const REPEAT_HISTORY_BYTES_MAX_DEFAULT: usize = 1 << 20;
-/// The deepest search taken. The finder keeps the misses of each sequence length in its window, O(depth squared) at
-/// worst: about 212 KB on random input at this depth, within [REPEAT_HISTORY_BYTES_MAX_DEFAULT], so the default
-/// limit never cuts a repeat for them.
+/// The deepest search taken.
+///
+/// The finder keeps the misses of each sequence length in its window, O(depth squared) at worst: about 212 KB on random
+/// input at this depth, within [REPEAT_HISTORY_BYTES_MAX_DEFAULT], so the default limit never cuts a repeat for them.
 pub const REPEAT_DEPTH_MAX: usize = 256;
 /// A freed payload buffer with more capacity than this is dropped, not kept for the next payload.
 const SPARE_CAPACITY_MAX: usize = 4096;

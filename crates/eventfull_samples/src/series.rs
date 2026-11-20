@@ -247,8 +247,9 @@ pub fn growing_count(i: usize) -> i16 {
     c
 }
 
-/// A track `v` that grows past its range, one channel at 1 kHz in millivolts on the nanosecond clock: the run of its
-/// first [GROWING_HALF] samples, as a live track holds at first, and of all of them, as it holds later.
+/// A track `v` that grows past its range, one channel at 1 kHz in millivolts on the nanosecond clock.
+///
+/// The run of its first [GROWING_HALF] samples, as a live track holds at first, and of all of them, as it holds later.
 pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
     let run = |n: usize| {
         let counts = (0..n).map(growing_count).collect();

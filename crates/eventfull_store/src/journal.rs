@@ -44,8 +44,9 @@ pub const EXTENT_CLOCKS_MAX: usize = 65_536;
 pub const EXTENT_CLOCKS_DEFAULT: usize = 4096;
 /// Most runs one times entry names.
 pub const TIMES_RUNS_MAX: usize = 256;
-/// Most bytes of the runs of one times entry gc writes: they are split by bytes, at most [TIMES_RUNS_MAX] each. One
-/// run's times with an extent of [EXTENT_CLOCKS_MAX] clocks take about 2 MiB, so every run fits one entry.
+/// Most bytes of the runs of one times entry gc writes: they are split by bytes, at most [TIMES_RUNS_MAX] each.
+///
+/// One run's times with an extent of [EXTENT_CLOCKS_MAX] clocks take about 2 MiB, so every run fits one entry.
 pub const TIMES_ENTRY_BYTES_MAX: usize = 16 << 20;
 /// Largest lamport taken from a file: far more entries than any root holds, far from where a counter wraps.
 pub const LAMPORT_MAX: u64 = 1 << 62;

@@ -293,8 +293,10 @@ impl<S: ww_tape::ByteSource + ?Sized> ww_tape::ByteSource for Shared<S> {
     }
 }
 
-/// Check items `first..end` of track `track` in the source chain `chain`, whole chunks, against `hash`, their fold
-/// from [TrackHash::START] as a checkpoint states it; `proofs` keeps what was verified of the chain's pieces.
+/// Check items `first..end` of track `track` in the source chain `chain`, whole chunks, against `hash`, their fold from
+/// [TrackHash::START] as a checkpoint states it.
+///
+/// `proofs` keeps what was verified of the chain's pieces.
 pub fn check_span<P: PieceSources + Sync>(
     chain: &ChainReader<P>,
     track: TrackId,

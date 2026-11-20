@@ -42,9 +42,11 @@ pub const LINE_PX: f64 = 12.0;
 pub const LABEL_GAP_V: f64 = 8.0;
 /// The least gap between two placed labels or landmarks, in points.
 pub const SLOT_GAP: f64 = 4.0;
-/// Wall labels are fitted for windows across the boundary of every rung up to this many window spans long, so the
-/// level holds where a window crosses one; a window crosses a longer one in fewer than one place in this many, and
-/// labels grown longer there drop for room while the level holds.
+/// Wall labels are fitted for windows across the boundary of every rung up to this many window spans long, so the level
+/// holds where a window crosses one.
+///
+/// A window crosses a longer one in fewer than one place in this many, and labels grown longer there drop for room
+/// while the level holds.
 pub const CROSSING_SPANS_MAX: f64 = 20.0;
 /// Steps of a rung tried to find one of its boundaries that is no longer rung's: every ladder rung nests at most
 /// this many times in the next one that is not its multiple.

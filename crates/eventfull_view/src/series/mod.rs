@@ -1,6 +1,7 @@
-//! The series row's layout (E4, frame 4): a series track's samples along the axis as a min-max envelope with a mean
-//! line where samples share a point, or a line through each sample, with a dot once samples are [DOTS_FROM_PX]
-//! apart.
+//! The series row's layout (E4, frame 4).
+//!
+//! A series track's samples along the axis as a min-max envelope with a mean line where samples share a point, or a
+//! line through each sample, with a dot once samples are [DOTS_FROM_PX] apart.
 //!
 //! A track is opened once ([SeriesTrack::open]): its stretches between restarts and rescales, its summary levels,
 //! and a round value range per scale from its top summaries. Each frame, the window becomes a range of samples per

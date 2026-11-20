@@ -122,9 +122,10 @@ struct Listed {
     loc: ChunkLoc,
 }
 
-/// A track's sealed chunks in order of sealing, as shared segments: appending copies only the last segment. In a
-/// run's own track that is also order of start; a backfill run's chunks may overlap and come in any order of start,
-/// and a read sorts them by start.
+/// A track's sealed chunks in order of sealing, as shared segments: appending copies only the last segment.
+///
+/// In a run's own track that is also order of start; a backfill run's chunks may overlap and come in any order of
+/// start, and a read sorts them by start.
 #[derive(Debug, Clone)]
 pub struct ChunkList {
     segments: Vec<Arc<Vec<Listed>>>,

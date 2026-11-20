@@ -299,8 +299,9 @@ pub(crate) fn series_buf(shape: SampleShape, spec: Option<SeriesSummarySpec>) ->
 }
 
 /// The sample codec a series track in the shared chain gets by default: delta for integers (fixed point), ALP for
-/// floats, plain bits for `Bool`. A series with a chain of its own stores its samples raw by default
-/// ([crate::RunWriter::add_series_track]).
+/// floats, plain bits for `Bool`.
+///
+/// A series with a chain of its own stores its samples raw by default ([crate::RunWriter::add_series_track]).
 pub fn default_codec(element: Element) -> Codec {
     let scalar = element.scalar();
     if scalar == Element::Bool {

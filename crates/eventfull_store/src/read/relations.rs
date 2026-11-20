@@ -38,12 +38,15 @@ use crate::sources::PieceSources;
 pub const PARENT: &str = "parent";
 
 /// Most chunks a lookup scans in one part (the run's track or its backfill copy) where no order of values lets it
-/// search: 16 M items in chunks of 4096. Past it the lookup is refused ([Refused::ScanAboveMax]).
+/// search: 16 M items in chunks of 4096.
+///
+/// Past it the lookup is refused ([Refused::ScanAboveMax]).
 pub const RELATION_SCAN_CHUNKS_MAX: usize = 4096;
 
-/// Bytes of parsed chunks a [ChainReader] keeps for relation lookups, the least recently used dropped first: the
-/// parent column of 32 M items in chunks of 4096 (2 bytes an item). A snapshot's lookups read through its
-/// [ChunkCache].
+/// Bytes of parsed chunks a [ChainReader] keeps for relation lookups, the least recently used dropped first: the parent
+/// column of 32 M items in chunks of 4096 (2 bytes an item).
+///
+/// A snapshot's lookups read through its [ChunkCache].
 pub const RELATION_CHUNKS_KEPT_BYTES_MAX: usize = 64 << 20;
 
 /// Bounds of relation columns a reader keeps once read, for lookups to pass over chunks without a value in the asked
@@ -694,13 +697,16 @@ impl<'a> Relations<'a> {
 /// each `context.<name>`.
 pub const CONTEXT: &str = "context";
 
-/// Bytes of the run a relation target names (ww_tape `RelationTarget::run`): the run record's hash, without the
-/// nonce of the run's id. Every conversion between a run id and a target's run goes through [target_run].
+/// Bytes of the run a relation target names (ww_tape `RelationTarget::run`): the run record's hash, without the nonce
+/// of the run's id.
+///
+/// Every conversion between a run id and a target's run goes through [target_run].
 pub const TARGET_RUN_LEN: usize = 16;
 
-/// The bytes a relation target names run `run` by. Two runs of one record (a decoder run twice over one input) give
-/// the same bytes: a target naming them is ambiguous, refused by [Store::context_at](crate::Store::context_at),
-/// never guessed.
+/// The bytes a relation target names run `run` by.
+///
+/// Two runs of one record (a decoder run twice over one input) give the same bytes: a target naming them is ambiguous,
+/// refused by [Store::context_at](crate::Store::context_at), never guessed.
 pub fn target_run(run: RunId) -> [u8; TARGET_RUN_LEN] {
     run.record
 }

@@ -101,8 +101,10 @@ impl From<EventSummary> for EventNode {
     }
 }
 
-/// The summary of a stretch of a track's sealed items, known without reading their chunk: a level-0 node of the
-/// stored item tree ([LEAF_ITEMS] items), or, as a writer keeps them per sealed chunk, the part of one inside a chunk.
+/// The summary of a stretch of a track's sealed items, known without reading their chunk.
+///
+/// A level-0 node of the stored item tree ([LEAF_ITEMS] items), or, as a writer keeps them per sealed chunk, the part
+/// of one inside a chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeafNode {
     pub first_item: u64,

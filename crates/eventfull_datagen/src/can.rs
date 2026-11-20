@@ -79,8 +79,10 @@ pub fn bursts(seed: u64, t0_s: f64, t1_s: f64, every_s: f64, per_burst: f64) -> 
 /// The stretch [busy] makes at a time, seconds.
 const BUSY_STRETCH_S: f64 = 10.0;
 
-/// A bus busy without end from 0 s: [bursts] every `every_s` of `per_burst` frames, made `BUSY_STRETCH_S` at a
-/// time; a share `error_share` of frames are CRC errors. Take as many frames as needed: memory stays one stretch.
+/// A bus busy without end from 0 s: [bursts] every `every_s` of `per_burst` frames, made `BUSY_STRETCH_S` at a time; a
+/// share `error_share` of frames are CRC errors.
+///
+/// Take as many frames as needed: memory stays one stretch.
 pub fn busy(seed: u64, every_s: f64, per_burst: f64, error_share: f64) -> impl Iterator<Item = Frame> {
     let mut r = Rng::new(seed ^ 0xE77);
     let mut t0_s = 0.0;
@@ -114,8 +116,10 @@ pub fn heartbeat(t0_s: f64, t1_s: f64) -> Vec<Frame> {
     out
 }
 
-/// Frame 2's run of `seed`: busy from 0 to 40 s, a heartbeat each second from 40.3 s to 75 s, busy again to
-/// 120 s; a CRC error in the 4th frame after 31.45 s and form errors in the 1st, 3rd and 5th after 101.2 s.
+/// Frame 2's run of `seed`.
+///
+/// Busy from 0 to 40 s, a heartbeat each second from 40.3 s to 75 s, busy again to 120 s; a CRC error in the 4th frame
+/// after 31.45 s and form errors in the 1st, 3rd and 5th after 101.2 s.
 pub fn traffic(seed: u64) -> Vec<Frame> {
     let mut v = bursts(seed, 0.0, 40.0, 0.008, 7.0);
     v.extend(heartbeat(40.3, 75.0));

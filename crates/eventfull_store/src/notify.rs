@@ -18,8 +18,10 @@ use crate::error::StoreError;
 use crate::live::{Count, ItemCounts};
 use crate::store::ItemsWait;
 
-/// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block
-/// (an egui repaint request). It runs with no lock of the hub held, so it may subscribe or add wakers.
+/// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block (an
+/// egui repaint request).
+///
+/// It runs with no lock of the hub held, so it may subscribe or add wakers.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Subscribers of a store.

@@ -227,8 +227,9 @@ fn write_events(dir: &std::path::Path, clock: &Clock, label: &str, items: impl I
     Ok(())
 }
 
-/// A run of one events track read while it is written: what a row shows of a capture still going on. Written in a
-/// scratch folder deleted with it; each [LiveEvents::reads] is a snapshot of what was pushed so far.
+/// A run of one events track read while it is written: what a row shows of a capture still going on.
+///
+/// Written in a scratch folder deleted with it; each [LiveEvents::reads] is a snapshot of what was pushed so far.
 pub struct LiveEvents {
     events: eventfull_store::EventsWriter,
     /// The run being written, kept open while the track grows.
@@ -275,9 +276,10 @@ impl LiveEvents {
     }
 }
 
-/// A finished run of one events track written through a [Store](eventfull_store::Store) and read by the same
-/// store: no read has checked its chunks yet, so an overview counts them unread until one does. Written in a scratch
-/// folder deleted with it.
+/// A finished run of one events track written through a [Store](eventfull_store::Store) and read by the same store: no
+/// read has checked its chunks yet, so an overview counts them unread until one does.
+///
+/// Written in a scratch folder deleted with it.
 pub struct StoredEvents {
     run: eventfull_store::HeldRun,
     track: TrackId,

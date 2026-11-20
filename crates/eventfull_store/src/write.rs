@@ -81,8 +81,10 @@ pub(crate) const EVENTS_CHAIN: u64 = 0;
 /// Default of [RunOptions::window]: an events track's reorder window W, for items that come out of order
 /// (time-storage Q27).
 pub const REORDER_WINDOW_DEFAULT: u32 = 64;
-/// Largest reorder window W of an events track. Its open chunk holds up to [RunOptions::chunk_items] + W items in
-/// memory, and an item that comes out of order is inserted among them, so W is bounded like a chunk.
+/// Largest reorder window W of an events track.
+///
+/// Its open chunk holds up to [RunOptions::chunk_items] + W items in memory, and an item that comes out of order is
+/// inserted among them, so W is bounded like a chunk.
 pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
 /// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
 pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;

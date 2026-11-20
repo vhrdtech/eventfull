@@ -167,7 +167,9 @@ fn last_used(dir: &Path) -> io::Result<SystemTime> {
 }
 
 /// Removes the folders beside `generation` (other generations and versions) not used for `generation_stale`, and the
-/// temporary siblings in it older than `temp_stale`. A folder in use by a process of another version stays.
+/// temporary siblings in it older than `temp_stale`.
+///
+/// A folder in use by a process of another version stays.
 pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration) -> io::Result<()> {
     let Some(root) = generation.parent() else { return Ok(()) };
     let now = SystemTime::now();

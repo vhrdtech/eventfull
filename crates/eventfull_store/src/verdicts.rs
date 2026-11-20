@@ -1,9 +1,12 @@
-//! What checks found of each chunk's stored bytes: one table per run root per process, kept for the process's life
-//! and shared by every store of the root, every reader by the index opened on one of its runs (a store's, or
-//! [RunReader::open](crate::RunReader::open) and [RunFollower::new](crate::RunFollower::new) alone), every snapshot
-//! and opened run, across a live run's hand-over to its files. A root is known by its folder's device and inode, so a
-//! symlink or a bind mount to it shares its table. A salvaging reader and a reader of pieces given as bytes keep a
-//! table of their own.
+//! What checks found of each chunk's stored bytes: one table per run root per process.
+//!
+//! The table is kept for the process's life and shared by every store of the root, every reader by the index opened
+//! on one of its runs (a store's, or [RunReader::open](crate::RunReader::open) and
+//! [RunFollower::new](crate::RunFollower::new) alone), every snapshot and opened run, across a live run's hand-over
+//! to its files.
+//!
+//! A root is known by its folder's device and inode, so a symlink or a bind mount to it shares its table. A salvaging
+//! reader and a reader of pieces given as bytes keep a table of their own.
 //!
 //! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
 //! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out.

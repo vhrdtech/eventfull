@@ -1,6 +1,7 @@
-//! CAN frames as an events track: each frame an item with its id, fault and data in the payload, errors and
-//! warnings in the flags; a decoder that names a frame in labels from longest to shortest; frame 2's zooms and its
-//! group glyph board.
+//! CAN frames as an events track.
+//!
+//! Each frame an item with its id, fault and data in the payload, errors and warnings in the flags; a decoder that
+//! names a frame in labels from longest to shortest; frame 2's zooms and its group glyph board.
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::{Fault, Frame, IDS, busy, traffic};
@@ -74,9 +75,10 @@ pub fn run(frames: &[Frame]) -> Result<EventsRun, SampleError> {
     events_run(ns_clock()?, "can0.frames", frames.iter().map(item))
 }
 
-/// A finished run of `items`, in start order, as the 1 GHz track `can0.frames`; the frames need not all be in
-/// memory at once. Written into a scratch folder deleted with the run, never cached: not for a run kept to a
-/// process's end.
+/// A finished run of `items`, in start order, as the 1 GHz track `can0.frames`; the frames need not all be in memory at
+/// once.
+///
+/// Written into a scratch folder deleted with the run, never cached: not for a run kept to a process's end.
 pub fn stream(items: impl IntoIterator<Item = Item>) -> Result<EventsRun, SampleError> {
     crate::events_scratch(ns_clock()?, "can0.frames", items)
 }
@@ -191,8 +193,10 @@ pub fn frame2_zooms(seed: u64) -> [Zoom; 5] {
 /// The span of [glyph_board], seconds from tick 0.
 pub const BOARD_SPAN_S: f64 = 1.0;
 
-/// Frame 2's group glyph board over [BOARD_SPAN_S]: a frame alone, groups of 10, 100 and 10 000, a group with a
-/// warning ORed in, two errors beside the big group that merge with each other, and an error alone.
+/// Frame 2's group glyph board over [BOARD_SPAN_S].
+///
+/// A frame alone, groups of 10, 100 and 10 000, a group with a warning ORed in, two errors beside the big group that
+/// merge with each other, and an error alone.
 pub fn glyph_board() -> Vec<Frame> {
     let frame = |t: f64, len: f64, id: u16, fault: Fault| Frame {
         start: (t * 1e9) as i64,
