@@ -11,7 +11,7 @@
 //! counts: the overlay never shows a smaller count than the store gave. No text is drawn over the row's data: the
 //! row's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
-pub use eventfull_store::{Answered, StretchKind};
+pub use eventfull_store::{Answered, Rung, StretchKind};
 use eventfull_store::{
     ChainReader, ChunkFacts, ChunksExplain, EXPLAIN_CHUNKS_MAX, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, Residency,
     StoreError,
@@ -416,8 +416,8 @@ fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f6
     if dense {
         push_fmt!(line, " \u{b7} chunk lines hidden: {} under {LINE_GAP_MIN_PX} pt apart", shown.len());
     }
-    for b in &e.summary_blocks {
-        push_fmt!(line, " \u{b7} L{} {} blocks {}", b.level, group_digits(b.blocks as u64), bytes(b.bytes));
+    for l in e.levels.iter().filter(|l| matches!(l.rung, Rung::Series(_))) {
+        push_fmt!(line, " \u{b7} {} {} blocks {}", l.rung.short(), group_digits(l.total as u64), bytes(l.bytes));
     }
     out.texts.push(line);
 }

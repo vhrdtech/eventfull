@@ -18,7 +18,7 @@ use eventfull_core::TrackId;
 use ww_tape::Sample;
 
 use super::directory::Directory;
-use super::explain::{self, ChunksExplain, Holding, SummaryBlocks};
+use super::explain::{self, BlockFacts, ChunksExplain, Holding, LevelBlocks, Rung};
 use super::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
 use super::series_summaries::{NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, Damage, ReadMode, SamplesRead, Verified};
@@ -217,23 +217,47 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         ResidencyRead { columns, version }
     }
 
-    /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them
-    /// (`read/explain.rs`): reads nothing, from the directory, the verdicts and the chain's block lists.
+    /// The chunks holding samples `range`, what is wrong with them and the summary blocks over them, each with what
+    /// this chain's reader keeps of it decoded and its read stamp (`read/explain.rs`): reads nothing, from the
+    /// directory, the verdicts, the chain's block lists and the blocks kept; stamps no block.
     pub fn explain(&self, range: Range<u64>) -> ChunksExplain {
         let none = |_: Range<usize>| Vec::new();
         let codec = |_: usize| None;
-        let holding = Holding { all: self.chain.sources.in_memory(), held: &none, codec: &codec };
+        let sums = |_: usize| 0;
+        let holding = Holding {
+            all: self.chain.sources.in_memory(),
+            held: &none,
+            codec: &codec,
+            sums_bytes: &sums,
+        };
         let mut out = explain::chunks(&self.dir, self.chunks_in(&range), &holding);
-        for (level, r) in self.chain.series_blocks_in(self.track, &range) {
-            match out.summary_blocks.last_mut() {
-                Some(b) if b.level == level => {
-                    b.blocks += 1;
-                    b.bytes += u64::from(r.len);
+        let blocks = self.chain.series_blocks_in(self.track, &range);
+        let kept = self.chain.series_blocks.lock().expect("no panic holds the series blocks");
+        let mut at = 0;
+        while let Some(&(level, _)) = blocks.get(at) {
+            let n = blocks.iter().skip(at).take_while(|(l, _)| *l == level).count();
+            let facts = blocks.iter().skip(at).take(n).map(|(_, r)| {
+                let held = kept.held((r.piece, r.offset));
+                BlockFacts {
+                    ordinals: (r.first_item, r.first_item.saturating_add(r.count)),
+                    ticks: None,
+                    joined: 1,
+                    held: u32::from(held.is_some()),
+                    bytes: u64::from(r.len),
+                    held_bytes: held.map_or(0, |(b, _)| b as u64),
+                    stamp: held.map_or(0, |(_, s)| s),
                 }
-                _ => out.summary_blocks.push(SummaryBlocks { level, blocks: 1, bytes: u64::from(r.len) }),
-            }
+            });
+            out.levels.extend(LevelBlocks::of(Rung::Series(level), n, facts));
+            at += n;
         }
         out
+    }
+
+    /// The last read stamp this chain's reader gave a summary block: a block of an explain whose
+    /// [BlockFacts::stamp] is above the stamp taken before a frame was taken by a read of that frame.
+    pub fn stamp(&self) -> u64 {
+        self.chain.series_blocks.lock().expect("no panic holds the series blocks").stamp()
     }
 
     /// Whether chunks `under` of the directory hold every sample of `span`, end to end.

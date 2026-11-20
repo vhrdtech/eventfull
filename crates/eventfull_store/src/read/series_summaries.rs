@@ -160,12 +160,15 @@ impl SeriesBlock {
     }
 }
 
-/// The decoded series summary blocks a reader keeps, by piece and offset, oldest first.
+/// The decoded series summary blocks a reader keeps, by piece and offset, oldest first, each with the stamp of the
+/// last read that took it.
 #[derive(Debug, Default)]
 pub(super) struct SeriesBlocks {
-    kept: HashMap<(usize, u64), Arc<SeriesBlock>>,
+    kept: HashMap<(usize, u64), (Arc<SeriesBlock>, u64)>,
     order: VecDeque<(usize, u64)>,
     bytes: usize,
+    /// The last stamp given: one per block a read took
+    stamp: u64,
 }
 
 impl SeriesBlocks {
@@ -173,20 +176,29 @@ impl SeriesBlocks {
     pub(super) fn drop_before(&mut self, piece: usize) {
         self.kept.retain(|(p, _), _| *p >= piece);
         self.order.retain(|(p, _)| *p >= piece);
-        self.bytes = self.kept.values().map(|b| b.bytes()).sum();
+        self.bytes = self.kept.values().map(|(b, _)| b.bytes()).sum();
     }
 
     /// Drop the block at `key`, found bad.
     fn drop_block(&mut self, key: (usize, u64)) {
-        if let Some(b) = self.kept.remove(&key) {
+        if let Some((b, _)) = self.kept.remove(&key) {
             self.bytes -= b.bytes();
             self.order.retain(|k| *k != key);
         }
     }
 
-    /// Keep `block`, dropping the oldest blocks past [SERIES_BLOCKS_KEPT] bytes.
+    /// The block at `key`, kept, at `level`: stamped as taken by a read.
+    fn take(&mut self, key: (usize, u64), level: u8) -> Option<Arc<SeriesBlock>> {
+        let (b, stamp) = self.kept.get_mut(&key).filter(|(b, _)| b.level == level)?;
+        self.stamp += 1;
+        *stamp = self.stamp;
+        Some(Arc::clone(b))
+    }
+
+    /// Keep `block`, taken by a read, dropping the oldest blocks past [SERIES_BLOCKS_KEPT] bytes.
     fn keep(&mut self, key: (usize, u64), block: &Arc<SeriesBlock>) {
-        if self.kept.insert(key, Arc::clone(block)).is_some() {
+        self.stamp += 1;
+        if self.kept.insert(key, (Arc::clone(block), self.stamp)).is_some() {
             return;
         }
         self.order.push_back(key);
@@ -194,10 +206,20 @@ impl SeriesBlocks {
         while self.bytes > SERIES_BLOCKS_KEPT
             && let Some(old) = self.order.pop_front()
         {
-            if let Some(b) = self.kept.remove(&old) {
+            if let Some((b, _)) = self.kept.remove(&old) {
                 self.bytes -= b.bytes();
             }
         }
+    }
+
+    /// The bytes and the stamp of the block at `key` when it is kept.
+    pub(super) fn held(&self, key: (usize, u64)) -> Option<(usize, u64)> {
+        self.kept.get(&key).map(|(b, stamp)| (b.bytes(), *stamp))
+    }
+
+    /// The last stamp given.
+    pub(super) fn stamp(&self) -> u64 {
+        self.stamp
     }
 }
 
@@ -411,8 +433,8 @@ impl<P: PieceSources> ChainReader<P> {
             lock().drop_block(key);
             return Ok(Err(self.block_damage(r)));
         }
-        if let Some(b) = lock().kept.get(&key).filter(|b| b.level == level) {
-            return Ok(Ok(Arc::clone(b)));
+        if let Some(b) = lock().take(key, level) {
+            return Ok(Ok(b));
         }
         // the bytes prefetched first; a block they don't read is read again from its backing
         let read = match prefetch.bytes(r).map(|bytes| self.decode_series_bytes(r, bytes, level, shift)) {

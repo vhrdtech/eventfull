@@ -1,7 +1,7 @@
 //! Explains (P2555#19nov-1515b): the chunks of a range, their state and codec, the unread and damaged stretches, from
 //! what reads found, reading nothing and counting nothing.
 
-use eventfull_store::{Answered, ChunksExplain, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, StretchKind};
+use eventfull_store::{Answered, ChunksExplain, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, Rung, StretchKind};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::live::{options, track_id, writer};
@@ -181,4 +181,55 @@ fn a_cut_stretch_list_counts_and_covers_the_rest() {
     assert_eq!((rest.stretches, rest.ordinals.end), (200 - EXPLAIN_STRETCHES_MAX, 320_000));
     let covered: u64 = unread.iter().map(|s| s.ordinals.end - s.ordinals.start).sum();
     assert!(covered >= 19_800 * 16, "every unread item under a listed stretch: {covered}");
+}
+
+/// 20 000 items in chunks of 4096 (CORE-96): before any read an explain gives the item tree's blocks only, all in
+/// memory, and no chunk holding memory; a read of sums of 16 parses chunks, and the explain then gives each parsed
+/// chunk's bytes held and its sums, a block per chunk. Explains read nothing and make no sums.
+#[test]
+fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 3, options(4096, 0));
+    for i in 0..20_000i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
+    }
+    let done = w.finish().expect("finish");
+    let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    let all = span(0, 20_000);
+    let e = reads.explain(all);
+    assert_eq!(e.total, 5);
+    assert!(e.chunks.iter().all(|c| c.held_bytes == 0 && c.sums_bytes == 0), "{:?}", e.chunks);
+    let rungs: Vec<Rung> = e.levels.iter().map(|l| l.rung).collect();
+    assert_eq!(rungs.first(), Some(&Rung::Tree(0)), "no sums before a read: {rungs:?}");
+    let l0 = e.levels.first().expect("tree level 0");
+    // ordinals 0..20 000 in blocks of 2048: 10 blocks, the last one partial
+    assert_eq!((l0.total, l0.held, l0.blocks.len()), (10, 10, 10));
+    assert_eq!(l0.blocks[1].ordinals, (2048, 4096));
+    assert_eq!(l0.blocks[1].ticks, Some((2048, 4095)));
+    let top = e.levels.last().expect("the tree's top");
+    assert_eq!((top.rung, top.total), (Rung::Tree(4), 1), "{rungs:?}");
+
+    let before = reads.counters();
+    let n = reads.segments(span(0, 9000), 20).expect("segments").count();
+    assert!(n > 0);
+    let parsed = reads.counters().since(&before).parses;
+    assert_eq!(parsed, 3, "chunks 0, 1 and 2 hold ticks 0..9000");
+    let at = reads.counters();
+    let e = reads.explain(all);
+    assert_eq!(reads.counters(), at, "an explain reads nothing");
+    assert_eq!(reads.explain(all), e, "nor makes sums");
+    let held: Vec<u64> = e.chunks.iter().map(|c| c.held_bytes).collect();
+    assert!(held[..3].iter().all(|b| *b > 0) && held[3..].iter().all(|b| *b == 0), "{held:?}");
+    assert!(e.chunks[..3].iter().all(|c| c.codec.is_some_and(|k| k.held_bytes == c.held_bytes)));
+    let s16 = e.levels.iter().find(|l| l.rung == Rung::Sums16).expect("sums of 16");
+    assert_eq!((s16.total, s16.held), (3, 3));
+    assert_eq!(s16.blocks.iter().map(|b| b.ordinals).collect::<Vec<_>>(), [(0, 4096), (4096, 8192), (8192, 12_288)]);
+    // 4096 items: 256 sums of 16 items, 32 sums of 128, each 32 bytes
+    assert!(s16.blocks.iter().all(|b| b.bytes == 256 * 32), "{s16:?}");
+    let s128 = e.levels.iter().find(|l| l.rung == Rung::Sums128).expect("sums of 128");
+    assert_eq!(s128.total, 3);
+    // held twice: in the parsed chunk, and kept apart from its body with 96 bytes of overhead
+    assert!(s128.blocks.iter().all(|b| b.bytes == 2 * 32 * 32 + 96), "{s128:?}");
+    assert!(e.chunks[..3].iter().all(|c| c.sums_bytes == 32 * 32 + 96), "{:?}", e.chunks);
 }

@@ -766,6 +766,16 @@ the note says so.
   number no track has, and `SeriesWriter::gap` before the first sample moves the tick the track was added with, so a
   producer declares its tracks before it learns its first tick. Tested: `tests/it/handles.rs`
   (`a_producer_finds_a_clock_and_a_free_track_number`), `tests/it/series.rs` (`a_gap_before_the_first_sample_moves_its_tick`).
+- ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) says what each chunk holds in memory and gives every
+  summary level over the range, for the debug overlay's layout and memory styles (TL-76). `ChunkFacts::held_bytes`
+  (parsed: block, payloads, sums; held by a cache or pieces in memory: the block's bytes) and `sums_bytes` (sums of 128
+  kept apart). `ChunksExplain::levels` (`LevelBlocks` per `Rung`, finest first): an events track's sums of 16 and of
+  128 (a block per chunk holding them), its item tree's levels from the directory, all in memory; a series track's
+  stored levels, each block held or not by the reader and stamped by the last read that took it
+  (`SeriesReads::stamp`; a block stamped past the stamp before a frame was read in it). Past `EXPLAIN_BLOCKS_MAX`
+  blocks a level joins neighbours evenly, each `BlockFacts::joined` counting them. Reads nothing, makes no sums, stamps
+  nothing. Tested: `tests/it/explain.rs` `an_explain_gives_the_summary_levels_and_the_bytes_held`, `series_verdicts.rs`
+  `a_series_explain_lists_chunks_and_summary_blocks`.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

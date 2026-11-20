@@ -1,6 +1,7 @@
 //! What a read stands on, for a debug overlay and for tests (P2555#19nov-1515b): the chunks of a range with their
-//! places, items, bytes and state; the stretches of it that are unread, lost or damaged; and which store level a
-//! segment or a column was answered from. An explain reads nothing: it answers from the chunk directory, the verdict
+//! places, items, bytes, state and the bytes they hold in memory; the stretches of it that are unread, lost or
+//! damaged; the blocks of each summary level over it with what is held of them and when a read last took them
+//! (CORE-96); and which store level a segment or a column was answered from. An explain reads nothing: it answers from the chunk directory, the verdict
 //! table every read records in, and what the reads already hold parsed, so asking it changes no read count, no
 //! verdict and nothing a cache holds.
 //!
@@ -18,6 +19,9 @@ use super::segments::Segment;
 
 /// The most chunks an explain lists; [ChunksExplain::total] counts them all.
 pub const EXPLAIN_CHUNKS_MAX: usize = 256;
+/// The most blocks an explain lists per summary level; past it, neighbours are joined evenly
+/// ([BlockFacts::joined]) and [LevelBlocks::total] counts them all.
+pub const EXPLAIN_BLOCKS_MAX: usize = 256;
 /// The most stretches of each kind an explain lists one by one, the rest joined into one more;
 /// [ChunksExplain::unread_stretches], [ChunksExplain::lost_stretches] and [ChunksExplain::damaged] count them all.
 pub const EXPLAIN_STRETCHES_MAX: usize = 64;
@@ -120,6 +124,11 @@ pub struct ChunkFacts {
     pub state: Residency,
     /// How it is coded; None when the reads do not hold it parsed.
     pub codec: Option<ChunkCodec>,
+    /// Bytes it holds in memory: parsed by the reads, its block, decoded payloads and sums ([ChunkCodec::held_bytes]);
+    /// held by a chunk cache or in pieces in memory and not parsed by the reads, its block's bytes; else 0.
+    pub held_bytes: u64,
+    /// Bytes of the sums of its blocks of 128 items the reads keep apart from its body; 0 for none.
+    pub sums_bytes: u64,
 }
 
 impl ChunkFacts {
@@ -191,22 +200,117 @@ pub struct ChunksExplain {
     pub stretches: Vec<Stretch>,
     /// The open items, not in a chunk yet: their count and first and last start.
     pub open: Option<(u64, i64, i64)>,
-    /// A series track's summary blocks reaching into the range, per level that has any.
-    pub summary_blocks: Vec<SummaryBlocks>,
+    /// The summary levels over the range that have blocks, finest first: an events track's sums of 16 and of 128
+    /// items and its item tree's levels, a series track's stored summary levels.
+    pub levels: Vec<LevelBlocks>,
     /// Items a run kept in memory dropped with its oldest pieces, all before the first held, when the range reaches
     /// before the first chunk held: neither held nor lost.
     pub dropped: u64,
 }
 
-/// A series track's summary blocks of one level over a range.
+/// A summary level of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Rung {
+    /// An events chunk's sums of its blocks of 16 items, made when it is parsed: a block of this level is a
+    /// chunk's set of them.
+    Sums16,
+    /// An events chunk's sums of its blocks of 128 items, made at its parse or kept apart from its body: a block of
+    /// this level is a chunk's set of them.
+    Sums128,
+    /// Level `j` of an events track's item tree in memory, made from the directory: blocks of `2048 << j` items.
+    Tree(u8),
+    /// Stored summary level `l` of a series track: blocks of nodes of `16^l` times the base node's samples.
+    Series(u8),
+}
+
+impl Rung {
+    /// A short name: "sum16", "sum128", "tree L0", "L2".
+    pub fn short(&self) -> String {
+        match self {
+            Rung::Sums16 => "sum16".to_owned(),
+            Rung::Sums128 => "sum128".to_owned(),
+            Rung::Tree(j) => format!("tree L{j}"),
+            Rung::Series(l) => format!("L{l}"),
+        }
+    }
+}
+
+/// One block of a summary level, or neighbours joined past [EXPLAIN_BLOCKS_MAX].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SummaryBlocks {
-    /// The summary level.
-    pub level: u8,
+pub struct BlockFacts {
+    /// The items (samples) it covers, of the first block to past the last.
+    pub ordinals: (u64, u64),
+    /// Its first and last item's start; None where only the ordinals are known (series).
+    pub ticks: Option<(i64, i64)>,
+    /// Blocks it stands for: 1, more when joined.
+    pub joined: u32,
+    /// Of them, those held in memory.
+    pub held: u32,
+    /// Their bytes: stored for a series block, in memory for the others.
+    pub bytes: u64,
+    /// Bytes of them held in memory.
+    pub held_bytes: u64,
+    /// The latest read stamp of them ([SeriesReads::stamp](super::SeriesReads::stamp)); 0 for never or where the
+    /// reads keep no stamps (events).
+    pub stamp: u64,
+}
+
+impl BlockFacts {
+    /// `self` and the next block `b` as one.
+    fn join(&mut self, b: &BlockFacts) {
+        self.ordinals.1 = b.ordinals.1;
+        self.ticks = self.ticks.zip(b.ticks).map(|(a, b)| (a.0, b.1));
+        self.joined += b.joined;
+        self.held += b.held;
+        self.bytes += b.bytes;
+        self.held_bytes += b.held_bytes;
+        self.stamp = self.stamp.max(b.stamp);
+    }
+}
+
+/// The blocks of one summary level over a range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelBlocks {
+    /// The level.
+    pub rung: Rung,
     /// Blocks reaching into the range.
-    pub blocks: usize,
+    pub total: usize,
+    /// Of them, those held in memory.
+    pub held: usize,
     /// Their bytes.
     pub bytes: u64,
+    /// Their bytes held in memory.
+    pub held_bytes: u64,
+    /// The blocks in order, neighbours joined evenly when there are more than [EXPLAIN_BLOCKS_MAX].
+    pub blocks: Vec<BlockFacts>,
+}
+
+impl LevelBlocks {
+    /// The level `rung` of the `total` blocks `blocks`, in order; None when there is none.
+    pub(crate) fn of(rung: Rung, total: usize, blocks: impl Iterator<Item = BlockFacts>) -> Option<LevelBlocks> {
+        if total == 0 {
+            return None;
+        }
+        let per = total.div_ceil(EXPLAIN_BLOCKS_MAX);
+        let mut out = LevelBlocks {
+            rung,
+            total,
+            held: 0,
+            bytes: 0,
+            held_bytes: 0,
+            blocks: Vec::with_capacity(total.min(EXPLAIN_BLOCKS_MAX)),
+        };
+        for (i, b) in blocks.enumerate() {
+            out.held += b.held as usize;
+            out.bytes += b.bytes;
+            out.held_bytes += b.held_bytes;
+            match out.blocks.last_mut() {
+                Some(last) if i % per != 0 => last.join(&b),
+                _ => out.blocks.push(b),
+            }
+        }
+        Some(out)
+    }
 }
 
 /// The read counters of an [EventReads](super::EventReads), all calls so far: a view takes the difference over a
@@ -249,6 +353,8 @@ pub(crate) struct Holding<'h> {
     pub held: &'h dyn Fn(Range<usize>) -> Vec<usize>,
     /// The codec of a chunk the reads hold parsed
     pub codec: &'h dyn Fn(usize) -> Option<ChunkCodec>,
+    /// Bytes of the sums of a chunk's blocks of 128 items the reads keep apart
+    pub sums_bytes: &'h dyn Fn(usize) -> u64,
 }
 
 /// The explain of chunks `chunks` of `dir`.
@@ -267,7 +373,14 @@ pub(crate) fn chunks(dir: &Directory, chunks: Range<usize>, holding: &Holding<'_
     let held = (holding.held)(listed.clone());
     for (i, e) in dir.entries_from(listed.start).take(listed.len()) {
         let ram = holding.all || held.binary_search(&i).is_ok();
-        out.chunks.push(facts(e, state(dir.verdict(i), ram), (holding.codec)(i)));
+        let mut f = facts(e, state(dir.verdict(i), ram), (holding.codec)(i));
+        f.held_bytes = match f.codec {
+            Some(c) => c.held_bytes,
+            None if ram => e.at.len,
+            None => 0,
+        };
+        f.sums_bytes = (holding.sums_bytes)(i);
+        out.chunks.push(f);
         out.bytes_listed += e.at.len;
     }
     out.states = if holding.all {
@@ -301,6 +414,8 @@ fn facts(e: &Entry, state: Residency, codec: Option<ChunkCodec>) -> ChunkFacts {
         bytes: e.at.len,
         state,
         codec,
+        held_bytes: 0,
+        sums_bytes: 0,
     }
 }
 

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    ChainReader, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, StoreError, default_codec,
+    ChainReader, ChunksExplain, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, Rung, StoreError,
+    default_codec,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{ByteSource, Element, SyncPolicy, TrackKindOwned};
@@ -65,8 +66,18 @@ fn assert_events_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainR
         };
         assert_eq!(facts(&x), facts(&y), "{at}: chunks explained of {id:?}");
         assert_eq!((x.total, x.items, x.lost, x.damaged), (y.total, y.items, y.lost, y.damaged), "{at}: {id:?}");
-        assert_eq!((&x.stretches, &x.summary_blocks), (&y.stretches, &y.summary_blocks), "{at}: {id:?}");
+        assert_eq!((&x.stretches, chain_levels(&x)), (&y.stretches, chain_levels(&y)), "{at}: {id:?}");
     }
+}
+
+/// The block levels of `e` the chain fixes, the stored series levels: which sums a reader holds, and which leaf
+/// nodes its item tree is made of, depend on what it read before.
+fn chain_levels(e: &ChunksExplain) -> Vec<(Rung, usize, Vec<((u64, u64), Option<(i64, i64)>, u32)>)> {
+    e.levels
+        .iter()
+        .filter(|l| matches!(l.rung, Rung::Series(_)))
+        .map(|l| (l.rung, l.total, l.blocks.iter().map(|b| (b.ordinals, b.ticks, b.joined)).collect()))
+        .collect()
 }
 
 /// The series reads of `id` in `r` give what they give in `fresh`.

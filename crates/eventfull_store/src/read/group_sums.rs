@@ -30,7 +30,7 @@ pub(crate) struct ChunkSums {
 }
 
 impl ChunkSums {
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.groups.len() * size_of::<GroupSum>() + CHUNK_OVERHEAD
     }
 }

@@ -119,6 +119,11 @@ impl BlockSums {
         }
     }
 
+    /// Bytes of the sums of the blocks of `1 << shift` items ([GROUP] or [FINE]).
+    pub(crate) fn bytes_of(&self, shift: u32) -> usize {
+        size_of_val(self.of(shift))
+    }
+
     /// The sums of the blocks of [GROUP] items, as the store apart from the chunk bodies keeps them.
     pub(crate) fn chunk_sums(&self) -> ChunkSums {
         ChunkSums { first_item: self.at, groups: self.groups.clone() }
@@ -269,6 +274,11 @@ impl ParsedChunk {
     /// The times column; None for a block that is not a chunk.
     pub(crate) fn times(&self) -> Option<Result<&EventTimes<'_>, TimesError>> {
         self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))
+    }
+
+    /// The block sums when a read made them; makes none.
+    pub(crate) fn block_sums_made(&self) -> Option<&BlockSums> {
+        self.sums.get()
     }
 
     /// The sums of the chunk's ordinal-aligned blocks with its first item at ordinal `first_item`; made once and kept.

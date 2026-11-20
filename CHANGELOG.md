@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Explain gives each chunk's bytes in memory and every summary level's blocks, held or not, read stamps (CORE-96).
+
+### Changed
+
+- **Breaking:** `ChunksExplain::summary_blocks` and `SummaryBlocks` replaced by `levels` (`LevelBlocks`, `Rung`, `BlockFacts`) (CORE-96).
+- **Breaking:** `ChunkFacts` gains `held_bytes` and `sums_bytes` (CORE-96).
+
 ### Fixed
 
 - A refresh whose new leaf nodes fail to read no longer keeps an events directory without them (CORE-97).

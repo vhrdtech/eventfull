@@ -136,6 +136,13 @@ impl Level {
         }
         up
     }
+
+    /// The blocks with `k` in `ks`, in order: found by binary search, then walked.
+    fn range(&self, ks: std::ops::Range<u64>) -> impl Iterator<Item = &Block> {
+        let s = self.segments.partition_point(|s| s.last().is_some_and(|b| b.k < ks.start));
+        let from = self.segments.get(s).map_or(0, |seg| seg.partition_point(|b| b.k < ks.start));
+        self.segments.iter().skip(s).flat_map(|seg| seg.iter()).skip(from).take_while(move |b| b.k < ks.end)
+    }
 }
 
 /// The block summaries over a directory's leaf nodes, see the [module docs](self).
@@ -213,6 +220,20 @@ impl Pyramid {
     /// Levels held.
     pub(crate) fn levels(&self) -> usize {
         self.levels.len()
+    }
+
+    /// The blocks of level `j` reaching into ordinals `ordinals`, in order, each with its first ordinal.
+    pub(crate) fn blocks_in(&self, j: usize, ordinals: &std::ops::Range<u64>) -> impl Iterator<Item = (u64, &Block)> {
+        let shift = level_shift(j);
+        let ks = match ordinals.is_empty() {
+            true => 0..0,
+            false => ordinals.start >> shift..((ordinals.end - 1) >> shift) + 1,
+        };
+        self.levels
+            .get(j)
+            .into_iter()
+            .flat_map(move |l| l.range(ks.clone()))
+            .map(move |b| (b.k << shift, b))
     }
 
     /// The summary of the block of level `j` starting at ordinal `first` when it is whole: the nodes inside it
