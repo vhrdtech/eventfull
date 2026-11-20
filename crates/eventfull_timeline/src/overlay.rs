@@ -40,13 +40,12 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, overl
 /// The colour of `a`: a category colour per level, from the finest.
 fn level_colour(c: &Colors, a: Answered) -> Color32 {
     let k = match a {
-        Answered::Items => 0,
+        Answered::Items | Answered::Samples => 0,
         Answered::Sums16 => 1,
         Answered::Sums128 => 2,
         Answered::Tree => 3,
         Answered::Entry => 4,
         Answered::Nodes { level, .. } => 1 + usize::from(level),
-        Answered::Samples => 0,
     };
     c.cat.get(k % CATEGORIES).copied().unwrap_or(c.accent)
 }

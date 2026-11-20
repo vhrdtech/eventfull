@@ -476,9 +476,8 @@ fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Al
     let near1 = a1 - a < 6.0;
     match (o, near0, near1) {
         (Orientation::Horizontal, true, _) => Align2::RIGHT_TOP,
-        (Orientation::Horizontal, _, true) => Align2::RIGHT_BOTTOM,
         (Orientation::Vertical, true, _) => Align2::LEFT_BOTTOM,
-        (Orientation::Vertical, _, true) => Align2::RIGHT_BOTTOM,
+        (_, _, true) => Align2::RIGHT_BOTTOM,
         _ => align,
     }
 }

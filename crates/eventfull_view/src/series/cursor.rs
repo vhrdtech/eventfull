@@ -57,9 +57,8 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Seri
     let period = track.timeline.period();
     for s in track.timeline.stretches() {
         match sample_at(s, period, t) {
-            Some((i, true)) => return (CursorSample::Exact(i), Some(s)),
             Some((i, false)) if i + 1 < s.end_item => return (CursorSample::Between(i, i + 1), Some(s)),
-            Some((i, false)) => return (CursorSample::Exact(i), Some(s)),
+            Some((i, _)) => return (CursorSample::Exact(i), Some(s)),
             None => {}
         }
     }

@@ -158,13 +158,12 @@ impl RunFollower {
                 _ => {
                     let from = self.walk.unwrap_or(0);
                     match self.walk_piece(seq, from)? {
-                        None => return Ok(self.changed(before)),
                         Some(Walked::End) if finished => finish_of(&done),
                         Some(Walked::Stopped { offset, len }) if finished => {
                             self.damage.push(Damage::new(seq as usize, offset, len));
                             finish_of(&done)
                         }
-                        Some(_) => return Ok(self.changed(before)),
+                        None | Some(_) => return Ok(self.changed(before)),
                     }
                 }
             };

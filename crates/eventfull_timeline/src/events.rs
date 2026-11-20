@@ -333,8 +333,7 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> 
     let colour = match (l.severity, l.kind, l.inside) {
         (Severity::Error, LabelKind::Item, true) => c.on_accent,
         (Severity::Error, ..) => c.error,
-        (_, LabelKind::Count, _) => c.ink,
-        (_, LabelKind::Item, true) => c.ink,
+        (_, LabelKind::Count, _) | (_, LabelKind::Item, true) => c.ink,
         (_, LabelKind::Item, false) => c.ink2,
     };
     let r = f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32);
