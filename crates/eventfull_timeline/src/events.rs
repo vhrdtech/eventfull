@@ -138,13 +138,13 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         }
         GroupShape::Histogram => histogram(painter, f, (fg, bg), m, g, band),
         GroupShape::Block => {
-            painter.rect_filled(r, CornerRadius::same(1), fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
-            painter.rect_stroke(r, CornerRadius::same(1), line, StrokeKind::Inside);
+            painter.rect_filled(r, theme.sizes.corner_small_px, fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
+            painter.rect_stroke(r, theme.sizes.corner_small_px, line, StrokeKind::Inside);
         }
         GroupShape::Hatched => {
-            painter.rect_filled(r, CornerRadius::same(1), bg);
+            painter.rect_filled(r, theme.sizes.corner_small_px, bg);
             hatch(painter, r, anchor, Slant::Rising, fg);
-            painter.rect_stroke(r, CornerRadius::same(1), line, StrokeKind::Inside);
+            painter.rect_stroke(r, theme.sizes.corner_small_px, line, StrokeKind::Inside);
         }
     }
     if m.severity == Severity::Warning {
@@ -159,7 +159,7 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         hatch(painter, r, anchor, Slant::Falling, theme.colors.ink4);
         painter.rect_stroke(
             r,
-            CornerRadius::same(1),
+            theme.sizes.corner_small_px,
             Stroke::new(theme.sizes.hairline_px, theme.colors.ink4),
             StrokeKind::Inside,
         );
@@ -340,7 +340,7 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> 
     // a count over its bars, and an error's label over the glyphs it passes, read on a backing
     let over = (l.inside && l.kind == LabelKind::Count) || (l.severity == Severity::Error && !l.inside);
     if l.backed || over {
-        painter.rect_filled(r.expand(BACKING_PAD_PX), CornerRadius::same(2), c.bg.gamma_multiply(BACKING_ALPHA));
+        painter.rect_filled(r.expand(BACKING_PAD_PX), theme.sizes.corner_px, c.bg.gamma_multiply(BACKING_ALPHA));
     }
     // drawn from its anchor, cut by its box where the row's edge cuts it
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);

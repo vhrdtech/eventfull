@@ -253,6 +253,8 @@ pub struct Sizes {
     pub selection_px: f32,
     /// An item's corner radius.
     pub corner_px: f32,
+    /// A group's corner radius, smaller than an item's.
+    pub corner_small_px: f32,
     /// Labels on items and rows, mono.
     pub text_label_px: f32,
     /// Tick labels, mono.
@@ -288,6 +290,7 @@ impl Sizes {
         emphasis_px: 1.5,
         selection_px: 2.0,
         corner_px: 2.0,
+        corner_small_px: 1.0,
         text_label_px: 11.0,
         text_tick_px: 10.0,
         text_ui_px: 12.0,

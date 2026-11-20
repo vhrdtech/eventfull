@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Sizes::corner_small_px`, the corner radius of an event group (TL-59).
+
 ### Changed
 
 - `MediaRef::size` is `size_bytes`; the wire bytes are unchanged (CORE-63).

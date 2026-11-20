@@ -19,6 +19,8 @@ const BAND_SHARED_ALPHA: f32 = 0.35;
 const BAND_ALONE_ALPHA: f32 = 0.45;
 /// The mean line's width, and a sample line's, in points.
 const MEAN_PX: f32 = 1.2;
+/// The width of an envelope's columns, one a point, in points.
+const COLUMN_PX: f32 = 1.0;
 const LINE_PX: f32 = 1.3;
 /// A sample's ring: radius and stroke, in points.
 const DOT_RADIUS_PX: f32 = 2.0;
@@ -54,7 +56,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     let shared = row.lanes.iter().any(|l| l.channels.len() > 1);
     for l in &row.lanes {
         if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
-            dashed(&painter, f.pt(0.0, zero.across as f32), f.pt(f.len(), zero.across as f32), theme.colors.grid);
+            dashed(&painter, theme, f.pt(0.0, zero.across as f32), f.pt(f.len(), zero.across as f32), theme.colors.grid);
         }
     }
     // values past a lane's range are drawn up to its edge, never into the next lane
@@ -107,7 +109,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
         pill(&painter, &f, theme, p.along, &p.texts, room);
     }
     for (i, w) in row.widenings.iter().enumerate() {
-        dashed(&painter, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
+        dashed(&painter, theme, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
         let room = match o {
             Orientation::Horizontal => (row.widenings.get(i + 1).map_or(f.len(), |q| q.along) - w.along) as f32,
             Orientation::Vertical => thick,
@@ -122,13 +124,13 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     }
 }
 
-fn dashed(painter: &Painter, a: Pos2, b: Pos2, colour: Color32) {
-    painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, colour), DASH_PX, DASH_GAP_PX));
+fn dashed(painter: &Painter, theme: &Theme, a: Pos2, b: Pos2, colour: Color32) {
+    painter.extend(Shape::dashed_line(&[a, b], Stroke::new(theme.sizes.hairline_px, colour), DASH_PX, DASH_GAP_PX));
 }
 
 /// An envelope: its band of a column a point wide each, then its mean line.
 fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: &Envelope, alpha: f32) {
-    let band = Stroke::new(1.0, colour.gamma_multiply(alpha));
+    let band = Stroke::new(COLUMN_PX, colour.gamma_multiply(alpha));
     paint_band(painter, f, band, e, Band::of(painter, band.width));
     let mean = e.columns.iter().map(|c| f.pt(c.along, e.map.across(c.mean) as f32)).collect();
     painter.add(Shape::line(mean, Stroke::new(MEAN_PX, colour)));
@@ -349,9 +351,9 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, c:
     let (a, b) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
     match c.at {
         CursorSample::Exact(_) => {
-            painter.line_segment([a, b], Stroke::new(1.0, theme.colors.accent));
+            painter.line_segment([a, b], Stroke::new(theme.sizes.hairline_px, theme.colors.accent));
         }
-        CursorSample::Between(..) | CursorSample::NoData => dashed(painter, a, b, theme.colors.accent),
+        CursorSample::Between(..) | CursorSample::NoData => dashed(painter, theme, a, b, theme.colors.accent),
     }
     let after = c.along <= f.len() / 2.0;
     for l in &row.lanes {
@@ -375,7 +377,7 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, c:
                 (Orientation::Vertical, false) => at - vec2(0.0, size.y),
             };
             let r = Rect::from_min_size(top_left, size).expand(1.0);
-            painter.rect_filled(r, CornerRadius::same(2), theme.colors.bg);
+            painter.rect_filled(r, theme.sizes.corner_px, theme.colors.bg);
             painter.galley(top_left, g, colour);
             match f.o {
                 Orientation::Horizontal => across += size.y,
@@ -393,8 +395,8 @@ fn across(map: &ValueMap, v: f64) -> f32 {
 /// row where the samples start again.
 fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64), thick: f32) {
     let mid = thick / 2.0;
-    dashed(painter, f.pt(along0, mid), f.pt(along1, mid), theme.colors.ink4);
-    dashed(painter, f.sharp(along1, 0.0), f.sharp(along1, thick), theme.colors.ink3);
+    dashed(painter, theme, f.pt(along0, mid), f.pt(along1, mid), theme.colors.ink4);
+    dashed(painter, theme, f.sharp(along1, 0.0), f.sharp(along1, thick), theme.colors.ink3);
     let text = painter.layout_no_wrap("no data".to_owned(), theme.tick_font(), theme.colors.ink3);
     let room = (along1 - along0) as f32;
     let need = match f.o {
@@ -404,7 +406,7 @@ fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)
     if room >= need + NO_DATA_ROOM_PX {
         let at = f.pt(f64::midpoint(along0, along1), mid);
         let r = Rect::from_center_size(at, text.size() + vec2(4.0, 2.0));
-        painter.rect_filled(r, CornerRadius::same(2), theme.colors.bg);
+        painter.rect_filled(r, theme.sizes.corner_px, theme.colors.bg);
         painter.galley(r.center() - text.size() / 2.0, text, theme.colors.ink3);
     }
 }
