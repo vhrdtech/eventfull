@@ -24,6 +24,9 @@ use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, sc
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
 
+/// Why the overlay's parts are greyed out, and what turns them on.
+const OVERLAY_OFF: &str = "The overlay is off: tick overlay first";
+
 inventory::submit! { PageEntry { name: "Debug overlay", group: "Elements", make: || Box::new(OverlayPage::new()) } }
 
 /// The seeds of frame 2's run and frame 4's phase currents.
@@ -176,12 +179,17 @@ impl OverlayPage {
             ui.separator();
             ui.add_enabled_ui(s.on, |ui| {
                 ui.checkbox(&mut s.boundaries, "boundaries")
-                    .on_hover_text("Chunk and piece lines, each chunk's items, bytes, ratio, codec");
+                    .on_hover_text("Chunk and piece lines, each chunk's items, bytes, ratio, codec")
+                    .on_disabled_hover_text(OVERLAY_OFF);
                 ui.checkbox(&mut s.levels, "levels")
-                    .on_hover_text("The level that answered each cell or column, and the grid");
+                    .on_hover_text("The level that answered each cell or column, and the grid")
+                    .on_disabled_hover_text(OVERLAY_OFF);
                 ui.checkbox(&mut s.timings, "timings")
-                    .on_hover_text("The row's layout time, parses and bytes read, cold or warm");
-                ui.checkbox(&mut s.damage, "damage").on_hover_text("Unread, lost and damaged stretches");
+                    .on_hover_text("The row's layout time, parses and bytes read, cold or warm")
+                    .on_disabled_hover_text(OVERLAY_OFF);
+                ui.checkbox(&mut s.damage, "damage")
+                    .on_hover_text("Unread, lost and damaged stretches")
+                    .on_disabled_hover_text(OVERLAY_OFF);
             });
         });
         ui.label(RichText::new(self.readout()).font(t.ui_font()).color(t.colors.ink3));
