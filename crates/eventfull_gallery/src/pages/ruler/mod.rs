@@ -376,6 +376,22 @@ struct Ctx<'a> {
     head: f32,
 }
 
+/// What the ruler of `row` shows of the world `w`, as `look` sets it, over `clock`.
+fn ruler_input<'a>(row: &Row, clock: &'a eventfull_time::Clock, look: &Look, w: &'a World) -> RulerInput<'a> {
+    let kind = row.kind;
+    RulerInput {
+        style: row_style(kind, look.style),
+        clock,
+        cursor: row.view.cursor().filter(|_| kind.cursor()),
+        selection: row.view.selection().range().filter(|_| kind.selection()),
+        markers: if kind.markers() { &w.markers } else { &[] },
+        data: if kind.markers() { &w.data } else { NO_SPANS },
+        idle: if matches!(kind, Kind::Idle(_)) { &w.idle } else { NO_SPANS },
+        reference: look.reference,
+        date: look.date,
+    }
+}
+
 /// Lays out and paints `row` from `origin`, and reads the pointer on it.
 fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     let (o, vo, look, w) = (cx.o, view_orientation(cx.o), cx.look, cx.world);
@@ -413,17 +429,7 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
         }
     };
     let kind = row.kind;
-    let input = RulerInput {
-        style: row_style(kind, look.style),
-        clock: &clock,
-        cursor: row.view.cursor().filter(|_| kind.cursor()),
-        selection: row.view.selection().range().filter(|_| kind.selection()),
-        markers: if kind.markers() { &w.markers } else { &[] },
-        data: if kind.markers() { &w.data } else { NO_SPANS },
-        idle: if matches!(kind, Kind::Idle(_)) { &w.idle } else { NO_SPANS },
-        reference: look.reference,
-        date: look.date,
-    };
+    let input = ruler_input(row, &clock, look, w);
     let painter = ui.painter();
     let width = ruler::tick_width(painter, &sized);
     let fit = LabelFit { scale: k, fade_px: look.fade_px, ..LabelFit::new(vo, &width) };
