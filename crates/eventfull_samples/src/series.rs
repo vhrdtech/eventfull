@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::TrackId;
 use eventfull_datagen::series::{MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, frame4_mic, frame4_phase, phase_currents};
-use eventfull_store::{ChainReader, PieceFiles, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{ChainReader, PieceFiles, PieceSources, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -309,6 +309,153 @@ pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun
     })?;
     let path = dir.path().to_path_buf();
     open_series(&path, clock, PHASE_CHANNELS, Some(dir))
+}
+
+/// Series tracks of a [LiveSeries].
+pub const LIVE_SERIES: u32 = 4;
+/// Samples a second of each [LiveSeries] track: a 1 ms grid.
+pub const LIVE_RATE_HZ: u32 = 1000;
+/// Events a second of a [LiveSeries]' events track.
+const LIVE_EVENTS: i64 = 5;
+
+/// A run written a second at a time while a reader follows it, as the gallery's Live page writes its own:
+/// [LIVE_SERIES] series of `i16` counts on a 1 ms grid and one events track, all in the shared chain, every track
+/// sealed each second, nothing synced. Written in a scratch folder deleted with it.
+pub struct LiveSeries {
+    run: RunWriter,
+    series: Vec<(TrackId, eventfull_store::SeriesWriter)>,
+    events: eventfull_store::EventsWriter,
+    events_track: TrackId,
+    seconds: u64,
+    _dir: tempfile::TempDir,
+}
+
+impl LiveSeries {
+    /// The run, nothing written yet; its pieces cut every `cut_chunks` chunks, 0 for the default size.
+    pub fn new(cut_chunks: u64) -> Result<LiveSeries, SampleError> {
+        let dir = tempfile::tempdir()?;
+        let mut o = RunOptions::deterministic();
+        o.sync = ww_tape::SyncPolicy::None;
+        o.cut.chunks = cut_chunks;
+        let mut run = RunWriter::create(dir.path(), &record(), o)?;
+        let clock = ns_clock()?;
+        let number = run.add_clock(&clock)?;
+        let period = Ratio64::new(1_000_000_000 / u64::from(LIVE_RATE_HZ), 1).ok_or(SampleError::Empty)?;
+        let mut series = Vec::new();
+        for n in 0..LIVE_SERIES {
+            let label = format!("live.s{n}");
+            let d = TrackDefOwned {
+                number: UNib32(n + 2),
+                path: vec![UNib32(n + 2)],
+                ..def(&label, number, (1, Element::I16), period, Magnitude::ONE)?
+            };
+            let h = run.add_series_track(&d, Tick(0), None, SeriesChain::Shared)?;
+            series.push((eventfull_store::describe::track_def_id(&d), h));
+        }
+        let ev = crate::def("live.events", number);
+        let events = run.add_events_track(&ev)?;
+        let events_track = eventfull_store::describe::track_def_id(&ev);
+        Ok(LiveSeries { run, series, events, events_track, seconds: 0, _dir: dir })
+    }
+
+    /// Writes the next second of every track and seals them.
+    pub fn second(&mut self) -> Result<(), SampleError> {
+        let s = self.seconds;
+        let mut block = vec![0i16; LIVE_RATE_HZ as usize];
+        for (k, (_, h)) in self.series.iter_mut().enumerate() {
+            for (i, v) in block.iter_mut().enumerate() {
+                *v = ((s as usize * 7 + i * 13 + k * 101) % 2000) as i16 - 1000;
+            }
+            h.push_samples(&block)?;
+            h.seal()?;
+        }
+        for e in 0..LIVE_EVENTS {
+            let t = Tick(s as i64 * 1_000_000_000 + e * (1_000_000_000 / LIVE_EVENTS));
+            self.events.push(t, t, 0, b"tick")?;
+        }
+        self.events.seal()?;
+        self.run.seal_all()?;
+        self.seconds += 1;
+        Ok(())
+    }
+
+    /// The shared chain's folder, for a [ChainReader::open_dir] that follows it.
+    pub fn chain_dir(&self) -> std::path::PathBuf {
+        self.run.dir().events()
+    }
+
+    /// A reader of the shared chain whose reads of its files are counted ([CountedFiles::bytes_read]).
+    pub fn counted_reader(&self) -> Result<ChainReader<CountedFiles>, SampleError> {
+        let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES).ok_or(SampleError::Empty)?;
+        let files = PieceFiles::in_dir(&self.chain_dir(), eventfull_store::OpenFiles::new(open))?;
+        let counted = CountedFiles { files, bytes: std::sync::Arc::default() };
+        Ok(ChainReader::open(counted, ReadMode::Prefix)?)
+    }
+
+    /// The series tracks, in order.
+    pub fn series(&self) -> Vec<TrackId> {
+        self.series.iter().map(|(t, _)| *t).collect()
+    }
+
+    /// The events track.
+    pub fn events(&self) -> TrackId {
+        self.events_track
+    }
+}
+
+/// Open piece files a [LiveSeries::counted_reader] reads through.
+const LIVE_OPEN_FILES: usize = 8;
+
+/// Piece files whose reads are counted: what a reader's work costs in bytes.
+#[derive(Debug, Clone)]
+pub struct CountedFiles {
+    files: PieceFiles,
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl CountedFiles {
+    /// Bytes read from the files so far, by every reader of these files.
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A piece file of [CountedFiles].
+#[derive(Debug)]
+pub struct CountedFile {
+    file: std::sync::Arc<<PieceFiles as PieceSources>::Source>,
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ww_tape::ByteSource for CountedFile {
+    type Error = <PieceFiles as PieceSources>::Error;
+
+    fn size(&self) -> Result<u64, Self::Error> {
+        self.file.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        self.bytes.fetch_add(buf.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.file.read_at(offset, buf)
+    }
+}
+
+impl PieceSources for CountedFiles {
+    type Error = <PieceFiles as PieceSources>::Error;
+    type Source = CountedFile;
+
+    fn count(&self) -> usize {
+        self.files.count()
+    }
+
+    fn open(&self, i: usize) -> Result<std::sync::Arc<CountedFile>, eventfull_store::StoreError> {
+        let file = self.files.open(i)?;
+        Ok(std::sync::Arc::new(CountedFile { file, bytes: std::sync::Arc::clone(&self.bytes) }))
+    }
+
+    fn rescan(&mut self) -> Result<eventfull_store::Rescanned, eventfull_store::StoreError> {
+        self.files.rescan()
+    }
 }
 
 #[cfg(test)]

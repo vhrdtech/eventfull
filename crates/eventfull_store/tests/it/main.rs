@@ -1,6 +1,7 @@
 //! eventfull_store's tests: runs written to scratch folders and read back.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+mod alloc;
 mod chains;
 mod checkpoints;
 mod claims;
@@ -19,6 +20,7 @@ mod livelog;
 mod procs;
 mod read_times;
 mod recover;
+mod refresh;
 mod relations;
 mod repeating;
 mod residency;
@@ -33,3 +35,6 @@ mod straighten;
 mod timeline;
 mod verdicts;
 mod window;
+
+#[global_allocator]
+static ALLOCATOR: alloc::Counting = alloc::Counting;

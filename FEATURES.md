@@ -676,6 +676,24 @@ the note says so.
   Time comes from the `LiveClock` given, so tests set it. Off by default: a relaxed load per read or parse; on, two
   clock reads and three atomic adds. What a frame's store read and parse time is in the self-performance tracks
   (TL-69). Tested: `read_times.rs` tests, `tests/it/read_times.rs`.
+- ✅ **CORE-97 chain-refresh**: `ChainReader::refresh` follows a chain still being written, in place, without
+  opening it again (tpm P2555#19nov-1515), in `read/refresh.rs`. It walks the piece being written on from where its
+  good bytes ended, as `RunFollower` does, and takes what an open takes: chunk and summary blocks, definitions, records,
+  live log items; a block cut by the end of the file waits for the next refresh. `PieceSources::rescan` finds pieces
+  renamed once finished (same source) and new pieces, read by their own index. Kept caches grow with the new chunks:
+  the chunk directory and its leaf nodes (`Directory::add_nodes`), the series timeline on its next read. `Refreshed`
+  names the tracks that changed and whether definitions did. A refresh after one more chunk reads 161 bytes with 100 or
+  10 000 chunks before it; its allocations and time don't grow with the run (about 50 us and 85 allocations after
+  10 000 one-second seals of 4 series and 1 events track). `PieceFiles::rescan` looks only at the partial piece and the
+  next piece names, never lists the folder. A new piece relinks the chain's pieces, once per piece. A series timeline
+  read takes the kept chunk list as it is, sorted, and `SeriesTrack::refresh` (eventfull_view) reads only the samples
+  past those it saw. `ReadMode::Salvage`, a source gone, a chain that no longer links up in the order read, a
+  block the walk can't place or a chunk older than its track's newest read the chain again whole
+  (`Refreshed::reopened`). Tested: `tests/it/refresh.rs` (a live writer cutting pieces and adding a track, a copy grown
+  97 bytes at a time: each step equal to a fresh open; bytes read; salvage; the same allocations, bytes allocated and
+  bytes read after 100 and 3000 seconds of many pieces), eventfull_view `tests/it/follow.rs` (`SeriesTrack::refresh`:
+  the same allocations and bytes read after 100 and 3000 seconds, on `eventfull_samples::series::LiveSeries`),
+  `read::directory::tests::nodes_added_in_steps_are_those_added_at_once`.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

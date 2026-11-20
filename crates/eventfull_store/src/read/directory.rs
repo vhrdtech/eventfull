@@ -111,6 +111,18 @@ impl<T: Clone> Segmented<T> {
         self.segments.last()?.last()
     }
 
+    /// Keep the first `len` items; a copy shares the segments before the cut.
+    fn truncate(&mut self, len: usize) {
+        if len >= self.len {
+            return;
+        }
+        self.segments.truncate(len.div_ceil(SEGMENT));
+        if let Some(last) = self.segments.last_mut() {
+            Arc::make_mut(last).truncate(len - (len - 1) / SEGMENT * SEGMENT);
+        }
+        self.len = len;
+    }
+
     /// The items from `i` on, in order.
     fn iter_from(&self, i: usize) -> impl Iterator<Item = &T> {
         (i..self.len).map(|i| self.get(i).expect("below the length"))
@@ -265,6 +277,53 @@ impl Directory {
             }
         }
         d
+    }
+
+    /// Add leaf nodes `nodes` (by first item) to a directory that took its nodes ([Self::with_nodes]) and chunks
+    /// since, as [Self::with_nodes] would have kept them: a node after the last one kept whose items the chunks hold
+    /// all. Only the chunks from the first node added on are looked at again, so the cost is that of the nodes added.
+    pub(crate) fn add_nodes(&mut self, nodes: impl IntoIterator<Item = LeafNode>) {
+        if self.failed.is_some() {
+            return;
+        }
+        let mut first = None;
+        for n in nodes {
+            let Some(n_end) = self.node_end(&n) else { continue };
+            if self.holds_all(n.first_item..n_end) {
+                first.get_or_insert(n.first_item);
+                self.keep_node(n);
+            }
+        }
+        let Some(first) = first else { return };
+        // a chunk ending at or before the first node added is covered as it was
+        let from = self.ending_after(first);
+        self.nodeless.truncate(self.nodeless.partition_point(|c| *c < from));
+        for i in from..self.len() {
+            if self.covers_none(i) {
+                self.nodeless.push(i);
+            }
+        }
+    }
+
+    /// The end of the last leaf node kept, 0 for none.
+    pub(crate) fn nodes_end(&self) -> u64 {
+        self.nodes.last().map_or(0, |n| n.first_item.saturating_add(n.items))
+    }
+
+    /// Whether the chunks hold every item of `items`, adjacent chunks joined.
+    fn holds_all(&self, items: Range<u64>) -> bool {
+        let i = self.ending_after(items.start);
+        let mut end = match self.entry(i) {
+            Some(e) if e.first_item <= items.start => e.end_item(),
+            _ => return false,
+        };
+        for e in self.entries.iter_from(i + 1) {
+            if end >= items.end || e.first_item != end {
+                break;
+            }
+            end = e.end_item();
+        }
+        end >= items.end
     }
 
     /// Past the last item of `n` when it may follow the nodes kept: it holds an item, its ordinals can be, and it
@@ -833,5 +892,39 @@ mod tests {
             }
             assert_eq!(d.tally(r.clone()), want, "{r:?}");
         }
+    }
+
+    /// Leaf nodes added as chunks come, a few at a time, keep what nodes added at once to all the chunks keep: the
+    /// same nodes, the same chunks no node covers, a gap's node left out.
+    #[test]
+    fn nodes_added_in_steps_are_those_added_at_once() {
+        let summary = crate::EventSummary {
+            first_start: 0,
+            last_start: 0,
+            flags: 0,
+            latest_end: 0,
+            unread: 0,
+        };
+        let node = |k: u64| LeafNode { first_item: k * 2048, items: 2048, summary };
+        // chunks of 20 items, the 500th lost
+        let chunks: Vec<Entry> = (0..2000u64).filter(|i| *i != 500).map(|i| entry(i * 20, 20)).collect();
+        let nodes: Vec<LeafNode> = (0..2000 * 20 / 2048).map(node).collect();
+        let at_once = Directory::build(dir().verdicts, chunks.clone()).with_nodes(|| nodes.clone());
+        let mut steps = dir().with_nodes(Vec::new);
+        for (i, c) in chunks.iter().enumerate() {
+            steps.push(*c, None);
+            if i % 37 == 0 {
+                let end = c.end_item();
+                let from = steps.nodes_end();
+                steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from && n.first_item < end));
+            }
+        }
+        let from = steps.nodes_end();
+        steps.add_nodes(nodes.iter().copied().filter(|n| n.first_item >= from));
+        assert_eq!(steps.nodes(), at_once.nodes());
+        assert!(at_once.node_count() < nodes.len(), "the node over the gap is left out");
+        let nodeless = |d: &Directory| d.nodeless_in(0..d.len()).collect::<Vec<_>>();
+        assert_eq!(nodeless(&steps), nodeless(&at_once));
+        assert!(!nodeless(&at_once).is_empty());
     }
 }

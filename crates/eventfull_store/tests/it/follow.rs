@@ -50,7 +50,7 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
 
 /// Copy the events chain of `from` into `to` the way a writer grows it: each piece as a partial file, `step` bytes at
 /// a time, renamed once whole; `each` runs after every step.
-fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
+pub(crate) fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
     let src = from.events();
     let dst = to.events();
     std::fs::create_dir_all(&dst).expect("events folder");
@@ -74,7 +74,7 @@ fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut(usize)) {
     }
 }
 
-fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
+pub(crate) fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     let mut o = options(8, 0);
     o.cut.chunks = chunks_per_piece;
     let mut w = writer(root, seed, o);

@@ -50,6 +50,7 @@ mod events;
 mod explain;
 pub(crate) mod group_sums;
 mod pyramid;
+mod refresh;
 mod relations;
 mod residency;
 mod segments;
@@ -71,6 +72,7 @@ pub use explain::{
     StretchKind, SummaryBlocks,
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
 pub use relations::{
     CONTEXT, ContextAt, PARENT, Placed, RELATION_BOUNDS_KEPT_MAX, RELATION_CHUNKS_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related,
@@ -245,6 +247,8 @@ pub struct ChainReader<P: PieceSources> {
     relation_chunks: Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>,
     /// Bounds of the relation columns read, by (track, piece, offset, relation)
     relation_bounds: Mutex<relations::BoundsKept<(TrackId, usize, u64, u16)>>,
+    /// The piece still being written that [Self::refresh] reads on, and where
+    walk: Option<refresh::Walk>,
 }
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first chunks by
@@ -373,6 +377,7 @@ impl<P: PieceSources> ChainReader<P> {
             generation: 0,
             relation_chunks: Mutex::new(relations::Kept::new(relations::RELATION_CHUNKS_KEPT_BYTES_MAX)),
             relation_bounds: Mutex::default(),
+            walk: None,
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
@@ -416,6 +421,11 @@ impl<P: PieceSources> ChainReader<P> {
             // a piece whose head is lost still holds self-locating chunks
             r.pieces.extend(headless);
         }
+        // the piece a refresh walks on needs its index read
+        let indexed = r
+            .pieces
+            .last()
+            .is_some_and(|at| entries.get(at.source).and_then(|e| e.get(at.piece)).is_some_and(Option::is_some));
         // pass two, in chain order: definitions and records, so the newest of each wins
         match mode {
             ReadMode::Prefix => r.index_by_entries(entries)?,
@@ -427,6 +437,7 @@ impl<P: PieceSources> ChainReader<P> {
             list.dedup_by_key(|c| c.first_item);
         }
         r.summaries.values_mut().for_each(series_summaries::keep_fullest);
+        r.walk = r.open_piece(indexed);
         Ok(r)
     }
 
@@ -438,30 +449,18 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The chunk and record blocks each piece's index lists, see [index_piece].
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
-        for (i, at) in self.pieces.iter().enumerate() {
+        let mut added = refresh::Added::default();
+        for i in 0..self.pieces.len() {
+            let at = *self.pieces.get(i).expect("i is below the count");
             let Some(found) = entries.get_mut(at.source).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
                 // a piece whose index doesn't read: its state records are not known
                 self.lost_states.unknown = true;
                 continue;
             };
-            let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
-            let src = self.sources.open(at.source)?;
-            let into = Taken {
-                described: &mut self.described,
-                records: &mut self.records,
-                log: &mut self.log,
-                damage: &mut self.damage,
-                lost_states: &mut self.lost_states,
-            };
-            let chunks = &mut self.chunks;
-            index_piece(&*src, at.source, info, &found, into, |e| {
-                chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, e));
-            })?;
-            // summary blocks: series summaries and item trees
-            for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
-                self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info, e));
-            }
+            self.index_found(i, &found, &mut added)?;
         }
+        self.chunks = added.chunks;
+        self.summaries = added.summaries;
         Ok(())
     }
 
@@ -583,7 +582,7 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
-                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, &info, &e));
+                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info.start, &e));
                         }
                     }
                     BlockKind::Index => {
@@ -603,7 +602,7 @@ impl<P: PieceSources> ChainReader<P> {
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.track_number, e.first_item, e.count);
                             }
-                            self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, &info, &e));
+                            self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, &e));
                             last_chunk = Some(e.track_id);
                         }
                     }
@@ -845,7 +844,13 @@ impl<P: PieceSources> ChainReader<P> {
         let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
             return Vec::new();
         };
-        let Ok(tree) = self.event_tree(track, 0, 0..end) else {
+        self.leaf_nodes_of(track, 0..end)
+    }
+
+    /// The level-0 nodes of events track `track`'s item tree covering `items`, in order; none when the tree doesn't
+    /// read.
+    fn leaf_nodes_of(&self, track: TrackId, items: Range<u64>) -> Vec<LeafNode> {
+        let Ok(tree) = self.event_tree(track, 0, items) else {
             return Vec::new();
         };
         tree.nodes
@@ -1048,8 +1053,8 @@ impl<P: PieceSources> ChainReader<P> {
     /// chunks before the range's end, never a body outside it. The reader keeps what it built and goes on from there.
     fn series_read_to(&self, track: TrackId, end: u64) -> Result<Arc<SeriesRead>, StoreError> {
         let lock = || self.timelines.held("no panic holds the timelines");
-        let mut order: Vec<&ChunkRef> = self.chunks(track).iter().collect();
-        order.sort_by_key(|c| c.first_item);
+        // a track's chunks are kept by first item
+        let order = self.chunks(track);
         let upto = order.partition_point(|c| c.first_item < end);
         let had = lock().get(&track).cloned();
         if let Some(read) = had.as_ref().filter(|r| r.built >= upto) {
@@ -1068,7 +1073,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
         };
         let mut buf = Vec::new();
-        for &c in order.get(read.built..upto).unwrap_or_default() {
+        for c in order.get(read.built..upto).unwrap_or_default() {
             let head = match self.chunk_head(c, &mut buf)? {
                 Ok(h) => Some(h),
                 // bytes that read and are no chunk head: the one check reads the chunk, from its backing again before
@@ -1396,10 +1401,11 @@ pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
     })
 }
 
-fn chunk_ref(piece: usize, info: &PieceInfo, e: &IndexEntry) -> ChunkRef {
+/// The chunk ref of index entry `e` of piece `piece` of [ChainReader::pieces], which starts at `start` in its source.
+fn chunk_ref(piece: usize, start: u64, e: &IndexEntry) -> ChunkRef {
     ChunkRef {
         piece,
-        offset: info.start + e.offset,
+        offset: start + e.offset,
         len: e.len,
         first_item: e.first_item,
         count: e.count,

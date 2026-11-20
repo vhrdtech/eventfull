@@ -40,6 +40,24 @@ pub trait PieceSources {
     fn in_memory(&self) -> bool {
         false
     }
+
+    /// Look for sources again, for a reader that follows a chain still being written
+    /// ([ChainReader::refresh](crate::ChainReader::refresh)): a source moved (a piece renamed once finished) keeps its
+    /// number, a new one is appended. Sources that never change find nothing.
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        Ok(Rescanned::default())
+    }
+}
+
+/// What a [PieceSources::rescan] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rescanned {
+    /// Sources whose place changed, the same bytes and more: a partial piece file renamed to its final name.
+    pub moved: Vec<usize>,
+    /// Sources appended, from the old count on.
+    pub added: usize,
+    /// A source is no longer there: the chain was cut or deleted, a reader reads it again whole.
+    pub gone: bool,
 }
 
 /// Pieces already in memory, one byte string per source.
@@ -213,18 +231,20 @@ impl OpenFiles {
 pub struct PieceFiles {
     paths: Vec<PathBuf>,
     open: Arc<OpenFiles>,
+    /// The chain folder they were listed from, looked at again by a rescan
+    dir: Option<PathBuf>,
 }
 
 impl PieceFiles {
     /// The files at `paths`, opened through `open`.
     pub fn new(paths: Vec<PathBuf>, open: Arc<OpenFiles>) -> Self {
-        Self { paths, open }
+        Self { paths, open, dir: None }
     }
 
     /// Every piece file in folder `dir`, finished or not, in name order.
     pub fn in_dir(dir: &Path, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
         let paths = crate::layout::piece_files(dir).map_err(io("listing the pieces", dir))?;
-        Ok(Self { paths, open })
+        Ok(Self { paths, open, dir: Some(dir.to_path_buf()) })
     }
 
     /// The files' paths, by source.
@@ -244,6 +264,51 @@ impl PieceSources for PieceFiles {
     fn open(&self, i: usize) -> Result<Arc<PieceFile>, StoreError> {
         self.open.get(self.paths.get(i).expect("the reader asks only for sources below the count"))
     }
+
+    /// For files made with [PieceFiles::in_dir]: a partial piece renamed to its final name is moved, and the pieces
+    /// numbered after the newest are added while there, under either name. Only those names are looked at, so the cost
+    /// doesn't grow with the pieces the folder holds; a piece deleted or added out of order is found by an open.
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        let mut found = Rescanned::default();
+        let Some(dir) = &self.dir else { return Ok(found) };
+        let there = |p: &Path| p.try_exists().is_ok_and(|e| e);
+        let mut next = 0;
+        for (i, path) in self.paths.iter_mut().enumerate() {
+            if let Some(seq) = piece_seq(path) {
+                next = next.max(seq + 1);
+            }
+            // a piece is written as `NAME.partial` and renamed to `NAME` once finished
+            if path.extension().is_none_or(|e| e != "partial") || there(path) {
+                continue;
+            }
+            let done = path.with_extension("");
+            match there(&done) {
+                true => {
+                    *path = done;
+                    found.moved.push(i);
+                }
+                false => found.gone = true,
+            }
+        }
+        loop {
+            let done = dir.join(ww_tape_fs::piece_name(next));
+            let partial = ww_tape_fs::partial_name(&done);
+            let path = match (there(&done), there(&partial)) {
+                (true, _) => done,
+                (false, true) => partial,
+                (false, false) => break,
+            };
+            self.paths.push(path);
+            found.added += 1;
+            next += 1;
+        }
+        Ok(found)
+    }
+}
+
+/// The number in a piece file's name.
+fn piece_seq(path: &Path) -> Option<u64> {
+    path.file_name()?.to_str()?.get(..8)?.parse().ok()
 }
 
 /// The default set of open files, [OPEN_FILES_MAX].

@@ -5,6 +5,7 @@ mod commands;
 mod context;
 mod events;
 mod evolution;
+mod follow;
 mod intents;
 mod layout;
 mod overlay;

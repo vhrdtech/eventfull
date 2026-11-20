@@ -16,6 +16,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 
 - `eventfull_store::ReadTimes`: time in piece file reads and parses, counted while a `count_read_times` guard lives (CORE-95).
+- Gallery: Self-performance switch with its runs' size and `self_perf_root` setting; Live page showing the lanes (TL-69).
+- `ChainReader::refresh` reads only what a growing chain added, keeping and extending its caches (CORE-97).
+- `PieceSources::rescan` finds renamed and new piece files; `PieceFiles::in_dir` looks at the next piece names (CORE-97).
 
 ## [0.14.0] - 2026-11-21
 
