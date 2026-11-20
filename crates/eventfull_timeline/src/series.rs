@@ -1,6 +1,6 @@
 //! The series row's painter (E4, frame 4): draws a [SeriesRow] with time across or down.
 //!
-//! The layout answers along the axis and across the row; [Frame] turns both into screen points by [Orientation]. An
+//! The layout answers along the axis and across the row; `Frame` turns both into screen points by [Orientation]. An
 //! envelope is a band of min-max columns a point wide with its mean as a line; zoomed in, a line through the samples
 //! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; a
 //! rescaled stretch is named by a pill, and so is a growing track's range where it widened. Each lane clips what it
