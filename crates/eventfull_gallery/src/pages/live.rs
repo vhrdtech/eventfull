@@ -8,8 +8,8 @@ use egui::{Align2, Rect, RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::{Item, LiveEvents};
 use eventfull_selfperf::host::Host;
-use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, host, tracks};
-use eventfull_store::{ChainReader, PieceFiles, ReadMode};
+use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, Tracks, host, tracks};
+use eventfull_store::{ChainReader, MemoryChain, ReadMode};
 use eventfull_time::Clock;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
@@ -71,42 +71,35 @@ struct PerfLane {
 
 /// The self-performance run as read so far: opened once, then followed in place at each flush.
 struct PerfLanes {
-    chain: ChainReader<PieceFiles>,
+    chain: ChainReader<MemoryChain>,
     lanes: Vec<PerfLane>,
 }
 
 impl PerfLanes {
-    /// The run's chain at `run`, each of its tracks found by label.
+    /// The chain of `run`, a lane for each of the recorder's tracks.
     fn open(run: &PerfRun) -> Result<Self, String> {
-        let chain = ChainReader::open_dir(&run.chain, ReadMode::Prefix).map_err(|e| e.to_string())?;
-        let lanes = Self::lanes(&chain)?;
+        let chain = ChainReader::open(run.chain.clone(), ReadMode::Prefix).map_err(|e| e.to_string())?;
+        let lanes = Self::lanes(&chain, &run.tracks)?;
         Ok(Self { chain, lanes })
     }
 
-    /// The lanes of the tracks `chain` holds; the hitch track's before its first hitch too.
-    fn lanes(chain: &ChainReader<PieceFiles>) -> Result<Vec<PerfLane>, String> {
-        let find = |label: &str| chain.tracks().find(|(_, d)| d.is_some_and(|d| d.label == label)).map(|(t, _)| t);
+    /// The lanes of `tracks` in `chain`, the hitch track's before its first hitch too.
+    fn lanes(chain: &ChainReader<MemoryChain>, tracks: &Tracks) -> Result<Vec<PerfLane>, String> {
         let mut lanes = Vec::new();
-        for (label, unit) in [
-            (tracks::FRAME, "s"),
-            (tracks::STORE, "s"),
-            (tracks::MEMORY, "B"),
-            (tracks::INGEST, "/s"),
-        ] {
-            let Some(track) = find(label) else { continue };
+        for ((label, unit), track) in tracks::SERIES.into_iter().zip(["s", "s", "B", "/s"]).zip(tracks.series()) {
             let t = SeriesTrack::open(chain, track).map_err(|e| e.to_string())?;
             lanes.push(PerfLane { label, track, series: Some((t, unit)) });
         }
-        lanes.push(PerfLane { label: tracks::HITCH, track: tracks::hitch_id(), series: None });
+        lanes.push(PerfLane { label: tracks::HITCH, track: tracks.hitch, series: None });
         Ok(lanes)
     }
 
     /// Reads what the run added since the last read, never the whole run again unless the store must; the series
     /// lanes of tracks that changed take their new extent.
-    fn refresh(&mut self) -> Result<(), String> {
+    fn refresh(&mut self, tracks: &Tracks) -> Result<(), String> {
         let r = self.chain.refresh().map_err(|e| e.to_string())?;
         if r.described || r.reopened {
-            self.lanes = Self::lanes(&self.chain)?;
+            self.lanes = Self::lanes(&self.chain, tracks)?;
             return Ok(());
         }
         for lane in &mut self.lanes {
@@ -216,9 +209,9 @@ impl LivePage {
             Some((run, Ok(p))) => format!(
                 "self-performance {} tracks, {} flushes, {} points cut, {} frames out of order",
                 p.lanes.len(),
-                run.flushes,
-                run.cut_points,
-                run.refused_frames
+                run.counts.flushes,
+                run.counts.cut_points,
+                run.counts.refused_frames
             ),
             Some((_, Err(e))) => format!("self-performance not read yet: {e}"),
         };
@@ -420,17 +413,17 @@ impl Page for LivePage {
             return;
         };
         match &mut self.perf {
-            Some((at, Ok(lanes))) if at.chain == run.chain => {
-                if at.flushes != run.flushes
-                    && let Err(e) = lanes.refresh()
+            Some((at, Ok(lanes))) if at.run == run.run => {
+                if at.counts.flushes != run.counts.flushes
+                    && let Err(e) = lanes.refresh(&run.tracks)
                 {
                     self.perf = Some((run.clone(), Err(e)));
                     return;
                 }
                 run.clone_into(at);
             }
-            // a run that did not read is tried again at its next flush
-            Some((at, Err(_))) if at.chain == run.chain && at.flushes == run.flushes => {}
+            // a run that did not read is read again whole at its next flush
+            Some((at, Err(_))) if at.run == run.run && at.counts.flushes == run.counts.flushes => {}
             _ => self.perf = Some((run.clone(), PerfLanes::open(run))),
         }
     }

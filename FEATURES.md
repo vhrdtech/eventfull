@@ -1143,9 +1143,12 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   and `frame2_unread_flags_h_dark` and `_v_dark` failed on gpd-omarchy. The harness takes a CPU rasteriser only,
   llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
   without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
-- ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks of a run of their own and
-  shown under the app's lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm
-  P2555#19nov-1515).
+- ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
+  lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
+  - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
+    lends it, with the regular calls (CORE-101), and keeps only their handles. It creates no run, writes no file and
+    does not ask what kind of run it was lent. `close` seals and gives the handles back; the app finishes the run.
+    `tracks()` names the track ids; `counts()` the flushes, points, hitches, cut points, refused frames and writes.
   - Input: one `Frame` a frame to `SelfPerf::frame`: the UI pass's ticks, layout time, cache and group sums bytes,
     items ingested, the slowest lane.
   - Tracks: `selfperf.frame` (UI pass, interval, layout, the recorder's own time), `selfperf.store` (read and parse
@@ -1154,10 +1157,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Clock: the host clock (key 0x4057, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), read through the `Host`
     port: `SystemHost` in an app, `ManualHost` in tests, where the same frames give the same run bytes.
   - Bounds: warm frames allocate nothing; one call fills at most `frame_points_max` points, the rest counted as cut;
-    frames out of order are counted and left out; a removed run folder is an error at the next flush. Cost: the
-    `eventfull_benchmarks selfperf` bench, numbers in its README.
-  - Off by default: off, nothing is written or counted. The gallery's Self-performance switch records a run per switch
-    under the `self_perf_root` setting and shows their size; nothing removes them. The Live page shows the lanes.
+    frames out of order are counted and left out; a write the store refuses is counted and stops the recorder. Cost:
+    the `eventfull_benchmarks selfperf` bench, numbers in its README.
+  - Off by default: `SelfPerf::off()`, no run lent, declares and counts nothing. The gallery's Self-performance switch
+    makes a run in memory (CORE-98) bounded by the `self_perf_bound_mib` setting, 32 MiB by default, a new one each
+    time it goes on, and shows what it holds of the bound and what was dropped. The Live page follows its chain.
   - Tested: `eventfull_selfperf` `tests/it/record.rs`, the gallery's `tests/it/live.rs`.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded

@@ -7,12 +7,12 @@ use ve_basics::{build_info, build_info_label};
 
 use crate::frames::{self, FrameTimes};
 use crate::registry::{FrameReport, Page, PageEntry, PerfRun, entries};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eventfull_core::ProducerOwned;
+use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
+use eventfull_store::{MemoryBound, RunOptions, RunWriter};
 use eventfull_time::Tick;
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -152,17 +152,24 @@ pub struct Settings {
     pub continuous: bool,
     /// Record the gallery's own performance as tracks, shown under the Live page's stream; off by default.
     pub self_perf: bool,
-    /// The run root the self-performance runs go to, a run each time the switch goes on; none: the system's temporary
-    /// folder's `eventfull-gallery-selfperf`. Nothing removes them.
-    pub self_perf_root: Option<PathBuf>,
+    /// Mebibytes the self-performance run keeps in memory, 1 to [SELF_PERF_BOUND_MIB_MAX]: past them its oldest
+    /// pieces are dropped. None: 32. A new run each time the switch goes on; nothing is written to disk.
+    pub self_perf_bound_mib: Option<u32>,
 }
 
+/// The largest [Settings::self_perf_bound_mib].
+pub const SELF_PERF_BOUND_MIB_MAX: u32 = 4096;
+/// [Settings::self_perf_bound_mib] when none is set.
+const SELF_PERF_BOUND_MIB_DEFAULT: u32 = 32;
+
 impl Settings {
-    /// Where the self-performance runs go.
-    pub fn self_perf_root(&self) -> PathBuf {
-        self.self_perf_root
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("eventfull-gallery-selfperf"))
+    /// The self-performance run's bound in bytes; refused out of its range.
+    pub fn self_perf_bound(&self) -> Result<MemoryBound, String> {
+        let mib = self.self_perf_bound_mib.unwrap_or(SELF_PERF_BOUND_MIB_DEFAULT);
+        if !(1..=SELF_PERF_BOUND_MIB_MAX).contains(&mib) {
+            return Err(format!("the setting self_perf_bound_mib {mib} is out of 1 to {SELF_PERF_BOUND_MIB_MAX}"));
+        }
+        Ok(MemoryBound { bytes_max: u64::from(mib) << 20 })
     }
 
     /// The settings saved in `storage` under eframe's app key; the defaults when there are none or they do not read.
@@ -209,28 +216,27 @@ pub struct Gallery {
     host: Arc<dyn Host>,
 }
 
-/// The self-performance recorder, and the size of its runs.
-#[derive(Debug, Default)]
+/// The self-performance run the gallery keeps in memory and the recorder it lends it to.
+struct Recording {
+    run: RunWriter,
+    perf: SelfPerf,
+    bound: MemoryBound,
+}
+
+/// The self-performance recording while the switch is on, and why it stopped.
+#[derive(Default)]
 struct SelfPerfState {
-    on: Option<SelfPerf>,
-    /// The runs in the root besides the one recorded, as found when it started.
-    others: Found,
-    /// The run recorded, as found at its last flush, and that flush's count.
-    run_found: (Found, u64),
+    on: Option<Recording>,
     /// Why recording stopped, shown until the switch is turned on again.
     error: Option<String>,
 }
 
 impl SelfPerfState {
-    /// Starts or stops recording to follow `wanted`, a run under `root` read from `host`.
-    fn follow(&mut self, wanted: bool, root: &Path, host: &Arc<dyn Host>) {
+    /// Starts or stops recording to follow `wanted`: a new run in memory of `settings`' bound, read from `host`.
+    fn follow(&mut self, wanted: bool, settings: &Settings, host: &Arc<dyn Host>) {
         match (wanted, self.on.is_some()) {
-            (true, false) if self.error.is_none() => match start_self_perf(root, host) {
-                Ok(perf) => {
-                    self.others = folder_bytes(root);
-                    self.run_found = (Found::default(), 0);
-                    self.on = Some(perf);
-                }
+            (true, false) if self.error.is_none() => match start_self_perf(settings, host) {
+                Ok(rec) => self.on = Some(rec),
                 Err(e) => self.error = Some(e),
             },
             (false, true) => self.stop(),
@@ -239,100 +245,58 @@ impl SelfPerfState {
         }
     }
 
-    /// Closes the run; its folder stays.
+    /// Closes the recorder and finishes the run, which goes with it.
     fn stop(&mut self) {
-        if let Some(mut perf) = self.on.take()
-            && let Err(e) = perf.close()
-        {
-            self.error = Some(e.to_string());
+        let Some(Recording { mut run, mut perf, .. }) = self.on.take() else {
+            return;
+        };
+        let closed = perf.close().map_err(|e| e.to_string());
+        drop(perf);
+        let finished = run.finish().map(drop).map_err(|e| e.to_string());
+        if let Err(e) = closed.and(finished) {
+            self.error.get_or_insert(e);
         }
     }
 
     /// The run as a page reads it.
     fn run(&self) -> Option<PerfRun> {
-        let perf = self.on.as_ref()?;
-        let c = perf.counts();
+        let rec = self.on.as_ref()?;
         Some(PerfRun {
-            chain: perf.run_dir()?.events(),
-            flushes: c.flushes,
-            cut_points: c.cut_points,
-            refused_frames: c.refused_frames,
+            run: rec.run.id(),
+            chain: rec.run.memory_chain().expect("the gallery's run is in memory"),
+            tracks: rec.perf.tracks()?,
+            counts: rec.perf.counts(),
         })
     }
 
-    /// Records one frame; a refusal stops recording. The run's size is found again after each flush.
+    /// Records one frame; a refusal stops recording.
     fn frame(&mut self, f: &eventfull_selfperf::Frame<'_>) {
-        let Some(perf) = self.on.as_mut() else { return };
-        if let Err(e) = perf.frame(f) {
+        let Some(rec) = self.on.as_mut() else { return };
+        if let Err(e) = rec.perf.frame(f) {
             self.error = Some(e.to_string());
             self.stop();
-            return;
-        }
-        let flushes = perf.counts().flushes;
-        if flushes != self.run_found.1
-            && let Some(dir) = perf.run_dir()
-        {
-            self.run_found = (folder_bytes(dir.path()), flushes);
         }
     }
 
-    /// "run 1.2 MB · all runs 15.3 MB in /tmp/eventfull-gallery-selfperf", with what could not be read.
-    fn size(&self, root: &Path) -> String {
-        let mb = |b: u64| b as f64 / 1e6;
-        let run = if self.on.is_some() {
-            format!("run {:.1} MB · ", mb(self.run_found.0.bytes))
-        } else {
-            String::new()
-        };
-        let unread = self.others.unread + self.run_found.0.unread;
-        let unread = if unread > 0 {
-            format!(", {unread} entries unread")
-        } else {
-            String::new()
-        };
-        format!(
-            "{run}all runs {:.1} MB{unread} in {}",
-            mb(self.others.bytes + self.run_found.0.bytes),
-            root.display()
-        )
-    }
-}
-
-/// What a walk of a folder found: bytes of its files, and entries it could not read.
-#[derive(Debug, Clone, Copy, Default)]
-struct Found {
-    bytes: u64,
-    unread: u64,
-}
-
-/// The files under `dir`, a few levels deep (a run root, its runs, their chains).
-fn folder_bytes(dir: &Path) -> Found {
-    /// A run root holds runs, which hold chain folders of pieces.
-    const DEPTH_MAX: u32 = 3;
-    fn walk(dir: &Path, depth: u32, found: &mut Found) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            found.unread += 1;
-            return;
-        };
-        for e in entries {
-            match e.and_then(|e| Ok((e.metadata()?, e.path()))) {
-                Ok((m, path)) if m.is_dir() && depth < DEPTH_MAX => walk(&path, depth + 1, found),
-                Ok((m, _)) if m.is_file() => found.bytes += m.len(),
-                Ok(_) => {}
-                Err(_) => found.unread += 1,
-            }
+    /// "held 3.1 of 32 MiB, 0 MiB dropped" while on; "off" else.
+    fn held(&self) -> String {
+        let Some(rec) = self.on.as_ref() else { return "off".to_owned() };
+        let mib = |b: u64| b as f64 / f64::from(1 << 20);
+        match rec.run.memory_held().expect("the gallery's run is in memory") {
+            Ok(h) => format!(
+                "held {:.1} of {:.0} MiB, {:.1} MiB dropped",
+                mib(h.bytes),
+                mib(rec.bound.bytes_max),
+                mib(h.dropped_bytes)
+            ),
+            Err(e) => format!("held: {e}"),
         }
     }
-    let mut found = Found::default();
-    if dir.exists() {
-        walk(dir, 0, &mut found);
-    }
-    found
 }
 
-/// A recorder at the default settings, on, in a new run under `root`.
-fn start_self_perf(root: &Path, host: &Arc<dyn Host>) -> Result<SelfPerf, String> {
-    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+/// A recorder at the default settings, attached to a new run in memory bounded as `settings` say.
+fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recording, String> {
+    let bound = settings.self_perf_bound()?;
     let b = build_info!();
     let number = |n: &str| n.parse().expect("cargo's version numbers are numbers");
     let version = VersionOwned::new(
@@ -340,13 +304,22 @@ fn start_self_perf(root: &Path, host: &Arc<dyn Host>) -> Result<SelfPerf, String
         number(env!("CARGO_PKG_VERSION_MINOR")),
         number(env!("CARGO_PKG_VERSION_PATCH")),
     );
-    let producer = ProducerOwned {
-        id: "eventfull-gallery".into(),
-        version: FullVersionOwned::new(b.name.into(), version),
-        git_sha: b.git_sha.into(),
+    let record = RunRecordOwned {
+        producer: ProducerOwned {
+            id: "eventfull-gallery".into(),
+            version: FullVersionOwned::new(b.name.into(), version),
+            git_sha: b.git_sha.into(),
+        },
+        settings: None,
+        inputs: vec![],
+        covers: None,
+        application: None,
+        aliases: Vec::new(),
     };
-    let settings = eventfull_selfperf::Settings { enabled: true, ..eventfull_selfperf::Settings::default() };
-    SelfPerf::create(root, producer, &settings, Arc::clone(host)).map_err(|e| e.to_string())
+    let options = RunOptions { lineage: None, ..RunOptions::live() };
+    let mut run = RunWriter::create_in_memory(&record, options, bound).map_err(|e| e.to_string())?;
+    let perf = SelfPerf::attach(&mut run, &eventfull_selfperf::Settings::default(), Arc::clone(host)).map_err(|e| e.to_string())?;
+    Ok(Recording { run, perf, bound })
 }
 
 impl Gallery {
@@ -391,8 +364,7 @@ impl Gallery {
     /// measures one (eframe's `cpu_usage`).
     pub fn ui(&mut self, ui: &mut Ui, cpu_s: Option<f32>) {
         let start = self.host.now();
-        let root = self.settings.self_perf_root();
-        self.perf.follow(self.settings.self_perf, &root, &self.host);
+        self.perf.follow(self.settings.self_perf, &self.settings, &self.host);
         let report = self.pages(ui, cpu_s, start);
         let f = eventfull_selfperf::Frame {
             start,
@@ -412,14 +384,14 @@ impl Gallery {
         self.perf.on.is_some()
     }
 
-    /// The self-performance run's shared chain folder while it records.
-    pub fn self_perf_chain(&self) -> Option<PathBuf> {
-        self.perf.run().map(|r| r.chain)
+    /// The self-performance run as a page reads it while it records.
+    pub fn self_perf_run(&self) -> Option<PerfRun> {
+        self.perf.run()
     }
 
-    /// What the switch shows of the runs' size and place.
-    pub fn self_perf_size(&self) -> String {
-        self.perf.size(&self.settings.self_perf_root())
+    /// What the switch shows of the run: what it holds of its bound and what the bound dropped.
+    pub fn self_perf_held(&self) -> String {
+        self.perf.held()
     }
 
     /// Why recording stopped, until the switch goes on again.
@@ -429,15 +401,15 @@ impl Gallery {
 
     /// Seals the self-performance run's open chunks now, where a page reading it sees them at its next frame.
     pub fn flush_self_perf(&mut self) {
-        if let Some(perf) = self.perf.on.as_mut()
-            && let Err(e) = perf.flush()
+        if let Some(rec) = self.perf.on.as_mut()
+            && let Err(e) = rec.perf.flush()
         {
             self.perf.error = Some(e.to_string());
             self.perf.stop();
         }
     }
 
-    /// Closes the self-performance run, when one is recorded; its folder stays.
+    /// Closes the self-performance recorder and finishes its run, when one is recorded.
     pub fn close(&mut self) {
         self.perf.stop();
     }
@@ -534,10 +506,10 @@ impl Gallery {
             ui.checkbox(&mut s.continuous, "Repaint continuously")
                 .on_hover_text("Repaint every frame, so the frame times show the full frame rate");
             ui.checkbox(&mut s.self_perf, "Self-performance").on_hover_text(
-                "Record the gallery's frame times, store time, memory and ingest rate as tracks, a run each time it goes on; the Live page shows them under its stream. Nothing removes the runs.",
+                "Record the gallery's frame times, store time, memory and ingest rate as tracks, in memory, a new run each time it goes on; the Live page shows them under its stream",
             );
-            ui.label(RichText::new(self.perf.size(&s.self_perf_root())).monospace())
-                .on_hover_text("The self-performance runs' size and folder (the setting self_perf_root)");
+            ui.label(RichText::new(self.perf.held()).monospace())
+                .on_hover_text("What the self-performance run holds of its bound (the setting self_perf_bound_mib), and what the bound dropped");
             if let Some(e) = &self.perf.error {
                 ui.label(RichText::new(format!("self-performance stopped: {e}")).monospace());
             }

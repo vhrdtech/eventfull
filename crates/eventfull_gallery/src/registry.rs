@@ -34,18 +34,18 @@ pub struct FrameReport {
     pub slowest_lane: Option<(&'static str, u64)>,
 }
 
-/// The self-performance run while it records: the chain its tracks are in, how often it was sealed, so a page
-/// reading it reads on when that moves, and what the recorder left out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The self-performance run while it records: its chain in memory, the recorder's tracks in it, and what the
+/// recorder counted.
+#[derive(Debug, Clone)]
 pub struct PerfRun {
-    /// The run's shared chain folder.
-    pub chain: std::path::PathBuf,
-    /// Times its open chunks were sealed so far.
-    pub flushes: u64,
-    /// Grid points of long frames left out.
-    pub cut_points: u64,
-    /// Frames left out as out of order.
-    pub refused_frames: u64,
+    /// The run: a new one each time the switch goes on.
+    pub run: eventfull_core::RunId,
+    /// Its chain in memory, as a reader in the process reads it.
+    pub chain: eventfull_store::MemoryChain,
+    /// The recorder's tracks in it.
+    pub tracks: eventfull_selfperf::Tracks,
+    /// What the recorder counted: a reader reads on when its flushes move.
+    pub counts: eventfull_selfperf::Counts,
 }
 
 /// A page's registration: its name in the list, the group it is listed under, and how to make it.

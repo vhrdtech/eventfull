@@ -948,7 +948,6 @@ dependencies = [
  "exact_units",
  "inventory",
  "serde",
- "tempfile",
  "ve_basics",
  "ww_version",
 ]

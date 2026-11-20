@@ -1,4 +1,4 @@
-//! The self-performance run's tracks: what each holds, its channels in order, and its definition.
+//! The recorder's tracks: what each holds, its channels in order, and its definition.
 
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -27,13 +27,15 @@ pub const MEMORY_CHANNELS: [&str; 3] = ["resident", "caches", "group_sums"];
 pub const INGEST: &str = "selfperf.ingest";
 /// The ingest track's channels.
 pub const INGEST_CHANNELS: [&str; 1] = ["items"];
+/// The series' labels, in [crate::Tracks::series] order.
+pub const SERIES: [&str; 4] = [FRAME, STORE, MEMORY, INGEST];
 /// The hitch track: one span per frame over budget, payload [crate::Hitch].
 pub const HITCH: &str = "selfperf.hitch";
 
 /// A summary node at level 0 holds 2^this samples.
 const BASE_SHIFT: u8 = 6;
 
-/// The key space of the run's tracks.
+/// The key space of the recorder's tracks.
 const KEY_SPACE: u64 = 0x5e1f;
 
 fn base(number: u32, clock: u32, label: &str, kind: TrackKindOwned) -> TrackDefOwned {
@@ -77,16 +79,6 @@ pub(crate) fn series(
         media: None,
     });
     base(number, clock, label, kind)
-}
-
-/// The run's clock number: the host clock, its only clock.
-pub(crate) const CLOCK_NUMBER: u32 = 1;
-/// The hitch track's number in the run.
-pub(crate) const HITCH_NUMBER: u32 = 1;
-
-/// The hitch track's id: a reader finds it before the first hitch, when it has no chunk yet.
-pub fn hitch_id() -> eventfull_core::TrackId {
-    eventfull_store::describe::track_def_id(&hitch(HITCH_NUMBER, CLOCK_NUMBER))
 }
 
 /// The hitch track: spans with flags.

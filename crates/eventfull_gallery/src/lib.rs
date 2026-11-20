@@ -15,5 +15,5 @@ mod gallery;
 pub mod pages;
 mod registry;
 
-pub use gallery::{Gallery, Globals, Orientation, Scale, Settings, ThemeChoice};
+pub use gallery::{Gallery, Globals, Orientation, SELF_PERF_BOUND_MIB_MAX, Scale, Settings, ThemeChoice};
 pub use registry::{FrameReport, Page, PageEntry, PerfRun, entries};

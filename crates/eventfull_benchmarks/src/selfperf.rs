@@ -1,19 +1,20 @@
-//! The self-performance recorder's cost per frame: ten minutes of 60 Hz frames recorded into a scratch run at the
-//! default settings, a hitch each second, each call of `SelfPerf::frame` timed; and the same frames with the
-//! recorder off. Bytes per frame are the run's files over the frames.
+//! The self-performance recorder's cost per frame: ten minutes of 60 Hz frames recorded into a run in memory at the
+//! default settings and bound, as the gallery lends it, a hitch each second, each call of `SelfPerf::frame` timed; and
+//! the same frames with the recorder off (no run lent). Bytes per frame are the bytes the run holds over the frames.
 //!
-//! Then the cost of showing it, as the gallery's Live page does, for runs of 1 and 160 minutes: opening the run's
-//! chain, following it in place after each flush of a second more frames (`ChainReader::refresh` and each series
-//! lane's `SeriesTrack::refresh`), and laying out each series lane over the newest 10 s, 1200 points long.
+//! Then the cost of showing it, as the gallery's Live page does, for runs of 1 and 160 minutes, in memory (past its
+//! bound at 160 minutes: its oldest pieces dropped) and in a folder: opening the run's chain, following it in place
+//! after each flush of a second more frames (`ChainReader::refresh` and each series lane's `SeriesTrack::refresh`),
+//! and laying out each series lane over the newest 10 s, 1200 points long.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
 
-use eventfull_core::ProducerOwned;
+use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
-use eventfull_store::{ChainReader, ReadMode};
+use eventfull_store::{ChainReader, MemoryBound, PieceSources, ReadMode, RunOptions, RunWriter};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -67,52 +68,89 @@ fn line(what: &str, ns: &[u64]) {
     );
 }
 
+/// The run the recorder is lent: no sync, no lineage, no live log.
+fn options() -> RunOptions {
+    RunOptions {
+        lineage: None,
+        live_log: None,
+        sync: ww_tape::SyncPolicy::None,
+        ..RunOptions::live()
+    }
+}
+
+fn record() -> RunRecordOwned {
+    RunRecordOwned {
+        producer: ProducerOwned {
+            id: "selfperf-bench".into(),
+            version: FullVersionOwned::new("eventfull_benchmarks".into(), VersionOwned::new(0, 1, 0)),
+            git_sha: String::new(),
+        },
+        settings: None,
+        inputs: vec![],
+        covers: None,
+        application: None,
+        aliases: Vec::new(),
+    }
+}
+
+fn memory_run() -> Result<RunWriter, Box<dyn std::error::Error>> {
+    Ok(RunWriter::create_in_memory(&record(), options(), MemoryBound::default())?)
+}
+
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir_in(scratch)?;
-    let producer = ProducerOwned {
-        id: "selfperf-bench".into(),
-        version: FullVersionOwned::new("eventfull_benchmarks".into(), VersionOwned::new(0, 1, 0)),
-        git_sha: String::new(),
-    };
-    let settings = Settings { enabled: true, ..Settings::default() };
-    let mut perf = SelfPerf::create(dir.path(), producer.clone(), &settings, Arc::new(SystemHost::new()))?;
+    let mut run = memory_run()?;
+    let before = run.memory_held().ok_or("in memory")??.bytes;
+    let mut perf = SelfPerf::attach(&mut run, &Settings::default(), Arc::new(SystemHost::new()))?;
     let on = time_frames(&mut perf)?;
     let flushes = perf.counts().flushes;
-    let chain = perf.run_dir().ok_or("the recorder is on")?.events();
     perf.close()?;
-    let bytes: u64 = std::fs::read_dir(&chain)?.map(|e| e.and_then(|e| e.metadata()).map_or(0, |m| m.len())).sum();
+    let held = run.memory_held().ok_or("in memory")??;
+    let bytes = held.bytes + held.dropped_bytes - before;
+    run.finish()?;
     let mut off = SelfPerf::off();
     let off = time_frames(&mut off)?;
     println!("== selfperf: {FRAMES} frames at 60 Hz, defaults, a hitch a second, {flushes} flushes");
     line("on", &on);
     line("off", &off);
-    println!("disk: {bytes} bytes, {} bytes a frame", bytes / FRAMES as u64);
+    println!("run: {bytes} bytes, {} bytes a frame", bytes / FRAMES as u64);
     for minutes in [1, 160] {
-        show(scratch, &producer, minutes)?;
+        let mut run = memory_run()?;
+        show("memory", &mut run, minutes, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
+        run.finish()?;
+        let dir = tempfile::tempdir_in(scratch)?;
+        let mut run = RunWriter::create(dir.path(), &record(), options())?;
+        show("folder", &mut run, minutes, |r| {
+            let dir = r.dir().ok_or("in a folder")?.events();
+            Ok(eventfull_store::PieceFiles::in_dir(
+                &dir,
+                eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
+            )?)
+        })?;
+        run.finish()?;
     }
     Ok(())
 }
 
-/// Records `minutes` of 60 Hz frames on a manual host, then times opening the run and laying out its series lanes.
-fn show(scratch: &str, producer: &ProducerOwned, minutes: i64) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir_in(scratch)?;
-    let settings = Settings { enabled: true, ..Settings::default() };
-    let mut perf = SelfPerf::create(dir.path(), producer.clone(), &settings, Arc::new(ManualHost::new(Tick(0))))?;
+/// Records `minutes` of 60 Hz frames into `run` on a manual host, then times opening the chain `sources` gives and
+/// following and laying out its series lanes.
+fn show<P: PieceSources + Clone>(
+    kind: &str,
+    run: &mut RunWriter,
+    minutes: i64,
+    sources: impl Fn(&RunWriter) -> Result<P, Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut perf = SelfPerf::attach(run, &Settings::default(), Arc::new(ManualHost::new(Tick(0))))?;
     let frames = minutes * 60 * 60;
     for i in 0..frames {
         perf.frame(&frame(i))?;
     }
     perf.flush()?;
-    let chain_dir = perf.run_dir().ok_or("the recorder is on")?.events();
     let (open_ms, open_max) = time(|| {
-        std::hint::black_box(ChainReader::open_dir(&chain_dir, ReadMode::Prefix).ok());
+        std::hint::black_box(sources(run).ok().and_then(|s| ChainReader::open(s, ReadMode::Prefix).ok()));
     });
-    let mut chain = ChainReader::open_dir(&chain_dir, ReadMode::Prefix)?;
-    let mut series: Vec<SeriesTrack> = chain
-        .tracks()
-        .filter(|(_, d)| d.is_some_and(|d| matches!(d.kind, ww_tape::TrackKindOwned::Series(_))))
-        .map(|(t, _)| SeriesTrack::open(&chain, t))
-        .collect::<Result<_, _>>()?;
+    let mut chain = ChainReader::open(sources(run)?, ReadMode::Prefix)?;
+    let tracks = perf.tracks().ok_or("attached")?;
+    let mut series: Vec<SeriesTrack> = tracks.series().iter().map(|t| SeriesTrack::open(&chain, *t)).collect::<Result<_, _>>()?;
     let (mut follow, mut refresh, mut reopened) = (Vec::new(), Vec::new(), false);
     for second in 0..FOLLOWS {
         for i in 0..60 {
@@ -139,13 +177,12 @@ fn show(scratch: &str, producer: &ProducerOwned, minutes: i64) -> Result<(), Box
     let axis = TimeAxis::new(&clock, w, Viewport::new(LANE_PX).ok_or("an empty viewport")?, NO_SPANS, IdleMode::TrueTime)?;
     let (follow_ms, follow_max) = (follow[follow.len() / 2], follow[follow.len() - 1]);
     let mut line = format!(
-        "show {minutes:>3} min: open {open_ms:.2}/{open_max:.2} ms, follow a flush {follow_ms:.2}/{follow_max:.2} ms (refresh alone {:.2}/{:.2} ms{})",
+        "show {kind} {minutes:>3} min: open {open_ms:.2}/{open_max:.2} ms, follow a flush {follow_ms:.2}/{follow_max:.2} ms (refresh alone {:.2}/{:.2} ms{})",
         refresh[refresh.len() / 2],
         refresh[refresh.len() - 1],
         if reopened { ", once read whole" } else { "" }
     );
-    for label in [tracks::FRAME, tracks::STORE, tracks::MEMORY, tracks::INGEST] {
-        let id = chain.tracks().find(|(_, d)| d.is_some_and(|d| d.label == label)).map(|(t, _)| t).ok_or("a track")?;
+    for (label, id) in tracks::SERIES.into_iter().zip(tracks.series()) {
         let (track_ms, _) = time(|| {
             std::hint::black_box(SeriesTrack::open(&chain, id).ok());
         });

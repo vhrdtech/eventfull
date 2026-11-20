@@ -15,13 +15,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_store::ReadTimes`: time in piece file reads and parses, counted while a `count_read_times` guard lives (CORE-95).
-- Gallery: Self-performance switch with its runs' size and `self_perf_root` setting; Live page showing the lanes (TL-69).
+- Gallery: Self-performance switch recording into a run in memory, `self_perf_bound_mib` setting; Live page showing the lanes (TL-69).
 - `ChainReader::refresh` reads only what a growing chain added; a failed refresh leaves its reader unchanged (CORE-97).
 - `PieceSources::rescan` finds renamed and new piece files; `PieceFiles::in_dir` looks at the next piece names (CORE-97).
 - `RunWriter::create_in_memory`: a run kept in memory, its oldest pieces and their state dropped past a byte bound (CORE-98).
 - `RunWriter::memory_held`, `memory_first_tick`, `memory_chain`: what a memory run holds, dropped, and a reader's sources (CORE-98).
 - `LiveRun::group_sums`, `ChainReader::group_sums`, `LiveEvents::held_bytes`: memory a reader holds (TL-69).
-- `eventfull_selfperf`: frame, store, memory and ingest series and hitch events recorded as a run of their own (TL-69).
+- `eventfull_selfperf`: frame, store, memory and ingest series and hitch events pushed into a run the app lends it (TL-69).
 - `eventfull_benchmarks selfperf`: the recorder's time and bytes per frame, and the cost of showing its lanes (TL-69).
 - `ChainReader::refresh` drops a memory run's dropped pieces in place, also when behind its whole chain (CORE-98).
 - `PieceSources::first`, `Rescanned::dropped`: sources numbered from the first held; `MemoryChain` source `i` is piece `i` (CORE-98).

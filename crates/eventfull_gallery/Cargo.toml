@@ -33,8 +33,6 @@ ww_version = { workspace = true, features = ["std"] }
 [dev-dependencies]
 # Headless runs of every page (tests/it)
 egui_kittest = { workspace = true }
-# Self-performance runs in scratch folders (tests/it/live.rs)
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

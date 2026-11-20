@@ -1,15 +1,17 @@
 # eventfull_selfperf
 
-eventfull's own performance recorded as ordinary tracks of a run of their own, on the host clock. Frame times (UI pass, interval, layout, the recorder's own), store read and parse times, memory and ingest rate are series; frames over budget are events naming the slowest lane.
+eventfull's own performance recorded as ordinary tracks, on the host clock. Frame times (UI pass, interval, layout, the recorder's own), store read and parse times, memory and ingest rate are series; frames over budget are events naming the slowest lane.
 
-Off by default: off, it writes nothing and counts nothing.
+The recorder is an ordinary producer: it declares its clock and tracks in a run the app lends it and pushes through their handles. It creates no run and writes no file. Where the run lives and when it ends are the app's: the gallery keeps it in memory with a bound (`RunWriter::create_in_memory`).
+
+Off by default: with no run lent (`SelfPerf::off()`), it declares nothing and counts nothing.
 
 ## Use from an app
 
-1. Make the recorder once, when the setting is on: `SelfPerf::create(root, producer, &Settings { enabled: true, ..Settings::default() }, Arc::new(SystemHost::new()))`. `root` is a run root of the app's choosing; the run's folder is `SelfPerf::run_dir`. Nothing removes it: that is the app's call.
+1. When the setting goes on, make or pick a run and attach: `SelfPerf::attach(&mut run, &Settings::default(), Arc::new(SystemHost::new()))`. The recorder takes the run's host clock or adds it, and adds its tracks from `RunWriter::next_track_number`.
 2. Each frame, read `host.now()` before and after the UI pass and hand a `Frame` to `SelfPerf::frame`: the two ticks, whether the frame before asked for this one at once, the layout time of the app's lanes, the bytes its caches and group sums hold, the items its writers took, and its slowest lane.
-3. Show the run beside the app's own tracks: its clock is the host clock (key `0x4057`, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), so a run stamped with the same clock shares the axis. `tracks::hitch_id` names the hitch track before its first hitch.
-4. On exit or when the setting goes off, `SelfPerf::close`. `SelfPerf::counts` tells how many points were cut from long frames and how many frames came out of order.
+3. Show the run beside the app's own tracks: its clock is the host clock (key `0x4057`, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), so a run stamped with the same clock shares the axis. `SelfPerf::tracks` names the five track ids, the hitch track's before its first hitch too.
+4. On exit or when the setting goes off, `SelfPerf::close`, then finish the run. `SelfPerf::counts` tells how many points were cut from long frames, how many frames came out of order and whether the store refused a write (which stops the recorder).
 
 Frames a second are 1000 / the interval channel: no channel of their own. Store read cost per track is not split out: the store's counters are process-wide; a hitch names the slowest lane with its time instead.
 
