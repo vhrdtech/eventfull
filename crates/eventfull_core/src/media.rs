@@ -13,7 +13,8 @@ use eventfull_time::ClockKey;
 pub struct MediaRef<'i> {
     /// Path as the producer saw it.
     pub path: &'i str,
-    pub size: u64,
+    /// File size when the producer saw it.
+    pub size_bytes: u64,
     pub content: ContentHash,
     /// Container format (`mp4`, `mkv`, `wav`).
     pub container: &'i str,

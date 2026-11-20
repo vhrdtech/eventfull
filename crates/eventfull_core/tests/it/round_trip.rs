@@ -348,7 +348,7 @@ fn user_log() {
 fn media() {
     rt(&MediaRefOwned {
         path: "/data/cam1.mp4".into(),
-        size: 1 << 33,
+        size_bytes: 1 << 33,
         content: hash(8),
         container: "mp4".into(),
         streams: vec![

@@ -12,6 +12,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `MediaRef::size` is `size_bytes`; the wire bytes are unchanged (CORE-63).
 - `RunReader::open_with` borrows its open-file set: pass `&Arc<OpenFiles>` (CORE-19).
 
 ## [0.13.0] - 2026-11-20
