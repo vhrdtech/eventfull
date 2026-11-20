@@ -155,7 +155,7 @@ impl std::error::Error for FlagBitError {}
 
 impl FlagTable {
     /// The table of `bits`, in bit order.
-    pub fn new(bits: impl IntoIterator<Item = FlagBit>) -> Result<FlagTable, FlagBitError> {
+    pub fn new(bits: impl IntoIterator<Item = FlagBit>) -> Result<Self, FlagBitError> {
         let mut bits: Vec<FlagBit> = bits.into_iter().collect();
         bits.sort_by_key(|b| b.bit);
         let mut masks = FlagMasks::default();
@@ -167,20 +167,20 @@ impl FlagTable {
                 Severity::Normal => {}
             }
         }
-        Ok(FlagTable { bits, masks, category: None })
+        Ok(Self { bits, masks, category: None })
     }
 
     /// The table of `names`, each bit's severity from `masks`.
-    pub fn named(names: &[(u8, &str)], masks: FlagMasks) -> Result<FlagTable, FlagBitError> {
+    pub fn named(names: &[(u8, &str)], masks: FlagMasks) -> Result<Self, FlagBitError> {
         let bits = names.iter().map(|&(bit, name)| {
             let severity = 1u32.checked_shl(u32::from(bit)).map_or(Severity::Normal, |m| masks.severity(m));
             FlagBit { bit, name: name.to_owned(), severity }
         });
-        FlagTable::new(bits)
+        Self::new(bits)
     }
 
     /// The table with colour categories read from `bits` of the flags; refused past bit 31 or wider than 8 bits.
-    pub fn with_category(mut self, bits: CategoryBits) -> Result<FlagTable, FlagBitError> {
+    pub fn with_category(mut self, bits: CategoryBits) -> Result<Self, FlagBitError> {
         if bits.width == 0 || bits.width > 8 || u32::from(bits.shift) + u32::from(bits.width) > 32 {
             return Err(FlagBitError(bits.shift.saturating_add(bits.width)));
         }
@@ -251,9 +251,9 @@ impl CountScale {
     /// The count drawn at full height; the default's for a scale this build does not know.
     pub fn full_count(self) -> u64 {
         match self {
-            CountScale::To10k => 10_000,
-            CountScale::To1M | CountScale::Unknown(_) => 1_000_000,
-            CountScale::To1G => 1_000_000_000,
+            Self::To10k => 10_000,
+            Self::To1M | Self::Unknown(_) => 1_000_000,
+            Self::To1G => 1_000_000_000,
         }
     }
 }
@@ -480,8 +480,8 @@ pub enum EventRowError {
 impl std::fmt::Display for EventRowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EventRowError::Store(e) => write!(f, "store: {e}"),
-            EventRowError::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+            Self::Store(e) => write!(f, "store: {e}"),
+            Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
         }
     }
 }
@@ -489,15 +489,15 @@ impl std::fmt::Display for EventRowError {
 impl std::error::Error for EventRowError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            EventRowError::Store(e) => Some(e),
-            EventRowError::OtherClock => None,
+            Self::Store(e) => Some(e),
+            Self::OtherClock => None,
         }
     }
 }
 
 impl From<StoreError> for EventRowError {
-    fn from(e: StoreError) -> EventRowError {
-        EventRowError::Store(e)
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
     }
 }
 

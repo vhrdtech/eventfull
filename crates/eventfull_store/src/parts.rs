@@ -34,7 +34,7 @@ pub(crate) struct RunIndex {
 
 impl RunIndex {
     pub(crate) fn new(reader: RunReader) -> Self {
-        RunIndex { reader, orders: Mutex::default() }
+        Self { reader, orders: Mutex::default() }
     }
 
     pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
@@ -127,7 +127,7 @@ impl<C: ChunkTicks> ChunkOrder<C> {
                 at -= 1;
             }
         }
-        ChunkOrder { chunks, reach, end, depth }
+        Self { chunks, reach, end, depth }
     }
 
     /// The most chunks whose starts share one tick: 1 for chunks that follow each other (2 where a tick's items
@@ -191,7 +191,7 @@ impl Stamp {
             };
             out.push((name, count, len));
         }
-        Ok(Stamp(out))
+        Ok(Self(out))
     }
 }
 
@@ -279,7 +279,7 @@ fn part_span(first: i64, last: i64, end: i64) -> TickSpan {
 impl Source {
     pub(crate) fn run(&self) -> RunId {
         match self {
-            Source::Snap { run, .. } | Source::Chain { run, .. } => *run,
+            Self::Snap { run, .. } | Self::Chain { run, .. } => *run,
         }
     }
 
@@ -287,7 +287,7 @@ impl Source {
     pub(crate) fn extent(&self) -> Option<TickSpan> {
         let mut spans: Vec<TickSpan> = Vec::with_capacity(2);
         match self {
-            Source::Snap { track, .. } => {
+            Self::Snap { track, .. } => {
                 if let (Some(first), Some(end)) = (track.sealed.first_tick(), track.sealed.end()) {
                     spans.push(part_span(first, first, end));
                 }
@@ -295,7 +295,7 @@ impl Source {
                     spans.push(part_span(f, l, e));
                 }
             }
-            Source::Chain { order, unsealed, .. } => {
+            Self::Chain { order, unsealed, .. } => {
                 if let (Some(c), Some(end)) = (order.chunks.first(), order.end) {
                     spans.push(part_span(c.first_tick, c.first_tick, end));
                 }
@@ -310,8 +310,8 @@ impl Source {
     /// The most sealed chunks of this source whose starts share one tick ([ChunkOrder::depth]).
     pub(crate) fn overlap_depth(&self) -> usize {
         match self {
-            Source::Snap { track, .. } => track.sealed.by_start().depth(),
-            Source::Chain { order, .. } => order.depth(),
+            Self::Snap { track, .. } => track.sealed.by_start().depth(),
+            Self::Chain { order, .. } => order.depth(),
         }
     }
 
@@ -319,7 +319,7 @@ impl Source {
     pub(crate) fn stream(&self, slot: usize, range: Option<TickSpan>, owned: Arc<[Owned]>) -> Box<dyn PartStream> {
         let filter = Arc::new(Filter { range, owned, slot });
         match self {
-            Source::Snap { track, cache, .. } => {
+            Self::Snap { track, cache, .. } => {
                 let at = if track.sealed.is_ordered() {
                     SnapAt::Listed(range.map_or((0, 0), |r| track.sealed.locate(r.start().0)))
                 } else {
@@ -335,7 +335,7 @@ impl Source {
                     open: true,
                 })
             }
-            Source::Chain { index, track, order, unsealed, suspect, .. } => {
+            Self::Chain { index, track, order, unsealed, suspect, .. } => {
                 let at = range.map_or(0, |r| order.reaching(r.start().0));
                 Box::new(ChainStream {
                     index: Arc::clone(index),

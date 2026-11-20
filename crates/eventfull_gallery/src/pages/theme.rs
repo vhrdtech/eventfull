@@ -197,18 +197,18 @@ impl Sample {
             [a, a + cross * len_pt]
         };
         match self {
-            Sample::Segment { stroke, offset_px } => {
+            Self::Segment { stroke, offset_px } => {
                 p.line_segment(ends(offset_px), stroke);
             }
-            Sample::Path { stroke, offset_px } => {
+            Self::Path { stroke, offset_px } => {
                 p.add(Shape::line(ends(offset_px).to_vec(), PathStroke::from(stroke)));
             }
-            Sample::PointPath { stroke } => {
+            Self::PointPath { stroke } => {
                 // the same pitch in points as the others have in pixels, so lines land on whole points
                 let a = origin + dir * at_px;
                 p.add(Shape::line(vec![a, a + cross * len_pt], PathStroke::from(stroke)));
             }
-            Sample::Rect { fill } => {
+            Self::Rect { fill } => {
                 let a = origin + dir * at_px * px;
                 p.rect_filled(Rect::from_two_pos(a, a + cross * len_pt + dir * px), 0.0, fill);
             }

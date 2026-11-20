@@ -79,11 +79,11 @@ pub enum IntentError {
 impl fmt::Display for IntentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            IntentError::PlaceKind => write!(f, "a move keeps a tick a tick and a span a span"),
-            IntentError::NotASpan => write!(f, "only a span item resizes"),
-            IntentError::LengthChanged => write!(f, "a move keeps a span's length"),
-            IntentError::Instant => write!(f, "a span item resizes to a span longer than an instant"),
-            IntentError::Encode(e) => write!(f, "encoding the payload: {e}"),
+            Self::PlaceKind => write!(f, "a move keeps a tick a tick and a span a span"),
+            Self::NotASpan => write!(f, "only a span item resizes"),
+            Self::LengthChanged => write!(f, "a move keeps a span's length"),
+            Self::Instant => write!(f, "a span item resizes to a span longer than an instant"),
+            Self::Encode(e) => write!(f, "encoding the payload: {e}"),
         }
     }
 }
@@ -91,7 +91,7 @@ impl fmt::Display for IntentError {
 impl core::error::Error for IntentError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            IntentError::Encode(e) => Some(e),
+            Self::Encode(e) => Some(e),
             _ => None,
         }
     }
@@ -105,9 +105,9 @@ impl EditIntent {
             (vec![ChangeOwned::PutItem(item)], vec![ChangeOwned::DeleteItem { id }])
         };
         Ok(match self {
-            EditIntent::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
-            EditIntent::Label { anchor, label } => created(anchor, typed("Label", label)?),
-            EditIntent::Move { item, to } => {
+            Self::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
+            Self::Label { anchor, label } => created(anchor, typed("Label", label)?),
+            Self::Move { item, to } => {
                 let same_kind = matches!((item.anchor.place, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
                 if !same_kind {
                     return Err(IntentError::PlaceKind);
@@ -123,7 +123,7 @@ impl EditIntent {
                 moved.anchor.field.clear();
                 replaced(item, moved)
             }
-            EditIntent::Resize { item, span } => {
+            Self::Resize { item, span } => {
                 if !matches!(item.anchor.place, Place::Span(_)) {
                     return Err(IntentError::NotASpan);
                 }
@@ -134,7 +134,7 @@ impl EditIntent {
                 resized.anchor.place = Place::Span(*span);
                 replaced(item, resized)
             }
-            EditIntent::Delete { item } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
+            Self::Delete { item } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
         })
     }
 

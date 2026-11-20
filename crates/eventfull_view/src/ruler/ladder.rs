@@ -58,18 +58,18 @@ impl Rung {
     /// The step in seconds; months and years at their mean length.
     pub fn nominal_s(self) -> f64 {
         match self {
-            Rung::Sub { n, k } => n as f64 * 10f64.powi(-(k as i32)),
-            Rung::Secs(n) => n as f64,
-            Rung::Days(n) => (n * DAY_S) as f64,
-            Rung::Months(n) => n as f64 * MONTH_MEAN_S,
-            Rung::Years(n) => n as f64 * YEAR_MEAN_S,
+            Self::Sub { n, k } => n as f64 * 10f64.powi(-(k as i32)),
+            Self::Secs(n) => n as f64,
+            Self::Days(n) => (n * DAY_S) as f64,
+            Self::Months(n) => n as f64 * MONTH_MEAN_S,
+            Self::Years(n) => n as f64 * YEAR_MEAN_S,
         }
     }
 
     /// Fraction digits a label of this step shows, a multiple of three.
     pub fn digits(self) -> u32 {
         match self {
-            Rung::Sub { k, .. } => crate::exact::group3(k),
+            Self::Sub { k, .. } => crate::exact::group3(k),
             _ => 0,
         }
     }
@@ -77,25 +77,25 @@ impl Rung {
     /// The step in units of `g`, for fixed steps; `None` for months and years.
     pub(crate) fn step_units(self, g: &Grid) -> Option<i128> {
         match self {
-            Rung::Sub { n, k } => Some(n * (g.per_s() / pow10(k))),
-            Rung::Secs(n) => n.checked_mul(g.per_s()),
-            Rung::Days(_) | Rung::Months(_) | Rung::Years(_) => None,
+            Self::Sub { n, k } => Some(n * (g.per_s() / pow10(k))),
+            Self::Secs(n) => n.checked_mul(g.per_s()),
+            Self::Days(_) | Self::Months(_) | Self::Years(_) => None,
         }
     }
 
     /// The last step at or before `t`, counted from `origin` (fixed steps) or the calendar (months, years).
     pub fn floor(self, t: Instant, origin: Instant, g: &Grid) -> Instant {
         match self {
-            Rung::Sub { .. } => {
+            Self::Sub { .. } => {
                 let step = self.step_units(g).unwrap_or(1);
                 let d = g.sub(t, origin);
                 g.add(origin, Instant { sec: d.sec, sub: d.sub - d.sub.rem_euclid(step) })
             }
-            Rung::Secs(n) => {
+            Self::Secs(n) => {
                 let d = g.sub(t, origin);
                 g.add(origin, Instant { sec: d.sec - d.sec.rem_euclid(n), sub: 0 })
             }
-            Rung::Days(n) => {
+            Self::Days(n) => {
                 let (y, m, d) = civil_from_days(t.sec.div_euclid(DAY_S));
                 let len = month_len(y, m);
                 let mut d0 = d - (d - 1).rem_euclid(n);
@@ -104,12 +104,12 @@ impl Rung {
                 }
                 Instant { sec: days_from_civil(y, m, d0) * DAY_S, sub: 0 }
             }
-            Rung::Months(n) => {
+            Self::Months(n) => {
                 let (y, m, _) = civil_from_days(t.sec.div_euclid(DAY_S));
                 let i = y * 12 + (m - 1);
                 month_start(i - i.rem_euclid(n))
             }
-            Rung::Years(n) => {
+            Self::Years(n) => {
                 let (y, _, _) = civil_from_days(t.sec.div_euclid(DAY_S));
                 month_start((y - y.rem_euclid(n)) * 12)
             }
@@ -119,9 +119,9 @@ impl Rung {
     /// The step after `t`, which is on this rung.
     pub fn next(self, t: Instant, g: &Grid) -> Instant {
         match self {
-            Rung::Sub { .. } => g.add(t, g.from_units(self.step_units(g).unwrap_or(1))),
-            Rung::Secs(n) => Instant { sec: t.sec + n, sub: t.sub },
-            Rung::Days(n) => {
+            Self::Sub { .. } => g.add(t, g.from_units(self.step_units(g).unwrap_or(1))),
+            Self::Secs(n) => Instant { sec: t.sec + n, sub: t.sub },
+            Self::Days(n) => {
                 let (y, m, d) = civil_from_days(t.sec.div_euclid(DAY_S));
                 let d1 = d + n;
                 if 2 * (month_len(y, m) - d1 + 1) < n {
@@ -130,11 +130,11 @@ impl Rung {
                     Instant { sec: days_from_civil(y, m, d1) * DAY_S, sub: 0 }
                 }
             }
-            Rung::Months(n) => {
+            Self::Months(n) => {
                 let (y, m, _) = civil_from_days(t.sec.div_euclid(DAY_S));
                 month_start(y * 12 + (m - 1) + n)
             }
-            Rung::Years(n) => {
+            Self::Years(n) => {
                 let (y, _, _) = civil_from_days(t.sec.div_euclid(DAY_S));
                 month_start((y + n) * 12)
             }

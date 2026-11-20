@@ -80,9 +80,9 @@ impl Channels {
     /// Whether a track of `channels` channels draws one lane each.
     pub fn lanes(self, channels: usize) -> bool {
         match self {
-            Channels::Auto | Channels::Unknown(_) => channels >= LANES_FROM_CHANNELS,
-            Channels::Overlay => false,
-            Channels::Lanes => true,
+            Self::Auto | Self::Unknown(_) => channels >= LANES_FROM_CHANNELS,
+            Self::Overlay => false,
+            Self::Lanes => true,
         }
     }
 }
@@ -103,10 +103,10 @@ pub enum SeriesRowError {
 impl std::fmt::Display for SeriesRowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SeriesRowError::Store(e) => write!(f, "store: {e}"),
-            SeriesRowError::OtherClock => write!(f, "the track's clock is not the axis' clock"),
-            SeriesRowError::NotSeries => write!(f, "not a series track of the chain"),
-            SeriesRowError::Element(e) => write!(f, "{e:?} samples are not drawn as a line"),
+            Self::Store(e) => write!(f, "store: {e}"),
+            Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+            Self::NotSeries => write!(f, "not a series track of the chain"),
+            Self::Element(e) => write!(f, "{e:?} samples are not drawn as a line"),
         }
     }
 }
@@ -114,15 +114,15 @@ impl std::fmt::Display for SeriesRowError {
 impl std::error::Error for SeriesRowError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            SeriesRowError::Store(e) => Some(e),
+            Self::Store(e) => Some(e),
             _ => None,
         }
     }
 }
 
 impl From<StoreError> for SeriesRowError {
-    fn from(e: StoreError) -> SeriesRowError {
-        SeriesRowError::Store(e)
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
     }
 }
 
@@ -145,12 +145,12 @@ impl SeriesTrack {
     /// Opens series track `track` of `chain`: its stretches, levels, and a value range per scale from its top
     /// summary level, or the element's whole range where it keeps no summaries; the range follows new samples by
     /// [RangeRule::default].
-    pub fn open<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<SeriesTrack, SeriesRowError> {
-        SeriesTrack::open_with(chain, track, RangeRule::default())
+    pub fn open<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<Self, SeriesRowError> {
+        Self::open_with(chain, track, RangeRule::default())
     }
 
     /// [Self::open], the range following new samples by `rule`.
-    pub fn open_with<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule) -> Result<SeriesTrack, SeriesRowError> {
+    pub fn open_with<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, rule: RangeRule) -> Result<Self, SeriesRowError> {
         let def = chain.described().track_by_id(track).ok_or(SeriesRowError::NotSeries)?;
         let TrackKindOwned::Series(s) = &def.kind else {
             return Err(SeriesRowError::NotSeries);
@@ -183,7 +183,7 @@ impl SeriesTrack {
         }
         let ranges = extents.into_iter().map(|(m, lo, hi)| (m, ValueRange::around(lo, hi))).collect();
         let seen = timeline.stretches().last().map_or(0, |s| s.end_item);
-        Ok(SeriesTrack {
+        Ok(Self {
             track,
             timeline,
             element,
@@ -401,7 +401,7 @@ pub enum Off {
 
 impl Off {
     /// Every kind, in index order.
-    pub const ALL: [Off; 3] = [Off::Above, Off::Below, Off::NotANumber];
+    pub const ALL: [Self; 3] = [Self::Above, Self::Below, Self::NotANumber];
 }
 
 /// Samples a lane cannot draw, marked at its edge instead: [Off::Above] at the edge of its highest values, the others

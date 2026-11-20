@@ -47,7 +47,7 @@ pub struct PieceBytes(Vec<Arc<[u8]>>);
 
 impl From<Vec<Vec<u8>>> for PieceBytes {
     fn from(sources: Vec<Vec<u8>>) -> Self {
-        PieceBytes(sources.into_iter().map(Arc::from).collect())
+        Self(sources.into_iter().map(Arc::from).collect())
     }
 }
 
@@ -106,7 +106,7 @@ pub struct OpenFiles {
 impl OpenFiles {
     /// A set that keeps at most `max_open` files open.
     pub fn new(max_open: NonZeroUsize) -> Arc<Self> {
-        Arc::new(OpenFiles {
+        Arc::new(Self {
             max_open: max_open.get(),
             open: Mutex::new(VecDeque::new()),
             live: Arc::new(AtomicUsize::new(0)),
@@ -216,13 +216,13 @@ pub struct PieceFiles {
 impl PieceFiles {
     /// The files at `paths`, opened through `open`.
     pub fn new(paths: Vec<PathBuf>, open: Arc<OpenFiles>) -> Self {
-        PieceFiles { paths, open }
+        Self { paths, open }
     }
 
     /// Every piece file in folder `dir`, finished or not, in name order.
     pub fn in_dir(dir: &Path, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
         let paths = crate::layout::piece_files(dir).map_err(io("listing the pieces", dir))?;
-        Ok(PieceFiles { paths, open })
+        Ok(Self { paths, open })
     }
 
     /// The files' paths, by source.

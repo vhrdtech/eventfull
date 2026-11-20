@@ -187,7 +187,7 @@ pub(crate) struct Taken {
 
 impl DescribeState {
     fn empty(run: RunId) -> Self {
-        DescribeState {
+        Self {
             defs: Vec::new(),
             items: Vec::new(),
             tracks: BTreeMap::new(),

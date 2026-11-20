@@ -180,7 +180,7 @@ pub struct W<R: Finish = RunWriter> {
 
 impl W<RunWriter> {
     pub fn create(root: &Path, run: &RunRecordOwned, options: RunOptions) -> Result<Self, eventfull_store::StoreError> {
-        RunWriter::create(root, run, options).map(W::new)
+        RunWriter::create(root, run, options).map(Self::new)
     }
 }
 
@@ -200,7 +200,7 @@ impl<R: Finish> std::ops::DerefMut for W<R> {
 impl<R: Finish> W<R> {
     /// Series added get chains of their own, as the tests of a series chain want.
     pub fn new(w: R) -> Self {
-        W {
+        Self {
             w,
             events: Default::default(),
             series: Default::default(),
@@ -268,14 +268,14 @@ impl<R: Finish> W<R> {
     }
 
     pub fn finish(self) -> Result<RunFinished, eventfull_store::StoreError> {
-        let W { w, events, series, .. } = self;
+        let Self { w, events, series, .. } = self;
         drop(events);
         drop(series);
         w.end(None)
     }
 
     pub fn abort(self, reason: &str) -> Result<RunFinished, eventfull_store::StoreError> {
-        let W { w, events, series, .. } = self;
+        let Self { w, events, series, .. } = self;
         drop(events);
         drop(series);
         w.end(Some(reason))

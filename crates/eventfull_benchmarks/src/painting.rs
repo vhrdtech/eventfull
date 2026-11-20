@@ -55,10 +55,10 @@ pub(crate) struct Painted {
 }
 
 impl Painting {
-    pub(crate) fn new(theme: Theme) -> Res<Painting> {
+    pub(crate) fn new(theme: Theme) -> Res<Self> {
         let ctx = egui::Context::default();
         bind_fonts(&ctx, |_| {}, |_| ())?;
-        Ok(Painting { ctx, theme })
+        Ok(Self { ctx, theme })
     }
 
     /// One frame over a screen of `size` points: `paint` draws into a layer of it with the theme, then egui

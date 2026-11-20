@@ -71,7 +71,7 @@ impl StoreRoots {
     /// One folder for both.
     pub fn one(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        StoreRoots { runs: path.clone(), user: path }
+        Self { runs: path.clone(), user: path }
     }
 }
 
@@ -114,7 +114,7 @@ pub struct StoreOptions {
 
 impl Default for StoreOptions {
     fn default() -> Self {
-        StoreOptions {
+        Self {
             session: None,
             wall_ns: system_wall_ns,
             follow: FollowOthers::Off,
@@ -132,7 +132,7 @@ impl Default for StoreOptions {
 impl StoreOptions {
     /// Same calls, same bytes: session 0, wall time 0.
     pub fn deterministic() -> Self {
-        StoreOptions { session: Some(0), wall_ns: || 0, ..Self::default() }
+        Self { session: Some(0), wall_ns: || 0, ..Self::default() }
     }
 }
 
@@ -195,7 +195,7 @@ impl JournalWriter {
             DescribeOwned::Clock(crate::describe::clock_to_tape(JOURNAL_CLOCK, &clock)),
             DescribeOwned::Track(track),
         ])?;
-        Ok(JournalWriter { tape, defs, entries })
+        Ok(Self { tape, defs, entries })
     }
 
     /// A writer of a new file that is not in place yet.
@@ -327,7 +327,7 @@ impl Store {
             }
             FollowOthers::Off | FollowOthers::OnPoll => None,
         };
-        Ok(Store { inner, watcher })
+        Ok(Self { inner, watcher })
     }
 
     pub fn roots(&self) -> &StoreRoots {

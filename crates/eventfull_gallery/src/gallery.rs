@@ -20,19 +20,19 @@ pub enum ThemeChoice {
 
 impl ThemeChoice {
     /// Both values, in the switch's order.
-    pub const ALL: [ThemeChoice; 2] = [ThemeChoice::Light, ThemeChoice::Dark];
+    pub const ALL: [Self; 2] = [Self::Light, Self::Dark];
 
     fn mode(self) -> Mode {
         match self {
-            ThemeChoice::Light => Mode::Light,
-            ThemeChoice::Dark => Mode::Dark,
+            Self::Light => Mode::Light,
+            Self::Dark => Mode::Dark,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            ThemeChoice::Light => "Light",
-            ThemeChoice::Dark => "Dark",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
         }
     }
 }
@@ -49,12 +49,12 @@ pub enum Orientation {
 
 impl Orientation {
     /// Both values, in the switch's order.
-    pub const ALL: [Orientation; 2] = [Orientation::Horizontal, Orientation::Vertical];
+    pub const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
 
     fn label(self) -> &'static str {
         match self {
-            Orientation::Horizontal => "Horizontal",
-            Orientation::Vertical => "Vertical",
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
         }
     }
 }
@@ -78,15 +78,15 @@ pub enum Scale {
 
 impl Scale {
     /// Every value, in the switch's order.
-    pub const ALL: [Scale; 4] = [Scale::Z100, Scale::Z125, Scale::Z150, Scale::Z200];
+    pub const ALL: [Self; 4] = [Self::Z100, Self::Z125, Self::Z150, Self::Z200];
 
     /// The zoom in percent of native.
     pub fn percent(self) -> u16 {
         match self {
-            Scale::Z100 => 100,
-            Scale::Z125 => 125,
-            Scale::Z150 => 150,
-            Scale::Z200 => 200,
+            Self::Z100 => 100,
+            Self::Z125 => 125,
+            Self::Z150 => 150,
+            Self::Z200 => 200,
         }
     }
 
@@ -96,8 +96,8 @@ impl Scale {
     }
 
     /// The value of `percent`; none when the switch does not offer it.
-    pub fn from_percent(percent: u16) -> Option<Scale> {
-        Scale::ALL.into_iter().find(|s| s.percent() == percent)
+    pub fn from_percent(percent: u16) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.percent() == percent)
     }
 
     fn label(self) -> String {
@@ -114,7 +114,7 @@ impl Serialize for Scale {
 impl<'de> Deserialize<'de> for Scale {
     /// A percentage of [Scale::ALL]; anything else, a number off the set or an older form such as `Native`, is the
     /// default.
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Scale, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Saved {
@@ -122,8 +122,8 @@ impl<'de> Deserialize<'de> for Scale {
             Other(serde::de::IgnoredAny),
         }
         Ok(match Saved::deserialize(d)? {
-            Saved::Percent(p) => Scale::from_percent(p).unwrap_or_default(),
-            Saved::Other(_) => Scale::default(),
+            Saved::Percent(p) => Self::from_percent(p).unwrap_or_default(),
+            Saved::Other(_) => Self::default(),
         })
     }
 }
@@ -146,7 +146,7 @@ pub struct Settings {
 
 impl Settings {
     /// The settings saved in `storage` under eframe's app key; the defaults when there are none or they do not read.
-    pub fn restore(storage: Option<&dyn eframe::Storage>) -> Settings {
+    pub fn restore(storage: Option<&dyn eframe::Storage>) -> Self {
         storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default()
     }
 }
@@ -176,9 +176,9 @@ pub struct Gallery {
 
 impl Gallery {
     /// A gallery showing `settings`.
-    pub fn new(settings: Settings) -> Gallery {
+    pub fn new(settings: Settings) -> Self {
         let slots = entries().into_iter().map(|entry| Slot { entry, page: None }).collect();
-        Gallery { settings, slots, frames: FrameTimes::default() }
+        Self { settings, slots, frames: FrameTimes::default() }
     }
 
     /// The switches and the chosen page.

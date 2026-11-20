@@ -360,7 +360,7 @@ pub struct EventsWriter {
 
 impl EventsWriter {
     pub(crate) fn new(shared: Arc<Shared>, t: Box<EventTrack>) -> Self {
-        EventsWriter { shared, t: Some(t) }
+        Self { shared, t: Some(t) }
     }
 
     /// Add events track `def` to the run of `shared` with reorder window `window` and make its handle.

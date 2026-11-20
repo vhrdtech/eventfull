@@ -258,7 +258,7 @@ impl core::fmt::Debug for TrackWaits {
 
 impl Default for TrackWaits {
     fn default() -> Self {
-        TrackWaits {
+        Self {
             lowest: [const { AtomicU64::new(u64::MAX) }; 3],
             list: Mutex::default(),
         }

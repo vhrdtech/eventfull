@@ -59,8 +59,8 @@ pub(super) struct HeadFit<K> {
 }
 
 impl<K: PartialEq + Copy> HeadFit<K> {
-    pub const fn new() -> HeadFit<K> {
-        HeadFit { look: None, need: 0.0 }
+    pub const fn new() -> Self {
+        Self { look: None, need: 0.0 }
     }
 
     /// The heads' length for `look`, between `design` and `max`.
@@ -173,13 +173,13 @@ pub(super) struct Bands {
 
 impl Bands {
     /// The sizes in `room` of panels with a ruler in `style` over a row `row_px` thick, their heads `head` long.
-    pub fn new(room: Vec2, theme: &Theme, o: Orientation, (row_px, head): (f32, f32), style: RulerStyle) -> Bands {
+    pub fn new(room: Vec2, theme: &Theme, o: Orientation, (row_px, head): (f32, f32), style: RulerStyle) -> Self {
         let thick = ruler::thickness(theme, style, view_orientation(o));
         let (body_len, extent) = match o {
             Orientation::Horizontal => (room.x - head - SCROLL_BAR_PT, CAPTION_H_PT + thick + row_px + GAP_PT),
             Orientation::Vertical => (room.y - CAPTION_V_PT - head - SCROLL_BAR_PT, (thick + row_px).max(HEAD_H_PT) + GAP_PT),
         };
-        Bands {
+        Self {
             style,
             thick,
             row_px,

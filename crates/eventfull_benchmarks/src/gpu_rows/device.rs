@@ -38,7 +38,7 @@ struct Timestamps {
 
 impl Gpu {
     /// The adapter of `pick` and a device with its limits; timestamps when it has them.
-    pub(crate) fn new(pick: Pick) -> Res<Gpu> {
+    pub(crate) fn new(pick: Pick) -> Res<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -86,7 +86,7 @@ impl Gpu {
             period_ns: f64::from(queue.get_timestamp_period()),
         });
         let name = format!("{} ({:?}, {:?}, {})", info.name, info.device_type, info.backend, info.driver_info);
-        Ok(Gpu { device, queue, name, timestamps })
+        Ok(Self { device, queue, name, timestamps })
     }
 
     /// The timestamp writes of a render pass, at its start and end; none without timestamps.
@@ -138,7 +138,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    pub(crate) fn new(gpu: &Gpu, w: u32, h: u32) -> Target {
+    pub(crate) fn new(gpu: &Gpu, w: u32, h: u32) -> Self {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -150,7 +150,7 @@ impl Target {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Target { texture, view, w, h }
+        Self { texture, view, w, h }
     }
 
     /// The target's pixels, RGBA rows top down, `w * 4` bytes a row.

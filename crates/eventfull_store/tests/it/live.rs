@@ -36,7 +36,7 @@ struct Model {
     open: Vec<(i64, u32, Vec<u8>)>,
     /// The reorder window of an ordered track; None for a backfill run's, whose open items are never final
     window: Option<usize>,
-    backfill: Option<Box<Model>>,
+    backfill: Option<Box<Self>>,
 }
 
 impl Model {

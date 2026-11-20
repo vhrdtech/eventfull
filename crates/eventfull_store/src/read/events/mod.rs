@@ -80,7 +80,7 @@ pub enum ChunkChecks {
 
 impl From<EventNode> for EventSummary {
     fn from(n: EventNode) -> Self {
-        EventSummary {
+        Self {
             first_start: n.first_tick,
             last_start: n.last_tick,
             flags: n.flags,
@@ -92,7 +92,7 @@ impl From<EventNode> for EventSummary {
 
 impl From<EventSummary> for EventNode {
     fn from(s: EventSummary) -> Self {
-        EventNode {
+        Self {
             first_tick: s.first_start,
             last_tick: s.last_start,
             flags: s.flags,
@@ -117,8 +117,8 @@ pub const LEAF_ITEMS: u64 = 1 << EVENT_BASE_SHIFT;
 impl LeafNode {
     /// The nodes of items `first_item..` with times `starts`, `ends` and `flags`: split where an ordinal is a multiple
     /// of [LEAF_ITEMS], as the item tree's level-0 nodes of a track starting at item 0 are.
-    pub(crate) fn split(first_item: u64, starts: &[i64], ends: &[i64], flags: &[u32]) -> Vec<LeafNode> {
-        let mut out: Vec<LeafNode> = Vec::new();
+    pub(crate) fn split(first_item: u64, starts: &[i64], ends: &[i64], flags: &[u32]) -> Vec<Self> {
+        let mut out: Vec<Self> = Vec::new();
         for (o, ((s, e), f)) in (first_item..).zip(starts.iter().zip(ends).zip(flags)) {
             let item = EventNode::item(*s, *e, *f);
             match out.last_mut() {
@@ -128,7 +128,7 @@ impl LeafNode {
                     n.summary = node.into();
                     n.items += 1;
                 }
-                _ => out.push(LeafNode { first_item: o, items: 1, summary: item.into() }),
+                _ => out.push(Self { first_item: o, items: 1, summary: item.into() }),
             }
         }
         out
@@ -289,7 +289,7 @@ struct Slots<T = Parsed> {
 impl<T> Slots<T> {
     fn new(chunks: usize) -> Self {
         let pages = chunks.div_ceil(SLOTS_PAGE);
-        Slots {
+        Self {
             pages: (0..pages).map(|_| OnceLock::new()).collect(),
             held: (0..pages).map(|_| AtomicU32::new(0)).collect(),
             kept: AtomicU64::new(0),

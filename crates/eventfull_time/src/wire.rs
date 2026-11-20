@@ -71,8 +71,8 @@ impl Clock {
     }
 
     /// The clock of a wire record, refused where [Clock::new] refuses it.
-    pub fn from_def(def: &ClockDef<'_>) -> Result<Clock, ClockError> {
-        Clock::new(def.key, def.origin, def.rate, def.resolution, def.label.into())
+    pub fn from_def(def: &ClockDef<'_>) -> Result<Self, ClockError> {
+        Self::new(def.key, def.origin, def.rate, def.resolution, def.label.into())
     }
 }
 
@@ -88,7 +88,7 @@ impl ClockMap {
 
     /// The map of a wire record, refused where [ClockMap::new] refuses it; a segment that doesn't decode is refused as
     /// unordered at its index.
-    pub fn from_def(def: &ClockMapDef<'_>) -> Result<ClockMap, MapError> {
+    pub fn from_def(def: &ClockMapDef<'_>) -> Result<Self, MapError> {
         #[expect(
             clippy::map_err_ignore,
             reason = "documented: a segment that doesn't decode is refused as unordered at its index"
@@ -99,14 +99,14 @@ impl ClockMap {
             .enumerate()
             .map(|(index, s)| s.map_err(|_| MapError::Unordered { index }))
             .collect::<Result<Vec<_>, _>>()?;
-        ClockMap::new(def.from, def.to, segments)
+        Self::new(def.from, def.to, segments)
     }
 }
 
 #[cfg(feature = "std")]
 impl From<&Clock> for ClockDefOwned {
     fn from(c: &Clock) -> Self {
-        ClockDefOwned {
+        Self {
             key: c.key(),
             origin: c.origin(),
             rate: c.rate(),
@@ -122,14 +122,14 @@ impl TryFrom<&ClockDefOwned> for Clock {
 
     /// Refused where [Clock::new] refuses it.
     fn try_from(def: &ClockDefOwned) -> Result<Self, ClockError> {
-        Clock::new(def.key, def.origin, def.rate, def.resolution, def.label.clone())
+        Self::new(def.key, def.origin, def.rate, def.resolution, def.label.clone())
     }
 }
 
 #[cfg(feature = "std")]
 impl From<&ClockMap> for ClockMapDefOwned {
     fn from(m: &ClockMap) -> Self {
-        ClockMapDefOwned { from: m.from(), to: m.to(), segments: m.segments().to_vec() }
+        Self { from: m.from(), to: m.to(), segments: m.segments().to_vec() }
     }
 }
 
@@ -139,6 +139,6 @@ impl TryFrom<&ClockMapDefOwned> for ClockMap {
 
     /// Refused where [ClockMap::new] refuses it.
     fn try_from(def: &ClockMapDefOwned) -> Result<Self, MapError> {
-        ClockMap::new(def.from, def.to, def.segments.clone())
+        Self::new(def.from, def.to, def.segments.clone())
     }
 }

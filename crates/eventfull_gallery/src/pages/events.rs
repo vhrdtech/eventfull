@@ -46,17 +46,17 @@ enum Thickness {
 }
 
 impl Thickness {
-    const ALL: [Thickness; 3] = [Thickness::Thin, Thickness::Normal, Thickness::Thick];
+    const ALL: [Self; 3] = [Self::Thin, Self::Normal, Self::Thick];
 
     /// Points across a horizontal row and a vertical column.
     fn px(self, o: Orientation) -> f32 {
         match (self, o) {
-            (Thickness::Thin, Orientation::Horizontal) => 22.0,
-            (Thickness::Normal, Orientation::Horizontal) => 40.0,
-            (Thickness::Thick, Orientation::Horizontal) => 64.0,
-            (Thickness::Thin, Orientation::Vertical) => 60.0,
-            (Thickness::Normal, Orientation::Vertical) => 110.0,
-            (Thickness::Thick, Orientation::Vertical) => 180.0,
+            (Self::Thin, Orientation::Horizontal) => 22.0,
+            (Self::Normal, Orientation::Horizontal) => 40.0,
+            (Self::Thick, Orientation::Horizontal) => 64.0,
+            (Self::Thin, Orientation::Vertical) => 60.0,
+            (Self::Normal, Orientation::Vertical) => 110.0,
+            (Self::Thick, Orientation::Vertical) => 180.0,
         }
     }
 }
@@ -114,13 +114,13 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(name: String, caption: String, data: Data, start_s: f64, span_s: f64, samples: &Samples) -> Panel {
+    fn new(name: String, caption: String, data: Data, start_s: f64, span_s: f64, samples: &Samples) -> Self {
         let clock = match data {
             Data::Frame2 => samples.frame2.clock(),
             Data::Board(_) => samples.board.clock(),
         };
         let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
-        Panel { name, caption, data, view, row: None }
+        Self { name, caption, data, view, row: None }
     }
 
     /// "z2 · 58.2 s + 2 s · 31 marks · 9 labels · 1 204 segments read", with what stopped it.
@@ -171,7 +171,7 @@ struct EventsPage {
 }
 
 impl EventsPage {
-    fn new() -> EventsPage {
+    fn new() -> Self {
         let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
             let zooms = frame2_zooms(SEED).into_iter().enumerate().map(|(k, z)| {
                 Panel::new(format!("z{}", k + 1), format!("Zoom {} · {}", k + 1, z.what), Data::Frame2, z.start_s, z.span_s, s)
@@ -182,7 +182,7 @@ impl EventsPage {
             });
             zooms.chain(boards).collect()
         });
-        EventsPage {
+        Self {
             panels,
             glyph: GroupGlyph::default(),
             scale: CountScale::default(),

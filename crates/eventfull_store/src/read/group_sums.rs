@@ -79,7 +79,7 @@ impl<K: Ord + Copy> GroupSums<K> {
             clock: 0,
             stats: GroupSumsStats::default(),
         };
-        GroupSums {
+        Self {
             inner: Mutex::new(inner),
             max: AtomicUsize::new(max.min(GROUP_SUMS_BYTES_MAX)),
         }

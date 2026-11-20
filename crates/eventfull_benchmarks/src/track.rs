@@ -12,7 +12,7 @@ impl<C: Codec> Track<C> {
     pub(crate) fn build(v: &[i64], chunk: usize) -> Self {
         let chunks: Vec<C> = v.chunks(chunk).map(C::encode).collect();
         let firsts = v.chunks(chunk).map(|c| c[0]).collect();
-        Track { chunk, chunks, firsts }
+        Self { chunk, chunks, firsts }
     }
 
     /// Bytes of all chunks plus the directory (first tick i64, offset u64, count u32 per chunk).

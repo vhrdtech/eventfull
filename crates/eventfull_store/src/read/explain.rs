@@ -47,34 +47,34 @@ impl Answered {
     /// The level a segment's block is judged from (`read/segments.rs`): a block of 2048 items or more from the
     /// item tree, down to 128 from the sums of 128, down to 16 from the sums of 16, below from the items. The block is
     /// the smallest aligned block holding the segment's ordinals; an item alone counts as items.
-    pub fn of_segment(s: &Segment) -> Answered {
+    pub fn of_segment(s: &Segment) -> Self {
         let o = match *s {
-            Segment::Single { .. } => return Answered::Items,
-            Segment::Entries { .. } => return Answered::Entry,
+            Segment::Single { .. } => return Self::Items,
+            Segment::Entries { .. } => return Self::Entry,
             Segment::Group { first, past, .. } => first..past,
         };
         let size = block_size(&o);
         if size >= super::LEAF_ITEMS {
-            Answered::Tree
+            Self::Tree
         } else if size >= 1 << 7 {
-            Answered::Sums128
+            Self::Sums128
         } else if size >= 1 << 4 {
-            Answered::Sums16
+            Self::Sums16
         } else {
-            Answered::Items
+            Self::Items
         }
     }
 
     /// A short name: "items", "sum16", "sum128", "tree", "entry", "L2×4", "samples".
     pub fn short(&self) -> String {
         match self {
-            Answered::Items => "items".to_owned(),
-            Answered::Sums16 => "sum16".to_owned(),
-            Answered::Sums128 => "sum128".to_owned(),
-            Answered::Tree => "tree".to_owned(),
-            Answered::Entry => "entry".to_owned(),
-            Answered::Nodes { level, group } => format!("L{level}\u{d7}{}", 1u32 << group),
-            Answered::Samples => "samples".to_owned(),
+            Self::Items => "items".to_owned(),
+            Self::Sums16 => "sum16".to_owned(),
+            Self::Sums128 => "sum128".to_owned(),
+            Self::Tree => "tree".to_owned(),
+            Self::Entry => "entry".to_owned(),
+            Self::Nodes { level, group } => format!("L{level}\u{d7}{}", 1u32 << group),
+            Self::Samples => "samples".to_owned(),
         }
     }
 }
@@ -223,8 +223,8 @@ pub struct ReadCounters {
 impl ReadCounters {
     /// What happened since `before`.
     #[must_use]
-    pub fn since(&self, before: &ReadCounters) -> ReadCounters {
-        ReadCounters {
+    pub fn since(&self, before: &Self) -> Self {
+        Self {
             parses: self.parses.saturating_sub(before.parses),
             bytes_read: self.bytes_read.saturating_sub(before.bytes_read),
             pieces: self.pieces.saturating_sub(before.pieces),
@@ -392,7 +392,7 @@ impl Listed {
         let rest = self.rest.take();
         let n = self.listed + rest.as_ref().map_or(0, |r| r.stretches);
         out.extend(rest);
-        *self = Listed::default();
+        *self = Self::default();
         n
     }
 }

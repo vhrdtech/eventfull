@@ -55,19 +55,19 @@ pub enum LiveClock {
 impl LiveClock {
     pub(crate) fn now(&self) -> Duration {
         match self {
-            LiveClock::System => {
+            Self::System => {
                 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
                 START.get_or_init(std::time::Instant::now).elapsed()
             }
-            LiveClock::Manual(ns) => Duration::from_nanos(ns.load(Ordering::Acquire)),
+            Self::Manual(ns) => Duration::from_nanos(ns.load(Ordering::Acquire)),
         }
     }
 
     /// The same clock as ww_tape's writer reads it, for its sync, checkpoint and cut intervals.
     pub(crate) fn to_tape(&self) -> ww_tape::ClockRef {
         match self {
-            LiveClock::System => ww_tape::ClockRef::SYSTEM,
-            LiveClock::Manual(ns) => ww_tape::ClockRef::new(ManualMs(Arc::clone(ns))),
+            Self::System => ww_tape::ClockRef::SYSTEM,
+            Self::Manual(ns) => ww_tape::ClockRef::new(ManualMs(Arc::clone(ns))),
         }
     }
 }
@@ -84,8 +84,8 @@ impl ww_tape::Clock for ManualMs {
 impl PartialEq for LiveClock {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (LiveClock::System, LiveClock::System) => true,
-            (LiveClock::Manual(a), LiveClock::Manual(b)) => Arc::ptr_eq(a, b),
+            (Self::System, Self::System) => true,
+            (Self::Manual(a), Self::Manual(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -104,7 +104,7 @@ pub struct LiveLog {
 
 impl Default for LiveLog {
     fn default() -> Self {
-        LiveLog { latency: LIVE_LATENCY_DEFAULT, clock: LiveClock::System }
+        Self { latency: LIVE_LATENCY_DEFAULT, clock: LiveClock::System }
     }
 }
 
@@ -139,7 +139,7 @@ impl Pending {
         for v in values {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        Ok(Pending { track, clock, at: start, item: bytes })
+        Ok(Self { track, clock, at: start, item: bytes })
     }
 }
 
@@ -216,8 +216,8 @@ impl LogWriter {
     }
 
     /// Take the waiting records, leaving the log empty and written at `now`.
-    pub fn take(&mut self, now: Duration) -> LogWriter {
-        let taken = LogWriter {
+    pub fn take(&mut self, now: Duration) -> Self {
+        let taken = Self {
             pending: std::mem::take(&mut self.pending),
             bytes: self.bytes,
             flushed: now,

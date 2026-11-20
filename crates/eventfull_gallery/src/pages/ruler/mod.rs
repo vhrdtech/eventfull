@@ -117,11 +117,11 @@ fn head_limits(o: Orientation) -> (f32, f32) {
 }
 
 impl RulerPage {
-    fn new() -> RulerPage {
+    fn new() -> Self {
         let world = World::new();
         let rungs = rungs::ladder(&world);
         let drift_knobs = DriftKnobs::default();
-        RulerPage {
+        Self {
             drift: Drift::new(world.host.key(), &drift_knobs).map_err(|e| e.to_string()),
             world,
             rungs,

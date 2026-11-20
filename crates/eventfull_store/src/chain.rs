@@ -72,7 +72,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
 
 impl Chain {
     fn with(scope: Scope, pieces: Option<PieceChain<Files>>, options: &RunOptions) -> Self {
-        Chain {
+        Self {
             scope,
             pieces,
             defs: Definitions::new(),
@@ -119,7 +119,7 @@ impl Chain {
 
     /// A chain that ended: every write is refused.
     pub(crate) fn ended(scope: Scope) -> Self {
-        Chain {
+        Self {
             scope,
             pieces: None,
             defs: Definitions::new(),

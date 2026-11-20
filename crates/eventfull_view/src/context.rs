@@ -58,8 +58,8 @@ struct Inner {
 
 impl ViewContext {
     /// An empty context on `clock`, at version 0.
-    pub fn new(clock: ClockKey) -> ViewContext {
-        ViewContext { clock, inner: Arc::new(Mutex::new(Inner::default())) }
+    pub fn new(clock: ClockKey) -> Self {
+        Self { clock, inner: Arc::new(Mutex::new(Inner::default())) }
     }
 
     /// The reference clock every tick and window here counts.
@@ -113,7 +113,7 @@ impl ViewContext {
     }
 
     /// Whether `other` is this context, not a copy of its state.
-    pub fn same(&self, other: &ViewContext) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 

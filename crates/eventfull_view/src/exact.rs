@@ -61,13 +61,13 @@ pub fn group3(k: u32) -> u32 {
 
 impl Grid {
     /// The grid of `clock`; `None` where its unit passes `i128`.
-    pub fn of(clock: &Clock) -> Option<Grid> {
+    pub fn of(clock: &Clock) -> Option<Self> {
         let (num, den) = clock.ticks_per_second().parts();
-        Grid::of_rate(i128::from(num), i128::from(den))
+        Self::of_rate(i128::from(num), i128::from(den))
     }
 
     /// The grid of a clock of `num / den` ticks per second.
-    pub fn of_rate(num: i128, den: i128) -> Option<Grid> {
+    pub fn of_rate(num: i128, den: i128) -> Option<Self> {
         // the finest step: the largest n·10^-k (n 1 or 5) not longer than one tick, at least 1 as
         let mut finest = (1, DIGITS_MAX);
         'k: for k in 0..=DIGITS_MAX {
@@ -85,7 +85,7 @@ impl Grid {
         let digits = group3(finest.1).min(DIGITS_MAX);
         let ten = pow10(digits);
         let per_s = (num / gcd(num, ten)).checked_mul(ten)?;
-        Some(Grid { per_s, digits, finest, num, den })
+        Some(Self { per_s, digits, finest, num, den })
     }
 
     /// Units per second.

@@ -282,7 +282,7 @@ pub struct SeriesWriter {
 
 impl SeriesWriter {
     pub(crate) fn new(shared: Arc<Shared>, t: Box<SeriesTrack>) -> Self {
-        SeriesWriter { shared, t: Some(t) }
+        Self { shared, t: Some(t) }
     }
 
     /// Add series track `def` to the run of `shared` and make its handle; see

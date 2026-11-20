@@ -39,7 +39,7 @@ impl StoredValues {
                 range: r.index == RelationIndex::Range,
             })
             .collect();
-        StoredValues(stored)
+        Self(stored)
     }
 
     /// Values each item carries.

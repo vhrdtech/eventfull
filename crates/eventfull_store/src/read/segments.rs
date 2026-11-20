@@ -128,38 +128,38 @@ impl Segment {
     /// The start of its first item.
     pub fn start(&self) -> i64 {
         match *self {
-            Segment::Single { start, .. } | Segment::Group { start, .. } | Segment::Entries { start, .. } => start,
+            Self::Single { start, .. } | Self::Group { start, .. } | Self::Entries { start, .. } => start,
         }
     }
 
     /// The latest end of its items.
     pub fn end(&self) -> i64 {
         match *self {
-            Segment::Single { end, .. } | Segment::Group { end, .. } | Segment::Entries { end, .. } => end,
+            Self::Single { end, .. } | Self::Group { end, .. } | Self::Entries { end, .. } => end,
         }
     }
 
     /// The OR of its items' flags; None when they are unknown ([Segment::Entries]).
     pub fn flags(&self) -> Option<u32> {
         match *self {
-            Segment::Single { flags, .. } | Segment::Group { flags, .. } => Some(flags),
-            Segment::Entries { .. } => None,
+            Self::Single { flags, .. } | Self::Group { flags, .. } => Some(flags),
+            Self::Entries { .. } => None,
         }
     }
 
     /// Items in it.
     pub fn count(&self) -> u64 {
         match *self {
-            Segment::Single { .. } => 1,
-            Segment::Group { count, .. } | Segment::Entries { count, .. } => count,
+            Self::Single { .. } => 1,
+            Self::Group { count, .. } | Self::Entries { count, .. } => count,
         }
     }
 
     /// The ordinals it spans.
     pub fn ordinals(&self) -> Range<u64> {
         match *self {
-            Segment::Single { ordinal, .. } => ordinal..ordinal + 1,
-            Segment::Group { first, past, .. } | Segment::Entries { first, past, .. } => first..past,
+            Self::Single { ordinal, .. } => ordinal..ordinal + 1,
+            Self::Group { first, past, .. } | Self::Entries { first, past, .. } => first..past,
         }
     }
 }
@@ -183,12 +183,12 @@ struct Small {
 }
 
 impl Small {
-    fn join(a: Small, b: Small) -> Small {
+    fn join(a: Self, b: Self) -> Self {
         let unknown = a.unknown || b.unknown;
         match (a.count, b.count) {
-            (0, _) => Small { unknown, ..b },
-            (_, 0) => Small { unknown, ..a },
-            _ => Small {
+            (0, _) => Self { unknown, ..b },
+            (_, 0) => Self { unknown, ..a },
+            _ => Self {
                 first: a.first,
                 last: b.last,
                 latest_end: a.latest_end.max(b.latest_end),
@@ -229,8 +229,8 @@ struct Tier {
 }
 
 impl Tier {
-    fn new(lo: u32, top: u32) -> Tier {
-        Tier {
+    fn new(lo: u32, top: u32) -> Self {
+        Self {
             lo,
             top,
             first: u64::MAX,
@@ -277,8 +277,8 @@ struct LeafTree {
 }
 
 impl LeafTree {
-    fn new() -> LeafTree {
-        LeafTree {
+    fn new() -> Self {
+        Self {
             base: u64::MAX,
             refused: Vec::new(),
             open: 0..0,

@@ -58,7 +58,7 @@ impl Hold {
 impl Clone for Hold {
     fn clone(&self) -> Self {
         *self.holds.lock().counts.entry(self.run).or_insert(0) += 1;
-        Hold { holds: Arc::clone(&self.holds), run: self.run }
+        Self { holds: Arc::clone(&self.holds), run: self.run }
     }
 }
 
@@ -71,7 +71,7 @@ impl Drop for Hold {
 impl Holds {
     /// The holds of the store whose lock is `lock`.
     pub fn new(root: &Path, lock: &StoreLock) -> Arc<Self> {
-        Arc::new(Holds {
+        Arc::new(Self {
             root: root.to_path_buf(),
             table: Mutex::default(),
             lost: Arc::clone(&lock.lost),
@@ -151,7 +151,7 @@ impl StoreLock {
             .open(&path)
             .map_err(io("opening the store lock", &path))?;
         file.lock_shared().map_err(io("locking the store", &path))?;
-        Ok(StoreLock { root: root.to_path_buf(), file, lost: Arc::default() })
+        Ok(Self { root: root.to_path_buf(), file, lost: Arc::default() })
     }
 
     /// Run `f` with the root to this opener alone: the gc lock taken, the store lock exclusive. Refused without

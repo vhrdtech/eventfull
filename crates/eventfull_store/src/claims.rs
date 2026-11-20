@@ -37,14 +37,14 @@ pub enum Claim {
 }
 
 impl Claim {
-    fn of(runs: BTreeSet<RunId>) -> Claim {
+    fn of(runs: BTreeSet<RunId>) -> Self {
         let mut runs = runs.into_iter();
         match (runs.next(), runs.next()) {
-            (None, _) => Claim::None,
-            (Some(one), None) => Claim::Run(one),
+            (None, _) => Self::None,
+            (Some(one), None) => Self::Run(one),
             (Some(a), Some(b)) => {
                 let count = runs.len().saturating_add(2);
-                Claim::Ambiguous {
+                Self::Ambiguous {
                     claimants: [a, b].into_iter().chain(runs).take(CLAIMANTS_LISTED_MAX).collect(),
                     count,
                 }

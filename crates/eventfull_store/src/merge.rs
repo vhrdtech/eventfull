@@ -178,12 +178,12 @@ pub(crate) enum Loaded {
 impl core::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Loaded::Items { items, open, .. } => f
+            Self::Items { items, open, .. } => f
                 .debug_struct("Items")
                 .field("items", &items.len())
                 .field("open", &open.is_some())
                 .finish_non_exhaustive(),
-            Loaded::Damaged { spans, damage } => f.debug_struct("Damaged").field("spans", spans).field("damage", damage).finish(),
+            Self::Damaged { spans, damage } => f.debug_struct("Damaged").field("spans", spans).field("damage", damage).finish(),
         }
     }
 }
@@ -276,7 +276,7 @@ struct Parked {
 impl Parked {
     /// The bytes it holds: itself and what `again` captured.
     fn bytes(&self) -> usize {
-        core::mem::size_of::<Parked>() + core::mem::size_of_val(&*self.again.again) + core::mem::size_of_val(&*self.again.readable)
+        core::mem::size_of::<Self>() + core::mem::size_of_val(&*self.again.again) + core::mem::size_of_val(&*self.again.readable)
     }
 }
 
@@ -317,7 +317,7 @@ impl<S: PartStream> Engine<S> {
                 waiting.push(Reverse((f, i)));
             }
         }
-        Engine {
+        Self {
             streams,
             waiting,
             loaded: BinaryHeap::new(),

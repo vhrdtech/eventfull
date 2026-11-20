@@ -261,7 +261,7 @@ struct Stated {
 
 impl<S: ww_tape::ByteSource + ?Sized> Default for SourceProofs<S> {
     fn default() -> Self {
-        SourceProofs {
+        Self {
             verified: BTreeMap::new(),
             tapes: BTreeMap::new(),
             units: BTreeMap::new(),

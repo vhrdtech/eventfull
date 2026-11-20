@@ -22,7 +22,7 @@ pub struct Round {
 
 impl Round {
     /// Zero.
-    pub const ZERO: Round = Round { mantissa: 0, exp10: 0 };
+    pub const ZERO: Self = Self { mantissa: 0, exp10: 0 };
 
     /// The nearest `f64`.
     pub fn value(self) -> f64 {
@@ -64,8 +64,8 @@ impl Round {
     }
 
     /// The negation.
-    pub fn negated(self) -> Round {
-        Round { mantissa: -self.mantissa, exp10: self.exp10 }
+    pub fn negated(self) -> Self {
+        Self { mantissa: -self.mantissa, exp10: self.exp10 }
     }
 }
 
@@ -104,7 +104,7 @@ pub struct ValueRange {
 
 impl ValueRange {
     /// From -1 to 1: the range of data that says nothing of its own.
-    pub const UNIT: ValueRange = ValueRange {
+    pub const UNIT: Self = Self {
         lo: Round { mantissa: -1, exp10: 0 },
         hi: Round { mantissa: 1, exp10: 0 },
     };
@@ -113,41 +113,41 @@ impl ValueRange {
     /// data on one side starts at zero when it lies nearer zero than its own span, else both bounds are multiples
     /// of a round step of about half the span. Data without a span or not finite gets [Self::UNIT] or a range
     /// around its one value.
-    pub fn around(min: f64, max: f64) -> ValueRange {
+    pub fn around(min: f64, max: f64) -> Self {
         if !(min.is_finite() && max.is_finite()) || min > max {
-            return ValueRange::UNIT;
+            return Self::UNIT;
         }
         if min == max {
             return match round_up(min.abs()) {
-                Some(r) => ValueRange { lo: r.negated(), hi: r },
-                None => ValueRange::UNIT,
+                Some(r) => Self { lo: r.negated(), hi: r },
+                None => Self::UNIT,
             };
         }
         if min < 0.0 && max > 0.0 {
             return match (round_up(-min), round_up(max)) {
-                (Some(lo), Some(hi)) => ValueRange { lo: lo.negated(), hi },
-                _ => ValueRange::UNIT,
+                (Some(lo), Some(hi)) => Self { lo: lo.negated(), hi },
+                _ => Self::UNIT,
             };
         }
         let span = max - min;
         let (near, far) = if max <= 0.0 { (-max, -min) } else { (min, max) };
         let r = if near <= span {
-            round_up(far).map(|hi| ValueRange { lo: Round::ZERO, hi })
+            round_up(far).map(|hi| Self { lo: Round::ZERO, hi })
         } else {
             round_up_of(span / 2.0, &STEP_TENTHS).and_then(|step| {
                 let s = step.value();
                 #[expect(clippy::cast_possible_truncation, reason = "steps within a finite range")]
                 let (a, b) = ((near / s).floor() as i64, (far / s).ceil() as i64);
-                Some(ValueRange {
+                Some(Self {
                     lo: Round { mantissa: a.checked_mul(step.mantissa)?, exp10: step.exp10 },
                     hi: Round { mantissa: b.checked_mul(step.mantissa)?, exp10: step.exp10 },
                 })
             })
         };
         match (r, max <= 0.0) {
-            (Some(r), true) => ValueRange { lo: r.hi.negated(), hi: r.lo.negated() },
+            (Some(r), true) => Self { lo: r.hi.negated(), hi: r.lo.negated() },
             (Some(r), false) => r,
-            (None, _) => ValueRange::UNIT,
+            (None, _) => Self::UNIT,
         }
     }
 
@@ -195,13 +195,13 @@ pub struct ValueMap {
 impl ValueMap {
     /// The map of `range` over a lane from `across0` to `across1`, `pad` points clear of each edge: higher values
     /// up a horizontal row, to the right in a vertical one.
-    pub fn new(range: ValueRange, (across0, across1): (f64, f64), pad: f64, o: Orientation) -> ValueMap {
+    pub fn new(range: ValueRange, (across0, across1): (f64, f64), pad: f64, o: Orientation) -> Self {
         let (a, b) = (across0 + pad, (across1 - pad).max(across0 + pad));
         let (across_lo, across_hi) = match o {
             Orientation::Horizontal => (b, a),
             Orientation::Vertical => (a, b),
         };
-        ValueMap {
+        Self {
             range,
             lo: range.lo.value(),
             hi: range.hi.value(),

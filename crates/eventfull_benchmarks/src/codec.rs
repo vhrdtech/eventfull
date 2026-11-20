@@ -40,7 +40,7 @@ pub(crate) struct Raw(Vec<i64>);
 impl Codec for Raw {
     const NAME: &'static str = "raw-i64";
     fn encode(v: &[i64]) -> Self {
-        Raw(v.to_vec())
+        Self(v.to_vec())
     }
     fn len(&self) -> usize {
         self.0.len()
@@ -95,7 +95,7 @@ impl Codec for Fixed {
         } else {
             Offs::U64(it.collect())
         };
-        Fixed { base, max, offs }
+        Self { base, max, offs }
     }
     fn len(&self) -> usize {
         match &self.offs {
@@ -195,7 +195,7 @@ impl<const B: usize, const MODE: u8> Lin<B, MODE> {
     };
 
     fn encode_any(v: &[i64]) -> Self {
-        let mut s = Lin {
+        let mut s = Self {
             n: v.len(),
             implicit: None,
             first: vec![],
@@ -439,7 +439,7 @@ impl<const ORDER: usize> DeltaBp<ORDER> {
 impl<const ORDER: usize> Codec for DeltaBp<ORDER> {
     const NAME: &'static str = if ORDER == 1 { "delta-bp128" } else { "dod-bp128" };
     fn encode(v: &[i64]) -> Self {
-        let mut s = DeltaBp {
+        let mut s = Self {
             n: v.len(),
             first: vec![],
             d0: vec![],
@@ -579,7 +579,7 @@ impl<const ORDER: usize> Varint<ORDER> {
 impl<const ORDER: usize> Codec for Varint<ORDER> {
     const NAME: &'static str = if ORDER == 1 { "delta-varint+skip" } else { "dod-varint+skip" };
     fn encode(v: &[i64]) -> Self {
-        let mut s = Varint {
+        let mut s = Self {
             n: v.len(),
             data: vec![],
             skip_x: vec![],
@@ -741,7 +741,7 @@ impl Codec for EliasFano {
         // terminating zeros so select0 always finds one
         let last = high.len() - 1;
         high[last] = 0;
-        EliasFano { n, base, max, l, low, high, sel1, sel0 }
+        Self { n, base, max, l, low, high, sel1, sel0 }
     }
     fn len(&self) -> usize {
         self.n
@@ -820,7 +820,7 @@ pub(crate) struct Durations {
 
 impl Durations {
     pub(crate) fn encode(d: &[i64]) -> Self {
-        let mut s = Durations { min: vec![], width: vec![], off: vec![], data: vec![] };
+        let mut s = Self { min: vec![], width: vec![], off: vec![], data: vec![] };
         for blk in d.chunks(128) {
             let lo = *blk.iter().min().expect("non-empty");
             let hi = *blk.iter().max().expect("non-empty");

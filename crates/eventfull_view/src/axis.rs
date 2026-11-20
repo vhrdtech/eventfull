@@ -38,8 +38,8 @@ pub struct FoldOptions {
 }
 
 impl Default for FoldOptions {
-    fn default() -> FoldOptions {
-        FoldOptions {
+    fn default() -> Self {
+        Self {
             along_px: FOLD_ALONG_PX,
             min_px: FOLD_MIN_PX,
             ramp_px: FOLD_RAMP_PX,
@@ -196,8 +196,8 @@ fn foldable(clock: &Clock, window: &Window, per_s: f64, min_px: f64, idle: &Span
 impl TimeAxis {
     /// The axis showing `window` of `clock` over `vp`, idle stretches folded as [FoldOptions::default] says. Refused
     /// for a clock whose exact unit passes `i128`.
-    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<TimeAxis, WindowError> {
-        TimeAxis::with_folds(clock, window, vp, idle, mode, &FoldOptions::default())
+    pub fn new(clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<Self, WindowError> {
+        Self::with_folds(clock, window, vp, idle, mode, &FoldOptions::default())
     }
 
     /// The axis showing `window` of `clock` over `vp`. In [IdleMode::Folded], each `idle` stretch true time draws
@@ -218,11 +218,11 @@ impl TimeAxis {
         idle: &Spans,
         mode: IdleMode,
         o: &FoldOptions,
-    ) -> Result<TimeAxis, WindowError> {
+    ) -> Result<Self, WindowError> {
         let anchor = window.anchor();
         let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
         let (t0, t1, len) = (window.start_s(), window.end_s(), vp.len_px());
-        let mut axis = TimeAxis {
+        let mut axis = Self {
             anchor,
             grid,
             anchor_at: grid.tick(anchor.tick),

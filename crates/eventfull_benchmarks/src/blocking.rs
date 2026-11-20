@@ -64,7 +64,7 @@ impl Tail {
         let at = |q: f64| ns.get(((ns.len() as f64 * q) as usize).min(ns.len().saturating_sub(1))).copied().unwrap_or(0);
         let over = |t: u64| ns.len() - ns.partition_point(|&x| x <= t);
         let from = ns.partition_point(|&x| x <= 10_000);
-        Tail {
+        Self {
             n: ns.len(),
             p50: at(0.5),
             p99: at(0.99),

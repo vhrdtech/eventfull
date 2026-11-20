@@ -33,8 +33,8 @@ struct Lane {
 }
 
 impl Lane {
-    fn of(track: u64, w: Workload) -> Lane {
-        Lane {
+    fn of(track: u64, w: Workload) -> Self {
+        Self {
             track: TrackId(track),
             name: w.name,
             starts: w.starts,
@@ -96,7 +96,7 @@ fn ns_clock() -> Clock {
 const RUN: RunId = RunId { record: [0x67; 16], nonce: 0 };
 
 impl ViewModelPage {
-    fn new() -> ViewModelPage {
+    fn new() -> Self {
         let lanes = [
             Lane::of(1, eventfull_datagen::bursty_spans(3000, 7)),
             Lane::of(2, eventfull_datagen::periodic_jitter(400, 11, 40_000_000, 4_000_000)),
@@ -114,7 +114,7 @@ impl ViewModelPage {
         for s in &mut strips {
             s.view.link(&ctx).expect("the context counts the views' clock");
         }
-        ViewModelPage { ctx, strips, lanes }
+        Self { ctx, strips, lanes }
     }
 }
 

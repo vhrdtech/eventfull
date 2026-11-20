@@ -49,7 +49,7 @@ pub enum BlockWriteError {
 
 impl From<ww_tape::BlockStartError> for StoreError {
     fn from(e: ww_tape::BlockStartError) -> Self {
-        StoreError::BlockWrite(BlockWriteError::Start(e))
+        Self::BlockWrite(BlockWriteError::Start(e))
     }
 }
 
@@ -90,7 +90,7 @@ pub enum CodecError {
 
 impl From<CodecError> for StoreError {
     fn from(e: CodecError) -> Self {
-        StoreError::Codec(e)
+        Self::Codec(e)
     }
 }
 
@@ -248,17 +248,17 @@ pub enum RunRefused {
 impl RunRefused {
     /// The refusal of run `run` for a chain that `refused` refuses as a whole: a format or layout this build doesn't
     /// read.
-    pub(crate) fn of_chain(run: RunId, refused: Refused) -> Option<RunRefused> {
+    pub(crate) fn of_chain(run: RunId, refused: Refused) -> Option<Self> {
         match refused {
-            Refused::OtherFormat { version } => Some(RunRefused::OtherFormat { run, version }),
-            Refused::OtherLayout { error } => Some(RunRefused::OtherLayout { run, error }),
+            Refused::OtherFormat { version } => Some(Self::OtherFormat { run, version }),
+            Refused::OtherLayout { error } => Some(Self::OtherLayout { run, error }),
             _ => None,
         }
     }
 
     /// Whether the run's files are of a format or layout this build doesn't read: its data is there, never a hole.
     pub(crate) fn is_other_format(&self) -> bool {
-        matches!(self, RunRefused::OtherFormat { .. } | RunRefused::OtherLayout { .. })
+        matches!(self, Self::OtherFormat { .. } | Self::OtherLayout { .. })
     }
 }
 
@@ -306,21 +306,21 @@ pub enum Neighbour {
 impl core::fmt::Display for StoreError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            StoreError::Io { what, path, error } => write!(f, "{what} {}: {error}", path.display()),
-            StoreError::Write(e) => write!(f, "writing a tape piece: {e}"),
-            StoreError::Read(e) => write!(f, "reading a tape piece: {e}"),
-            StoreError::Block(e) => write!(f, "reading a block: {e:?}"),
-            StoreError::Describe(e) => write!(f, "describe set: {e}"),
-            StoreError::Encode(e) => write!(f, "encoding or decoding a record: {e:?}"),
-            StoreError::Codec(e) => write!(f, "codec: {e:?}"),
-            StoreError::Clock(e) => write!(f, "clock: {e}"),
-            StoreError::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
-            StoreError::Refused(r) => write!(f, "refused: {r:?}"),
-            StoreError::Runs(RunRefused::InUse) => {
+            Self::Io { what, path, error } => write!(f, "{what} {}: {error}", path.display()),
+            Self::Write(e) => write!(f, "writing a tape piece: {e}"),
+            Self::Read(e) => write!(f, "reading a tape piece: {e}"),
+            Self::Block(e) => write!(f, "reading a block: {e:?}"),
+            Self::Describe(e) => write!(f, "describe set: {e}"),
+            Self::Encode(e) => write!(f, "encoding or decoding a record: {e:?}"),
+            Self::Codec(e) => write!(f, "codec: {e:?}"),
+            Self::Clock(e) => write!(f, "clock: {e}"),
+            Self::BlockWrite(e) => write!(f, "writing a record block: {e:?}"),
+            Self::Refused(r) => write!(f, "refused: {r:?}"),
+            Self::Runs(RunRefused::InUse) => {
                 write!(f, "refused: the run root is in use by another opener; gc needs it to itself")
             }
-            StoreError::Runs(r) => write!(f, "refused: {r:?}"),
-            StoreError::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
+            Self::Runs(r) => write!(f, "refused: {r:?}"),
+            Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
         }
     }
 }
@@ -328,10 +328,10 @@ impl core::fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            StoreError::Io { error, .. } => Some(error),
-            StoreError::Write(e) => Some(e),
-            StoreError::Read(e) => Some(e.as_ref()),
-            StoreError::Clock(e) => Some(e),
+            Self::Io { error, .. } => Some(error),
+            Self::Write(e) => Some(e),
+            Self::Read(e) => Some(e.as_ref()),
+            Self::Clock(e) => Some(e),
             _ => None,
         }
     }
@@ -339,7 +339,7 @@ impl std::error::Error for StoreError {
 
 impl From<ww_tape::WriteError<ww_tape_fs::FsError>> for StoreError {
     fn from(e: ww_tape::WriteError<ww_tape_fs::FsError>) -> Self {
-        StoreError::Write(e)
+        Self::Write(e)
     }
 }
 

@@ -144,7 +144,7 @@ pub struct ChunkList {
 impl ChunkList {
     /// An empty list, its chunks' verdicts in `verdicts`.
     pub(crate) fn new(verdicts: Arc<TrackVerdicts>) -> Self {
-        ChunkList {
+        Self {
             segments: Vec::new(),
             disordered: false,
             first: None,
@@ -373,10 +373,10 @@ impl OpenChunk {
     }
 
     /// A copy of the first `n` items.
-    pub(crate) fn front(&self, n: usize) -> OpenChunk {
+    pub(crate) fn front(&self, n: usize) -> Self {
         let lengths = self.lengths.get(..n).expect("n is within the items").to_vec();
         let bytes: usize = lengths.iter().map(|l| *l as usize).sum();
-        OpenChunk {
+        Self {
             starts: self.starts.get(..n).expect("n is within the items").to_vec(),
             ends: self.ends.get(..n).expect("n is within the items").to_vec(),
             flags: self.flags.get(..n).expect("n is within the items").to_vec(),
@@ -403,7 +403,7 @@ impl OpenChunk {
     }
 
     /// Append the items of `other` from its item `from` on: O(items appended).
-    fn extend_from(&mut self, other: &OpenChunk, from: usize) {
+    fn extend_from(&mut self, other: &Self, from: usize) {
         let lengths = other.lengths.get(from..).unwrap_or_default();
         let bytes: usize = lengths.iter().map(|l| *l as usize).sum();
         self.starts.extend_from_slice(other.starts.get(from..).unwrap_or_default());
@@ -528,7 +528,7 @@ const NOT_LOGGED: u64 = u64::MAX;
 impl TrackState {
     /// A track with no item yet, its sealed chunks listed in `sealed`.
     fn new(sealed: ChunkList) -> Self {
-        TrackState {
+        Self {
             sealed,
             open: OpenChunk::default(),
             copies: [None, None],
@@ -1046,7 +1046,7 @@ impl TrackSnapshot {
         version: u64,
         (tail_damage, tail_damage_places): (Vec<Damage>, u64),
     ) -> Self {
-        TrackSnapshot {
+        Self {
             id,
             number,
             clock,
@@ -1189,7 +1189,7 @@ pub struct RunSnapshot {
     /// Events tracks by id.
     pub tracks: BTreeMap<TrackId, TrackSnapshot>,
     /// The run late items of this one went to, while it is written.
-    pub backfill: Option<Box<RunSnapshot>>,
+    pub backfill: Option<Box<Self>>,
 }
 
 /// A run being written, as its readers in the writer's process see it.
@@ -1199,7 +1199,7 @@ pub struct LiveRun {
     /// Where its chunks' verdicts are kept
     verdicts: Arc<VerdictTable>,
     tracks: Mutex<BTreeMap<TrackId, Arc<LiveTrack>>>,
-    backfill: Mutex<Option<Arc<LiveRun>>>,
+    backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
     /// The run's live log is written up to this sequence number of its records
     log_written: Arc<AtomicU64>,
@@ -1210,7 +1210,7 @@ pub struct LiveRun {
 impl LiveRun {
     /// Run `run`, its chunks' verdicts kept in `verdicts`.
     pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>) -> Arc<Self> {
-        Arc::new(LiveRun {
+        Arc::new(Self {
             run,
             verdicts,
             tracks: Mutex::default(),
@@ -1281,7 +1281,7 @@ impl LiveRun {
     }
 
     /// `b` takes this run's late items from now on; the store this run is written in journals its start.
-    pub(crate) fn set_backfill(&self, b: Arc<LiveRun>) -> Result<(), StoreError> {
+    pub(crate) fn set_backfill(&self, b: Arc<Self>) -> Result<(), StoreError> {
         if let Some(a) = self.notify.attached() {
             a.registry.backfill_started(b.run, self.run)?;
             b.attach(a.clone());
@@ -1322,7 +1322,7 @@ impl LiveRun {
     }
 
     /// The run late items of this one go to, once there is one.
-    pub(crate) fn backfill(&self) -> Option<Arc<LiveRun>> {
+    pub(crate) fn backfill(&self) -> Option<Arc<Self>> {
         self.backfill.lock().expect("no panic holds the backfill").clone()
     }
 
@@ -1436,7 +1436,7 @@ impl CacheInner {
 impl ChunkCache {
     /// A cache of at most `budget_bytes` of chunk bytes, its pieces opened through `files`.
     pub fn new(budget_bytes: usize, files: Arc<OpenFiles>) -> Arc<Self> {
-        Arc::new(ChunkCache {
+        Arc::new(Self {
             budget_bytes,
             files,
             inner: Mutex::default(),

@@ -93,7 +93,7 @@ impl RunFollower {
 
     /// [Self::new], its chunks' verdicts kept in `verdicts`.
     pub(crate) fn new_in(dir: &RunDir, files: Arc<OpenFiles>, verdicts: Arc<VerdictTable>) -> Self {
-        RunFollower {
+        Self {
             run: dir.id(),
             verdicts,
             dir: dir.events(),
@@ -444,7 +444,7 @@ impl Watcher {
             }
         }
         let mut seen = Vec::new();
-        let Watcher { followers, settled, failed } = self;
+        let Self { followers, settled, failed } = self;
         followers.retain(|id, f| {
             if skip.contains(id) {
                 return false;

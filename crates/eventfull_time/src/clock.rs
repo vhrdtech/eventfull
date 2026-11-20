@@ -59,8 +59,8 @@ pub enum ClockError {
 impl fmt::Display for ClockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ClockError::RateNotRational => f.write_str("clock rate is not a fraction of two u64"),
-            ClockError::ResolutionUnderTick => f.write_str("clock resolution is under one tick"),
+            Self::RateNotRational => f.write_str("clock rate is not a fraction of two u64"),
+            Self::ResolutionUnderTick => f.write_str("clock resolution is under one tick"),
         }
     }
 }
@@ -84,22 +84,22 @@ pub struct Clock {
 
 impl Clock {
     /// A clock, refused where the rate is not a fraction of two `u64`s or the resolution is under one tick.
-    pub fn new(key: ClockKey, origin: ClockOrigin, rate: Rate, resolution: Resolution, label: String) -> Result<Clock, ClockError> {
+    pub fn new(key: ClockKey, origin: ClockOrigin, rate: Rate, resolution: Resolution, label: String) -> Result<Self, ClockError> {
         let per_second = rate.to_ratio64().ok_or(ClockError::RateNotRational)?;
         if !resolution_ok(rate.magnitude(), resolution.magnitude()) {
             return Err(ClockError::ResolutionUnderTick);
         }
-        Ok(Clock { key, origin, rate, resolution, per_second, label })
+        Ok(Self { key, origin, rate, resolution, per_second, label })
     }
 
     /// A clock whose resolution is one tick.
-    pub fn with_tick_resolution(key: ClockKey, origin: ClockOrigin, rate: Rate, label: String) -> Result<Clock, ClockError> {
+    pub fn with_tick_resolution(key: ClockKey, origin: ClockOrigin, rate: Rate, label: String) -> Result<Self, ClockError> {
         #[expect(
             clippy::map_err_ignore,
             reason = "a positive magnitude's reciprocal fails only past the exponent range: a rate with a part past u64"
         )]
         let resolution = Resolution::new(rate.magnitude().checked_recip().map_err(|_| ClockError::RateNotRational)?);
-        Clock::new(key, origin, rate, resolution, label)
+        Self::new(key, origin, rate, resolution, label)
     }
 
     /// Stable identity.

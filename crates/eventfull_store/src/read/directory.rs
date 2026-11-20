@@ -54,7 +54,7 @@ pub(crate) struct Place {
 
 impl From<Damage> for Place {
     fn from(d: Damage) -> Self {
-        Place { source: d.source, offset: d.offset, len: d.len }
+        Self { source: d.source, offset: d.offset, len: d.len }
     }
 }
 
@@ -90,7 +90,7 @@ struct Segmented<T> {
 
 impl<T> Default for Segmented<T> {
     fn default() -> Self {
-        Segmented { segments: Vec::new(), len: 0 }
+        Self { segments: Vec::new(), len: 0 }
     }
 }
 
@@ -191,7 +191,7 @@ pub(crate) struct Directory {
 impl Directory {
     /// An empty directory, its chunks' verdicts in `verdicts`.
     pub(crate) fn new(verdicts: Arc<TrackVerdicts>) -> Self {
-        Directory {
+        Self {
             entries: Segmented::default(),
             given: Segmented::default(),
             held: Segmented::default(),
@@ -215,7 +215,7 @@ impl Directory {
     /// take, the nodes added by [Self::with_nodes] for summaries.
     pub(crate) fn build(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
         let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
-        let mut d = Directory::new(verdicts);
+        let mut d = Self::new(verdicts);
         for (e, c) in entries.into_iter().zip(cells) {
             d.push_at(e, c, None);
         }
@@ -226,7 +226,7 @@ impl Directory {
     /// fail it, the series timeline refuses them.
     pub(crate) fn build_series(verdicts: Arc<TrackVerdicts>, entries: Vec<Entry>) -> Self {
         let cells = verdicts.cells_of(entries.iter().map(|e| e.first_item));
-        let mut d = Directory::new(verdicts);
+        let mut d = Self::new(verdicts);
         d.ticks_ordered = false;
         for (e, c) in entries.into_iter().zip(cells) {
             d.push_at(e, c, None);

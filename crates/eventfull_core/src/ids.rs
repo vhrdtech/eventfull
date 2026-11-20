@@ -45,13 +45,13 @@ impl TrackIdentity<'_> {
 #[cfg(feature = "std")]
 impl TrackIdentityOwned {
     /// An identity with its dimensions sorted by name; `None` when a name repeats.
-    pub fn new(key: u64, dimensions: impl IntoIterator<Item = (String, String)>) -> Option<TrackIdentityOwned> {
+    pub fn new(key: u64, dimensions: impl IntoIterator<Item = (String, String)>) -> Option<Self> {
         let mut dimensions: Vec<DimensionOwned> = dimensions.into_iter().map(|(name, value)| DimensionOwned { name, value }).collect();
         dimensions.sort_by(|a, b| a.name.cmp(&b.name));
         if dimensions.windows(2).any(|w| w.first().map(|d| &d.name) == w.get(1).map(|d| &d.name)) {
             return None;
         }
-        Some(TrackIdentityOwned { key, dimensions })
+        Some(Self { key, dimensions })
     }
 
     /// The id of this identity.
@@ -101,13 +101,13 @@ impl RunId {
     }
 
     /// The id a tape piece names, None when its last 8 bytes are not zeros: not a run of this layout.
-    pub fn from_tape(id: &ww_tape::OwnerId) -> Option<RunId> {
+    pub fn from_tape(id: &ww_tape::OwnerId) -> Option<Self> {
         let (record, rest) = id.0.split_at(16);
         let (nonce, zeros) = rest.split_at(8);
         if zeros.iter().any(|b| *b != 0) {
             return None;
         }
-        Some(RunId {
+        Some(Self {
             record: record.try_into().ok()?,
             nonce: u64::from_le_bytes(nonce.try_into().ok()?),
         })
@@ -116,7 +116,7 @@ impl RunId {
 
 impl From<ww_tape::ContentHash> for ContentHash {
     fn from(h: ww_tape::ContentHash) -> Self {
-        ContentHash(h.0)
+        Self(h.0)
     }
 }
 

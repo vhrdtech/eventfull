@@ -41,8 +41,8 @@ impl Affine {
 
 impl AxisAnchor {
     /// Axis 0 at `tick` of `clock`.
-    pub fn new(clock: ClockKey, tick: Tick) -> AxisAnchor {
-        AxisAnchor { clock, tick }
+    pub fn new(clock: ClockKey, tick: Tick) -> Self {
+        Self { clock, tick }
     }
 
     /// Seconds from the anchor to `t` of the reference clock `clock`; `None` for another clock than the anchor's.
@@ -89,11 +89,11 @@ impl AxisAnchor {
 
     /// The anchor to draw `visible` with: this one, or the start of `visible` when this one is more than
     /// [ANCHOR_DISTANCE_SPANS_MAX] visible spans away, so f64 offsets keep their precision at any zoom.
-    pub fn rebased(&self, visible: TickSpan) -> AxisAnchor {
+    pub fn rebased(&self, visible: TickSpan) -> Self {
         let span = (i128::from(visible.end().0) - i128::from(visible.start().0)).max(1);
         let distance = (i128::from(visible.start().0) - i128::from(self.tick.0)).abs();
         if distance > span.saturating_mul(ANCHOR_DISTANCE_SPANS_MAX) {
-            AxisAnchor::new(self.clock, visible.start())
+            Self::new(self.clock, visible.start())
         } else {
             *self
         }

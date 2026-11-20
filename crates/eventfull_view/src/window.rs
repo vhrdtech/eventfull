@@ -40,11 +40,11 @@ pub enum SettingsError {
 impl fmt::Display for SettingsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SettingsError::NotFinite => write!(f, "a view setting is not finite"),
-            SettingsError::SpanMin => write!(f, "the shortest span is not above zero"),
-            SettingsError::SpanOrder => write!(f, "the longest span is below the shortest"),
-            SettingsError::ZoomStep => write!(f, "the zoom step is not above 1"),
-            SettingsError::FitMargin => write!(f, "the fit margin is outside 0 to {FIT_MARGIN_MAX}"),
+            Self::NotFinite => write!(f, "a view setting is not finite"),
+            Self::SpanMin => write!(f, "the shortest span is not above zero"),
+            Self::SpanOrder => write!(f, "the longest span is below the shortest"),
+            Self::ZoomStep => write!(f, "the zoom step is not above 1"),
+            Self::FitMargin => write!(f, "the fit margin is outside 0 to {FIT_MARGIN_MAX}"),
         }
     }
 }
@@ -54,7 +54,7 @@ impl core::error::Error for SettingsError {}
 impl ViewSettings {
     /// Spans from `span_min_s` to `span_max_s` seconds, a zoom step of `zoom_step` and a fit margin of `fit_margin`.
     /// No longest span leaves the reference clock's whole `i64` range as the limit.
-    pub fn new(span_min_s: f64, span_max_s: Option<f64>, zoom_step: f64, fit_margin: f64) -> Result<ViewSettings, SettingsError> {
+    pub fn new(span_min_s: f64, span_max_s: Option<f64>, zoom_step: f64, fit_margin: f64) -> Result<Self, SettingsError> {
         let max = span_max_s.unwrap_or(f64::MAX);
         if ![span_min_s, max, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
             return Err(SettingsError::NotFinite);
@@ -71,7 +71,7 @@ impl ViewSettings {
         if !(0.0..FIT_MARGIN_MAX).contains(&fit_margin) {
             return Err(SettingsError::FitMargin);
         }
-        Ok(ViewSettings { span_min_s, span_max_s, zoom_step, fit_margin })
+        Ok(Self { span_min_s, span_max_s, zoom_step, fit_margin })
     }
 
     /// The shortest visible span, in seconds.
@@ -96,8 +96,8 @@ impl ViewSettings {
 }
 
 impl Default for ViewSettings {
-    fn default() -> ViewSettings {
-        ViewSettings {
+    fn default() -> Self {
+        Self {
             span_min_s: SPAN_MIN_S_DEFAULT,
             span_max_s: None,
             zoom_step: ZOOM_STEP_DEFAULT,
@@ -115,8 +115,8 @@ pub struct Viewport {
 
 impl Viewport {
     /// A viewport `len_px` long; `None` unless finite and above zero.
-    pub fn new(len_px: f64) -> Option<Viewport> {
-        (len_px.is_finite() && len_px > 0.0).then_some(Viewport { len_px })
+    pub fn new(len_px: f64) -> Option<Self> {
+        (len_px.is_finite() && len_px > 0.0).then_some(Self { len_px })
     }
 
     /// The length along the time axis in points.
@@ -152,13 +152,13 @@ pub enum WindowError {
 impl fmt::Display for WindowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WindowError::NotFinite => write!(f, "a window value is not finite"),
-            WindowError::NotPositive => write!(f, "a span or zoom factor is not above zero"),
-            WindowError::ClockMismatch { expected, got } => write!(f, "clock {} where the view counts clock {}", got.0, expected.0),
-            WindowError::Overflow => write!(f, "a tick past i64"),
-            WindowError::Unresolved => write!(f, "a span too short to tell its end from its start this far from the anchor"),
-            WindowError::SpanMinPastClock => write!(f, "the shortest span is longer than the clock's whole range"),
-            WindowError::NoReference => write!(f, "a saved window without its reference clock"),
+            Self::NotFinite => write!(f, "a window value is not finite"),
+            Self::NotPositive => write!(f, "a span or zoom factor is not above zero"),
+            Self::ClockMismatch { expected, got } => write!(f, "clock {} where the view counts clock {}", got.0, expected.0),
+            Self::Overflow => write!(f, "a tick past i64"),
+            Self::Unresolved => write!(f, "a span too short to tell its end from its start this far from the anchor"),
+            Self::SpanMinPastClock => write!(f, "the shortest span is longer than the clock's whole range"),
+            Self::NoReference => write!(f, "a saved window without its reference clock"),
         }
     }
 }
@@ -178,7 +178,7 @@ pub struct Window {
 
 impl Window {
     /// The window from `start_s` for `span_s` seconds after `anchor`.
-    pub fn new(anchor: AxisAnchor, start_s: f64, span_s: f64) -> Result<Window, WindowError> {
+    pub fn new(anchor: AxisAnchor, start_s: f64, span_s: f64) -> Result<Self, WindowError> {
         if !start_s.is_finite() || !span_s.is_finite() || !(start_s + span_s).is_finite() {
             return Err(WindowError::NotFinite);
         }
@@ -188,14 +188,14 @@ impl Window {
         if start_s + span_s <= start_s {
             return Err(WindowError::Unresolved);
         }
-        Ok(Window { anchor, start_s, span_s })
+        Ok(Self { anchor, start_s, span_s })
     }
 
     /// The window showing exactly `span` of `clock`, anchored at its start; an instant is refused.
-    pub fn of_ticks(clock: &Clock, span: TickSpan) -> Result<Window, WindowError> {
+    pub fn of_ticks(clock: &Clock, span: TickSpan) -> Result<Self, WindowError> {
         let anchor = AxisAnchor::new(clock.key(), span.start());
         let end = anchor.seconds(clock, span.end()).ok_or(WindowError::Overflow)?;
-        Window::new(anchor, 0.0, end)
+        Self::new(anchor, 0.0, end)
     }
 
     /// The anchor offsets count from.
@@ -267,53 +267,53 @@ impl Window {
     }
 
     /// The same window with the anchor moved to its start when it sits too far away for f64 offsets.
-    pub fn rebased(&self, clock: &Clock) -> Result<Window, WindowError> {
+    pub fn rebased(&self, clock: &Clock) -> Result<Self, WindowError> {
         let anchor = self.anchor.rebased(self.visible(clock)?);
         if anchor == self.anchor {
             return Ok(*self);
         }
         let moved = self.anchor.seconds(clock, anchor.tick).ok_or(WindowError::Overflow)?;
-        Window::new(anchor, self.start_s - moved, self.span_s)
+        Self::new(anchor, self.start_s - moved, self.span_s)
     }
 
     /// The window moved by `ds` seconds.
-    pub fn panned(&self, ds: f64) -> Result<Window, WindowError> {
-        Window::new(self.anchor, self.start_s + ds, self.span_s)
+    pub fn panned(&self, ds: f64) -> Result<Self, WindowError> {
+        Self::new(self.anchor, self.start_s + ds, self.span_s)
     }
 
     /// The window scaled by `1 / factor` about `about_s`, which stays where it is on screen.
-    pub fn zoomed(&self, about_s: f64, factor: f64) -> Result<Window, WindowError> {
+    pub fn zoomed(&self, about_s: f64, factor: f64) -> Result<Self, WindowError> {
         if !factor.is_finite() || !about_s.is_finite() {
             return Err(WindowError::NotFinite);
         }
         if factor <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        Window::new(self.anchor, about_s - (about_s - self.start_s) / factor, self.span_s / factor)
+        Self::new(self.anchor, about_s - (about_s - self.start_s) / factor, self.span_s / factor)
     }
 
     /// The window with `span_s` about the same middle.
-    pub fn with_span(&self, span_s: f64) -> Result<Window, WindowError> {
-        Window::new(self.anchor, self.center_s() - span_s / 2.0, span_s)
+    pub fn with_span(&self, span_s: f64) -> Result<Self, WindowError> {
+        Self::new(self.anchor, self.center_s() - span_s / 2.0, span_s)
     }
 
     /// The window moved, keeping its span, so it lies between `first_s` and `last_s` seconds from the anchor: when
     /// it is longer, it starts at `first_s`.
-    pub(crate) fn kept_within(&self, first_s: f64, last_s: f64) -> Result<Window, WindowError> {
+    pub(crate) fn kept_within(&self, first_s: f64, last_s: f64) -> Result<Self, WindowError> {
         let start = self.start_s.min(last_s - self.span_s).max(first_s);
         if start == self.start_s {
             return Ok(*self);
         }
-        Window::new(self.anchor, start, self.span_s)
+        Self::new(self.anchor, start, self.span_s)
     }
 
     /// The window centred on `center_s` with the same span.
-    pub fn centred(&self, center_s: f64) -> Result<Window, WindowError> {
-        Window::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
+    pub fn centred(&self, center_s: f64) -> Result<Self, WindowError> {
+        Self::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
     }
 
     /// The window with its span held inside the settings' limits, about its middle.
-    pub(crate) fn limited(&self, span_min_s: f64, span_max_s: f64) -> Result<Window, WindowError> {
+    pub(crate) fn limited(&self, span_min_s: f64, span_max_s: f64) -> Result<Self, WindowError> {
         if span_min_s > span_max_s {
             return Err(WindowError::SpanMinPastClock);
         }
@@ -321,7 +321,7 @@ impl Window {
         if span == self.span_s {
             return Ok(*self);
         }
-        Window::new(self.anchor, self.center_s() - span / 2.0, span)
+        Self::new(self.anchor, self.center_s() - span / 2.0, span)
     }
 
     fn check(&self, clock: &Clock) -> Result<(), WindowError> {

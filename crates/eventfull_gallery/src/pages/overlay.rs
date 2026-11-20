@@ -78,7 +78,7 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(name: &str, caption: String, (data, start_s, span_s): (Data, f64, f64), s: &'static Samples) -> Panel {
+    fn new(name: &str, caption: String, (data, start_s, span_s): (Data, f64, f64), s: &'static Samples) -> Self {
         let clock = match data {
             Data::Events => s.frame2.clock(),
             Data::Series => s.phase.0.clock(),
@@ -88,7 +88,7 @@ impl Panel {
             Data::Events => s.frame2.reads().ok(),
             Data::Series => None,
         };
-        Panel { name: name.to_owned(), caption, data, view, reads, overlay: None }
+        Self { name: name.to_owned(), caption, data, view, reads, overlay: None }
     }
 
     /// "events z1 · 0 s + 120 s · chunks 21 · 83 671 items · ...": the window and the overlay's line of chunks.
@@ -125,7 +125,7 @@ struct OverlayPage {
 }
 
 impl OverlayPage {
-    fn new() -> OverlayPage {
+    fn new() -> Self {
         let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
             let z = frame2_zooms(SEED2);
             let mut out: Vec<Panel> = [0usize, 2, 4]
@@ -150,7 +150,7 @@ impl OverlayPage {
             ));
             out
         });
-        OverlayPage {
+        Self {
             panels,
             layout: LayoutOwned {
                 overlay: OverlaySettings { on: true, ..OverlaySettings::default() },

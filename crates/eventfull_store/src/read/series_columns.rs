@@ -53,7 +53,7 @@ pub struct ColumnStats {
 
 impl ColumnStats {
     /// The statistics of no samples.
-    pub const EMPTY: ColumnStats = ColumnStats {
+    pub const EMPTY: Self = Self {
         samples: 0,
         min: [f64::NAN; 2],
         max: [f64::NAN; 2],

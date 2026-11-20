@@ -80,7 +80,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(pick: Pick) -> Res<Bench> {
+    fn new(pick: Pick) -> Res<Self> {
         let gpu = Gpu::new(pick)?;
         let ctx = egui::Context::default();
         let mut renderer = egui_wgpu::Renderer::new(&gpu.device, device::FORMAT, egui_wgpu::RendererOptions::PREDICTABLE);
@@ -94,7 +94,7 @@ impl Bench {
             }
         };
         let layouts = bind_fonts(&ctx, textures, |p| Layouts::new(p, &theme))??;
-        Ok(Bench { gpu, ctx, renderer, theme, layouts })
+        Ok(Self { gpu, ctx, renderer, theme, layouts })
     }
 
     /// Draws `scene` through `path` into `target` and waits for the GPU.

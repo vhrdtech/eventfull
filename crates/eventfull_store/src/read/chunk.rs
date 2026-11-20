@@ -181,11 +181,11 @@ pub(crate) struct GroupSum {
 
 impl GroupSum {
     /// The sum of `a` and of `b`, whose items follow `a`'s.
-    pub(crate) fn join(a: GroupSum, b: GroupSum) -> GroupSum {
+    pub(crate) fn join(a: Self, b: Self) -> Self {
         match (a.count, b.count) {
             (0, _) => b,
             (_, 0) => a,
-            _ => GroupSum {
+            _ => Self {
                 first: a.first,
                 last: b.last,
                 latest_end: a.latest_end.max(b.latest_end),
@@ -218,14 +218,14 @@ impl ParsedChunk {
             Ok(views(&block))
         })
         .ok()
-        .map(|views| ParsedChunk { views, sums: OnceLock::new() })
+        .map(|views| Self { views, sums: OnceLock::new() })
     }
 
     /// `bytes` as a block that is not a chunk, not checked: for tests of what holds chunks.
     #[cfg(test)]
     pub(crate) fn bare(bytes: Arc<[u8]>) -> Self {
         let views = yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true });
-        ParsedChunk { views, sums: OnceLock::new() }
+        Self { views, sums: OnceLock::new() }
     }
 
     fn views(&self) -> &Views<'_> {
@@ -415,12 +415,12 @@ pub(crate) trait ItemSink {
 
 impl ItemSink for Vec<EventItem> {
     fn reserve(&mut self, items: usize, _payload_bytes: usize) {
-        Vec::reserve(self, items);
+        Self::reserve(self, items);
     }
 
     fn push(&mut self, _place: usize, item: (u64, i64, i64, u32), suspect: bool, payload: &[u8]) {
         let (ordinal, start, end, flags) = item;
-        Vec::push(self, EventItem { ordinal, start, end, flags, payload: payload.to_vec(), suspect });
+        Self::push(self, EventItem { ordinal, start, end, flags, payload: payload.to_vec(), suspect });
     }
 }
 
@@ -454,7 +454,7 @@ pub(crate) struct ItemColumns {
 impl ItemColumns {
     /// Items read some other way, as columns, the first at place `first_place`, the others after it.
     pub(crate) fn from_items(items: Vec<EventItem>, first_place: usize) -> Self {
-        let mut c = ItemColumns::default();
+        let mut c = Self::default();
         c.reserve_exact(items.len(), items.iter().map(|i| i.payload.len()).sum());
         for (place, i) in (first_place..).zip(items) {
             c.push(place, i.ordinal, i.start, i.end, i.flags, i.suspect, &i.payload);
@@ -572,7 +572,7 @@ impl ItemSink for ItemColumns {
 
     fn push(&mut self, place: usize, item: (u64, i64, i64, u32), suspect: bool, payload: &[u8]) {
         let (ordinal, start, end, flags) = item;
-        ItemColumns::push(self, place, ordinal, start, end, flags, suspect, payload);
+        Self::push(self, place, ordinal, start, end, flags, suspect, payload);
     }
 }
 

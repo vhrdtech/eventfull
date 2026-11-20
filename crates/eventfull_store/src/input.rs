@@ -84,7 +84,7 @@ pub struct LineageOptions {
 impl LineageOptions {
     /// The defaults on the system's monotonic clock: a checkpoint per 64 chunks or 10 s.
     pub fn live() -> Self {
-        LineageOptions {
+        Self {
             checkpoint_chunks: CHECKPOINT_CHUNKS_DEFAULT,
             checkpoint_interval: Some(CHECKPOINT_INTERVAL_DEFAULT),
             clock: LiveClock::System,
@@ -93,7 +93,7 @@ impl LineageOptions {
 
     /// Same calls, same bytes: checkpoints by chunks only, every tick 0.
     pub fn deterministic() -> Self {
-        LineageOptions {
+        Self {
             checkpoint_chunks: CHECKPOINT_CHUNKS_DEFAULT,
             checkpoint_interval: None,
             clock: LiveClock::Manual(Arc::default()),
@@ -149,7 +149,7 @@ pub struct InputSource {
 impl InputSource {
     /// The run written by the writer whose live run is `live` ([RunWriter::live](crate::RunWriter::live)).
     pub fn new(live: Arc<LiveRun>) -> Self {
-        InputSource { live }
+        Self { live }
     }
 
     pub fn run(&self) -> RunId {

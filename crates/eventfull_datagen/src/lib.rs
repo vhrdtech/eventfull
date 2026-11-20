@@ -20,7 +20,7 @@ pub struct Rng(u64);
 impl Rng {
     /// A generator starting from `seed`.
     pub fn new(seed: u64) -> Self {
-        Rng(seed)
+        Self(seed)
     }
 
     /// The next 64 random bits.

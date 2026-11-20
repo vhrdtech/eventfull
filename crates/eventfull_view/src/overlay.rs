@@ -47,7 +47,7 @@ pub struct OverlaySettings {
 
 impl Default for OverlaySettings {
     fn default() -> Self {
-        OverlaySettings {
+        Self {
             on: false,
             boundaries: true,
             levels: true,

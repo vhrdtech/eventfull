@@ -212,7 +212,7 @@ impl Stretch {
 
     fn decode(b: &[u8; STRETCH_BYTES]) -> Self {
         let u64_at = |at: usize| u64::from_le_bytes(b.get(at..at + 8).and_then(|s| s.try_into().ok()).expect("8 bytes in the record"));
-        Stretch {
+        Self {
             source: u32::from_le_bytes(b.get(..4).and_then(|s| s.try_into().ok()).expect("4 bytes in the record")),
             source_first: u64_at(4),
             first: u64_at(12),
@@ -236,7 +236,7 @@ struct Sorter {
 
 impl Sorter {
     fn new(dir: PathBuf, cap: usize) -> Self {
-        Sorter {
+        Self {
             dir,
             cap: cap.max(1),
             sources: Vec::new(),
@@ -300,7 +300,7 @@ impl Sorter {
 
     /// Hand every stretch to `f`, sorted.
     fn finish(mut self, f: &mut dyn FnMut(OriginStretch) -> Result<(), StoreError>) -> Result<(), StoreError> {
-        let to_stretch = |sorter: &Sorter, s: Stretch| OriginStretch {
+        let to_stretch = |sorter: &Self, s: Stretch| OriginStretch {
             first: s.first,
             count: s.count,
             source: *sorter.sources.get(s.source as usize).expect("a stretch names a known source"),
@@ -385,10 +385,10 @@ impl Kept {
     /// The bytes it takes, its key and place in the cache included.
     fn bytes(&self) -> usize {
         let stretches = match self {
-            Kept::Chunk(c) => c.len(),
-            Kept::Head(_) => 1,
+            Self::Chunk(c) => c.len(),
+            Self::Head(_) => 1,
         };
-        stretches * core::mem::size_of::<OriginStretch>() + core::mem::size_of::<(ChunkKey, bool, Kept, u64)>()
+        stretches * core::mem::size_of::<OriginStretch>() + core::mem::size_of::<(ChunkKey, bool, Self, u64)>()
     }
 }
 

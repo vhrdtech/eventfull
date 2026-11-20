@@ -23,21 +23,21 @@ pub struct Selection {
 
 impl Selection {
     /// A selection of `items`, kept sorted and unique, and `range`.
-    pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Selection {
+    pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Self {
         let mut items: Vec<ItemRef> = items.into_iter().collect();
         items.sort_unstable();
         items.dedup();
-        Selection { items: items.into(), range }
+        Self { items: items.into(), range }
     }
 
     /// One item.
-    pub fn item(item: ItemRef) -> Selection {
-        Selection { items: Arc::new([item]), range: None }
+    pub fn item(item: ItemRef) -> Self {
+        Self { items: Arc::new([item]), range: None }
     }
 
     /// A range alone.
-    pub fn range_only(range: TickSpan) -> Selection {
-        Selection { items: Arc::new([]), range: Some(range) }
+    pub fn range_only(range: TickSpan) -> Self {
+        Self { items: Arc::new([]), range: Some(range) }
     }
 
     /// The selected items, sorted.
@@ -71,7 +71,7 @@ pub enum LinkError {
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LinkError::ClockMismatch { view, context } => {
+            Self::ClockMismatch { view, context } => {
                 write!(f, "the view counts clock {} and the context clock {}", view.0, context.0)
             }
         }
@@ -109,8 +109,8 @@ struct Link {
 
 impl Clone for Link {
     /// A copy is another view: it gets its own number, so it never clears the hover of the view it was copied from.
-    fn clone(&self) -> Link {
-        Link { ctx: self.ctx.clone(), seen: self.seen, id: self.ctx.join() }
+    fn clone(&self) -> Self {
+        Self { ctx: self.ctx.clone(), seen: self.seen, id: self.ctx.join() }
     }
 }
 
@@ -123,8 +123,8 @@ impl Drop for Link {
 
 impl ViewState {
     /// A view on the reference clock `clock`, showing `window`, with default settings.
-    pub fn new(clock: Clock, window: Window) -> Result<ViewState, WindowError> {
-        let mut v = ViewState {
+    pub fn new(clock: Clock, window: Window) -> Result<Self, WindowError> {
+        let mut v = Self {
             window: Window::new(window.anchor(), 0.0, 1.0)?,
             clock,
             settings: ViewSettings::default(),

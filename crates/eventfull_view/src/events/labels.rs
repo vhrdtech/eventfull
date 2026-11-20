@@ -172,7 +172,7 @@ struct Obstacles<'m> {
 }
 
 impl<'m> Obstacles<'m> {
-    fn new(marks: &'m [Mark], next: f64) -> Obstacles<'m> {
+    fn new(marks: &'m [Mark], next: f64) -> Self {
         let mut reach = Vec::with_capacity(marks.len() + 1);
         let mut r = f64::NEG_INFINITY;
         reach.push(r);
@@ -232,7 +232,7 @@ impl Prev {
     /// The mark in cell `c` had `alone` alone and `chosen`.
     fn next(&mut self, c: Option<usize>, alone: Option<Bx>, chosen: Option<Bx>) {
         if self.cell != c {
-            *self = Prev { cell: c, alone: None, taken: f64::NEG_INFINITY };
+            *self = Self { cell: c, alone: None, taken: f64::NEG_INFINITY };
         }
         self.alone = alone;
         if let Some(b) = chosen {

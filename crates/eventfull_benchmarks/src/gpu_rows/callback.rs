@@ -25,9 +25,9 @@ struct Grow {
 }
 
 impl Grow {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Grow {
+    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
-        Grow {
+        Self {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: 1 << 16,
@@ -88,7 +88,7 @@ fn key(rows: &Arc<Instances>) -> usize {
 }
 
 impl Direct {
-    pub(crate) fn new(device: &wgpu::Device) -> Direct {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rows"),
             source: wgpu::ShaderSource::Wgsl(include_str!("rows.wgsl").into()),
@@ -173,7 +173,7 @@ impl Direct {
         let envs = Grow::new(device, "envelopes", wgpu::BufferUsages::UNIFORM);
         let env_stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(ENV_BYTES);
         let env_group = env_group(device, &env_layout, &envs.buffer);
-        Direct {
+        Self {
             shapes_pipe,
             band_pipe,
             mean_pipe,

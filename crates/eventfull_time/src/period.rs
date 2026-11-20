@@ -19,13 +19,13 @@ pub struct Period(Ratio64);
 
 impl Period {
     /// `ticks_per_sample` ticks per sample.
-    pub fn new(ticks_per_sample: Ratio64) -> Period {
-        Period(ticks_per_sample)
+    pub fn new(ticks_per_sample: Ratio64) -> Self {
+        Self(ticks_per_sample)
     }
 
     /// The period of `rate` on `clock`: the clock's ticks per second over samples per second. `None` where the
     /// quotient is not a fraction of two `u64`s.
-    pub fn of_rate(clock: &Clock, rate: SampleRate) -> Option<Period> {
+    pub fn of_rate(clock: &Clock, rate: SampleRate) -> Option<Self> {
         let per_sample = Ratio64::of_magnitude(&rate.magnitude())?;
         clock.ticks_per_second().checked_div(per_sample).map(Period)
     }

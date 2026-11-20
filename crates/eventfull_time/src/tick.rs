@@ -22,19 +22,19 @@ pub struct Ticks(pub i64);
 impl Tick {
     /// `self + d`, `None` past `i64`.
     #[must_use]
-    pub fn checked_add(self, d: Ticks) -> Option<Tick> {
+    pub fn checked_add(self, d: Ticks) -> Option<Self> {
         self.0.checked_add(d.0).map(Tick)
     }
 
     /// `self - d`, `None` past `i64`.
     #[must_use]
-    pub fn checked_sub(self, d: Ticks) -> Option<Tick> {
+    pub fn checked_sub(self, d: Ticks) -> Option<Self> {
         self.0.checked_sub(d.0).map(Tick)
     }
 
     /// `self - earlier` as an amount, `None` past `i64`.
     #[must_use]
-    pub fn checked_since(self, earlier: Tick) -> Option<Ticks> {
+    pub fn checked_since(self, earlier: Self) -> Option<Ticks> {
         self.0.checked_sub(earlier.0).map(Ticks)
     }
 }
@@ -42,13 +42,13 @@ impl Tick {
 impl Ticks {
     /// `self + d`, `None` past `i64`.
     #[must_use]
-    pub fn checked_add(self, d: Ticks) -> Option<Ticks> {
+    pub fn checked_add(self, d: Self) -> Option<Self> {
         self.0.checked_add(d.0).map(Ticks)
     }
 
     /// `self - d`, `None` past `i64`.
     #[must_use]
-    pub fn checked_sub(self, d: Ticks) -> Option<Ticks> {
+    pub fn checked_sub(self, d: Self) -> Option<Self> {
         self.0.checked_sub(d.0).map(Ticks)
     }
 }
@@ -70,10 +70,10 @@ pub enum TimeError {
 impl fmt::Display for TimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TimeError::ClockMismatch { left, right } => {
+            Self::ClockMismatch { left, right } => {
                 write!(f, "clock {:#x} and clock {:#x} don't mix without a map", left.0, right.0)
             }
-            TimeError::Overflow => f.write_str("ticks leave i64"),
+            Self::Overflow => f.write_str("ticks leave i64"),
         }
     }
 }
@@ -94,18 +94,18 @@ pub struct At {
 
 impl At {
     /// `tick` on `clock`.
-    pub fn new(clock: ClockKey, tick: Tick) -> At {
-        At { clock, tick }
+    pub fn new(clock: ClockKey, tick: Tick) -> Self {
+        Self { clock, tick }
     }
 
     /// `self + d` on the same clock.
-    pub fn checked_add(self, d: Ticks) -> Result<At, TimeError> {
+    pub fn checked_add(self, d: Ticks) -> Result<Self, TimeError> {
         let tick = self.tick.checked_add(d).ok_or(TimeError::Overflow)?;
-        Ok(At { tick, ..self })
+        Ok(Self { tick, ..self })
     }
 
     /// `self - earlier`, refused for points on different clocks.
-    pub fn checked_since(self, earlier: At) -> Result<Ticks, TimeError> {
+    pub fn checked_since(self, earlier: Self) -> Result<Ticks, TimeError> {
         if self.clock != earlier.clock {
             return Err(TimeError::ClockMismatch { left: self.clock, right: earlier.clock });
         }
@@ -132,13 +132,13 @@ impl TickSpan {
     }
 
     /// `[start, end)`, `None` for `end < start`.
-    pub fn new(start: Tick, end: Tick) -> Option<TickSpan> {
-        (start <= end).then_some(TickSpan { start, end })
+    pub fn new(start: Tick, end: Tick) -> Option<Self> {
+        (start <= end).then_some(Self { start, end })
     }
 
     /// The instant at `t`: `[t, t)`.
-    pub fn instant(t: Tick) -> TickSpan {
-        TickSpan { start: t, end: t }
+    pub fn instant(t: Tick) -> Self {
+        Self { start: t, end: t }
     }
 
     /// First tick of the span.
@@ -172,7 +172,7 @@ impl TickSpan {
 
     /// Whether an item spanning `self` shows in the query `q`: they share a tick, or `self` is an instant inside
     /// `q`, or `q` is an instant inside `self`.
-    pub fn overlaps(self, q: TickSpan) -> bool {
+    pub fn overlaps(self, q: Self) -> bool {
         match (self.is_instant(), q.is_instant()) {
             (true, true) => self.start == q.start,
             (true, false) => q.contains(self.start),
@@ -182,13 +182,13 @@ impl TickSpan {
     }
 
     /// The ticks both spans hold, `None` where they share none; two spans that only touch give the instant there.
-    pub fn intersect(self, other: TickSpan) -> Option<TickSpan> {
-        TickSpan::new(self.start.max(other.start), self.end.min(other.end))
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        Self::new(self.start.max(other.start), self.end.min(other.end))
     }
 
     /// The smallest span holding both.
-    pub fn hull(self, other: TickSpan) -> TickSpan {
-        TickSpan { start: self.start.min(other.start), end: self.end.max(other.end) }
+    pub fn hull(self, other: Self) -> Self {
+        Self { start: self.start.min(other.start), end: self.end.max(other.end) }
     }
 }
 

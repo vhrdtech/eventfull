@@ -42,7 +42,7 @@ struct Poller {
 impl Poller {
     fn new() -> Self {
         let count = Arc::new(Counter::default());
-        Poller { waker: Waker::from(Arc::clone(&count)), count }
+        Self { waker: Waker::from(Arc::clone(&count)), count }
     }
 
     fn wakes(&self) -> usize {
@@ -101,7 +101,7 @@ impl Live {
             relations: Vec::new(),
         };
         let track = writer.add_events_track_with(&def, EventsOptions { window: Some(0) }).expect("track");
-        Live { _dir: dir, store, writer, track }
+        Self { _dir: dir, store, writer, track }
     }
 
     fn push(&mut self, tick: i64) {

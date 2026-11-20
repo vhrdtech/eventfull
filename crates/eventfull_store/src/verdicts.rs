@@ -97,23 +97,23 @@ pub(crate) enum Answer {
 impl Verdict {
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Verdict::Intact,
-            2 => Verdict::Failed,
-            3 => Verdict::Salvaged,
-            4 => Verdict::Damaged,
-            _ => Verdict::Unverified,
+            1 => Self::Intact,
+            2 => Self::Failed,
+            3 => Self::Salvaged,
+            4 => Self::Damaged,
+            _ => Self::Unverified,
         }
     }
 
     /// Whether the bytes failed their check: failed, salvaged or damaged.
     pub fn is_bad(self) -> bool {
-        self >= Verdict::Failed
+        self >= Self::Failed
     }
 
     /// What a read answers of a chunk with this verdict: one that doesn't `salvage` gives the damage of every bad
     /// chunk; a salvaging one gives that of a damaged chunk and reads the others.
     pub(crate) fn answer(self, salvage: bool) -> Answer {
-        let damage = if salvage { self == Verdict::Damaged } else { self.is_bad() };
+        let damage = if salvage { self == Self::Damaged } else { self.is_bad() };
         if damage { Answer::Damage } else { Answer::Read }
     }
 }
@@ -124,7 +124,7 @@ pub struct Backing(u8);
 
 impl Backing {
     /// The chunk's piece, a file or a piece in memory that is the only copy.
-    pub const PRIMARY: Backing = Backing(0);
+    pub const PRIMARY: Self = Self(0);
 
     /// Its number in a [ChunkVerdictRecord].
     pub fn number(self) -> u8 {
@@ -196,7 +196,7 @@ impl FileKey {
         {
             use std::os::unix::fs::MetadataExt;
             let _ = path;
-            Some(FileKey::Inode { dev: m.dev(), ino: m.ino() })
+            Some(Self::Inode { dev: m.dev(), ino: m.ino() })
         }
         #[cfg(not(unix))]
         {
@@ -221,7 +221,7 @@ impl PieceId {
     /// The piece file at `path` as it is now; None when it can't be looked at (a read of it will say why).
     pub(crate) fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
-        Some(PieceId {
+        Some(Self {
             key: FileKey::of(path, &m)?,
             size_bytes: m.len(),
             modified: m.modified().ok(),
@@ -248,7 +248,7 @@ impl PieceId {
     /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and
     /// unchanged since, or written on (as long or longer) when it was unfinished. A finished piece doesn't grow: one longer than it was is a
     /// file written again in place (a restore over a piece damage cut short).
-    fn grown_to(&self, now: &PieceId) -> bool {
+    fn grown_to(&self, now: &Self) -> bool {
         let same = now.size_bytes == self.size_bytes && now.modified == self.modified;
         self.key == now.key && (same || (self.unfinished && now.size_bytes >= self.size_bytes))
     }
@@ -279,7 +279,7 @@ impl RootKey {
         {
             use std::os::unix::fs::MetadataExt;
             let m = std::fs::metadata(root)?;
-            Ok(RootKey::Inode { dev: m.dev(), ino: m.ino() })
+            Ok(Self::Inode { dev: m.dev(), ino: m.ino() })
         }
         #[cfg(not(unix))]
         {
@@ -315,7 +315,7 @@ impl VerdictTable {
     /// there to share.
     pub(crate) fn of_root(root: &Path) -> Arc<Self> {
         let Ok(key) = RootKey::of(root) else {
-            return VerdictTable::new();
+            return Self::new();
         };
         let lock = || ROOTS.lock().expect("no panic holds the roots' tables");
         let known: Vec<(RootKey, std::path::PathBuf)> = lock().iter().map(|(k, (p, _))| (k.clone(), p.clone())).collect();
@@ -325,14 +325,14 @@ impl VerdictTable {
         for k in gone.iter().filter(|k| **k != key) {
             roots.remove(k);
         }
-        Arc::clone(&roots.entry(key).or_insert_with(|| (root.to_path_buf(), VerdictTable::new())).1)
+        Arc::clone(&roots.entry(key).or_insert_with(|| (root.to_path_buf(), Self::new())).1)
     }
 
     /// The table of the run root holding run folder `dir`.
     pub(crate) fn of_run(dir: &crate::RunDir) -> Arc<Self> {
         match dir.path().parent() {
             Some(root) => Self::of_root(root),
-            None => VerdictTable::new(),
+            None => Self::new(),
         }
     }
 
@@ -464,7 +464,7 @@ pub(crate) struct Cells {
 
 impl Default for Cells {
     fn default() -> Self {
-        Cells {
+        Self {
             cells: std::array::from_fn(|_| AtomicU8::new(Verdict::Unverified as u8)),
             known: AtomicU32::new(0),
             bad: AtomicU32::new(0),

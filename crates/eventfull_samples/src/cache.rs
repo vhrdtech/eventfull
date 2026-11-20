@@ -46,8 +46,8 @@ pub struct Key {
 
 impl Key {
     /// The key of generator `name`, before its parameters: [GENERATION] and the crate's version folded in.
-    pub fn new(name: &'static str) -> Key {
-        Key { name, hash: 0xcbf2_9ce4_8422_2325 }
+    pub fn new(name: &'static str) -> Self {
+        Self { name, hash: 0xcbf2_9ce4_8422_2325 }
             .bytes(&GENERATION.to_le_bytes())
             .str(env!("CARGO_PKG_VERSION"))
             .str(name)
@@ -55,7 +55,7 @@ impl Key {
 
     /// `b` folded in.
     #[must_use]
-    pub fn bytes(mut self, b: &[u8]) -> Key {
+    pub fn bytes(mut self, b: &[u8]) -> Self {
         for x in b {
             self.hash ^= u64::from(*x);
             self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -65,19 +65,19 @@ impl Key {
 
     /// `s` folded in, with its length so two strings never run together.
     #[must_use]
-    pub fn str(self, s: &str) -> Key {
+    pub fn str(self, s: &str) -> Self {
         self.str_bytes(s.as_bytes())
     }
 
     /// Bytes `b` folded in, with their length.
     #[must_use]
-    pub fn str_bytes(self, b: &[u8]) -> Key {
+    pub fn str_bytes(self, b: &[u8]) -> Self {
         self.u64(b.len() as u64).bytes(b)
     }
 
     /// `v` folded in.
     #[must_use]
-    pub fn u64(self, v: u64) -> Key {
+    pub fn u64(self, v: u64) -> Self {
         self.bytes(&v.to_le_bytes())
     }
 

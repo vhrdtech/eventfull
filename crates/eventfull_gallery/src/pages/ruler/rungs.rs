@@ -40,17 +40,17 @@ pub enum Kind {
 impl Kind {
     /// It shows the cursor.
     pub fn cursor(self) -> bool {
-        !matches!(self, Kind::Host(1 | 2) | Kind::Extreme)
+        !matches!(self, Self::Host(1 | 2) | Self::Extreme)
     }
 
     /// It shows the selection.
     pub fn selection(self) -> bool {
-        !matches!(self, Kind::Host(1..=3) | Kind::Extreme)
+        !matches!(self, Self::Host(1..=3) | Self::Extreme)
     }
 
     /// It shows markers and data on the spine.
     pub fn markers(self) -> bool {
-        !matches!(self, Kind::Host(1..=4) | Kind::Extreme | Kind::Drift)
+        !matches!(self, Self::Host(1..=4) | Self::Extreme | Self::Drift)
     }
 }
 
@@ -126,7 +126,7 @@ pub fn synthetic() -> (Spans, Spans) {
 
 impl World {
     /// The host, dev0 through a map with a jump 50 s on, rf0, and the synthetic data.
-    pub fn new() -> World {
+    pub fn new() -> Self {
         let host = clock(1, ClockOrigin::UnixEpoch, Magnitude::pow10(9), "host");
         let device = clock(2, ClockOrigin::Boot, Magnitude::pow10(9), "dev0");
         // device 1234 s at host BASE; 50 s on, the device reads 1.8 ms more
@@ -136,7 +136,7 @@ impl World {
         let s2 = MapSegment::offset(Tick(cut + 1_800_000), Tick(BASE + 50_000_000_000));
         let map = ClockMap::new(device.key(), host.key(), vec![s1, s2]).expect("two segments in order");
         let (data, idle) = synthetic();
-        World {
+        Self {
             host,
             device,
             map,

@@ -47,7 +47,7 @@ impl HeldChild {
         assert!(pid > 0, "forked");
         // SAFETY: the parent's read end, not used again
         unsafe { libc::close(pipe[0]) };
-        HeldChild { pid, release: pipe[1] }
+        Self { pid, release: pipe[1] }
     }
 }
 

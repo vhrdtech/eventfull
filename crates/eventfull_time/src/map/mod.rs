@@ -37,16 +37,16 @@ impl MapSegment {
     }
 
     /// A segment, `None` for an empty range (`a1 <= a0`).
-    pub fn new(a0: Tick, a1: Option<Tick>, b0: Tick, slope: Ratio64, error: u64) -> Option<MapSegment> {
+    pub fn new(a0: Tick, a1: Option<Tick>, b0: Tick, slope: Ratio64, error: u64) -> Option<Self> {
         if a1.is_some_and(|a1| a1 <= a0) {
             return None;
         }
-        Some(MapSegment { a0, a1, b0, slope, error })
+        Some(Self { a0, a1, b0, slope, error })
     }
 
     /// An exact offset from `a0` on, slope 1: `b = b0 + (a - a0)`.
-    pub fn offset(a0: Tick, b0: Tick) -> MapSegment {
-        MapSegment { a0, a1: None, b0, slope: Ratio64::ONE, error: 0 }
+    pub fn offset(a0: Tick, b0: Tick) -> Self {
+        Self { a0, a1: None, b0, slope: Ratio64::ONE, error: 0 }
     }
 
     /// First source tick of the segment.
@@ -120,14 +120,14 @@ impl MapSegment {
 
     /// The inverse segment, from the target clock back: exact, with the error bound in source ticks rounded up.
     /// `None` where its range or error leaves `i64` or `u64`.
-    pub fn inverse(&self) -> Option<MapSegment> {
+    pub fn inverse(&self) -> Option<Self> {
         let a1 = match self.a1 {
             Some(a1) => Some(Tick(i64::try_from(self.line_ceil(i128::from(a1.0))?).ok()?)),
             None => None,
         };
         let (num, den) = self.slope.parts();
         let error = div_round(i128::from(self.error).checked_mul(i128::from(den))?, i128::from(num), Rounding::Ceil)?;
-        MapSegment::new(self.b0, a1, self.a0, self.slope.recip(), u64::try_from(error).ok()?)
+        Self::new(self.b0, a1, self.a0, self.slope.recip(), u64::try_from(error).ok()?)
     }
 }
 
@@ -164,9 +164,9 @@ pub enum MapError {
 impl fmt::Display for MapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MapError::Unordered { index } => write!(f, "map segment {index} overlaps the one before it"),
-            MapError::NotIncreasing { index } => write!(f, "map segment {index} starts below the end of the one before it"),
-            MapError::Overflow { index } => write!(f, "map segment {index} leaves i64"),
+            Self::Unordered { index } => write!(f, "map segment {index} overlaps the one before it"),
+            Self::NotIncreasing { index } => write!(f, "map segment {index} starts below the end of the one before it"),
+            Self::Overflow { index } => write!(f, "map segment {index} leaves i64"),
         }
     }
 }
@@ -195,11 +195,11 @@ pub enum ConvertError {
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConvertError::WrongClock { expected, got } => {
+            Self::WrongClock { expected, got } => {
                 write!(f, "point on clock {:#x}, the map is from clock {:#x}", got.0, expected.0)
             }
-            ConvertError::Unmapped { tick } => write!(f, "tick {} is not mapped", tick.0),
-            ConvertError::Overflow => f.write_str("mapped tick leaves i64"),
+            Self::Unmapped { tick } => write!(f, "tick {} is not mapped", tick.0),
+            Self::Overflow => f.write_str("mapped tick leaves i64"),
         }
     }
 }
@@ -245,13 +245,13 @@ pub enum ComposeError {
 impl fmt::Display for ComposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ComposeError::ClockMismatch { to, from } => {
+            Self::ClockMismatch { to, from } => {
                 write!(f, "map to clock {:#x} doesn't continue with a map from clock {:#x}", to.0, from.0)
             }
-            ComposeError::SlopeOverflow { first, second } => {
+            Self::SlopeOverflow { first, second } => {
                 write!(f, "slope of segments {first} and {second} composed passes u64")
             }
-            ComposeError::Overflow { first, second } => write!(f, "segments {first} and {second} composed leave i64"),
+            Self::Overflow { first, second } => write!(f, "segments {first} and {second} composed leave i64"),
         }
     }
 }
@@ -281,7 +281,7 @@ pub struct ClockMap {
 
 impl ClockMap {
     /// A map, refused where segments overlap or the map would decrease from one segment to the next.
-    pub fn new(from: ClockKey, to: ClockKey, segments: Vec<MapSegment>) -> Result<ClockMap, MapError> {
+    pub fn new(from: ClockKey, to: ClockKey, segments: Vec<MapSegment>) -> Result<Self, MapError> {
         for (index, pair) in segments.windows(2).enumerate() {
             let [prev, next] = pair else { continue };
             let index = index + 1;
@@ -297,12 +297,12 @@ impl ClockMap {
                 return Err(MapError::NotIncreasing { index });
             }
         }
-        Ok(ClockMap { from, to, segments })
+        Ok(Self { from, to, segments })
     }
 
     /// One exact offset from `a0` on: `b = b0 + (a - a0)`.
-    pub fn offset(from: ClockKey, to: ClockKey, a0: Tick, b0: Tick) -> ClockMap {
-        ClockMap { from, to, segments: alloc::vec![MapSegment::offset(a0, b0)] }
+    pub fn offset(from: ClockKey, to: ClockKey, a0: Tick, b0: Tick) -> Self {
+        Self { from, to, segments: alloc::vec![MapSegment::offset(a0, b0)] }
     }
 
     /// The source clock.
@@ -337,7 +337,7 @@ impl ClockMap {
     }
 
     /// The inverse map, from `to` back to `from`, exact.
-    pub fn inverse(&self) -> Result<ClockMap, MapError> {
+    pub fn inverse(&self) -> Result<Self, MapError> {
         let mut segments = self
             .segments
             .iter()
@@ -350,7 +350,7 @@ impl ClockMap {
         for (s, next) in segments.iter_mut().zip(starts) {
             s.a1 = s.a1.map(|a1| a1.min(next));
         }
-        ClockMap::new(self.to, self.from, segments)
+        Self::new(self.to, self.from, segments)
     }
 
     /// Where `span` lands on the target clock, rounded outward (floor for the start, ceil for the end), so a query
@@ -397,7 +397,7 @@ impl ClockMap {
     /// segment, its intercept is the composed line rounded to the nearest tick, and its error bound is the second
     /// error, plus the first scaled by the second slope, plus that rounding, rounded up. A composed slope with a
     /// part past `u64` is refused or refitted as `refit` says, never rounded silently.
-    pub fn then(&self, next: &ClockMap, refit: Refit) -> Result<ClockMap, ComposeError> {
+    pub fn then(&self, next: &Self, refit: Refit) -> Result<Self, ComposeError> {
         if self.to != next.from {
             return Err(ComposeError::ClockMismatch { to: self.to, from: next.from });
         }
@@ -412,10 +412,10 @@ impl ClockMap {
             }
         }
         debug_assert!(
-            ClockMap::new(self.from, next.to, segments.clone()).is_ok(),
+            Self::new(self.from, next.to, segments.clone()).is_ok(),
             "composed segments are ordered and increasing"
         );
-        Ok(ClockMap { from: self.from, to: next.to, segments })
+        Ok(Self { from: self.from, to: next.to, segments })
     }
 }
 
@@ -429,14 +429,14 @@ pub struct MapPath {
 
 impl MapPath {
     /// `first`, then each of `rest` in order, composed by [ClockMap::then].
-    pub fn compose(first: &ClockMap, rest: &[ClockMap], refit: Refit) -> Result<MapPath, ComposeError> {
+    pub fn compose(first: &ClockMap, rest: &[ClockMap], refit: Refit) -> Result<Self, ComposeError> {
         let mut clocks = alloc::vec![first.from, first.to];
         let mut map = first.clone();
         for next in rest {
             map = map.then(next, refit)?;
             clocks.push(next.to);
         }
-        Ok(MapPath { clocks, map })
+        Ok(Self { clocks, map })
     }
 
     /// The clocks from source to target, every hop included.
@@ -476,8 +476,8 @@ enum SegmentError {
 impl SegmentError {
     fn at(self, first: usize, second: usize) -> ComposeError {
         match self {
-            SegmentError::Slope => ComposeError::SlopeOverflow { first, second },
-            SegmentError::Overflow => ComposeError::Overflow { first, second },
+            Self::Slope => ComposeError::SlopeOverflow { first, second },
+            Self::Overflow => ComposeError::Overflow { first, second },
         }
     }
 }

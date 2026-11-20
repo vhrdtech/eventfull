@@ -45,23 +45,23 @@ pub enum Exaggeration {
 
 impl Exaggeration {
     /// Every value, in switch order.
-    pub const ALL: [Exaggeration; 3] = [Exaggeration::X1, Exaggeration::X100, Exaggeration::X10000];
+    pub const ALL: [Self; 3] = [Self::X1, Self::X100, Self::X10000];
 
     /// The factor.
     pub fn factor(self) -> f64 {
         match self {
-            Exaggeration::X1 => 1.0,
-            Exaggeration::X100 => 100.0,
-            Exaggeration::X10000 => 10_000.0,
+            Self::X1 => 1.0,
+            Self::X100 => 100.0,
+            Self::X10000 => 10_000.0,
         }
     }
 
     /// Its label on the switch.
     pub fn label(self) -> &'static str {
         match self {
-            Exaggeration::X1 => "1x",
-            Exaggeration::X100 => "100x",
-            Exaggeration::X10000 => "10 000x",
+            Self::X1 => "1x",
+            Self::X100 => "100x",
+            Self::X10000 => "10 000x",
         }
     }
 }
@@ -80,8 +80,8 @@ pub struct DriftKnobs {
 }
 
 impl Default for DriftKnobs {
-    fn default() -> DriftKnobs {
-        DriftKnobs {
+    fn default() -> Self {
+        Self {
             amplitude_ppm: 200.0,
             period_s: 20.0,
             exaggeration: Exaggeration::X10000,
@@ -119,7 +119,7 @@ fn deviation(k: &DriftKnobs, t_ns: i64) -> (f64, bool) {
 
 impl Drift {
     /// The map of `k`: segments of 250 ms of device time, each at the rate of its middle, continuous except the jump.
-    pub fn new(host: ClockKey, k: &DriftKnobs) -> Result<Drift, MapError> {
+    pub fn new(host: ClockKey, k: &DriftKnobs) -> Result<Self, MapError> {
         let device = Clock::with_tick_resolution(ClockKey(6), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev1".to_owned())
             .expect("a 1 GHz boot clock is valid");
         let (mut a, mut b) = (DEV0 - FROM_NS, BASE - FROM_NS);
@@ -141,7 +141,7 @@ impl Drift {
         }
         let map = ClockMap::new(device.key(), host, segs)?;
         let inverse = map.inverse()?;
-        Ok(Drift { device, map, inverse, ppm_max, capped })
+        Ok(Self { device, map, inverse, ppm_max, capped })
     }
 
     /// The device's reading at host tick `t`, and whether it is exact.

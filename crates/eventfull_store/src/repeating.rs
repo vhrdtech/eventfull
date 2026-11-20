@@ -80,7 +80,7 @@ impl RepeatOptions {
     /// Sequences of up to `depth` items, payloads alone compared, flags dropped, the sequence kept, suspect items
     /// matched, the default limit.
     pub fn new(depth: usize) -> Self {
-        RepeatOptions {
+        Self {
             depth,
             propagate_flags: false,
             compare_flags: false,
@@ -298,7 +298,7 @@ impl RepeatFinder {
         if options.depth > REPEAT_DEPTH_MAX {
             return Err(StoreError::Refused(Refused::Repeat(RepeatRefused::DepthAboveMax { max: REPEAT_DEPTH_MAX })));
         }
-        Ok(RepeatFinder {
+        Ok(Self {
             options,
             payloads: Payloads::default(),
             front: 0,

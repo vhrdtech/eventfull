@@ -76,20 +76,20 @@ impl Data {
     /// Its track, the growing one as `rule` follows it.
     fn track(self, s: &Samples, rule: RangeRule) -> &Track {
         match (self, rule) {
-            (Data::Phase, _) => &s.phase,
-            (Data::Mic, _) => &s.mic,
-            (Data::NonFinite, _) => &s.non_finite,
-            (Data::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
-            (Data::Grown, RangeRule::Fixed) => &s.grown_fixed,
+            (Self::Phase, _) => &s.phase,
+            (Self::Mic, _) => &s.mic,
+            (Self::NonFinite, _) => &s.non_finite,
+            (Self::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
+            (Self::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
     }
 
     /// The row's name and its values' unit.
     fn name_unit(self) -> (&'static str, &'static str) {
         match self {
-            Data::Phase => ("phase.current", "A"),
-            Data::Mic => ("mic.level", ""),
-            Data::NonFinite | Data::Grown => ("v", "V"),
+            Self::Phase => ("phase.current", "A"),
+            Self::Mic => ("mic.level", ""),
+            Self::NonFinite | Self::Grown => ("v", "V"),
         }
     }
 }
@@ -216,7 +216,7 @@ struct SeriesPage {
 }
 
 impl SeriesPage {
-    fn new() -> SeriesPage {
+    fn new() -> Self {
         let panels = samples().as_ref().map_err(Clone::clone).map(|s| {
             PANELS
                 .into_iter()
@@ -228,7 +228,7 @@ impl SeriesPage {
                 })
                 .collect()
         });
-        SeriesPage {
+        Self {
             panels,
             channels: None,
             range: RangeRule::default(),

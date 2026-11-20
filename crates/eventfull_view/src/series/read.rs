@@ -77,7 +77,7 @@ struct Acc {
 }
 
 impl Acc {
-    const EMPTY: Acc = Acc {
+    const EMPTY: Self = Self {
         min: f64::INFINITY,
         max: f64::NEG_INFINITY,
         sum: 0.0,
@@ -215,7 +215,7 @@ pub(super) struct Columns<'a> {
 
 impl<'a> Columns<'a> {
     /// Columns of `grid` for `channels` channels in a row `len_px` long; `along` places a sample.
-    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>, range: (f64, f64)) -> Columns<'a> {
+    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>, range: (f64, f64)) -> Self {
         Columns {
             grid,
             len_px,

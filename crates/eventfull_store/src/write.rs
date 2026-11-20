@@ -125,7 +125,7 @@ pub struct RunOptions {
 impl RunOptions {
     /// Same calls, same bytes: nonce 0, checkpoints and cuts by bytes only.
     pub fn deterministic() -> Self {
-        RunOptions {
+        Self {
             nonce: 0,
             sync: SyncPolicy::default(),
             index: IndexPolicy::default(),
@@ -145,7 +145,7 @@ impl RunOptions {
     /// As [Self::deterministic] with a nonce unique to this writer, so two machines running the same record make two
     /// ids (R4), and slow tracks logged within [LIVE_LATENCY_DEFAULT](crate::livelog::LIVE_LATENCY_DEFAULT).
     pub fn live() -> Self {
-        RunOptions {
+        Self {
             nonce: unique_nonce(),
             live_log: Some(LiveLog::default()),
             lineage: Some(LineageOptions::live()),
@@ -233,7 +233,7 @@ pub struct RunFinished {
     /// The pieces of each series chain of its own, in order, by track id.
     pub series: BTreeMap<TrackId, Vec<FinishedPiece>>,
     /// The run late items went to, when there were any.
-    pub backfill: Option<Box<RunFinished>>,
+    pub backfill: Option<Box<Self>>,
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
@@ -437,7 +437,7 @@ pub(crate) struct Shared {
     /// [DescribeState::len], read by series chains of their own without the shared lock
     pub describe_len: AtomicUsize,
     /// Where late items go, made with the first one
-    backfill: Mutex<Option<Arc<Shared>>>,
+    backfill: Mutex<Option<Arc<Self>>>,
     /// Each track's slot, by number: its writer while no handle holds it
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run was finished or aborted: a handle still out refuses every call
@@ -463,7 +463,7 @@ impl Shared {
         lock: Option<crate::recover::WriterLock>,
         verdicts: Arc<VerdictTable>,
     ) -> Self {
-        Shared {
+        Self {
             live: LiveRun::new(dir.id(), verdicts),
             dir,
             sinks,
@@ -550,7 +550,7 @@ impl Shared {
     }
 
     /// The backfill run, made now when there is none. A backfill run has none: its tracks take every item.
-    pub fn backfill(&self) -> Result<Arc<Shared>, StoreError> {
+    pub fn backfill(&self) -> Result<Arc<Self>, StoreError> {
         assert!(!self.unordered, "a backfill run takes late items itself, it gets no backfill run");
         let mut slot = self.backfill.lock().expect("no panic holds the backfill slot");
         if let Some(b) = slot.as_ref() {
@@ -614,7 +614,7 @@ impl Shared {
     }
 
     /// The backfill run, when there is one.
-    fn backfill_now(&self) -> Option<Arc<Shared>> {
+    fn backfill_now(&self) -> Option<Arc<Self>> {
         self.backfill.lock().expect("no panic holds the backfill slot").clone()
     }
 
@@ -909,7 +909,7 @@ impl RunWriter {
         };
         core.flush_describe()?;
         let shared = Shared::new(dir, *sinks, options, run.clone(), unordered, core, Some(lock), verdicts);
-        Ok(RunWriter { shared: Arc::new(shared) })
+        Ok(Self { shared: Arc::new(shared) })
     }
 
     /// Drop a run just made and remove its folder: a later try makes it again.

@@ -26,16 +26,16 @@ trait Summarizer<T>: Send {
 
 impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
     fn push(&mut self, samples: &[T], flags: u32) -> Result<(), BuildError> {
-        SeriesSummaries::push(self, samples, flags)
+        Self::push(self, samples, flags)
     }
     fn set_grid(&mut self, g: SeriesGrid) -> Result<(), BuildError> {
-        SeriesSummaries::set_grid(self, g)
+        Self::set_grid(self, g)
     }
     fn finish(&mut self) -> Result<(), BuildError> {
-        SeriesSummaries::finish(self)
+        Self::finish(self)
     }
     fn take_blocks(&mut self) -> Vec<Vec<u8>> {
-        SeriesSummaries::take_blocks(self)
+        Self::take_blocks(self)
     }
 }
 

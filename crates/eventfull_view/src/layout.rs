@@ -114,8 +114,8 @@ pub struct Layouts<'i> {
 
 impl RowDef {
     /// A row with no settings changed.
-    pub fn new(track: TrackId) -> RowDef {
-        RowDef {
+    pub fn new(track: TrackId) -> Self {
+        Self {
             track,
             across_px: None,
             hidden: false,
@@ -130,8 +130,8 @@ impl RowDef {
 
 impl LayoutOwned {
     /// An empty layout called `name`: identity order, default groups [DEPTH_DEFAULT] deep.
-    pub fn new(name: impl Into<String>) -> LayoutOwned {
-        LayoutOwned {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
             name: name.into(),
             reference: None,
             window: None,

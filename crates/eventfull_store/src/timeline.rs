@@ -77,7 +77,7 @@ pub enum TrackState {
 impl TrackState {
     /// Whether the run gives items: present or partial.
     pub fn gives(self) -> bool {
-        !matches!(self, TrackState::Missing(_))
+        !matches!(self, Self::Missing(_))
     }
 }
 
@@ -197,7 +197,7 @@ pub(crate) struct RunAt {
 
 impl RunAt {
     fn missing(run: RunId, why: Missing, journaled: Option<RunExtentOwned>) -> Self {
-        RunAt {
+        Self {
             run,
             state: TrackState::Missing(why),
             sources: Vec::new(),
@@ -473,7 +473,7 @@ impl core::fmt::Debug for Timeline {
 
 impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, pointers: Pointers) -> Self {
-        Timeline {
+        Self {
             inner,
             pointers,
             built: Mutex::default(),

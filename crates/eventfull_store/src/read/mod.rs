@@ -163,12 +163,12 @@ pub struct Damage {
 impl Damage {
     /// `len` bytes at `offset` of source `source`, no ordinals known.
     pub fn new(source: usize, offset: u64, len: u64) -> Self {
-        Damage { source, offset, len, ordinals: None }
+        Self { source, offset, len, ordinals: None }
     }
 
     /// The damage of a chunk holding items `first..past`.
     pub fn with_ordinals(self, first: u64, past: u64) -> Self {
-        Damage { ordinals: Some(Ordinals { first, past }), ..self }
+        Self { ordinals: Some(Ordinals { first, past }), ..self }
     }
 }
 
@@ -340,7 +340,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Read the pieces of `sources`, the files of one chain in any order. Damage never fails it: a source that
     /// doesn't open is [unread](Self::unread), and a bad block stops its piece there ([Self::damage]).
     pub fn open(sources: P, mode: ReadMode) -> Result<Self, StoreError> {
-        let mut r = ChainReader {
+        let mut r = Self {
             sources,
             mode,
             infos: Vec::new(),
@@ -1733,7 +1733,7 @@ impl RunReader {
             _ => true,
         };
         let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
-        Ok(RunReader { events, series, manifest, missing, failed })
+        Ok(Self { events, series, manifest, missing, failed })
     }
 
     /// The chain holding track `track`: a series' own chain, else the shared one (events and slow series).

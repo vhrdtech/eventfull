@@ -48,14 +48,14 @@ pub enum SampleError {
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SampleError::Io(e) => write!(f, "scratch folder: {e}"),
-            SampleError::Clock(e) => write!(f, "clock: {e}"),
-            SampleError::Store(e) => write!(f, "store: {e}"),
-            SampleError::Shape { channels } => write!(f, "{channels} channels: a series track holds at most 65 535"),
-            SampleError::Hours { hours } => {
+            Self::Io(e) => write!(f, "scratch folder: {e}"),
+            Self::Clock(e) => write!(f, "clock: {e}"),
+            Self::Store(e) => write!(f, "store: {e}"),
+            Self::Shape { channels } => write!(f, "{channels} channels: a series track holds at most 65 535"),
+            Self::Hours { hours } => {
                 write!(f, "{hours} hours: a long run is above 0 and at most {} hours", series::LONG_RUN_HOURS_MAX)
             }
-            SampleError::Empty => write!(f, "a series run needs a stretch to start"),
+            Self::Empty => write!(f, "a series run needs a stretch to start"),
         }
     }
 }
@@ -63,29 +63,29 @@ impl std::fmt::Display for SampleError {
 impl std::error::Error for SampleError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            SampleError::Io(e) => Some(e),
-            SampleError::Clock(e) => Some(e),
-            SampleError::Store(e) => Some(e),
-            SampleError::Shape { .. } | SampleError::Empty | SampleError::Hours { .. } => None,
+            Self::Io(e) => Some(e),
+            Self::Clock(e) => Some(e),
+            Self::Store(e) => Some(e),
+            Self::Shape { .. } | Self::Empty | Self::Hours { .. } => None,
         }
     }
 }
 
 impl From<StoreError> for SampleError {
-    fn from(e: StoreError) -> SampleError {
-        SampleError::Store(e)
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
     }
 }
 
 impl From<ClockError> for SampleError {
-    fn from(e: ClockError) -> SampleError {
-        SampleError::Clock(e)
+    fn from(e: ClockError) -> Self {
+        Self::Clock(e)
     }
 }
 
 impl From<std::io::Error> for SampleError {
-    fn from(e: std::io::Error) -> SampleError {
-        SampleError::Io(e)
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 
@@ -246,7 +246,7 @@ const LIVE_CACHE_BYTES: usize = 1 << 24;
 
 impl LiveEvents {
     /// A live run of one events track `label` on `clock`, nothing pushed yet.
-    pub fn new(clock: Clock, label: &str) -> Result<LiveEvents, SampleError> {
+    pub fn new(clock: Clock, label: &str) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
         let mut run = RunWriter::create(dir.path(), &record(), RunOptions::deterministic())?;
         let number = run.add_clock(&clock)?;
@@ -254,7 +254,7 @@ impl LiveEvents {
         let live = run.live();
         let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES).ok_or(SampleError::Empty)?;
         let cache = eventfull_store::ChunkCache::new(LIVE_CACHE_BYTES, eventfull_store::OpenFiles::new(open));
-        Ok(LiveEvents { events, _run: run, live, cache, clock, _dir: dir })
+        Ok(Self { events, _run: run, live, cache, clock, _dir: dir })
     }
 
     /// Pushes `item`, after every item pushed before it.
@@ -288,7 +288,7 @@ pub struct StoredEvents {
 
 impl StoredEvents {
     /// The run of one events track `label` on `clock` holding `items`, in start order.
-    pub fn new(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<StoredEvents, SampleError> {
+    pub fn new(clock: Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<Self, SampleError> {
         use eventfull_store::{Store, StoreOptions, StoreRoots};
         let dir = tempfile::tempdir()?;
         let store = Store::open(StoreRoots::one(dir.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() })?;
@@ -302,7 +302,7 @@ impl StoredEvents {
         let id = w.finish()?.dir.id();
         let run = store.read_run(id)?;
         let track = run.events.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
-        Ok(StoredEvents { run, track, clock, _store: store, _dir: dir })
+        Ok(Self { run, track, clock, _store: store, _dir: dir })
     }
 
     /// The track's reads; chunks a read checks stay checked for the store's other reads.

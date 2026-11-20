@@ -45,12 +45,12 @@ pub enum EpochError {
 impl fmt::Display for EpochError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EpochError::NotAnEpoch(c) => write!(f, "clock {:#x} is not an epoch clock", c.0),
-            EpochError::RateDiffers(c) => write!(f, "clock {:#x} has another rate or resolution than the chain", c.0),
-            EpochError::Repeated(c) => write!(f, "clock {:#x} is already an epoch of the chain", c.0),
-            EpochError::NotAnOffset => f.write_str("epoch link is not one exact offset from tick 0 on"),
-            EpochError::NotAfter => f.write_str("epoch starts at or before the previous one"),
-            EpochError::Overflow => f.write_str("wide tick leaves i128"),
+            Self::NotAnEpoch(c) => write!(f, "clock {:#x} is not an epoch clock", c.0),
+            Self::RateDiffers(c) => write!(f, "clock {:#x} has another rate or resolution than the chain", c.0),
+            Self::Repeated(c) => write!(f, "clock {:#x} is already an epoch of the chain", c.0),
+            Self::NotAnOffset => f.write_str("epoch link is not one exact offset from tick 0 on"),
+            Self::NotAfter => f.write_str("epoch starts at or before the previous one"),
+            Self::Overflow => f.write_str("wide tick leaves i128"),
         }
     }
 }
@@ -70,8 +70,8 @@ pub struct EpochChain {
 
 impl EpochChain {
     /// A chain of one epoch, `first`, its tick 0 at wide tick 0.
-    pub fn new(first: &Clock) -> EpochChain {
-        EpochChain {
+    pub fn new(first: &Clock) -> Self {
+        Self {
             rate: first.rate(),
             resolution: first.resolution(),
             epochs: alloc::vec![Epoch { clock: first.key(), base: WideTick(0) }],

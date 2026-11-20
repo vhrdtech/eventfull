@@ -39,37 +39,37 @@ impl ItemName {
     /// The run holding the item: a layer's run or one of its backfill runs.
     pub fn run(&self) -> RunId {
         match self {
-            ItemName::Sealed(r) => r.run,
-            ItemName::Provisional(p) => p.run,
+            Self::Sealed(r) => r.run,
+            Self::Provisional(p) => p.run,
         }
     }
 
     /// The track the item is of.
     pub fn track(&self) -> TrackId {
         match self {
-            ItemName::Sealed(r) => r.track,
-            ItemName::Provisional(p) => p.track,
+            Self::Sealed(r) => r.track,
+            Self::Provisional(p) => p.track,
         }
     }
 
     /// The stable reference; None for an item still open.
     pub fn sealed(&self) -> Option<ItemRef> {
         match self {
-            ItemName::Sealed(r) => Some(*r),
-            ItemName::Provisional(_) => None,
+            Self::Sealed(r) => Some(*r),
+            Self::Provisional(_) => None,
         }
     }
 
     /// Whether the item is still open.
     pub fn is_provisional(&self) -> bool {
-        matches!(self, ItemName::Provisional(_))
+        matches!(self, Self::Provisional(_))
     }
 
     /// Its ordinal as the read that gave it saw it: final for a sealed item.
     pub(crate) fn ordinal(&self) -> u64 {
         match self {
-            ItemName::Sealed(r) => r.ordinal,
-            ItemName::Provisional(p) => p.ordinal,
+            Self::Sealed(r) => r.ordinal,
+            Self::Provisional(p) => p.ordinal,
         }
     }
 }
@@ -104,7 +104,7 @@ pub struct ProvisionalItem {
 impl ProvisionalItem {
     /// The item `item` of the open part `open` of `track` in run `run`.
     pub(crate) fn new(run: RunId, track: TrackId, item: &EventItem, open: &OpenPart) -> Self {
-        ProvisionalItem {
+        Self {
             run,
             track,
             start: item.start,

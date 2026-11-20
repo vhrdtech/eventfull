@@ -83,39 +83,39 @@ pub enum RulerStyle {
 
 impl RulerStyle {
     /// The style itself, or the default for one a newer layout saved that this build does not know.
-    pub fn known(self) -> RulerStyle {
+    pub fn known(self) -> Self {
         match self {
-            RulerStyle::Unknown(_) => RulerStyle::Instrument,
+            Self::Unknown(_) => Self::Instrument,
             s => s,
         }
     }
 
     /// Every style, in switch order.
-    pub const ALL: [RulerStyle; 3] = [RulerStyle::Instrument, RulerStyle::Vernier, RulerStyle::Compact];
+    pub const ALL: [Self; 3] = [Self::Instrument, Self::Vernier, Self::Compact];
 
     /// Its letter on the switch: A, B or C.
     pub fn letter(self) -> &'static str {
         match self {
-            RulerStyle::Instrument | RulerStyle::Unknown(_) => "A",
-            RulerStyle::Vernier => "B",
-            RulerStyle::Compact => "C",
+            Self::Instrument | Self::Unknown(_) => "A",
+            Self::Vernier => "B",
+            Self::Compact => "C",
         }
     }
 
     /// Points across a vertical ruler a label of `scale` may take; a wider one moves to a coarser level.
     pub fn label_room_v(self, scale: Scale) -> f64 {
         match (self, scale) {
-            (RulerStyle::Instrument | RulerStyle::Unknown(_), Scale::Wall) => 58.0,
-            (RulerStyle::Instrument | RulerStyle::Unknown(_), Scale::Offset) => 64.0,
-            (RulerStyle::Vernier, Scale::Wall) | (RulerStyle::Compact, _) => 54.0,
-            (RulerStyle::Vernier, Scale::Offset) => 56.0,
+            (Self::Instrument | Self::Unknown(_), Scale::Wall) => 58.0,
+            (Self::Instrument | Self::Unknown(_), Scale::Offset) => 64.0,
+            (Self::Vernier, Scale::Wall) | (Self::Compact, _) => 54.0,
+            (Self::Vernier, Scale::Offset) => 56.0,
         }
     }
 
     /// Room across a vertical ruler the cursor flag may take.
     pub fn flag_room_v(self) -> f64 {
         match self {
-            RulerStyle::Compact => 70.0,
+            Self::Compact => 70.0,
             _ => 104.0,
         }
     }
@@ -358,7 +358,7 @@ pub struct LabelFit<'a> {
 
 impl<'a> LabelFit<'a> {
     /// The fit of labels measured by `width`, fading over [LABEL_FADE_PX].
-    pub fn new(orientation: Orientation, width: &'a dyn Fn(&str, bool) -> f64) -> LabelFit<'a> {
+    pub fn new(orientation: Orientation, width: &'a dyn Fn(&str, bool) -> f64) -> Self {
         LabelFit { orientation, width, fade_px: LABEL_FADE_PX, scale: 1.0 }
     }
 

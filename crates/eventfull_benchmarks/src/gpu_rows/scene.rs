@@ -76,9 +76,9 @@ pub(crate) struct Layouts {
 
 impl Layouts {
     /// Lays out the rows with `painter`'s fonts for label widths.
-    pub(crate) fn new(painter: &egui::Painter, theme: &Theme) -> Res<Layouts> {
+    pub(crate) fn new(painter: &egui::Painter, theme: &Theme) -> Res<Self> {
         let dense = DENSE_SHAPES.iter().map(|&n| dense_rows(painter, theme, n)).collect::<Res<_>>()?;
-        Ok(Layouts {
+        Ok(Self {
             series: series_rows()?,
             events: event_rows(painter, theme)?,
             dense,

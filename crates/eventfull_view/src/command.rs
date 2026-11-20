@@ -191,13 +191,13 @@ pub enum CommandError {
 impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CommandError::UnknownId(id) => write!(f, "no command {id}"),
-            CommandError::Arguments { id } => write!(f, "wrong arguments for {id}"),
-            CommandError::NoExtent => write!(f, "no data to fit"),
-            CommandError::NoSelection => write!(f, "nothing selected"),
-            CommandError::NoItem => write!(f, "no item that way"),
-            CommandError::EmptyPattern => write!(f, "an empty pattern matches every row"),
-            CommandError::Window(e) => write!(f, "{e}"),
+            Self::UnknownId(id) => write!(f, "no command {id}"),
+            Self::Arguments { id } => write!(f, "wrong arguments for {id}"),
+            Self::NoExtent => write!(f, "no data to fit"),
+            Self::NoSelection => write!(f, "nothing selected"),
+            Self::NoItem => write!(f, "no item that way"),
+            Self::EmptyPattern => write!(f, "an empty pattern matches every row"),
+            Self::Window(e) => write!(f, "{e}"),
         }
     }
 }
@@ -205,15 +205,15 @@ impl fmt::Display for CommandError {
 impl core::error::Error for CommandError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            CommandError::Window(e) => Some(e),
+            Self::Window(e) => Some(e),
             _ => None,
         }
     }
 }
 
 impl From<WindowError> for CommandError {
-    fn from(e: WindowError) -> CommandError {
-        CommandError::Window(e)
+    fn from(e: WindowError) -> Self {
+        Self::Window(e)
     }
 }
 

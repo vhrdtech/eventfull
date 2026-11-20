@@ -17,13 +17,13 @@ pub struct RunDir {
 impl RunDir {
     /// The folder of run `id` under `root`.
     pub fn new(root: &Path, id: RunId) -> Self {
-        RunDir { path: root.join(run_dir_name(&id)), id }
+        Self { path: root.join(run_dir_name(&id)), id }
     }
 
     /// A run folder at `path`, its id read from its name; None when the name is not a run id.
     pub fn at(path: &Path) -> Option<Self> {
         let id = parse_run_dir_name(path.file_name()?.to_str()?)?;
-        Some(RunDir { path: path.to_path_buf(), id })
+        Some(Self { path: path.to_path_buf(), id })
     }
 
     pub fn id(&self) -> RunId {
@@ -131,7 +131,7 @@ impl Missing for std::io::Error {
 
 impl Missing for ww_tape_fs::FsError {
     fn missing(&self) -> bool {
-        matches!(self, ww_tape_fs::FsError::Io { error, .. } if error.kind() == std::io::ErrorKind::NotFound)
+        matches!(self, Self::Io { error, .. } if error.kind() == std::io::ErrorKind::NotFound)
     }
 }
 

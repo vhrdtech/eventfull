@@ -55,13 +55,13 @@ impl Merged {
         self.single.is_none() || span(self.start, self.end) < ticks(MERGE_NARROW_PX, tpp)
     }
 
-    fn of(s: &Segment, at: usize, cell: usize, error: bool) -> Merged {
+    fn of(s: &Segment, at: usize, cell: usize, error: bool) -> Self {
         let ords = s.ordinals();
         let single = match s {
             Segment::Single { ordinal, .. } => Some(*ordinal),
             Segment::Group { .. } | Segment::Entries { .. } => None,
         };
-        Merged {
+        Self {
             start: s.start(),
             end: s.end().max(s.start()),
             first: ords.start,
@@ -84,7 +84,7 @@ impl Merged {
     }
 
     /// Takes `n` in when both lie in one cell, the gap to it is under [MERGE_GAP_PX] and one of the two is narrow.
-    fn absorb(&mut self, n: &Merged, tpp: f64) -> bool {
+    fn absorb(&mut self, n: &Self, tpp: f64) -> bool {
         if self.cell == ALONE || n.cell != self.cell {
             return false;
         }

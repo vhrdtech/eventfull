@@ -39,15 +39,15 @@ pub enum WallShape {
 
 impl WallShape {
     /// The shape a label of `rung` needs; `calendar`: the clock counts from the Unix epoch.
-    pub fn of(rung: Rung, calendar: bool) -> WallShape {
+    pub fn of(rung: Rung, calendar: bool) -> Self {
         match rung {
-            Rung::Years(_) => WallShape::Year,
-            Rung::Months(_) => WallShape::Month,
-            Rung::Days(_) => WallShape::Day,
-            Rung::Secs(n) if calendar && n % DAY_S == 0 => WallShape::Day,
-            Rung::Secs(n) if n % 60 == 0 => WallShape::Minutes,
-            Rung::Secs(_) => WallShape::Seconds,
-            Rung::Sub { .. } => WallShape::Fraction(rung.digits()),
+            Rung::Years(_) => Self::Year,
+            Rung::Months(_) => Self::Month,
+            Rung::Days(_) => Self::Day,
+            Rung::Secs(n) if calendar && n % DAY_S == 0 => Self::Day,
+            Rung::Secs(n) if n % 60 == 0 => Self::Minutes,
+            Rung::Secs(_) => Self::Seconds,
+            Rung::Sub { .. } => Self::Fraction(rung.digits()),
         }
     }
 }
@@ -432,16 +432,16 @@ pub enum RulerSize {
 
 impl RulerSize {
     /// Every size, smallest first.
-    pub const ALL: [RulerSize; 5] = [RulerSize::P85, RulerSize::P100, RulerSize::P115, RulerSize::P125, RulerSize::P150];
+    pub const ALL: [Self; 5] = [Self::P85, Self::P100, Self::P115, Self::P125, Self::P150];
 
     /// The size in percent of the design's.
     pub fn percent(self) -> u16 {
         match self {
-            RulerSize::P85 => 85,
-            RulerSize::P100 => 100,
-            RulerSize::P115 => 115,
-            RulerSize::P125 => 125,
-            RulerSize::P150 => 150,
+            Self::P85 => 85,
+            Self::P100 => 100,
+            Self::P115 => 115,
+            Self::P125 => 125,
+            Self::P150 => 150,
         }
     }
 

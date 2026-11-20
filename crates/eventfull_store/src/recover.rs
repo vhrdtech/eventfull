@@ -302,8 +302,8 @@ enum Holder {
 impl Holder {
     fn with<T>(&self, f: impl FnOnce(&DescribeState) -> Result<T, StoreError>) -> Result<T, StoreError> {
         match self {
-            Holder::Shared(s) => f(&s.core().describe),
-            Holder::Own(d) => f(d),
+            Self::Shared(s) => f(&s.core().describe),
+            Self::Own(d) => f(d),
         }
     }
 }

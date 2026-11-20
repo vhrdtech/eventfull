@@ -13,7 +13,7 @@ pub const NO_SPANS: &Spans = &Spans(Vec::new());
 
 impl Spans {
     /// The stretches of `spans` in order, those that overlap or touch merged into one.
-    pub fn new(spans: impl IntoIterator<Item = TickSpan>) -> Spans {
+    pub fn new(spans: impl IntoIterator<Item = TickSpan>) -> Self {
         let mut v: Vec<TickSpan> = spans.into_iter().collect();
         v.sort_by_key(|s| s.start());
         let mut out: Vec<TickSpan> = Vec::with_capacity(v.len());
@@ -27,7 +27,7 @@ impl Spans {
                 _ => out.push(s),
             }
         }
-        Spans(out)
+        Self(out)
     }
 
     /// The stretches, sorted and apart.
@@ -47,8 +47,8 @@ impl Spans {
 }
 
 impl FromIterator<TickSpan> for Spans {
-    fn from_iter<I: IntoIterator<Item = TickSpan>>(iter: I) -> Spans {
-        Spans::new(iter)
+    fn from_iter<I: IntoIterator<Item = TickSpan>>(iter: I) -> Self {
+        Self::new(iter)
     }
 }
 
