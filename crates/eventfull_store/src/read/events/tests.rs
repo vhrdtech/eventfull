@@ -103,7 +103,7 @@ fn own_verdicts(track: TrackId) -> Arc<crate::verdicts::TrackVerdicts> {
 }
 
 /// The reads of `r`'s track with its directory changed by `change`, without leaf nodes.
-fn changed<'r>(r: &'r ChainReader<PieceFiles>, change: impl FnOnce(&mut Vec<Entry>)) -> Result<EventReads<'r>, StoreError> {
+fn changed(r: &ChainReader<PieceFiles>, change: impl FnOnce(&mut Vec<Entry>)) -> Result<EventReads<'_>, StoreError> {
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
         r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
     let mut entries = dir.entries();
