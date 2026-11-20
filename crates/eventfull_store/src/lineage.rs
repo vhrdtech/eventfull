@@ -278,7 +278,7 @@ impl JoinCursor {
             prune(&mut theirs.active, lo, out_theirs, Some(self.slack));
             let me = item.name;
             let mut hit = false;
-            for o in theirs.active.iter_mut() {
+            for o in &mut theirs.active {
                 o.hit = true;
                 hit = true;
                 b.matched.push(if take_left { (me, o.r) } else { (o.r, me) });

@@ -234,7 +234,7 @@ fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::
         let mut h = handles.pop().ok_or("one track")?;
         let mut lat = Vec::with_capacity(arrivals.len());
         let start = Instant::now();
-        for &x in arrivals.iter() {
+        for &x in arrivals {
             let t1 = Instant::now();
             h.push(Tick(x), Tick(x), 0, &[0u8; 8])?;
             lat.push(t1.elapsed().as_nanos() as u64);

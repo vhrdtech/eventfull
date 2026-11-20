@@ -483,7 +483,7 @@ fn a_run_record_that_does_not_read_stops_delete_and_gc() {
     let mut bytes = std::fs::read(&piece).expect("read");
     // every byte: a piece whose head alone is lost still gives its run record (ww_tape keeps it in the chain and
     // reads its definitions by the index)
-    for byte in bytes.iter_mut() {
+    for byte in &mut bytes {
         *byte ^= 0xff;
     }
     std::fs::write(&piece, bytes).expect("damage");
