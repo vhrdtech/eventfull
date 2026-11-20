@@ -1,13 +1,42 @@
 //! Explains (P2555#19nov-1515b): the chunks of a range, their state and codec, the unread and damaged stretches, from
 //! what reads found, reading nothing and counting nothing.
 
-use eventfull_store::{Answered, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, StretchKind};
+use eventfull_store::{Answered, ChunksExplain, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, StretchKind};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::live::{options, track_id, writer};
 
 fn span(from: i64, to: i64) -> TickSpan {
     TickSpan::new(Tick(from), Tick(to)).expect("ordered")
+}
+
+/// The explain of the ten chunks before any read: every one unread, one stretch of them.
+fn unread_alike(e: &ChunksExplain) {
+    assert_eq!((e.total, e.items, e.chunks.len(), e.lost), (10, 1000, 10, 0));
+    assert!(e.chunks.iter().all(|c| c.state == Residency::Unread && c.codec.is_none() && c.items() == 100));
+    assert_eq!(e.unread, 10);
+    assert_eq!(e.stretches.len(), 1, "one run of unread chunks: {:?}", e.stretches);
+    assert_eq!((e.stretches[0].kind, e.stretches[0].ordinals.clone()), (StretchKind::Unread, 0..1000));
+    assert!(e.bytes_listed > 0 && e.chunks[0].ratio() > 0.0);
+}
+
+/// The explain once chunk 2 read and chunk 7 was found bad.
+fn chunk_2_held_7_damaged(e: &ChunksExplain) {
+    assert_eq!(e.chunks[2].state, Residency::Ram);
+    assert!(e.chunks[2].codec.is_some_and(|c| c.held_bytes >= e.chunks[2].bytes));
+    assert_eq!(e.chunks[7].state, Residency::Damaged);
+    assert_eq!((e.unread, e.damaged), (8, 1));
+    let kinds: Vec<_> = e.stretches.iter().map(|s| (s.kind, s.ordinals.clone())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (StretchKind::Unread, 0..200),
+            (StretchKind::Unread, 300..700),
+            (StretchKind::Damaged, 700..800),
+            (StretchKind::Unread, 800..1000),
+        ]
+    );
+    assert!(e.stretches[2].place.is_some(), "a damaged chunk names its place");
 }
 
 /// Ten chunks of 100 items 10 ticks apart, chunk 7 rotten: the explain lists them unread until a read checks them,
@@ -28,12 +57,7 @@ fn an_explain_reads_nothing_and_says_what_reads_found() {
     let before = reads.counters();
     let e = reads.explain(all);
     assert_eq!(reads.counters(), before, "an explain reads nothing");
-    assert_eq!((e.total, e.items, e.chunks.len(), e.lost), (10, 1000, 10, 0));
-    assert!(e.chunks.iter().all(|c| c.state == Residency::Unread && c.codec.is_none() && c.items() == 100));
-    assert_eq!(e.unread, 10);
-    assert_eq!(e.stretches.len(), 1, "one run of unread chunks: {:?}", e.stretches);
-    assert_eq!((e.stretches[0].kind, e.stretches[0].ordinals.clone()), (StretchKind::Unread, 0..1000));
-    assert!(e.bytes_listed > 0 && e.chunks[0].ratio() > 0.0);
+    unread_alike(&e);
 
     reads.get(250).expect("chunk 2 reads");
     assert!(reads.get(750).is_err(), "chunk 7 is bad");
@@ -42,22 +66,7 @@ fn an_explain_reads_nothing_and_says_what_reads_found() {
     assert_eq!(read.parses, 3, "{read:?}");
     assert_eq!(read.bytes_read, e.chunks[2].bytes + 2 * e.chunks[7].bytes);
     assert!(!read.warm());
-    let e = reads.explain(all);
-    assert_eq!(e.chunks[2].state, Residency::Ram);
-    assert!(e.chunks[2].codec.is_some_and(|c| c.held_bytes >= e.chunks[2].bytes));
-    assert_eq!(e.chunks[7].state, Residency::Damaged);
-    assert_eq!((e.unread, e.damaged), (8, 1));
-    let kinds: Vec<_> = e.stretches.iter().map(|s| (s.kind, s.ordinals.clone())).collect();
-    assert_eq!(
-        kinds,
-        vec![
-            (StretchKind::Unread, 0..200),
-            (StretchKind::Unread, 300..700),
-            (StretchKind::Damaged, 700..800),
-            (StretchKind::Unread, 800..1000),
-        ]
-    );
-    assert!(e.stretches[2].place.is_some(), "a damaged chunk names its place");
+    chunk_2_held_7_damaged(&reads.explain(all));
     // a second read of a held chunk is warm
     let at = reads.counters();
     reads.get(260).expect("held");
