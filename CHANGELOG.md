@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A refresh whose new leaf nodes fail to read no longer keeps an events directory without them (CORE-97).
+
 ## [0.15.0] - 2026-11-21
 
 ### Added

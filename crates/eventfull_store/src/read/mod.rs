@@ -921,20 +921,20 @@ impl<P: PieceSources> ChainReader<P> {
         let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
             return Vec::new();
         };
-        self.leaf_nodes_of(track, 0..end)
+        self.leaf_nodes_of(track, 0..end).unwrap_or_default()
     }
 
-    /// The level-0 nodes of events track `track`'s item tree covering `items`, in order; none when the tree doesn't
+    /// The level-0 nodes of events track `track`'s item tree covering `items`, in order; None when the tree doesn't
     /// read.
-    fn leaf_nodes_of(&self, track: TrackId, items: Range<u64>) -> Vec<LeafNode> {
-        let Ok(tree) = self.event_tree(track, 0, items) else {
-            return Vec::new();
-        };
-        tree.nodes
-            .iter()
-            .filter(|n| n.level == 0)
-            .map(|n| LeafNode { first_item: n.first_item, items: n.items, summary: n.node })
-            .collect()
+    fn leaf_nodes_of(&self, track: TrackId, items: Range<u64>) -> Option<Vec<LeafNode>> {
+        let tree = self.event_tree(track, 0, items).ok()?;
+        Some(
+            tree.nodes
+                .iter()
+                .filter(|n| n.level == 0)
+                .map(|n| LeafNode { first_item: n.first_item, items: n.items, summary: n.node })
+                .collect(),
+        )
     }
 
     /// Items of events track `track` that overlap `range` (all of them for None), in order of start, then ordinal.

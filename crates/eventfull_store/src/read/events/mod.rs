@@ -549,7 +549,7 @@ impl<'a> EventReads<'a> {
     }
 
     #[cfg(test)]
-    fn directory(&self) -> &Arc<Directory> {
+    pub(crate) fn directory(&self) -> &Arc<Directory> {
         &self.dir
     }
 

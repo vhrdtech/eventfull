@@ -788,7 +788,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     }
 
     /// Extend the kept directory of `track` with its chunks from `from` on (None: no new chunk), and its leaf nodes
-    /// with those of the item tree past the last one kept when it holds nodes. A series timeline is extended by the
+    /// with those of the item tree past the last one kept when it holds nodes; when those don't read, the directory
+    /// goes and the next read makes it again. A series timeline is extended by the
     /// next read that reaches past it.
     fn extend_directory(&mut self, track: TrackId, from: Option<usize>) {
         let Some((start, nodes)) = self
@@ -806,10 +807,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let leaves = if nodes && end > start {
             self.leaf_nodes_in(track, start..end)
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
         let Some((d, _)) = dirs.remove(&track) else { return };
+        // new nodes that did not read leave the directory to the next read, which makes it as a fresh open does: kept,
+        // it would stay without them
+        let Some(leaves) = leaves else { return };
         // extended in place unless a read still holds it: a copy shares all but its last segments
         let mut d = Arc::try_unwrap(d).unwrap_or_else(|held| (*held).clone());
         for e in entries {
@@ -819,10 +823,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         dirs.insert(track, (Arc::new(d), nodes));
     }
 
-    /// The level-0 nodes of events track `track`'s item tree starting in `items`, see [Self::leaf_nodes].
-    fn leaf_nodes_in(&self, track: TrackId, items: std::ops::Range<u64>) -> Vec<LeafNode> {
+    /// The level-0 nodes of events track `track`'s item tree starting in `items`, see [Self::leaf_nodes]; None when
+    /// the tree doesn't read.
+    fn leaf_nodes_in(&self, track: TrackId, items: std::ops::Range<u64>) -> Option<Vec<LeafNode>> {
         let start = items.start;
-        self.leaf_nodes_of(track, items).into_iter().filter(|n| n.first_item >= start).collect()
+        Some(self.leaf_nodes_of(track, items)?.into_iter().filter(|n| n.first_item >= start).collect())
     }
 }
 
@@ -838,4 +843,171 @@ fn timeline_from(timeline: &ww_tape::SeriesTimeline, from: u64) -> ww_tape::Seri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::sink::{MemError, MemTape};
+    use ww_tape::{SyncPolicy, TrackDefOwned};
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    use super::*;
+    use crate::{EventsWriter, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, Rescanned, RunOptions, RunWriter};
+
+    /// A piece in memory whose read number `fail_at` fails, counting reads in `reads`.
+    struct FailingTape {
+        tape: Arc<MemTape>,
+        reads: Arc<AtomicU64>,
+        fail_at: Arc<AtomicU64>,
+    }
+
+    impl ByteSource for FailingTape {
+        type Error = MemError;
+
+        fn size(&self) -> Result<u64, MemError> {
+            self.tape.size()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), MemError> {
+            if self.reads.fetch_add(1, Ordering::Relaxed) == self.fail_at.load(Ordering::Relaxed) {
+                return Err(MemError::OutOfRange);
+            }
+            self.tape.read_at(offset, buf)
+        }
+    }
+
+    /// A memory run's pieces, one of whose reads fails ([FailingTape]).
+    #[derive(Clone)]
+    struct Failing {
+        chain: MemoryChain,
+        reads: Arc<AtomicU64>,
+        fail_at: Arc<AtomicU64>,
+    }
+
+    impl PieceSources for Failing {
+        type Error = MemError;
+        type Source = FailingTape;
+
+        fn count(&self) -> usize {
+            self.chain.count()
+        }
+
+        fn first(&self) -> usize {
+            self.chain.first()
+        }
+
+        fn open(&self, i: usize) -> Result<Arc<FailingTape>, StoreError> {
+            let (reads, fail_at) = (Arc::clone(&self.reads), Arc::clone(&self.fail_at));
+            Ok(Arc::new(FailingTape { tape: self.chain.open(i)?, reads, fail_at }))
+        }
+
+        fn in_memory(&self) -> bool {
+            true
+        }
+
+        fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+            self.chain.rescan()
+        }
+    }
+
+    fn def() -> TrackDefOwned {
+        TrackDefOwned {
+            number: UNib32(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("ev")]),
+            clock: UNib32(1),
+            dimensions: Vec::new(),
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(1)],
+            keys: vec![],
+            item: None,
+            label: "ev".into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Instants, flags: true }),
+            owner: [0; 32],
+            relations: Vec::new(),
+        }
+    }
+
+    /// A run in memory at the least bound, its pieces cut every 4 chunks, of one events track.
+    fn memory_run() -> (RunWriter, EventsWriter) {
+        let rec = RunRecordOwned {
+            producer: ProducerOwned {
+                id: "t".into(),
+                version: FullVersionOwned::new("x".into(), VersionOwned::new(0, 1, 0)),
+                git_sha: "0".into(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+        };
+        let mut o = RunOptions::deterministic();
+        o.sync = SyncPolicy::None;
+        o.cut.chunks = 4;
+        let mut w = RunWriter::create_in_memory(&rec, o, MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("create");
+        let c =
+            Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
+        w.add_clock(&c).expect("clock");
+        let ev = w.add_events_track(&def()).expect("track");
+        (w, ev)
+    }
+
+    /// Five items at second `s`, sealed into a chunk.
+    fn second(ev: &mut EventsWriter, s: i64) {
+        for k in 0..5 {
+            let t = s * 1_000_000_000 + k * 100_000_000;
+            ev.push(Tick(t), Tick(t), 0, b"tick").expect("push");
+        }
+        ev.seal().expect("seal");
+    }
+
+    /// A refresh that meets a read error and still returns leaves the directory of an events track with the leaf
+    /// nodes a fresh open reads, whichever of its reads failed: the read of the new leaf nodes, its last, fails without
+    /// failing the refresh, and the directory is then made again by the next read, not kept behind.
+    #[test]
+    fn a_refresh_whose_leaf_nodes_did_not_read_keeps_no_directory_behind() {
+        let (w, mut ev) = memory_run();
+        let id = track_def_id(&def());
+        for s in 0..12 {
+            second(&mut ev, s);
+        }
+        let reader = || {
+            let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+            let chain = w.memory_chain().expect("in memory");
+            let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
+            let r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
+            r.event_reads(id).expect("reads");
+            (r, reads, fail_at)
+        };
+        // one reader per read of the refresh to fail, and one more that fails none
+        let mut readers: Vec<_> = (0..100).map(|_| reader()).collect();
+        // a piece cut: the refresh reads the new leaf nodes
+        for s in 12..16 {
+            second(&mut ev, s);
+        }
+        let fresh = ChainReader::open(w.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
+        let want = fresh.event_reads(id).expect("reads").directory().nodes();
+        let mut returned = 0;
+        for (i, (r, reads, fail_at)) in readers.iter_mut().enumerate() {
+            reads.store(0, Ordering::Relaxed);
+            fail_at.store(u64::try_from(i).expect("small"), Ordering::Relaxed);
+            let got = r.refresh();
+            fail_at.store(u64::MAX, Ordering::Relaxed);
+            let read = reads.load(Ordering::Relaxed);
+            if got.is_ok() {
+                returned += 1;
+                assert_eq!(r.event_reads(id).expect("reads").directory().nodes(), want, "read {i} of {read} failed");
+            }
+            assert!(read < 100, "a refresh of {read} reads: more readers needed");
+        }
+        assert!(returned > 1, "{returned} refreshes returned");
+    }
 }
