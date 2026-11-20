@@ -15,11 +15,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Sizes::corner_small_px`, the corner radius of an event group (TL-59).
+- The gallery's overlay page says why a greyed-out overlay part is off (TL-68).
 
 ### Changed
 
-- `MediaRef::size` is `size_bytes`; the wire bytes are unchanged (CORE-63).
-- `RunReader::open_with` borrows its open-file set: pass `&Arc<OpenFiles>` (CORE-19).
+- **Breaking:** `MediaRef::size` is `size_bytes`; the wire bytes are unchanged (CORE-63).
+- **Breaking:** `RunReader::open_with` borrows its open-file set: pass `&Arc<OpenFiles>` (CORE-19).
+- rustix 1.1.6, tokio 1.54.1 and clipboard-win 5.4.3, past RUSTSEC-2026-0486, RUSTSEC-2026-0386 and a yanked release.
+- `Store` and `SourceProofs` debug output ends in `, ..` for the fields it leaves out (CORE-19).
 
 ## [0.13.0] - 2026-11-20
 
