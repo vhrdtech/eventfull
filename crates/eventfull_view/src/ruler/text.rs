@@ -5,6 +5,7 @@
 
 use super::ladder::{DAY_S, Rung};
 use crate::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
+use std::fmt::Write as _;
 
 /// Groups fraction digits by three.
 pub const THIN_SPACE: char = '\u{2009}';
@@ -111,7 +112,7 @@ fn push_year(out: &mut String, y: i128) {
     }
     let a = y.unsigned_abs();
     if a < 10_000 {
-        out.push_str(&format!("{a:04}"));
+        write!(out, "{a:04}").expect("writing to a String cannot fail");
     } else {
         out.push_str(&grouped(a, YEAR_GROUP));
     }
@@ -160,10 +161,10 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
         match shape {
             WallShape::Year => return out,
             WallShape::Month => {
-                out.push_str(&format!("-{m:02}"));
+                write!(out, "-{m:02}").expect("writing to a String cannot fail");
                 return out;
             }
-            _ => out.push_str(&format!("-{m:02}-{d:02}")),
+            _ => write!(out, "-{m:02}-{d:02}").expect("writing to a String cannot fail"),
         }
         if shape == WallShape::Day {
             return out;
@@ -178,11 +179,11 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
     if h >= 10_000 {
         out.push_str(&grouped(h.unsigned_abs(), THIN_SPACE));
     } else {
-        out.push_str(&format!("{h:02}"));
+        write!(out, "{h:02}").expect("writing to a String cannot fail");
     }
-    out.push_str(&format!(":{mi:02}"));
+    write!(out, ":{mi:02}").expect("writing to a String cannot fail");
     if matches!(shape, WallShape::Seconds | WallShape::Fraction(_)) {
-        out.push_str(&format!(":{s:02}"));
+        write!(out, ":{s:02}").expect("writing to a String cannot fail");
     }
     if digits > 0 {
         out.push('.');

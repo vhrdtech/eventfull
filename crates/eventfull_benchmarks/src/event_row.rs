@@ -10,6 +10,7 @@
 //! points a character, the painter lays them out in the theme's fonts. The decoder reads each labelled frame's
 //! payload, as the widget's does. The cold column is the layout alone, the first on a reader just opened.
 
+use std::fmt::Write as _;
 use std::time::Instant;
 
 use egui::vec2;
@@ -84,7 +85,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let (median, slowest) = time(|| {
             n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
         });
-        line.push_str(&format!("  store {median:.3}/{slowest:.3} {n} |"));
+        write!(line, "  store {median:.3}/{slowest:.3} {n} |").expect("writing to a String cannot fail");
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for glyph in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched] {
                 let input = EventRowInput {
@@ -119,7 +120,8 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 });
                 worst = worst.max(frame.0);
                 let cut = if row.truncated_at.is_some() { " cut" } else { "" };
-                line.push_str(&format!("  {} {}{cut}", frame_text(layout_ms, &painted, frame), row.segments_read));
+                write!(line, "  {} {}{cut}", frame_text(layout_ms, &painted, frame), row.segments_read)
+                    .expect("writing to a String cannot fail");
             }
         }
         // cold: the first frame on a reader just opened, the histogram glyph across
@@ -150,7 +152,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         cold.sort_by(f64::total_cmp);
         let (median, slowest) = (cold.get(cold.len() / 2).copied().unwrap_or_default(), cold.last().copied().unwrap_or_default());
         worst_cold = worst_cold.max(median);
-        line.push_str(&format!(" | {median:.3}/{slowest:.3}"));
+        write!(line, " | {median:.3}/{slowest:.3}").expect("writing to a String cannot fail");
         println!("{line}");
     }
     println!(

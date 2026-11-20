@@ -1,6 +1,7 @@
 //! The event row's layout (E3, frame 2): merge rule, errors' pass, diamonds, group glyphs, label fitting and the
 //! cost bound, over runs written to the real store.
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name};
@@ -97,10 +98,10 @@ fn show(r: &EventRow) -> String {
             Glyph::Span => "▬".to_owned(),
             Glyph::Group(g) => format!("{:?}", g.shape),
         };
-        out += &format!("{:?} {g} {:.1}..{:.1} ×{}\n", m.severity, m.along0, m.along1, m.count);
+        writeln!(out, "{:?} {g} {:.1}..{:.1} ×{}", m.severity, m.along0, m.along1, m.count).expect("writing to a String cannot fail");
     }
     for l in &r.labels {
-        out += &format!("label {:?} {:.1}..{:.1} {:?}\n", l.kind, l.along0, l.along1, l.text);
+        writeln!(out, "label {:?} {:.1}..{:.1} {:?}", l.kind, l.along0, l.along1, l.text).expect("writing to a String cannot fail");
     }
     out
 }

@@ -7,6 +7,7 @@
 //!
 //! Label widths are 6.5 points a character, as the view's tests measure them, so no font is involved.
 
+use std::fmt::Write as _;
 use std::time::Instant;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
@@ -73,7 +74,7 @@ pub fn run() -> Res<()> {
                 };
                 let (median, slowest) = time(&axis, &input, &fit);
                 worst = worst.max(median);
-                line.push_str(&format!("  {median:.3}/{slowest:.3}"));
+                write!(line, "  {median:.3}/{slowest:.3}").expect("writing to a String cannot fail");
             }
             println!("{line}");
         }

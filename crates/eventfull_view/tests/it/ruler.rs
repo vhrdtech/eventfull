@@ -1,6 +1,7 @@
 //! The time ruler's layout (E2, frame 12): ladder, tick life, label fit, folds and a second clock's comb.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
@@ -281,13 +282,13 @@ fn dmy_to_iso(prefix: &str, label: &str) -> String {
     }
     let mut out = format!("{lead}{}", y.expect("a year"));
     if let Some(m) = m {
-        out.push_str(&format!("-{m:02}"));
+        write!(out, "-{m:02}").expect("writing to a String cannot fail");
     }
     if let Some(d) = d {
-        out.push_str(&format!("-{d:02}"));
+        write!(out, "-{d:02}").expect("writing to a String cannot fail");
     }
     if let Some(t) = time {
-        out.push_str(&format!(" {t}"));
+        write!(out, " {t}").expect("writing to a String cannot fail");
     }
     out
 }

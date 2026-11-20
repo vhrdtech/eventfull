@@ -11,6 +11,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale};
 use eventfull_view::{FOLD_ALONG_PX, FoldOptions, IdleMode, NO_SPANS, Selection, TimeAxis, ViewState, Viewport, WindowError};
+use std::fmt::Write as _;
 
 use super::panel::{HEAD_H_MAX_PT, HEAD_V_MAX_PT, HeadFit, cells};
 use crate::{Globals, Orientation, Page, PageEntry};
@@ -539,10 +540,10 @@ fn status(n: usize, row: &Row, drift: Option<&Drift>) -> String {
     );
     if let Some(d) = drift.filter(|_| row.kind == Kind::Drift) {
         if let Some(off) = v.cursor().and_then(|c| d.offset_at(c)) {
-            out.push_str(&format!(" · dev1 − host at cursor {off}"));
+            write!(out, " · dev1 − host at cursor {off}").expect("writing to a String cannot fail");
         }
         if let Some(both) = sel.and_then(|s| d.both(s)) {
-            out.push_str(&format!(" · selection {both}"));
+            write!(out, " · selection {both}").expect("writing to a String cannot fail");
         }
         if d.capped {
             out.push_str(" · rates held to ±50 %");

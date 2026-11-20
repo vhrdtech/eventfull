@@ -5,6 +5,7 @@
 
 use crate::codec::{Codec, Lin128};
 use crate::data::{self, Rng};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -150,24 +151,28 @@ pub(crate) fn run(window: usize) {
         if timed {
             lat.sort_unstable();
             let p = |q: f64| lat[((lat.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
-            line += &format!(
+            write!(
+                line,
                 ", latency p50 {:.3} p99 {:.3} p99.9 {:.3} p99.99 {:.1} max {:.1} us (2 clock reads included)",
                 p(0.5),
                 p(0.99),
                 p(0.999),
                 p(0.9999),
                 p(1.0)
-            );
+            )
+            .expect("writing to a String cannot fail");
         }
         if mode == Reader::Frame {
-            line += &format!(
+            write!(
+                line,
                 ", {} frames, slowest frame {:.0} us",
                 reads.load(Ordering::Relaxed),
                 frame_ns.load(Ordering::Relaxed) as f64 / 1000.0
-            );
+            )
+            .expect("writing to a String cannot fail");
         }
         if mode == Reader::Hammer {
-            line += &format!(", {} reader queries", reads.load(Ordering::Relaxed));
+            write!(line, ", {} reader queries", reads.load(Ordering::Relaxed)).expect("writing to a String cannot fail");
         }
         println!("{line}");
     }

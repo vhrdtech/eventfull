@@ -1,5 +1,6 @@
 //! Where a run's files are: `<root>/<run id>/events/<seq>.wwt` and `<root>/<run id>/<track id>/<seq>.wwt`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{RunId, TrackId};
@@ -72,9 +73,9 @@ pub fn parse_series_dir_name(name: &str) -> Option<TrackId> {
 pub fn run_dir_name(id: &RunId) -> String {
     let mut s = String::with_capacity(2 * RunId::LEN);
     for b in id.record {
-        s.push_str(&format!("{b:02x}"));
+        write!(s, "{b:02x}").expect("writing to a String cannot fail");
     }
-    s.push_str(&format!("{:016x}", id.nonce));
+    write!(s, "{:016x}", id.nonce).expect("writing to a String cannot fail");
     s
 }
 
