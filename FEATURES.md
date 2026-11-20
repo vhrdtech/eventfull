@@ -21,6 +21,7 @@ by IOWeaver" rather than "verified here".
   - 📋 planned
   - 💡 idea, not committed to
   - 🔍 probably done or obsolete, needs a check before closing
+  - ❌ dropped or superseded (in [Dropped and superseded](#dropped-and-superseded))
 - **IDs** (`CORE-1`, `TL-1`) are stable: never renumber or reuse one. New items take the next free number of
   their area. Use the ID in commit messages, CHANGELOG entries and code `TODO`s (`// TODO(CORE-3): ...`).
 - **Target**: no tag means not scheduled.
