@@ -34,9 +34,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest,cargo-deny@0.20.2,cargo-machete@0.9.2,typos@1.52.2,taplo@0.10.0
-      # spl, spirit_level's CLI, at its 0.5.9 commit; the tools above are the versions `spl tools needed` tests, and
+      # spl, spirit_level's CLI, at its 0.7.0 commit; the tools above are the versions `spl tools needed` tests, and
       # 1.89.0 is the MSRV toolchain its cargo-msrv lint builds with
-      - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 6e39518e47c82f4525c140f1ccab8d96a0b5162f spirit_level_cli
+      - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 049bd93a8211b942253421e0f1b30de45eac8acb spirit_level_cli
       - run: rustup toolchain install 1.89.0 --profile minimal
       # cargo fmt --check, clippy -D warnings, then spl check
       - run: just lint
