@@ -87,6 +87,7 @@ pub(crate) struct WriterLock {
 
 /// The writer locks this process holds, by device and inode of the lock file.
 #[cfg(unix)]
+// spirit-level: allow(static-interior-mutability) a record lock belongs to the process, so its table does too
 static HELD: std::sync::Mutex<BTreeSet<(u64, u64)>> = std::sync::Mutex::new(BTreeSet::new());
 
 #[cfg(unix)]

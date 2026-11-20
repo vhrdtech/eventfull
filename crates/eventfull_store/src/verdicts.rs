@@ -298,6 +298,7 @@ impl RootKey {
 /// application's recorder and viewer, or a test playing two processes) and readers opened on its runs alone share
 /// them, and a bad verdict outlives every store and reader of the root. A table stays while its path names its
 /// root: once the path names another folder or none, the next open of a root drops it.
+// spirit-level: allow(static-interior-mutability) verdicts are shared by every store and reader of a root in the process
 static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> = Mutex::new(BTreeMap::new());
 
 /// The verdicts of a run root, see the [module docs](self).
