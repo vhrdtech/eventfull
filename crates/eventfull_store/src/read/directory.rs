@@ -743,19 +743,24 @@ mod tests {
             d.record(160, Verdict::Failed);
         }
         for d in [&stretch, &scattered] {
-            assert_eq!(d.first_unreadable(0..d.len(), false), Some(100));
-            assert_eq!(d.first_unreadable(101..d.len(), false), Some(150));
-            assert_eq!(d.first_unreadable(151..d.len(), false), Some(160));
-            assert_eq!(d.first_unreadable(161..d.len(), false), None);
-            assert_eq!(d.first_unreadable(0..d.len(), true), Some(100));
-            assert_eq!(d.first_unreadable(101..d.len(), true), None, "a salvaging read reads failed and salvaged chunks");
-            assert_eq!(d.first_unverified(0..d.len()), Some(1));
-            assert_eq!(d.first_unverified(2..3), Some(2));
-            assert_eq!(d.first_unverified(CELLS..2 * CELLS), Some(CELLS));
-            let slow = |r: Range<usize>| r.filter(|i| d.verdict(*i) == Verdict::Unverified).count();
-            for r in [0..d.len(), 3..CELLS + 5, CELLS..2 * CELLS, 5..5, 0..3] {
-                assert_eq!(d.unverified(r.clone()), slow(r));
-            }
+            judged(d);
+        }
+    }
+
+    /// The verdicts `ranges_judged_alike_by_segment_and_by_chunk` recorded, as `d` judges ranges of them.
+    fn judged(d: &Directory) {
+        assert_eq!(d.first_unreadable(0..d.len(), false), Some(100));
+        assert_eq!(d.first_unreadable(101..d.len(), false), Some(150));
+        assert_eq!(d.first_unreadable(151..d.len(), false), Some(160));
+        assert_eq!(d.first_unreadable(161..d.len(), false), None);
+        assert_eq!(d.first_unreadable(0..d.len(), true), Some(100));
+        assert_eq!(d.first_unreadable(101..d.len(), true), None, "a salvaging read reads failed and salvaged chunks");
+        assert_eq!(d.first_unverified(0..d.len()), Some(1));
+        assert_eq!(d.first_unverified(2..3), Some(2));
+        assert_eq!(d.first_unverified(CELLS..2 * CELLS), Some(CELLS));
+        let slow = |r: Range<usize>| r.filter(|i| d.verdict(*i) == Verdict::Unverified).count();
+        for r in [0..d.len(), 3..CELLS + 5, CELLS..2 * CELLS, 5..5, 0..3] {
+            assert_eq!(d.unverified(r.clone()), slow(r));
         }
     }
 
