@@ -811,43 +811,9 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     }
     let compact_v = style == RulerStyle::Compact && o == Orientation::Vertical;
     let lines = if compact_v { 2.0 } else { 1.0 };
-    let half = |text: &str, bold: bool| match o {
-        Orientation::Horizontal => f.size(text, bold) / 2.0,
-        Orientation::Vertical => lines * f.px(6.0),
-    };
-    // the edge label cross-fades over a tick label fading out: together never more than opaque
-    let edge = l.labels.iter().find(|x| x.edge);
-    if let Some(e) = edge {
-        let (e0, e1) = (e.along - half(&e.text, false), e.along + half(&e.text, false));
-        for x in l.labels.iter().filter(|x| x.scale == Scale::Wall && !x.edge) {
-            let (a0, a1) = (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold));
-            if a1 > e0 && a0 < e1 {
-                assert!(e.alpha + x.alpha <= 1.0 + 1e-9, "edge label {} over a label {}", e.alpha, x.alpha);
-            }
-        }
-    }
-    for x in &l.labels {
-        assert!((0.0..=1.0).contains(&x.alpha), "alpha {}", x.alpha);
-    }
-    let mut wall: Vec<(f64, f64)> = l
-        .labels
-        .iter()
-        .filter(|x| x.scale == Scale::Wall && (!x.edge || l.labels.iter().filter(|y| y.scale == Scale::Wall).count() == 1))
-        .map(|x| (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold)))
-        .collect();
-    let mut lower: Vec<(f64, f64)> = Vec::new();
-    if !compact_v {
-        lower.extend(
-            l.labels
-                .iter()
-                .filter(|x| x.scale == Scale::Offset)
-                .map(|x| (x.along - half(&x.text, false), x.along + half(&x.text, false))),
-        );
-        lower.extend(l.landmarks.iter().map(|m| {
-            let h = f.size(&m.text, m.kind == LandmarkKind::Span) / 2.0;
-            (m.along - h, m.along + h)
-        }));
-    }
+    let half = |text: &str, bold: bool| half_px(f, o, lines, text, bold);
+    check_edge_fade(l, &half);
+    let (mut wall, mut lower) = label_extents(l, f, compact_v, &half);
     if let Some(s) = l.selection {
         for x in [s.along0, s.along1] {
             for (a0, a1) in wall.iter().chain(&lower) {
@@ -864,37 +830,102 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
             assert!(x.1 <= y.0, "labels overlap: {x:?} {y:?} in {l:?}");
         }
     }
-    if let Some(c) = &l.cursor {
-        let (h, x) = match o {
-            Orientation::Horizontal => {
-                let h = f64::midpoint(f.size(&c.text, true), f.px(10.0));
-                (h, c.along.clamp(h, (len - h).max(h)))
-            }
-            Orientation::Vertical => (f64::max(f.px(9.0), c.text.split('\n').count() as f64 * f.px(6.0) + f.px(3.0)), c.along),
-        };
-        assert!(
-            wall.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
-            "a wall label under the flag {c:?} in {l:?}"
-        );
-        if o == Orientation::Vertical {
-            assert!(
-                lower.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
-                "a landmark or offset under the vertical flag {c:?} in {l:?}"
-            );
-        }
-    }
+    check_cursor_flag(l, f, o, len, &wall, &lower);
     if o == Orientation::Vertical {
-        for x in &l.labels {
-            let room = f.px(style.label_room_v(x.scale));
-            assert!((f.width)(&x.text, x.bold) <= room, "{:?} wider than {room}", x.text);
-        }
-        for m in &l.landmarks {
-            for line in m.text.split('\n') {
-                assert!((f.width)(line, m.kind == LandmarkKind::Span) <= f.px(style.label_room_v(Scale::Offset)), "{line:?}");
+        check_vertical_room(l, f, style);
+    }
+    check_walls_read_back(l, a);
+}
+
+/// Half of a label's extent along the ruler, in points, for labels of `lines` lines when vertical.
+fn half_px(f: &LabelFit, o: Orientation, lines: f64, text: &str, bold: bool) -> f64 {
+    match o {
+        Orientation::Horizontal => f.size(text, bold) / 2.0,
+        Orientation::Vertical => lines * f.px(6.0),
+    }
+}
+
+/// The edge label cross-fades over a tick label fading out: together never more than opaque.
+fn check_edge_fade(l: &RulerLayout, half: &dyn Fn(&str, bool) -> f64) {
+    if let Some(e) = l.labels.iter().find(|x| x.edge) {
+        let (e0, e1) = (e.along - half(&e.text, false), e.along + half(&e.text, false));
+        for x in l.labels.iter().filter(|x| x.scale == Scale::Wall && !x.edge) {
+            let (a0, a1) = (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold));
+            if a1 > e0 && a0 < e1 {
+                assert!(e.alpha + x.alpha <= 1.0 + 1e-9, "edge label {} over a label {}", e.alpha, x.alpha);
             }
         }
     }
-    // wall labels read back to their tick, and neighbours differ
+    for x in &l.labels {
+        assert!((0.0..=1.0).contains(&x.alpha), "alpha {}", x.alpha);
+    }
+}
+
+/// A label's start and end along the ruler, in points.
+type Extent = (f64, f64);
+
+/// The extents of the wall labels, and of the offsets and landmarks below them.
+fn label_extents(l: &RulerLayout, f: &LabelFit, compact_v: bool, half: &dyn Fn(&str, bool) -> f64) -> (Vec<Extent>, Vec<Extent>) {
+    let walls_n = l.labels.iter().filter(|y| y.scale == Scale::Wall).count();
+    let wall: Vec<Extent> = l
+        .labels
+        .iter()
+        .filter(|x| x.scale == Scale::Wall && (!x.edge || walls_n == 1))
+        .map(|x| (x.along - half(&x.text, x.bold), x.along + half(&x.text, x.bold)))
+        .collect();
+    let mut lower: Vec<Extent> = Vec::new();
+    if !compact_v {
+        lower.extend(
+            l.labels
+                .iter()
+                .filter(|x| x.scale == Scale::Offset)
+                .map(|x| (x.along - half(&x.text, false), x.along + half(&x.text, false))),
+        );
+        lower.extend(l.landmarks.iter().map(|m| {
+            let h = f.size(&m.text, m.kind == LandmarkKind::Span) / 2.0;
+            (m.along - h, m.along + h)
+        }));
+    }
+    (wall, lower)
+}
+
+/// No wall label under the cursor's flag; vertically, no offset or landmark either.
+fn check_cursor_flag(l: &RulerLayout, f: &LabelFit, o: Orientation, len: f64, wall: &[Extent], lower: &[Extent]) {
+    let Some(c) = &l.cursor else { return };
+    let (h, x) = match o {
+        Orientation::Horizontal => {
+            let h = f64::midpoint(f.size(&c.text, true), f.px(10.0));
+            (h, c.along.clamp(h, (len - h).max(h)))
+        }
+        Orientation::Vertical => (f64::max(f.px(9.0), c.text.split('\n').count() as f64 * f.px(6.0) + f.px(3.0)), c.along),
+    };
+    assert!(
+        wall.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
+        "a wall label under the flag {c:?} in {l:?}"
+    );
+    if o == Orientation::Vertical {
+        assert!(
+            lower.iter().all(|(a0, a1)| *a1 <= x - h || *a0 >= x + h),
+            "a landmark or offset under the vertical flag {c:?} in {l:?}"
+        );
+    }
+}
+
+/// On a vertical ruler, every label and landmark line fits the room across.
+fn check_vertical_room(l: &RulerLayout, f: &LabelFit, style: RulerStyle) {
+    for x in &l.labels {
+        let room = f.px(style.label_room_v(x.scale));
+        assert!((f.width)(&x.text, x.bold) <= room, "{:?} wider than {room}", x.text);
+    }
+    for m in &l.landmarks {
+        for line in m.text.split('\n') {
+            assert!((f.width)(line, m.kind == LandmarkKind::Span) <= f.px(style.label_room_v(Scale::Offset)), "{line:?}");
+        }
+    }
+}
+
+/// Wall labels read back to their tick, and neighbours differ.
+fn check_walls_read_back(l: &RulerLayout, a: &TimeAxis) {
     let g = a.grid();
     let mut w = walls(l);
     w.sort_by(|x, y| x.along.total_cmp(&y.along));
@@ -1012,7 +1043,13 @@ fn labels_fade_as_they_slide_out() {
         last = Some(first.alpha);
     }
     assert!(last.is_some(), "a label reached the left end");
-    // on a short ruler with room for one label, the edge label fades in as that label fades out
+}
+
+/// On a short ruler with room for one label, the edge label fades in as that label fades out.
+#[test]
+fn the_edge_label_fades_in_as_the_last_label_fades_out() {
+    let c = utc();
+    let f = fit(Orientation::Horizontal);
     let mut crossfades = 0;
     for step in 0..2000 {
         let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), step as f64 * 0.001, 1.0).expect("valid");
@@ -1135,31 +1172,36 @@ fn a_drifting_map_squeezes_the_comb_without_crowding() {
                 b.along
             );
         }
-        let values: Vec<f64> = c
-            .labels
-            .iter()
-            .map(|l| l.text.trim_end_matches(" s").replace(THIN_SPACE, "").parse::<f64>().expect("seconds"))
-            .collect();
-        assert!(values.windows(2).all(|w| matches!(w, [a, b] if a < b)), "device times repeat: {values:?} {ctx}");
-        assert!(c.labels.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{ctx}");
-        if let Some(step) = values.windows(2).map(|w| if let [a, b] = w { b - a } else { 0.0 }).reduce(f64::min) {
-            for w in values.windows(2) {
-                let [a, b] = w else { continue };
-                let q = (b - a) / step;
-                assert!((q - q.round()).abs() < 1e-3, "labels in two steps: {values:?} {ctx}");
-            }
-        }
-        if o == Orientation::Horizontal {
-            for w in c.labels.windows(2) {
-                let [a, b] = w else { continue };
-                let ends = (a.along + f.size(&a.text, false) / 2.0, b.along - f.size(&b.text, false) / 2.0);
-                assert!(ends.0 <= ends.1, "labels overlap: {} {} {ctx}", a.text, b.text);
-            }
-        }
+        check_comb_labels(&c, &f, o, &ctx);
         let rates: Vec<f64> = c.rates.iter().map(|r| r.ppm).collect();
         squeezed += usize::from(rates.iter().any(|r| *r > 1e5) && rates.iter().any(|r| *r < -1e5) && c.ticks.len() > 10);
     }
     assert!(squeezed > 10, "windows over fast and slow segments: {squeezed}");
+}
+
+/// Asserts that comb `c`'s device times rise in one step and, horizontally, their labels never overlap.
+fn check_comb_labels(c: &ruler::ClockComb, f: &LabelFit, o: Orientation, ctx: &str) {
+    let values: Vec<f64> = c
+        .labels
+        .iter()
+        .map(|l| l.text.trim_end_matches(" s").replace(THIN_SPACE, "").parse::<f64>().expect("seconds"))
+        .collect();
+    assert!(values.windows(2).all(|w| matches!(w, [a, b] if a < b)), "device times repeat: {values:?} {ctx}");
+    assert!(c.labels.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{ctx}");
+    if let Some(step) = values.windows(2).map(|w| if let [a, b] = w { b - a } else { 0.0 }).reduce(f64::min) {
+        for w in values.windows(2) {
+            let [a, b] = w else { continue };
+            let q = (b - a) / step;
+            assert!((q - q.round()).abs() < 1e-3, "labels in two steps: {values:?} {ctx}");
+        }
+    }
+    if o == Orientation::Horizontal {
+        for w in c.labels.windows(2) {
+            let [a, b] = w else { continue };
+            let ends = (a.along + f.size(&a.text, false) / 2.0, b.along - f.size(&b.text, false) / 2.0);
+            assert!(ends.0 <= ends.1, "labels overlap: {} {} {ctx}", a.text, b.text);
+        }
+    }
 }
 
 /// A boundary where the map is continuous is no jump; the jump's segment says so.
