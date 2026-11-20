@@ -42,10 +42,18 @@ impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
 /// Makes the summary builder of a stretch; refuses for a type ww_tape keeps no summaries of.
 type MakeSummaries<T> = fn(SeriesStart, SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError>;
 
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "moved into ww_tape's SeriesSummaries::new, which takes it by value"
+)]
 fn summaries_of<T: Scalar + Send>(start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError> {
     Ok(Box::new(SeriesSummaries::<T>::new(start, spec)?))
 }
 
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "moved into ww_tape's SeriesSummaries::new, which takes it by value"
+)]
 fn no_summaries<T>(_start: SeriesStart, _spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, BuildError> {
     Err(BuildError::Invalid("no summaries of a series of bits"))
 }
@@ -95,6 +103,10 @@ pub(crate) trait AnyOpen: Send {
 }
 
 /// The summaries of one series track, whatever its sample type: fed the open frames of each chunk as it is sealed.
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "moved into ww_tape's SeriesSummaries::new, which takes it by value"
+)]
 pub(crate) trait AnySummaries: Send {
     /// Take the frames of `open` (an [AnyOpen] of the same type) with their flags, deferring finished nodes to
     /// `out`.
