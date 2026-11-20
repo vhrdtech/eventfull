@@ -384,9 +384,10 @@ impl ChunkList {
         dir.drop_pushed(n);
         dir.set_dropped(end, last_tick);
         self.by_start = Arc::default();
-        self.first = match self.disordered {
-            false => self.get(0).map(|c| c.first_tick),
-            true => self.iter().map(|c| c.first_tick).min(),
+        self.first = if self.disordered {
+            self.iter().map(|c| c.first_tick).min()
+        } else {
+            self.get(0).map(|c| c.first_tick)
         };
         if self.segments.is_empty() {
             self.last = None;
@@ -2107,7 +2108,8 @@ mod tests {
 
     /// Chunk `at`, one item, in piece `seq`.
     fn chunk_in(seq: u64, at: u64) -> ChunkLoc {
-        let mut c = chunk(at, at as i64 * 10, at as i64 * 10);
+        let tick = at.cast_signed() * 10;
+        let mut c = chunk(at, tick, tick);
         c.piece = Arc::new(PieceLoc { seq, ..(*c.piece).clone() });
         c
     }

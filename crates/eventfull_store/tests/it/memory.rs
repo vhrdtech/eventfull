@@ -8,6 +8,7 @@ use eventfull_store::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::sink::MemTape;
 use ww_tape::{ByteSource, Element, SyncPolicy};
@@ -213,7 +214,7 @@ fn a_memory_chain_whose_first_pieces_are_gone_reads() {
     assert_eq!(w.memory_first_tick(Some(ev)), Some(first));
     assert!(first > 0, "the first seconds' events are gone");
     // five events a second, at 0 to 400 ms: none missing after the first one held
-    let want: Vec<i64> = (0..seconds as i64)
+    let want: Vec<i64> = (0..i64::try_from(seconds).expect("small"))
         .flat_map(|s| (0..5).map(move |k| s * 1_000_000_000 + k * 100_000_000))
         .filter(|t| *t >= first)
         .collect();
@@ -225,7 +226,7 @@ fn a_memory_chain_whose_first_pieces_are_gone_reads() {
         seconds as u64 * 1000 - s0.first_index,
         "every sample from the first one held"
     );
-    assert_eq!(w.memory_first_tick(Some(id(&ms_series(0)))), Some(s0.first_index as i64 * 1_000_000));
+    assert_eq!(w.memory_first_tick(Some(id(&ms_series(0)))), Some(s0.first_index.cast_signed() * 1_000_000));
     assert!(w.memory_first_tick(None) <= Some(first));
 }
 
@@ -301,7 +302,7 @@ fn the_live_lists_drop_the_chunks_of_dropped_pieces() {
     assert_eq!(read.stopped, None);
     let starts: Vec<i64> = read.items.iter().map(|i| i.start).collect();
     let held_from = w.memory_first_tick(Some(ev)).expect("events held");
-    let want: Vec<i64> = (0..s as i64)
+    let want: Vec<i64> = (0..i64::try_from(s).expect("small"))
         .flat_map(|s| (0..5).map(move |k| s * 1_000_000_000 + k * 100_000_000))
         .filter(|t| *t >= held_from)
         .collect();
@@ -425,6 +426,25 @@ fn a_refresh_that_drops_pieces_costs_what_a_cut_costs_whatever_the_bound() {
     }
 }
 
+/// `r`'s reads of `quiet`, wholly dropped as `dropped` names, go on from the drop.
+fn assert_reads_go_on_from_the_drop<P: PieceSources + Sync>(r: &ChainReader<P>, who: &str, quiet: TrackId, dropped: &Dropped) {
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's ({who})");
+    assert_eq!(r.dropped(quiet), Some(dropped.clone()), "{who} names what the writer dropped");
+    let reads = r.event_reads(quiet).expect("reads");
+    assert_eq!(
+        (reads.end_ordinal(), reads.extent(), reads.len()),
+        (15, None, 0),
+        "{who}'s ordinals go on from the drop"
+    );
+    let count = reads.count(all).expect("count");
+    assert_eq!(
+        (count.items, count.dropped.clone(), count.lost_at_ends.clone()),
+        (0, Some(0..15), Vec::new()),
+        "{who}: {count:?}"
+    );
+}
+
 /// A track quiet since its first items, all dropped with their piece, keeps its count: its next item takes the ordinal
 /// after them, and its snapshot names what was dropped.
 #[test]
@@ -462,24 +482,10 @@ fn a_track_wholly_dropped_keeps_its_count() {
         "the writer's reads go on from the drop"
     );
     let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
-    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
     for (r, who) in [(&r, "a fresh open"), (&follower, "a follower")] {
-        assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's ({who})");
-        assert_eq!(r.dropped(quiet), Some(dropped.clone()), "{who} names what the writer dropped");
-        let reads = r.event_reads(quiet).expect("reads");
-        assert_eq!(
-            (reads.end_ordinal(), reads.extent(), reads.len()),
-            (15, None, 0),
-            "{who}'s ordinals go on from the drop"
-        );
-        let count = reads.count(all).expect("count");
-        assert_eq!(
-            (count.items, count.dropped.clone(), count.lost_at_ends.clone()),
-            (0, Some(0..15), Vec::new()),
-            "{who}: {count:?}"
-        );
+        assert_reads_go_on_from_the_drop(r, who, quiet, &dropped);
     }
-    let t0 = s as i64 * 1_000_000_000;
+    let t0 = i64::try_from(s).expect("small") * 1_000_000_000;
     w.push(2, Tick(t0), Tick(t0), 0, b"q").expect("push");
     let t = &w.live().snapshot().tracks[&quiet];
     assert_eq!(t.dropped(), Some(Dropped { first_tick_held: Some(t0), ..dropped }));
@@ -674,7 +680,7 @@ fn the_records_of_dropped_pieces_go_with_them() {
     while drops < 4 {
         assert!(s < 3000, "{s} seconds and {drops} refreshes dropped pieces");
         let before = w.memory_held().expect("in memory").expect("held").dropped_pieces;
-        let t = s as i64 * 1_000_000_000;
+        let t = i64::try_from(s).expect("small") * 1_000_000_000;
         w.push(2, Tick(t), Tick(t), 0, &t.to_le_bytes()).expect("put");
         second(&mut w, s);
         s += 1;
@@ -683,7 +689,7 @@ fn the_records_of_dropped_pieces_go_with_them() {
         let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
         assert_same(&r, &fresh, &format!("second {s}"));
         assert_eq!(r.records(2), fresh.records(2), "second {s}");
-        let t = Tick(s as i64 * 1_000_000_000);
+        let t = Tick(i64::try_from(s).expect("small") * 1_000_000_000);
         assert_eq!(
             r.state_at(common::state_id(), t).expect("state"),
             fresh.state_at(common::state_id(), t).expect("state")

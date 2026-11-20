@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
     ChainReader, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, StoreError, default_codec,
@@ -32,45 +33,55 @@ pub(crate) fn assert_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &Ch
         assert_eq!(r.chunks(id), fresh.chunks(id), "{at}: chunks of {id:?}");
         match fresh.described().track_by_id(id).map(|d| &d.kind) {
             Some(TrackKindOwned::Events(_)) => {
-                assert_eq!(r.items(id, None).expect("items"), fresh.items(id, None).expect("items"), "{at}: items of {id:?}");
-                assert_eq!(r.unsealed(id).map(|(f, o)| (f, o.len())), fresh.unsealed(id).map(|(f, o)| (f, o.len())));
-                assert_eq!(r.event_tree_levels(id).expect("levels"), fresh.event_tree_levels(id).expect("levels"));
-                let (a, b) = (r.event_reads(id).expect("reads"), fresh.event_reads(id).expect("reads"));
-                assert_eq!(a.len(), b.len(), "{at}: count of {id:?}");
-                assert_eq!(a.extent(), b.extent(), "{at}: extent of {id:?}");
-                let end = b.end_ordinal();
-                for ordinals in [0..end, end / 3..end, end.saturating_sub(5000)..end] {
-                    assert_eq!(a.node(ordinals.clone()).expect("node"), b.node(ordinals).expect("node"), "{at}: node of {id:?}");
-                }
-                if let Some((s, e)) = b.extent() {
-                    let span = TickSpan::new(Tick(s), Tick(e)).expect("a span");
-                    assert_eq!(a.count(span).expect("count"), b.count(span).expect("count"), "{at}: count of {id:?}");
-                    // what is in RAM depends on what each reader read before, not on the chain
-                    let (x, y) = (a.explain(span), b.explain(span));
-                    let facts = |e: &eventfull_store::ChunksExplain| -> Vec<_> {
-                        e.chunks.iter().map(|c| (c.ordinals, c.ticks, c.latest_end, c.source, c.offset, c.bytes)).collect()
-                    };
-                    assert_eq!(facts(&x), facts(&y), "{at}: chunks explained of {id:?}");
-                    assert_eq!((x.total, x.items, x.lost, x.damaged), (y.total, y.items, y.lost, y.damaged), "{at}: {id:?}");
-                    assert_eq!((&x.stretches, &x.summary_blocks), (&y.stretches, &y.summary_blocks), "{at}: {id:?}");
-                }
+                assert_events_same(r, fresh, id, at);
             }
             Some(TrackKindOwned::Series(_)) => {
-                assert_eq!(
-                    r.series_timeline(id).expect("timeline"),
-                    fresh.series_timeline(id).expect("timeline"),
-                    "{at}: timeline"
-                );
-                assert_eq!(
-                    r.samples::<i32>(id, None).expect("samples"),
-                    fresh.samples::<i32>(id, None).expect("samples"),
-                    "{at}"
-                );
-                assert_eq!(r.series_levels(id).expect("levels"), fresh.series_levels(id).expect("levels"), "{at}: levels");
+                assert_series_same(r, fresh, id, at);
             }
             _ => {}
         }
     }
+}
+
+/// The event reads of `id` in `r` give what they give in `fresh`.
+fn assert_events_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainReader<P>, fresh: &ChainReader<Q>, id: TrackId, at: &str) {
+    assert_eq!(r.items(id, None).expect("items"), fresh.items(id, None).expect("items"), "{at}: items of {id:?}");
+    assert_eq!(r.unsealed(id).map(|(f, o)| (f, o.len())), fresh.unsealed(id).map(|(f, o)| (f, o.len())));
+    assert_eq!(r.event_tree_levels(id).expect("levels"), fresh.event_tree_levels(id).expect("levels"));
+    let (a, b) = (r.event_reads(id).expect("reads"), fresh.event_reads(id).expect("reads"));
+    assert_eq!(a.len(), b.len(), "{at}: count of {id:?}");
+    assert_eq!(a.extent(), b.extent(), "{at}: extent of {id:?}");
+    let end = b.end_ordinal();
+    for ordinals in [0..end, end / 3..end, end.saturating_sub(5000)..end] {
+        assert_eq!(a.node(ordinals.clone()).expect("node"), b.node(ordinals).expect("node"), "{at}: node of {id:?}");
+    }
+    if let Some((s, e)) = b.extent() {
+        let span = TickSpan::new(Tick(s), Tick(e)).expect("a span");
+        assert_eq!(a.count(span).expect("count"), b.count(span).expect("count"), "{at}: count of {id:?}");
+        // what is in RAM depends on what each reader read before, not on the chain
+        let (x, y) = (a.explain(span), b.explain(span));
+        let facts = |e: &eventfull_store::ChunksExplain| -> Vec<_> {
+            e.chunks.iter().map(|c| (c.ordinals, c.ticks, c.latest_end, c.source, c.offset, c.bytes)).collect()
+        };
+        assert_eq!(facts(&x), facts(&y), "{at}: chunks explained of {id:?}");
+        assert_eq!((x.total, x.items, x.lost, x.damaged), (y.total, y.items, y.lost, y.damaged), "{at}: {id:?}");
+        assert_eq!((&x.stretches, &x.summary_blocks), (&y.stretches, &y.summary_blocks), "{at}: {id:?}");
+    }
+}
+
+/// The series reads of `id` in `r` give what they give in `fresh`.
+fn assert_series_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainReader<P>, fresh: &ChainReader<Q>, id: TrackId, at: &str) {
+    assert_eq!(
+        r.series_timeline(id).expect("timeline"),
+        fresh.series_timeline(id).expect("timeline"),
+        "{at}: timeline"
+    );
+    assert_eq!(
+        r.samples::<i32>(id, None).expect("samples"),
+        fresh.samples::<i32>(id, None).expect("samples"),
+        "{at}"
+    );
+    assert_eq!(r.series_levels(id).expect("levels"), fresh.series_levels(id).expect("levels"), "{at}: levels");
 }
 
 /// Every events track's reads and every series' timeline made, so a refresh has kept caches to extend.
@@ -129,9 +140,11 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
             w.add_events_track(&late).expect("a track added while the run goes on");
         }
         if round >= 20 {
-            w.push(late.number.0, Tick(round as i64), Tick(round as i64), 0, b"late").expect("push");
+            let t = Tick(i64::try_from(round).expect("small"));
+            w.push(late.number.0, t, t, 0, b"late").expect("push");
         }
-        w.push_samples(voltage().number.0, &wave_i32(500, round as i32)).expect("samples");
+        w.push_samples(voltage().number.0, &wave_i32(500, i32::try_from(round).expect("small")))
+            .expect("samples");
         samples += 500;
         w.seal_all().expect("seal");
         warm(&r);
@@ -242,7 +255,7 @@ fn refresh_bytes(n: usize) -> (u64, Refreshed) {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = live_writer(root.path(), live_options(0));
     let track = 1;
-    for i in 0..n as i64 {
+    for i in 0..i64::try_from(n).expect("small") {
         w.push(track, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("push");
         w.seal_all().expect("seal");
     }
@@ -254,7 +267,8 @@ fn refresh_bytes(n: usize) -> (u64, Refreshed) {
     .expect("list");
     let mut r = ChainReader::open(Counted { files, bytes: Arc::clone(&bytes) }, ReadMode::Prefix).expect("open");
     warm(&r);
-    w.push(track, Tick(n as i64), Tick(n as i64), 0, &n.to_le_bytes()).expect("push");
+    let t = Tick(i64::try_from(n).expect("small"));
+    w.push(track, t, t, 0, &n.to_le_bytes()).expect("push");
     w.seal_all().expect("seal");
     bytes.store(0, Ordering::Relaxed);
     let got = r.refresh().expect("refresh");
@@ -319,10 +333,11 @@ pub(crate) fn ms_series(n: u32) -> ww_tape::TrackDefOwned {
 /// One second of the run of [second_seals], sealed.
 pub(crate) fn second(w: &mut W, s: usize) {
     for n in 0..4 {
-        w.push_samples(20 + n, &wave_i32(1000, (s as i32) * 4 + n as i32)).expect("samples");
+        w.push_samples(20 + n, &wave_i32(1000, i32::try_from(s).expect("small") * 4 + n.cast_signed()))
+            .expect("samples");
     }
     for k in 0..5i64 {
-        let t = s as i64 * 1_000_000_000 + k * 100_000_000;
+        let t = i64::try_from(s).expect("small") * 1_000_000_000 + k * 100_000_000;
         w.push(1, Tick(t), Tick(t), 0, b"tick").expect("push");
     }
     w.seal_all().expect("seal");

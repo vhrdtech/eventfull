@@ -945,7 +945,7 @@ impl RunWriter {
         let core = Self::core_of(describe, chain, piece)?;
         let live = LiveRun::new(id, verdicts);
         let shared = Shared::new((id, Some(dir)), *sinks, options, run.clone(), unordered, core, Some(lock), live);
-        Ok(RunWriter { shared: Arc::new(shared) })
+        Ok(Self { shared: Arc::new(shared) })
     }
 
     /// Start a run of `run` kept in memory, as `options` say but bounded by `bound`: no folder, no writer lock, no
@@ -977,7 +977,7 @@ impl RunWriter {
         });
         let core = Self::core_of(describe, chain, piece)?;
         let shared = Shared::new((id, None), Sinks, options, run.clone(), false, core, None, live);
-        Ok(RunWriter { shared: Arc::new(shared) })
+        Ok(Self { shared: Arc::new(shared) })
     }
 
     /// The shared lock's state of a run just started, its describe set in its first piece.

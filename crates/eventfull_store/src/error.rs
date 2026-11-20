@@ -351,7 +351,7 @@ impl std::error::Error for StoreError {
 
 impl From<ww_tape::WriteError<crate::sink::SinkError>> for StoreError {
     fn from(e: ww_tape::WriteError<crate::sink::SinkError>) -> Self {
-        StoreError::Write(e)
+        Self::Write(e)
     }
 }
 

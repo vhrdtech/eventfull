@@ -140,7 +140,7 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let chunks = &mut added.chunks;
         super::index_piece(&*src, at.source, info, found, into, |e| {
-            chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, e))
+            chunks.entry(e.track_id).or_default().push(chunk_ref(i, info.start, e));
         })?;
         self.definitions.clone_from(&found.definitions);
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
@@ -283,10 +283,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let mut rechain = self.infos.end() < self.sources.count();
         if let Some(w) = self.walk {
             // a piece followed by another, or moved, is likely finished: the walk stops where its final index starts
-            let bound = match rechain || self.moved {
-                true => self.final_index_at(w)?,
-                false => None,
-            };
+            let bound = if rechain || self.moved { self.final_index_at(w)? } else { None };
             match self.walk_on(w, bound, added)? {
                 Walked::Waiting { bad: false } => {}
                 // a bad block no later write completes: a fresh open reads past it once the piece is followed
@@ -492,15 +489,12 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             let Some(f) = at.source.checked_sub(from).and_then(|s| found.get_mut(s)) else {
                 return Ok(false);
             };
-            match f.get_mut(at.piece).and_then(Option::take) {
-                Some(f) => {
-                    self.index_found(i, &f, added)?;
-                    indexed = true;
-                }
-                None => {
-                    self.lost_states.unknown = true;
-                    indexed = false;
-                }
+            if let Some(f) = f.get_mut(at.piece).and_then(Option::take) {
+                self.index_found(i, &f, added)?;
+                indexed = true;
+            } else {
+                self.lost_states.unknown = true;
+                indexed = false;
             }
         }
         if self.pieces.len() > read {
@@ -745,9 +739,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             if list.len() != old {
                 tracks.insert(TrackId(id));
-                match inside {
-                    true => reordered.insert(TrackId(id)),
-                    false => appended.insert(TrackId(id), old).is_none(),
+                if inside {
+                    reordered.insert(TrackId(id))
+                } else {
+                    appended.insert(TrackId(id), old).is_none()
                 };
             }
         }
@@ -808,9 +803,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         // what the directory takes is read before it leaves the map, so no read in between makes another one
         let entries: Vec<_> = self.chunks(track).iter_in(from.unwrap_or(usize::MAX)..usize::MAX).map(|c| self.entry(c)).collect();
         let end = self.chunks(track).last().map_or(0, ChunkRef::end_item);
-        let leaves = match nodes && end > start {
-            true => self.leaf_nodes_in(track, start..end),
-            false => Vec::new(),
+        let leaves = if nodes && end > start {
+            self.leaf_nodes_in(track, start..end)
+        } else {
+            Vec::new()
         };
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
         let Some((d, _)) = dirs.remove(&track) else { return };

@@ -43,8 +43,8 @@ impl std::str::FromStr for Rate {
 
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
-            "perf" => Ok(Rate::Perf),
-            "high" => Ok(Rate::High),
+            "perf" => Ok(Self::Perf),
+            "high" => Ok(Self::High),
             _ => Err(format!("rate {s}: perf or high")),
         }
     }
@@ -143,7 +143,7 @@ impl Recording {
         let store = add(3, "store", 2, Element::F32, ms)?;
         let memory = add(4, "memory", 3, Element::U64, Magnitude::pow10(0))?;
         let ingest = add(5, "ingest", 1, Element::F32, Magnitude::pow10(0))?;
-        Ok(Recording {
+        Ok(Self {
             run,
             frame,
             store,
@@ -158,7 +158,7 @@ impl Recording {
 
     /// Its handles dropped, the run finished.
     fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
-        let Recording { mut run, frame, store, memory, ingest, hitch, .. } = self;
+        let Self { mut run, frame, store, memory, ingest, hitch, .. } = self;
         drop((frame, store, memory, ingest, hitch));
         run.finish()?;
         Ok(())
@@ -226,7 +226,7 @@ impl Follower {
             .filter(|(_, d)| d.is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_))))
             .map(|(t, _)| SeriesTrack::open(&chain, t))
             .collect::<Result<_, _>>()?;
-        Ok(Follower { chain, lanes })
+        Ok(Self { chain, lanes })
     }
 
     /// Follow the chain after a flush: milliseconds of the chain's refresh and of the lanes', and whether the chain
@@ -342,10 +342,7 @@ fn lines(kind: Kind, all: &[Followed]) -> String {
 pub(crate) fn run(follow: bool, bytes_max: u64, rate: Rate) -> Result<(), Box<dyn std::error::Error>> {
     let mut rec = Recording::new(bytes_max, rate)?;
     rec.second(0)?;
-    let mut follower = match follow {
-        true => Some(Follower::new(&rec.run)?),
-        false => None,
-    };
+    let mut follower = if follow { Some(Follower::new(&rec.run)?) } else { None };
     let peak = if reset_peak() { "peak" } else { "process peak" };
     let before = status_bytes("VmRSS:");
     let mut follows = Vec::new();

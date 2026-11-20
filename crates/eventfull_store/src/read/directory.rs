@@ -126,7 +126,7 @@ impl<T: Clone> Segmented<T> {
             return;
         }
         if len == 0 {
-            *self = Segmented::default();
+            *self = Self::default();
             return;
         }
         let end = self.skip + len;
@@ -140,7 +140,7 @@ impl<T: Clone> Segmented<T> {
     /// Drop the first `n` items: the segments they fill whole go, a copy keeps them.
     fn drop_front(&mut self, n: usize) {
         if n >= self.len {
-            *self = Segmented::default();
+            *self = Self::default();
             return;
         }
         let skip = self.skip + n;
@@ -469,9 +469,10 @@ impl Directory {
 
     /// Drop the view's segments before the one with the first cell of a chunk held.
     fn drop_view(&mut self) {
-        let least = match self.stretch {
-            true => self.base,
-            false => self.cells.iter_from(0).copied().min(),
+        let least = if self.stretch {
+            self.base
+        } else {
+            self.cells.iter_from(0).copied().min()
         };
         let Some(least) = least else {
             self.view.clear();
@@ -1097,11 +1098,33 @@ mod tests {
         assert!(at_once.node_count() < nodes.len(), "the node over the gap is left out");
         let nodeless = |d: &Directory| d.nodeless_in(0..d.len()).collect::<Vec<_>>();
         assert_eq!(nodeless(&steps), nodeless(&at_once));
-        assert!(!nodeless(&at_once).is_empty());
+        assert_ne!(nodeless(&at_once), [] as [usize; 0]);
     }
 
     /// A directory whose first chunks were dropped answers as one of the chunks after them: entries, places among
     /// those pushed, items before each chunk, gaps, nodes, chunks without a node and the block summaries.
+    /// `dropped` reads as `fresh`, built from the chunks held only, in every list it keeps.
+    fn assert_alike(dropped: &Directory, fresh: &Directory, first: u64, p: usize) {
+        assert_eq!(dropped.entries(), fresh.entries(), "{p}");
+        assert_eq!(dropped.held(), fresh.held(), "{p}");
+        let n = fresh.len();
+        for i in 0..=n {
+            assert_eq!(dropped.held_before(i), fresh.held_before(i), "{p}: {i}");
+        }
+        for i in 0..n {
+            assert_eq!(dropped.given(i), fresh.given(i), "{p}: {i}");
+            assert_eq!(dropped.index_of(i), fresh.index_of(i), "{p}: {i}");
+            assert_eq!(dropped.nodeless(i), fresh.nodeless(i), "{p}: {i}");
+        }
+        assert_eq!(dropped.gaps_in(0..n).collect::<Vec<_>>(), fresh.gaps_in(0..n).collect::<Vec<_>>(), "{p}");
+        assert_eq!(dropped.nodes(), fresh.nodes(), "{p}");
+        assert_eq!(dropped.nodeless_in(0..n).collect::<Vec<_>>(), fresh.nodeless_in(0..n).collect::<Vec<_>>(), "{p}");
+        for j in 0..fresh.pyramid().levels().max(dropped.pyramid().levels()) {
+            assert_eq!(dropped.pyramid().blocks(j), fresh.pyramid().blocks(j), "{p}: level {j}");
+        }
+        assert_eq!(dropped.ending_after(first.saturating_add(30)), fresh.ending_after(first.saturating_add(30)), "{p}");
+    }
+
     #[test]
     fn dropped_chunks_leave_the_directory_of_the_rest() {
         let summary = crate::EventSummary {
@@ -1123,24 +1146,7 @@ mod tests {
             let first = rest.first().map_or(u64::MAX, |e| e.first_item);
             let fresh =
                 Directory::build(dir().verdicts, rest).with_nodes(|| nodes.iter().copied().filter(|n| n.first_item >= first).collect());
-            assert_eq!(dropped.entries(), fresh.entries(), "{p}");
-            assert_eq!(dropped.held(), fresh.held(), "{p}");
-            let n = fresh.len();
-            for i in 0..=n {
-                assert_eq!(dropped.held_before(i), fresh.held_before(i), "{p}: {i}");
-            }
-            for i in 0..n {
-                assert_eq!(dropped.given(i), fresh.given(i), "{p}: {i}");
-                assert_eq!(dropped.index_of(i), fresh.index_of(i), "{p}: {i}");
-                assert_eq!(dropped.nodeless(i), fresh.nodeless(i), "{p}: {i}");
-            }
-            assert_eq!(dropped.gaps_in(0..n).collect::<Vec<_>>(), fresh.gaps_in(0..n).collect::<Vec<_>>(), "{p}");
-            assert_eq!(dropped.nodes(), fresh.nodes(), "{p}");
-            assert_eq!(dropped.nodeless_in(0..n).collect::<Vec<_>>(), fresh.nodeless_in(0..n).collect::<Vec<_>>(), "{p}");
-            for j in 0..fresh.pyramid().levels().max(dropped.pyramid().levels()) {
-                assert_eq!(dropped.pyramid().blocks(j), fresh.pyramid().blocks(j), "{p}: level {j}");
-            }
-            assert_eq!(dropped.ending_after(first.saturating_add(30)), fresh.ending_after(first.saturating_add(30)), "{p}");
+            assert_alike(&dropped, &fresh, first, p);
             // a chunk pushed after the drop joins both alike
             let next = entry(2000 * 20, 20);
             let (mut a, mut b) = (dropped.clone(), fresh.clone());

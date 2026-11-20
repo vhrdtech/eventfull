@@ -389,8 +389,9 @@ impl VerdictTable {
         self.sums.stats()
     }
 
-    /// Chunks and summary blocks whose verdict cells the table holds, of every run and track: those of pieces a run
-    /// kept in memory dropped are let go ([TrackVerdicts::drop_below]).
+    /// Chunks and summary blocks whose verdict cells the table holds, of every run and track.
+    ///
+    /// The cells of pieces a memory run dropped are let go.
     pub fn cells_held(&self) -> usize {
         let tracks: Vec<Arc<TrackVerdicts>> = self.lock().values().cloned().collect();
         tracks.iter().map(|t| t.read().by_first.len()).sum()
@@ -576,7 +577,7 @@ struct Arena {
 
 impl Default for Arena {
     fn default() -> Self {
-        Arena {
+        Self {
             segments: VecDeque::new(),
             seg_front: 0,
             len: 0,
@@ -616,9 +617,10 @@ impl Arena {
         let gone: Vec<u32> = self.by_first.drain(..n).map(|(_, c)| c).collect();
         // the cell given next is in the last segment, which stays
         let next = u32::try_from(self.len).unwrap_or(u32::MAX);
-        let least = match self.ordered {
-            true => self.by_first.front().map_or(next, |(_, c)| *c),
-            false => self.by_first.iter().map(|(_, c)| *c).min().unwrap_or(next),
+        let least = if self.ordered {
+            self.by_first.front().map_or(next, |(_, c)| *c)
+        } else {
+            self.by_first.iter().map(|(_, c)| *c).min().unwrap_or(next)
         };
         let keep = least as usize / CELLS;
         let drop = keep.saturating_sub(self.seg_front).min(self.segments.len().saturating_sub(1));

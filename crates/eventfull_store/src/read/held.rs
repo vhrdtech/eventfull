@@ -21,7 +21,7 @@ pub struct Held<T> {
 
 impl<T> Default for Held<T> {
     fn default() -> Self {
-        Held::new()
+        Self::new()
     }
 }
 
@@ -47,7 +47,7 @@ impl<T: PartialEq> PartialEq<[T]> for Held<T> {
 
 impl<T> From<Vec<T>> for Held<T> {
     fn from(items: Vec<T>) -> Self {
-        let mut h = Held::default();
+        let mut h = Self::default();
         h.extend(items);
         h
     }
@@ -114,7 +114,7 @@ impl<T> ExactSizeIterator for Iter<'_, T> {}
 impl<T> Held<T> {
     /// An empty list.
     pub const fn new() -> Self {
-        Held { segments: Vec::new(), skip: 0, len: 0 }
+        Self { segments: Vec::new(), skip: 0, len: 0 }
     }
 
     /// How many items are held.
@@ -199,14 +199,14 @@ impl<T> Held<T> {
         }
         let mut v = std::mem::take(self).into_vec();
         v.insert(p, t);
-        *self = Held::from(v);
+        *self = Self::from(v);
     }
 
     /// Keep only the items `keep` is true of: O(items), for salvage.
     pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         let mut v = std::mem::take(self).into_vec();
         v.retain(keep);
-        *self = Held::from(v);
+        *self = Self::from(v);
     }
 
     /// Take the last item off.
@@ -217,7 +217,7 @@ impl<T> Held<T> {
         }
         self.len -= 1;
         if self.len == 0 {
-            *self = Held::default();
+            *self = Self::default();
         }
         Some(t)
     }
@@ -225,7 +225,7 @@ impl<T> Held<T> {
     /// Drop the first `n` items: the segments they fill whole go.
     pub(crate) fn drop_front(&mut self, n: usize) {
         if n >= self.len {
-            *self = Held::default();
+            *self = Self::default();
             return;
         }
         let skip = self.skip + n;
@@ -248,8 +248,10 @@ impl<T: Clone> Held<T> {
     }
 }
 
-/// A list numbered from its first item on, whose first items can be dropped: each item keeps its number, so what
-/// names an item by number never changes when those before it go. For a chain's sources and pieces, a few dozen.
+/// A list numbered from its first item on, whose first items can be dropped.
+///
+/// Each item keeps its number, so what names an item by number never changes when those before it go. For a chain's
+/// sources and pieces, a few dozen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbered<T> {
     first: usize,
@@ -258,7 +260,7 @@ pub struct Numbered<T> {
 
 impl<T> Default for Numbered<T> {
     fn default() -> Self {
-        Numbered::starting_at(0)
+        Self::starting_at(0)
     }
 }
 
@@ -270,10 +272,19 @@ impl<T> Index<usize> for Numbered<T> {
     }
 }
 
+impl<'a, T> IntoIterator for &'a Numbered<T> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl<T> Numbered<T> {
     /// An empty list whose first item will be number `first`.
     pub(crate) const fn starting_at(first: usize) -> Self {
-        Numbered { first, items: Vec::new() }
+        Self { first, items: Vec::new() }
     }
 
     /// The number of the first item held: those before it were dropped.
@@ -315,6 +326,7 @@ impl<T> Numbered<T> {
         self.items.iter()
     }
 
+    #[expect(clippy::iter_without_into_iter, reason = "changing the items is the crate's own, never a caller's")]
     pub(crate) fn iter_mut(&mut self) -> core::slice::IterMut<'_, T> {
         self.items.iter_mut()
     }
@@ -351,7 +363,7 @@ impl<T> Numbered<T> {
 
     /// The list of `items`, the first numbered `first`.
     pub(crate) fn from_vec(first: usize, items: Vec<T>) -> Self {
-        Numbered { first, items }
+        Self { first, items }
     }
 }
 

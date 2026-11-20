@@ -444,7 +444,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .transpose()?
                 .map_or(eventfull_store::MEMORY_BYTES_DEFAULT, |m| m << 20);
             let rate = rest.get(1).map(|r| r.parse::<memory_run::Rate>()).transpose()?.unwrap_or(memory_run::Rate::Perf);
-            memory_run::run(!writer, mib, rate)?
+            memory_run::run(!writer, mib, rate)?;
         }
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,

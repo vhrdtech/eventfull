@@ -78,7 +78,7 @@ pub const MEMORY_PIECE_BYTES_MAX: u64 = 1 << 20;
 
 impl Default for MemoryBound {
     fn default() -> Self {
-        MemoryBound { bytes_max: MEMORY_BYTES_DEFAULT }
+        Self { bytes_max: MEMORY_BYTES_DEFAULT }
     }
 }
 

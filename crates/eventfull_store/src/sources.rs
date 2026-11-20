@@ -96,8 +96,9 @@ impl PieceSources for PieceBytes {
     }
 }
 
-/// The pieces of a run kept in memory ([RunWriter::memory_chain](crate::RunWriter::memory_chain)), as its reader
-/// reads them: source `i` is the run's piece `i`. It holds the pieces it found until a
+/// The pieces of a run kept in memory, as its reader reads them.
+///
+/// Made by [RunWriter::memory_chain](crate::RunWriter::memory_chain). Source `i` is the run's piece `i`. It holds the pieces it found until a
 /// [rescan](PieceSources::rescan) finds them dropped: their bytes are freed then, with the last reader holding them.
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
@@ -112,7 +113,7 @@ impl MemoryChain {
     /// The pieces of `tapes` there now.
     pub(crate) fn new(tapes: MemTapes) -> Self {
         let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
-        let mut chain = MemoryChain { tapes, first, held: Vec::new() };
+        let mut chain = Self { tapes, first, held: Vec::new() };
         chain.find_on();
         chain
     }
@@ -376,12 +377,11 @@ impl PieceSources for PieceFiles {
                 continue;
             }
             let done = path.with_extension("");
-            match there(&done) {
-                true => {
-                    *path = done;
-                    found.moved.push(i);
-                }
-                false => found.gone = true,
+            if there(&done) {
+                *path = done;
+                found.moved.push(i);
+            } else {
+                found.gone = true;
             }
         }
         loop {
