@@ -368,7 +368,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     source: String::new(),
                     starts: {
                         let mut v = data::load_i64(&format!("{dir}/journal_us.bin"))?;
-                        v.sort();
+                        v.sort_unstable();
                         v
                     },
                     ends: None,
@@ -465,7 +465,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut disp = 0usize;
                     let mut maxpos = 0usize;
                     let mut s = v.clone();
-                    s.sort();
+                    s.sort_unstable();
                     // displacement: how far back an out-of-order item must move
                     for i in 1..v.len() {
                         if v[i] < v[i - 1] {
@@ -498,7 +498,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let d: Vec<i64> = v.windows(2).map(|w| w[1] - w[0] - 1_000_000).collect();
                     let mut ds = d.clone();
-                    ds.sort();
+                    ds.sort_unstable();
                     let pct = |p: f64| ds[((ds.len() - 1) as f64 * p) as usize];
                     Some(Workload {
                         name: "timer-real",
