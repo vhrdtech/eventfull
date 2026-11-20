@@ -25,3 +25,19 @@ expires = "2027-03-31"
 [lints.emoji]
 allow = ["✅", "🚧", "📋", "🐛", "💡", "🔍", "❌"]
 reason = "FEATURES.md status marks, each defined in its legend"
+
+[lints.core-crate-deps]
+vocabulary = [
+    "serde",
+    "serde_derive",
+    "thiserror",
+    "eventfull_time",
+    "exact_units",
+    "shrink_wrap",
+    "sha2",
+    "ww_tape",
+    "ww_version",
+    "wire_weaver_core",
+    "ww_self",
+]
+reason = "eventfull_core is a wire_weaver contract: its types are these crates' (time, units, wire forms, ApiHash), none does I/O"
