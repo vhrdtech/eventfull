@@ -21,6 +21,7 @@ use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, ItemColumns, RunReader, decode_items};
+use crate::sync::Guarded;
 use crate::verdicts::{Answer, Cell, VerdictCell};
 
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
@@ -38,7 +39,7 @@ impl RunIndex {
     }
 
     pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
-        let mut orders = self.orders.lock().expect("no panic holds the chunk orders");
+        let mut orders = self.orders.held();
         Arc::clone(
             orders
                 .entry(track)

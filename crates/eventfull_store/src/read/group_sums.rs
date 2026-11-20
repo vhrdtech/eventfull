@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::chunk::GroupSum;
+use crate::sync::Guarded;
 
 /// Most bytes of sums a store keeps, and its default: 0.25 bytes an item, about 270 M items.
 pub const GROUP_SUMS_BYTES_MAX: usize = 64 << 20;
@@ -110,7 +111,7 @@ impl<K: Ord + Copy> GroupSums<K> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<K>> {
-        self.inner.lock().expect("no panic holds the group sums")
+        self.inner.held()
     }
 
     /// The sums of the chunk of `track` with cell `cell`, made for first item `first_item`; None when none are kept.

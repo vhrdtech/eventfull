@@ -55,6 +55,7 @@ use crate::parts::{RunIndex, Source, Stamp};
 use crate::pointers::{backfill_of, run_of};
 use crate::read::{Damage, EventItem, ReadMode, RunReader};
 use crate::store::Inner;
+use crate::sync::Guarded;
 use crate::write::backfill_run;
 
 /// Most backfill runs below a run that a read follows. A run written now has at most one; v0.10.x gave a backfill
@@ -506,11 +507,11 @@ impl Timeline {
     ///
     /// When another thread panicked while holding the built tracks (a poisoned lock).
     pub fn track(&self, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
-        if let Some(t) = self.built.lock().expect("no panic holds the built tracks").get(&track) {
+        if let Some(t) = self.built.held().get(&track) {
             return Ok(Arc::clone(t));
         }
         let t = Arc::new(self.build(track, self.layers(track))?);
-        let mut built = self.built.lock().expect("no panic holds the built tracks");
+        let mut built = self.built.held();
         Ok(Arc::clone(built.entry(track).or_insert(t)))
     }
 
@@ -737,11 +738,11 @@ impl Timeline {
 
     /// Run `id`'s files opened, as this timeline first opened them ([Inner::run_index]).
     fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        if let Some(i) = self.opened.lock().expect("no panic holds the opened runs").get(&id) {
+        if let Some(i) = self.opened.held().get(&id) {
             return Ok(Arc::clone(i));
         }
         let index = self.inner.run_index(id)?;
-        let mut opened = self.opened.lock().expect("no panic holds the opened runs");
+        let mut opened = self.opened.held();
         Ok(Arc::clone(opened.entry(id).or_insert(index)))
     }
 }

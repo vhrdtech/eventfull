@@ -19,6 +19,7 @@ use eventfull_core::RunId;
 
 use crate::error::{RunRefused, StoreError, io};
 use crate::layout::RunDir;
+use crate::sync::Guarded;
 
 /// The lock file every open holds shared, in the run root.
 pub const STORE_LOCK: &str = "store.lock";
@@ -79,7 +80,7 @@ impl Holds {
     }
 
     fn lock(&self) -> MutexGuard<'_, Table> {
-        self.table.lock().expect("no panic holds the hold table")
+        self.table.held()
     }
 
     fn release(&self, run: RunId) {

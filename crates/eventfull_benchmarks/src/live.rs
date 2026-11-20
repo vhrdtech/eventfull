@@ -6,7 +6,7 @@
 use crate::codec::{Codec, Lin128};
 use crate::data::{self, Rng};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 struct Shared {
@@ -16,6 +16,11 @@ struct Shared {
 }
 
 const CHUNK: usize = 4096;
+
+/// The shared state's guard; a lock a panic poisoned panics again.
+fn held(sh: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    sh.lock().unwrap_or_else(|p| panic!("a panic poisoned the shared state: {p}"))
+}
 
 fn lower_bound(s: &Shared, t: i64) -> usize {
     let idx = s.firsts.partition_point(|&f| f < t);
@@ -49,7 +54,7 @@ fn writer(arrivals: &[i64], window: usize, sh: &Mutex<Shared>, mut lat: Option<&
             continue;
         }
         let t1 = lat.as_ref().map(|_| Instant::now());
-        let mut g = sh.lock().expect("lock");
+        let mut g = held(sh);
         let open = &mut g.open;
         let mut i = open.len();
         open.push(x);
@@ -60,9 +65,9 @@ fn writer(arrivals: &[i64], window: usize, sh: &Mutex<Shared>, mut lat: Option<&
         let ready = open.len() >= CHUNK + window;
         drop(g);
         if ready {
-            let items: Vec<i64> = sh.lock().expect("lock").open[..CHUNK].to_vec();
+            let items: Vec<i64> = held(sh).open[..CHUNK].to_vec();
             let c = Arc::new(Lin128::encode(&items));
-            let mut g = sh.lock().expect("lock");
+            let mut g = held(sh);
             g.sealed.push(c);
             g.firsts.push(items[0]);
             g.open.drain(..CHUNK);
@@ -109,7 +114,7 @@ pub(crate) fn run(window: usize) {
                         let t = Instant::now();
                         let t0 = r.range(lo, hi);
                         for k in 0..=2000i64 {
-                            let g = sh.lock().expect("lock");
+                            let g = held(&sh);
                             acc = acc.wrapping_add(lower_bound(&g, t0 + k * 1_000_000));
                         }
                         frame_ns.fetch_max(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -117,7 +122,7 @@ pub(crate) fn run(window: usize) {
                         std::thread::sleep(std::time::Duration::from_millis(16));
                     } else {
                         let q = r.range(lo, hi);
-                        let g = sh.lock().expect("lock");
+                        let g = held(&sh);
                         acc = acc.wrapping_add(lower_bound(&g, q));
                         drop(g);
                         reads.fetch_add(1, Ordering::Relaxed);
@@ -132,7 +137,7 @@ pub(crate) fn run(window: usize) {
         if let Some(h) = reader {
             h.join().expect("reader");
         }
-        let g = sh.lock().expect("lock");
+        let g = held(&sh);
         assert_eq!(g.sealed.len() * CHUNK + g.open.len() + late, arr.len(), "items lost");
         let mut line = format!(
             "  reader {:<6} append {ns:>6.1} ns/ev amortised, late {late}",

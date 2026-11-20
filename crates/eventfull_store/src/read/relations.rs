@@ -33,6 +33,7 @@ use crate::item_name::{ItemName, ProvisionalItem};
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, RunSnapshot, TrackSnapshot};
 use crate::relations::{StoredValues, backfill_def};
 use crate::sources::PieceSources;
+use crate::sync::Guarded;
 
 /// The name of the relation whose values are the ordinal of each item's parent item in its target track.
 pub const PARENT: &str = "parent";
@@ -526,8 +527,8 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         stored,
         chunks,
         fetch,
-        known: Box::new(move |i, relation| r.relation_bounds.lock().expect("no panic holds the bounds kept").get(&key(i, relation))),
-        learn: Box::new(move |i, relation, b| r.relation_bounds.lock().expect("no panic holds the bounds kept").put(key(i, relation), b)),
+        known: Box::new(move |i, relation| r.relation_bounds.held().get(&key(i, relation))),
+        learn: Box::new(move |i, relation, b| r.relation_bounds.held().put(key(i, relation), b)),
         open_first,
         open: Arc::new(open),
     }

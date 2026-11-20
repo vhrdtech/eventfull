@@ -47,6 +47,7 @@ use crate::live::{ChunkCache, ChunkLoc, LiveRun, OpenChunk, TrackSnapshot};
 use crate::livelog::LiveClock;
 use crate::read::{ChainReader, Damage, EventItem, TARGET_RUN_LEN};
 use crate::sources::PieceSources;
+use crate::sync::Guarded;
 use crate::write::{Core, Shared};
 
 /// The number of the lineage track of a run: owned by the store, refused as a producer's track number.
@@ -456,7 +457,7 @@ pub(crate) fn open(
 }
 
 fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
-    s.lock().expect("no panic holds an input's state")
+    s.held()
 }
 
 /// The lineage track's definition, on clock number `clock`.

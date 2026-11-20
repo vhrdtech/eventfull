@@ -43,6 +43,7 @@ mod sink;
 pub mod sources;
 pub mod store;
 pub mod straighten;
+mod sync;
 pub mod timeline;
 pub mod verdicts;
 pub mod write;

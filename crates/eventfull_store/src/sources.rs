@@ -16,6 +16,7 @@ use ww_tape::ByteSource;
 use ww_tape_fs::{FileSource, FsError};
 
 use crate::error::{StoreError, fs_err, io};
+use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
 /// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
@@ -200,9 +201,7 @@ impl OpenFiles {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {
-        self.open
-            .lock()
-            .expect("a reader that panicked holding the open files leaves them in no state to trust")
+        self.open.held()
     }
 }
 
