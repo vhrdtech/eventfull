@@ -323,6 +323,16 @@ fn refs_of(root: &std::path::Path, run: eventfull_core::RunId) -> Vec<(eventfull
         .collect()
 }
 
+/// Asserts that every reference in `before` resolves to the same item of straightened run `run`, and back.
+fn assert_resolve(store: &Store, before: &[(eventfull_core::ItemRef, Item)], after: &BTreeMap<u64, Item>, run: eventfull_core::RunId) {
+    for (r, item) in before {
+        let to = store.item_straightened(*r).expect("resolve").expect("every item has its place");
+        assert_eq!((to.run, to.track), (run, r.track));
+        assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
+        assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
+    }
+}
+
 #[test]
 fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     let root = tempfile::tempdir().expect("scratch");
@@ -348,12 +358,7 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let after: BTreeMap<u64, Item> = refs_of(root.path(), s.run).into_iter().map(|(r, v)| (r.ordinal, v)).collect();
     for store in [&store, &open(root.path(), 2)] {
-        for (r, item) in &before {
-            let to = store.item_straightened(*r).expect("resolve").expect("every item has its place");
-            assert_eq!((to.run, to.track), (s.run, r.track));
-            assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
-            assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
-        }
+        assert_resolve(store, &before, &after, s.run);
     }
     // the map holds stretches: the run's items between two late ones are one
     let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
@@ -376,11 +381,7 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
     }
     drop(store);
     let store = open(root.path(), 3);
-    for (r, item) in &before {
-        let to = store.item_straightened(*r).expect("resolve").expect("resolves with the sources gone");
-        assert_eq!(after.get(&to.ordinal), Some(item), "{r:?}: the same item");
-        assert_eq!(store.item_origin(to).expect("origin"), Some(*r), "and back");
-    }
+    assert_resolve(&store, &before, &after, s.run);
     store.delete(s.run).expect_err("the pointers name it");
     store.set_pointer(&s.events, &[], eventfull_store::Aborted::Refuse).expect("clear");
     store.delete(s.run).expect("delete");
