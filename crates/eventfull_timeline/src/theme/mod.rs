@@ -69,6 +69,8 @@ pub struct Colors {
     pub warn_bg: Color32,
     /// Unsaved runs, always with a dashed outline so they read apart from warnings.
     pub unsaved: Color32,
+    /// What the debug overlay shows held in memory (TL-76): apart from the accent, which reads as damage.
+    pub held: Color32,
     /// Item stroke and label per category.
     pub cat: [Color32; CATEGORIES],
     /// Item fill per category.
@@ -111,6 +113,7 @@ impl Colors {
         warn: rgb(0x96570a),
         warn_bg: rgb(0xfbecd2),
         unsaved: rgb(0x96570a),
+        held: rgb(0x2f5f9e),
         cat: [
             rgb(0x2f5f9e),
             rgb(0x7a3fa0),
@@ -150,6 +153,7 @@ impl Colors {
         warn: rgb(0xe8b46a),
         warn_bg: rgb(0x33260f),
         unsaved: rgb(0xe8b46a),
+        held: rgb(0x9cc0ee),
         cat: [
             rgb(0x9cc0ee),
             rgb(0xcdaeea),
@@ -271,7 +275,7 @@ pub struct Sizes {
     pub overlay_piece_px: f32,
     /// The debug overlay's chunk band.
     pub overlay_chunk_px: f32,
-    /// The debug overlay's pyramid band, shared by its levels.
+    /// The debug overlay's pyramid band, shared by its levels, the level that answered taking two shares.
     pub overlay_pyramid_px: f32,
     /// The debug overlay's memory total.
     pub overlay_memory_px: f32,
@@ -309,7 +313,7 @@ impl Sizes {
         instant_error_half_px: 5.0,
         overlay_piece_px: 14.0,
         overlay_chunk_px: 24.0,
-        overlay_pyramid_px: 54.0,
+        overlay_pyramid_px: 150.0,
         overlay_memory_px: 36.0,
         overlay_gap_px: 2.0,
     };

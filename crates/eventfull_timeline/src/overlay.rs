@@ -14,8 +14,8 @@
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::overlay::{
-    Answered, BandKind, LaneBands, LineKind, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle, Residency, RowOverlay, Rung,
-    StretchKind,
+    Answered, BandKind, ChunkBand, LaneBands, LineKind, MemoryArea, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle, Residency,
+    RowOverlay, StretchKind,
 };
 
 use crate::frame::Frame;
@@ -187,114 +187,164 @@ pub fn split_lane(body: Rect, o: Orientation, theme: &Theme, settings: OverlaySe
     }
 }
 
-/// The colour of what is held in memory: the first category colour, apart from the accent, which reads as damage in
-/// some themes.
-fn held_colour(c: &Colors) -> Color32 {
-    c.cat.first().copied().unwrap_or(c.accent)
-}
+/// Opacity of a chunk box's state colour over its whole box, behind its fill.
+const BOX_BACK_ALPHA: f32 = 0.25;
+/// Opacity of the memory total's area under its edge.
+const MEMORY_ALPHA: f32 = 0.35;
+/// Between the dots of the mark of a box standing for several.
+const MERGE_DOT_PX: f64 = 3.0;
+/// Boxes this long or longer leave a point between them and the next, so neighbours read apart.
+const BOX_GAP_FROM_PX: f64 = 3.0;
 
-/// The colour of a chunk's or a block's state.
+/// The colour of a chunk's state; unread chunks are drawn as an outline in it, apart from those on disk.
 fn state_colour(c: &Colors, r: Residency) -> Color32 {
     match r {
-        Residency::Ram => held_colour(c),
+        Residency::Ram => c.held,
         Residency::Disk => c.ink3,
-        Residency::Unread => c.ink4,
+        Residency::Unread => c.ink3,
         Residency::Damaged => c.error,
         Residency::NoData => c.grid,
     }
 }
 
-/// The colour of summary level `r`: a category colour per level, from the finest.
-fn rung_colour(c: &Colors, r: Rung) -> Color32 {
-    let k = match r {
-        Rung::Sums16 => 1,
-        Rung::Sums128 => 2,
-        Rung::Tree(j) => 3 + usize::from(j),
-        Rung::Series(l) => 1 + usize::from(l),
-    };
-    c.cat.get(k % CATEGORIES).copied().unwrap_or(c.accent)
+/// The weights of the pyramid's lanes: the level that answered takes two shares.
+fn lane_weights(bands: &LaneBands) -> Vec<f32> {
+    bands.pyramid.iter().map(|l| if l.answers() { 2.0 } else { 1.0 }).collect()
 }
 
-/// The levels' lanes across the pyramid band `slot`: each its near edge and thickness, a point apart while they fit.
-fn level_lanes(slot: (f32, f32), n: usize) -> Vec<(f32, f32)> {
+/// The levels' lanes across the pyramid band `slot`, by `weights`: each its near edge and far edge, whole points, a
+/// point apart while they fit.
+fn level_lanes(slot: (f32, f32), weights: &[f32]) -> Vec<(f32, f32)> {
     #[expect(clippy::cast_precision_loss, reason = "a few levels")]
-    let nf = n as f32;
+    let gaps = weights.len().saturating_sub(1) as f32;
+    let shares: f32 = weights.iter().sum();
     let room = slot.1 - slot.0;
-    let gap = if nf * 3.0 - 1.0 <= room { 1.0 } else { 0.0 };
-    let px = ((room - gap * (nf - 1.0)) / nf.max(1.0)).floor().max(1.0);
-    (0..n)
-        .map(|i| {
-            #[expect(clippy::cast_precision_loss, reason = "a few levels")]
-            let a = slot.0 + i as f32 * (px + gap);
-            (a, (a + px).min(slot.1))
+    let gap = if shares * 3.0 + gaps <= room { 1.0 } else { 0.0 };
+    let unit = ((room - gap * gaps) / shares.max(1.0)).max(1.0);
+    let mut at = slot.0;
+    weights
+        .iter()
+        .map(|w| {
+            let a = at.round();
+            at += unit * w;
+            let z = at.round().min(slot.1).max(a + 1.0);
+            at += gap;
+            (a, z)
         })
         .collect()
+}
+
+/// The end of a box along the axis as drawn: a point short of its end when it is long enough, so a gap shows.
+fn drawn_end(along0: f64, along1: f64) -> f64 {
+    if along1 - along0 >= BOX_GAP_FROM_PX { along1 - 1.0 } else { along1 }
 }
 
 /// Paints `bands` in `under`, the cell [split_lane] gave, with time across or down.
 pub fn paint_lane(painter: &Painter, under: Rect, o: Orientation, theme: &Theme, settings: OverlaySettings, bands: &LaneBands) {
     let painter = painter.with_clip_rect(under.intersect(painter.clip_rect()));
     let f = Frame { rect: under, o, k: 1.0 };
-    let c = &theme.colors;
     let sl = slots(theme, settings);
-    painter.rect_filled(under, CornerRadius::ZERO, c.surface);
-    if let (Some(slot), false) = (sl.pieces, bands.pieces.is_empty()) {
-        for (i, p) in bands.pieces.iter().enumerate() {
-            let fill = if i % 2 == 0 { c.stripe } else { c.raised };
-            painter.rect_filled(f.rect(p.along0, p.along1, slot.0, slot.1), CornerRadius::ZERO, fill);
-            painter.rect_filled(f.rect(p.along0, p.along0 + 1.0, slot.0, slot.1), CornerRadius::ZERO, c.ink4);
-            let name = p.name();
-            let g = painter.layout_no_wrap(name, theme.tick_font(), c.ink2);
-            let fits = match o {
-                Orientation::Horizontal => g.size().x + 2.0 * PAD_PX <= (p.along1 - p.along0) as f32 && g.size().y <= slot.1 - slot.0,
-                Orientation::Vertical => g.size().y + 2.0 * PAD_PX <= (p.along1 - p.along0) as f32 && g.size().x <= slot.1 - slot.0,
-            };
-            if fits {
-                let at = f.pt(p.along0 + f64::from(PAD_PX), slot.0);
-                painter.galley(at.round(), g, c.ink2);
-            }
-        }
+    painter.rect_filled(under, CornerRadius::ZERO, theme.colors.surface);
+    if let Some(slot) = sl.pieces {
+        paint_pieces(&painter, &f, theme, slot, bands);
     }
     if let (Some(slot), Some(band)) = (sl.chunks, &bands.chunks) {
-        let h = slot.1 - slot.0;
-        for b in &band.boxes {
-            let colour = state_colour(c, b.state());
-            // a point between neighbours where there is room
-            let along1 = if b.along1 - b.along0 >= 3.0 { b.along1 - 1.0 } else { b.along1 };
-            painter.rect_filled(f.rect(b.along0, along1, slot.0, slot.1), CornerRadius::ZERO, colour.gamma_multiply(0.25));
-            #[expect(clippy::cast_possible_truncation, reason = "a fill drawn")]
-            let fill = ((b.fill as f32) * h).round().clamp(1.0, h);
-            painter.rect_filled(f.rect(b.along0, along1, slot.1 - fill, slot.1), CornerRadius::ZERO, colour);
-        }
+        paint_chunks(&painter, &f, theme, slot, band);
     }
     if let Some(slot) = sl.pyramid {
-        let lanes = level_lanes(slot, bands.pyramid.len());
-        for (l, (a, z)) in bands.pyramid.iter().zip(lanes) {
-            let colour = rung_colour(c, l.rung);
-            for b in &l.boxes {
-                let r = f.rect(b.along0, b.along1, a, z);
-                let fill = if b.held > 0 { colour } else { c.grid };
-                painter.rect_filled(r, CornerRadius::ZERO, fill);
-                if b.read {
-                    painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(theme.sizes.hairline_px, c.ink), StrokeKind::Inside);
-                }
-            }
-            for (a0, a1) in &l.answered {
-                painter.rect_filled(f.rect(*a0, *a1, a, a + 1.0), CornerRadius::ZERO, c.warn);
-            }
-        }
+        paint_pyramid(&painter, &f, theme, slot, bands);
     }
     if let (Some(slot), Some(m)) = (sl.memory, &bands.memory) {
-        let h = slot.1 - slot.0;
-        let len = f.len();
-        for (i, (a, total)) in m.steps.iter().enumerate() {
-            let next = m.steps.get(i + 1).map_or(len, |s| s.0);
-            #[expect(clippy::cast_precision_loss, reason = "a height drawn")]
-            let px = ((*total as f32 / m.total.max(1) as f32) * h).round().clamp(1.0, h);
-            let held = held_colour(c);
-            painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1), CornerRadius::ZERO, held.gamma_multiply(0.35));
-            painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1 - px + 1.0), CornerRadius::ZERO, held);
+        paint_memory(&painter, &f, theme, slot, m);
+    }
+}
+
+fn paint_pieces(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), bands: &LaneBands) {
+    let c = &theme.colors;
+    for (i, p) in bands.pieces.iter().enumerate() {
+        let fill = if i % 2 == 0 { c.stripe } else { c.raised };
+        painter.rect_filled(f.rect(p.along0, p.along1, slot.0, slot.1), CornerRadius::ZERO, fill);
+        painter.rect_filled(f.rect(p.along0, p.along0 + 1.0, slot.0, slot.1), CornerRadius::ZERO, c.ink4);
+        let g = painter.layout_no_wrap(p.name(), theme.tick_font(), c.ink2);
+        let (len, across) = match f.o {
+            Orientation::Horizontal => (g.size().x, g.size().y),
+            Orientation::Vertical => (g.size().y, g.size().x),
+        };
+        if len + 2.0 * PAD_PX <= (p.along1 - p.along0) as f32 && across <= slot.1 - slot.0 {
+            painter.galley(f.pt(p.along0 + f64::from(PAD_PX), slot.0).round(), g, c.ink2);
         }
+    }
+}
+
+fn paint_chunks(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), band: &ChunkBand) {
+    let c = &theme.colors;
+    let h = slot.1 - slot.0;
+    let hair = Stroke::new(theme.sizes.hairline_px, c.ink3);
+    for b in &band.boxes {
+        let state = b.state();
+        let colour = state_colour(c, state);
+        let along1 = drawn_end(b.along0, b.along1);
+        painter.rect_filled(f.rect(b.along0, along1, slot.0, slot.1), CornerRadius::ZERO, colour.gamma_multiply(BOX_BACK_ALPHA));
+        #[expect(clippy::cast_possible_truncation, reason = "a fill drawn")]
+        let fill = ((b.fill as f32) * h).round().clamp(1.0, h);
+        let r = f.rect(b.along0, along1, slot.1 - fill, slot.1);
+        match state {
+            Residency::Unread => painter.rect_stroke(r, CornerRadius::ZERO, hair, StrokeKind::Inside),
+            _ => painter.rect_filled(r, CornerRadius::ZERO, colour),
+        };
+        if b.merged() {
+            merge_mark(painter, f, (b.along0, along1), slot.0 + 2.0, c.ink3);
+        }
+    }
+}
+
+/// The mark of a box standing for several: a dotted line along it, a dot every [MERGE_DOT_PX] points, at `across`.
+fn merge_mark(painter: &Painter, f: &Frame, (a0, a1): (f64, f64), across: f32, ink: Color32) {
+    let mut a = a0 + 1.0;
+    while a < a1 {
+        painter.rect_filled(f.rect(a, a + 1.0, across, across + 1.0), CornerRadius::ZERO, ink);
+        a += MERGE_DOT_PX;
+    }
+}
+
+fn paint_pyramid(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), bands: &LaneBands) {
+    let c = &theme.colors;
+    let outline = Stroke::new(theme.sizes.hairline_px, c.ink4);
+    for (l, (a, z)) in bands.pyramid.iter().zip(level_lanes(slot, &lane_weights(bands))) {
+        let bar = if z - a >= 6.0 { 2.0 } else { 1.0 };
+        for b in &l.boxes {
+            let along1 = drawn_end(b.along0, b.along1);
+            let r = f.rect(b.along0, along1, a, z);
+            #[expect(clippy::cast_possible_truncation, reason = "a share drawn")]
+            let held = ((b.held_share() as f32) * (z - a)).round();
+            match held > 0.0 {
+                true => painter.rect_filled(f.rect(b.along0, along1, z - held, z), CornerRadius::ZERO, c.held),
+                false => painter.rect_stroke(r, CornerRadius::ZERO, outline, StrokeKind::Inside),
+            };
+            if b.merged() {
+                let ink = if held > 0.0 { c.surface } else { c.ink4 };
+                merge_mark(painter, f, (b.along0, along1), ((a + z) / 2.0).floor(), ink);
+            }
+            if b.read {
+                painter.rect_filled(f.rect(b.along0, along1, a, a + bar), CornerRadius::ZERO, c.ink);
+            }
+        }
+        for (a0, a1) in &l.answered {
+            painter.rect_filled(f.rect(*a0, *a1, z - 2.0, z), CornerRadius::ZERO, c.warn);
+        }
+    }
+}
+
+fn paint_memory(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), m: &MemoryArea) {
+    let held = theme.colors.held;
+    let h = slot.1 - slot.0;
+    let len = f.len();
+    for (i, (a, total)) in m.steps.iter().enumerate() {
+        let next = m.steps.get(i + 1).map_or(len, |s| s.0);
+        #[expect(clippy::cast_precision_loss, reason = "a height drawn")]
+        let px = ((*total as f32 / m.scale.max(1) as f32) * h).round().clamp(1.0, h);
+        painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1), CornerRadius::ZERO, held.gamma_multiply(MEMORY_ALPHA));
+        painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1 - px + 1.0), CornerRadius::ZERO, held);
     }
 }
 
@@ -318,20 +368,18 @@ pub fn lane_hover(under: Rect, o: Orientation, theme: &Theme, settings: OverlayS
         return band.into_iter().find(|b| hit(b.along0, b.along1)).map(|b| b.readout()).unwrap_or_default();
     }
     if let Some(slot) = sl.pyramid.filter(|_| inside(sl.pyramid)) {
-        let lanes = level_lanes(slot, bands.pyramid.len());
-        for (l, (a, z)) in bands.pyramid.iter().zip(lanes) {
-            if a <= across && across < z {
-                let mut out = vec![l.caption()];
-                if let Some(b) = l.boxes.iter().find(|b| hit(b.along0, b.along1)) {
-                    out.extend(b.readout());
-                }
-                if l.answered.iter().any(|(a0, a1)| hit(*a0, *a1)) {
-                    out.push("this level answered here".to_owned());
-                }
-                return out;
-            }
+        let lanes = level_lanes(slot, &lane_weights(bands));
+        let Some((l, _)) = bands.pyramid.iter().zip(lanes).find(|(_, (a, z))| *a <= across && across < *z) else {
+            return Vec::new();
+        };
+        let mut out = vec![l.caption()];
+        if let Some(b) = l.boxes.iter().find(|b| hit(b.along0, b.along1)) {
+            out.extend(b.readout());
         }
-        return Vec::new();
+        if l.answered.iter().any(|(a0, a1)| hit(*a0, *a1)) {
+            out.push("this level answered here".to_owned());
+        }
+        return out;
     }
     if inside(sl.memory) {
         return bands.memory.as_ref().map(|m| m.readout(along)).unwrap_or_default();
