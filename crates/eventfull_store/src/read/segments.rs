@@ -749,7 +749,7 @@ impl Segments<'_, '_> {
             let first = at >> s << s;
             self.visits += 1;
             match self.reach(s, first)? {
-                Reach::Wide => continue,
+                Reach::Wide => {}
                 Reach::Empty => return Ok((s, first, false)),
                 Reach::Segment => return Ok((s, first, true)),
             }
