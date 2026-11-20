@@ -284,7 +284,6 @@ fn the_writer_refuses_series_out_of_rule() {
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
     assert!(w.add_series_track(&def, Tick(0), ww_tape::Codec::ALP).is_err(), "a float codec for integers");
     w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
-    assert!(w.series_gap(10, Tick(5)).is_err(), "a new grid before any sample");
     assert!(w.push_samples(10, &[1.0f32]).is_err(), "floats on an integer track");
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
     assert!(w.series_gap(10, Tick(20_000)).is_err(), "a gap that goes back in time");
@@ -721,5 +720,36 @@ fn a_chunk_the_timeline_refuses_gives_no_samples() {
             ReadMode::Prefix => assert_eq!(read.stopped.map(|d| d.offset), Some(over.offset), "the read stops at it"),
             ReadMode::Salvage => assert_eq!(read.stopped, None, "a salvaging read leaves it out"),
         }
+    }
+}
+
+/// A gap before the first sample moves the first sample's tick: a producer declaring its tracks early learns it later.
+#[test]
+fn a_gap_before_the_first_sample_moves_its_tick() {
+    for chain in [eventfull_store::SeriesChain::Shared, eventfull_store::SeriesChain::Own] {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut w = common::start(root.path(), 8, RunOptions::deterministic());
+        w.chain = chain;
+        let def = voltage();
+        w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+        w.series_gap(10, Tick(5_000_000)).expect("a gap before any sample");
+        w.series_gap(10, Tick(7_000_000)).expect("and again");
+        w.push_samples(10, &wave_i32(100, 3)).expect("samples");
+        let done = w.finish().expect("finish");
+        let dir = done.dir.as_ref().expect("a folder");
+        let path = if matches!(chain, eventfull_store::SeriesChain::Own) {
+            dir.series(id(&def))
+        } else {
+            dir.events()
+        };
+        let r = ChainReader::open_dir(&path, ReadMode::Prefix).expect("open");
+        let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
+        assert!(errors.is_empty(), "{chain:?}: {errors:?}");
+        let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+        assert_eq!(
+            stretches,
+            [(0, 100, SeriesGrid::start(0, 7_000_000, Magnitude::pow10(-3)))],
+            "{chain:?}: one stretch at the tick last given"
+        );
     }
 }

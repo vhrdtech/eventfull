@@ -760,6 +760,11 @@ the note says so.
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
   reader's thread. Tens of microseconds needs ww_tape to open a piece without its definitions or look them up by
   hash, and the frees off the follow.
+- ✅ **CORE-101 producer-joins-run**: a producer adds its tracks to a run another part of the app made, with the
+  regular calls only (TL-69): `RunWriter::clock_number` finds a clock equal to its own, `next_track_number` gives a
+  number no track has, and `SeriesWriter::gap` before the first sample moves the tick the track was added with, so a
+  producer declares its tracks before it learns its first tick. Tested: `tests/it/handles.rs`
+  (`a_producer_finds_a_clock_and_a_free_track_number`), `tests/it/series.rs` (`a_gap_before_the_first_sample_moves_its_tick`).
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

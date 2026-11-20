@@ -1059,6 +1059,31 @@ impl RunWriter {
         self.shared.add_clock(clock)
     }
 
+    /// The number of a clock equal to `clock` added before; None when there is none. A producer joining a run it did
+    /// not start takes the clock from here instead of adding it again ([Self::add_clock] refuses a key taken).
+    ///
+    /// # Panics
+    ///
+    /// Never: [Self::add_clock] numbers clocks in a `u32`.
+    pub fn clock_number(&self, clock: &Clock) -> Option<u32> {
+        let core = self.shared.core();
+        let i = core.clocks.iter().position(|c| c == clock)?;
+        Some(u32::try_from(i + 1).expect("clock numbers fit u32"))
+    }
+
+    /// A track number no track of the run has: one above the highest added, 1 for a run without tracks. A producer
+    /// joining a run it did not start numbers its tracks from here; none past the store's own numbers.
+    pub fn next_track_number(&self) -> Result<u32, StoreError> {
+        let core = self.shared.core();
+        let highest = core
+            .describe
+            .track_numbers()
+            .filter(|n| *n < LINEAGE_TRACK)
+            .max()
+            .unwrap_or(ww_tape::DESCRIBE_TRACK);
+        highest.checked_add(1).filter(|n| *n < LINEAGE_TRACK).ok_or(StoreError::Refused(Refused::TooMany))
+    }
+
     /// Write a checkpoint of every input with something new now, as a cut and the finish do
     /// ([RunOptions::lineage]); nothing without the lineage kept.
     pub fn checkpoint(&self) -> Result<(), StoreError> {

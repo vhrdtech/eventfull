@@ -416,3 +416,32 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     assert_eq!(r.events.described().tracks.len(), 1);
     assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);
 }
+
+/// A producer joining a run it did not start finds the run's clock and a free track number with the regular calls.
+#[test]
+fn a_producer_finds_a_clock_and_a_free_track_number() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = RunWriter::create(root.path(), &common::run_record(52), RunOptions::deterministic()).expect("create");
+    assert_eq!(w.next_track_number().expect("a number"), 1, "a run without tracks");
+    let host = common::clock(HOST, "host");
+    assert_eq!(w.clock_number(&host), None, "not added yet");
+    let c = w.add_clock(&host).expect("clock");
+    assert_eq!(w.clock_number(&host), Some(c));
+    let other = eventfull_time::Clock::with_tick_resolution(
+        HOST,
+        eventfull_time::ClockOrigin::Free,
+        eventfull_time::Rate::new(Magnitude::pow10(6)),
+        "other".to_owned(),
+    )
+    .expect("a clock");
+    assert_eq!(w.clock_number(&other), None, "the same key, another clock");
+    w.add_events_track(&events_track(7)).expect("track 7");
+    w.add_events_track(&events_track(3)).expect("track 3");
+    let n = w.next_track_number().expect("a number");
+    assert_eq!(n, 8, "one above the highest");
+    w.add_events_track(&events_track(n)).expect("the number is free");
+    assert!(matches!(
+        w.add_events_track(&events_track(7)),
+        Err(StoreError::Refused(Refused::TrackNumberTaken { .. }))
+    ));
+}

@@ -227,6 +227,21 @@ impl SeriesTrack {
         if g == current {
             return Ok(());
         }
+        if self.next_index == 0 {
+            // no sample yet: nothing names the first grid, the new one takes its place
+            g.chunk_ticks(self.period, 0, 1).map_err(series_err)?;
+            self.grid = g;
+            let start = self.start_at(0);
+            if let Some(own) = self.own.as_mut() {
+                own.summaries.begin(start)?;
+            } else {
+                let mut core = shared.core();
+                let s = core.series.get_mut(&self.number).expect("a shared series keeps its summaries in the core");
+                s.summaries.begin(start)?;
+                s.next = start;
+            }
+            return Ok(());
+        }
         if self.next_index == self.grid_from {
             // no sample on the current grid: it gives way to the new one
             return Err(StoreError::Refused(Refused::BadItem { track: self.number, why: ItemRule::EmptySegment }));
@@ -482,6 +497,8 @@ impl SeriesWriter {
 
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current
     /// scale. Refused when `tick` is not more than a period after the last sample ([SeriesError::GridTooClose]).
+    /// Before the first sample, `tick` replaces the first sample's tick the track was added with: a producer that
+    /// declares its tracks before its first sample learns the tick later.
     pub fn gap(&mut self, tick: Tick) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
