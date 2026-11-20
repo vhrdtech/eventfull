@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-21
+
 ### Added
 
 - `Sizes::corner_small_px`, the corner radius of an event group (TL-59).
