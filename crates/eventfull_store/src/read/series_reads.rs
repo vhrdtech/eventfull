@@ -111,18 +111,15 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         let mut end = range.end;
         let mut stopped = None;
         let mut skipped = Vec::new();
-        match self.salvage {
-            false => {
-                if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
-                    let e = self.dir.entry(ci).expect("ci names a chunk");
-                    end = e.first_item.max(range.start);
-                    stopped = Some(e.damage());
-                }
+        if !self.salvage {
+            if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
+                let e = self.dir.entry(ci).expect("ci names a chunk");
+                end = e.first_item.max(range.start);
+                stopped = Some(e.damage());
             }
-            true => {
-                let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
-                skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
-            }
+        } else {
+            let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
+            skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
         }
         let any_bad = self.dir.verdicts().any_bad();
         // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
@@ -212,9 +209,10 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             .map(|s| {
                 let at = |x: i128| u64::try_from(x.max(0)).unwrap_or(u64::MAX);
                 let chunks = self.chunks_in(&(at(s.start)..at(s.end)));
-                match all {
-                    true => column_all(&self.dir, chunks),
-                    false => column(&self.dir, chunks, std::iter::empty()),
+                if all {
+                    column_all(&self.dir, chunks)
+                } else {
+                    column(&self.dir, chunks, std::iter::empty())
                 }
             })
             .collect();

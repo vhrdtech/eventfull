@@ -30,9 +30,10 @@ pub struct MapSegment {
 impl MapSegment {
     #[cfg(feature = "shrink_wrap")]
     fn validate(&self) -> Result<(), shrink_wrap::Error> {
-        match self.a1.is_some_and(|a1| a1 <= self.a0) {
-            true => Err(shrink_wrap::Error::SubtypeOutOfRange),
-            false => Ok(()),
+        if self.a1.is_some_and(|a1| a1 <= self.a0) {
+            Err(shrink_wrap::Error::SubtypeOutOfRange)
+        } else {
+            Ok(())
         }
     }
 

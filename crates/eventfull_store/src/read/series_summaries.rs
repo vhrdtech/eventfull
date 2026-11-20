@@ -266,10 +266,7 @@ impl<P: PieceSources> ChainReader<P> {
         let spec = self.summary_spec(track)?;
         let levels: Vec<u8> = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), _)| *l).collect();
         let Some(spec) = spec else {
-            return match levels.is_empty() {
-                true => Ok(Vec::new()),
-                false => Err(undeclared()),
-            };
+            return if levels.is_empty() { Ok(Vec::new()) } else { Err(undeclared()) };
         };
         levels
             .into_iter()

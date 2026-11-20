@@ -845,12 +845,13 @@ impl<'a> EventReads<'a> {
     /// bounds.
     pub(super) fn span_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
         let from = self.lower_bound(range.start().0)?;
-        let to = match range.is_instant() {
-            true => match range.start().0.checked_add(1) {
+        let to = if range.is_instant() {
+            match range.start().0.checked_add(1) {
                 Some(t) => self.lower_bound(t)?,
                 None => self.end_ordinal(),
-            },
-            false => self.lower_bound(range.end().0)?,
+            }
+        } else {
+            self.lower_bound(range.end().0)?
         };
         Ok(from..to.max(from))
     }
@@ -960,9 +961,10 @@ impl<'a> EventReads<'a> {
     /// reading a chunk, except a chunk that leaf nodes cover in part only, as around a lost chunk.
     pub(super) fn leaf_from(&self, t: i64) -> Result<Range<u64>, StoreError> {
         let end = self.end_ordinal();
-        let leaf = |o: u64| match o >= end {
-            true => end..end,
-            false => {
+        let leaf = |o: u64| {
+            if o >= end {
+                end..end
+            } else {
                 let l = o / LEAF_ITEMS * LEAF_ITEMS;
                 l..l.saturating_add(LEAF_ITEMS).min(end)
             }
@@ -1081,18 +1083,16 @@ impl<'a> EventReads<'a> {
     /// tick), found as [Self::leaf_from] finds them.
     pub(super) fn leaf_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
         let from = self.leaf_from(range.start().0)?.start;
-        let past = match range.is_instant() {
-            true => range.start().0.checked_add(1),
-            false => Some(range.end().0),
+        let past = if range.is_instant() {
+            range.start().0.checked_add(1)
+        } else {
+            Some(range.end().0)
         };
         let Some(past) = past else { return Ok(from..self.end_ordinal()) };
         let at = self.leaf_from(past)?;
         // the unit of the first item at or after the range's end holds items before it unless that item is its first
         let before = at.start < self.end_ordinal() && self.first_start_from(at.start)?.is_some_and(|s| s < past);
-        let to = match before {
-            true => at.end,
-            false => at.start,
-        };
+        let to = if before { at.end } else { at.start };
         Ok(from..to.max(from))
     }
 
@@ -1162,21 +1162,23 @@ impl<'a> EventReads<'a> {
         let mut buf: Option<Box<GroupBuf>> = None;
         let mut chunk: Option<(usize, Held<'_>)> = None;
         while it.front < it.back {
-            let o = match back {
-                false => match self.next_held(it.front) {
+            let o = if !back {
+                match self.next_held(it.front) {
                     Some(o) if o < it.back => o,
                     _ => break,
-                },
-                true => match self.prev_held(it.back) {
+                }
+            } else {
+                match self.prev_held(it.back) {
                     Some(o) if o >= it.front => o,
                     _ => break,
-                },
+                }
             };
             if let Some(at) = self.open_index(o) {
                 // the open items from `o` in one batch
-                let (lo, hi) = match back {
-                    false => (at, (it.back.min(self.open_end) - self.open_first) as usize),
-                    true => ((it.front.max(self.open_first) - self.open_first) as usize, at + 1),
+                let (lo, hi) = if !back {
+                    (at, (it.back.min(self.open_end) - self.open_first) as usize)
+                } else {
+                    ((it.front.max(self.open_first) - self.open_first) as usize, at + 1)
                 };
                 let batch = TimesBatch {
                     first: self.open_first + lo as u64,
@@ -1184,9 +1186,10 @@ impl<'a> EventReads<'a> {
                     ends: self.open.ends.get(lo..hi).unwrap_or(&[]),
                     flags: self.open.flags.get(lo..hi).unwrap_or(&[]),
                 };
-                match back {
-                    false => it.front = batch.first + batch.starts.len() as u64,
-                    true => it.back = batch.first,
+                if !back {
+                    it.front = batch.first + batch.starts.len() as u64
+                } else {
+                    it.back = batch.first
                 }
                 if f(&batch).is_break() {
                     break;
@@ -1203,9 +1206,10 @@ impl<'a> EventReads<'a> {
                 ends: b.ends.get(lo..hi).unwrap_or(&[]),
                 flags: b.flags.get(lo..hi).unwrap_or(&[]),
             };
-            match back {
-                false => it.front = batch.first + batch.starts.len() as u64,
-                true => it.back = batch.first,
+            if !back {
+                it.front = batch.first + batch.starts.len() as u64
+            } else {
+                it.back = batch.first
             }
             if f(&batch).is_break() {
                 break;
@@ -1938,13 +1942,15 @@ impl<'r> TimesIter<'r, '_> {
         if let Some(at) = r.open_index(o) {
             return Ok(open_times(&r.open, at, o).expect("at is an open item"));
         }
-        let (mut buf, mut chunk) = match front {
-            true => (self.fbuf.take(), self.fchunk.take()),
-            false => (self.bbuf.take(), self.bchunk.take()),
+        let (mut buf, mut chunk) = if front {
+            (self.fbuf.take(), self.fchunk.take())
+        } else {
+            (self.bbuf.take(), self.bchunk.take())
         };
-        let out = match buf.as_ref().is_some_and(|b| b.holds(o)) {
-            true => Ok(()),
-            false => self.load(o, &mut buf, &mut chunk),
+        let out = if buf.as_ref().is_some_and(|b| b.holds(o)) {
+            Ok(())
+        } else {
+            self.load(o, &mut buf, &mut chunk)
         }
         .map(|()| buf.as_ref().expect("loaded").at(o));
         if front {

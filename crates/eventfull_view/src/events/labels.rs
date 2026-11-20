@@ -225,9 +225,10 @@ struct Prev {
 impl Prev {
     /// Where the labels chosen before reach to and the label alone of the mark before, for a mark in cell `c`.
     fn at(&self, c: Option<usize>) -> (f64, Option<Bx>) {
-        match self.cell == c && self.cell.is_some() {
-            true => (self.taken, self.alone),
-            false => (f64::NEG_INFINITY, None),
+        if self.cell == c && self.cell.is_some() {
+            (self.taken, self.alone)
+        } else {
+            (f64::NEG_INFINITY, None)
         }
     }
 

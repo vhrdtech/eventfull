@@ -29,9 +29,10 @@ pub(super) const SCROLL_BAR_PT: f32 = 14.0;
 pub(super) fn secs(s: f64) -> String {
     let text = format!("{s:.9}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    match text.parse::<f64>() == Ok(s) {
-        true => text.to_owned(),
-        false => format!("~{text}"),
+    if text.parse::<f64>() == Ok(s) {
+        text.to_owned()
+    } else {
+        format!("~{text}")
     }
 }
 
@@ -65,9 +66,10 @@ impl<K: PartialEq + Copy> HeadFit<K> {
 
     /// The heads' length for `look`, between `design` and `max`.
     pub fn len(&self, look: K, (design, max): (f32, f32)) -> f32 {
-        match self.look == Some(look) {
-            true => self.need.clamp(design, max),
-            false => design,
+        if self.look == Some(look) {
+            self.need.clamp(design, max)
+        } else {
+            design
         }
     }
 
@@ -75,10 +77,7 @@ impl<K: PartialEq + Copy> HeadFit<K> {
     /// the new length before it shows, so no head is shown at a stale length.
     pub fn settle(&mut self, ui: &Ui, look: K, needed: f32, limits: (f32, f32)) {
         let drawn = self.len(look, limits);
-        self.need = match self.look == Some(look) {
-            true => self.need.max(needed),
-            false => needed,
-        };
+        self.need = if self.look == Some(look) { self.need.max(needed) } else { needed };
         self.look = Some(look);
         if self.len(look, limits) != drawn {
             ui.ctx().request_discard("ruler head length");

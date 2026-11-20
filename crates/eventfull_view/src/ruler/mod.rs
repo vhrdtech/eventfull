@@ -586,10 +586,7 @@ pub(crate) struct WallSpec<'a> {
 impl WallSpec<'_> {
     /// `label`, ISO past the ISO `prefix`, as the scale writes it.
     fn style(&self, prefix: &str, label: &str) -> String {
-        match self.dmy {
-            true => dmy_label(prefix, label),
-            false => label.to_owned(),
-        }
+        if self.dmy { dmy_label(prefix, label) } else { label.to_owned() }
     }
 }
 
@@ -1216,9 +1213,10 @@ fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
         return wrap(&text, &|l| (c.fit.width)(l, true) <= room, true);
     }
     let date = format!("{} ", fmt_wall(t, c.g, WallShape::Day, c.calendar));
-    match prefix.trim_start_matches(APPROX).starts_with(&date) && c.calendar {
-        true => past_lead(&full, &date).unwrap_or(full),
-        false => dmy("", &full),
+    if prefix.trim_start_matches(APPROX).starts_with(&date) && c.calendar {
+        past_lead(&full, &date).unwrap_or(full)
+    } else {
+        dmy("", &full)
     }
 }
 

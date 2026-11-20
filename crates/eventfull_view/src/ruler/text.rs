@@ -378,12 +378,13 @@ pub fn fmt_dur_exact(units: i128, per_s: i128) -> String {
     let exact_s = exact_digits(a % per_s, per_s);
     let si = whole < SECONDS_HUNDREDTHS_MAX / 100;
     // the largest unit in which the value is 1 or more, seconds at most
-    let e = match si {
-        true => DUR_EXPONENTS
+    let e = if si {
+        DUR_EXPONENTS
             .into_iter()
             .find(|e| a.checked_mul(pow10(*e)).is_none_or(|x| x >= per_s))
-            .unwrap_or(15),
-        false => 0,
+            .unwrap_or(15)
+    } else {
+        0
     };
     let d = exact_s.map_or(DUR_APPROX_DIGITS, |k| group3(k.saturating_sub(e)));
     let Some((n, _)) = (e + d <= EXACT_DIGITS_MAX).then(|| scaled_round(a, per_s, pow10(e + d))).flatten() else {

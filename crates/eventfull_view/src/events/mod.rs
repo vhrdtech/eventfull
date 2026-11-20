@@ -602,9 +602,10 @@ pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Event
         cell_of.extend(std::iter::repeat_n(cells.len(), past.len()));
         leaves.extend(past);
     }
-    let (cell_marks, answered) = match input.explain {
-        true => explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along),
-        false => (Vec::new(), Vec::new()),
+    let (cell_marks, answered) = if input.explain {
+        explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along)
+    } else {
+        (Vec::new(), Vec::new())
     };
     let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());

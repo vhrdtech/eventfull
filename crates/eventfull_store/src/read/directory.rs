@@ -564,9 +564,10 @@ impl Directory {
         if !self.verdicts.any_bad() {
             return None;
         }
-        match salvage {
-            true => self.find(chunks, |seg| seg.damaged() == 0, |v| v.answer(true) == Answer::Damage),
-            false => self.find(chunks, |seg| seg.bad() == 0, |v| v.answer(false) == Answer::Damage),
+        if salvage {
+            self.find(chunks, |seg| seg.damaged() == 0, |v| v.answer(true) == Answer::Damage)
+        } else {
+            self.find(chunks, |seg| seg.bad() == 0, |v| v.answer(false) == Answer::Damage)
         }
     }
 

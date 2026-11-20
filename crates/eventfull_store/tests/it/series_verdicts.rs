@@ -1130,9 +1130,10 @@ fn a_summary_block_gone_bad_after_a_good_read_is_bad_for_every_reader() {
         assert!(!level1(&a).nodes.is_empty() && level1(&a).stopped.is_none(), "a good read first");
         rot_summaries(&done);
         let b = open(&done, ReadMode::Prefix);
-        let found = match verify_first {
-            true => chain(&a).series_reads(id(&volts())).expect("a series").verify(all.clone()).expect("verify").damaged,
-            false => level1(&b).stopped.into_iter().collect(),
+        let found = if verify_first {
+            chain(&a).series_reads(id(&volts())).expect("a series").verify(all.clone()).expect("verify").damaged
+        } else {
+            level1(&b).stopped.into_iter().collect()
         };
         assert!(!found.is_empty(), "verify first {verify_first}: the rot found");
         let (ra, rb) = (level1(&a), level1(&b));

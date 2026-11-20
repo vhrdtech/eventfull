@@ -81,9 +81,10 @@ struct Look {
 impl Look {
     /// The fold options of rungs 9 and 10: none fold with folding off.
     fn fold_options(&self) -> FoldOptions {
-        match self.folding {
-            true => self.folds,
-            false => FoldOptions { min_px: f64::INFINITY, ..self.folds },
+        if self.folding {
+            self.folds
+        } else {
+            FoldOptions { min_px: f64::INFINITY, ..self.folds }
         }
     }
 }

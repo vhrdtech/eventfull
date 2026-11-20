@@ -184,9 +184,10 @@ fn naive_overview(items: &Items, range: TickSpan, window: u64) -> Option<Vec<Seg
         });
         bl.1 - bl.0 == LEAF && !segment(&n)
     };
-    let selected: Vec<&(usize, usize)> = match lo < hi {
-        true => blocks.iter().filter(|bl| bl.0 < hi && bl.1 > lo).collect(),
-        false => blocks.iter().filter(|bl| first.is_some() && **bl == key(lo)).collect(),
+    let selected: Vec<&(usize, usize)> = if lo < hi {
+        blocks.iter().filter(|bl| bl.0 < hi && bl.1 > lo).collect()
+    } else {
+        blocks.iter().filter(|bl| first.is_some() && **bl == key(lo)).collect()
     };
     // an item reaching in is an item of the range: a wide leaf block holding one is cut finer too
     let reaching = blocks.iter().filter(|bl| bl.1.min(items.len()) <= limit && reaches(bl));
@@ -198,12 +199,11 @@ fn naive_overview(items: &Items, range: TickSpan, window: u64) -> Option<Vec<Seg
         .filter(|bl| bl.1.min(items.len()) <= limit && reaches(bl))
         .map(|bl| make(*bl))
         .collect();
-    match lo < hi {
-        true => out.extend(blocks.iter().filter(|bl| bl.0 < hi && bl.1 > lo).map(|bl| make(*bl))),
-        false => {
-            if first.is_some() && key(lo).0 < lo && reaches(&key(lo)) {
-                out.push(make(key(lo)));
-            }
+    if lo < hi {
+        out.extend(blocks.iter().filter(|bl| bl.0 < hi && bl.1 > lo).map(|bl| make(*bl)))
+    } else {
+        if first.is_some() && key(lo).0 < lo && reaches(&key(lo)) {
+            out.push(make(key(lo)));
         }
     }
     Some(out)

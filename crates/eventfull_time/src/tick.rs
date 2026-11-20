@@ -125,9 +125,10 @@ pub struct TickSpan {
 impl TickSpan {
     #[cfg(feature = "shrink_wrap")]
     fn validate(&self) -> Result<(), shrink_wrap::Error> {
-        match self.start <= self.end {
-            true => Ok(()),
-            false => Err(shrink_wrap::Error::SubtypeOutOfRange),
+        if self.start <= self.end {
+            Ok(())
+        } else {
+            Err(shrink_wrap::Error::SubtypeOutOfRange)
         }
     }
 

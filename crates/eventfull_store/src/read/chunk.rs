@@ -341,9 +341,10 @@ fn open_relations<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Vec<(u16, Res
     let held = StoredRelations { stored: present, monotone: 0 };
     relations()
         .map(|c| {
-            let opened = match intact {
-                true => RelationColumn::read(chunk, held, c.param),
-                false => RelationColumn::salvage(chunk, held, c.param),
+            let opened = if intact {
+                RelationColumn::read(chunk, held, c.param)
+            } else {
+                RelationColumn::salvage(chunk, held, c.param)
             };
             (c.param, opened.and_then(|col| col.ok_or(TimesError::Relation { relation: c.param })))
         })

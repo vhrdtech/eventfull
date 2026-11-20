@@ -43,19 +43,18 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
     let before = reads.counters();
     let r = row(reads, run, a, &can(), settings.on);
     let cost = RowCost { layout_us: None, reads: Some(reads.counters().since(&before)) };
-    let o = match settings.on {
-        true => {
-            let explain = reads.explain(ticks(run, a));
-            overlay::layout(&OverlayInput {
-                axis: a,
-                clock: run.clock(),
-                settings,
-                explain: &explain,
-                row: RowFacts::Events(&r),
-                cost,
-            })
-        }
-        false => RowOverlay::default(),
+    let o = if settings.on {
+        let explain = reads.explain(ticks(run, a));
+        overlay::layout(&OverlayInput {
+            axis: a,
+            clock: run.clock(),
+            settings,
+            explain: &explain,
+            row: RowFacts::Events(&r),
+            cost,
+        })
+    } else {
+        RowOverlay::default()
     };
     (r, o, reads.counters().since(&before))
 }

@@ -97,12 +97,11 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 });
                 let median = frame.0;
                 worst = worst.max(median);
-                let verdict = match median > BUDGET_MS {
-                    false => "",
-                    true => {
-                        over += 1;
-                        " OVER BUDGET"
-                    }
+                let verdict = if median <= BUDGET_MS {
+                    ""
+                } else {
+                    over += 1;
+                    " OVER BUDGET"
                 };
                 let cut = if row.truncated_at.is_some() { " cut" } else { "" };
                 let read = match row.level {

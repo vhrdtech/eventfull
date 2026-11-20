@@ -495,9 +495,12 @@ fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
     let nodes: Vec<LeafNode> = dir
         .nodes()
         .into_iter()
-        .map(|n| match n.first_item < bad.end && bad.start < n.first_item + n.items {
-            true => LeafNode { summary: EventSummary { flags: u32::MAX, ..n.summary }, ..n },
-            false => n,
+        .map(|n| {
+            if n.first_item < bad.end && bad.start < n.first_item + n.items {
+                LeafNode { summary: EventSummary { flags: u32::MAX, ..n.summary }, ..n }
+            } else {
+                n
+            }
         })
         .collect();
     assert!(
@@ -1315,9 +1318,10 @@ mod damage_rule {
                     (Ok(got), None) => {
                         let want = segments(clean, r, *w).expect("clean");
                         let near = chunks_of(reads, &super::leaf_blocks(r)).any(|ci| bad(hurt, ci, mode));
-                        match reads.checks == ChunkChecks::Strict && near {
-                            true => assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}"),
-                            false => assert_eq!(got, want, "segments {r:?} at {w}"),
+                        if reads.checks == ChunkChecks::Strict && near {
+                            assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}")
+                        } else {
+                            assert_eq!(got, want, "segments {r:?} at {w}")
                         }
                     }
                     // a lower bound past the range may meet a bad chunk first: any chunk known damaged

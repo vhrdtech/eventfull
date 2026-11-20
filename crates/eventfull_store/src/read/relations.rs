@@ -420,9 +420,10 @@ fn stretches_hit(sealed: &[bool], open: bool) -> usize {
 /// Whether an item spanning `ps..pe` encloses one spanning `cs..ce`: `c` starts at or after `p`'s start and ends at or
 /// before its end, inside `p`'s ticks `[start, end)`; an instant encloses only an instant at its tick.
 fn encloses(ps: i64, pe: i64, cs: i64, ce: i64) -> bool {
-    match ps == pe {
-        true => cs == ps && ce == cs,
-        false => ps <= cs && ce <= pe && cs < pe,
+    if ps == pe {
+        cs == ps && ce == cs
+    } else {
+        ps <= cs && ce <= pe && cs < pe
     }
 }
 
@@ -601,9 +602,10 @@ impl<'a> Relations<'a> {
 
     /// The part an item of run `run` is in: the track's own or its backfill copy.
     fn part(&self, run: RunId) -> Option<&Part<'a>> {
-        match run == self.run.run {
-            true => Some(&self.run),
-            false => self.backfill.as_ref().filter(|b| b.run == run),
+        if run == self.run.run {
+            Some(&self.run)
+        } else {
+            self.backfill.as_ref().filter(|b| b.run == run)
         }
     }
 

@@ -51,9 +51,10 @@ pub struct SavedWindow {
 impl SavedWindow {
     fn validate(&self) -> Result<(), shrink_wrap::Error> {
         let finite = self.start_s.is_finite() && self.span_s.is_finite() && (self.start_s + self.span_s).is_finite();
-        match finite && self.span_s > 0.0 {
-            true => Ok(()),
-            false => Err(shrink_wrap::Error::SubtypeOutOfRange),
+        if finite && self.span_s > 0.0 {
+            Ok(())
+        } else {
+            Err(shrink_wrap::Error::SubtypeOutOfRange)
         }
     }
 }

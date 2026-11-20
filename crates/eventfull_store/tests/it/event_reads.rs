@@ -315,9 +315,10 @@ fn scanned(reads: &EventReads<'_>, ordinals: core::ops::Range<u64>, back: bool) 
                 end: bt.ends[j],
                 flags: bt.flags[j],
             });
-            match back {
-                true => drop(got.splice(0..0, batch)),
-                false => got.extend(batch),
+            if back {
+                drop(got.splice(0..0, batch))
+            } else {
+                got.extend(batch)
             }
             core::ops::ControlFlow::Continue(())
         })

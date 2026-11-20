@@ -221,12 +221,9 @@ proptest! {
             // past W + 1 items in the run one is final, at a start of 0 or more: a negative start is late, and its
             // parent any value, as the backfill run keeps no order of values
             let late = *op == 2 && in_run > window + 1;
-            let p = match late {
-                true => Pushed { start: -1 - jitter, parent: *free, key: *key, id: i as u32 },
-                false => {
-                    let start = (i as i64 * 4 - jitter).max(0);
-                    Pushed { start, parent: parent_of(start), key: *key, id: i as u32 }
-                }
+            let p = if late { Pushed { start: -1 - jitter, parent: *free, key: *key, id: i as u32 } } else {
+                let start = (i as i64 * 4 - jitter).max(0);
+                Pushed { start, parent: parent_of(start), key: *key, id: i as u32 }
             };
             h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key]).expect("push");
             in_run += u32::from(!late);

@@ -203,10 +203,7 @@ impl<P: PieceSources> SeriesReads<'_, P> {
             }
             if let Some(span) = out.spans.get_mut(j) {
                 let end = n.first_item.saturating_add(n.items);
-                *span = match span.is_empty() {
-                    true => n.first_item..end,
-                    false => span.start..end,
-                };
+                *span = if span.is_empty() { n.first_item..end } else { span.start..end };
             }
         })?;
         out.stats = stats;

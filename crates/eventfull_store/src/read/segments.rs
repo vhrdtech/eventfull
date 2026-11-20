@@ -553,9 +553,10 @@ impl<'a> EventReads<'a> {
     fn cut_chunks(&self, ordinals: &Range<u64>) -> Range<usize> {
         let chunks = self.chunks_in(ordinals);
         let (open, held) = self.open_part();
-        match ordinals.start.max(held.start) < ordinals.end.min(held.end) {
-            true => chunks.start.min(open)..open + 1,
-            false => chunks,
+        if ordinals.start.max(held.start) < ordinals.end.min(held.end) {
+            chunks.start.min(open)..open + 1
+        } else {
+            chunks
         }
     }
 
@@ -566,16 +567,16 @@ impl<'a> EventReads<'a> {
     /// take what fits from the iterator.
     pub fn segments(&self, range: TickSpan, window: u64) -> Result<Segments<'_, 'a>, StoreError> {
         let overview = self.checks() == ChunkChecks::Overview;
-        let (ordinals, exact) = match overview {
-            true => (self.leaf_ordinals(range)?, None),
-            false => {
-                let o = self.span_ordinals(range)?;
-                (o.clone(), Some(o))
-            }
+        let (ordinals, exact) = if overview {
+            (self.leaf_ordinals(range)?, None)
+        } else {
+            let o = self.span_ordinals(range)?;
+            (o.clone(), Some(o))
         };
-        let past = match range.is_instant() {
-            true => range.start().0.checked_add(1),
-            false => Some(range.end().0),
+        let past = if range.is_instant() {
+            range.start().0.checked_add(1)
+        } else {
+            Some(range.end().0)
         };
         let top = match self.end_ordinal() {
             0 | 1 => 0,
@@ -684,9 +685,10 @@ impl Segments<'_, '_> {
 
     /// Whether the cut may take the items of chunk `ci` to judge a block of a leaf block or more: an overview none.
     fn may_cut(&self) -> Box<dyn Fn(usize) -> Result<bool, StoreError> + '_> {
-        match self.overview {
-            true => Box::new(|_| Ok(false)),
-            false => Box::new(Self::may_items_of(self.reads, self.inside.clone(), None)),
+        if self.overview {
+            Box::new(|_| Ok(false))
+        } else {
+            Box::new(Self::may_items_of(self.reads, self.inside.clone(), None))
         }
     }
 
@@ -869,9 +871,10 @@ impl Segments<'_, '_> {
                 }
             }
             // blocks wider than `at`'s alignment hold segments given already: cut before
-            let widest = match self.first {
-                true => self.top,
-                false => self.at.trailing_zeros().min(self.top),
+            let widest = if self.first {
+                self.top
+            } else {
+                self.at.trailing_zeros().min(self.top)
             };
             let (s, first, items) = self.locate(self.at, widest)?;
             self.first = false;
@@ -902,9 +905,10 @@ impl Segments<'_, '_> {
         let reads = self.reads;
         let e = reads.chunk_entry(ci).expect("a unit is a chunk");
         if reads.known_damaged(ci) {
-            return match reads.may_hold_ticks(ci, self.from, self.past) {
-                true => Err(StoreError::Damaged(e.damage())),
-                false => Ok(None),
+            return if reads.may_hold_ticks(ci, self.from, self.past) {
+                Err(StoreError::Damaged(e.damage()))
+            } else {
+                Ok(None)
             };
         }
         let first = from.max(e.first_item);
@@ -955,12 +959,11 @@ impl Segments<'_, '_> {
         let past = reads.prev_held(to).map_or(to, |o| o + 1);
         let count = reads.held_between(a, past);
         let inside = from == first && to == end;
-        let n = match s < LEAF_SHIFT && inside {
-            true => {
-                let n = self.small(s, first)?;
-                Some(self.unread_under(n, first, end))
-            }
-            false => reads.node(a..past)?,
+        let n = if s < LEAF_SHIFT && inside {
+            let n = self.small(s, first)?;
+            Some(self.unread_under(n, first, end))
+        } else {
+            reads.node(a..past)?
         };
         Ok(n.map(|n| make(a, past, count, n)))
     }

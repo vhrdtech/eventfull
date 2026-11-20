@@ -803,9 +803,10 @@ impl<P: PieceSources> ChainReader<P> {
         let entries = self.chunks(track).iter().map(|c| self.entry(c)).collect::<Vec<_>>();
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let series = self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)));
-        let d = Arc::new(match series {
-            true => Directory::build_series(verdicts, entries),
-            false => Directory::build(verdicts, entries),
+        let d = Arc::new(if series {
+            Directory::build_series(verdicts, entries)
+        } else {
+            Directory::build(verdicts, entries)
         });
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
     }
@@ -1202,9 +1203,10 @@ impl<P: PieceSources> ChainReader<P> {
         use crate::verdicts::{Verdict, VerdictCell};
         let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);
-        match d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
-            true => d.cell(i).advance(Verdict::Failed),
-            false => d.verdicts().cell(c.first_item).advance(Verdict::Failed),
+        if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+            d.cell(i).advance(Verdict::Failed)
+        } else {
+            d.verdicts().cell(c.first_item).advance(Verdict::Failed)
         }
     }
 
@@ -1257,9 +1259,10 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, &self.entry(c), salvage, cell, &fetch);
         // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
-        let read = match d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
-            true => check(&d.cell(i)),
-            false => check(&d.verdicts().cell(c.first_item)),
+        let read = if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+            check(&d.cell(i))
+        } else {
+            check(&d.verdicts().cell(c.first_item))
         };
         let read = read?;
         // a kept copy that read again is kept already, its use counted by the fetch
