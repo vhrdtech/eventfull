@@ -687,7 +687,8 @@ the note says so.
   10 000 one-second seals of 4 series and 1 events track). `PieceFiles::rescan` looks only at the partial piece and the
   next piece names, never lists the folder. A new piece relinks the chain's pieces, once per piece. A series timeline
   read takes the kept chunk list as it is, sorted, and `SeriesTrack::refresh` (eventfull_view) reads only the samples
-  past those it saw. `ReadMode::Salvage`, a source gone, a chain that no longer links up in the order read, a
+  past those it saw. `ChainReader::samples` looks only at the chunks holding its range (`SamplesRead::chunks_visited`),
+  so a followed lane's time doesn't grow with the run either. `ReadMode::Salvage`, a source gone, a chain that no longer links up in the order read, a
   block the walk can't place or a chunk older than its track's newest read the chain again whole
   (`Refreshed::reopened`). Tested: `tests/it/refresh.rs` (a live writer cutting pieces and adding a track, a copy grown
   97 bytes at a time: each step equal to a fresh open; bytes read; salvage; the same allocations, bytes allocated and

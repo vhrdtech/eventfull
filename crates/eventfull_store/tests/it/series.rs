@@ -720,6 +720,40 @@ fn a_chunk_the_timeline_refuses_gives_no_samples() {
             ReadMode::Prefix => assert_eq!(read.stopped.map(|d| d.offset), Some(over.offset), "the read stops at it"),
             ReadMode::Salvage => assert_eq!(read.stopped, None, "a salvaging read leaves it out"),
         }
+        // a read of samples only the refused chunk holds meets it; with a refusal, a read looks from the first chunk
+        let tail = r.samples::<i32>(id(&voltage()), Some(100..110)).expect("samples");
+        assert_eq!(tail.chunks_visited, 2, "{mode:?}: both chunks");
+        assert!(tail.runs.is_empty(), "{mode:?}: no sample of the refused chunk");
+        if mode == ReadMode::Prefix {
+            assert_eq!(tail.stopped.map(|d| d.offset), Some(over.offset), "the tail's read stops at it too");
+        }
+    }
+}
+
+/// A read of a few samples looks at the chunks holding them, however many chunks the track has before them: a
+/// lane followed while its run grows reads its new samples at a cost that doesn't grow with the run.
+#[test]
+fn a_read_of_a_range_looks_at_its_chunks_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    for chunks in [10u64, 400] {
+        let pieces = voltage_pieces(&root.path().join(chunks.to_string()), 0, chunks as usize * 10, 10);
+        let r = ChainReader::from_bytes(pieces, ReadMode::Prefix).expect("open");
+        let whole = r.samples::<i32>(id(&voltage()), None).expect("samples");
+        assert_eq!(whole.chunks_visited, chunks as usize, "every chunk for the whole track");
+        let values = &whole.runs[0].values;
+        let end = chunks * 10;
+        for (range, visited) in [
+            (end - 10..end, 1),
+            (end - 15..end - 5, 2),
+            (end - 3..end + 50, 1),
+            (end..end + 5, 0),
+        ] {
+            let read = r.samples::<i32>(id(&voltage()), Some(range.clone())).expect("samples");
+            assert_eq!(read.chunks_visited, visited, "{chunks} chunks, samples {range:?}");
+            let got: Vec<i32> = read.runs.iter().flat_map(|run| run.values.iter().copied()).collect();
+            let want = values.get(range.start as usize..(range.end.min(end)) as usize).unwrap_or_default();
+            assert_eq!(got, want, "{chunks} chunks, samples {range:?}");
+        }
     }
 }
 

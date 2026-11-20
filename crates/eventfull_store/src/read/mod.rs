@@ -200,6 +200,9 @@ pub struct SamplesRead<T> {
     pub runs: Vec<SampleRun<T>>,
     /// The first bad chunk; None when every chunk read.
     pub stopped: Option<Damage>,
+    /// The chunks the read looked at: those from the first reaching into the range, or from the track's first where
+    /// the series timeline refused a chunk.
+    pub chunks_visited: usize,
 }
 
 /// The pieces of one chain, see the [module docs](self).
@@ -1228,7 +1231,21 @@ impl<P: PieceSources> ChainReader<P> {
             .ok_or(StoreError::Codec(CodecError::Samples(ww_tape::SampleError::BadShape)))?;
         let mut runs: Vec<SampleRun<T>> = Vec::new();
         let mut next = range.start;
-        for c in self.chunks(track) {
+        let chunks = self.chunks(track);
+        // chunks the timeline took don't overlap, so their ends ascend as their first items do: the read starts at
+        // the first ending past the range's start; one it refused may reach past later ones' ends, so then from the
+        // first
+        let start = if series.refused.is_empty() {
+            chunks.partition_point(|c| c.end_item() <= range.start)
+        } else {
+            0
+        };
+        let mut visited = 0;
+        for c in chunks.iter_in(start..chunks.len()) {
+            if c.first_item >= range.end {
+                break;
+            }
+            visited += 1;
             let from = c.first_item.max(next);
             let to = c.end_item().min(range.end);
             if from >= to {
@@ -1237,12 +1254,12 @@ impl<P: PieceSources> ChainReader<P> {
             let d = self.chunk_damage(c);
             if series.refused.contains(&(d.source, d.offset)) {
                 match self.mode {
-                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d) }),
+                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d), chunks_visited: visited }),
                     ReadMode::Salvage => continue,
                 }
             }
             let chunk = match self.parsed_chunk(track, c)? {
-                ChunkParsed::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d) }),
+                ChunkParsed::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d), chunks_visited: visited }),
                 ChunkParsed::Skip => continue,
                 ChunkParsed::Read(chunk) => chunk,
             };
@@ -1255,7 +1272,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
             next = to;
         }
-        Ok(SamplesRead { runs, stopped: None })
+        Ok(SamplesRead { runs, stopped: None, chunks_visited: visited })
     }
 
     /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.

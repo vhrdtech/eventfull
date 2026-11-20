@@ -2,10 +2,10 @@
 //! default settings and bound, as the gallery lends it, a hitch each second, each call of `SelfPerf::frame` timed; and
 //! the same frames with the recorder off (no run lent). Bytes per frame are the bytes the run holds over the frames.
 //!
-//! Then the cost of showing it, as the gallery's Live page does, for runs of 1 and 160 minutes, in memory (past its
-//! bound at 160 minutes: its oldest pieces dropped) and in a folder: opening the run's chain, following it in place
-//! after each flush of a second more frames (`ChainReader::refresh` and each series lane's `SeriesTrack::refresh`),
-//! and laying out each series lane over the newest 10 s, 1200 points long.
+//! Then the cost of showing it, as the gallery's Live page does, for runs of 1, 160 and 1440 minutes, in memory (past
+//! its bound from 160 minutes: its oldest pieces dropped) and in a folder: opening the run's chain, following it in
+//! place after each flush of a second more frames (the chain's `ChainReader::refresh`, then the lanes': each series
+//! lane's `SeriesTrack::refresh`), and laying out each series lane over the newest 10 s, 1200 points long.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -113,7 +113,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     line("on", &on);
     line("off", &off);
     println!("run: {bytes} bytes, {} bytes a frame", bytes / FRAMES as u64);
-    for minutes in [1, 160] {
+    for minutes in [1, 160, 1440] {
         let mut run = memory_run()?;
         show("memory", &mut run, minutes, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
         run.finish()?;
@@ -151,7 +151,7 @@ fn show<P: PieceSources + Clone>(
     let mut chain = ChainReader::open(sources(run)?, ReadMode::Prefix)?;
     let tracks = perf.tracks().ok_or("attached")?;
     let mut series: Vec<SeriesTrack> = tracks.series().iter().map(|t| SeriesTrack::open(&chain, *t)).collect::<Result<_, _>>()?;
-    let (mut follow, mut refresh, mut reopened) = (Vec::new(), Vec::new(), false);
+    let (mut follow, mut refresh, mut lanes, mut reopened) = (Vec::new(), Vec::new(), Vec::new(), false);
     for second in 0..FOLLOWS {
         for i in 0..60 {
             perf.frame(&frame(frames + second * 60 + i))?;
@@ -161,15 +161,18 @@ fn show<P: PieceSources + Clone>(
         let r = chain.refresh()?;
         refresh.push(t.elapsed().as_secs_f64() * 1e3);
         reopened |= r.reopened;
+        let l = Instant::now();
         for track in &mut series {
             if r.tracks.contains(&track.track()) {
                 track.refresh(&chain)?;
             }
         }
+        lanes.push(l.elapsed().as_secs_f64() * 1e3);
         follow.push(t.elapsed().as_secs_f64() * 1e3);
     }
     follow.sort_by(f64::total_cmp);
     refresh.sort_by(f64::total_cmp);
+    lanes.sort_by(f64::total_cmp);
     let frames = frames + FOLLOWS * 60;
     let clock = eventfull_selfperf::host::clock()?;
     let end = frame(frames - 1).end;
@@ -177,10 +180,12 @@ fn show<P: PieceSources + Clone>(
     let axis = TimeAxis::new(&clock, w, Viewport::new(LANE_PX).ok_or("an empty viewport")?, NO_SPANS, IdleMode::TrueTime)?;
     let (follow_ms, follow_max) = (follow[follow.len() / 2], follow[follow.len() - 1]);
     let mut line = format!(
-        "show {kind} {minutes:>3} min: open {open_ms:.2}/{open_max:.2} ms, follow a flush {follow_ms:.2}/{follow_max:.2} ms (refresh alone {:.2}/{:.2} ms{})",
+        "show {kind} {minutes:>3} min: open {open_ms:.2}/{open_max:.2} ms, follow a flush {follow_ms:.2}/{follow_max:.2} ms (chain {:.2}/{:.2} ms{}, lanes {:.2}/{:.2} ms)",
         refresh[refresh.len() / 2],
         refresh[refresh.len() - 1],
-        if reopened { ", once read whole" } else { "" }
+        if reopened { ", once read whole" } else { "" },
+        lanes[lanes.len() / 2],
+        lanes[lanes.len() - 1],
     );
     for (label, id) in tracks::SERIES.into_iter().zip(tracks.series()) {
         let (track_ms, _) = time(|| {
