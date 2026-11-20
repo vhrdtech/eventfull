@@ -695,6 +695,7 @@ impl LiveTrack {
         if let Some(log) = log {
             if s.logged {
                 let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item, values)?;
+                // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
                 seq = log.lock().push(p);
             }
             if s.open.is_empty() {
@@ -816,6 +817,7 @@ impl LiveTrack {
                 on: false,
                 first_ordinal: s.sealed.items() + s.sealing as u64,
             };
+            // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
             log.lock().mark(mark, log.now)?;
         }
         Ok(())
@@ -826,6 +828,7 @@ impl LiveTrack {
         let mut s = self.lock();
         s.logged = true;
         let mark = LiveLogMark { track: self.def.number.0, on: true, first_ordinal: 0 };
+        // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
         log.lock().mark(mark, log.now)
     }
 
