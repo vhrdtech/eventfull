@@ -710,11 +710,7 @@ impl Codec for EliasFano {
         let n = v.len();
         let base = v[0];
         let max = (v[n - 1] - base) as u64;
-        let l = if max / n as u64 > 0 {
-            63 - (max / n as u64).leading_zeros()
-        } else {
-            0
-        };
+        let l = if max / n as u64 > 0 { (max / n as u64).ilog2() } else { 0 };
         let nbits = n + (max >> l) as usize + 1;
         let mut high = vec![0u64; nbits.div_ceil(64) + 2];
         let mut low = Vec::new();
