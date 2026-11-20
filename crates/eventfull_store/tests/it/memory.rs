@@ -369,8 +369,10 @@ fn a_track_wholly_dropped_keeps_its_count() {
     for k in 0..15 {
         w.push(2, Tick(k), Tick(k), 0, b"q").expect("push");
     }
-    let mut s = 0;
-    while !w.live().snapshot().tracks[&quiet].sealed.is_empty() || s == 0 {
+    second(&mut w, 0);
+    let mut follower = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut s = 1;
+    while !w.live().snapshot().tracks[&quiet].sealed.is_empty() {
         assert!(
             s < 3000,
             "{s} seconds and the quiet track's chunks still held: {:?} {:?}",
@@ -378,26 +380,42 @@ fn a_track_wholly_dropped_keeps_its_count() {
             w.memory_held()
         );
         second(&mut w, s);
+        follower.refresh().expect("refresh");
         s += 1;
     }
     let t = &w.live().snapshot().tracks[&quiet];
     assert_eq!(t.len(), 15);
-    assert_eq!(t.dropped(), Some(Dropped { items: 0..15, first_tick_held: None }));
-    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
-    assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's");
-    assert_eq!(r.dropped(quiet), t.dropped(), "the reader names what the writer dropped");
-    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
-    let count = r.event_reads(quiet).expect("reads").count(all).expect("count");
+    let dropped = Dropped { items: 0..15, last_tick_dropped: 14, first_tick_held: None };
+    assert_eq!(t.dropped(), Some(dropped.clone()));
+    let cache = Arc::new(ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX)));
+    let reads = t.reads(Arc::clone(&cache)).expect("reads");
     assert_eq!(
-        (count.items, count.dropped.clone(), count.lost_at_ends.clone()),
-        (0, Some(0..15), Vec::new()),
-        "{count:?}"
+        (reads.end_ordinal(), reads.extent(), reads.len()),
+        (15, None, 0),
+        "the writer's reads go on from the drop"
     );
+    let r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    for (r, who) in [(&r, "a fresh open"), (&follower, "a follower")] {
+        assert!(r.tracks().any(|(id, _)| id == quiet), "a track wholly dropped is still one of the chain's ({who})");
+        assert_eq!(r.dropped(quiet), Some(dropped.clone()), "{who} names what the writer dropped");
+        let reads = r.event_reads(quiet).expect("reads");
+        assert_eq!(
+            (reads.end_ordinal(), reads.extent(), reads.len()),
+            (15, None, 0),
+            "{who}'s ordinals go on from the drop"
+        );
+        let count = reads.count(all).expect("count");
+        assert_eq!(
+            (count.items, count.dropped.clone(), count.lost_at_ends.clone()),
+            (0, Some(0..15), Vec::new()),
+            "{who}: {count:?}"
+        );
+    }
     let t0 = s as i64 * 1_000_000_000;
     w.push(2, Tick(t0), Tick(t0), 0, b"q").expect("push");
     let t = &w.live().snapshot().tracks[&quiet];
-    assert_eq!(t.dropped(), Some(Dropped { items: 0..15, first_tick_held: Some(t0) }));
-    let cache = ChunkCache::new(1 << 20, OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    assert_eq!(t.dropped(), Some(Dropped { first_tick_held: Some(t0), ..dropped }));
     let read = t.items(None, &cache).expect("items");
     assert_eq!(read.items.iter().map(|i| (i.ordinal, i.start)).collect::<Vec<_>>(), [(15, t0)]);
     w.seal_all().expect("seal");

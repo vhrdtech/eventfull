@@ -236,6 +236,8 @@ pub(crate) struct Directory {
     pushed: usize,
     /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was
     dropped: u64,
+    /// The start of the last item dropped, when one was
+    dropped_last_tick: i64,
     /// Whether a chunk starting before the last tick of the one before fails the directory: an events track's rule;
     /// a series' chunks are judged by its timeline's grid instead
     ticks_ordered: bool,
@@ -265,6 +267,7 @@ impl Directory {
             stretch: true,
             pushed: 0,
             dropped: 0,
+            dropped_last_tick: i64::MIN,
             ticks_ordered: true,
             failed: None,
         }
@@ -445,14 +448,23 @@ impl Directory {
         }
     }
 
-    /// Every item before `end` was dropped with its piece.
-    pub(crate) fn set_dropped(&mut self, end: u64) {
-        self.dropped = self.dropped.max(end);
+    /// Every item before `end` was dropped with its piece, the last one starting at `last_tick`; the latest call
+    /// naming the furthest end sets it.
+    pub(crate) fn set_dropped(&mut self, end: u64, last_tick: i64) {
+        if end >= self.dropped {
+            self.dropped = end;
+            self.dropped_last_tick = last_tick;
+        }
     }
 
     /// Past the last item dropped with its piece; 0 when none was.
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// The start of the last item dropped with its piece; None when none was.
+    pub(crate) fn dropped_last_tick(&self) -> Option<i64> {
+        (self.dropped > 0).then_some(self.dropped_last_tick)
     }
 
     /// Drop the view's segments before the one with the first cell of a chunk held.
@@ -478,7 +490,8 @@ impl Directory {
         let cut = self.given_front + p;
         self.given_front = cut;
         let n = self.given.partition_point(|g| *g < cut);
-        let dropped_end = n.checked_sub(1).and_then(|i| self.entries.get(i)).map(Entry::end_item);
+        let last_gone = n.checked_sub(1).and_then(|i| self.entries.get(i)).map(|e| (e.end_item(), e.last_tick));
+        let dropped_end = last_gone.map(|(end, _)| end);
         let held_n = self.held.get(n).copied().unwrap_or(self.held_front + self.total);
         self.total -= held_n - self.held_front;
         self.held_front = held_n;
@@ -492,8 +505,8 @@ impl Directory {
         if let Some(below) = self.entries.get(0).map(|e| e.first_item).or(dropped_end) {
             self.verdicts.drop_below(below);
         }
-        if let Some(end) = dropped_end {
-            self.set_dropped(end);
+        if let Some((end, last_tick)) = last_gone {
+            self.set_dropped(end, last_tick);
         }
         // a chunk first held after a drop starts past 0: a gap, as it would be first pushed
         let front = self.front;

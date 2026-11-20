@@ -409,7 +409,8 @@ impl<'a> EventReads<'a> {
     /// such a base.
     pub(crate) fn new(track: TrackId, dir: Arc<Directory>, fetch: Fetch<'a>, open: OpenItems, salvage: bool) -> Result<Self, StoreError> {
         let OpenItems { chunk: open, first, suspect: open_suspect } = open;
-        let sealed_end = dir.last().map_or(0, Entry::end_item);
+        // a track whose chunks were all dropped goes on from the last item dropped
+        let sealed_end = dir.last().map_or(dir.dropped(), Entry::end_item);
         // with no open item, the open part starts where the chunks end, whatever number it came with
         let open_first = if open.is_empty() { sealed_end } else { first };
         let open_end = open_first
@@ -602,7 +603,8 @@ impl<'a> EventReads<'a> {
         out
     }
 
-    /// The ordinal past the last item: the number of items when no chunk was lost.
+    /// The ordinal past the last item: the number of items when no chunk was lost. Items a run kept in memory dropped
+    /// count: a track whose items were all dropped ends where its last dropped one did.
     pub fn end_ordinal(&self) -> u64 {
         self.open_end
     }
@@ -624,7 +626,8 @@ impl<'a> EventReads<'a> {
         self.next_held(0)
     }
 
-    /// The first start and the last start of the track; None when empty.
+    /// The first start and the last start of the items held; None when none is, also for a track whose items a run
+    /// kept in memory all dropped ([ChainReader::dropped](crate::ChainReader::dropped)).
     pub fn extent(&self) -> Option<(i64, i64)> {
         let first = self.dir.first().map(|e| e.first_tick).or_else(|| self.open.starts.first().copied())?;
         let last = self.open.starts.last().copied().or_else(|| self.dir.last().map(|e| e.last_tick))?;

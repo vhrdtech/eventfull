@@ -606,6 +606,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// from its stretches past them. A cache whose dropped chunks may have changed what it holds of the others (a
     /// failed directory, a timeline that refused a chunk) is let go, made again by the next read.
     fn drop_kept(&mut self, lost: &BTreeMap<TrackId, usize>) {
+        // as an open sets them, from the first piece held: the same whatever this reader read of the dropped pieces
+        let ends: BTreeMap<TrackId, (u64, i64)> = lost.keys().filter_map(|t| Some((*t, self.dropped_end(*t)?))).collect();
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
         for (track, n) in lost {
             if !self.chunks.contains_key(&track.0) {
@@ -619,6 +621,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             // dropped in place unless a read still holds it: a copy shares all but its last segments
             let mut d = Arc::try_unwrap(d).unwrap_or_else(|held| (*held).clone());
             d.drop_pushed(*n);
+            if let Some((end, last_tick)) = ends.get(track) {
+                d.set_dropped(*end, *last_tick);
+            }
             dirs.insert(*track, (Arc::new(d), nodes));
         }
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");

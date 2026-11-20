@@ -203,8 +203,6 @@ pub struct ChunkList {
     dir: Arc<Directory>,
     /// Past the last item of every chunk ever sealed, held or dropped: a drop never lowers it
     end_item: u64,
-    /// Past the last item of every chunk dropped; 0 when none was
-    dropped_end: u64,
 }
 
 impl ChunkList {
@@ -218,7 +216,6 @@ impl ChunkList {
             by_start: Arc::default(),
             dir: Arc::new(Directory::new(verdicts)),
             end_item: 0,
-            dropped_end: 0,
         }
     }
 
@@ -259,8 +256,7 @@ impl ChunkList {
     /// Count chunk `c`, sealed into a piece dropped before it could be listed: its items are dropped.
     pub(crate) fn pass_dropped(&mut self, c: &ChunkLoc) {
         self.end_item = self.end_item.max(c.end_item());
-        self.dropped_end = self.dropped_end.max(c.end_item());
-        Arc::make_mut(&mut self.dir).set_dropped(self.dropped_end);
+        Arc::make_mut(&mut self.dir).set_dropped(c.end_item(), c.last_tick);
     }
 
     /// The chunks, in order of sealing.
@@ -374,10 +370,9 @@ impl ChunkList {
         let s = self.segments.partition_point(|seg| seg.last().is_some_and(gone));
         let at = self.segments.get(s).map_or(0, |seg| seg.partition_point(gone));
         let n = self.segments.get(..s).unwrap_or_default().iter().map(|seg| seg.len()).sum::<usize>() + at;
-        let Some(last_gone) = n.checked_sub(1).and_then(|i| self.get(i)) else {
+        let Some((end, last_tick)) = n.checked_sub(1).and_then(|i| self.get(i)).map(|c| (c.end_item(), c.last_tick)) else {
             return;
         };
-        self.dropped_end = self.dropped_end.max(last_gone.end_item());
         self.segments.drain(..s);
         if at > 0
             && let Some(first) = self.segments.first_mut()
@@ -385,7 +380,9 @@ impl ChunkList {
             *first = Arc::new(first.get(at..).unwrap_or_default().to_vec());
         }
         self.segments.retain(|seg| !seg.is_empty());
-        Arc::make_mut(&mut self.dir).drop_pushed(n);
+        let dir = Arc::make_mut(&mut self.dir);
+        dir.drop_pushed(n);
+        dir.set_dropped(end, last_tick);
         self.by_start = Arc::default();
         self.first = match self.disordered {
             false => self.get(0).map(|c| c.first_tick),
@@ -403,7 +400,12 @@ impl ChunkList {
 
     /// Past the last item dropped with its piece; 0 when none was. Every item below it is dropped.
     pub fn dropped_end(&self) -> u64 {
-        self.dropped_end
+        self.dir.dropped()
+    }
+
+    /// The start of the last item dropped with its piece; None when none was. The item may run past it.
+    pub fn dropped_last_tick(&self) -> Option<i64> {
+        self.dir.dropped_last_tick()
     }
 
     /// The chunks from the one holding item `item` on, in order of sealing; empty when no chunk starts at `item`: found
@@ -1173,10 +1175,16 @@ impl ItemCounts {
 }
 
 /// The items of a track that a run kept in memory dropped with its oldest pieces.
+///
+/// Every dropped item starts at or before [Self::last_tick_dropped], and no item of the track starts after it and
+/// before [Self::first_tick_held]. An item may run past its start: where the dropped items end is not known, as the
+/// pieces held name only where the track's starts went on from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dropped {
     /// The ordinals dropped: always from 0, every item before the first held one.
     pub items: Range<u64>,
+    /// The start of the last item dropped.
+    pub last_tick_dropped: i64,
     /// The first tick of the items still held; None when the track holds none.
     pub first_tick_held: Option<i64>,
 }
@@ -1229,9 +1237,10 @@ impl TrackSnapshot {
 
     /// The items a run kept in memory dropped with its oldest pieces; None when none was.
     pub fn dropped(&self) -> Option<Dropped> {
-        let end = self.sealed.dropped_end();
-        (end > 0).then(|| Dropped {
-            items: 0..end,
+        let last_tick_dropped = self.sealed.dropped_last_tick()?;
+        Some(Dropped {
+            items: 0..self.sealed.dropped_end(),
+            last_tick_dropped,
             first_tick_held: self.sealed.first_tick().or_else(|| self.open.starts.first().copied()),
         })
     }

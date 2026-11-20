@@ -696,18 +696,20 @@ impl<P: PieceSources> ChainReader<P> {
             .map_or(&[], |(_, starts)| starts.as_slice())
     }
 
-    /// Past the last item of track `track` that the chain's dropped pieces held: from the head of the first piece held,
-    /// which names every track written before it; 0 when none was dropped.
-    fn dropped_end(&self, track: TrackId) -> u64 {
-        self.first_starts().iter().find(|s| s.track_id == track.0).map_or(0, |s| s.next_item)
+    /// Past the last item of track `track` that the chain's dropped pieces held, and that item's start: from the head
+    /// of the first piece held, which names every track written before it; None when none was dropped.
+    fn dropped_end(&self, track: TrackId) -> Option<(u64, i64)> {
+        let start = self.first_starts().iter().find(|s| s.track_id == track.0 && s.next_item > 0)?;
+        Some((start.next_item, start.from_tick))
     }
 
     /// The items of track `track` that a run kept in memory dropped with its oldest pieces; None when none was. The
     /// writer's [TrackSnapshot::dropped](crate::TrackSnapshot::dropped) names the same.
     pub fn dropped(&self, track: TrackId) -> Option<Dropped> {
-        let end = self.dropped_end(track);
-        (end > 0).then(|| Dropped {
+        let (end, last_tick_dropped) = self.dropped_end(track)?;
+        Some(Dropped {
             items: 0..end,
+            last_tick_dropped,
             first_tick_held: self.chunks(track).first().map(|c| c.first_tick),
         })
     }
@@ -806,7 +808,10 @@ impl<P: PieceSources> ChainReader<P> {
         let dir = self.directory(track)?;
         let (open_first, open) = match self.unsealed(track) {
             Some((first, open)) => (first, open),
-            None => (chunks.last().map_or_else(|| self.dropped_end(track), ChunkRef::end_item), OpenChunk::default()),
+            None => (
+                chunks.last().map_or_else(|| self.dropped_end(track).map_or(0, |(end, _)| end), ChunkRef::end_item),
+                OpenChunk::default(),
+            ),
         };
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch: events::Fetch<'_> = Box::new(move |i, _copy, _keep| {
@@ -877,7 +882,9 @@ impl<P: PieceSources> ChainReader<P> {
         } else {
             Directory::build(verdicts, entries)
         };
-        d.set_dropped(self.dropped_end(track));
+        if let Some((end, last_tick)) = self.dropped_end(track) {
+            d.set_dropped(end, last_tick);
+        }
         let d = Arc::new(d);
         Arc::clone(&lock().entry(track).or_insert((d, false)).0)
     }
