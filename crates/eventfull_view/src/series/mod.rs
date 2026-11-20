@@ -565,6 +565,29 @@ fn budget(len_px: f64, per_px: f64) -> usize {
     n
 }
 
+/// A mark where `track`'s value range widened, at each widening inside the row's length `len`.
+fn widenings(track: &SeriesTrack, along: &impl Fn(i64) -> f64, len: f64, unit: &str) -> Vec<RangeMark> {
+    let stretches = track.timeline.stretches();
+    let period = track.timeline.period();
+    let mut out = Vec::new();
+    for w in &track.widened {
+        let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
+            continue;
+        };
+        let Some(a) = read::tick(s, period, w.index).map(along) else {
+            continue;
+        };
+        if (0.0..=len).contains(&a) {
+            let to = w.to.text(unit);
+            out.push(RangeMark {
+                along: a,
+                texts: vec![format!("range {} \u{2192} {to}", w.from.text(unit)), format!("\u{2192} {to}")],
+            });
+        }
+    }
+    out
+}
+
 /// Lays out the row of `track` from `chain` over `input.axis`.
 pub fn layout<P: PieceSources>(
     chain: &ChainReader<P>,
@@ -668,21 +691,7 @@ pub fn layout<P: PieceSources>(
     row.samples_read = reads.samples;
     let stop = reads.stop;
     row.cuts = cuts(&track.timeline, &along, axis.len_px(), visible.first().map(|v| v.stretch));
-    for w in &track.widened {
-        let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
-            continue;
-        };
-        let Some(a) = read::tick(s, period, w.index).map(along) else {
-            continue;
-        };
-        if (0.0..=axis.len_px()).contains(&a) {
-            let to = w.to.text(input.unit);
-            row.widenings.push(RangeMark {
-                along: a,
-                texts: vec![format!("range {} \u{2192} {to}", w.from.text(input.unit)), format!("\u{2192} {to}")],
-            });
-        }
-    }
+    row.widenings = widenings(track, &along, axis.len_px(), input.unit);
     if track.ranges.len() > 1 {
         let (tn, td) = input.clock.ticks_per_second().parts();
         let rate = fmt_hz(i128::from(p_num) * i128::from(td), i128::from(p_den) * i128::from(tn));
