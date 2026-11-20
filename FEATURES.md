@@ -735,7 +735,7 @@ the note says so.
   | 128 MiB | high | 185.9 MiB | 1.45 | 0.72 MiB |
 
   The heap grows only by the entry ww_tape keeps per piece cut (CORE-99). Before, at 32 MiB and the high rate, the
-  resident set reached 13.7 times the bound in 20 minutes. Open: CORE-99, CORE-100. Tested: `tests/it/memory.rs`
+  resident set reached 13.7 times the bound in 20 minutes. Open: CORE-99, CORE-100, CORE-103. Tested: `tests/it/memory.rs`
   (held bytes within the bound and a piece, drops counted; a reader refreshed across drops never read again and equal
   to a fresh open at each step; a refresh that drops costs what a cut costs, with the bound and 8 times it; a bound
   below the least refused; a drop lets go of the writer's and a reader's verdict cells; a chain
@@ -751,6 +751,10 @@ the note says so.
   GiB, past its bound: ww_tape's `PieceChain` keeps a `ChainPiece` with its track starts for every piece ever
   finished and has no way to let them go (tpm P2646#20nov-1222). Verdict cells, group sums and the caches, which grew
   the same way before, now go with their piece.
+- 🐛 **CORE-103 memory-run-quiet-definitions**: a fresh open of a run in memory has no definition for a track whose
+  chunks were all dropped, while a follower keeps it: ww_tape puts a track's definitions in a piece only beside its
+  data. Needs ww_tape to put the definitions of tracks without data in a new piece (tpm P2646#21nov-0212). Test:
+  `a_track_wholly_dropped_keeps_its_definition` (ignored).
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the

@@ -491,6 +491,33 @@ fn a_track_wholly_dropped_keeps_its_count() {
     assert_eq!(t.items(None, &cache).expect("items").items.first().map(|i| i.ordinal), Some(15));
 }
 
+/// A track whose chunks were all dropped keeps its definition: a fresh open names its kind, clock and label as a
+/// follower does. ww_tape puts a track's definitions in a piece only beside its data, so the pieces held have none.
+#[test]
+#[ignore = "CORE-103: needs ww_tape P2646#21nov-0212, a new piece carrying the definitions of tracks without data in it"]
+fn a_track_wholly_dropped_keeps_its_definition() {
+    let mut w = memory_run();
+    let quiet_def = common::track(2, 1, "quiet", "a", eventfull_core::EventsDef::INSTANTS);
+    w.add_events_track(&quiet_def).expect("events");
+    let quiet = eventfull_store::describe::track_def_id(&quiet_def);
+    w.push(2, Tick(0), Tick(0), 0, b"q").expect("push");
+    second(&mut w, 0);
+    let mut follower = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let mut s = 1;
+    while !w.live().snapshot().tracks[&quiet].sealed.is_empty() {
+        assert!(s < 3000, "{s} seconds and the quiet track's chunks still held");
+        second(&mut w, s);
+        follower.refresh().expect("refresh");
+        s += 1;
+    }
+    let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    for (r, who) in [(&fresh, "a fresh open"), (&follower, "a follower")] {
+        let def = r.tracks().find(|(id, _)| *id == quiet).and_then(|(_, def)| def.cloned());
+        assert_eq!(def.map(|d| d.label), Some(quiet_def.label.clone()), "{who}");
+    }
+    assert_same(&follower, &fresh, "definitions after the drop");
+}
+
 /// A chunk cache read from while the bound drops pieces lets go of their chunks: it ends holding what a cache that
 /// read only the chunks still held holds.
 #[test]
