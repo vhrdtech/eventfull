@@ -1,6 +1,6 @@
 # eventfull_store
 
-eventfull runs on disk. A producer run is written as a run folder of ww_tape piece chains and read back,
+eventfull runs on disk. A producer run is written as a run directory (`RunDir`) of ww_tape piece chains and read back,
 also after a crash or damage.
 
 ```text
