@@ -1,5 +1,7 @@
 # eventfull
 
+[![CI](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml/badge.svg)](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml)
+
 In-memory event database for timestamped data streams, plus an egui timeline renderer to go with it.
 
 eventfull grew inside [IOWeaver](https://github.com/vhrdtech/io_weaver) (a protocol analyzer and grapher) and was
