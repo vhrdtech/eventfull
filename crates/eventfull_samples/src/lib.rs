@@ -215,7 +215,12 @@ pub(crate) fn events_cached<I: IntoIterator<Item = Item>>(
 }
 
 /// Writes the events run of `items` into `dir`.
-fn write_events(dir: &std::path::Path, clock: &Clock, label: &str, items: impl IntoIterator<Item = Item>) -> Result<(), SampleError> {
+pub(crate) fn write_events(
+    dir: &std::path::Path,
+    clock: &Clock,
+    label: &str,
+    items: impl IntoIterator<Item = Item>,
+) -> Result<(), SampleError> {
     let mut w = RunWriter::create(dir, &record(), RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
     let mut h = w.add_events_track(&def(label, number))?;

@@ -2,8 +2,10 @@
 //!
 //! The runs are deterministic: the same generator with the same parameters writes the same bytes (the same run id).
 //! So each is written once, into a folder under the system's temporary folder named by a [Key]: a hash of the
-//! generator's name, its parameters or its data, [GENERATION] and the crate's version (the store's format comes
-//! with it). A process that finds the folder opens it; one that does not writes the run into a temporary sibling
+//! generator's name, its parameters or its data, [GENERATION] and the crate's version, in a generation folder named
+//! also by the [writer_print]: the bytes of a small run as the store this build links writes it. A change of the
+//! store's format or layout, from eventfull or from ww_tape, so lands in a new folder by itself. A process that finds
+//! the folder opens it; one that does not writes the run into a temporary sibling
 //! and renames it into place, which is atomic: a folder under its final name is always whole, ending with its
 //! [COMPLETE] mark. A process that loses the race to rename removes its own copy and opens the winner's. Nothing is
 //! kept per process, so nothing leaks: the cache holds one folder per run asked for. On its first use a process
@@ -19,6 +21,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use eventfull_store::layout::RunDir;
+use eventfull_time::Tick;
 
 use crate::SampleError;
 
@@ -87,15 +90,69 @@ impl Key {
     }
 }
 
-/// The cache's folder of this generation and version.
-pub fn generation_dir() -> PathBuf {
-    std::env::temp_dir().join(CACHE_DIR).join(format!("g{GENERATION}-v{}", env!("CARGO_PKG_VERSION")))
+/// The cache's folder of this generation, version and [writer_print].
+pub fn generation_dir() -> Result<PathBuf, SampleError> {
+    let print = writer_print()?;
+    let name = format!("g{GENERATION}-v{}-w{print:016x}", env!("CARGO_PKG_VERSION"));
+    Ok(std::env::temp_dir().join(CACHE_DIR).join(name))
+}
+
+/// Items of the run [writer_print] writes: enough for a chunk, a summary and the run's close.
+const PRINT_ITEMS: i64 = 16;
+
+/// A [tree_digest] of a small fixed run as the store this build links writes it, taken once per
+/// process: what changes when the store's format or layout does, whichever ww_tape wrote it.
+pub fn writer_print() -> Result<u64, SampleError> {
+    static PRINT: OnceLock<Result<u64, String>> = OnceLock::new();
+    PRINT
+        .get_or_init(|| print_run().map_err(|e| e.to_string()))
+        .clone()
+        .map_err(|e| SampleError::Io(io::Error::other(format!("writing the store's print run: {e}"))))
+}
+
+/// Writes [writer_print]'s run into a scratch folder and digests it.
+fn print_run() -> Result<u64, SampleError> {
+    let dir = tempfile::tempdir()?;
+    let items = (0..PRINT_ITEMS).map(|i| crate::Item {
+        start: Tick(i),
+        end: Tick(i + 1),
+        flags: 0,
+        payload: i.to_le_bytes().to_vec(),
+    });
+    crate::write_events(dir.path(), &crate::ns_clock()?, "print", items)?;
+    Ok(tree_digest(dir.path())?)
+}
+
+/// A FNV-1a digest of every file under `dir` with its path from `dir`, in path order.
+pub fn tree_digest(dir: &Path) -> io::Result<u64> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> io::Result<()> {
+        for e in fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(root, &p, out)?;
+            } else {
+                let rel = p.strip_prefix(root).map_err(io::Error::other)?.to_string_lossy().into_owned();
+                out.push((rel, fs::read(&p)?));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for (name, bytes) in files {
+        for b in name.as_bytes().iter().chain([0u8].iter()).chain(&bytes) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    Ok(h)
 }
 
 /// The folder of `key`'s run: found whole in the cache, or written by `write` into a temporary sibling and renamed
 /// into place. `write` gets an empty folder to write the run into.
 pub fn folder(key: &Key, write: impl FnOnce(&Path) -> Result<(), SampleError>) -> Result<PathBuf, SampleError> {
-    let generation = generation_dir();
+    let generation = generation_dir()?;
     fs::create_dir_all(&generation)?;
     prune_once(&generation)?;
     let target = generation.join(key.folder_name());

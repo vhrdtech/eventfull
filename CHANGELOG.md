@@ -30,6 +30,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ChainReader::finish_state` is `end`, a ww_tape `ChainEnd`; `RunFollower::finish` is `closed` (CORE-72).
 - **Breaking:** `FinishedPiece::piece` is ww_tape's `Closed`, as `Finished` was renamed there (CORE-72).
 
+### Fixed
+
+- The sample cache is keyed by the store writer's output: runs from an older ww_tape format are never reused (BUILD-5).
+
 ## [0.13.0] - 2026-11-20
 
 ### Removed

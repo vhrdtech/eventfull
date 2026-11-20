@@ -119,7 +119,7 @@ fn runs(dir: &Path) -> Vec<String> {
 
 /// The generation folder under `tmp`.
 fn generation(tmp: &Path) -> PathBuf {
-    let name = cache::generation_dir().file_name().expect("a name").to_owned();
+    let name = cache::generation_dir().expect("the generation folder").file_name().expect("a name").to_owned();
     tmp.join(cache::CACHE_DIR).join(name)
 }
 
@@ -204,31 +204,6 @@ fn other_generations_are_removed_only_when_unused() {
     assert!(generation(tmp.path()).join(cache::LAST_USED).is_file(), "this generation is marked as used");
 }
 
-/// A FNV-1a digest of every file under `dir` with its path from `dir`, in path order.
-fn tree_digest(dir: &Path) -> u64 {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        for e in std::fs::read_dir(dir).expect("a folder") {
-            let p = e.expect("an entry").path();
-            if p.is_dir() {
-                walk(root, &p, out);
-            } else {
-                let rel = p.strip_prefix(root).expect("under the root").to_string_lossy().into_owned();
-                out.push((rel, std::fs::read(&p).expect("a file")));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(dir, dir, &mut files);
-    files.sort();
-    let mut h = 0xcbf2_9ce4_8422_2325_u64;
-    for (name, bytes) in files {
-        for b in name.as_bytes().iter().chain([0u8].iter()).chain(&bytes) {
-            h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    h
-}
-
 /// The child of `generators`: gets the runs of every generator whose cache key holds its parameters but not its
 /// data (the ones a changed generator would leave stale), with the parameters the tests use, then prints each run
 /// folder of this generation with its digest: "RUN name digest".
@@ -241,9 +216,9 @@ fn generators() {
     series::frame4_mic_run().expect("frame 4's microphone run");
     series::growing_runs().expect("the growing runs");
     series::non_finite_run().expect("the run with NaN");
-    let generation = cache::generation_dir();
+    let generation = cache::generation_dir().expect("the generation folder");
     for name in runs(&generation).into_iter().filter(|n| !n.starts_with(".tmp-")) {
-        println!("RUN {name} {:016x}", tree_digest(&generation.join(&name)));
+        println!("RUN {name} {:016x}", cache::tree_digest(&generation.join(&name)).expect("a digest"));
     }
 }
 

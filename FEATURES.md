@@ -1466,7 +1466,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   traffic, jittered and exact periods with gaps, video frames, sparse events, back-to-back, gapped and nested spans,
   small tracks (`crates/eventfull_datagen/src/lib.rs`), and CAN traffic with ids, data, warnings and errors, frame 2's
   run among it (`can.rs`); `eventfull_samples` writes each run once into a cache every process shares, keyed by
-  generator, parameters, `GENERATION` and version, renamed into place whole and opened read-only (`cache.rs`);
+  generator, parameters, `GENERATION`, version and the writer's print (a small run's bytes as the linked store writes
+  them, so a ww_tape format change gets fresh runs), renamed into place whole and opened read-only (`cache.rs`);
   another version's folder is removed only after a day unused (`LAST-USED` mark, `GENERATION_STALE_S`).
   Taken from the P2555 time-storage bench.
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
