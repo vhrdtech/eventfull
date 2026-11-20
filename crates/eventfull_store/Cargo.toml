@@ -22,7 +22,7 @@ ww_tape_summary = { workspace = true, features = ["std"] }
 [target.'cfg(unix)'.dependencies]
 # the writer lock: a POSIX record lock (fcntl F_SETLK), which a forked child doesn't hold (recover.rs); pure Rust on
 # Linux (linux_raw backend), libc elsewhere
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+rustix = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 eventfull_testfork = { workspace = true }
