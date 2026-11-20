@@ -90,10 +90,22 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     for c in &row.cuts {
         cut(&painter, &f, theme, (c.along0, c.along1), thick);
     }
+    paint_texts(&painter, &f, theme, row);
+    if let Some(c) = &row.cursor {
+        cursor_value(&painter, &f, theme, row, c);
+    }
+    if let Some(at) = row.truncated_at {
+        painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);
+    }
+}
+
+/// The texts over the row: lane names, value pills and widenings, each reaching to the next along the axis.
+fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow) {
+    let thick = f.thick();
     for l in &row.lanes {
         if let Some(name) = &l.name {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
-            let align = match o {
+            let align = match f.o {
                 Orientation::Horizontal => Align2::RIGHT_TOP,
                 Orientation::Vertical => Align2::LEFT_BOTTOM,
             };
@@ -102,25 +114,19 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     }
     for (i, p) in row.pills.iter().enumerate() {
         // along the axis a pill reaches to the next one; across, the row's thickness
-        let room = match o {
+        let room = match f.o {
             Orientation::Horizontal => (row.pills.get(i + 1).map_or(f.len(), |q| q.along) - p.along) as f32,
             Orientation::Vertical => thick,
         } - 2.0 * PILL_INSET_PX;
-        pill(&painter, &f, theme, p.along, &p.texts, room);
+        pill(painter, f, theme, p.along, &p.texts, room);
     }
     for (i, w) in row.widenings.iter().enumerate() {
-        dashed(&painter, theme, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
-        let room = match o {
+        dashed(painter, theme, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
+        let room = match f.o {
             Orientation::Horizontal => (row.widenings.get(i + 1).map_or(f.len(), |q| q.along) - w.along) as f32,
             Orientation::Vertical => thick,
         } - 2.0 * PILL_INSET_PX;
-        pill(&painter, &f, theme, w.along, &w.texts, room);
-    }
-    if let Some(c) = &row.cursor {
-        cursor_value(&painter, &f, theme, row, c);
-    }
-    if let Some(at) = row.truncated_at {
-        painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);
+        pill(painter, f, theme, w.along, &w.texts, room);
     }
 }
 
