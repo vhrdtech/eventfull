@@ -708,14 +708,19 @@ mod tests {
         assert_eq!(fmt_wall_exact(third.tick(eventfull_time::Tick(1)), &third, false), "~00:00:00.333");
     }
 
-    /// O1: day, month and year, the label's part of the date by what the prefix holds.
+    /// O1: day, month and year in the prefix, as much of the date as it holds.
     #[test]
-    fn dates_read_day_month_year() {
+    fn prefixes_read_day_month_year() {
         assert_eq!(dmy_prefix("2026-"), "2026");
         assert_eq!(dmy_prefix("2026-11-"), "Nov 2026");
         assert_eq!(dmy_prefix("2026-11-18 12:03:"), "18 Nov 2026 12:03:");
         assert_eq!(dmy_prefix("~2026-11-18 12:03:14.452\u{2009}"), "~18 Nov 2026 12:03:14.452\u{2009}");
         assert_eq!(dmy_prefix(""), "");
+    }
+
+    /// O1: day, month and year in a label, its part of the date by what the prefix holds.
+    #[test]
+    fn labels_read_day_month_year() {
         assert_eq!(dmy_label("", "2026-11-18 12:00"), "18 Nov 2026 12:00");
         assert_eq!(dmy_label("", "2026-11-08"), "8 Nov 2026");
         assert_eq!(dmy_label("", "2026-11"), "Nov 2026");
