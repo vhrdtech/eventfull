@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-20
+
 ### Removed
 
 - **Breaking:** crate `eventfull_legacy` (`Track`, segmentation, repeats, generator, `Ty`); use `eventfull_store`, `eventfull_time`, `eventfull_datagen` (CORE-1).
