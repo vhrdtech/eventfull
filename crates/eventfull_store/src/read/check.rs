@@ -103,12 +103,11 @@ pub(crate) fn read_checked(
             break;
         }
     }
-    Ok(match salvaged {
-        Some(p) => found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p }),
-        None => {
-            verdict.advance(if salvage { Verdict::Damaged } else { Verdict::Failed });
-            Err(e.damage())
-        }
+    Ok(if let Some(p) = salvaged {
+        found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p })
+    } else {
+        verdict.advance(if salvage { Verdict::Damaged } else { Verdict::Failed });
+        Err(e.damage())
     })
 }
 

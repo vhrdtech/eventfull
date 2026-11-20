@@ -782,14 +782,12 @@ impl<P: PieceSources> ChainReader<P> {
         }
         let d = Arc::new(kept.with_nodes(|| self.leaf_nodes(track)));
         let mut map = lock();
-        Ok(match map.get(&track) {
-            // a race added the nodes first: both are the same, the one kept is taken
-            Some((first, true)) => Arc::clone(first),
-            _ => {
-                map.insert(track, (Arc::clone(&d), true));
-                d
-            }
-        })
+        // a race added the nodes first: both are the same, the one kept is taken
+        if let Some((first, true)) = map.get(&track) {
+            return Ok(Arc::clone(first));
+        }
+        map.insert(track, (Arc::clone(&d), true));
+        Ok(d)
     }
 
     /// The chunk directory of events track `track`, made at its first reads and kept, also when a chunk failed it:
@@ -1040,16 +1038,15 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(Arc::clone(read));
         }
         // built on without the lock: two threads may build at once, the one built furthest kept
-        let mut read = match had {
-            Some(r) => (*r).clone(),
-            None => {
-                let (_, _, period) = self.series_def(track)?;
-                SeriesRead {
-                    timeline: SeriesTimeline::new(period),
-                    damage: Vec::new(),
-                    refused: BTreeSet::new(),
-                    built: 0,
-                }
+        let mut read = if let Some(r) = had {
+            (*r).clone()
+        } else {
+            let (_, _, period) = self.series_def(track)?;
+            SeriesRead {
+                timeline: SeriesTimeline::new(period),
+                damage: Vec::new(),
+                refused: BTreeSet::new(),
+                built: 0,
             }
         };
         let mut buf = Vec::new();
@@ -1419,20 +1416,17 @@ where
     let mut entries = Vec::new();
     if prefix {
         for (piece, info) in t.pieces().iter().enumerate() {
-            match t.entries(piece) {
-                Ok(e) => {
-                    // a lookup never fails on damage: what didn't read is listed, an older record taken
-                    let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
-                    let lost = at.lost.iter().map(|l| l.offset).collect();
-                    let partial = !at.uncovered.is_empty() || at.spent;
-                    let definitions = at.items.into_values().map(|s| s.item).collect();
-                    entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
-                }
-                Err(_) => {
-                    // an index that doesn't read: the piece gives nothing after its head
-                    damage.push(Damage::new(source, info.start, info.end - info.start));
-                    entries.push(None);
-                }
+            if let Ok(e) = t.entries(piece) {
+                // a lookup never fails on damage: what didn't read is listed, an older record taken
+                let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+                let lost = at.lost.iter().map(|l| l.offset).collect();
+                let partial = !at.uncovered.is_empty() || at.spent;
+                let definitions = at.items.into_values().map(|s| s.item).collect();
+                entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
+            } else {
+                // an index that doesn't read: the piece gives nothing after its head
+                damage.push(Damage::new(source, info.start, info.end - info.start));
+                entries.push(None);
             }
         }
     }

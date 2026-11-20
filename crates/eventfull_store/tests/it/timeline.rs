@@ -1063,14 +1063,13 @@ fn ground_truth(root: &std::path::Path) -> Vec<Truth> {
 /// first start to past the last start and the latest end of its run's items, backfill runs' included.
 fn naive_owner(truth: &[Truth], layers: &[Layer], t: i64) -> Option<RunId> {
     let reach = |l: &Layer| -> Option<(i64, i64)> {
-        match l.range {
-            Some(r) => Some((r.span.start().0, r.span.end().0)),
-            None => {
-                let mine = truth.iter().filter(|x| x.layer == l.run);
-                let first = mine.clone().map(|x| x.item.start).min()?;
-                let end = mine.map(|x| x.item.end.max(x.item.start + 1)).max()?;
-                Some((first, end))
-            }
+        if let Some(r) = l.range {
+            Some((r.span.start().0, r.span.end().0))
+        } else {
+            let mine = truth.iter().filter(|x| x.layer == l.run);
+            let first = mine.clone().map(|x| x.item.start).min()?;
+            let end = mine.map(|x| x.item.end.max(x.item.start + 1)).max()?;
+            Some((first, end))
         }
     };
     layers.iter().rev().find(|l| reach(l).is_some_and(|(a, b)| a <= t && t < b)).map(|l| l.run)

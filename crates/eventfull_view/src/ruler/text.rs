@@ -135,15 +135,16 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
         (false, t)
     };
     let (secs, frac, exact, digits) = match shape {
-        WallShape::Fraction(_) => match split_digits(t, g, digits) {
-            Some((s, f, e)) => (s, f, e, digits),
-            None => {
+        WallShape::Fraction(_) => {
+            if let Some((s, f, e)) = split_digits(t, g, digits) {
+                (s, f, e, digits)
+            } else {
                 // the grid's digits always fit
                 let d = digits.min(g.digits());
                 let (s, f, e) = split_digits(t, g, d).unwrap_or((t.sec, 0, t.sub == 0));
                 (s, f, e, d)
             }
-        },
+        }
         _ => (t.sec, 0, true, 0),
     };
     if !exact {

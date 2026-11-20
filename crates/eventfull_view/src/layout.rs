@@ -156,12 +156,11 @@ impl LayoutOwned {
     ///
     /// Only on a broken invariant of this crate: the index was found or just pushed.
     pub fn row_mut(&mut self, track: TrackId) -> &mut RowDef {
-        let i = match self.rows.iter().position(|r| r.track == track) {
-            Some(i) => i,
-            None => {
-                self.rows.push(RowDef::new(track));
-                self.rows.len() - 1
-            }
+        let i = if let Some(i) = self.rows.iter().position(|r| r.track == track) {
+            i
+        } else {
+            self.rows.push(RowDef::new(track));
+            self.rows.len() - 1
         };
         self.rows.get_mut(i).expect("the index was found or just pushed")
     }

@@ -120,28 +120,27 @@ impl Timeline {
                         continue;
                     }
                     let tj = self.track(j)?;
-                    let range = match read.range {
-                        Some(r) => match tj.clock.filter(|c| *c != r.clock) {
+                    let range = if let Some(r) = read.range {
+                        match tj.clock.filter(|c| *c != r.clock) {
                             Some(clock) => {
                                 out.push(stale(Stale::OtherClock { clock }));
                                 continue;
                             }
                             None => r.span,
-                        },
-                        None => {
-                            // what was read is what the input holds now only when it was finished first
-                            if !self.inner().lock_state().finished_before(input.run, run) {
-                                out.push(stale(Stale::RangeUnknown));
-                                continue;
-                            }
-                            let extent = match tj.run_at(input.run) {
-                                Some(a) => a.extent(),
-                                None => self.run_track(input.run, j)?.run_at(input.run).and_then(|a| a.extent()),
-                            };
-                            match extent {
-                                Some(span) => span,
-                                None => continue,
-                            }
+                        }
+                    } else {
+                        // what was read is what the input holds now only when it was finished first
+                        if !self.inner().lock_state().finished_before(input.run, run) {
+                            out.push(stale(Stale::RangeUnknown));
+                            continue;
+                        }
+                        let extent = match tj.run_at(input.run) {
+                            Some(a) => a.extent(),
+                            None => self.run_track(input.run, j)?.run_at(input.run).and_then(|a| a.extent()),
+                        };
+                        match extent {
+                            Some(span) => span,
+                            None => continue,
                         }
                     };
                     let replaced: Vec<Covered> = tj

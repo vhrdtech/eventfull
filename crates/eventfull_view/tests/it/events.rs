@@ -709,29 +709,26 @@ fn pan_changes(p: &EventRow, c: &EventRow, d: f64, len: f64) -> Vec<String> {
     let mut checked = Vec::new();
     for (i, m) in c.marks.iter().enumerate() {
         let same = p.marks.iter().enumerate().find(|(j, q)| q.ordinals == m.ordinals && pass(p, *j) == pass(c, i));
-        match same {
-            Some((_, q)) => {
-                if m.checked() != q.checked() {
-                    checked.push(m.ordinals.clone());
-                }
-                if shows(m) != shows(q) {
-                    out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(m), shows(q)));
-                }
-                if ((m.reach.0 + d) - q.reach.0).abs() > 1e-6 {
-                    out.push(format!("{:?} at {:?}, was {:?}", m.ordinals, m.reach, q.reach));
-                }
+        if let Some((_, q)) = same {
+            if m.checked() != q.checked() {
+                checked.push(m.ordinals.clone());
             }
-            None => {
-                let overlaps = p
-                    .marks
-                    .iter()
-                    .enumerate()
-                    .any(|(j, q)| pass(p, j) == pass(c, i) && q.ordinals.start < m.ordinals.end && m.ordinals.start < q.ordinals.end);
-                if overlaps {
-                    out.push(format!("{:?} ×{} regroups", m.ordinals, m.count));
-                } else if inside(m.reach) && inside((m.reach.0 + d, m.reach.1 + d)) {
-                    out.push(format!("{:?} appears at {:?}", m.ordinals, m.reach));
-                }
+            if shows(m) != shows(q) {
+                out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(m), shows(q)));
+            }
+            if ((m.reach.0 + d) - q.reach.0).abs() > 1e-6 {
+                out.push(format!("{:?} at {:?}, was {:?}", m.ordinals, m.reach, q.reach));
+            }
+        } else {
+            let overlaps = p
+                .marks
+                .iter()
+                .enumerate()
+                .any(|(j, q)| pass(p, j) == pass(c, i) && q.ordinals.start < m.ordinals.end && m.ordinals.start < q.ordinals.end);
+            if overlaps {
+                out.push(format!("{:?} ×{} regroups", m.ordinals, m.count));
+            } else if inside(m.reach) && inside((m.reach.0 + d, m.reach.1 + d)) {
+                out.push(format!("{:?} appears at {:?}", m.ordinals, m.reach));
             }
         }
     }

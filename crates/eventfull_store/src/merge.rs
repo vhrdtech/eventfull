@@ -455,15 +455,12 @@ impl<S: PartStream> Engine<S> {
         let bytes = items.bytes();
         let held = Held { source, items, at: 0, bytes, open, again };
         let Some(first) = held.key() else { return };
-        let slot = match self.free.pop() {
-            Some(i) => {
-                *self.slots.get_mut(i).expect("free names slots") = Some(held);
-                i
-            }
-            None => {
-                self.slots.push(Some(held));
-                self.slots.len() - 1
-            }
+        let slot = if let Some(i) = self.free.pop() {
+            *self.slots.get_mut(i).expect("free names slots") = Some(held);
+            i
+        } else {
+            self.slots.push(Some(held));
+            self.slots.len() - 1
         };
         self.loaded.push(Reverse((first, slot)));
         self.bytes_held += bytes;
@@ -497,15 +494,12 @@ impl<S: PartStream> Engine<S> {
             again: held.again.expect("only sealed parts are let go"),
         };
         self.bytes_held += parked.bytes();
-        let p = match self.parked_free.pop() {
-            Some(i) => {
-                *self.parked_slots.get_mut(i).expect("free names parked slots") = Some(parked);
-                i
-            }
-            None => {
-                self.parked_slots.push(Some(parked));
-                self.parked_slots.len() - 1
-            }
+        let p = if let Some(i) = self.parked_free.pop() {
+            *self.parked_slots.get_mut(i).expect("free names parked slots") = Some(parked);
+            i
+        } else {
+            self.parked_slots.push(Some(parked));
+            self.parked_slots.len() - 1
         };
         self.parked.push(Reverse((key, p)));
         self.stats.parts_parked_max = self.stats.parts_parked_max.max(self.parked.len());

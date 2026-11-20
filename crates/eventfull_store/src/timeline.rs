@@ -524,12 +524,11 @@ impl Timeline {
         let mut runs: Vec<RunAt> = Vec::new();
         let mut slots = Vec::with_capacity(layers.len());
         for l in layers {
-            let slot = match runs.iter().position(|r| r.run == l.run) {
-                Some(i) => i,
-                None => {
-                    runs.push(self.run_at(l.run, track, &mut holds)?);
-                    runs.len() - 1
-                }
+            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.run) {
+                i
+            } else {
+                runs.push(self.run_at(l.run, track, &mut holds)?);
+                runs.len() - 1
             };
             slots.push(slot);
         }

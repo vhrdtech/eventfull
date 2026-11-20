@@ -566,22 +566,19 @@ impl TrackState {
             .copies
             .iter_mut()
             .find(|c| c.as_ref().is_some_and(|c| Arc::strong_count(&c.chunk) == 1 && Arc::weak_count(&c.chunk) == 0));
-        let copy = match free.and_then(Option::take) {
-            Some(mut c) => {
-                // a seal drops the copies: this one holds the open chunk's items as they were, from the same first
-                let chunk = Arc::get_mut(&mut c.chunk).expect("no snapshot holds it");
-                // items from the first that changed on are copied again
-                let keep = usize::try_from(c.dirty_from.saturating_sub(self.drained)).unwrap_or(usize::MAX);
-                let keep = keep.min(self.open.len()).min(chunk.len());
-                chunk.truncate(keep);
-                chunk.extend_from(&self.open, keep);
-                self.count_copied(self.open.len() - keep);
-                c.chunk
-            }
-            None => {
-                self.count_copied(self.open.len());
-                Arc::new(self.open.clone())
-            }
+        let copy = if let Some(mut c) = free.and_then(Option::take) {
+            // a seal drops the copies: this one holds the open chunk's items as they were, from the same first
+            let chunk = Arc::get_mut(&mut c.chunk).expect("no snapshot holds it");
+            // items from the first that changed on are copied again
+            let keep = usize::try_from(c.dirty_from.saturating_sub(self.drained)).unwrap_or(usize::MAX);
+            let keep = keep.min(self.open.len()).min(chunk.len());
+            chunk.truncate(keep);
+            chunk.extend_from(&self.open, keep);
+            self.count_copied(self.open.len() - keep);
+            c.chunk
+        } else {
+            self.count_copied(self.open.len());
+            Arc::new(self.open.clone())
         };
         let newest = OpenCopy {
             chunk: Arc::clone(&copy),

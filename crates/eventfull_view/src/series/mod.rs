@@ -844,19 +844,18 @@ fn fold_stretch<P: PieceSources>(
             // as many columns as make the store's width this one: its samples per column from [width, 2 width)
             let columns = usize::try_from((r.end - r.start) / width).unwrap_or(usize::MAX).max(1);
             let stretch = s.first_item..s.end_item;
-            let n = match read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)? {
+            let n = if let Some((n, width, a)) =
+                read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)?
+            {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
-                Some((n, width, a)) => {
-                    grid = read::Grid { width };
-                    answered = a;
-                    n
+                grid = read::Grid { width };
+                answered = a;
+                n
+            } else {
+                if let Some(&(level, _)) = track.levels.get(i) {
+                    answered = Answered::Nodes { level, group: 0 };
                 }
-                None => {
-                    if let Some(&(level, _)) = track.levels.get(i) {
-                        answered = Answered::Nodes { level, group: 0 };
-                    }
-                    read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?
-                }
+                read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?
             };
             reads.took_nodes(n);
         }

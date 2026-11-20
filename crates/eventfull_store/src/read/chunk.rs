@@ -111,12 +111,11 @@ pub(crate) struct BlockSums {
 impl BlockSums {
     /// The sums of the blocks of `1 << shift` items ([GROUP] or [FINE]), the first holding the chunk's first item.
     pub(crate) fn of(&self, shift: u32) -> &[GroupSum] {
-        match shift {
-            FINE_SHIFT => &self.fines,
-            _ => {
-                debug_assert_eq!(1 << shift, GROUP, "groups or fines");
-                &self.groups
-            }
+        if shift == FINE_SHIFT {
+            &self.fines
+        } else {
+            debug_assert_eq!(1 << shift, GROUP, "groups or fines");
+            &self.groups
         }
     }
 

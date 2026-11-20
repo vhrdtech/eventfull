@@ -183,17 +183,14 @@ impl Payloads {
         buf.extend_from_slice(payload);
         self.bytes += buf.capacity() + SLOT_OVERHEAD_BYTES;
         let slot = Slot { payload: buf, flags, hash, refs: 1 };
-        let id = match self.free.pop() {
-            Some(id) => {
-                if let Some(s) = self.slots.get_mut(id as usize) {
-                    *s = slot;
-                }
-                id
+        let id = if let Some(id) = self.free.pop() {
+            if let Some(s) = self.slots.get_mut(id as usize) {
+                *s = slot;
             }
-            None => {
-                self.slots.push(slot);
-                u32::try_from(self.slots.len() - 1).expect("fewer distinct payloads held than the items a window holds")
-            }
+            id
+        } else {
+            self.slots.push(slot);
+            u32::try_from(self.slots.len() - 1).expect("fewer distinct payloads held than the items a window holds")
         };
         bucket.push(id);
         id

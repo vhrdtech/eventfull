@@ -446,12 +446,11 @@ pub(crate) fn rects_into_mesh(list: &mut egui::layers::PaintList, from: usize) -
     for (i, c) in list.all_entries().enumerate().skip(from) {
         let Some(q) = quads(&c.shape, c.clip_rect) else { continue };
         moved.push(i);
-        let at = match groups.iter().position(|(clip, _, _)| *clip == c.clip_rect) {
-            Some(k) => k,
-            None => {
-                groups.push((c.clip_rect, i, egui::Mesh::default()));
-                groups.len() - 1
-            }
+        let at = if let Some(k) = groups.iter().position(|(clip, _, _)| *clip == c.clip_rect) {
+            k
+        } else {
+            groups.push((c.clip_rect, i, egui::Mesh::default()));
+            groups.len() - 1
         };
         for (r, colour) in q {
             groups[at].2.add_colored_rect(r, colour);

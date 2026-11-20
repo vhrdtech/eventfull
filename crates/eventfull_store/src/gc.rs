@@ -524,32 +524,31 @@ impl Inner {
                 continue;
             };
             let known = self.lock_inputs().get(&id).cloned();
-            let inputs = match known {
-                Some(i) => Inputs::Read(i),
-                None => {
-                    let read =
-                        RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()), &self.verdicts);
-                    if let Err(StoreError::Runs(refused)) = &read
-                        && refused.is_other_format()
-                    {
-                        graph.insert(id, Inputs::OtherFormat(refused.clone()));
-                        continue;
+            let inputs = if let Some(i) = known {
+                Inputs::Read(i)
+            } else {
+                let read =
+                    RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()), &self.verdicts);
+                if let Err(StoreError::Runs(refused)) = &read
+                    && refused.is_other_format()
+                {
+                    graph.insert(id, Inputs::OtherFormat(refused.clone()));
+                    continue;
+                }
+                let read = read.ok();
+                if let Some(parent) = read.as_ref().and_then(backfill_of) {
+                    self.lock_backfills().insert(id, parent);
+                }
+                let record = read.as_ref().and_then(|r| run_of(r).cloned());
+                if let Some(run) = &record {
+                    self.learn_record(id, run);
+                }
+                match record.map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>()) {
+                    Some(inputs) => {
+                        self.lock_inputs().insert(id, inputs.clone());
+                        Inputs::Read(inputs)
                     }
-                    let read = read.ok();
-                    if let Some(parent) = read.as_ref().and_then(backfill_of) {
-                        self.lock_backfills().insert(id, parent);
-                    }
-                    let record = read.as_ref().and_then(|r| run_of(r).cloned());
-                    if let Some(run) = &record {
-                        self.learn_record(id, run);
-                    }
-                    match record.map(|run| run.inputs.iter().map(|i| i.run).collect::<Vec<_>>()) {
-                        Some(inputs) => {
-                            self.lock_inputs().insert(id, inputs.clone());
-                            Inputs::Read(inputs)
-                        }
-                        None => Inputs::Unreadable,
-                    }
+                    None => Inputs::Unreadable,
                 }
             };
             graph.insert(id, inputs);

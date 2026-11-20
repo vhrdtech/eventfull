@@ -1560,12 +1560,11 @@ impl<'a> EventReads<'a> {
             return Ok(None);
         }
         let slot = self.sums.slot(ci);
-        let kept = match slot.get() {
-            Some(k) => Arc::clone(k),
-            None => {
-                let Some(k) = self.dir.group_sums(ci) else { return Ok(None) };
-                Arc::clone(slot.get_or_init(|| k))
-            }
+        let kept = if let Some(k) = slot.get() {
+            Arc::clone(k)
+        } else {
+            let Some(k) = self.dir.group_sums(ci) else { return Ok(None) };
+            Arc::clone(slot.get_or_init(|| k))
         };
         self.readable(ci)?;
         Ok(Some(kept))
@@ -1668,12 +1667,11 @@ impl<'a> EventReads<'a> {
                     let first = t.start(g_from);
                     let last = t.start(g_to - 1);
                     // instants end where they start: no ends to decode
-                    let latest_end = match t.ends() {
-                        Ends::Absent => last,
-                        _ => {
-                            let n = t.decode_group_ends(g, &mut buf);
-                            buf.iter().take(n).copied().max().unwrap_or(i64::MIN)
-                        }
+                    let latest_end = if let Ends::Absent = t.ends() {
+                        last
+                    } else {
+                        let n = t.decode_group_ends(g, &mut buf);
+                        buf.iter().take(n).copied().max().unwrap_or(i64::MIN)
                     };
                     merge(EventNode {
                         first_tick: first,

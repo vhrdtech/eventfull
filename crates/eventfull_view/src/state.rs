@@ -396,12 +396,11 @@ impl ViewState {
             && !pinned
             && let Some(l) = &self.link
         {
-            match l.ctx.get().1.window {
-                Some(w) => self.take_window(w),
-                None => {
-                    let w = self.window;
-                    self.push(|s| s.window = Some(w));
-                }
+            if let Some(w) = l.ctx.get().1.window {
+                self.take_window(w)
+            } else {
+                let w = self.window;
+                self.push(|s| s.window = Some(w));
             }
         }
     }

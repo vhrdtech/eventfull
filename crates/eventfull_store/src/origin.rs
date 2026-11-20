@@ -250,18 +250,17 @@ impl Sorter {
     }
 
     fn push(&mut self, s: OriginStretch) -> Result<(), StoreError> {
-        let source = match self.sources.iter().position(|r| *r == s.source) {
-            Some(i) => i,
-            None => {
-                self.sources.push(s.source);
-                let mut order: Vec<usize> = (0..self.sources.len()).collect();
-                order.sort_by_key(|i| self.sources.get(*i).copied());
-                self.rank = vec![0; order.len()];
-                for (rank, i) in order.into_iter().enumerate() {
-                    *self.rank.get_mut(i).expect("one rank per source") = u32::try_from(rank).expect("few sources");
-                }
-                self.sources.len() - 1
+        let source = if let Some(i) = self.sources.iter().position(|r| *r == s.source) {
+            i
+        } else {
+            self.sources.push(s.source);
+            let mut order: Vec<usize> = (0..self.sources.len()).collect();
+            order.sort_by_key(|i| self.sources.get(*i).copied());
+            self.rank = vec![0; order.len()];
+            for (rank, i) in order.into_iter().enumerate() {
+                *self.rank.get_mut(i).expect("one rank per source") = u32::try_from(rank).expect("few sources");
             }
+            self.sources.len() - 1
         };
         let source = u32::try_from(source).expect("a run has few backfill runs");
         self.buf.push(Stretch {

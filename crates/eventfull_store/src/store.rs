@@ -609,13 +609,12 @@ impl Store {
         let mut sources: BTreeMap<RunId, (HeldRun, SourceProofs<crate::sources::PieceFile>)> = BTreeMap::new();
         let mut claims: BTreeMap<RunId, Claim> = BTreeMap::new();
         check_lineage(&run.events, checks, |c, hash, checks| {
-            let claim = match claims.get(&c.run) {
-                Some(claim) => claim.clone(),
-                None => {
-                    let claim = self.claim(c.run)?;
-                    claims.insert(c.run, claim.clone());
-                    claim
-                }
+            let claim = if let Some(claim) = claims.get(&c.run) {
+                claim.clone()
+            } else {
+                let claim = self.claim(c.run)?;
+                claims.insert(c.run, claim.clone());
+                claim
             };
             let source = match claim {
                 Claim::Run(source) => source,
@@ -886,12 +885,11 @@ impl Inner {
             ids.into_iter().filter(|id| index.needs(*id)).collect()
         };
         for id in unknown {
-            match self.record_of(id) {
-                Some(r) => self.learn_record(id, &r),
-                None => {
-                    self.lock_index().learn_id(id);
-                    continue;
-                }
+            if let Some(r) = self.record_of(id) {
+                self.learn_record(id, &r)
+            } else {
+                self.lock_index().learn_id(id);
+                continue;
             }
             // what it read, from its lineage track; a run that doesn't read now is learned again later
             let Ok(index) = self.run_index(id) else { continue };

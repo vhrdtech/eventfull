@@ -1481,17 +1481,14 @@ mod damage_rule {
                     Query::Segments(r, w) => {
                         let got = segments(&reads, r, *w);
                         prop_assert_eq!(got.is_err(), reads.count(ticks(r)).is_err(), "segments {:?} at {}: {:?}", r, w, got);
-                        match damage {
-                            Some(_) => prop_assert!(got.is_err(), "segments {:?} at {} over a bad chunk: {:?}", r, w, got),
-                            None => {
-                                let (got, want) = (got.expect("no bad chunk in the range"), segments(&clean, r, *w).expect("clean"));
-                                // a bad chunk in a leaf block at an end, outside the range, only cuts that end finer
-                                let near = chunks_of(&reads, &super::leaf_blocks(r)).any(|ci| bad(&hurt, ci, mode));
-                                if near {
-                                    prop_assert!(refines(&got, &want), "segments {:?} at {}: {:?} refine {:?}", r, w, got, want);
-                                } else {
-                                    prop_assert_eq!(got, want, "segments {:?} at {}", r, w);
-                                }
+                        if damage.is_some() { prop_assert!(got.is_err(), "segments {:?} at {} over a bad chunk: {:?}", r, w, got) } else {
+                            let (got, want) = (got.expect("no bad chunk in the range"), segments(&clean, r, *w).expect("clean"));
+                            // a bad chunk in a leaf block at an end, outside the range, only cuts that end finer
+                            let near = chunks_of(&reads, &super::leaf_blocks(r)).any(|ci| bad(&hurt, ci, mode));
+                            if near {
+                                prop_assert!(refines(&got, &want), "segments {:?} at {}: {:?} refine {:?}", r, w, got, want);
+                            } else {
+                                prop_assert_eq!(got, want, "segments {:?} at {}", r, w);
                             }
                         }
                     }
@@ -1970,13 +1967,10 @@ mod every_shape {
             for (who, q) in &after {
                 let again;
                 let again_reads;
-                let (r, rd) = match who {
-                    0 => (&first.events, &first_reads),
-                    _ => {
-                        again = store.read_run(run).expect("read");
-                        again_reads = again.events.event_reads(id).expect("reads").with_checks(checks);
-                        (&again.events, &again_reads)
-                    }
+                let (r, rd) = if who == &0 { (&first.events, &first_reads) } else {
+                    again = store.read_run(run).expect("read");
+                    again_reads = again.events.event_reads(id).expect("reads").with_checks(checks);
+                    (&again.events, &again_reads)
                 };
                 let got = ask(Some(r), rd, q);
                 judge(rd, q, &got, &hurt, &mut said, || ask(Some(&clean_r), &clean, q).0)?;
