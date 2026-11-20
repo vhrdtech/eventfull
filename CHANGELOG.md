@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.44] - 2026-11-20
+
 ### Added
 
 - `Subscription::poll_changed` and `poll_items` wait for changes and item counts on any executor, with typed answers (CORE-92).
