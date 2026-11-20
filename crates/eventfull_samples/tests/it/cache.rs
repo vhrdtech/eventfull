@@ -232,6 +232,7 @@ fn tree_digest(dir: &Path) -> u64 {
 /// The child of `generators`: gets the runs of every generator whose cache key holds its parameters but not its
 /// data (the ones a changed generator would leave stale), with the parameters the tests use, then prints each run
 /// folder of this generation with its digest: "RUN name digest".
+#[expect(clippy::print_stdout, reason = "the child's answer to the parent test, read from its stdout")]
 fn generators() {
     use eventfull_samples::{can, series};
     can::frame2_run(2).expect("frame 2's run");

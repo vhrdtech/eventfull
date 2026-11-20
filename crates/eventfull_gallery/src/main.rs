@@ -34,7 +34,9 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
+            #[expect(clippy::print_stdout, reason = "the binary's --version")]
             "--version" | "-V" => println!("{VERSION}"),
+            #[expect(clippy::print_stdout, reason = "the binary's --help")]
             "--help" | "-h" => println!(
                 "{VERSION}\n\nA window with a page per UI element of eventfull, under switches for theme, orientation and UI \
                  scale.\n\nUsage: eventfull-gallery [--version | --help]"

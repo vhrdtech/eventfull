@@ -32,6 +32,7 @@
 //!   source item, overview and strict, 1 Mi items (`N=` sets the count).
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
+#![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
 
 mod bits;
 mod blocking;
