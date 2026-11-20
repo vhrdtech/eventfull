@@ -173,9 +173,9 @@ fn host_row(w: &World, kind: Kind, name: &'static str) -> Row {
 }
 
 /// A ruler of its own clock `c` over `span_s` seconds from `at`.
-fn extreme(c: Clock, at: i64, span_s: f64, name: &'static str) -> Row {
+fn extreme(c: &Clock, at: i64, span_s: f64, name: &'static str) -> Row {
     Row {
-        view: view(&c, at, 0.0, span_s),
+        view: view(c, at, 0.0, span_s),
         own: None,
         kind: Kind::Extreme,
         name,
@@ -236,21 +236,21 @@ pub fn ladder(w: &World) -> Vec<Rung> {
         Rung {
             caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz",
             rows: vec![
-                extreme(w.host.clone(), BASE + CURSOR_NS, 20e-9, "host · 20 ns"),
+                extreme(&w.host, BASE + CURSOR_NS, 20e-9, "host · 20 ns"),
                 extreme(
-                    clock(4, ClockOrigin::UnixEpoch, Magnitude::pow10(3), "ms"),
+                    &clock(4, ClockOrigin::UnixEpoch, Magnitude::pow10(3), "ms"),
                     1_795_003_394_123,
                     0.4e-3,
                     "1 kHz · in one tick",
                 ),
-                extreme(w.host.clone(), BASE - (15.0 * year_s * 1e9) as i64, 30.0 * year_s, "host · 30 years"),
+                extreme(&w.host, BASE - (15.0 * year_s * 1e9) as i64, 30.0 * year_s, "host · 30 years"),
                 extreme(
-                    clock(5, ClockOrigin::Boot, Magnitude::ratio(32_768, 1), "rtc"),
+                    &clock(5, ClockOrigin::Boot, Magnitude::ratio(32_768, 1), "rtc"),
                     32_768 * 100,
                     5e-3,
                     "rtc · 32 768 Hz",
                 ),
-                extreme(clock(7, ClockOrigin::Boot, Magnitude::ratio(1, 3), "slow"), 400, 120.0, "slow · 1/3 Hz"),
+                extreme(&clock(7, ClockOrigin::Boot, Magnitude::ratio(1, 3), "slow"), 400, 120.0, "slow · 1/3 Hz"),
             ],
         },
         one(

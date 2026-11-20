@@ -86,11 +86,11 @@ fn open(root: &std::path::Path, session: u64) -> Res<Store> {
 
 /// A run of `tracks` events tracks in `store`, chunk 4096.
 fn begin(store: &Store, tracks: u32) -> Res<(StoreWriter, Vec<EventsWriter>)> {
-    begin_defs(store, (1..=tracks).map(def).collect())
+    begin_defs(store, &(1..=tracks).map(def).collect::<Vec<_>>())
 }
 
 /// A run of the events tracks `defs` in `store`, chunk 4096.
-fn begin_defs(store: &Store, defs: Vec<TrackDefOwned>) -> Res<(StoreWriter, Vec<EventsWriter>)> {
+fn begin_defs(store: &Store, defs: &[TrackDefOwned]) -> Res<(StoreWriter, Vec<EventsWriter>)> {
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;
     o.chunk_bytes = 4 << 20;
@@ -504,7 +504,7 @@ fn zoom(scratch: &str) -> Res<()> {
     let mut spans = def(1);
     spans.kind = TrackKindOwned::Events(EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
     let id = eventfull_store::describe::track_def_id(&spans);
-    let (mut w, mut hs) = begin_defs(&store, vec![spans])?;
+    let (mut w, mut hs) = begin_defs(&store, &[spans])?;
     can_bursts(hs.first_mut().ok_or("a track")?, n)?;
     drop(hs);
     let done = w.finish()?;
@@ -762,7 +762,7 @@ fn sweep(scratch: &str) -> Res<()> {
         _ => {
             let dir = tempfile::tempdir_in(scratch)?.keep();
             let store = open(&dir, 1)?;
-            let (mut w, mut hs) = begin_defs(&store, vec![spans])?;
+            let (mut w, mut hs) = begin_defs(&store, &[spans])?;
             can_bursts(hs.first_mut().ok_or("a track")?, n)?;
             drop(hs);
             let events = w.finish()?.dir.events();

@@ -527,8 +527,7 @@ impl Inner {
             let inputs = if let Some(i) = known {
                 Inputs::Read(i)
             } else {
-                let read =
-                    RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, std::sync::Arc::clone(self.files()), &self.verdicts);
+                let read = RunReader::open_in(&RunDir::new(root, id), ReadMode::Prefix, self.files(), &self.verdicts);
                 if let Err(StoreError::Runs(refused)) = &read
                     && refused.is_other_format()
                 {

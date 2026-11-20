@@ -1450,7 +1450,7 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     source: usize,
     info: &PieceInfo,
     found: &PieceFound,
-    into: Taken<'_>,
+    #[expect(clippy::needless_pass_by_value, reason = "a bundle of borrows, reborrowed whole by each caller")] into: Taken<'_>,
     mut chunk: impl FnMut(&IndexEntry),
 ) -> Result<(), StoreError>
 where
@@ -1670,13 +1670,13 @@ impl RunReader {
     /// Read the chains of the run in `dir`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at once, its
     /// chunks' verdicts kept as [Self::open_with] keeps them.
     pub fn open(dir: &RunDir, mode: ReadMode) -> Result<Self, StoreError> {
-        Self::open_with(dir, mode, default_open_files())
+        Self::open_with(dir, mode, &default_open_files())
     }
 
     /// Read the chains of the run in `dir`, their files opened through `open`. A [ReadMode::Prefix] reader keeps its
     /// chunks' verdicts in the table of the run root holding `dir`, which the root's stores share; a
     /// [ReadMode::Salvage] reader, which takes its entries from the blocks, in a table of its own.
-    pub fn open_with(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
+    pub fn open_with(dir: &RunDir, mode: ReadMode, open: &Arc<OpenFiles>) -> Result<Self, StoreError> {
         let verdicts = match mode {
             ReadMode::Prefix => VerdictTable::of_run(dir),
             ReadMode::Salvage => VerdictTable::new(),
@@ -1687,7 +1687,7 @@ impl RunReader {
     /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
     /// files opened through `open`, their chunks' verdicts kept in `verdicts`, which only the store's own runs may
     /// share. Fails only when the run's folder can't be listed.
-    pub(crate) fn open_in(dir: &RunDir, mode: ReadMode, open: Arc<OpenFiles>, verdicts: &Arc<VerdictTable>) -> Result<Self, StoreError> {
+    pub(crate) fn open_in(dir: &RunDir, mode: ReadMode, open: &Arc<OpenFiles>, verdicts: &Arc<VerdictTable>) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
         let chain = |files: PieceFiles| {
             // the files as they are before the read: replaced ones start a generation of verdicts of their own
@@ -1696,10 +1696,10 @@ impl RunReader {
             let generation = folder.map_or(0, |f| verdicts.generation(dir.id(), &f, pieces));
             ChainReader::open(files, mode).map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation))
         };
-        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(&open)));
+        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(open)));
         let events_dir = dir.events();
         let opened = if events_dir.is_dir() {
-            PieceFiles::in_dir(&events_dir, Arc::clone(&open)).and_then(chain)
+            PieceFiles::in_dir(&events_dir, Arc::clone(open)).and_then(chain)
         } else {
             empty()
         };
@@ -1714,7 +1714,7 @@ impl RunReader {
         };
         let mut series = BTreeMap::new();
         for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
-            match PieceFiles::in_dir(&path, Arc::clone(&open)).and_then(chain) {
+            match PieceFiles::in_dir(&path, Arc::clone(open)).and_then(chain) {
                 Ok(r) => {
                     series.insert(id, r);
                 }

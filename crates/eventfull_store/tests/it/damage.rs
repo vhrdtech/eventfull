@@ -7,7 +7,7 @@ use eventfull_time::{Tick, TickSpan};
 use super::common;
 use super::live::{cache, options, track_id, writer};
 
-fn damaged(e: StoreError) -> bool {
+fn damaged(e: &StoreError) -> bool {
     matches!(e, StoreError::Damaged(_))
 }
 
@@ -38,16 +38,16 @@ fn damage_found_by_any_read_is_said_by_every_range() {
     let reads = r.event_reads(id).expect("reads");
     let wide = reads.node(0..2048).expect("no read found it yet").expect("items");
     assert!(wide.unread > 0, "taken unread: {wide:?}");
-    assert!(damaged(reads.node(0..1024).expect_err("reads chunk 3")));
+    assert!(damaged(&reads.node(0..1024).expect_err("reads chunk 3")));
     for range in [0..2048, 0..4096, 0..1024, hit..hit + 1] {
-        assert!(damaged(reads.node(range.clone()).expect_err("known damaged")), "{range:?}");
+        assert!(damaged(&reads.node(range.clone()).expect_err("known damaged")), "{range:?}");
     }
-    assert!(damaged(reads.get(hit + 5).expect_err("get")));
+    assert!(damaged(&reads.get(hit + 5).expect_err("get")));
     for window in [1u64 << 40, 1 << 20] {
-        assert!(damaged(segments(&reads, window).expect_err("segments")), "window {window}");
+        assert!(damaged(&segments(&reads, window).expect_err("segments")), "window {window}");
     }
     let again = r.event_reads(id).expect("reads");
-    assert!(damaged(again.node(0..2048).expect_err("known for every reads of the reader")));
+    assert!(damaged(&again.node(0..2048).expect_err("known for every reads of the reader")));
 }
 
 /// Strict checks, Prefix: the first wide look checks the chunks it covers, and gives the damage.
@@ -56,8 +56,8 @@ fn strict_checks_find_damage_at_the_first_look() {
     let (bytes, id, _) = hurt_chain();
     let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let reads = r.event_reads(id).expect("reads").with_checks(ChunkChecks::Strict);
-    assert!(damaged(reads.node(0..2048).expect_err("checked first")));
-    assert!(damaged(segments(&reads, 1 << 40).expect_err("segments")));
+    assert!(damaged(&reads.node(0..2048).expect_err("checked first")));
+    assert!(damaged(&segments(&reads, 1 << 40).expect_err("segments")));
     let v = r.event_reads(id).expect("reads").verify(0..u64::MAX).expect("verify");
     assert_eq!(v.damaged.len(), 1, "{v:?}");
 }
@@ -98,11 +98,11 @@ fn a_snapshot_says_damage_from_the_read_that_finds_it() {
     let reads = t.reads(cache.clone()).expect("reads");
     let wide = reads.node(0..2048).expect("not found yet").expect("items");
     assert_eq!(wide.unread, 8, "a writer's chunks are unread until a read checks them");
-    assert!(damaged(reads.get(c.first_item + 5).expect_err("the read finds it")));
-    assert!(damaged(reads.node(0..2048).expect_err("wide")));
-    assert!(damaged(reads.node(0..1000).expect_err("narrow")));
+    assert!(damaged(&reads.get(c.first_item + 5).expect_err("the read finds it")));
+    assert!(damaged(&reads.node(0..2048).expect_err("wide")));
+    assert!(damaged(&reads.node(0..1000).expect_err("narrow")));
     let later = snap.tracks[&track_id()].reads(cache).expect("reads");
-    assert!(damaged(later.node(0..4096).expect_err("known for later reads")));
+    assert!(damaged(&later.node(0..4096).expect_err("known for later reads")));
     drop(w);
 }
 
@@ -184,11 +184,11 @@ pub(crate) mod agreement {
         let before = reads.count(all).expect("not found yet");
         assert_eq!(before.items, 5000);
         assert!(before.unread > 0, "{before:?}");
-        assert!(damaged(reads.get(hit + 5).expect_err("found")));
-        assert!(damaged(reads.node(0..5000).expect_err("node")));
-        assert!(damaged(reads.count(all).expect_err("count over the whole track")));
+        assert!(damaged(&reads.get(hit + 5).expect_err("found")));
+        assert!(damaged(&reads.node(0..5000).expect_err("node")));
+        assert!(damaged(&reads.count(all).expect_err("count over the whole track")));
         let to_last = TickSpan::new(Tick(a), Tick(reads.start(4999).expect("start").expect("held"))).expect("span");
-        assert!(damaged(reads.count(to_last).expect_err("count to the last start")));
+        assert!(damaged(&reads.count(to_last).expect_err("count to the last start")));
         assert_eq!(reads.len(), 5000, "an index fact");
     }
 
@@ -203,11 +203,11 @@ pub(crate) mod agreement {
         let overview = t.reads(cache()).expect("reads").node(0..2048).expect("taken from the nodes").expect("items");
         assert_eq!(overview.unread, 8, "written here, counted unread all the same");
         let reads = t.reads(cache()).expect("reads").with_checks(ChunkChecks::Strict);
-        assert!(damaged(reads.node(0..2048).expect_err("strict reads the file")));
+        assert!(damaged(&reads.node(0..2048).expect_err("strict reads the file")));
         let v = t.reads(cache()).expect("reads").verify(0..5000).expect("verify");
         assert!(v.checked > 0, "{v:?}");
         assert_eq!(v.damaged.len(), 1, "{v:?}");
-        assert!(damaged(t.reads(cache()).expect("reads").get(c.first_item + 5).expect_err("found")));
+        assert!(damaged(&t.reads(cache()).expect("reads").get(c.first_item + 5).expect_err("found")));
         drop(w);
     }
 
@@ -228,7 +228,7 @@ pub(crate) mod agreement {
         hurt_file(&c, 8);
         let r = store.read_run(done.dir.id()).expect("read");
         let strict = r.events.event_reads(track_id()).expect("reads").with_checks(ChunkChecks::Strict);
-        assert!(damaged(strict.node(0..200).expect_err("strict reads the file")));
+        assert!(damaged(&strict.node(0..200).expect_err("strict reads the file")));
         let v = r.events.event_reads(track_id()).expect("reads").verify(0..u64::MAX).expect("verify");
         assert_eq!(v.damaged.len(), 1, "{v:?}");
         drop(snap);
@@ -256,13 +256,13 @@ pub(crate) mod agreement {
         let was = std::fs::metadata(&piece).expect("piece").modified().expect("mtime");
         std::fs::write(&piece, &bad).expect("write");
         std::fs::File::options().write(true).open(&piece).expect("piece").set_modified(was).expect("mtime");
-        assert!(damaged(ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a finds it")));
+        assert!(damaged(&ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a finds it")));
         let rb = b.read_run(id).expect("b reads");
         // an overview reads no chunk: b gives the damage only as a found it
         let overview = rb.events.event_reads(track_id()).expect("reads").node(0..200);
-        assert!(damaged(overview.expect_err("b knows")));
+        assert!(damaged(&overview.expect_err("b knows")));
         std::fs::write(&piece, &whole).expect("write");
-        assert!(damaged(ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a still knows")));
+        assert!(damaged(&ra.events.event_reads(track_id()).expect("reads").get(5).expect_err("a still knows")));
     }
 
     /// Probe P6: readers of pieces given as bytes, outside any run root, keep verdicts of their own: what one found,
@@ -272,7 +272,7 @@ pub(crate) mod agreement {
         let (bytes, id, hit) = hurt_chain();
         let r1 = ChainReader::from_bytes(vec![bytes.clone()], ReadMode::Prefix).expect("open");
         let r2 = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
-        assert!(damaged(r1.event_reads(id).expect("reads").get(hit + 5).expect_err("r1 finds it")));
+        assert!(damaged(&r1.event_reads(id).expect("reads").get(hit + 5).expect_err("r1 finds it")));
         let n = r2.event_reads(id).expect("reads").node(0..2048).expect("r2 read nothing").expect("items");
         assert!(n.unread > 0, "{n:?}");
     }
@@ -310,7 +310,7 @@ pub(crate) mod agreement {
             walk.next().expect("an item").expect("good before the damage");
         }
         hurt_snapshot_chunk(t, 3);
-        assert!(damaged(t.reads(cache()).expect("reads").get(first + 100).expect_err("found by another read")));
+        assert!(damaged(&t.reads(cache()).expect("reads").get(first + 100).expect_err("found by another read")));
         assert!(matches!(walk.next(), Some(Err(StoreError::Damaged(_)))), "the next batch of the held chunk");
         drop(w);
     }
@@ -334,7 +334,7 @@ pub(crate) mod agreement {
         let (bytes, id, _) = hurt_chain();
         let r = ChainReader::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
         assert!(r.items(id, None).expect("items").stopped.is_some());
-        assert!(damaged(r.event_reads(id).expect("reads").node(0..2048).expect_err("known damaged")));
+        assert!(damaged(&r.event_reads(id).expect("reads").node(0..2048).expect_err("known damaged")));
     }
 
     /// Two readers of a store's run: one finds chunk 0 bad, the other's wide node gives the damage.
@@ -353,9 +353,9 @@ pub(crate) mod agreement {
         let mut bytes = std::fs::read(&piece).expect("piece");
         bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
         std::fs::write(&piece, &bytes).expect("write");
-        assert!(damaged(r1.events.event_reads(track_id()).expect("reads").get(5).expect_err("damaged")));
+        assert!(damaged(&r1.events.event_reads(track_id()).expect("reads").get(5).expect_err("damaged")));
         assert!(damaged(
-            r2.events.event_reads(track_id()).expect("reads").node(0..400).expect_err("the other reader knows")
+            &r2.events.event_reads(track_id()).expect("reads").node(0..400).expect_err("the other reader knows")
         ));
     }
 
@@ -373,7 +373,7 @@ pub(crate) mod agreement {
         hurt_snapshot_chunk(t, 3);
         let cache = cache();
         assert!(t.items(None, &cache).expect("items").stopped.is_some());
-        assert!(damaged(t.reads(cache).expect("reads").node(0..2048).expect_err("known damaged")));
+        assert!(damaged(&t.reads(cache).expect("reads").node(0..2048).expect_err("known damaged")));
         drop(w);
     }
 
@@ -394,8 +394,8 @@ pub(crate) mod agreement {
         a.get(first + 5).expect("good before the damage").expect("an item");
         hurt_snapshot_chunk(t, 3);
         let b = t.reads(cache()).expect("reads");
-        assert!(damaged(b.get(first + 5).expect_err("B finds it")));
-        assert!(damaged(a.node(0..2048).expect_err("A's node")));
+        assert!(damaged(&b.get(first + 5).expect_err("B finds it")));
+        assert!(damaged(&a.node(0..2048).expect_err("A's node")));
         assert!(matches!(a.get(first + 5), Err(StoreError::Damaged(_))), "A's get on its kept chunk");
         drop(w);
     }

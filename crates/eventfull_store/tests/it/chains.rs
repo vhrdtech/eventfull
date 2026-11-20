@@ -104,7 +104,7 @@ fn a_chain_of_3000_pieces_reads_with_8_files_open() {
     let (done, written) = common::write(root.path(), 1000, 24, o);
     assert!(done.events.len() >= 3000, "{} pieces", done.events.len());
     let open = eventfull_store::OpenFiles::new(std::num::NonZeroUsize::new(8).expect("8"));
-    let r = eventfull_store::RunReader::open_with(&done.dir, ReadMode::Prefix, std::sync::Arc::clone(&open)).expect("open");
+    let r = eventfull_store::RunReader::open_with(&done.dir, ReadMode::Prefix, &open).expect("open");
     assert!(r.events.report().is_whole(), "{:?}", r.events.report());
     assert_eq!(r.events.pieces().len(), done.events.len());
     common::assert_items(&r.events, &written);

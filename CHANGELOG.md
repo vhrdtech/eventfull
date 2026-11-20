@@ -10,6 +10,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `RunReader::open_with` borrows its open-file set: pass `&Arc<OpenFiles>` (CORE-19).
+
 ## [0.13.0] - 2026-11-20
 
 ### Removed

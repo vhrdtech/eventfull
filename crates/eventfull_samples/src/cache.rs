@@ -180,25 +180,25 @@ pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration
             continue;
         }
         match last_used(&path) {
-            Ok(t) if older(t, generation_stale) => remove(&path).map_err(|e| at(&path, e))?,
+            Ok(t) if older(t, generation_stale) => remove(&path).map_err(|e| at(&path, &e))?,
             Ok(_) => {}
             // removed by another process meanwhile
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(at(&path, e)),
+            Err(e) => return Err(at(&path, &e)),
         }
     }
     for entry in fs::read_dir(generation)? {
         let entry = entry?;
         let temp = entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX));
         if temp && entry.metadata()?.modified().is_ok_and(|t| older(t, temp_stale)) {
-            remove(&entry.path()).map_err(|e| at(&entry.path(), e))?;
+            remove(&entry.path()).map_err(|e| at(&entry.path(), &e))?;
         }
     }
     Ok(())
 }
 
 /// Error `e` naming `path`.
-fn at(path: &Path, e: io::Error) -> io::Error {
+fn at(path: &Path, e: &io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
