@@ -195,11 +195,13 @@ impl OverlayPage {
             ui.separator();
             ui.add_enabled_ui(s.on, |ui| {
                 for st in OverlayStyle::ALL {
-                    ui.selectable_value(&mut s.style, st, st.name()).on_hover_text(match st {
-                        OverlayStyle::Layout => "Chunk, piece and pyramid bands under each lane",
-                        OverlayStyle::Memory => "Bytes held in memory along each lane, with the chunk band",
-                        _ => "Lines and strips over each lane, facts in the readout",
-                    });
+                    ui.selectable_value(&mut s.style, st, st.name())
+                        .on_hover_text(match st {
+                            OverlayStyle::Layout => "Chunk, piece and pyramid bands under each lane",
+                            OverlayStyle::Memory => "Bytes held in memory along each lane, with the chunk band",
+                            _ => "Lines and strips over each lane, facts in the readout",
+                        })
+                        .on_disabled_hover_text(OVERLAY_OFF);
                 }
             });
             ui.separator();
