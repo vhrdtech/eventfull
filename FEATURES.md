@@ -110,7 +110,7 @@ the note says so.
   grids up to the first damage and says where it stopped, opens piece files only while it reads them, at most
   `OPEN_FILES_MAX` per run (`sources.rs`), with a salvaging mode that reads on after damage and marks suspect
   items; `RunReader` opens every chain of a run and names a chain the run's manifest lists but the folder
-  lacks; every chain's describe set carries that `RunManifest` (`read.rs`). Tested: a piece cut at every byte
+  lacks; every chain's describe set carries that `RunManifest` (`read/mod.rs`). Tested: a piece cut at every byte
   reads its longest good prefix, for events and series; deterministic mode writes the same bytes twice; a run of
   events and two series round-trips (`tests/it/`). A sealed events chunk's `ChunkLoc::unit` is its unit hash as
   the writer stated it in the index, also for a followed run (`live.rs`, `events.rs`, `follow.rs`).
@@ -153,7 +153,7 @@ the note says so.
   and the track id for a series; blocks carry a `BlockId`; a prefix read takes a piece's describe set from its copy
   when a block of the head's set is damaged (`TapeReader::describe_set`); records are read through `Block::decode`;
   a salvaging walk passes over gaps and stale blocks and lets a replacing copy of a chunk win (`write.rs`,
-  `read.rs`). Floats default to `Codec::ALP` (`series.rs`). Sticky records and describe sets are superseded by
+  `read/mod.rs`). Floats default to `Codec::ALP` (`series.rs`). Sticky records and describe sets are superseded by
   CORE-74.
 - 📋 **CORE-64 run-single-file**: a writer option that puts a run's events and series into one file (aligned
   when it holds series, small blocks filling the gaps), and conversions both ways: concatenating a chain's pieces,
@@ -338,7 +338,7 @@ the note says so.
   columns, each allocated once for the items up to the range's end and shrunk only when mostly unused, and makes each
   item when it hands it out. It allocates at most about `StoreOptions::read_alloc_bytes_max` (256 MiB
   by default), counted as allocated: held and parked chunks, and one decode's block and lz4 column. Past it the chunk whose next item comes last is let go, its place kept, and decoded again
-  from there when due (`merge.rs`, `read.rs` `decode_items`). `Cursor::stats` counts chunk decodes, items decoded,
+  from there when due (`merge.rs`, `read/mod.rs` `decode_items`). `Cursor::stats` counts chunk decodes, items decoded,
   bytes read and decompressed, bytes held and the largest decode's buffers. A small range read decodes every chunk
   reaching into it, about the overlap depth, each read and its lz4 payloads column decompressed whole; `TimelineTrack::overlap_depth` says how deep a track's chunks overlap. Nested backfill runs written by v0.10.x still read (`timeline.rs`).
   Property test: items in any order and lateness read back in order, live and from the files; a heavy-overlap read
@@ -398,7 +398,7 @@ the note says so.
   timeline from the files as an open part (suspect where a lost put may have ended a state), a straighten as puts. A push of the payload in force at a later tick writes nothing: the state keeps
   its first tick. The live log counts on the reserved clock `u32::MAX`; the journal defines its
   entry type. A prefix read takes each piece's definitions from its index (`TapeReader::definitions_at`) and passes
-  over a bad block of puts as damage (`read.rs`): a `state_at` read that a lost record of the track may change is not `whole`. A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
+  over a bad block of puts as damage (`read/mod.rs`): a `state_at` read that a lost record of the track may change is not `whole`. A run of another ww_tape format (v0.12.1 and earlier wrote format 2) is
   refused by name and version (`RunRefused::OtherFormat`) by reads, pointers, timelines and gc, never shown as holes. A track
   with no data is defined in no piece: the manifest lists it, a timeline layer and a pointer take it as present and
   empty, and a straighten numbers the clocks its files define anew, by key. Tested: `tests/it/chains.rs`, `tests/it/recover.rs` (state tracks
@@ -412,7 +412,7 @@ the note says so.
   pointers, timelines and gc, never read in part; before, a prefix read showed no tracks and a salvage read the old
   bytes as data. Such data is written again, not converted. Where ww_tape now does what the store did weaker: a
   salvage read takes neither of two good blocks of one seq with other bytes (ww_tape's Resync `FileError::Conflict`):
-  both are damage, the chunk taken first is let go (`read.rs`); before, the open failed. A straighten verifies every
+  both are damage, the chunk taken first is let go (`read/mod.rs`); before, the open failed. A straighten verifies every
   finished piece (`ChainReader::verify_pieces`, ww_tape's `TapeReader::verify`: content hash, index against the
   walk, relation order) before it copies, where it looked only at damage and the chain's ends. The journal's lock is
   ww_tape's writer lock (one writer per file); the store's own `try_lock` beside it now collided with it. Tested:
@@ -425,7 +425,7 @@ the note says so.
   from a new snapshot per frame", `reads().iter_items` over the open chunk cost 33 to 39 ns/item against 14.5 to
   17.7 on v0.12.17. Not a parse: the open chunk is columns in memory that no ww_tape read touches, and a snapshot and
   its reads take about 2 us. The open items' path (`ItemsIter::next`, `next_held`, `open_item` and helpers in
-  `read/events.rs`) was the same code, no longer inlined once the crate graph changed (bisected to c5514b6); marked
+  `read/events/mod.rs`) was the same code, no longer inlined once the crate graph changed (bisected to c5514b6); marked
   `#[inline]`: 21 to 25 ns/item against 41 to 50 before and 15 to 24 on v0.12.17 (A/B, load 28, 19 Nov 2026).
 - 🚧 **CORE-83 relation-contract**: eventfull_core's part (R2) of the relations design (tpm
   `prj/P2555-eventfull/design/relations-format.md`, rev 3). `InputCheckpoint` (with `OpenRead`, `RangeHashed`): one
@@ -526,11 +526,11 @@ the note says so.
   `SeriesGrid` and scale, and a series track is a stream track with no records: no segment puts, no state policy
   (`series_writer.rs`). A gap starts a new grid more than a period after the last sample, else
   `SeriesError::GridTooClose`. `ChainReader::series_timeline` builds the grids from the chunk heads alone and names
-  each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read.rs`). `samples` stops at (prefix) or
+  each chunk whose head doesn't read or that the timeline refuses as `Damage` (`read/mod.rs`). `samples` stops at (prefix) or
   leaves out (salvage) such a chunk. Tested:
   `tests/it/series.rs` (grids, gaps, a damaged head, an overlapping chunk), `tests/it/fixed_rate.rs`.
 - ✅ **CORE-77 packed-event-reads**: reads of an events track on its packed chunk bytes, nothing decoded ahead
-  (tpm P2555#13nov-1920c). `EventReads` (`read/events.rs`), from `ChainReader::event_reads` or
+  (tpm P2555#13nov-1920c). `EventReads` (`read/events/mod.rs`), from `ChainReader::event_reads` or
   `TrackSnapshot::reads`: lower bound, last at or before (CORE-55), get by ordinal, times or payload alone, counts
   in a range by two lower bounds, iteration either way, `scan` a decoded group at a time, and the summary node of
   any ordinal range from group headers and group flag ORs. A chunk is checked and parsed once and kept parsed up to
@@ -541,7 +541,7 @@ the note says so.
   every query steps over. A state track's suspect items stay suspect. Nodes are `EventSummary`, not ww_tape's type.
   Tested against a naive model: `tests/it/event_reads.rs` (equal starts, long spans, negative and extreme ticks,
   chunks of 128 to 4096, reorder window, live snapshots, damage, gaps, a stopped writer's log, a state track),
-  `read/events.rs` (entry and head that differ); on 10 M events by `eventfull_benchmarks event-reads`.
+  `read/events/mod.rs` (entry and head that differ); on 10 M events by `eventfull_benchmarks event-reads`.
 - ✅ **CORE-79 store-read-path**: the store's read path without repeated work (tpm P2555#18nov-0015b, RS7; verdicts
   P2555#18nov-1114). A `ChunkCache` holds each chunk as a `ParsedChunk`, its CRCs checked once and its columns parsed
   over its bytes (`read/chunk.rs`), counted as its block plus its lz4-decoded payloads; `TrackSnapshot::items`, a

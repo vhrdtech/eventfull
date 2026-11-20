@@ -86,6 +86,7 @@ incremental = true
 opt-level = 2
 
 [workspace.lints.clippy]
+self_named_module_files = "warn"          # one module layout, mod.rs, across the workspace
 let_underscore_must_use = "warn"          # `let _ =` on a must_use value drops an error unseen
 print_stderr = "warn"                     # agents leave debugging prints behind
 unwrap_used = "warn"                      # a panic says what failed (expect with a message), or the error is returned
