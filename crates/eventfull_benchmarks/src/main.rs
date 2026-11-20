@@ -16,6 +16,7 @@
 //! - `series-row [SCRATCH [HOURS]]`: a series row's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
 //!   three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
+//! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `gpu-rows [FRAMES] [--software | --any] [--save DIR]`: series and event rows drawn through egui's shapes and
@@ -50,6 +51,7 @@ mod relations;
 mod render;
 mod repeating;
 mod ruler;
+mod selfperf;
 mod series_ingest;
 mod series_read;
 mod series_row;
@@ -428,6 +430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
+        Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,

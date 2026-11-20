@@ -894,6 +894,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_samples",
+ "eventfull_selfperf",
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
@@ -939,6 +940,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_samples",
+ "eventfull_selfperf",
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
@@ -946,7 +948,9 @@ dependencies = [
  "exact_units",
  "inventory",
  "serde",
+ "tempfile",
  "ve_basics",
+ "ww_version",
 ]
 
 [[package]]

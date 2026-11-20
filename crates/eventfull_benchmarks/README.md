@@ -18,6 +18,7 @@ cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
+cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
 cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
@@ -57,6 +58,8 @@ A baseline of timed calls that do nothing shows the machine's own preemption. Th
 costs (tmpfs: nothing).
 
 ## Series ingest
+
+`selfperf SCRATCH` records ten minutes of 60 Hz frames with the self-performance recorder at its defaults and gives the time per frame (mean, median, p99, worst) on and off, and the run's bytes per frame. Then, for runs of 1 and 160 minutes, the cost of showing them as the gallery's Live page does: opening the run's chain, following it in place after a flush (`ChainReader::refresh` and each lane's `SeriesTrack::refresh`), and laying out each series lane over the newest 10 s. On build-1 at load 7 (20 Nov 2026): on, mean 8.3 µs, median 4.2 µs, p99 229 µs (the flush frames); off, 30 ns; 220 bytes a frame. Following a flush takes 0.13 ms at 1 minute and 0.15 ms at 160; each series lane lays out in 0.15 to 0.25 ms at both; opening the chain again would take 2 ms and 16 ms.
 
 `series-ingest SCRATCH` times one high-rate series through its `SeriesWriter` (complex i16 and i32, raw and delta
 codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the
