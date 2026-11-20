@@ -10,6 +10,7 @@ pub(crate) trait Guarded<T: ?Sized> {
 
 impl<T: ?Sized> Guarded<T> for Mutex<T> {
     fn held(&self) -> MutexGuard<'_, T> {
+        // spirit-level: allow(panic-in-library) a poisoned lock panics, as the assertion policy says; the unit restarts clean
         self.lock().unwrap_or_else(|p| panic!("a panic poisoned this lock: {p}"))
     }
 }
@@ -24,10 +25,12 @@ pub(crate) trait Shared<T: ?Sized> {
 
 impl<T: ?Sized> Shared<T> for RwLock<T> {
     fn reading(&self) -> RwLockReadGuard<'_, T> {
+        // spirit-level: allow(panic-in-library) a poisoned lock panics, as the assertion policy says; the unit restarts clean
         self.read().unwrap_or_else(|p| panic!("a panic poisoned this lock: {p}"))
     }
 
     fn writing(&self) -> RwLockWriteGuard<'_, T> {
+        // spirit-level: allow(panic-in-library) a poisoned lock panics, as the assertion policy says; the unit restarts clean
         self.write().unwrap_or_else(|p| panic!("a panic poisoned this lock: {p}"))
     }
 }
