@@ -458,13 +458,56 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(())
     }
 
+    /// Two good blocks of one run and seq with other bytes, in the piece of `source` starting at `start`.
+    ///
+    /// The first was taken at `first`, the second is at `o`, both from the piece's start. A salvage can't tell which
+    /// is the block, so neither is taken: the first one's chunk or summary is let go, and both are damage. Records it
+    /// held stay taken; state reads say they may be unsure.
+    fn conflict(&mut self, source: usize, start: u64, (first, o): (u64, u64), block: &[u8]) {
+        let first = start + first;
+        let mut first_len = 0;
+        // the first block's track and items, when it was a chunk
+        let mut items = None;
+        let chunks = self.chunks.iter_mut().map(|(t, r)| (r, Some(*t)));
+        for (refs, track) in chunks.chain(self.summaries.values_mut().map(|r| (r, None))) {
+            refs.retain(|c| {
+                let other = c.offset != first;
+                if !other {
+                    first_len = u64::from(c.len);
+                    items = items.or(track.map(|t| (t, c.first_item, c.end_item())));
+                }
+                other
+            });
+        }
+        let d = Damage::new(source, first, first_len);
+        self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
+        self.attributed.insert((source, first));
+        if let Some((t, _, end)) = items {
+            named(&mut self.named_end, t, end);
+        }
+        let d = Damage::new(source, start + o, block.len() as u64);
+        let head = Block::read(block).ok().and_then(|b| IndexEntry::of_block(o, &b));
+        let items = head
+            .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
+            .map(|e| (e.track_id, e.first_item, e.first_item.saturating_add(e.count)));
+        self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
+        if head.is_some() {
+            self.attributed.insert((source, start + o));
+        }
+        if let Some((t, _, end)) = items {
+            named(&mut self.named_end, t, end);
+        }
+        self.lost_states.unknown = true;
+    }
+
     /// Every block of every piece, read one after the other with resync after damage.
     fn index_by_walk(&mut self) -> Result<(), StoreError> {
         // the blocks index blocks list, (source, offset): bytes passed over that hold one are that block's
         let mut listed: Vec<(usize, u64)> = Vec::new();
         for (i, at) in self.pieces.clone().into_iter().enumerate() {
             let Some(infos) = self.infos.get(at.source) else { continue };
-            let Some(info) = infos.get(at.piece) else { continue };
+            // owned, so the walk can hand the reader itself to what it takes
+            let Some(info) = infos.get(at.piece).cloned() else { continue };
             let next_start = infos.get(at.piece + 1).map(|p| p.start);
             let len = next_start.unwrap_or(self.lens.get(at.source).copied().unwrap_or(0));
             let src = self.sources.open(at.source)?;
@@ -507,43 +550,7 @@ impl<P: PieceSources> ChainReader<P> {
                         continue;
                     }
                     Err(FileError::Conflict { first, offset: o, block, .. }) => {
-                        // two good blocks of one run and seq with other bytes: a salvage can't tell which is the
-                        // block, so neither is taken. The first was taken already: its chunk or summary is let go,
-                        // both are damage. Records it held stay taken; state reads say they may be unsure.
-                        let first = info.start + first;
-                        let mut first_len = 0;
-                        // the first block's track and items, when it was a chunk
-                        let mut items = None;
-                        let chunks = self.chunks.iter_mut().map(|(t, r)| (r, Some(*t)));
-                        for (refs, track) in chunks.chain(self.summaries.values_mut().map(|r| (r, None))) {
-                            refs.retain(|c| {
-                                let other = c.offset != first;
-                                if !other {
-                                    first_len = u64::from(c.len);
-                                    items = items.or(track.map(|t| (t, c.first_item, c.end_item())));
-                                }
-                                other
-                            });
-                        }
-                        let d = Damage::new(at.source, first, first_len);
-                        self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
-                        self.attributed.insert((at.source, first));
-                        if let Some((t, _, end)) = items {
-                            named(&mut self.named_end, t, end);
-                        }
-                        let d = Damage::new(at.source, info.start + o, block.len() as u64);
-                        let head = Block::read(&block).ok().and_then(|b| IndexEntry::of_block(o, &b));
-                        let items = head
-                            .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
-                            .map(|e| (e.track_id, e.first_item, e.first_item.saturating_add(e.count)));
-                        self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
-                        if head.is_some() {
-                            self.attributed.insert((at.source, info.start + o));
-                        }
-                        if let Some((t, _, end)) = items {
-                            named(&mut self.named_end, t, end);
-                        }
-                        self.lost_states.unknown = true;
+                        self.conflict(at.source, info.start, (first, o), &block);
                         last_chunk = None;
                         continue;
                     }
@@ -569,7 +576,7 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
-                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, info, &e));
+                            self.summaries.entry((e.track_id, e.level)).or_default().push(chunk_ref(i, &info, &e));
                         }
                     }
                     BlockKind::Index => {
@@ -589,7 +596,7 @@ impl<P: PieceSources> ChainReader<P> {
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.track_number, e.first_item, e.count);
                             }
-                            self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, info, &e));
+                            self.chunks.entry(e.track_id).or_default().push(chunk_ref(i, &info, &e));
                             last_chunk = Some(e.track_id);
                         }
                     }
