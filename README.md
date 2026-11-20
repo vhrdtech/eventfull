@@ -5,9 +5,10 @@
 In-memory event database for timestamped data streams, plus an egui timeline renderer to go with it.
 
 eventfull grew inside [IOWeaver](https://github.com/vhrdtech/io_weaver) (a protocol analyzer and grapher) and was
-split out once a second app, RockFace, needed the same storage and timeline widget. It targets protocol
-analyzers and debuggers that record millions of events and need fast queries plus a zoomable timeline, and any
-app that wants a live or recorded event timeline in egui.
+split out once a second app, RockFace, needed the same storage and timeline widget.
+
+It targets protocol analyzers and debuggers that record millions of events and need fast queries plus a zoomable
+timeline. It also targets any app that wants a live or recorded event timeline in egui.
 
 ## Crates
 

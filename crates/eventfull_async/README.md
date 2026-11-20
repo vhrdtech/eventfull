@@ -1,6 +1,8 @@
 # eventfull_async
 
-Futures and streams over an eventfull store, for readers that run in async code. They wait for a store's changes and
+Futures and streams over an eventfull store, for readers that run in async code.
+
+They wait for a store's changes and
 for a track's items without blocking a thread, on any executor: tokio, smol, async-std or a hand-written one. The
 crate takes no runtime; its one dependency besides the store is `futures-core`, for `Stream`.
 
@@ -22,11 +24,14 @@ match sub.items(run, track, 1000, Count::Stable).await {
 }
 ```
 
-Every future here is cancel-safe. A dropped `changed()` loses no change: changes are found by comparing versions. An
-`items()` future takes nothing from the subscription, and is woken only when its count is reached, its run closes, its
-writer is dropped or the store goes, never by a push below the count. A dropped future lets go of its task. A poll
-reads no file.
+- Every future here is cancel-safe.
+- A dropped `changed()` loses no change: changes are found by comparing versions.
+- An `items()` future takes nothing from the subscription. A push below the count never wakes it.
+- It is woken only when its count is reached, its run closes, its writer is dropped or the store goes.
+- A dropped future lets go of its task. A poll reads no file.
 
-Reads stay synchronous. A snapshot and a read are CPU work over the page cache, about 2 us for a snapshot and 110 us
-for the newest 2000 items, with milliseconds in the tail under load (`eventfull_benchmarks blocking`). Run them on a
-blocking thread (`spawn_blocking` in tokio) or on the thread that draws, not on an async worker.
+Reads stay synchronous. A snapshot and a read are CPU work over the page cache.
+
+Run them on a blocking thread (`spawn_blocking` in tokio) or on the thread that draws, not on an async worker. A
+snapshot takes about 2 us and a read of the newest 2000 items 110 us, with milliseconds in the tail under load
+(`eventfull_benchmarks blocking`).

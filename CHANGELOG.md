@@ -1,7 +1,9 @@
 # Changelog
 
 All notable changes to eventfull are recorded here, newest first. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). [FEATURES.md](FEATURES.md) holds the current status of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+[FEATURES.md](FEATURES.md) holds the current status of
 every feature; this file only records what changed. IDs in parentheses (`CORE-1`, `TL-1`) refer to FEATURES.md.
 
 All crates share one version (`[workspace.package]`). History before the split is in
@@ -68,7 +70,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `ValueMap`'s fields are private: `range()`, `bounds()`, `across_lo()`, `across_hi()` read them (TL-67).
-- The series row draws an envelope's band as one mesh at every scale: the same picture, a row's frame 4.4 to 2.0 ms (TL-71).
+- The series row draws an envelope's band as one mesh at every scale: same picture, a row's frame 4.4 to 2.0 ms (TL-71).
 - `eventfull_benchmarks series-row` and `event-row` time the painter and tessellation too, against the row budgets (TL-65, TL-71).
 
 ### Fixed
@@ -358,7 +360,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A run's writer lock is the process's, not a descriptor's: a child forked while a writer lived no longer keeps a
+- A run's writer lock is the process's, not a descriptor's. A child forked while a writer lived no longer keeps a
   recovery or a straighten from taking the run after the writer is dropped (CORE-84).
 
 ## [0.12.20] - 2026-11-19
@@ -387,9 +389,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `RunRecordOwned` gains `aliases`: callers that build one add `aliases: Vec::new()` (CORE-83).
-- The run id of a deterministic rerun may change once at this version: a record with no aliases encodes to other
-  bytes where the empty list doesn't fit its last byte's padding (the store's test record: `84b97220..` to
-  `55ebbd7a..`). Runs of the old ww_tape layout don't read anyway (CORE-83).
+- The run id of a deterministic rerun may change once at this version. A record with no aliases encodes to other
+  bytes where the empty list doesn't fit its last byte's padding.
+- The store's test record's run id goes from `84b97220..` to `55ebbd7a..`; runs of the old ww_tape layout don't read
+  anyway (CORE-83).
 
 ## [0.12.18] - 2026-11-19
 
@@ -401,7 +404,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- eventfull_store takes ww_tape 046e724 (its format change, still format 1); `TrackDefOwned` gains `owner` and
+- eventfull_store takes ww_tape 046e724 (its format change, still format 1). `TrackDefOwned` gains `owner` and
   `relations`, written as zeros and none: callers (IOWeaver, RockFace) that build one add `owner: [0; 32],
   relations: Vec::new()` (CORE-81).
 - A straighten verifies every finished piece first (content hash, index against the walk): one that doesn't is
@@ -574,7 +577,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `iter_items` past the parse budget takes each chunk once: 6811 -> 34 ns/item (CORE-79).
 - Snapshots copy only changed open items, and a seal drops the copies: 256 tracks at 100 items/frame 2186 -> 220 us/frame (CORE-79).
 - The chunk directory is shared, kept at each seal in segments of 64, and a failed one stays failed (CORE-79).
-- `EventReads::segments` asks each run's node once: 1600 segments over 10 M items 21 -> 3.1-3.5 ms from a snapshot, 22 -> 13 ms from a finished run (CORE-79).
+- `EventReads::segments` asks each run's node once (CORE-79). 1600 segments over 10 M items: 21 -> 3.1-3.5 ms from a snapshot, 22 -> 13 ms from a finished run.
 - `ChunkCache` counts lz4-decoded payloads in its budget (CORE-79).
 
 ### Removed
@@ -939,8 +942,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `justfile` with `test` (nextest, then doctests), `lint` (fmt check, clippy `-D warnings`; checks only),
   `snapshots`, `install` and `deploy` (BUILD-1).
 - egui_kittest UI tests for `eventfull_timeline` (`crates/eventfull_timeline/tests/ui`): pan, zoom, per-track rows,
-  tooltip/event-paint/colorizer hooks, segmented rendering on a large track, float plot, three image snapshots; known
-  bugs as `#[ignore]`d tests (TL-11, TL-7, TL-13, TL-14).
+  tooltip/event-paint/colorizer hooks, segmented rendering on a large track, float plot, three image snapshots. Known
+  bugs are `#[ignore]`d tests (TL-11, TL-7, TL-13, TL-14).
 - `eventfull_core::event_generator::fill_track`, a synchronous, deterministic counterpart of the async generator
   loop (CORE-18).
 - `.github/workflows/ci.yml` (fmt, clippy, nextest, doctests, kittest on a software renderer), **manual
@@ -955,9 +958,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Known bugs found by the new tests (not fixed)
 
-- `Settings::start_from` is ignored by the async `event_generator` (CORE-17); double-click "reset view" does nothing
-  (TL-12); row order of tracks is random between runs (TL-13); narrow neighbouring groups stack their tooltips
-  (TL-14); grid overflow at extreme zoom-out (TL-7, already known).
+- `Settings::start_from` is ignored by the async `event_generator` (CORE-17).
+- Double-click "reset view" does nothing (TL-12).
+- Row order of tracks is random between runs (TL-13).
+- Narrow neighbouring groups stack their tooltips (TL-14).
+- Grid overflow at extreme zoom-out (TL-7, already known).
 
 ## [0.2.0] - 2026-10-08
 
@@ -965,7 +970,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Split `eventfull_core` and `eventfull_timeline` out of IOWeaver into their own repo, with history, as a
   standalone two-crate workspace. IOWeaver and RockFace now take it as a git dependency.
-- Grafted the pre-IOWeaver prototype history (Aug 2024 - Apr 2025) back onto this repo as real ancestry, so the
+- Grafted the pre-IOWeaver prototype history (Aug 2024 - Apr 2025) back onto this repo as real ancestry. The
   full history from the original prototype is reachable from `main`.
 - **Breaking:** `egui` 0.33 -> 0.36 in `[workspace.dependencies]`; `eventfull_timeline` crosses the `egui`
   boundary, so consumers (IOWeaver, RockFace) need the matching `egui` version (TL-10). Dropped

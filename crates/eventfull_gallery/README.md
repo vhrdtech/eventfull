@@ -16,8 +16,8 @@ eventfull-gallery --version  # version, git SHA, commit time
   - zoom: 100 %, 125 %, 150 % or 200 % of the display's native scale (100 % by default), the resulting pixels per
     point beside it; keyboard zoom is off;
   - repaint continuously: a frame every vsync, so the frame times show the full frame rate.
-- **Frame times**: last, median and worst of the last 240 frames, as time between frames and as eframe's CPU time
-  of a frame (the app plus tessellation). Without continuous repaint, idle time between events counts as frame
+- **Frame times**: last, median and worst of the last 240 frames: time between frames and eframe's CPU time of a frame
+  (the app plus tessellation). Without continuous repaint, idle time between events counts as frame
   time.
 - The switches, the chosen page and the window's size and place are kept between runs (eframe storage, app id
   `eventfull-gallery`).
@@ -41,17 +41,20 @@ impl Page for RulerPage {
 }
 ```
 
-Then add `mod ruler;` to `src/pages/mod.rs` and the page's name to `EXPECTED` in `tests/it/pages.rs`. The page is
-made the first time it is shown and keeps its state while the gallery runs. The theme's fonts are bound before
-`ui` is called.
+Then add `mod ruler;` to `src/pages/mod.rs` and the page's name to `EXPECTED` in `tests/it/pages.rs`.
+
+The page is made the first time it is shown and keeps its state while the gallery runs. The theme's fonts are bound
+before `ui` is called.
 
 ## Tests
 
 `cargo nextest run -p eventfull_gallery`: the registry holds the expected pages; every page runs in both themes and
-both orientations; every scale applies; a drag in one linked view moves the other.
+both orientations. Every scale applies; a drag in one linked view moves the other.
 
 ## Build
 
-eframe with the wgpu renderer (the one egui_kittest already builds), Wayland and X11 through winit, both loaded at
-run time (dlopen): no C library is linked at build time. Heavy GUI dependencies stay in this crate; `eventfull_view`
+eframe with the wgpu renderer (the one egui_kittest already builds), Wayland and X11 through winit. Both are loaded at
+run time (dlopen): no C library is linked at build time.
+
+Heavy GUI dependencies stay in this crate; `eventfull_view`
 and `eventfull_timeline` do not depend on it.

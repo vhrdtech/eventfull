@@ -1,9 +1,15 @@
 # eventfull_benchmarks
 
-Benchmarks of event time representations: candidate codecs for the start ticks of a sealed chunk (raw i64,
-fixed-width offsets, frame of reference, linear frame of reference, delta and delta-of-delta bit-packing and
-varints, Elias-Fano), live append with a reorder window, bit layouts for SIMD decoding, and per-pixel rendering of a
-timeline row. Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
+Benchmarks of event time representations:
+
+- candidate codecs for the start ticks of a sealed chunk:
+  - raw i64, fixed-width offsets, frame of reference, linear frame of reference
+  - delta and delta-of-delta bit-packing and varints, Elias-Fano
+- live append with a reorder window
+- bit layouts for SIMD decoding
+- per-pixel rendering of a timeline row
+
+Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
 
 ## Running
 
@@ -24,11 +30,12 @@ RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks 
 
 ## SIMD decoding
 
-`simd` also times hand-written AVX-512 kernels (`src/simd_avx512.rs`: interleaved over 8 or 16 lanes, and
-horizontal with VBMI byte permutes) when the CPU has AVX-512F, BW, VBMI and VBMI2, and hand-written AVX2 kernels
-for the horizontal layout (`src/simd_avx2.rs`, pshufb byte gathers) when it has AVX2; elsewhere the scalar code runs.
-On aarch64 it times hand-written NEON kernels (`src/simd_neon.rs`: horizontal with tbl byte shuffles, interleaved
-over 8 lanes) instead.
+`simd` also times these hand-written kernels; elsewhere the scalar code runs:
+
+- AVX-512 kernels (`src/simd_avx512.rs`: interleaved over 8 or 16 lanes, and horizontal with VBMI byte permutes) when the
+  CPU has AVX-512F, BW, VBMI and VBMI2.
+- AVX2 kernels for the horizontal layout (`src/simd_avx2.rs`, pshufb byte gathers) when the CPU has AVX2.
+- On aarch64, NEON kernels instead (`src/simd_neon.rs`: horizontal with tbl byte shuffles, interleaved over 8 lanes).
 
 ## Codec checks
 
@@ -37,11 +44,17 @@ same checks on small workloads.
 
 ## Blocking pushes
 
-`blocking SCRATCH` times every push of an event and of a series batch alone, 10 M a case (`N=` sets it), and
-prints the 50th to 99.99th percentile, the longest and the time spent in pushes over 10 us, so the seals, syncs and
-piece cuts inside some pushes show; then a reader's snapshot and reads beside a writer, the time from a push to a
-waiting reader's wake, and what a push pays per subscriber. A baseline of timed calls that do nothing shows the
-machine's own preemption. The scratch folder decides what a sync costs (tmpfs: nothing).
+`blocking SCRATCH` times every push of an event and of a series batch alone, 10 M a case (`N=` sets it). It prints the
+50th to 99.99th percentile, the longest and the time spent in pushes over 10 us.
+
+The seals, syncs and piece cuts inside some pushes show in those figures. Then it times:
+
+- a reader's snapshot and reads beside a writer
+- the time from a push to a waiting reader's wake
+- what a push pays per subscriber
+
+A baseline of timed calls that do nothing shows the machine's own preemption. The scratch folder decides what a sync
+costs (tmpfs: nothing).
 
 ## Series ingest
 
@@ -49,8 +62,8 @@ machine's own preemption. The scratch folder decides what a sync costs (tmpfs: n
 codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the
 level-0 summary nodes of complex i16 against ww_tape's `SeriesSummaries::push` on the same data.
 
-Measured on build-1 (AMD Genoa VM, load 1.4 to 4.4, 16 Nov 2026), complex i16 raw with every summary, on ww_tape's
-single-pass summary kernels (wire_weaver STD-133, cd108b96b):
+Measured on build-1 (AMD Genoa VM, load 1.4 to 4.4, 16 Nov 2026). The case is complex i16 raw with every summary, on
+ww_tape's single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 
 | Into | Ingest | Plain writes of random bytes | `dd` of zeros |
 |---|---|---|---|
@@ -58,20 +71,26 @@ single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 | btrfs `compress=zstd:1` on a shared virtio disk | 156 to 436 MB/s | 102 to 426 MB/s | 807 MB/s |
 
 On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant
-bytes almost for free, so `dd` of zeros is no measure of it; the plain-write rows use random bytes for that reason.
-With one piece and no sync until the finish, the pushes take 2.1 s for 2 GiB and the final sync takes 10 s.
+bytes almost for free, so `dd` of zeros is no measure of it.
+
+The plain-write rows use random bytes for that reason. With one piece and no sync until the finish, the pushes take
+2.1 s for 2 GiB and the final sync takes 10 s.
 
 ## Event row
 
 `event-row [EVENTS]` times the event row's layout (eventfull_view, frame 2's glyphs) on a 2000 point row of a busy
-CAN bus, 120 M frames by default, against a budget of 2 ms. Windows hold 1, 10, 100, 500, 2000, 5000 and 50 000
-frames a point, so every regime of the store's segments is timed: single items, merged items, leaf blocks read from
-their chunks, and summaries. The run is written in a temporary folder: give `TMPDIR` a folder on disk, never
-`/tmp` (about 200 s to write).
+CAN bus, against a budget of 2 ms. The default is 120 M frames.
 
-Warm frames lay out again on a reader that has read the window; cold ones are the first frame on a new reader
-(`EventsRun::reopen`), the median of 5 readers a window. Measured on build-1 at load 4 to 7, 19 Nov 2026, store
-0.12.30, median ms of the store's segments alone and of the row (horizontal histogram):
+Windows hold 1, 10, 100, 500, 2000, 5000 and 50 000 frames a point. Every regime of the store's segments is timed that
+way: single items, merged items, leaf blocks read from their chunks, and summaries.
+
+The run is written in a temporary folder: give `TMPDIR` a folder on disk, never `/tmp` (about 200 s to write).
+
+Warm frames lay out again on a reader that has read the window. Cold ones are the first frame on a new reader
+(`EventsRun::reopen`), the median of 5 readers a window.
+
+Measured on build-1 at load 4 to 7, 19 Nov 2026, store 0.12.30. The numbers are median ms of the store's segments alone
+and of the row (horizontal histogram):
 
 | Items a point | Window | Store, warm | Row, warm | Row, cold |
 |---|---|---|---|---|
@@ -83,22 +102,27 @@ Warm frames lay out again on a reader that has read the window; cold ones are th
 | 5000 | 5304 s | 0.31 | 0.55 | 0.75 |
 | 50 000 | 53 045 s | 0.40 | 0.64 | 1.20 |
 
-The row adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget; cold, between a leaf
-block a point and single items, the store parses every chunk of the window (TL-65).
+The row adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget.
+
+Cold, between a leaf block a point and single items, the store parses every chunk of the window (TL-65).
 
 ## Ruler
 
-`ruler` times the time ruler's layout (eventfull_view, frame 12) per frame: each style in both orientations at the
-five zooms of frame 12 on a 2000 point ruler, and a true-time window over 100 000 idle and data stretches, against a
-budget of 0.2 ms.
+`ruler` times the time ruler's layout (eventfull_view, frame 12) per frame, against a budget of 0.2 ms. The cases are:
+
+- each style in both orientations at the five zooms of frame 12 on a 2000 point ruler
+- a true-time window over 100 000 idle and data stretches
 
 ## Series row
 
-`series-row SCRATCH [HOURS]` times the series row's layout (eventfull_view, frame 4) on a 2000 point row over frame
-4's phase currents: three `i16` channels at 48 kHz, 10 h by default. It writes the run into a new folder inside
-SCRATCH, about 1.2 GB an hour (12 GB for 10 h), and deletes it when done; give a folder on disk, never `/tmp`.
-Windows: the whole run, then zooms by 100, overlay and lanes in both orientations, against a budget of 3 ms, with
-the store's read of the same nodes or samples alone beside them.
+`series-row SCRATCH [HOURS]` times the series row's layout (eventfull_view, frame 4) on a 2000 point row over frame 4's
+phase currents. These are three `i16` channels at 48 kHz, 10 h by default.
+
+It writes the run into a new folder inside SCRATCH, deleted when done (about 1.2 GB an hour, 12 GB for 10 h).
+Give a folder on disk, never `/tmp`.
+
+Windows: the whole run, then zooms by 100, overlay and lanes in both orientations, against a budget of 3 ms. The store's
+read of the same nodes or samples alone is timed beside them.
 
 Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and of the store alone:
 
@@ -110,18 +134,26 @@ Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and 
 | 10 h | 36 ms | 1 730 samples | 0.16 | 0.11 |
 | 10 h | 0.36 ms | 19 samples | 0.12 | 0.12 |
 
-Zoomed out the row reads the store's columns (`series_columns`); writing the 10 h run took 11 min. The store column
-is its `series_columns` read alone. In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008
-nodes): 3.7 to 3.9 ms of the row and 4.8 ms of `series_summaries` alone before P2555#19nov-0757, 0.70 ms of the row
-and 0.36 ms of the store after it (build-1, load 7). A case over budget fails the run.
+Zoomed out the row reads the store's columns (`series_columns`); writing the 10 h run took 11 min. The store column is
+its `series_columns` read alone.
+
+In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008 nodes).
+
+Before P2555#19nov-0757 it took 3.7 to 3.9 ms of the row and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
+row and 0.36 ms of the store (build-1, load 7).
+
+A case over budget fails the run.
 
 ## Series sweep
 
-`series-sweep SCRATCH [HOURS]` times the store's `series_columns` alone over every octave of window, from 1 sample to
-the whole run (1 h of frame 4's phase currents unless `HOURS` says), 2000 columns, warm (reader kept) and cold (a reader
-that read nothing yet), with the nodes folded and summary blocks under them; windows no level holds a column of time
-the samples read instead. `SWEEP_K` times one octave, `SWEEP_REPEAT` that many times over, for a profile. On build-1,
-20 Nov 2026, load 7, median ms:
+`series-sweep SCRATCH [HOURS]` times the store's `series_columns` alone over every octave of window, from 1 sample to the
+whole run. The run is 1 h of frame 4's phase currents unless `HOURS` says.
+
+It uses 2000 columns, warm (reader kept) and cold (a reader that read nothing yet), with the nodes folded and summary
+blocks under them. Windows no level holds a column of time the samples read instead.
+
+`SWEEP_K` times one octave, `SWEEP_REPEAT` that many times over, for a profile. On build-1, 20 Nov 2026, load 7, median
+ms:
 
 | Window | Read | Nodes folded / blocks | Warm | Cold |
 |---|---|---|---|---|
@@ -131,24 +163,36 @@ the samples read instead. `SWEEP_K` times one octave, `SWEEP_REPEAT` that many t
 | 2^24 | level 1 | 2 050 / 2 050 | 0.29 | 7.3 |
 | whole run | level 2 | 2 642 / 1 324 | 0.22 | 5.2 |
 
-Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one: warm 2.2 to 2.3 ms at 2^20 and 2^24 (16 392
-nodes), cold 15 to 17 ms. A cold read decodes every node of the 2 KB summary blocks under the window once, about
-2.5 µs a block: its cost follows the blocks, not the columns.
+Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one. That took warm 2.2 to 2.3 ms at 2^20 and 2^24
+(16 392 nodes), cold 15 to 17 ms.
+
+A cold read decodes every node of the 2 KB summary blocks under the window once, about 2.5 µs a block. Its cost follows
+the blocks, not the columns.
 
 ## GPU rows
 
-`gpu-rows [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 rows of each kind headless into one
-offscreen target through egui's wgpu renderer, two ways: the painters' egui shapes (`Egui`) and wgpu directly in an
-egui paint callback (`Direct`,
-`src/gpu_rows/`: envelope columns as (along, min, max, mean) instances mapped in the shader, event glyphs as
-rect, segment, diamond and hatch instances with their antialiasing in `rows.wgsl`; texts stay with egui). Series rows
-are frame 4's phase currents zoomed out (about 10 500 columns a row), event rows frame 2's glyph board and zooms.
-A line per case: CPU time of egui's frame with the painters, of the instances alone, of tessellation, of
-upload and encoding, GPU time of the render pass from timestamps, the frame until the GPU finished, bytes written to
-the GPU and draw calls; then how far the direct path's picture is from egui's. `--software` takes a CPU adapter (lavapipe,
-or llvmpipe through GL with `LIBGL_ALWAYS_SOFTWARE=1`), `--any` the tests' pick. On a Radeon 890M (RADV), 19 Nov
-2026, median ms of a frame, before TL-67 and TL-71; the mesh column was egui with each envelope's columns as one
-mesh, which the series painter now is (TL-71):
+`gpu-rows [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 rows of each kind headless into one offscreen
+target through egui's wgpu renderer. It draws them two ways:
+
+- the painters' egui shapes (`Egui`)
+- wgpu directly in an egui paint callback (`Direct`, `src/gpu_rows/`), with:
+  - envelope columns as (along, min, max, mean) instances mapped in the shader
+  - event glyphs as rect, segment, diamond and hatch instances with their antialiasing in `rows.wgsl`
+  - texts staying with egui
+
+Series rows are frame 4's phase currents zoomed out (about 10 500 columns a row), event rows frame 2's glyph board and
+zooms.
+
+A line per case:
+
+- CPU time of egui's frame with the painters, of the instances alone, of tessellation, of upload and encoding
+- GPU time of the render pass from timestamps, the frame until the GPU finished, bytes written to the GPU and draw calls
+- how far the direct path's picture is from egui's
+
+`--software` takes a CPU adapter (lavapipe, or llvmpipe through GL with `LIBGL_ALWAYS_SOFTWARE=1`), `--any` the tests' pick.
+
+On a Radeon 890M (RADV), 19 Nov 2026, median ms of a frame, before TL-67 and TL-71. The mesh column was egui with each
+envelope's columns as one mesh, which the series painter now is (TL-71):
 
 | Rows | Series egui | Series mesh | Series direct | Events egui | Events direct |
 |---|---|---|---|---|---|
@@ -156,19 +200,33 @@ mesh, which the series painter now is (TL-71):
 | 10 | 50 | 16 | 1.3 | 0.72 | 0.40 |
 | 100 | 478 | 129 | 13 | 6.9 | 2.9 |
 
-On llvmpipe the same frames take 18, 13 and 7.3 ms for one series row, 1583, 933 and 496 ms for 100. The tests
-(`gpu_rows::tests`) draw both paths and hold them together: a mean channel difference of at most 1 of 255 and at
-most 1 % of pixels more than 24 apart for series rows, 0.1 and 0.5 % for event rows; the differences are
-antialiasing of joins, rounded corners and diamond tips.
+On llvmpipe the same frames take 18, 13 and 7.3 ms for one series row, 1583, 933 and 496 ms for 100 rows.
+
+The tests (`gpu_rows::tests`) draw both paths and hold them together:
+
+- a mean channel difference of at most 1 of 255 and at most 1 % of pixels more than 24 apart for series rows
+- 0.1 and 0.5 % for event rows
+
+The differences are antialiasing of joins, rounded corners and diamond tips.
 
 ## Dense event scenes
 
-Dense event scenes come at the end, with a third path for them: 10, 50 and 200 lanes of about 1000 egui shapes a
-lane, and 50 lanes of about 200. The layout merges marks a few points apart, so a 2000 point lane holds at most
-about 210 marks; the scenes count shapes instead. The 1000 shape lanes are windows of a busy CAN bus (bursts of 12
-frames every 2 ms) drawn as histogram and hatched groups: 50 marks and 925 shapes a lane, 59 % rects (histogram
-bars), 39 % line segments (hatch lines), 2 % texts. A block or solid glyph lane caps at about 210 to 400 shapes, so
-those windows give way to the histogram. The 200 shape lanes are single-frame span bars with rounded corners.
+Dense event scenes come at the end, with a third path for them:
+
+- 10, 50 and 200 lanes of about 1000 egui shapes a lane
+- 50 lanes of about 200 shapes a lane
+
+The layout merges marks a few points apart, so a 2000 point lane holds at most about 210 marks. The scenes count shapes
+instead.
+
+The 1000 shape lanes are windows of a busy CAN bus (bursts of 12 frames every 2 ms) drawn as histogram and hatched groups:
+
+- 50 marks and 925 shapes a lane
+- 59 % rects (histogram bars), 39 % line segments (hatch lines), 2 % texts
+
+A block or solid glyph lane caps at about 210 to 400 shapes, so those windows give way to the histogram. The 200 shape
+lanes are single-frame span bars with rounded corners.
+
 `EguiMesh` puts each event lane's rect-like shapes into one mesh and leaves the rest to egui. Median wall ms of a
 frame:
 
@@ -179,6 +237,9 @@ frame:
 | 50 x 200 | 7.9 | 7.9 | 0.80 | 78 | 81 | 12 |
 | 200 x 1000 | 41 | 44 | 14 | 233 | 224 | 103 |
 
-A rounded span costs egui about 2.5 KB of vertices, the shader one instance. The direct path's span pictures
-differ from egui's in 3.2 % of pixels, a dozen at each rounded corner, so its test allows 4 %; the mesh keeps egui's
-corners (0.0024 %) and the event tolerance.
+A rounded span costs egui about 2.5 KB of vertices, the shader one instance.
+
+The direct path's span pictures differ from egui's in 3.2 % of pixels, a dozen at each rounded corner. Its test therefore
+allows 4 % of pixels.
+
+The mesh keeps egui's corners (0.0024 %) and the event tolerance.
