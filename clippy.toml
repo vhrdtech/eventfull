@@ -1,0 +1,5 @@
+# Clippy settings the spirit_level tiers expect (spl tier-clippy-set)
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+cognitive-complexity-threshold = 15
+max-fn-params-bools = 1
