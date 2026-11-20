@@ -77,7 +77,7 @@ fn the_overlay_changes_no_read_count_of_the_row() {
         assert_eq!(r0, bare, "the overlay changes nothing drawn");
         assert_eq!(cold_off.pieces, cold_on.pieces, "{start}: {cold_off:?} {cold_on:?}");
         assert_eq!((cold_off.parses, cold_off.bytes_read), (cold_on.parses, cold_on.bytes_read), "{start}");
-        assert!(!o1.texts.is_empty());
+        assert_ne!(o1.texts, [] as [std::string::String; 0]);
         let (_, _, warm_off) = frame(&off_reads, run, &a, OverlaySettings::default());
         let (_, _, warm_on) = frame(&with_reads, run, &a, on);
         assert_eq!(warm_off, warm_on, "{start}: warm");
@@ -152,7 +152,7 @@ fn over_many_frames_the_overlay_reads_nothing() {
         let o = overlay::events(&reads, &r, (&a, run.clock()), on, RowCost::default());
         assert_eq!(reads.counters(), before, "{start} {span}: the overlay read");
         assert_eq!(reads.explain(ticks(run, &a)), reads.explain(ticks(run, &a)), "{start} {span}");
-        assert!(!o.texts.is_empty());
+        assert_ne!(o.texts, [] as [std::string::String; 0]);
     }
 }
 

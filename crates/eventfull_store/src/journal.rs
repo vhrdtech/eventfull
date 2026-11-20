@@ -660,7 +660,7 @@ mod tests {
         s.apply(1, stamp(1, 1, 0), set(5, &[1]));
         s.apply(1, stamp(3, 1, 1), set(5, &[]));
         s.apply(2, stamp(2, 2, 0), set(5, &[2]));
-        assert!(s.layers(TrackId(5)).is_empty());
+        assert_eq!(s.layers(TrackId(5)), []);
         assert_eq!(s.named_by(id(2)), None, "the older entry read later loses");
         assert!(s.pointers().is_empty());
     }

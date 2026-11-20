@@ -294,7 +294,7 @@ fn a_snapshot_reads_the_journal_and_leaves_out_what_is_gone() {
     // the folder removed behind the store's back
     std::fs::remove_dir_all(root.path().join(eventfull_store::layout::run_dir_name(&a))).expect("remove");
     let snap = store.snapshot().expect("snapshot");
-    assert!(snap.layers(track_id()).is_empty());
+    assert_eq!(snap.layers(track_id()), []);
     assert!(snap.missing.contains(&a));
 }
 
@@ -318,7 +318,7 @@ fn the_journal_is_written_only_when_there_is_something_to_say() {
     let read = store.journal().expect("journal");
     let formats = read.sessions[&1].iter().filter(|e| matches!(e.kind, JournalKindOwned::Format { .. })).count();
     assert_eq!(formats, 2, "one format entry per run");
-    assert!(read.damage.is_empty());
+    assert_eq!(read.damage, [] as [(u64, u64); 0]);
 }
 
 #[test]

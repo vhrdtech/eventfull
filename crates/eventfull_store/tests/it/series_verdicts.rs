@@ -203,7 +203,7 @@ fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 7);
     let r = open(&done, ReadMode::Salvage);
-    assert!(summaries(&r, ChunkChecks::Overview).skipped.is_empty());
+    assert_eq!(summaries(&r, ChunkChecks::Overview).skipped, [] as [eventfull_store::Damage; 0]);
     let (first, bad) = rot(&done, 4, false);
     let s = summaries(&r, ChunkChecks::Strict);
     assert_eq!(s.skipped, vec![bad]);
@@ -510,7 +510,7 @@ fn an_overview_reads_no_chunk() {
             .expect("a series")
             .summaries(level, 0..SAMPLES as u64)
             .expect("summaries");
-        assert!(!s.nodes.is_empty());
+        assert_ne!(s.nodes, [] as [eventfull_store::SummaryNode; 0]);
         assert_eq!(s.unread as usize, refs.len());
     }
     assert_eq!(reads.load(Ordering::Relaxed), 0, "chunk reads made by an overview");

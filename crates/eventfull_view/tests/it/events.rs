@@ -353,7 +353,7 @@ fn group_glyph_settings() {
             assert_eq!(g.bins.len(), 10, "20 px wide, a bar per 2 px");
             assert!(g.bins.iter().all(|b| *b >= events::LEVEL_MIN && *b <= 1.0), "{:?}", g.bins);
         } else {
-            assert!(g.bins.is_empty());
+            assert_eq!(g.bins, [] as [f64; 0]);
         }
         let (narrow, g) = groups.get(1).copied().expect("the narrow group");
         assert_eq!((narrow.count, g.shape), (5, GroupShape::Solid));

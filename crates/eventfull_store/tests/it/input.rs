@@ -156,7 +156,7 @@ fn a_run_without_lineage_says_its_reads_are_unknown() {
     assert_eq!(drain(&mut input, 3).len(), 20, "window 0: every item is final at once");
     drop(input);
     let done = w.finish().expect("finish");
-    assert!(checkpoints(&done.dir).is_empty());
+    assert_eq!(checkpoints(&done.dir), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
     assert!(matches!(lineage(&done.dir), RunLineage::NotKept(off) if off.run == src.dir().id() && off.track == track_id()));
     let root2 = tempfile::tempdir().expect("scratch");
     let mut quiet = consumer(root2.path(), Some(LineageOptions::deterministic()));
@@ -557,7 +557,7 @@ fn a_run_with_inputs_writes_the_same_bytes_again() {
         o.cut.chunks = 3;
         let (mut w, mut src) = read_and_write(root.path(), o, 6, 8);
         let done = w.finish().expect("finish");
-        assert!(!checkpoints(&done.dir).is_empty());
+        assert_ne!(checkpoints(&done.dir), [] as [(i64, eventfull_core::InputCheckpoint); 0]);
         runs.push(crate::determinism::files(done.dir.path()));
         src.seal_all().expect("seal");
         drop(root);

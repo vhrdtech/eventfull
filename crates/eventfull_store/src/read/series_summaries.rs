@@ -839,6 +839,6 @@ mod tests {
         assert_eq!(uncovered(all, &[node(0, 16), node(32, 16)]), vec![16..32, 48..100]);
         // nodes reaching past a gap cover only the gap
         assert_eq!(uncovered(&[10..20, 40..50], &[node(0, 16), node(48, 16)]), vec![16..20, 40..48]);
-        assert!(uncovered(std::slice::from_ref(&(0..64)), &[node(0, 64)]).is_empty());
+        assert_eq!(uncovered(std::slice::from_ref(&(0..64)), &[node(0, 64)]), []);
     }
 }

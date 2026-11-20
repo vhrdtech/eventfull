@@ -31,7 +31,7 @@ fn the_same_input_writes_the_same_bytes() {
     assert_eq!(done_a.dir.id().nonce, 0);
     assert!(done_a.events.len() > 3, "several pieces");
     let (fa, fb) = (files(a.path()), files(b.path()));
-    assert!(!fa.is_empty());
+    assert_ne!(fa, [] as [(std::string::String, std::vec::Vec<u8>); 0]);
     assert_eq!(fa.len(), fb.len());
     for ((na, ba), (nb, bb)) in fa.iter().zip(&fb) {
         assert_eq!(na, nb);
@@ -99,6 +99,6 @@ fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
 fn handles_taking_turns_on_threads_write_the_same_bytes() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let (fa, fb) = (write_in_turns(a.path()), write_in_turns(b.path()));
-    assert!(!fa.is_empty());
+    assert_ne!(fa, [] as [(std::string::String, std::vec::Vec<u8>); 0]);
     assert!(fa == fb, "the same calls in the same order give the same bytes");
 }

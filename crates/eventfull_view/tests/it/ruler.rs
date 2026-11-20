@@ -333,7 +333,7 @@ fn dates_read_day_month_year_by_default() {
         };
         let l = ruler::layout(&a, &inp, &fit(o));
         let w = walls(&l);
-        assert!(!w.is_empty());
+        assert_ne!(w, [] as [eventfull_view::ruler::RulerLabel; 0]);
         for x in w.iter().filter(|x| !x.edge) {
             let t = parse_wall(&dmy_to_iso(&l.prefix, &x.text), a.grid(), true);
             let at = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
@@ -562,16 +562,16 @@ fn idle_folds_or_gets_a_skip_pill() {
         "labels keep off the fold"
     );
     assert!(l.ticks.iter().all(|t| t.along <= f.along0 + 1e-6 || t.along >= f.along1 - 1e-6));
-    assert!(l.skips.is_empty());
+    assert_eq!(l.skips, [] as [eventfull_view::ruler::SkipPill; 0]);
 
     let true_time = TimeAxis::new(&clock, w, vp, &idle, IdleMode::TrueTime).expect("axis");
-    assert!(true_time.folds().is_empty());
+    assert_eq!(true_time.folds(), []);
     let l = ruler::layout(&true_time, &inp, &fit(Orientation::Horizontal));
     assert_eq!(l.skips.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["skip 34.7 s idle ›"]);
 
     // a short idle stretch does not fold
     let short = Spans::new([span(BASE + 10_000_000_000, BASE + 11_000_000_000)]);
-    assert!(TimeAxis::new(&clock, w, vp, &short, IdleMode::Folded).expect("axis").folds().is_empty());
+    assert_eq!(TimeAxis::new(&clock, w, vp, &short, IdleMode::Folded).expect("axis").folds(), []);
 }
 
 /// A fold names its whole idle stretch, also past the window; a stretch covering the window does not fold.
@@ -589,7 +589,7 @@ fn folds_keep_their_length_and_never_take_the_window() {
     assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["99.5 s"]);
     let all = Spans::new([span(BASE - 1_000_000_000, BASE + 2_000_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &all, IdleMode::Folded).expect("axis");
-    assert!(a.folds().is_empty());
+    assert_eq!(a.folds(), []);
     assert_eq!(a.pieces().len(), 1);
     assert!((a.s_per_px() - 1.0 / 978.0).abs() < 1e-12);
 }
@@ -672,7 +672,7 @@ fn a_device_clock_through_its_map() {
         assert!(c.labels.iter().all(|l| l.text.ends_with(" s")), "{:?}", c.labels);
     }
     let own = ruler::own_comb(&a, &host, &fit(Orientation::Horizontal));
-    assert!(!own.labels.is_empty());
+    assert_ne!(own.labels, [] as [eventfull_view::ruler::RulerLabel; 0]);
 }
 
 /// Over 100 000 random windows from 1 ns to a century, styles and orientations: every tick and label inside the

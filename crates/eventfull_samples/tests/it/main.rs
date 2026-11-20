@@ -49,7 +49,7 @@ fn frame4_phase_run_reads_back() {
     let run = eventfull_samples::series::frame4_phase_run(4).expect("a run");
     let chain = run.chain();
     let (timeline, damage) = chain.series_timeline(run.track()).expect("a timeline");
-    assert!(damage.is_empty());
+    assert_eq!(damage, [] as [eventfull_store::read::Damage; 0]);
     let gaps = (0..timeline.stretches().len()).filter(|i| timeline.gap_before(*i)).count();
     assert_eq!(gaps, 1, "one restart");
     let n = 513_600 + 388_800;

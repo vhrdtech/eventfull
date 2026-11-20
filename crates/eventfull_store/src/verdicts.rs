@@ -730,9 +730,9 @@ mod tests {
         let t = table.track(run(1), TrackId(2));
         assert_eq!((t.cell(0).get(), t.cell(10).get()), (Verdict::Intact, Verdict::Damaged), "both outlive the readers");
         assert_eq!(table.run(run(1)).len(), 2);
-        assert!(table.run(run(2)).is_empty());
+        assert_eq!(table.run(run(2)), []);
         table.forget(run(1));
-        assert!(table.run(run(1)).is_empty());
+        assert_eq!(table.run(run(1)), []);
         assert_eq!(table.track(run(1), TrackId(2)).cell(10).get(), Verdict::Unverified, "a forgotten run starts over");
     }
 

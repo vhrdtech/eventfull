@@ -43,7 +43,7 @@ fn a_flipped_bit_in_a_payload_costs_only_its_chunk() {
     let items = r.items(id, None).expect("items").items;
     assert_eq!(items.len(), w.items.len(), "every item still there");
     let suspect: Vec<_> = items.iter().filter(|it| it.suspect).collect();
-    assert!(!suspect.is_empty());
+    assert_ne!(suspect, [] as [&eventfull_store::EventItem; 0]);
     assert!(suspect.iter().all(|it| it.ordinal >= hit.first_item && it.ordinal < hit.first_item + hit.count));
     for (got, want) in items.iter().zip(&w.items).filter(|(g, _)| !g.suspect) {
         assert_eq!(got, want);

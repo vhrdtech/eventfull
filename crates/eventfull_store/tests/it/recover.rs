@@ -150,7 +150,7 @@ fn a_run_killed_at_every_block_boundary_recovers_what_a_reader_took() {
             let recovered = RunWriter::recover(scratch.path(), dir.id(), &o);
             if !described {
                 // cut inside the first describe set: no run record to finish the run with, and nothing to lose
-                assert!(before.is_empty());
+                assert_eq!(before, [] as [eventfull_store::EventItem; 0]);
                 assert!(matches!(recovered, Err(StoreError::Runs(RunRefused::Unreadable { .. }))), "{recovered:?}");
                 continue;
             }

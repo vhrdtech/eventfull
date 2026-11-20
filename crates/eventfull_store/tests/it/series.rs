@@ -438,7 +438,7 @@ fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     // what a crash right after the events folder was made leaves
     std::fs::create_dir(done.dir.events()).expect("an empty events chain");
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
-    assert!(r.events.pieces().is_empty());
+    assert_eq!(r.events.pieces(), []);
     assert_eq!(r.events.finish_state(), None);
     assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
     assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
@@ -465,7 +465,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     let done = w.finish().expect("finish");
 
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
-    assert!(r.missing.is_empty());
+    assert_eq!(r.missing, [] as [eventfull_core::ChainRef; 0]);
     // the manifest is ordered by chain, series chains by track id
     let mut chains = vec![ChainRef::Events, ChainRef::Series(id(&v)), ChainRef::Series(id(&late))];
     chains.sort();

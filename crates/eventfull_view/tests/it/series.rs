@@ -129,7 +129,7 @@ fn frame4_zoomed_out_h() {
     let a = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
     let r = row(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
     assert!(r.level.is_some(), "zoomed out reads summaries");
-    assert!(r.traces.is_empty());
+    assert_eq!(r.traces, [] as [eventfull_view::series::Trace; 0]);
     assert_eq!(tick_texts(&r), [["12 A", "0", "\u{2212}12"]]);
     assert_eq!(r.cuts.len(), 1);
     let cut = r.cuts.first().expect("the restart");
@@ -596,7 +596,7 @@ fn a_growing_track_widens_its_range_where_it_grew() {
 fn a_fixed_range_marks_samples_past_it() {
     let (run, track, widened) = grown(RangeRule::Fixed);
     assert!(!widened);
-    assert!(track.widened().is_empty());
+    assert_eq!(track.widened(), []);
     let p = (run, track);
     let out = row(&p, &axis(p.0.clock(), 0.0, 20.0, 200.0), Orientation::Horizontal, Channels::Auto, "V");
     assert!(out.level.is_some());
