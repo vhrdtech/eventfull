@@ -116,15 +116,26 @@ impl Acc {
         *self.off.get_mut(off as usize).expect("an index of Off") += n;
     }
 
-    /// The samples of kind `off` folded in: none, a count, or some not counted.
-    fn marked(&self, off: Off) -> Option<Option<u64>> {
-        let (n, unsure) = (self.off.get(off as usize).copied()?, self.unsure.get(off as usize).copied()?);
+    /// The samples of kind `off` folded in.
+    fn marked(&self, off: Off) -> Marked {
+        let n = self.off.get(off as usize).copied().expect("an index of Off");
+        let unsure = self.unsure.get(off as usize).copied().expect("an index of Off");
         match (n, unsure) {
-            (_, true) => Some(None),
-            (0, false) => None,
-            (n, false) => Some(Some(n)),
+            (_, true) => Marked::Unsure,
+            (0, false) => Marked::None,
+            (n, false) => Marked::Count(n),
         }
     }
+}
+
+/// The samples of one kind folded into a column.
+enum Marked {
+    /// None of them.
+    None,
+    /// This many.
+    Count(u64),
+    /// Some, not counted.
+    Unsure,
 }
 
 /// Where a sample that is not a finite number is marked.
@@ -317,8 +328,10 @@ impl<'a> Columns<'a> {
                     runs.push(Vec::new());
                 }
                 for off in Off::ALL {
-                    if let Some(count) = a.marked(off) {
-                        mark(marks, (off, count), along, j);
+                    match a.marked(off) {
+                        Marked::None => {}
+                        Marked::Count(n) => mark(marks, (off, Some(n)), along, j),
+                        Marked::Unsure => mark(marks, (off, None), along, j),
                     }
                 }
             }
