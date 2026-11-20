@@ -9,6 +9,8 @@ also after a crash or damage.
 <root>/<run id>/<track id>/00000000.wwt one high-rate series track
 ```
 
+## Writing
+
 - `RunWriter` writes a run: clocks and maps from `eventfull_time`, tracks as ww_tape `TrackDef`s, the run
   record as a typed describe item, items sealed into chunk blocks with their item trees, pieces cut by size or
   chunk count, and a finish block (complete or aborted, with the reason as a typed item). Between piece heads a
@@ -20,6 +22,9 @@ also after a crash or damage.
   integers for fixed point, in ww_tape's sample codecs, each chunk's head carrying its time grid and scale, and
   summaries per piece. A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks,
   `SeriesChain::Own`) gets an aligned chain of its own; the others share the events chain.
+
+## Reading
+
 - `ChainReader` reads a chain: pieces found by their tails or checkpoints, ordered and checked as a chain (whole,
   head cut, open), a directory of every track's chunks, items by range, samples by index and their grids.
   `ReadMode::Salvage` reads on after damage and marks suspect items. `RunReader` opens every chain of a run.
