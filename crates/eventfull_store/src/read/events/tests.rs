@@ -706,9 +706,8 @@ fn reads_over_the_same_chunks_share_one_directory() {
 }
 
 /// A node takes the stretches the directory's level-0 nodes cover whole from them, reading a chunk only for items
-/// outside such nodes: from a chain (the item tree's nodes, which straddle chunks of 3000 items), unread chunks
-/// counted, or checked first with strict checks; and from a snapshot (the writer's nodes, split at each chunk's
-/// edges, its chunks unread until checked like any other) (CORE-79).
+/// outside such nodes: from a chain, the item tree's nodes straddle chunks of 3000 items, unread chunks are
+/// counted, or checked first with strict checks (CORE-79).
 #[test]
 fn a_node_reads_chunks_only_outside_whole_leaf_nodes() {
     let root = tempfile::tempdir().expect("scratch");
@@ -729,7 +728,15 @@ fn a_node_reads_chunks_only_outside_whole_leaf_nodes() {
     for range in [0..1, 2047..2049, 0..8192, 3000..6000, 1..8191, 4095..4097] {
         assert_eq!(r.event_reads(id).expect("reads").node(range.clone()).expect("node"), Some(naive_node(range)));
     }
+}
 
+/// From a snapshot, a node takes the writer's nodes, split at each chunk's edges, whole; its chunks are unread
+/// until checked like any other (CORE-79).
+#[test]
+fn a_snapshot_node_reads_chunks_only_outside_whole_leaf_nodes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let r = run_with(root.path(), 3000, 4 * 2048);
+    let id = crate::describe::track_def_id(&def());
     let live_root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.chunk_items = 3000;
@@ -1248,73 +1255,78 @@ mod damage_rule {
         }
         match q {
             Query::Node(r) => assert_eq!(answer(reads.node(r.clone())), expect_known(reads, r), "node {r:?}"),
-            // an overview reads only the range's chunks, zoomed in; it says damage exactly when a chunk of the range
-            // is known damaged, and cuts finer a block over a chunk a read found bad
-            Query::Segments(r, w) if reads.checks == ChunkChecks::Overview => {
-                let want = segments(clean, r, *w).expect("clean");
-                let under: Vec<usize> = want.iter().flat_map(|s| reads.chunks_in(&s.ordinals())).collect();
-                let range_chunks = chunks_of(reads, r);
-                // no chunk outside the range is read: those unchecked stay unchecked
-                let unchecked: Vec<usize> = (0..reads.dir.len())
-                    .filter(|ci| !range_chunks.contains(ci) && reads.dir.verdict(*ci) == Verdict::Unverified)
-                    .collect();
-                let got = segments(reads, r, *w);
-                let read: Vec<&usize> = unchecked.iter().filter(|ci| reads.dir.verdict(**ci) != Verdict::Unverified).collect();
-                assert!(read.is_empty(), "segments {r:?} at {w}: chunks {read:?} read outside {range_chunks:?}");
-                let known = range_chunks.clone().find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
-                // a block over a chunk a read found bad is cut finer
-                let found_bad = |ci: &usize| reads.dir.verdict(*ci).is_bad();
-                match (got, known) {
-                    (Ok(got), None) if under.iter().any(found_bad) => {
-                        for g in &got {
-                            let o = g.ordinals();
-                            assert!(
-                                want.iter().any(|s| s.ordinals().start <= o.start && o.end <= s.ordinals().end),
-                                "{g:?} inside {want:?}"
-                            );
-                        }
-                        for o in r.clone() {
-                            assert_eq!(got.iter().filter(|s| s.ordinals().contains(&o)).count(), 1, "item {o} once in {got:?}");
-                        }
-                    }
-                    (Ok(got), None) => assert_eq!(got, want, "segments {r:?} at {w}"),
-                    (Err(d), Some(_)) => assert!(
-                        (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
-                            && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
-                        "segments {r:?} at {w}: {d:?} not known damaged"
-                    ),
-                    (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
+            Query::Segments(r, w) if reads.checks == ChunkChecks::Overview => ask_overview_segments(reads, clean, r, *w),
+            Query::Segments(r, w) => ask_segments(reads, clean, (r, *w), hurt, mode),
+        }
+    }
+
+    /// The segments of `r` at window `w` in an overview: it reads only the range's chunks, zoomed in; it says damage
+    /// exactly when a chunk of the range is known damaged, and cuts finer a block over a chunk a read found bad.
+    fn ask_overview_segments(reads: &EventReads<'_>, clean: &EventReads<'_>, r: &Range<u64>, w: u64) {
+        let want = segments(clean, r, w).expect("clean");
+        let under: Vec<usize> = want.iter().flat_map(|s| reads.chunks_in(&s.ordinals())).collect();
+        let range_chunks = chunks_of(reads, r);
+        // no chunk outside the range is read: those unchecked stay unchecked
+        let unchecked: Vec<usize> = (0..reads.dir.len())
+            .filter(|ci| !range_chunks.contains(ci) && reads.dir.verdict(*ci) == Verdict::Unverified)
+            .collect();
+        let got = segments(reads, r, w);
+        let read: Vec<&usize> = unchecked.iter().filter(|ci| reads.dir.verdict(**ci) != Verdict::Unverified).collect();
+        assert!(read.is_empty(), "segments {r:?} at {w}: chunks {read:?} read outside {range_chunks:?}");
+        let known = range_chunks.clone().find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
+        // a block over a chunk a read found bad is cut finer
+        let found_bad = |ci: &usize| reads.dir.verdict(*ci).is_bad();
+        match (got, known) {
+            (Ok(got), None) if under.iter().any(found_bad) => {
+                for g in &got {
+                    let o = g.ordinals();
+                    assert!(
+                        want.iter().any(|s| s.ordinals().start <= o.start && o.end <= s.ordinals().end),
+                        "{g:?} inside {want:?}"
+                    );
                 }
-                // after a count, which reads the chunks at the range's ends, both say damage or neither
-                let count = reads.count(ticks(r)).is_err();
-                assert_eq!(segments(reads, r, *w).is_err(), count, "segments {r:?} at {w} and the count");
-            }
-            Query::Segments(r, w) => {
-                let got = segments(reads, r, *w);
-                // segments are damaged exactly when the count of their range is, read after them
-                assert_eq!(got.is_err(), reads.count(ticks(r)).is_err(), "segments {r:?} at {w}: {got:?}");
-                let known = chunks_of(reads, r).find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
-                match (got, known) {
-                    // an overview reads no chunk outside the range: a bad one there cuts nothing finer; strict
-                    // checks read the end leaf blocks, and a bad chunk there only cuts that end finer
-                    (Ok(got), None) => {
-                        let want = segments(clean, r, *w).expect("clean");
-                        let near = chunks_of(reads, &super::leaf_blocks(r)).any(|ci| bad(hurt, ci, mode));
-                        if reads.checks == ChunkChecks::Strict && near {
-                            assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}");
-                        } else {
-                            assert_eq!(got, want, "segments {r:?} at {w}");
-                        }
-                    }
-                    // a lower bound past the range may meet a bad chunk first: any chunk known damaged
-                    (Err(d), Some(_)) => assert!(
-                        (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
-                            && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
-                        "segments {r:?} at {w}: {d:?} not known damaged"
-                    ),
-                    (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
+                for o in r.clone() {
+                    assert_eq!(got.iter().filter(|s| s.ordinals().contains(&o)).count(), 1, "item {o} once in {got:?}");
                 }
             }
+            (Ok(got), None) => assert_eq!(got, want, "segments {r:?} at {w}"),
+            (Err(d), Some(_)) => assert!(
+                (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
+                    && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
+                "segments {r:?} at {w}: {d:?} not known damaged"
+            ),
+            (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
+        }
+        // after a count, which reads the chunks at the range's ends, both say damage or neither
+        let count = reads.count(ticks(r)).is_err();
+        assert_eq!(segments(reads, r, w).is_err(), count, "segments {r:?} at {w} and the count");
+    }
+
+    /// The segments of `r` at window `w` with strict checks or none: damaged exactly when the count of their range is.
+    fn ask_segments(reads: &EventReads<'_>, clean: &EventReads<'_>, (r, w): (&Range<u64>, u64), hurt: &[(usize, Hurt)], mode: ReadMode) {
+        let got = segments(reads, r, w);
+        // segments are damaged exactly when the count of their range is, read after them
+        assert_eq!(got.is_err(), reads.count(ticks(r)).is_err(), "segments {r:?} at {w}: {got:?}");
+        let known = chunks_of(reads, r).find(|ci| reads.dir.answer(*ci, reads.salvage) == Answer::Damage);
+        match (got, known) {
+            // an overview reads no chunk outside the range: a bad one there cuts nothing finer; strict
+            // checks read the end leaf blocks, and a bad chunk there only cuts that end finer
+            (Ok(got), None) => {
+                let want = segments(clean, r, w).expect("clean");
+                let near = chunks_of(reads, &super::leaf_blocks(r)).any(|ci| bad(hurt, ci, mode));
+                if reads.checks == ChunkChecks::Strict && near {
+                    assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}");
+                } else {
+                    assert_eq!(got, want, "segments {r:?} at {w}");
+                }
+            }
+            // a lower bound past the range may meet a bad chunk first: any chunk known damaged
+            (Err(d), Some(_)) => assert!(
+                (0..reads.dir.len()).any(|ci| reads.dir.entry(ci).is_some_and(|e| e.damage() == d)
+                    && reads.dir.answer(ci, reads.salvage) == Answer::Damage),
+                "segments {r:?} at {w}: {d:?} not known damaged"
+            ),
+            (got, known) => panic!("segments {r:?} at {w}: {got:?} with chunk {known:?} known damaged"),
         }
     }
 
