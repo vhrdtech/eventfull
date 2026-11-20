@@ -84,6 +84,67 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     assert!(done.events.iter().all(|p| p.path.is_none()), "pieces in memory have no file");
 }
 
+/// A bound below [MEMORY_BYTES_MIN] is refused; the minimum is taken.
+#[test]
+fn a_bound_below_the_least_is_refused() {
+    for bytes_max in [0, 7, MEMORY_BYTES_MIN - 1] {
+        let got = RunWriter::create_in_memory(&common::run_record(52), RunOptions::deterministic(), MemoryBound { bytes_max });
+        assert!(
+            matches!(got, Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: b })) if b == bytes_max),
+            "{bytes_max}: {:?}",
+            got.map(|_| ())
+        );
+    }
+    let bound = MemoryBound { bytes_max: MEMORY_BYTES_MIN };
+    RunWriter::create_in_memory(&common::run_record(53), RunOptions::deterministic(), bound).expect("the least bound");
+}
+
+/// The verdict cells of the chunks a drop let go go too, in the writer's table and in a reader's: each holds cells for
+/// the chunks held, however many were dropped.
+#[test]
+fn a_drop_lets_go_of_the_verdict_cells_of_its_chunks() {
+    let mut w = memory_run();
+    second(&mut w, 0);
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let ev = id(&events_track());
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let mut s = 1;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces < 40 {
+        assert!(s < 3000, "{s} seconds and fewer than 40 pieces dropped");
+        second(&mut w, s);
+        r.refresh().expect("refresh");
+        // a read gives the reader's chunks their cells, a zoomed-out series read its summary blocks theirs
+        r.event_reads(ev).expect("reads").count(all).expect("count");
+        let series = id(&ms_series(0));
+        let held = r
+            .chunks(series)
+            .first()
+            .map(|c| c.first_item)
+            .zip(r.chunks(series).last().map(|c| c.first_item + c.count));
+        if let Some((from, to)) = held {
+            for (level, _) in r.series_levels(series).expect("levels") {
+                r.series_summaries(series, level, from..to).expect("summaries");
+            }
+        }
+        s += 1;
+    }
+    let snapshot = w.live().snapshot();
+    let held: usize = snapshot.tracks.values().map(|t| t.sealed.len()).sum();
+    let pieces = w.memory_held().expect("in memory").expect("held");
+    assert!(pieces.dropped_pieces > 4 * pieces.pieces, "the run dropped most of its pieces: {pieces:?}");
+    assert!(
+        w.live().verdict_cells() <= held,
+        "the writer holds {} cells for {held} chunks",
+        w.live().verdict_cells()
+    );
+    let reader_held: usize = r.tracks().map(|(t, _)| r.chunks(t).len()).sum();
+    assert!(
+        r.verdict_cells() <= reader_held,
+        "the reader holds {} cells for {reader_held} chunks",
+        r.verdict_cells()
+    );
+}
+
 /// A reader of a run in memory, refreshed each second while the bound drops pieces, reads what a fresh open reads, in
 /// place: the pieces dropped leave its lists, the others keep their numbers.
 #[test]

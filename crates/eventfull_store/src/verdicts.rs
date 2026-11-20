@@ -389,6 +389,13 @@ impl VerdictTable {
         self.sums.stats()
     }
 
+    /// Chunks and summary blocks whose verdict cells the table holds, of every run and track: those of pieces a run
+    /// kept in memory dropped are let go ([TrackVerdicts::drop_below]).
+    pub fn cells_held(&self) -> usize {
+        let tracks: Vec<Arc<TrackVerdicts>> = self.lock().values().cloned().collect();
+        tracks.iter().map(|t| t.read().by_first.len()).sum()
+    }
+
     /// Bound that store to `bytes`, or to what a store of this root asked before if less.
     pub(crate) fn limit_group_sums(&self, bytes: usize) {
         self.sums.limit(bytes);

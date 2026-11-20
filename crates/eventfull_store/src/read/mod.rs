@@ -719,6 +719,11 @@ impl<P: PieceSources> ChainReader<P> {
         self.verdicts.group_sums()
     }
 
+    /// Chunks and summary blocks whose verdict cells this reader's table holds ([VerdictTable::cells_held]).
+    pub fn verdict_cells(&self) -> usize {
+        self.verdicts.cells_held()
+    }
+
     /// What the definitions and typed items of all pieces say.
     pub fn described(&self) -> &Described {
         &self.described

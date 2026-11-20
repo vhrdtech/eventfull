@@ -1524,6 +1524,11 @@ impl LiveRun {
         self.verdicts.group_sums()
     }
 
+    /// Chunks whose verdict cells its table holds ([VerdictTable::cells_held]).
+    pub fn verdict_cells(&self) -> usize {
+        self.verdicts.cells_held()
+    }
+
     /// `b` takes this run's late items from now on; the store this run is written in journals its start.
     pub(crate) fn set_backfill(&self, b: Arc<Self>) -> Result<(), StoreError> {
         if let Some(a) = self.notify.attached() {
