@@ -201,10 +201,8 @@ fn naive_overview(items: &Items, range: TickSpan, window: u64) -> Option<Vec<Seg
         .collect();
     if lo < hi {
         out.extend(blocks.iter().filter(|bl| bl.0 < hi && bl.1 > lo).map(|bl| make(*bl)));
-    } else {
-        if first.is_some() && key(lo).0 < lo && reaches(&key(lo)) {
-            out.push(make(key(lo)));
-        }
+    } else if first.is_some() && key(lo).0 < lo && reaches(&key(lo)) {
+        out.push(make(key(lo)));
     }
     Some(out)
 }

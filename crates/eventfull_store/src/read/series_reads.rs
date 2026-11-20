@@ -114,12 +114,10 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         if self.salvage {
             let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
             skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
-        } else {
-            if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
-                let e = self.dir.entry(ci).expect("ci names a chunk");
-                end = e.first_item.max(range.start);
-                stopped = Some(e.damage());
-            }
+        } else if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
+            let e = self.dir.entry(ci).expect("ci names a chunk");
+            end = e.first_item.max(range.start);
+            stopped = Some(e.damage());
         }
         let any_bad = self.dir.verdicts().any_bad();
         // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
