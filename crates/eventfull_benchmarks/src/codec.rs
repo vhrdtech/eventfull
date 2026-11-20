@@ -88,9 +88,9 @@ impl Codec for Fixed {
         let base = v[0];
         let max = (v[v.len() - 1] - base) as u64;
         let it = v.iter().map(|&x| (x - base) as u64);
-        let offs = if max <= u16::MAX as u64 {
+        let offs = if u16::try_from(max).is_ok() {
             Offs::U16(it.map(|x| x as u16).collect())
-        } else if max <= u32::MAX as u64 {
+        } else if u32::try_from(max).is_ok() {
             Offs::U32(it.map(|x| x as u32).collect())
         } else {
             Offs::U64(it.collect())
