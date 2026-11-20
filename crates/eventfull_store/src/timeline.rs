@@ -507,11 +507,11 @@ impl Timeline {
     ///
     /// When another thread panicked while holding the built tracks (a poisoned lock).
     pub fn track(&self, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
-        if let Some(t) = self.built.held().get(&track) {
+        if let Some(t) = self.built.held("no panic holds the built tracks").get(&track) {
             return Ok(Arc::clone(t));
         }
         let t = Arc::new(self.build(track, self.layers(track))?);
-        let mut built = self.built.held();
+        let mut built = self.built.held("no panic holds the built tracks");
         Ok(Arc::clone(built.entry(track).or_insert(t)))
     }
 
@@ -738,11 +738,11 @@ impl Timeline {
 
     /// Run `id`'s files opened, as this timeline first opened them ([Inner::run_index]).
     fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        if let Some(i) = self.opened.held().get(&id) {
+        if let Some(i) = self.opened.held("no panic holds the opened runs").get(&id) {
             return Ok(Arc::clone(i));
         }
         let index = self.inner.run_index(id)?;
-        let mut opened = self.opened.held();
+        let mut opened = self.opened.held("no panic holds the opened runs");
         Ok(Arc::clone(opened.entry(id).or_insert(index)))
     }
 }

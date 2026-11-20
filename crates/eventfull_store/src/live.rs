@@ -614,7 +614,7 @@ pub(crate) struct LogAt<'a> {
 impl LogAt<'_> {
     /// The waiting records; a leaf lock: nothing else is locked while it is held.
     pub fn lock(&self) -> MutexGuard<'_, LogWriter> {
-        self.log.held()
+        self.log.held("a writer that panicked holding the live log leaves it in no state to trust")
     }
 }
 
@@ -679,7 +679,7 @@ impl LiveTrack {
     }
 
     fn lock(&self) -> MutexGuard<'_, TrackState> {
-        self.state.held()
+        self.state.held("a writer that panicked holding a track leaves it in no state to trust")
     }
 
     /// Insert an item into the open chunk with its relation values (one per relation whose items carry values), after
@@ -1281,7 +1281,7 @@ impl LiveRun {
             state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
             notify: Arc::clone(&self.notify),
         });
-        self.tracks.held().insert(id, Arc::clone(&t));
+        self.tracks.held("no panic holds the track map").insert(id, Arc::clone(&t));
         self.notify.raise();
         t
     }
@@ -1298,7 +1298,7 @@ impl LiveRun {
             b.attach(a.clone());
         }
         let id = b.run;
-        *self.backfill.held() = Some(b);
+        *self.backfill.held("no panic holds the backfill") = Some(b);
         self.notify.raise();
         if let Some(a) = self.notify.attached() {
             a.registry.run_ready(id);
@@ -1308,7 +1308,7 @@ impl LiveRun {
 
     /// Tell the store `to` of every change of this run and its backfill runs from now on.
     pub(crate) fn attach(&self, to: Attached) {
-        let backfill = self.backfill.held().clone();
+        let backfill = self.backfill.held("no panic holds the backfill").clone();
         if let Some(b) = backfill {
             b.attach(to.clone());
         }
@@ -1317,29 +1317,29 @@ impl LiveRun {
 
     /// Each track's changes so far, without copying anything; one track's lock at a time.
     pub(crate) fn versions(&self, out: &mut Vec<(TrackId, u64)>) {
-        let tracks: Vec<Arc<LiveTrack>> = self.tracks.held().values().cloned().collect();
+        let tracks: Vec<Arc<LiveTrack>> = self.tracks.held("no panic holds the track map").values().cloned().collect();
         out.extend(tracks.iter().map(|t| (t.id, t.version_now())));
     }
 
     /// Events track `id` of this run, None when it has none.
     pub(crate) fn track(&self, id: TrackId) -> Option<Arc<LiveTrack>> {
-        self.tracks.held().get(&id).cloned()
+        self.tracks.held("no panic holds the track map").get(&id).cloned()
     }
 
     /// Track `id` as it is now, None when the run has no such events track: its lock alone is taken.
     pub(crate) fn track_snapshot(&self, id: TrackId) -> Option<TrackSnapshot> {
-        let t = self.tracks.held().get(&id).cloned();
+        let t = self.tracks.held("no panic holds the track map").get(&id).cloned();
         t.map(|t| t.snapshot())
     }
 
     /// The run late items of this one go to, once there is one.
     pub(crate) fn backfill(&self) -> Option<Arc<Self>> {
-        self.backfill.held().clone()
+        self.backfill.held("no panic holds the backfill").clone()
     }
 
     /// The tracks, in order of id.
     pub(crate) fn tracks(&self) -> Vec<Arc<LiveTrack>> {
-        self.tracks.held().values().cloned().collect()
+        self.tracks.held("no panic holds the track map").values().cloned().collect()
     }
 
     /// Every track as it is now. Tracks whose writer doesn't hold them are taken first, without waiting; then each
@@ -1360,7 +1360,7 @@ impl LiveRun {
     ///
     /// When another thread panicked while holding the backfill list (a poisoned lock).
     pub fn snapshot_ready(&self) -> (RunSnapshot, Vec<Arc<LiveTrack>>) {
-        let backfill = self.backfill.held().clone();
+        let backfill = self.backfill.held("no panic holds the backfill").clone();
         let mut tracks = BTreeMap::new();
         let mut busy = Vec::new();
         for t in self.tracks() {
@@ -1463,12 +1463,12 @@ impl ChunkCache {
 
     /// The bounds of relation `relation` in chunk `c` a read learnt; None when not known.
     pub(crate) fn relation_bounds(&self, c: &ChunkLoc, relation: u16) -> Option<(u64, u64)> {
-        self.relation_bounds.held().get(&(Self::key(c), relation))
+        self.relation_bounds.held("no panic holds the bounds kept").get(&(Self::key(c), relation))
     }
 
     /// Keep `bounds` of relation `relation` in chunk `c` for the reads after this one.
     pub(crate) fn learn_relation_bounds(&self, c: &ChunkLoc, relation: u16, bounds: (u64, u64)) {
-        self.relation_bounds.held().put((Self::key(c), relation), bounds);
+        self.relation_bounds.held("no panic holds the bounds kept").put((Self::key(c), relation), bounds);
     }
 
     pub fn budget_bytes(&self) -> usize {
@@ -1481,7 +1481,7 @@ impl ChunkCache {
     }
 
     fn lock(&self) -> MutexGuard<'_, CacheInner> {
-        self.inner.held()
+        self.inner.held("a reader that panicked holding the cache leaves it in no state to trust")
     }
 
     /// Blocks the cache checked: one per copy of a chunk it read and kept, whatever the reads of it since.
@@ -1751,7 +1751,7 @@ mod tests {
         assert_eq!(batch.starts, [10, 20]);
         t.check_slow(&at(100)).expect("slow");
         t.sealed(2, Vec::new(), Some(Duration::from_millis(100)));
-        let records = log.held().records();
+        let records = log.held("log").records();
         assert_eq!(records.len(), 2, "the mark and the one item left open: {records:?}");
         let (track, mark) = records.first().expect("a mark");
         assert_eq!(*track, crate::livelog::LIVE_LOG_TRACK);
@@ -1783,7 +1783,7 @@ mod tests {
             t.insert((s, s, 0, &[]), &[], Some(&at(0))).expect("insert");
         }
         // the log is written: every item is durable
-        let pushed = log.held().pushed();
+        let pushed = log.held("log").pushed();
         run.log_written_to(pushed);
         assert_eq!(t.snapshot().durable_items(), 5);
         // a seal of 3 would leave durable items 4 and 5 out of the log: the log stays on

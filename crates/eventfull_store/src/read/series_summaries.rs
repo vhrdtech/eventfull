@@ -397,7 +397,7 @@ impl<P: PieceSources> ChainReader<P> {
         prefetch: &Prefetch,
     ) -> Result<Result<Arc<SeriesBlock>, Damage>, StoreError> {
         let key = (r.piece, r.offset);
-        let lock = || self.series_blocks.held();
+        let lock = || self.series_blocks.held("no panic holds the series blocks");
         let cell = verdicts.cell(r.first_item);
         if cell.get().is_bad() {
             lock().drop_block(key);
@@ -435,7 +435,7 @@ impl<P: PieceSources> ChainReader<P> {
         if !cell.get().is_bad() {
             return Ok(None);
         }
-        self.series_blocks.held().drop_block((r.piece, r.offset));
+        self.series_blocks.held("no panic holds the series blocks").drop_block((r.piece, r.offset));
         Ok(Some(self.block_damage(r)))
     }
 
@@ -459,7 +459,7 @@ impl<P: PieceSources> ChainReader<P> {
     fn prefetch_series_blocks(&self, refs: &[&ChunkRef]) -> Result<Prefetch, StoreError> {
         let mut runs: Vec<ChunkRef> = Vec::new();
         {
-            let kept = self.series_blocks.held();
+            let kept = self.series_blocks.held("no panic holds the series blocks");
             for r in refs.iter().filter(|r| !kept.kept.contains_key(&(r.piece, r.offset))) {
                 match runs.last_mut() {
                     Some(run)

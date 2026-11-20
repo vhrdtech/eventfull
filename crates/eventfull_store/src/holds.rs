@@ -80,7 +80,7 @@ impl Holds {
     }
 
     fn lock(&self) -> MutexGuard<'_, Table> {
-        self.table.held()
+        self.table.held("no panic holds the hold table")
     }
 
     fn release(&self, run: RunId) {

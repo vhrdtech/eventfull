@@ -39,7 +39,7 @@ impl RunIndex {
     }
 
     pub(crate) fn order(&self, track: TrackId) -> Arc<ChunkOrder<ChunkRef>> {
-        let mut orders = self.orders.held();
+        let mut orders = self.orders.held("no panic holds the chunk orders");
         Arc::clone(
             orders
                 .entry(track)

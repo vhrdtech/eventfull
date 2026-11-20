@@ -323,7 +323,7 @@ impl VerdictTable {
         let Ok(key) = RootKey::of(root) else {
             return Self::new();
         };
-        let lock = || ROOTS.held();
+        let lock = || ROOTS.held("no panic holds the roots' tables");
         let known: Vec<(RootKey, std::path::PathBuf)> = lock().iter().map(|(k, (p, _))| (k.clone(), p.clone())).collect();
         // looked at without the lock: a root whose path names another folder now, or none, is gone
         let gone: Vec<RootKey> = known.into_iter().filter(|(k, p)| RootKey::of(p).ok().as_ref() != Some(k)).map(|(k, _)| k).collect();
@@ -343,7 +343,7 @@ impl VerdictTable {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TrackKey, Arc<TrackVerdicts>>> {
-        self.tracks.held()
+        self.tracks.held("no panic holds the verdict table")
     }
 
     /// The verdicts of track `track` of run `run`, primary backing, as its writer and its followers keep them: of
@@ -427,7 +427,7 @@ impl VerdictTable {
     /// unverified, once one of them is gone, replaced or written again. A run's first files, which its writer and
     /// followers judge, are generation 0.
     pub(crate) fn generation(&self, run: RunId, chain: &std::ffi::OsStr, pieces: Vec<PieceId>) -> u64 {
-        let mut c = self.chains.held();
+        let mut c = self.chains.held("no panic holds the chains' files");
         let Chains { by_chain, next } = &mut *c;
         match by_chain.entry((run, chain.to_owned())) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert((0, pieces)).0,
@@ -454,7 +454,7 @@ impl VerdictTable {
     pub fn forget(&self, run: RunId) {
         self.lock().retain(|k, _| k.run != run);
         self.sums.forget(|k| k.run == run);
-        self.chains.held().by_chain.retain(|(r, _), _| *r != run);
+        self.chains.held("no panic holds the chains' files").by_chain.retain(|(r, _), _| *r != run);
     }
 }
 
@@ -596,11 +596,11 @@ impl TrackVerdicts {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Arena> {
-        self.arena.reading()
+        self.arena.reading("no panic holds the verdicts")
     }
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Arena> {
-        self.arena.writing()
+        self.arena.writing("no panic holds the verdicts")
     }
 
     /// The cells of the chunks starting at `first_items`, in order, given now to those without one.

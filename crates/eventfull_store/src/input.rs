@@ -457,7 +457,7 @@ pub(crate) fn open(
 }
 
 fn lock(s: &Mutex<InputState>) -> MutexGuard<'_, InputState> {
-    s.held()
+    s.held("no panic holds an input's state")
 }
 
 /// The lineage track's definition, on clock number `clock`.

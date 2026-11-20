@@ -527,8 +527,8 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         stored,
         chunks,
         fetch,
-        known: Box::new(move |i, relation| r.relation_bounds.held().get(&key(i, relation))),
-        learn: Box::new(move |i, relation, b| r.relation_bounds.held().put(key(i, relation), b)),
+        known: Box::new(move |i, relation| r.relation_bounds.held("no panic holds the bounds kept").get(&key(i, relation))),
+        learn: Box::new(move |i, relation, b| r.relation_bounds.held("no panic holds the bounds kept").put(key(i, relation), b)),
         open_first,
         open: Arc::new(open),
     }

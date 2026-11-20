@@ -44,7 +44,7 @@ impl core::fmt::Debug for Hub {
 
 impl Hub {
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Weak<Signal>>> {
-        self.subscribers.reading()
+        self.subscribers.reading("no panic holds the subscriber list")
     }
 
     /// Raise every subscriber's flag, after letting go of the list; nothing to do while every flag is raised.
@@ -77,7 +77,7 @@ impl Hub {
             wakers: Mutex::default(),
             task: Mutex::default(),
         });
-        let mut subs = self.subscribers.writing();
+        let mut subs = self.subscribers.writing("no panic holds the subscriber list");
         subs.retain(|w| w.strong_count() > 0);
         subs.push(Arc::downgrade(&s));
         s
@@ -103,13 +103,13 @@ impl Signal {
         }
         self.clear.fetch_sub(1, Ordering::AcqRel);
         // a waiter checks the flag holding the lock: taking it here means it is either before its check or waiting
-        drop(self.lock.held());
+        drop(self.lock.held("no panic holds a signal's lock"));
         self.cv.notify_all();
-        let wakers = self.wakers.held().clone();
+        let wakers = self.wakers.held("no panic holds the wakers").clone();
         for w in wakers {
             w();
         }
-        let task = self.task.held().take();
+        let task = self.task.held("no panic holds the task").take();
         if let Some(t) = task {
             t.wake();
         }
@@ -127,7 +127,7 @@ impl Signal {
     ///
     /// When another thread panicked while holding the task (a poisoned lock).
     pub fn set_task(&self, task: &std::task::Waker) {
-        let mut slot = self.task.held();
+        let mut slot = self.task.held("no panic holds the task");
         if !slot.as_ref().is_some_and(|t| t.will_wake(task)) {
             *slot = Some(task.clone());
         }
@@ -139,7 +139,7 @@ impl Signal {
     ///
     /// When another thread panicked while holding the task (a poisoned lock).
     pub fn clear_task(&self) {
-        let task = self.task.held().take();
+        let task = self.task.held("no panic holds the task").take();
         drop(task);
     }
 
@@ -165,7 +165,7 @@ impl Signal {
     ///
     /// When another thread panicked while holding the signal's lock (a poisoned lock).
     pub fn wait(&self, timeout: Duration) -> bool {
-        let guard = self.lock.held();
+        let guard = self.lock.held("no panic holds a signal's lock");
         let (guard, _) = self
             .cv
             .wait_timeout_while(guard, timeout, |()| !self.raised.load(Ordering::Acquire))
@@ -180,7 +180,7 @@ impl Signal {
     ///
     /// When another thread panicked while holding the wakers (a poisoned lock).
     pub fn on_raise(&self, waker: Waker) {
-        self.wakers.held().push(waker);
+        self.wakers.held("no panic holds the wakers").push(waker);
     }
 }
 
@@ -203,7 +203,7 @@ pub(crate) struct WaitSlot {
 impl WaitSlot {
     /// Wake `task` from now on, in place of the task before unless that one wakes the same task.
     pub(crate) fn set_task(&self, task: &std::task::Waker) {
-        let mut slot = self.task.held();
+        let mut slot = self.task.held("no panic holds a wait's task");
         if !slot.as_ref().is_some_and(|t| t.will_wake(task)) {
             *slot = Some(task.clone());
         }
@@ -211,21 +211,21 @@ impl WaitSlot {
 
     /// Let go of the task.
     pub(crate) fn clear_task(&self) {
-        let task = self.task.held().take();
+        let task = self.task.held("no panic holds a wait's task").take();
         drop(task);
     }
 
     /// The answer an end left, taken.
     pub(crate) fn take_end(&self) -> Option<ItemsWait> {
-        self.end.held().take()
+        self.end.held("no panic holds a wait's end").take()
     }
 
     /// Wake the task, if any, after leaving `end` for its poll.
     fn wake(&self, end: Option<ItemsWait>) {
         if let Some(e) = end {
-            *self.end.held() = Some(e);
+            *self.end.held("no panic holds a wait's end") = Some(e);
         }
-        let task = self.task.held().take();
+        let task = self.task.held("no panic holds a wait's task").take();
         if let Some(t) = task {
             t.wake();
         }
@@ -290,7 +290,7 @@ impl Default for TrackWaits {
 
 impl TrackWaits {
     fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<ItemWait>, Option<WaitsEnded>)> {
-        self.list.held()
+        self.list.held("no panic holds a track's waits")
     }
 
     fn lowest(&self, count: Count) -> &AtomicU64 {
@@ -419,7 +419,7 @@ pub(crate) struct FollowedWaits(Mutex<Vec<FollowedWait>>);
 
 impl FollowedWaits {
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<FollowedWait>> {
-        self.0.held()
+        self.0.held("no panic holds the followed waits")
     }
 
     /// Wait `w`, in place of the wait of its subscription.
@@ -549,14 +549,14 @@ mod tests {
         let made = Arc::new(Mutex::new(Vec::new()));
         let m = Arc::clone(&made);
         s.on_raise(Arc::new(move || {
-            m.held().push(h.subscribe());
+            m.held("not poisoned").push(h.subscribe());
             if let Some(me) = me.upgrade() {
                 me.on_raise(Arc::new(|| {}));
             }
         }));
         hub.raise();
-        assert_eq!(made.held().len(), 1);
-        assert_eq!(s.wakers.held().len(), 2);
+        assert_eq!(made.held("not poisoned").len(), 1);
+        assert_eq!(s.wakers.held("not poisoned").len(), 2);
     }
 
     /// A waker that counts its wakes.

@@ -727,7 +727,7 @@ impl Store {
     /// When another thread panicked while holding the journal (a poisoned lock).
     pub fn close(mut self) -> Result<(), StoreError> {
         self.stop_watcher();
-        let journal = std::mem::replace(&mut *self.inner.journal.held(), JournalSlot::Closed);
+        let journal = std::mem::replace(&mut *self.inner.journal.held("no panic holds the journal"), JournalSlot::Closed);
         if let JournalSlot::Open(j) = journal {
             j.tape.finish()?;
         }
@@ -735,7 +735,7 @@ impl Store {
     }
 
     fn stop_watcher(&mut self) {
-        *self.inner.stop.held() = true;
+        *self.inner.stop.held("no panic holds the stop flag") = true;
         self.inner.stop_cv.notify_all();
         if let Some(t) = self.watcher.take() {
             // a watcher that panicked has nothing left to stop
@@ -773,19 +773,19 @@ impl Drop for Inner {
 
 impl Inner {
     fn lock_runs(&self) -> MutexGuard<'_, BTreeMap<RunId, Entry>> {
-        self.runs.held()
+        self.runs.held("no panic holds the run map")
     }
 
     fn lock_watch(&self) -> MutexGuard<'_, Watcher> {
-        self.watch.held()
+        self.watch.held("a watcher that panicked leaves its followers in no state to trust")
     }
 
     pub(crate) fn lock_state(&self) -> MutexGuard<'_, JournalState> {
-        self.state.held()
+        self.state.held("no panic holds the journal state")
     }
 
     fn lock_writing(&self) -> MutexGuard<'_, BTreeMap<RunId, Hold>> {
-        self.writing.held()
+        self.writing.held("no panic holds the writing holds")
     }
 
     /// The entry of `id` in this process, if any: Some(true) when this process writes it.
@@ -826,23 +826,23 @@ impl Inner {
     }
 
     pub(crate) fn lock_origin_cache(&self) -> MutexGuard<'_, crate::origin::OriginCache> {
-        self.origin_cache.held()
+        self.origin_cache.held("no panic holds the origin cache")
     }
 
     pub(crate) fn lock_readers(&self) -> MutexGuard<'_, Readers> {
-        self.readers.held()
+        self.readers.held("no panic holds the run readers")
     }
 
     pub(crate) fn lock_backfills(&self) -> MutexGuard<'_, BTreeMap<RunId, RunId>> {
-        self.backfills.held()
+        self.backfills.held("no panic holds the backfill map")
     }
 
     pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
-        self.records.held()
+        self.records.held("no panic holds the run records")
     }
 
     pub(crate) fn lock_index(&self) -> MutexGuard<'_, crate::claims::RecordIndex> {
-        self.index.held()
+        self.index.held("no panic holds the record index")
     }
 
     /// Why run `id` is not here: gone, as the journal says, when it ever named it; else unresolved.
@@ -919,11 +919,11 @@ impl Inner {
     }
 
     fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
-        self.pending.held()
+        self.pending.held("no panic holds the pending inputs")
     }
 
     pub(crate) fn lock_inputs(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
-        self.inputs.held()
+        self.inputs.held("no panic holds the input index")
     }
 
     /// Drop runs gc collected from the runs this process knows, and close their piece files, so a deterministic rerun
@@ -1012,7 +1012,7 @@ impl Inner {
     }
 
     fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
-        self.closed.held()
+        self.closed.held("no panic holds the closed runs' counts")
     }
 
     fn entries(&self) -> Vec<(RunId, Entry)> {
@@ -1029,7 +1029,7 @@ impl Inner {
     /// section.
     pub(crate) fn journal_locked(&self, state: &mut JournalState, kind: JournalKindOwned) -> Result<(), StoreError> {
         let wall = (self.options.wall_ns)();
-        let mut guard = self.journal.held();
+        let mut guard = self.journal.held("no panic holds the journal");
         if matches!(*guard, JournalSlot::NotYet) {
             let mut writer = self.start_journal(state)?;
             let format = JournalKindOwned::Format { version: JOURNAL_FORMAT };
@@ -1073,7 +1073,7 @@ impl Inner {
 
     /// Finish this session's journal file; the next entry opens it again.
     pub(crate) fn close_journal(&self) -> Result<(), StoreError> {
-        let mut guard = self.journal.held();
+        let mut guard = self.journal.held("no panic holds the journal");
         if let JournalSlot::Open(j) = std::mem::replace(&mut *guard, JournalSlot::NotYet) {
             j.finish()?;
         }
@@ -1204,7 +1204,7 @@ fn watch_loop(inner: &Weak<Inner>, every: Duration) {
         let Some(i) = inner.upgrade() else { return };
         // a failed poll (the root unlisted for a moment) is tried again at the next interval
         i.poll().ok();
-        let stop = i.stop.held();
+        let stop = i.stop.held("no panic holds the stop flag");
         let (stop, _) = i.stop_cv.wait_timeout_while(stop, every, |s| !*s).expect("no panic holds the stop flag");
         if *stop {
             return;
@@ -1857,7 +1857,7 @@ mod tests {
     impl std::task::Wake for LockProbe {
         fn wake(self: Arc<Self>) {
             let free = (self.free)();
-            self.seen.held().push(free);
+            self.seen.held("not poisoned").push(free);
         }
     }
 
@@ -1884,15 +1884,15 @@ mod tests {
         // one push, then time passes with none: a chunk seals at thousands of items, so the wake can only come from
         // a write of the log at a tick
         track.borrow_mut().push(Tick(0), Tick(0), 0, &[1]).expect("pushed");
-        assert!(probe.seen.held().is_empty(), "pushed, not in the files yet");
+        assert!(probe.seen.held("not poisoned").is_empty(), "pushed, not in the files yet");
         for t in 1..20u64 {
             ns.store(t * 30_000_000, std::sync::atomic::Ordering::Release);
             writer.tick().expect("ticked");
-            if !probe.seen.held().is_empty() {
+            if !probe.seen.held("not poisoned").is_empty() {
                 break;
             }
         }
-        assert_eq!(*probe.seen.held(), vec![true], "one wake, the shared lock free");
+        assert_eq!(*probe.seen.held("not poisoned"), vec![true], "one wake, the shared lock free");
         assert!(matches!(
             sub.poll_items(run, id, 1, Count::Durable, &mut std::task::Context::from_waker(&waker)),
             std::task::Poll::Ready(ItemsWait::Reached(_))

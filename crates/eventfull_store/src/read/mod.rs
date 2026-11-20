@@ -782,7 +782,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
     /// failed it. The nodes are read from the item tree the first time; the directory is kept with them.
     fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
-        let lock = || self.directories.held();
+        let lock = || self.directories.held("no panic holds the directories");
         let kept = self.directory_kept(track);
         kept.checked(track)?;
         if let Some((d, true)) = lock().get(&track) {
@@ -802,7 +802,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// it gives each chunk of the track its verdict cell, in order of first item. Reads of items take it as it is,
     /// with leaf nodes only when a summary added them.
     pub(crate) fn directory_kept(&self, track: TrackId) -> Arc<Directory> {
-        let lock = || self.directories.held();
+        let lock = || self.directories.held("no panic holds the directories");
         if let Some((d, _)) = lock().get(&track) {
             return Arc::clone(d);
         }
@@ -1037,7 +1037,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// judged against the chunks before it, back to the track's first, so a read of a range takes the heads of all
     /// chunks before the range's end, never a body outside it. The reader keeps what it built and goes on from there.
     fn series_read_to(&self, track: TrackId, end: u64) -> Result<Arc<SeriesRead>, StoreError> {
-        let lock = || self.timelines.held();
+        let lock = || self.timelines.held("no panic holds the timelines");
         let mut order: Vec<&ChunkRef> = self.chunks(track).iter().collect();
         order.sort_by_key(|c| c.first_item);
         let upto = order.partition_point(|c| c.first_item < end);
@@ -1243,7 +1243,7 @@ impl<P: PieceSources> ChainReader<P> {
         let i = d.ending_after(c.first_item);
         let salvage = self.mode == ReadMode::Salvage;
         let key = (track, c.piece, c.offset);
-        let keep = || kept.map(|k| k.held());
+        let keep = || kept.map(|k| k.held("no panic holds the chunks kept"));
         let hit = std::cell::Cell::new(false);
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch = |copy| {

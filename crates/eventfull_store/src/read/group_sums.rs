@@ -111,7 +111,7 @@ impl<K: Ord + Copy> GroupSums<K> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<K>> {
-        self.inner.held()
+        self.inner.held("no panic holds the group sums")
     }
 
     /// The sums of the chunk of `track` with cell `cell`, made for first item `first_item`; None when none are kept.

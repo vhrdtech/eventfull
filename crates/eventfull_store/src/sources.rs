@@ -201,7 +201,7 @@ impl OpenFiles {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {
-        self.open.held()
+        self.open.held("a reader that panicked holding the open files leaves them in no state to trust")
     }
 }
 

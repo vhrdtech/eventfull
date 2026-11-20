@@ -420,7 +420,7 @@ pub(crate) enum Parked {
 type Slot = Arc<Mutex<Option<Parked>>>;
 
 fn lock_slot(slot: &Slot) -> MutexGuard<'_, Option<Parked>> {
-    slot.held()
+    slot.held("a writer that panicked sealing a parked track leaves it in no state to trust")
 }
 
 /// What a run's handles share, see the [module docs](self).
@@ -489,18 +489,18 @@ impl Shared {
     }
 
     pub fn core(&self) -> CoreGuard<'_> {
-        let guard = self.core.held();
+        let guard = self.core.held("a writer that panicked holding the shared chain leaves it in no state to trust");
         CoreGuard { guard: Some(guard), live: &self.live }
     }
 
     /// Track `number`'s slot; the map's lock is released before the slot is locked.
     fn slot(&self, number: u32) -> Slot {
-        let mut map = self.parked.held();
+        let mut map = self.parked.held("no panic holds the slot map");
         Arc::clone(map.entry(number).or_default())
     }
 
     fn slots(&self) -> Vec<(u32, Slot)> {
-        let map = self.parked.held();
+        let map = self.parked.held("no panic holds the slot map");
         map.iter().map(|(n, s)| (*n, Arc::clone(s))).collect()
     }
 
@@ -552,7 +552,7 @@ impl Shared {
     /// The backfill run, made now when there is none. A backfill run has none: its tracks take every item.
     pub fn backfill(&self) -> Result<Arc<Self>, StoreError> {
         assert!(!self.unordered, "a backfill run takes late items itself, it gets no backfill run");
-        let mut slot = self.backfill.held();
+        let mut slot = self.backfill.held("no panic holds the backfill slot");
         if let Some(b) = slot.as_ref() {
             return Ok(Arc::clone(b));
         }
@@ -584,7 +584,7 @@ impl Shared {
     /// Add a clock to this run and to its backfill runs; returns its number. The backfill slot is held
     /// throughout, so a backfill run made meanwhile gets the clock once.
     pub(crate) fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
-        let slot = self.backfill.held();
+        let slot = self.backfill.held("no panic holds the backfill slot");
         let n = {
             let mut core = self.core();
             let n = core.describe.add_clock(clock)?;
@@ -600,7 +600,7 @@ impl Shared {
 
     /// Add a map to this run and to its backfill runs, as [Self::add_clock].
     fn add_map(&self, map: &ClockMap) -> Result<(), StoreError> {
-        let slot = self.backfill.held();
+        let slot = self.backfill.held("no panic holds the backfill slot");
         {
             let mut core = self.core();
             core.describe.add_map(map)?;
@@ -615,7 +615,7 @@ impl Shared {
 
     /// The backfill run, when there is one.
     fn backfill_now(&self) -> Option<Arc<Self>> {
-        self.backfill.held().clone()
+        self.backfill.held("no panic holds the backfill slot").clone()
     }
 
     /// Refused when track `def` can't be added: its number or identity taken, its definition refused.
@@ -751,7 +751,7 @@ impl Shared {
         }
         // a handle out from here on refuses its next call
         self.ended.store(true, Ordering::Release);
-        let backfill = match self.backfill.held().take() {
+        let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
             Some(b) => Some(Box::new(b.end(state, reason)?)),
             None => None,
         };

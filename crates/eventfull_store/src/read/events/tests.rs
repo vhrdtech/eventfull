@@ -266,14 +266,14 @@ fn zoomed_in_an_overview_reads_only_the_ranges_chunks() {
     let r = run_with(root.path(), 300, 6000);
     let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
     let reads = fetched_by(&r, |i, copy, own| {
-        fetched.held().insert(i);
+        fetched.held("no panic holds it").insert(i);
         own(i, copy)
     });
     // items 2500 to 2599: chunk 8 holds them (2400 to 2699)
     let span = TickSpan::new(Tick(25_000), Tick(26_000)).expect("a span");
     let got = cut(&reads, span, 50).expect("segments");
     assert_eq!(got.iter().map(crate::Segment::count).sum::<u64>(), 100);
-    assert_eq!(fetched.held().iter().copied().collect::<Vec<_>>(), vec![8]);
+    assert_eq!(fetched.held("no panic holds it").iter().copied().collect::<Vec<_>>(), vec![8]);
     // the strict read takes the leaf block's other chunks; inside the range's leaf blocks both agree
     let strict = r
         .event_reads(crate::describe::track_def_id(&def()))
@@ -777,10 +777,10 @@ fn count_and_node_read_only_the_end_chunks() {
         let root = tempfile::tempdir().expect("scratch");
         let r = run_with(root.path(), chunk, ITEMS.cast_signed());
         let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
-        let took = || std::mem::take(&mut *fetched.held());
+        let took = || std::mem::take(&mut *fetched.held("no panic holds it"));
         let reads = |checks| {
             fetched_by(&r, |i, copy, own| {
-                fetched.held().insert(i);
+                fetched.held("no panic holds it").insert(i);
                 own(i, copy)
             })
             .with_checks(checks)
