@@ -30,8 +30,14 @@ fn memory_run() -> W {
 
 /// [memory_run] bounded at `bytes_max`.
 fn memory_run_of(bytes_max: u64) -> W {
+    memory_run_with(bytes_max, |_| {})
+}
+
+/// [memory_run] bounded at `bytes_max`, its options changed by `options`.
+fn memory_run_with(bytes_max: u64, options: impl FnOnce(&mut RunOptions)) -> W {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;
+    options(&mut o);
     let w = RunWriter::create_in_memory(&common::run_record(51), o, MemoryBound { bytes_max }).expect("create");
     let mut w = W::new(w);
     w.chain = SeriesChain::Auto;
@@ -501,26 +507,35 @@ impl PieceSources for Failing {
 }
 
 /// A refresh one of whose reads fails returns the error and leaves its reader as it was, or reads past it; either
-/// way the next refresh reads what a fresh open reads, across cuts and drops (review probe T8).
+/// way the next refresh reads what a fresh open reads, across cuts and drops (review probe T8). Pieces are cut every 4
+/// chunks, so most refreshes index new pieces; a twin run written alike counts the reads of a clean refresh, and the
+/// failing one moves through them.
 #[test]
 fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
-    let mut w = memory_run();
+    let run = || memory_run_with(BOUND, |o| o.cut.chunks = 4);
+    let (mut w, mut twin) = (run(), run());
     second(&mut w, 0);
-    let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
-    let sources = Failing {
-        chain: chain(&w),
-        reads: Arc::clone(&reads),
-        fail_at: Arc::clone(&fail_at),
+    second(&mut twin, 0);
+    let failing = |w: &W| {
+        let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+        let sources = Failing {
+            chain: chain(w),
+            reads: Arc::clone(&reads),
+            fail_at: Arc::clone(&fail_at),
+        };
+        (ChainReader::open(sources, ReadMode::Prefix).expect("open"), reads, fail_at)
     };
-    let mut r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
-    let (mut failed, mut s) = (0, 1);
-    for k in 0..90 {
-        for _ in 0..3 {
-            second(&mut w, s);
-            s += 1;
-        }
+    let (mut r, reads, fail_at) = failing(&w);
+    let (mut clean, clean_reads, _) = failing(&twin);
+    let mut failed = 0;
+    for k in 0..400u64 {
+        second(&mut w, k as usize + 1);
+        second(&mut twin, k as usize + 1);
+        clean_reads.store(0, Ordering::Relaxed);
+        clean.refresh().expect("refresh");
+        let n = clean_reads.load(Ordering::Relaxed).max(1);
         reads.store(0, Ordering::Relaxed);
-        fail_at.store(k % 30, Ordering::Relaxed);
+        fail_at.store(k.wrapping_mul(7919) % n, Ordering::Relaxed);
         let got = r.refresh();
         fail_at.store(u64::MAX, Ordering::Relaxed);
         let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
@@ -534,9 +549,10 @@ fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
         let got = r.refresh().expect("refresh");
         assert!(!got.reopened, "case {k}");
         assert_same(&r, &fresh, &format!("case {k}: the refresh after"));
+        assert_same(&clean, &fresh, &format!("case {k}: the twin"));
     }
     assert!(w.memory_held().expect("in memory").expect("held").dropped_pieces > 5);
-    assert!(failed > 10, "{failed} refreshes failed");
+    assert!(failed > 100, "{failed} refreshes failed");
 }
 
 /// A reader not refreshed while the bound dropped every piece it read drops them all in place and reads the pieces

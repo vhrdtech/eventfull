@@ -1510,7 +1510,7 @@ fn named(ends: &mut BTreeMap<u64, u64>, track: u64, end: u64) {
 }
 
 /// The pieces ww_tape finds in `src`, source number `source`, its length, and with `prefix` each piece's index entries
-/// and its definitions; a piece whose index doesn't read is damage.
+/// and its definitions; a piece whose index doesn't read is damage, a source that fails an error.
 pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
@@ -1524,17 +1524,23 @@ where
     let mut entries = Vec::new();
     if prefix {
         for (piece, info) in t.pieces().iter().enumerate() {
-            if let Ok(e) = t.entries(piece) {
-                // a lookup never fails on damage: what didn't read is listed, an older record taken
-                let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
-                let lost = at.lost.iter().map(|l| l.offset).collect();
-                let partial = !at.uncovered.is_empty() || at.spent;
-                let definitions = at.items.into_values().map(|s| s.item).collect();
-                entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
-            } else {
-                // an index that doesn't read: the piece gives nothing after its head
-                damage.push(Damage::new(source, info.start, info.end - info.start));
-                entries.push(None);
+            match t.entries(piece) {
+                Ok(e) => {
+                    // a lookup never fails on damage: what didn't read is listed, an older record taken
+                    let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
+                    let lost = at.lost.iter().map(|l| l.offset).collect();
+                    let partial = !at.uncovered.is_empty() || at.spent;
+                    let definitions = at.items.into_values().map(|s| s.item).collect();
+                    entries.push(Some(PieceFound { entries: e, definitions, lost, partial }));
+                }
+                // the source failing is no fact of the piece: the read fails, and the next one reads it again
+                Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
+                // any other error is of the piece's bytes
+                Err(_) => {
+                    // an index that doesn't read: the piece gives nothing after its head
+                    damage.push(Damage::new(source, info.start, info.end - info.start));
+                    entries.push(None);
+                }
             }
         }
     }
