@@ -1291,6 +1291,11 @@ impl LiveRun {
         &self.verdicts
     }
 
+    /// What the block sums kept for its readers hold: chunks, bytes, the most bytes kept.
+    pub fn group_sums(&self) -> crate::GroupSumsStats {
+        self.verdicts.group_sums()
+    }
+
     /// `b` takes this run's late items from now on; the store this run is written in journals its start.
     pub(crate) fn set_backfill(&self, b: Arc<Self>) -> Result<(), StoreError> {
         if let Some(a) = self.notify.attached() {

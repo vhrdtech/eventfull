@@ -170,7 +170,7 @@ pub(crate) fn record() -> RunRecordOwned {
 }
 
 /// The definition of an events track named `label` on clock number `clock`, with flags and spans.
-fn def(label: &str, clock: u32) -> TrackDefOwned {
+pub(crate) fn def(label: &str, clock: u32) -> TrackDefOwned {
     TrackDefOwned {
         number: UNib32(1),
         key: ww_tape::track_key(0x5a3e, &[ww_tape::Segment::Name(label)]),
@@ -279,6 +279,23 @@ impl LiveEvents {
     pub fn clock(&self) -> &Clock {
         &self.clock
     }
+
+    /// Bytes its reads hold in memory.
+    pub fn held_bytes(&self) -> HeldBytes {
+        HeldBytes {
+            cache: self.cache.bytes(),
+            group_sums: self.live.group_sums().bytes,
+        }
+    }
+}
+
+/// Bytes a stream's reads hold in memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldBytes {
+    /// The chunk cache's.
+    pub cache: usize,
+    /// The kept group sums'.
+    pub group_sums: usize,
 }
 
 /// A finished run of one events track written through a [Store](eventfull_store::Store) and read by the same store: no

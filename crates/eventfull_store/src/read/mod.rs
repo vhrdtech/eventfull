@@ -660,6 +660,11 @@ impl<P: PieceSources> ChainReader<P> {
         self.chunks.keys().map(|id| (TrackId(*id), self.described.track_by_id(TrackId(*id))))
     }
 
+    /// What the block sums kept for this reader's run root hold: chunks, bytes, the most bytes kept.
+    pub fn group_sums(&self) -> crate::GroupSumsStats {
+        self.verdicts.group_sums()
+    }
+
     /// What the definitions and typed items of all pieces say.
     pub fn described(&self) -> &Described {
         &self.described
