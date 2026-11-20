@@ -53,6 +53,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1280.0, 860.0]),
         ..Default::default()
     };
+    // spirit-level: allow(egui-shared-theme) the gallery shows eventfull_timeline's own theme, which a shared one would cover
     eframe::run_native(
         "eventfull-gallery",
         options,
