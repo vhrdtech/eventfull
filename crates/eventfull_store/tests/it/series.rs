@@ -112,6 +112,77 @@ pub fn id(def: &TrackDefOwned) -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(def)
 }
 
+/// The voltage track's timeline in `v`: three stretches (the gap, then the rescale), ticks of 48 kHz on 1 ns, and
+/// every chunk inside one stretch.
+fn voltage_timeline(v: &ChainReader<eventfull_store::PieceFiles>) {
+    let (timeline, errors) = v.series_timeline(id(&voltage())).expect("timeline");
+    assert!(errors.is_empty(), "{errors:?}");
+    let first = SeriesGrid::start(0, V_START, Magnitude::pow10(-3));
+    let gap = SeriesGrid::start(4000, V_GAP, Magnitude::pow10(-3));
+    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.grid)).collect();
+    assert_eq!(stretches, [(0, first), (4000, gap), (5500, gap.rescaled(Magnitude::pow10(-6)))]);
+    // 48 kHz on 1 ns: sample 3 is 62500 ns after sample 0
+    assert_eq!(timeline.tick(3), Some(V_START + 62_500));
+    assert_eq!(timeline.tick(4001), Some(V_GAP + 20_833));
+    assert_eq!(timeline.scale(5499), Some(Magnitude::pow10(-3)));
+    assert_eq!(timeline.scale(5500), Some(Magnitude::pow10(-6)));
+    for c in v.chunks(id(&voltage())) {
+        let s = timeline.stretch_of(c.first_item).expect("a stretch");
+        assert_eq!(timeline.stretch_of(c.first_item + c.count - 1), Some(s), "a chunk lies in one stretch");
+    }
+}
+
+/// Each of `pieces` holds summary blocks, and every series chunk's payload starts aligned.
+fn summaries_and_aligned_payloads(pieces: &[eventfull_store::FinishedPiece]) {
+    for f in pieces {
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+        let entries = t.entries(0).expect("entries");
+        assert!(
+            entries.iter().any(|e| e.kind == ww_tape::BlockKind::Summary),
+            "summary blocks in {}",
+            f.path.display()
+        );
+        let block = |e: &ww_tape::index::IndexEntry| {
+            t.read_block(0, e, &mut Vec::new()).map(|b| {
+                b.chunk()
+                    .map(|c| c.columns().next().map(|col| e.offset + c.payload_offset() as u64 + col.offset as u64))
+            })
+        };
+        for e in entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Series) {
+            let at = block(e).expect("block").flatten().expect("a column");
+            assert_eq!((t.pieces()[0].start + at) % u64::from(ww_tape::ALIGNMENT), 0, "payload aligned");
+        }
+    }
+}
+
+/// How many level-0 summary nodes of `pieces` hold samples on both sides of sample 5500; each at the common scale.
+fn nodes_across_5500(pieces: &[eventfull_store::FinishedPiece]) -> usize {
+    let mut across = 0;
+    for f in pieces {
+        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
+        for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
+            let mut buf = Vec::new();
+            let block = t.read_block(0, e, &mut buf).expect("block");
+            let head = block.summary_head().expect("a summary");
+            if head.level != 0 {
+                continue;
+            }
+            for i in 0..head.node_count() {
+                let (from, n) = head.node_items(i).expect("i is below the node count");
+                if from < 5500 && from + n > 5500 {
+                    across += 1;
+                    assert_eq!(
+                        ww_tape_summary::Summary::of_block(&block).and_then(|s| s.scale()),
+                        Some(Magnitude::pow10(-6)),
+                        "the common scale"
+                    );
+                }
+            }
+        }
+    }
+    across
+}
+
 #[test]
 fn a_run_with_events_and_two_series_round_trips() {
     let root = tempfile::tempdir().expect("scratch");
@@ -138,67 +209,12 @@ fn a_run_with_events_and_two_series_round_trips() {
             suspect: false
         }]
     );
-    let (timeline, errors) = v.series_timeline(id(&voltage())).expect("timeline");
-    assert!(errors.is_empty(), "{errors:?}");
-    let first = SeriesGrid::start(0, V_START, Magnitude::pow10(-3));
-    let gap = SeriesGrid::start(4000, V_GAP, Magnitude::pow10(-3));
-    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.grid)).collect();
-    assert_eq!(stretches, [(0, first), (4000, gap), (5500, gap.rescaled(Magnitude::pow10(-6)))]);
-    // 48 kHz on 1 ns: sample 3 is 62500 ns after sample 0
-    assert_eq!(timeline.tick(3), Some(V_START + 62_500));
-    assert_eq!(timeline.tick(4001), Some(V_GAP + 20_833));
-    assert_eq!(timeline.scale(5499), Some(Magnitude::pow10(-3)));
-    assert_eq!(timeline.scale(5500), Some(Magnitude::pow10(-6)));
-    for c in v.chunks(id(&voltage())) {
-        let s = timeline.stretch_of(c.first_item).expect("a stretch");
-        assert_eq!(timeline.stretch_of(c.first_item + c.count - 1), Some(s), "a chunk lies in one stretch");
-    }
+    voltage_timeline(v);
 
     // every piece of a series chain has its summaries and aligned chunk payloads
-    for f in &done.series[&id(&voltage())] {
-        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
-        let entries = t.entries(0).expect("entries");
-        assert!(
-            entries.iter().any(|e| e.kind == ww_tape::BlockKind::Summary),
-            "summary blocks in {}",
-            f.path.display()
-        );
-        let block = |e: &ww_tape::index::IndexEntry| {
-            t.read_block(0, e, &mut Vec::new()).map(|b| {
-                b.chunk()
-                    .map(|c| c.columns().next().map(|col| e.offset + c.payload_offset() as u64 + col.offset as u64))
-            })
-        };
-        for e in entries.iter().filter(|e| e.kind == ww_tape::BlockKind::Series) {
-            let at = block(e).expect("block").flatten().expect("a column");
-            assert_eq!((t.pieces()[0].start + at) % u64::from(ww_tape::ALIGNMENT), 0, "payload aligned");
-        }
-    }
-
+    summaries_and_aligned_payloads(&done.series[&id(&voltage())]);
     // summaries go on across the change of scale: a level-0 node holds samples on both sides, at microvolts
-    let mut across = 0;
-    for f in &done.series[&id(&voltage())] {
-        let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(&f.path).expect("open")).expect("a piece");
-        for e in t.entries(0).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::Summary) {
-            let mut buf = Vec::new();
-            let block = t.read_block(0, e, &mut buf).expect("block");
-            let head = block.summary_head().expect("a summary");
-            if head.level != 0 {
-                continue;
-            }
-            for i in 0..head.node_count() {
-                let (from, n) = head.node_items(i).expect("i is below the node count");
-                if from < 5500 && from + n > 5500 {
-                    across += 1;
-                    assert_eq!(
-                        ww_tape_summary::Summary::of_block(&block).and_then(|s| s.scale()),
-                        Some(Magnitude::pow10(-6)),
-                        "the common scale"
-                    );
-                }
-            }
-        }
-    }
+    let across = nodes_across_5500(&done.series[&id(&voltage())]);
     assert_eq!(across, 1, "one level-0 node spans the rescale");
 
     let q = &r.series[&id(&iq())];
