@@ -51,13 +51,13 @@ fn rx() -> TrackIdentityOwned {
 }
 
 /// A run of `store` (record `seed`, declaring `declared` tracks of `source`) that reads `src` whole through
-/// `open_input` when `reads`, its lineage kept when `lineage`.
+/// `open_input` when `reads`, its lineage kept by `lineage`.
 fn reader(
     store: &Store,
     (seed, declared): (u64, Vec<TrackIdentityOwned>),
     (src, source): (&common::W<eventfull_store::StoreWriter>, RunId),
     reads: bool,
-    lineage: bool,
+    lineage: Option<eventfull_store::LineageOptions>,
 ) -> common::W<eventfull_store::StoreWriter> {
     let mut run = common::run_record(seed);
     if !declared.is_empty() {
@@ -65,7 +65,7 @@ fn reader(
         run.inputs.push(InputReadOwned { run: source, tracks });
     }
     let mut o = options(4, 0);
-    o.lineage = lineage.then(eventfull_store::LineageOptions::deterministic);
+    o.lineage = lineage;
     let mut w = common::W::new(store.begin_run(&run, o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     if reads {
@@ -74,6 +74,11 @@ fn reader(
         while !input.read(64).expect("read").is_empty() {}
     }
     w
+}
+
+/// Lineage kept, with deterministic options.
+fn lineage_on() -> eventfull_store::LineageOptions {
+    eventfull_store::LineageOptions::deterministic()
 }
 
 /// What run `id`'s lineage, read from its files, names as read.
@@ -101,11 +106,11 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
     }
     let source = src.dir().id();
     let s = (&src, source);
-    let kept = reader(&store, (2, vec![]), s, true, true);
-    let off = reader(&store, (3, vec![]), s, true, false);
-    let declared = reader(&store, (4, vec![rx()]), s, false, true);
-    let both = reader(&store, (5, vec![rx()]), s, true, true);
-    let open = reader(&store, (6, vec![]), s, true, true);
+    let kept = reader(&store, (2, vec![]), s, true, Some(lineage_on()));
+    let off = reader(&store, (3, vec![]), s, true, None);
+    let declared = reader(&store, (4, vec![rx()]), s, false, Some(lineage_on()));
+    let both = reader(&store, (5, vec![rx()]), s, true, Some(lineage_on()));
+    let open = reader(&store, (6, vec![]), s, true, Some(lineage_on()));
     let ids_of = |ws: &[&common::W<eventfull_store::StoreWriter>]| ids(ws.iter().map(|w| w.dir().id()).collect());
     let want = ReadBy {
         runs: ids_of(&[&kept, &off, &both, &open]),
