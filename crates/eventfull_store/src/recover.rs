@@ -484,7 +484,7 @@ mod tests {
     /// process's, so it goes when its holder drops it, and is taken again at once (P2555#18nov-2253). Held, it is
     /// refused in this process too, and a refusal leaves it held.
     #[test]
-    fn the_writer_lock_goes_with_its_holder_not_with_a_forked_childs_descriptors() {
+    fn the_writer_lock_goes_with_its_holder_not_with_the_descriptors_of_a_forked_child() {
         let root = tempfile::tempdir().expect("scratch");
         let dir = RunDir::new(root.path(), RunId { record: [7; 16], nonce: 0 });
         std::fs::create_dir(dir.path()).expect("run folder");

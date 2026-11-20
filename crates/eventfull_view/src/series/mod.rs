@@ -586,9 +586,9 @@ pub fn layout<P: PieceSources>(
         return Ok(row);
     };
     let period = track.timeline.period();
-    let (pn, pd) = period.parts();
+    let (p_num, p_den) = period.parts();
     #[expect(clippy::cast_precision_loss, reason = "a drawn scale")]
-    let sample_s = pn as f64 / pd as f64 * aff.per_tick;
+    let sample_s = p_num as f64 / p_den as f64 * aff.per_tick;
     row.samples_per_px = axis.s_per_px() / sample_s;
     let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
     let stretches = track.timeline.stretches();
@@ -685,7 +685,7 @@ pub fn layout<P: PieceSources>(
     }
     if track.ranges.len() > 1 {
         let (tn, td) = input.clock.ticks_per_second().parts();
-        let rate = fmt_hz(i128::from(pn) * i128::from(td), i128::from(pd) * i128::from(tn));
+        let rate = fmt_hz(i128::from(p_num) * i128::from(td), i128::from(p_den) * i128::from(tn));
         for v in &visible {
             let Some(s) = stretches.get(v.stretch) else { continue };
             let a = read::tick(s, period, s.first_item).map_or(0.0, |t| along(t).max(0.0));

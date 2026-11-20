@@ -233,13 +233,13 @@ pub(crate) fn run() {
             let (t0, t1) = (v[a], v[b] + 1);
             let e = by_edges(&r, t0, t1);
             let g = walk(&r, t0, t1, false);
-            let nd = walk(&r, t0, t1, true);
+            let nodes = walk(&r, t0, t1, true);
             let hy = hybrid(&r, t0, t1);
             assert_eq!(e.count, hy.count, "{label} counts edges vs hybrid");
             assert_eq!(e.flags, hy.flags, "{label} flags hybrid");
             assert_eq!(e.count, g.count, "{label} counts edges vs walk");
-            assert_eq!(e.count, nd.count, "{label} counts edges vs nodes");
-            assert_eq!(e.flags, nd.flags, "{label} flags");
+            assert_eq!(e.count, nodes.count, "{label} counts edges vs nodes");
+            assert_eq!(e.flags, nodes.flags, "{label} flags");
             let te = us(|| by_edges(&r, t0, t1).count.iter().map(|&c| c as u64).sum());
             let tg = us(|| walk(&r, t0, t1, false).count.iter().map(|&c| c as u64).sum());
             let tn = us(|| walk(&r, t0, t1, true).count.iter().map(|&c| c as u64).sum());
@@ -249,8 +249,8 @@ pub(crate) fn run() {
                 b - a,
                 g.decoded,
                 g.skipped,
-                nd.decoded,
-                nd.skipped,
+                nodes.decoded,
+                nodes.skipped,
                 hy.decoded
             );
         }

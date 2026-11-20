@@ -1,7 +1,7 @@
 //! The theme (E1): every token in both themes on one board, text contrast, and the fonts not touching egui's own.
 //!
 //! The board ([theme::board]) is the "Visual language" section of the UI prototype note as pixels: put
-//! `theme_swatches.png` beside the note's colour table and the frames' PNGs.
+//! `theme_swatches.png` beside the note's colour table and the frames' PNG files.
 
 use crate::cpu_harness;
 use egui::{Color32, FontFamily, LayerId, Pos2, Rect, Ui, pos2, vec2};

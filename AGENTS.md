@@ -94,7 +94,7 @@ just test        # cargo nextest run (unit tests + the kittest suite), then carg
 just lint        # cargo fmt --check, cargo clippy -D warnings, spl check (spirit_level.toml); checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just gallery     # the gallery of the new UI elements in a native window
-just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNGs
+just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
 just install     # nothing put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test
 ```
@@ -126,7 +126,7 @@ egui_tabular does) that lay a row out with `eventfull_view` over `eventfull_samp
 draw with egui's painter, so shapes are not in the AccessKit tree: assert on the layouts and on pixels read back;
 image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`cpu_harness` in `tests/ui/main.rs`:
 llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose rounding differs),
-so one PC's PNGs pass on another; build harnesses with it. Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
+so one PC's PNG files pass on another; build harnesses with it. Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
 when the bug can be reproduced in one.
 
 ## Commits

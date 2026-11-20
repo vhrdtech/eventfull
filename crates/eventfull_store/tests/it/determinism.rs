@@ -33,9 +33,9 @@ fn the_same_input_writes_the_same_bytes() {
     let (fa, fb) = (files(a.path()), files(b.path()));
     assert_ne!(fa, [] as [(std::string::String, std::vec::Vec<u8>); 0]);
     assert_eq!(fa.len(), fb.len());
-    for ((na, ba), (nb, bb)) in fa.iter().zip(&fb) {
-        assert_eq!(na, nb);
-        assert!(ba == bb, "{na} differs");
+    for ((name_a, bytes_a), (name_b, bytes_b)) in fa.iter().zip(&fb) {
+        assert_eq!(name_a, name_b);
+        assert!(bytes_a == bytes_b, "{name_a} differs");
     }
 }
 

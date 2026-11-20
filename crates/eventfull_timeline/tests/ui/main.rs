@@ -2,7 +2,7 @@
 //!
 //! The painters draw with egui's painter, so their shapes are not in the AccessKit tree. What the tests observe:
 //! the layouts the view model hands the painters, pixels read back from the rendered frame, and image snapshots.
-//! After an intended visual change: `just snapshots` and commit the PNGs under `tests/snapshots/`.
+//! After an intended visual change: `just snapshots` and commit the PNG files under `tests/snapshots/`.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod events;

@@ -486,7 +486,7 @@ the note says so.
   (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix
   `fcntl_lock`, `F_SETLK`: pure Rust on Linux, libc on macOS, no `unsafe` in the store), with an in-process
   table so two holders in one process still exclude and the lock file is never opened while held (`recover.rs`
-  `WriterLock`; `recover::tests::the_writer_lock_goes_with_its_holder_not_with_a_forked_childs_descriptors` forks a
+  `WriterLock`; `recover::tests::the_writer_lock_goes_with_its_holder_not_with_the_descriptors_of_a_forked_child` forks a
   child holding the descriptor with the test crate `eventfull_testfork`, fails on the old flock). Fixed for pieces
   and the journal by ww_tape 2bfdd07 (S1): its file sink locks `NAME.lock` beside the file with a record lock too,
   removed when the writer lets go (a crash leaves it, taken as it is); no listing of a run takes it for a piece

@@ -1,0 +1,6 @@
+# Words typos flags that are right in this project.
+[default.extend-identifiers]
+# Vector's CAN tool
+CANoe = "CANoe"
+# num-rational's accessor
+numer = "numer"

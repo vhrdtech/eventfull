@@ -223,9 +223,9 @@ fn series_with_events_write_the_same_bytes_twice() {
     assert!(done_a.series.values().all(|p| p.len() > 1), "several pieces per series chain");
     let (fa, fb) = (crate::determinism::files(a.path()), crate::determinism::files(b.path()));
     assert_eq!(fa.len(), fb.len());
-    for ((na, ba), (nb, bb)) in fa.iter().zip(&fb) {
-        assert_eq!(na, nb);
-        assert!(ba == bb, "{na} differs");
+    for ((name_a, bytes_a), (name_b, bytes_b)) in fa.iter().zip(&fb) {
+        assert_eq!(name_a, name_b);
+        assert!(bytes_a == bytes_b, "{name_a} differs");
     }
 }
 
