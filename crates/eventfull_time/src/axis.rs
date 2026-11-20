@@ -153,7 +153,7 @@ fn round_f64(x: f64, r: Rounding) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use alloc::borrow::ToOwned;
 
     use exact_units::{Magnitude, Ratio64};
 
@@ -161,7 +161,7 @@ mod tests {
     use crate::clock::{ClockOrigin, Rate};
 
     fn ns() -> Clock {
-        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_string()).expect("valid")
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_owned()).expect("valid")
     }
 
     #[test]
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn picosecond_zoom_an_hour_in_keeps_precision() {
         let ps =
-            Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Free, Rate::new(Magnitude::pow10(12)), "ps".to_string()).expect("valid");
+            Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Free, Rate::new(Magnitude::pow10(12)), "ps".to_owned()).expect("valid");
         let anchor = AxisAnchor::new(ClockKey(2), Tick(0));
         let hour = 3_600 * 1_000_000_000_000_i64;
         let visible = TickSpan::new(Tick(hour), Tick(hour + 10)).expect("ordered");

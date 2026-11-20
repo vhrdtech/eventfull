@@ -157,14 +157,14 @@ impl EpochChain {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use alloc::borrow::ToOwned;
 
     use exact_units::Magnitude;
 
     use super::*;
 
     fn ps_clock(key: u64, origin: ClockOrigin) -> Clock {
-        Clock::with_tick_resolution(ClockKey(key), origin, Rate::new(Magnitude::pow10(12)), "ps".to_string()).expect("valid")
+        Clock::with_tick_resolution(ClockKey(key), origin, Rate::new(Magnitude::pow10(12)), "ps".to_owned()).expect("valid")
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
         .expect("valid");
         assert_eq!(chain.push(&next, &stretched), Err(EpochError::NotAnOffset));
         let ns =
-            Clock::with_tick_resolution(ClockKey(3), ClockOrigin::Epoch, Rate::new(Magnitude::pow10(9)), "ns".to_string()).expect("valid");
+            Clock::with_tick_resolution(ClockKey(3), ClockOrigin::Epoch, Rate::new(Magnitude::pow10(9)), "ns".to_owned()).expect("valid");
         assert_eq!(chain.extend(&ns, Tick(10)), Err(EpochError::RateDiffers(ClockKey(3))));
         assert!(chain.extend(&next, Tick(10)).is_ok());
         assert_eq!(chain.extend(&next, Tick(10)), Err(EpochError::Repeated(ClockKey(2))));

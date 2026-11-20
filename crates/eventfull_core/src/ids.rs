@@ -62,7 +62,7 @@ impl TrackIdentityOwned {
     /// The readable form: `label{name=value,...}`, the label alone without dimensions.
     pub fn display(&self, label: &str) -> String {
         if self.dimensions.is_empty() {
-            return label.to_string();
+            return label.to_owned();
         }
         let dims: Vec<String> = self.dimensions.iter().map(|d| format!("{}={}", d.name, d.value)).collect();
         format!("{label}{{{}}}", dims.join(","))

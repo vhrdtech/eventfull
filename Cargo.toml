@@ -86,6 +86,7 @@ incremental = true
 opt-level = 2
 
 [workspace.lints.clippy]
+str_to_string = "warn"                    # to_owned says what happens: a copy of a borrowed str
 cargo = { level = "warn", priority = -1 } # manifest hygiene: feature names, wildcard versions
 allow_attributes = "warn"                 # #[expect] fails once the lint stops firing, so an exception cannot outlive its cause
 as_ptr_cast_mut = "warn"                  # `as_ptr() as *mut` writes through a shared borrow: undefined behaviour

@@ -171,12 +171,12 @@ fn resolution_ok(rate: Magnitude, resolution: Magnitude) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use alloc::{borrow::ToOwned, string::ToString};
 
     use super::*;
 
     fn clock(num: u64, den: u64) -> Clock {
-        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(num, den)), "c".to_string())
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(num, den)), "c".to_owned())
             .expect("valid clock")
     }
 
@@ -185,11 +185,11 @@ mod tests {
         let rate = Rate::new(Magnitude::ratio(1_000_000_000, 1));
         let fine = Resolution::new(Magnitude::ratio(1, 2_000_000_000));
         assert_eq!(
-            Clock::new(ClockKey(1), ClockOrigin::Free, rate, fine, "ns".to_string()),
+            Clock::new(ClockKey(1), ClockOrigin::Free, rate, fine, "ns".to_owned()),
             Err(ClockError::ResolutionUnderTick)
         );
         let crystal = Resolution::new(Magnitude::ratio(1, 32_768));
-        assert!(Clock::new(ClockKey(1), ClockOrigin::Free, rate, crystal, "ns".to_string()).is_ok());
+        assert!(Clock::new(ClockKey(1), ClockOrigin::Free, rate, crystal, "ns".to_owned()).is_ok());
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
     fn display_follows_the_resolution() {
         let rate = Rate::new(Magnitude::ratio(1_000_000_000, 1));
         let crystal = Resolution::new(Magnitude::ratio(1, 32_768));
-        let c = Clock::new(ClockKey(1), ClockOrigin::Free, rate, crystal, "ns".to_string()).expect("valid clock");
+        let c = Clock::new(ClockKey(1), ClockOrigin::Free, rate, crystal, "ns".to_owned()).expect("valid clock");
         let shown = c.display(Tick(12_345_678), Rounding::NearestEven).expect("fits");
         assert_eq!(shown.to_string(), "12.35 ms");
         let ruler = c.display_at(Ticks(12_345_678), -4, Rounding::NearestEven).expect("fits");

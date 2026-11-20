@@ -86,7 +86,7 @@ impl SeriesTiming {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use alloc::borrow::ToOwned;
 
     use exact_units::Magnitude;
 
@@ -94,8 +94,7 @@ mod tests {
     use crate::clock::{ClockKey, ClockOrigin, Rate};
 
     fn ns_clock() -> Clock {
-        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_string())
-            .expect("valid clock")
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "host".to_owned()).expect("valid clock")
     }
 
     #[test]
