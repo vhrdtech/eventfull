@@ -1788,6 +1788,7 @@ impl ItemsIter<'_, '_> {
     }
 
     /// A chunk that doesn't read ends the walk both ways.
+    #[expect(clippy::unnecessary_wraps, reason = "gives what `next` and `next_back` return")]
     fn fail(&mut self, e: StoreError) -> Option<Result<EventItem, StoreError>> {
         self.front = self.back;
         self.fq.clear();

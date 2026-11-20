@@ -194,6 +194,7 @@ enum FileKey {
 }
 
 impl FileKey {
+    #[cfg_attr(unix, expect(clippy::unnecessary_wraps, reason = "None where a path has no final name, off unix"))]
     fn of(path: &Path, m: &std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         {

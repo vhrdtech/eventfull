@@ -355,6 +355,7 @@ fn fetched_by<'r>(
 }
 
 /// Chunk `i`'s bytes with one bit of its payload flipped.
+#[expect(clippy::unnecessary_wraps, reason = "stands in for a fetch, which returns a Result")]
 fn hurt(f: Result<Fetched, StoreError>) -> Result<Fetched, StoreError> {
     let Ok(Fetched::Bytes(b)) = f else {
         panic!("a chain read gives bytes")

@@ -146,7 +146,7 @@ impl Bench {
         let jobs = self.ctx.tessellate(out.shapes, 1.0);
         cost.tessellate_ms = t.elapsed().as_secs_f64() * 1e3;
         let t = Instant::now();
-        cost.bytes = self.render(&jobs, &out.textures_delta, target)?;
+        cost.bytes = self.render(&jobs, &out.textures_delta, target);
         out.textures_delta.clear();
         cost.encode_ms = t.elapsed().as_secs_f64() * 1e3;
         self.gpu.wait()?;
@@ -158,7 +158,7 @@ impl Bench {
     }
 
     /// Uploads textures and buffers, encodes egui's render pass with timestamps and submits it; bytes written.
-    fn render(&mut self, jobs: &[egui::ClippedPrimitive], textures: &egui::TexturesDelta, target: &Target) -> Res<u64> {
+    fn render(&mut self, jobs: &[egui::ClippedPrimitive], textures: &egui::TexturesDelta, target: &Target) -> u64 {
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let mut bytes = 0u64;
         for (id, images) in &textures.set {
@@ -203,7 +203,7 @@ impl Bench {
         for id in &textures.free {
             self.renderer.free_texture(id);
         }
-        Ok(bytes + uploaded.map_or(0, |u| u.load(Ordering::Relaxed)))
+        bytes + uploaded.map_or(0, |u| u.load(Ordering::Relaxed))
     }
 
     /// The median cost of `frames` frames of `scene` through `path`, after [WARM_FRAMES].

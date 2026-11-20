@@ -167,6 +167,7 @@ fn as_read(t: &Timeline, query: TickSpan) -> Seen {
     (items, cover)
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "builds the optional owner a coverage span carries")]
 fn present(run: RunId) -> Option<Owner> {
     Some(Owner { run, state: TrackState::Present })
 }
