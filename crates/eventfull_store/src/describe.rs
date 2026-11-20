@@ -401,7 +401,7 @@ impl DescribeState {
         Ok(())
     }
 
-    /// Note that the run reads inputs and keeps no lineage of them, `off` naming the first.
+    /// Records that the run reads inputs and keeps no lineage of them, `off` naming the first.
     pub fn add_lineage_off(&mut self, off: &eventfull_core::LineageOff) -> Result<(), StoreError> {
         let value = off.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(LINEAGE_OFF_PATH, value)

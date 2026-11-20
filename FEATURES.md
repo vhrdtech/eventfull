@@ -1599,8 +1599,8 @@ and the event table. The Notion workspace itself was exported and curated on 3 O
 copy (tpm `notion-import.md`), so a page that isn't in those snapshots is not here either; the "DB bookmarks" that
 N#36 points to for compression modes are one such gap.
 
-The apps' own files still list these items; they were not edited. From here on the item here is the one to
-update, and the app's line should become a pointer to it.
+The apps' own files still list these items. This file holds the item to update; the app's line should become a
+pointer to it.
 
 ### Related items that stay in the apps
 
