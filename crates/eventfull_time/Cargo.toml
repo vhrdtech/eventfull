@@ -28,13 +28,5 @@ proptest = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver_evolution = { workspace = true }
 
-[[test]]
-name = "wire"
-required-features = ["shrink_wrap", "std"]
-
-[[test]]
-name = "evolution"
-required-features = ["shrink_wrap"]
-
 [lints]
 workspace = true

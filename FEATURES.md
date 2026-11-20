@@ -82,7 +82,7 @@ by IOWeaver" rather than "verified here".
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
-  version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/evolution.rs`, `just
+  version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
   api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
@@ -437,7 +437,7 @@ the note says so.
   without its lineage. `RunRecord::aliases`: the ids a copied run had, a `#[default]` trailing field,
   so older records read with none. A checkpoint or relation target names `(run, track id)`: exact for runs eventfull
   writes (owner zeros), absent for a ww_tape file whose tracks carry owners (a typed error when resolved, R3). Late
-  notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/round_trip.rs`
+  notices are a runtime type of the store (R3), not wire. Tested: `eventfull_core/tests/it/round_trip.rs`
   (`input_checkpoints`, `a_run_record_reads_across_its_aliases`). Next: R3 in eventfull_store (W per track,
   `stable_items`, relation values and breaks, range-index search, lineage track and checkpoints, late notices).
 - 🚧 **CORE-87 input-lineage**: a producer reads its inputs through its run's writer and the run keeps their lineage

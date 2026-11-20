@@ -33,7 +33,7 @@ ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-# tests/evolution.rs: the wire_weaver evolution check
+# tests/it/evolution.rs: the wire_weaver evolution check
 wire_weaver_core = { workspace = true }
 wire_weaver_evolution = { workspace = true }
 ww_self = { workspace = true }

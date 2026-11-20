@@ -47,7 +47,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   and item ids), `run.rs` (run record, abort reason), `journal.rs` (the store journal), `user.rs` (the user
   log: ops, items, anchors, markers), `media.rs`; time types are `eventfull_time`'s own, type refs, typed items,
   dimensions and track kinds ww_tape's, both re-exported. No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in
-  `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
+  `[package.metadata.wire_weaver]`, checked by `tests/it/evolution.rs` (`just api-check`); from `w1.0` on,
   `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle, with every definition in-line, and its
   ApiHash (`BUNDLE`, `API_HASH`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
@@ -55,7 +55,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
   Feature `shrink_wrap` derives the wire forms on the types themselves (validate hooks keep the constructors'
   rules), with `ClockDef` and `ClockMapDef` for `Clock` and `ClockMap` (`wire.rs`); one time model, no copies.
-  Wire `w0.0`, checked by `tests/evolution.rs`.
+  Wire `w0.0`, checked by `tests/it/evolution.rs`.
 - `crates/eventfull_store/` — runs on disk (CORE-19): `layout.rs` (run folder, chain folders, piece files),
   `describe.rs` (the run's clocks, maps, tracks and typed items, taken by each chain as definitions and puts),
   `write.rs` (`RunWriter`: the shared chain, its lock, handles parked, finish), `series.rs` (a series track's open
