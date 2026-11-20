@@ -1039,6 +1039,22 @@ fn columns_of(r: &RunReader, range: Range<u64>, columns: usize) -> eventfull_sto
     chain(r).series_columns(id(&volts()), range, columns).expect("columns")
 }
 
+/// A pan of `range` keeps the columns of `got` that both answers hold: the same spans and values.
+fn pan_keeps_columns(r: &RunReader, got: &eventfull_store::SeriesColumns, range: &Range<u64>, columns: usize) {
+    for shift in [1u64, 63, 64, 1000] {
+        let moved = columns_of(r, range.start + shift..range.end + shift, columns);
+        assert_eq!(moved.width, got.width, "the level follows the samples per column alone");
+        for j in 0..got.columns {
+            let at = got.column_range(j).start;
+            let Some(k) = (0..moved.columns).find(|k| moved.column_range(*k).start == at) else {
+                continue;
+            };
+            let pair = |c: &eventfull_store::SeriesColumns, j: usize| format!("{:?} {:?}", c.spans[j], c.get(j, 0));
+            assert_eq!(pair(&moved, k), pair(got, j), "{range:?} moved {shift}: column at {at}");
+        }
+    }
+}
+
 /// Every column is the exact fold of the samples it says it holds, a rescaled stretch at its own scale, and lies on
 /// the level's node grid whatever the range asked: sliding the range changes which columns come back, never a
 /// column's values or samples. Fails when a column takes part of a node, or a column's place follows the range.
@@ -1083,19 +1099,7 @@ fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
                     c.sum[0]
                 );
             }
-            // a pan: the columns both answers hold are the same columns
-            for shift in [1u64, 63, 64, 1000] {
-                let moved = columns_of(&r, range.start + shift..range.end + shift, columns);
-                assert_eq!(moved.width, got.width, "the level follows the samples per column alone");
-                for j in 0..got.columns {
-                    let at = got.column_range(j).start;
-                    let Some(k) = (0..moved.columns).find(|k| moved.column_range(*k).start == at) else {
-                        continue;
-                    };
-                    let pair = |c: &eventfull_store::SeriesColumns, j: usize| format!("{:?} {:?}", c.spans[j], c.get(j, 0));
-                    assert_eq!(pair(&moved, k), pair(&got, j), "{range:?} moved {shift}: column at {at}");
-                }
-            }
+            pan_keeps_columns(&r, &got, &range, columns);
         }
     }
 }
