@@ -289,11 +289,7 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
     let clean = run_with(root.path(), 256, 20_000);
     let id = crate::describe::track_def_id(&def());
     let c = clean.chunks(id)[21];
-    let dir = std::fs::read_dir(root.path())
-        .expect("the root")
-        .filter_map(Result::ok)
-        .next()
-        .expect("a run folder");
+    let dir = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
     let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run").events()).expect("pieces");
     let mut bytes = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
     bytes[(c.offset + u64::from(c.len) - 40) as usize] ^= 0x10;
@@ -319,11 +315,7 @@ fn a_damaged_chunk_past_the_range_fails_no_overview() {
 fn a_lone_item_of_a_chunk_known_damaged_fails_the_overview() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 700, 4097));
-    let run = std::fs::read_dir(root.path())
-        .expect("the root")
-        .filter_map(Result::ok)
-        .next()
-        .expect("a run folder");
+    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
     let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
     let r = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
@@ -863,11 +855,7 @@ fn a_damaged_end_chunk_fails_count_and_node() {
     let strict = fetched_by(&r, |i, copy, own| if i == 2 { hurt(own(i, copy)) } else { own(i, copy) }).with_checks(ChunkChecks::Strict);
     assert!(damaged(strict.count(span).map(|_| ()), &strict, 2), "strict count");
     // a salvaging read: the last chunk's head says another latest end than its entry, and the salvage takes nothing
-    let run = std::fs::read_dir(root.path())
-        .expect("the root")
-        .filter_map(Result::ok)
-        .next()
-        .expect("a run folder");
+    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
     let events = crate::layout::RunDir::at(&run.path()).expect("a run folder").events();
     let s = ChainReader::open_dir(&events, ReadMode::Salvage).expect("open");
     let EventReads { track, dir, fetch, open, open_first, open_suspect, salvage, .. } =
@@ -999,11 +987,7 @@ fn tail_damage_lists_the_first_places_and_counts_all() {
 fn a_lost_last_chunk_is_never_a_smaller_count() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 50, 1000));
-    let run = std::fs::read_dir(root.path())
-        .expect("the root")
-        .filter_map(Result::ok)
-        .next()
-        .expect("a run folder");
+    let run = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
     let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&run.path()).expect("a run").events()).expect("pieces");
     let clean = std::fs::read(pieces.first().expect("a piece")).expect("the piece");
     let id = crate::describe::track_def_id(&def());
@@ -1129,11 +1113,7 @@ mod damage_rule {
         let root = tempfile::tempdir().expect("scratch");
         let r = run_with(root.path(), CHUNK, ITEMS as i64);
         assert_eq!(r.chunks(crate::describe::track_def_id(&def())).len(), CHUNKS);
-        let dir = std::fs::read_dir(root.path())
-            .expect("the root")
-            .filter_map(Result::ok)
-            .next()
-            .expect("a run folder");
+        let dir = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
         let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run folder").events()).expect("pieces");
         let [piece] = pieces.as_slice() else {
             panic!("one piece: {pieces:?}")
