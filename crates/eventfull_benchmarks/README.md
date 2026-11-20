@@ -118,7 +118,7 @@ and 0.36 ms of the store after it (build-1, load 7). A case over budget fails th
 ## Series sweep
 
 `series-sweep SCRATCH [HOURS]` times the store's `series_columns` alone over every octave of window, from 1 sample to
-the whole run (1 h of frame 4's phase currents unless HOURS says), 2000 columns, warm (reader kept) and cold (a reader
+the whole run (1 h of frame 4's phase currents unless `HOURS` says), 2000 columns, warm (reader kept) and cold (a reader
 that read nothing yet), with the nodes folded and summary blocks under them; windows no level holds a column of time
 the samples read instead. `SWEEP_K` times one octave, `SWEEP_REPEAT` that many times over, for a profile. On build-1,
 20 Nov 2026, load 7, median ms:
