@@ -597,6 +597,7 @@ impl TrackState {
     }
 
     #[cfg(not(test))]
+    #[expect(clippy::unused_self, reason = "the test build's twin counts on self")]
     fn count_copied(&mut self, _items: usize) {}
 }
 
@@ -725,7 +726,7 @@ impl LiveTrack {
         if let Some(log) = log {
             self.slow_locked(&mut s, log)?;
         }
-        let bound = self.bound(&s, now_final);
+        let bound = Self::bound(&s, now_final);
         drop(s);
         self.notify.raise();
         self.waits.changed(bound, || self.counts());
@@ -888,14 +889,14 @@ impl LiveTrack {
             s.open_since = now.filter(|_| !s.open.is_empty());
         }
         s.version += 1;
-        let bound = self.bound(&s, self.rules.final_open(&s.open));
+        let bound = Self::bound(&s, self.rules.final_open(&s.open));
         drop(s);
         self.notify.raise();
         self.waits.changed(bound, || self.counts());
     }
 
     /// Each count at most: the sealed and stable ones exact, the durable one at most the stable one.
-    fn bound(&self, s: &TrackState, final_open: usize) -> ItemCounts {
+    fn bound(s: &TrackState, final_open: usize) -> ItemCounts {
         let sealed = s.sealed.items();
         let stable = sealed + final_open as u64;
         ItemCounts { sealed, stable, durable: stable }

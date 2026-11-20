@@ -13,6 +13,10 @@ pub(crate) struct Sinks;
 
 impl Sinks {
     /// The store of the pieces of the chain folder `dir`, a file per piece.
+    #[expect(
+        clippy::unused_self,
+        reason = "writers and recovery take the sink factory as a value; this one has no fields"
+    )]
     pub fn at(self, dir: &Path) -> Files {
         Files::new(dir)
     }
