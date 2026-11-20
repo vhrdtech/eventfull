@@ -373,7 +373,9 @@ impl Inner {
         let reach = match closure(&graph, &state, &backfills, roots, &BTreeSet::new()) {
             Ok(r) => r,
             Err(e) => {
-                claimed.iter().for_each(|id| self.holds.unclaim(*id));
+                for id in &claimed {
+                    self.holds.unclaim(*id);
+                }
                 return Err(e);
             }
         };

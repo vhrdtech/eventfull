@@ -299,13 +299,13 @@ fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     assert!(finished.len() >= 2, "{finished:?}");
     let copy = |p: &std::path::Path| std::fs::copy(p, to.events().join(p.file_name().expect("a name"))).expect("copy");
     // the moment between a piece's finish and the next piece's start: every piece there is finished and continued
-    finished.iter().for_each(|p| {
+    for p in &finished {
         copy(p);
-    });
+    }
     assert!(!reading.poll().expect("poll"), "nothing to follow yet");
-    partial.iter().for_each(|p| {
+    for p in &partial {
         copy(p);
-    });
+    }
     assert!(reading.poll().expect("poll"), "the next piece is there");
     assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 12);
     w.finish().expect("finish");
