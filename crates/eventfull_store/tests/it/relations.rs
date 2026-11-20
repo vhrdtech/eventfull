@@ -681,7 +681,7 @@ fn a_track_is_read_with_the_state_its_context_relations_name() {
     let state = common::state_id().0;
     // another run's state track, named by its record
     let (other, _) = context_run(&store, (41, 0), &[(0, b"far")], &[]);
-    let record = common::run_record(40).run_id(0).expect("a record").record;
+    let record = eventfull_store::run_id(&common::run_record(40), 0).expect("a record").record;
     let here = RelationTarget { run: record, track: state };
     let there = RelationTarget { run: eventfull_store::read::target_run(other), track: state };
     let nowhere = RelationTarget { run: [9; 16], track: 5 };

@@ -210,7 +210,6 @@ fn a_run_record_reads_across_its_aliases() {
     let bytes = rt(&copied);
     assert_eq!(RecordBeforeOwned::from_ww_bytes_owned(&bytes).expect("reads"), before, "aliases left out");
     assert_eq!(rt(&record), old, "this record's empty list fits its last byte's padding");
-    assert_ne!(copied.run_id(0), record.run_id(0), "a copy's id differs from the original's");
 }
 
 /// A checkpoint of an input round-trips, hashed or not, read past its hashed range or not; so does the note of a run
@@ -250,28 +249,6 @@ fn run_id_maps_onto_a_tape_owner_id() {
     let mut other = tape;
     other.0[31] = 1;
     assert_eq!(RunId::from_tape(&other), None);
-}
-
-#[test]
-fn run_id_is_the_record_hash_plus_nonce() {
-    let record = RunRecordOwned {
-        producer: ProducerOwned { id: "vad".into(), version: version(), git_sha: String::new() },
-        settings: None,
-        inputs: vec![],
-        covers: None,
-        application: None,
-        aliases: Vec::new(),
-    };
-    let a = record.run_id(0).expect("encodes");
-    assert_eq!(a, record.clone().run_id(0).expect("encodes"), "deterministic mode: same record, same id");
-    let b = record.run_id(77).expect("encodes");
-    assert_eq!(a.record, b.record);
-    assert_ne!(a, b);
-    let other = RunRecordOwned {
-        covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 1) }),
-        ..record
-    };
-    assert_ne!(other.run_id(0).expect("encodes").record, a.record);
 }
 
 #[test]

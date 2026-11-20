@@ -921,7 +921,6 @@ version = "0.13.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
- "sha2",
  "shrink_wrap",
  "wire_weaver_core",
  "wire_weaver_evolution",
@@ -983,6 +982,7 @@ dependencies = [
  "exact_units",
  "proptest",
  "rustix 1.1.6",
+ "sha2",
  "shrink_wrap",
  "tempfile",
  "ww_tape",

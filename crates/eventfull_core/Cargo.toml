@@ -16,13 +16,12 @@ wire = "w0.0"
 
 [features]
 default = ["std"]
-std = ["shrink_wrap/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std", "dep:sha2"]
+std = ["shrink_wrap/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std"]
 
 [dependencies]
 eventfull_time = { workspace = true, features = ["shrink_wrap"] }
 exact_units = { workspace = true, features = ["shrink_wrap"] }
 shrink_wrap = { workspace = true }
-sha2 = { workspace = true, optional = true }
 ww_tape = { workspace = true }
 ww_version = { workspace = true }
 

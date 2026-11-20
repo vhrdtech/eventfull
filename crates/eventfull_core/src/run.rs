@@ -266,28 +266,3 @@ pub struct LiveLogMark {
     /// Ordinal of the first item of the track not yet in a chunk.
     pub first_ordinal: u64,
 }
-
-#[cfg(feature = "std")]
-impl RunRecordOwned {
-    /// The id of a run of this record with `nonce` (0 in deterministic mode): the first 16 bytes of SHA-256 over
-    /// the record's shrink_wrap bytes. `None` when the record doesn't encode.
-    pub fn run_id(&self, nonce: u64) -> Option<RunId> {
-        use sha2::Digest;
-        let bytes = self.to_ww_bytes_owned().ok()?;
-        let digest = sha2::Sha256::digest(&bytes);
-        let record = digest.get(..16)?.try_into().ok()?;
-        Some(RunId { record, nonce })
-    }
-
-    /// The id of a run the store writes from this record with its `note` and `nonce`: the first 16 bytes of SHA-256
-    /// over the record's shrink_wrap bytes, then the note's. A producer's run of any record hashes the record alone,
-    /// so the two never meet. `None` when the record or the note doesn't encode.
-    pub fn run_id_noted(&self, nonce: u64, note: &StoreNote) -> Option<RunId> {
-        use sha2::Digest;
-        let mut h = sha2::Sha256::new();
-        h.update(self.to_ww_bytes_owned().ok()?);
-        h.update(note.to_ww_bytes_owned().ok()?);
-        let record = h.finalize().get(..16)?.try_into().ok()?;
-        Some(RunId { record, nonce })
-    }
-}

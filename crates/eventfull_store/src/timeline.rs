@@ -654,7 +654,9 @@ impl Timeline {
         let mut parent = at.run;
         for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
             record = backfill_run(&record, parent);
-            let Some(id) = record.run_id(at.run.nonce) else { break };
+            let Some(id) = crate::write::run_id(&record, at.run.nonce) else {
+                break;
+            };
             ids.push(id);
             parent = id;
         }

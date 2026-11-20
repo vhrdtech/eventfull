@@ -208,6 +208,30 @@ pub(crate) fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwne
     run
 }
 
+/// The id of a run of `record` with `nonce` (0 in deterministic mode).
+///
+/// It is the first 16 bytes of SHA-256 over the record's shrink_wrap bytes. `None` when the record doesn't encode.
+pub fn run_id(record: &RunRecordOwned, nonce: u64) -> Option<RunId> {
+    use sha2::Digest;
+    let bytes = record.to_ww_bytes_owned().ok()?;
+    let digest = sha2::Sha256::digest(&bytes);
+    let record = digest.get(..16)?.try_into().ok()?;
+    Some(RunId { record, nonce })
+}
+
+/// The id of a run the store writes from `record` with its `note` and `nonce`.
+///
+/// It is the first 16 bytes of SHA-256 over the record's shrink_wrap bytes, then the note's. A producer's run of any
+/// record hashes the record alone, so the two never meet. `None` when the record or the note doesn't encode.
+pub fn run_id_noted(record: &RunRecordOwned, nonce: u64, note: &StoreNote) -> Option<RunId> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(record.to_ww_bytes_owned().ok()?);
+    h.update(note.to_ww_bytes_owned().ok()?);
+    let record = h.finalize().get(..16)?.try_into().ok()?;
+    Some(RunId { record, nonce })
+}
+
 /// The id of the run of `run` with `nonce` and the store's `note` about it: a straightened run's id hashes its note
 /// too, so it never meets a producer's run; a backfill run's record already names its run.
 pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNote>) -> Result<RunId, StoreError> {
@@ -219,9 +243,9 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
     let id = match note {
         Some(n @ StoreNote::Straightened { .. }) => {
             n.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            run.run_id_noted(nonce, n)
+            run_id_noted(run, nonce, n)
         }
-        _ => run.run_id(nonce),
+        _ => run_id(run, nonce),
     };
     Ok(id.expect("the record and the note encode, checked above"))
 }
@@ -839,7 +863,7 @@ impl RunWriter {
         let id = run_id_of(run, options.nonce, note)?;
         let backfill = backfill_run(run, id);
         backfill.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        Ok(vec![id, backfill.run_id(options.nonce).expect("the record encodes, checked above")])
+        Ok(vec![id, run_id(&backfill, options.nonce).expect("the record encodes, checked above")])
     }
 
     /// Make the run of `run` under `root`, with the store's `note` about it (the run it is the backfill run of).

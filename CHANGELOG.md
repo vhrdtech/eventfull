@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `MediaRef::size` is `size_bytes`; the wire bytes are unchanged (CORE-63).
 - **Breaking:** `RunReader::open_with` borrows its open-file set: pass `&Arc<OpenFiles>` (CORE-19).
+- **Breaking:** `RunRecordOwned::run_id` and `run_id_noted` are `eventfull_store::run_id` and `run_id_noted`; eventfull_core drops sha2 (CORE-63).
 - **Breaking:** `rust-version` is 1.99, the oldest Rust that builds the workspace and its dependencies.
 - rustix 1.1.6, tokio 1.54.1 and clipboard-win 5.4.3, past RUSTSEC-2026-0486, RUSTSEC-2026-0386 and a yanked release.
 - `Store` and `SourceProofs` debug output ends in `, ..` for the fields it leaves out (CORE-19).

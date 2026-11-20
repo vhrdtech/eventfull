@@ -203,3 +203,29 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
     assert_eq!(back.len(), items.len());
     assert!(back.iter().zip(&items).all(|(b, w)| &b.payload == w));
 }
+
+/// A run's id is its record's hash plus the nonce: the same record gives the same id, another record or its copy
+/// with aliases another hash, and a store note another hash again.
+#[test]
+fn run_id_is_the_record_hash_plus_nonce() {
+    let record = common::run_record(1);
+    let a = eventfull_store::run_id(&record, 0).expect("encodes");
+    assert_eq!(
+        a,
+        eventfull_store::run_id(&record.clone(), 0).expect("encodes"),
+        "deterministic mode: same record, same id"
+    );
+    let b = eventfull_store::run_id(&record, 77).expect("encodes");
+    assert_eq!(a.record, b.record);
+    assert_ne!(a, b);
+    let other = eventfull_store::run_id(&common::run_record(2), 0).expect("encodes");
+    assert_ne!(other.record, a.record);
+    let copied = eventfull_core::RunRecordOwned { aliases: vec![b], ..record.clone() };
+    assert_ne!(eventfull_store::run_id(&copied, 0), Some(a), "a copy's id differs from the original's");
+    let note = eventfull_core::StoreNote::Straightened { of: a };
+    assert_ne!(
+        eventfull_store::run_id_noted(&record, 0, &note).expect("encodes").record,
+        a.record,
+        "a noted id is another hash"
+    );
+}

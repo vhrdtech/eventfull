@@ -143,7 +143,7 @@ fn a_copy_claims_its_old_id_and_two_claimants_are_ambiguous() {
     let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
     let track = identity("a").id();
     // the original was written elsewhere; a run read it there
-    let original = common::run_record(1).run_id(0).expect("an id");
+    let original = eventfull_store::run_id(&common::run_record(1), 0).expect("an id");
     let reader = write(&store, &reading(2, original, "a"));
     assert_eq!(store.claim(original).expect("claim"), Claim::None, "unresolved, never bound by default");
     assert_eq!(store.read_by(original, track).expect("read by").declared, [reader], "named, though not here");
