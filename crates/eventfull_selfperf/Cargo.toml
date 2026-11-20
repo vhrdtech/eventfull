@@ -1,0 +1,28 @@
+[package]
+name = "eventfull_selfperf"
+description = "eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["time", "param", "std"] }
+
+[dev-dependencies]
+stats_alloc = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

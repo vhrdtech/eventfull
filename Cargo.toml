@@ -18,6 +18,7 @@ members = ["crates/*"]
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_samples = { path = "crates/eventfull_samples" }
+eventfull_selfperf = { path = "crates/eventfull_selfperf" }
 eventfull_store = { path = "crates/eventfull_store" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
@@ -56,7 +57,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "v
 pollster = { version = "1", default-features = false }
 bytemuck = { version = "1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
-# the store's writer lock (eventfull_store): pure Rust on Linux (linux_raw backend), libc elsewhere
+# the store's writer lock (eventfull_store), the host clock and page size of eventfull_selfperf: pure Rust on Linux
+# (linux_raw backend), libc elsewhere
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 # eventfull_testfork: fork, pipe, read, _exit and waitpid
 libc = { version = "0.2", default-features = false }
@@ -67,6 +69,8 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
 libm = { version = "0.2", default-features = false }
+# Counts allocations in eventfull_selfperf's tests: a global allocator over the system's, no unsafe in the test
+stats_alloc = "0.1"
 
 [profile.dev]
 opt-level = 1 # Make debug builds run faster

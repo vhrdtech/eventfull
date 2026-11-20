@@ -1072,6 +1072,22 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   and `frame2_unread_flags_h_dark` and `_v_dark` failed on gpd-omarchy. The harness takes a CPU rasteriser only,
   llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
   without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
+- ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks of a run of their own and
+  shown under the app's lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm
+  P2555#19nov-1515).
+  - Input: one `Frame` a frame to `SelfPerf::frame`: the UI pass's ticks, layout time, cache and group sums bytes,
+    items ingested, the slowest lane.
+  - Tracks: `selfperf.frame` (UI pass, interval, layout, the recorder's own time), `selfperf.store` (read and parse
+    time, CORE-95), `selfperf.memory` (resident, caches, group sums), `selfperf.ingest` (items a second), sampled and
+    held on a 1 ms grid; `selfperf.hitch` events for a pass over budget or a late frame, naming the slowest lane.
+  - Clock: the host clock (key 0x4057, 1 GHz, a tick a nanosecond of `CLOCK_MONOTONIC`), read through the `Host`
+    port: `SystemHost` in an app, `ManualHost` in tests, where the same frames give the same run bytes.
+  - Bounds: warm frames allocate nothing; one call fills at most `frame_points_max` points, the rest counted as cut;
+    frames out of order are counted and left out; a removed run folder is an error at the next flush. Cost: the
+    `eventfull_benchmarks selfperf` bench, numbers in its README.
+  - Off by default: off, nothing is written or counted. The gallery's Self-performance switch records a run per switch
+    under the `self_perf_root` setting and shows their size; nothing removes them. The Live page shows the lanes.
+  - Tested: `eventfull_selfperf` `tests/it/record.rs`, the gallery's `tests/it/live.rs`.
 - 📋 **TL-51 overview-content**: what the overview (TL-21) draws and does: density or a min / max envelope of a
   chosen track, the worst flag per column, markers and chapters, search hits as ticks, capture gaps and loaded
   ranges, the cursor; click centres, drag moves, drag an edge zooms, double-click fits. It can be a zoom
