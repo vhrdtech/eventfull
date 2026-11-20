@@ -85,7 +85,7 @@ fn block_size(ordinals: &Range<u64>) -> u64 {
         return 1;
     }
     let differ = ordinals.start ^ (ordinals.end - 1);
-    1u64.checked_shl(u64::BITS - differ.leading_zeros()).unwrap_or(u64::MAX)
+    1u64.checked_shl(differ.bit_width()).unwrap_or(u64::MAX)
 }
 
 /// How a held chunk's block is coded: known only for a chunk the reads hold parsed.

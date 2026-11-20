@@ -580,7 +580,7 @@ impl<'a> EventReads<'a> {
         };
         let top = match self.end_ordinal() {
             0 | 1 => 0,
-            end => (u64::BITS - (end - 1).leading_zeros()).min(u64::BITS - 1),
+            end => (end - 1).bit_width().min(u64::BITS - 1),
         };
         // an overview judges blocks from a leaf block up, from summaries
         let top = if overview { top.max(LEAF_SHIFT) } else { top };

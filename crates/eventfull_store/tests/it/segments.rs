@@ -674,7 +674,7 @@ fn bursts(n: i64, chunk: u32) -> (tempfile::TempDir, eventfull_store::ChainReade
 
 /// The shift of the block holding `n` ordinals.
 fn top(n: u64) -> u64 {
-    u64::from(u64::BITS - (n - 1).leading_zeros())
+    u64::from((n - 1).bit_width())
 }
 
 /// Zoomed out over a finished run, an overview reads no chunk, and the blocks looked at are at most twice the
