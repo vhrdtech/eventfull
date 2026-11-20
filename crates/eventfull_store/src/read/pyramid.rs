@@ -268,9 +268,10 @@ impl Pyramid {
     /// The blocks of level `j` reaching into ordinals `ordinals`, in order, each with its first ordinal.
     pub(crate) fn blocks_in(&self, j: usize, ordinals: &std::ops::Range<u64>) -> impl Iterator<Item = (u64, &Block)> {
         let shift = level_shift(j);
-        let ks = match ordinals.is_empty() {
-            true => 0..0,
-            false => ordinals.start >> shift..((ordinals.end - 1) >> shift) + 1,
+        let ks = if ordinals.is_empty() {
+            0..0
+        } else {
+            ordinals.start >> shift..((ordinals.end - 1) >> shift) + 1
         };
         self.levels
             .get(j)

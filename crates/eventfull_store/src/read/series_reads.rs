@@ -26,6 +26,7 @@ use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
+use crate::sync::Guarded;
 use crate::verdicts::{Answer, Verdict};
 
 /// Reads of series track `track` of a chain, see the module docs of `read/series_reads.rs`.
@@ -224,6 +225,10 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// and its read stamp (`read/explain.rs`): reads nothing, from the directory, the verdicts, the chain's
     /// block lists and the blocks kept; stamps no block. A chunk or block is in the column its first sample is in,
     /// one starting before the range in the first.
+    ///
+    /// # Panics
+    ///
+    /// When a panic poisoned the chain's lock on the series blocks.
     pub fn explain(&self, range: Range<u64>, columns: usize) -> ChunksExplain {
         let n = columns.clamp(1, EXPLAIN_COLUMNS_MAX);
         let chunks = self.chunks_in(&range);
@@ -251,7 +256,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         };
         let mut out = explain::chunks(&self.dir, &cols, &holding);
         // what the reader keeps, copied out under its lock: one look per block kept
-        let kept: Vec<KeptBlock> = self.chain.series_blocks.lock().expect("no panic holds the series blocks").each().collect();
+        let kept: Vec<KeptBlock> = self.chain.series_blocks.held("no panic holds the series blocks").each().collect();
         out.span = (i128::from(range.start), i128::from(range.end));
         for l in 0..=LEVEL_MAX {
             let refs = self.chain.summary_refs(self.track, l);
@@ -273,8 +278,12 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
 
     /// The last read stamp this chain's reader gave a summary block: a block of an explain whose
     /// [BlockFacts::stamp] is above the stamp taken before a frame was taken by a read of that frame.
+    ///
+    /// # Panics
+    ///
+    /// When a panic poisoned the chain's lock on the series blocks.
     pub fn stamp(&self) -> u64 {
-        self.chain.series_blocks.lock().expect("no panic holds the series blocks").stamp()
+        self.chain.series_blocks.held("no panic holds the series blocks").stamp()
     }
 
     /// Whether chunks `under` of the directory hold every sample of `span`, end to end.
@@ -414,11 +423,12 @@ fn series_level<'k>(
     }
     let column_of = |i: usize| refs.get(i).map_or(0, |r| cols.of(r.first_item));
     let listed = hi - lo <= cols.len();
-    let mut blocks: Vec<BlockFacts> = match listed {
-        true => (lo..hi)
+    let mut blocks: Vec<BlockFacts> = if listed {
+        (lo..hi)
             .filter_map(|i| refs.get(i).map(|r| block(column_of(i), r, 1, Some(u64::from(r.len)))))
-            .collect(),
-        false => (0..cols.len())
+            .collect()
+    } else {
+        (0..cols.len())
             .filter_map(|c| {
                 let from = if c == 0 {
                     lo
@@ -431,7 +441,7 @@ fn series_level<'k>(
                 f.ordinals.1 = b.first_item.saturating_add(b.count);
                 Some(f)
             })
-            .collect(),
+            .collect()
     };
     for k in kept {
         // a kept block of this track's level: its first sample finds it among `refs`
@@ -439,9 +449,10 @@ fn series_level<'k>(
         if !(lo..hi).contains(&i) || refs.get(i).is_none_or(|r| (r.piece, r.offset) != k.key) {
             continue;
         }
-        let at = match listed {
-            true => i - lo,
-            false => blocks.partition_point(|b| b.column < column_of(i)),
+        let at = if listed {
+            i - lo
+        } else {
+            blocks.partition_point(|b| b.column < column_of(i))
         };
         if let Some(b) = blocks.get_mut(at) {
             b.held += 1;

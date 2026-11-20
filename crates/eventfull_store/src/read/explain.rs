@@ -289,17 +289,17 @@ impl Rung {
     /// A short name: "sum16", "sum128", "tree L0", "L2".
     pub fn short(&self) -> String {
         match self {
-            Rung::Sums16 => "sum16".to_owned(),
-            Rung::Sums128 => "sum128".to_owned(),
-            Rung::Tree(j) => format!("tree L{j}"),
-            Rung::Series(l) => format!("L{l}"),
+            Self::Sums16 => "sum16".to_owned(),
+            Self::Sums128 => "sum128".to_owned(),
+            Self::Tree(j) => format!("tree L{j}"),
+            Self::Series(l) => format!("L{l}"),
         }
     }
 
     /// Whether its blocks' bytes are part of their chunks' held bytes: the sums are, a memory total adds them once,
     /// with the chunks.
     pub fn in_chunks(&self) -> bool {
-        matches!(self, Rung::Sums16 | Rung::Sums128)
+        matches!(self, Self::Sums16 | Self::Sums128)
     }
 }
 
@@ -342,9 +342,9 @@ pub struct LevelBlocks {
 
 impl LevelBlocks {
     /// The level `rung` of `blocks`, in order; None when there is none.
-    pub(crate) fn of(rung: Rung, blocks: Vec<BlockFacts>) -> Option<LevelBlocks> {
+    pub(crate) fn of(rung: Rung, blocks: Vec<BlockFacts>) -> Option<Self> {
         let total = blocks.iter().map(|b| b.joined).sum();
-        (total > 0).then(|| LevelBlocks {
+        (total > 0).then(|| Self {
             rung,
             total,
             held: blocks.iter().map(|b| b.held).sum(),
@@ -494,10 +494,10 @@ fn group(dir: &Directory, c: usize, g: Range<usize>, held: &[usize], sums: &[(us
         Some(c) => c.held_bytes,
         None => dir.entry(i).map_or(0, |e| e.at.len),
     };
-    let chunk_bytes = match holding.all {
-        // every block in memory: its own bytes, or what its parse holds
-        true => bytes + held.iter().map(|i| held_of(*i).saturating_sub(dir.entry(*i).map_or(0, |e| e.at.len))).sum::<u64>(),
-        false => held.iter().map(|i| held_of(*i)).sum(),
+    let chunk_bytes = if holding.all {
+        bytes + held.iter().map(|i| held_of(*i).saturating_sub(dir.entry(*i).map_or(0, |e| e.at.len))).sum::<u64>()
+    } else {
+        held.iter().map(|i| held_of(*i)).sum()
     };
     let sums_bytes = sums.iter().map(|s| s.1).sum();
     let one = (g.len() == 1).then(|| {
@@ -516,9 +516,10 @@ fn group(dir: &Directory, c: usize, g: Range<usize>, held: &[usize], sums: &[(us
         items: dir.held_before(g.end) - dir.held_before(g.start),
         bytes,
         sources: (a.at.source, b.at.source),
-        states: match holding.all {
-            true => super::residency::column_all(dir, g),
-            false => column(dir, g, held.iter().copied()),
+        states: if holding.all {
+            super::residency::column_all(dir, g)
+        } else {
+            column(dir, g, held.iter().copied())
         },
         held_bytes: chunk_bytes + sums_bytes,
         sums_bytes,

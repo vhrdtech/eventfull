@@ -212,9 +212,36 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, 20_000);
+    let tree_bytes = levels_before_reads(&reads.explain(all, FINE));
+
+    let before = reads.counters();
+    let n = reads.segments(span(0, 9000), 20).expect("segments").count();
+    assert!(n > 0);
+    let parsed = reads.counters().since(&before).parses;
+    assert_eq!(parsed, 3, "chunks 0, 1 and 2 hold ticks 0..9000");
+    let at = reads.counters();
     let e = reads.explain(all, FINE);
+    assert_eq!(reads.counters(), at, "an explain reads nothing");
+    assert_eq!(reads.explain(all, FINE), e, "nor makes sums");
+    sums_of_three_chunks(&e);
+    // the memory total, each byte once: the parse budget's count, the sums kept apart, the item tree
+    let c = reads.counters();
+    assert_eq!(c.sums_bytes, 3 * (32 * 32 + 96));
+    assert_eq!(e.held_bytes, (c.kept_bytes + c.sums_bytes) as u64 + tree_bytes);
+    assert_eq!(e.memory.iter().sum::<u64>(), e.held_bytes);
+    assert_eq!(e.track_held_bytes, e.held_bytes, "the whole run in view");
+    let part = reads.explain(span(0, 4096), FINE);
+    assert!(
+        part.held_bytes < e.held_bytes && part.track_held_bytes == e.track_held_bytes,
+        "the scale does not move"
+    );
+}
+
+/// The explain of 20 000 items in chunks of 4096 before any read: sums levels with none made, the item tree's
+/// blocks all in memory, no chunk holding memory. Gives the tree's bytes.
+fn levels_before_reads(e: &ChunksExplain) -> u64 {
     assert_eq!(e.total, 5);
-    assert!(ones(&e).iter().all(|c| c.held_bytes == 0 && c.sums_bytes == 0), "{:?}", e.groups);
+    assert!(ones(e).iter().all(|c| c.held_bytes == 0 && c.sums_bytes == 0), "{:?}", e.groups);
     let rungs: Vec<Rung> = e.levels.iter().map(|l| l.rung).collect();
     assert_eq!(rungs[..3], [Rung::Sums16, Rung::Sums128, Rung::Tree(0)], "{rungs:?}");
     assert!(
@@ -232,17 +259,13 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
     // blocks of 2048 << j over 20 000 items: 10, 5, 3, 2, 1, each 48 bytes in memory
     let tree_bytes = (10 + 5 + 3 + 2 + 1) * 48;
     assert_eq!(e.held_bytes, tree_bytes);
+    tree_bytes
+}
 
-    let before = reads.counters();
-    let n = reads.segments(span(0, 9000), 20).expect("segments").count();
-    assert!(n > 0);
-    let parsed = reads.counters().since(&before).parses;
-    assert_eq!(parsed, 3, "chunks 0, 1 and 2 hold ticks 0..9000");
-    let at = reads.counters();
-    let e = reads.explain(all, FINE);
-    assert_eq!(reads.counters(), at, "an explain reads nothing");
-    assert_eq!(reads.explain(all, FINE), e, "nor makes sums");
-    let chunks = ones(&e);
+/// The explain once chunks 0, 1 and 2 of 4096 items were parsed by a read of sums of 16: each parsed chunk's bytes
+/// held and its sums, of 16 in the chunk, of 128 in the chunk and kept apart.
+fn sums_of_three_chunks(e: &ChunksExplain) {
+    let chunks = ones(e);
     let held: Vec<u64> = chunks.iter().map(|c| c.held_bytes).collect();
     assert!(held[..3].iter().all(|b| *b > 0) && held[3..].iter().all(|b| *b == 0), "{held:?}");
     assert!(chunks[..3].iter().all(|c| c.codec.is_some_and(|k| k.held_bytes == c.held_bytes)));
@@ -259,17 +282,6 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
     // two copies in memory: in the parsed chunk, and kept apart from its body with 96 bytes of overhead
     assert_eq!(s128.held_bytes, 3 * (2 * 32 * 32 + 96), "{s128:?}");
     assert!(chunks[..3].iter().all(|c| c.sums_bytes == 32 * 32 + 96), "{chunks:?}");
-    // the memory total, each byte once: the parse budget's count, the sums kept apart, the item tree
-    let c = reads.counters();
-    assert_eq!(c.sums_bytes, 3 * (32 * 32 + 96));
-    assert_eq!(e.held_bytes, (c.kept_bytes + c.sums_bytes) as u64 + tree_bytes);
-    assert_eq!(e.memory.iter().sum::<u64>(), e.held_bytes);
-    assert_eq!(e.track_held_bytes, e.held_bytes, "the whole run in view");
-    let part = reads.explain(span(0, 4096), FINE);
-    assert!(
-        part.held_bytes < e.held_bytes && part.track_held_bytes == e.track_held_bytes,
-        "the scale does not move"
-    );
 }
 
 /// 100 000 chunks of 16 items, 2 000 of them read, spread out: an explain at 500 columns covers the whole range in
@@ -289,6 +301,21 @@ fn an_explain_covers_a_long_run_at_the_columns_resolution() {
         reads.get(k * 50 * 16 + 3).expect("an item");
     }
     let e = reads.explain(span(0, 1_600_000), 500);
+    groups_add_up(&e);
+    let c = reads.counters();
+    let s16 = e.levels.iter().find(|l| l.rung == Rung::Sums16).expect("sums of 16");
+    assert_eq!((s16.total, s16.held, s16.blocks.len()), (100_000, 0, 500), "reads of items make no sums");
+    let tree_bytes = tree_blocks_add_up(&e);
+    assert_eq!(e.held_bytes, c.kept_bytes as u64 + tree_bytes);
+    assert_eq!(
+        (e.span, e.columns, e.column_start(250), e.column_start(500)),
+        ((0, 1_600_000), 500, 800_000, 1_600_000)
+    );
+}
+
+/// The groups of the explain of 100 000 chunks of 16 items at 500 columns, 2 000 chunks read: their counts, items,
+/// bytes and states add up to the range's.
+fn groups_add_up(e: &ChunksExplain) {
     assert_eq!((e.total, e.items), (100_000, 1_600_000));
     assert_eq!(e.groups.len(), 500, "every column holds chunks");
     assert_eq!(e.groups.iter().map(|g| g.chunks).sum::<usize>(), 100_000);
@@ -298,9 +325,11 @@ fn an_explain_covers_a_long_run_at_the_columns_resolution() {
     assert_eq!((e.states.ram, e.states.unread), (2000, 98_000));
     // 200 chunks a column, 4 of them read
     assert!(e.groups.iter().all(|g| g.chunks == 200 && g.states.ram == 4), "{:?}", e.groups.first());
-    let c = reads.counters();
-    let s16 = e.levels.iter().find(|l| l.rung == Rung::Sums16).expect("sums of 16");
-    assert_eq!((s16.total, s16.held, s16.blocks.len()), (100_000, 0, 500), "reads of items make no sums");
+}
+
+/// The item tree's levels of the same explain: joined blocks add up to the blocks over the range, at most one entry
+/// a column. Gives the tree's bytes.
+fn tree_blocks_add_up(e: &ChunksExplain) -> u64 {
     let tree: Vec<_> = e.levels.iter().filter(|l| matches!(l.rung, Rung::Tree(_))).collect();
     // level j: 1 600 000 items in blocks of 2048 << j
     for (j, l) in tree.iter().enumerate() {
@@ -309,12 +338,7 @@ fn an_explain_covers_a_long_run_at_the_columns_resolution() {
         assert_eq!(l.blocks.iter().map(|b| b.joined).sum::<usize>(), blocks, "level {j}");
         assert!(l.blocks.len() <= 500, "level {j}");
     }
-    let tree_bytes: u64 = tree.iter().map(|l| l.total as u64 * 48).sum();
-    assert_eq!(e.held_bytes, c.kept_bytes as u64 + tree_bytes);
-    assert_eq!(
-        (e.span, e.columns, e.column_start(250), e.column_start(500)),
-        ((0, 1_600_000), 500, 800_000, 1_600_000)
-    );
+    tree.iter().map(|l| l.total as u64 * 48).sum()
 }
 
 /// 4 chunks of 4096 items with sums read in chunks 0 and 3 only: at 2 columns each sums entry stands for the 2

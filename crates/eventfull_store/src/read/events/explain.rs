@@ -129,17 +129,17 @@ impl EventReads<'_> {
                 _ => cols.ordinals(c).start,
             };
             let total = tree.count_in(j, &(from(0)..all.end)).map_or(0, |b| b.count);
-            let blocks = match total <= cols.len() {
-                true => tree
-                    .blocks_in(j, &(from(0)..all.end))
+            let blocks = if total <= cols.len() {
+                tree.blocks_in(j, &(from(0)..all.end))
                     .map(|(at, b)| tree_block(cols.of(at), at, b, b, shift, 1))
-                    .collect(),
-                false => (0..cols.len())
+                    .collect()
+            } else {
+                (0..cols.len())
                     .filter_map(|c| {
                         let b = tree.count_in(j, &(from(c)..cols.ordinals(c).end))?;
                         Some(tree_block(c, b.first.0, b.first.1, b.last.1, shift, b.count))
                     })
-                    .collect(),
+                    .collect()
             };
             out.extend(LevelBlocks::of(rung, blocks));
         }

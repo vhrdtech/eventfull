@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use eventfull_store::{ChainReader, ChunkChecks, Damage, ReadMode, RunFinished, RunOptions, RunReader, Rung, SummaryRead};
+use eventfull_store::{ChainReader, ChunkChecks, ChunksExplain, Damage, ReadMode, RunFinished, RunOptions, RunReader, Rung, SummaryRead};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape};
@@ -1562,20 +1562,10 @@ fn a_series_explain_lists_chunks_and_summary_blocks() {
     let r = open(&done, ReadMode::Prefix);
     let reads = chain(&r).series_reads(id(&volts())).expect("a series");
     let e = reads.explain(0..SAMPLES as u64, 2);
-    assert_eq!(e.total, chunks(&r) as usize);
-    assert_eq!(e.groups.iter().map(|g| g.chunks).sum::<usize>(), e.total);
-    assert_eq!(e.items, SAMPLES as u64);
-    assert_eq!(e.unread, e.total, "no read checked them");
-    let l0 = e.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
-    assert!(l0.total > 2 && l0.blocks.len() <= 2, "joined per column: {l0:?}");
-    assert_eq!(l0.blocks.iter().map(|b| b.joined).sum::<usize>(), l0.total, "joined blocks count them all");
+    unread_series_explain(&e, chunks(&r) as usize);
     let listed = reads.explain(0..SAMPLES as u64, 4096);
     let l0 = listed.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
     assert!(l0.blocks.iter().all(|b| b.joined == 1 && b.stored.is_some_and(|s| s > 0)), "one by one: {l0:?}");
-    assert!(
-        e.levels.iter().all(|l| l.held == 0 && l.blocks.iter().all(|b| b.stamp == 0)),
-        "nothing read, nothing held"
-    );
     let stamp = reads.stamp();
     assert_eq!(reads.explain(0..SAMPLES as u64, 2), e, "an explain reads nothing, so moves nothing");
     assert_eq!(reads.stamp(), stamp, "an explain stamps no block");
@@ -1592,4 +1582,20 @@ fn a_series_explain_lists_chunks_and_summary_blocks() {
     assert!(reads.stamp() >= stamp + l0.total as u64);
     let fine = reads.columns(0..640, 640).expect("columns");
     assert_eq!(fine.answered(), eventfull_store::Answered::Samples);
+}
+
+/// The series explain at 2 columns before any read: every chunk unread and counted in a group, level 0's blocks
+/// joined per column, nothing held or stamped.
+fn unread_series_explain(e: &ChunksExplain, chunks: usize) {
+    assert_eq!(e.total, chunks);
+    assert_eq!(e.groups.iter().map(|g| g.chunks).sum::<usize>(), e.total);
+    assert_eq!(e.items, SAMPLES as u64);
+    assert_eq!(e.unread, e.total, "no read checked them");
+    let l0 = e.levels.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0 blocks");
+    assert!(l0.total > 2 && l0.blocks.len() <= 2, "joined per column: {l0:?}");
+    assert_eq!(l0.blocks.iter().map(|b| b.joined).sum::<usize>(), l0.total, "joined blocks count them all");
+    assert!(
+        e.levels.iter().all(|l| l.held == 0 && l.blocks.iter().all(|b| b.stamp == 0)),
+        "nothing read, nothing held"
+    );
 }

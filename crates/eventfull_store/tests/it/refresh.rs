@@ -74,9 +74,12 @@ fn assert_events_same<P: PieceSources + Sync, Q: PieceSources + Sync>(r: &ChainR
     }
 }
 
+/// A level's rung, its count of blocks and each block's ordinals, ticks and blocks joined.
+type LevelFacts = (Rung, usize, Vec<((u64, u64), Option<(i64, i64)>, usize)>);
+
 /// The block levels of `e` the chain fixes, the stored series levels: which sums a reader holds, and which leaf
 /// nodes its item tree is made of, depend on what it read before.
-fn chain_levels(e: &ChunksExplain) -> Vec<(Rung, usize, Vec<((u64, u64), Option<(i64, i64)>, usize)>)> {
+fn chain_levels(e: &ChunksExplain) -> Vec<LevelFacts> {
     e.levels
         .iter()
         .filter(|l| matches!(l.rung, Rung::Series(_)))
