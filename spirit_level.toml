@@ -66,22 +66,22 @@ known = [
     "UTF",
     "XML",
     "YAML",
-    "KB",
-    "MB",
-    "GB",
-    "VM",
-    "GUI",
-    "GL",
-    "SIMD",
-    "CAN",
-    "AMD",
-    "IBM",
-    "SIL",
-    "NL",
-    "NEON",
-    "AVX2",
-    "BW",
-    "VBMI",
-    "VBMI2",
+    "KB",     # kilobyte
+    "MB",     # megabyte
+    "GB",     # gigabyte
+    "VM",     # virtual machine
+    "GUI",    # graphical user interface
+    "GL",     # OpenGL, the Open Graphics Library
+    "SIMD",   # single instruction, multiple data
+    "CAN",    # Controller Area Network
+    "AMD",    # Advanced Micro Devices
+    "IBM",    # International Business Machines
+    "SIL",    # SIL International, formerly the Summer Institute of Linguistics
+    "NL",     # no ligatures, a JetBrains Mono variant
+    "NEON",   # Arm Advanced SIMD, the NEON extension
+    "AVX2",   # Advanced Vector Extensions 2
+    "BW",     # AVX-512 Byte and Word instructions
+    "VBMI",   # AVX-512 Vector Byte Manipulation Instructions
+    "VBMI2",  # AVX-512 Vector Byte Manipulation Instructions 2
 ]
-reason = "the defaults, units, terms every reader of a timeline for buses knows, and product names, which are not spelled out"
+reason = "the defaults, then units, bus terms and product names, each with its long form; prose keeps the short form (owner, 21 Nov 2026)"
