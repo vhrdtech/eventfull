@@ -10,10 +10,11 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use eventfull_core::TrackId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Workload;
 use eventfull_store::EventSummary;
-use eventfull_store::{ChainReader, ReadMode, RunOptions, RunWriter, tree_node_items};
+use eventfull_store::{ChainReader, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, tree_node_items};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -127,151 +128,198 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect();
         let idx: Vec<u64> = (0..QUERIES).map(|_| rng.next_u64() % n as u64).collect();
-        for t in &ts {
-            let want = starts.partition_point(|s| s < t) as u64;
-            assert_eq!(reads.lower_bound(*t)?, want, "{label}: lower bound {t}");
-            let want = (starts.partition_point(|s| s <= t) as u64).checked_sub(1);
-            assert_eq!(reads.last_at_or_before(*t)?, want, "{label}: last at or before {t}");
-        }
-        for w in ts.windows(2).take(QUERIES / 8) {
-            let (a, b) = (w[0].min(w[1]), w[0].max(w[1]));
-            let Some(span) = TickSpan::new(Tick(a), Tick(b)).filter(|s| !s.is_instant()) else {
-                continue;
-            };
-            let want = (starts.partition_point(|s| *s < b) - starts.partition_point(|s| *s < a)) as u64;
-            assert_eq!(reads.count(span)?.items, want, "{label}: count {a}..{b}");
-        }
-        for o in &idx {
-            let t = reads.times(*o)?.ok_or("an item")?;
-            let i = *o as usize;
-            assert_eq!((t.start, t.end, t.flags), (starts[i], ends[i], flags_of(i)), "{label}: get {o}");
-            assert_eq!(reads.start(*o)?, Some(starts[i]), "{label}: start {o}");
-        }
-        let mut k = 0usize;
-        for t in reads.iter_times(0..n as u64) {
-            let t = t?;
-            assert_eq!((t.ordinal, t.start, t.end), (k as u64, starts[k], ends[k]), "{label}: forward");
+        let case = Case { label, starts, ends: &ends, ts: &ts, idx: &idx };
+        check_queries(&case, &reads)?;
+        check_walks(&case, &reads)?;
+        check_tree(&case, &r, id)?;
+        time(&case, &r, &reads, id, (bytes, write_ns))?;
+    }
+    Ok(())
+}
+
+/// One workload's items and the queries asked of them: what the checks and the timings share.
+struct Case<'a> {
+    label: &'a str,
+    starts: &'a [i64],
+    ends: &'a [i64],
+    /// Instants to look up
+    ts: &'a [i64],
+    /// Ordinals to get
+    idx: &'a [u64],
+}
+
+/// The point reads of `reads` (lower bound, last at or before, count, get) against the items they were written from.
+fn check_queries(c: &Case<'_>, reads: &EventReads<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    let (label, starts, ends) = (c.label, c.starts, c.ends);
+    for t in c.ts {
+        let want = starts.partition_point(|s| s < t) as u64;
+        assert_eq!(reads.lower_bound(*t)?, want, "{label}: lower bound {t}");
+        let want = (starts.partition_point(|s| s <= t) as u64).checked_sub(1);
+        assert_eq!(reads.last_at_or_before(*t)?, want, "{label}: last at or before {t}");
+    }
+    for w in c.ts.windows(2).take(QUERIES / 8) {
+        let (a, b) = (w[0].min(w[1]), w[0].max(w[1]));
+        let Some(span) = TickSpan::new(Tick(a), Tick(b)).filter(|s| !s.is_instant()) else {
+            continue;
+        };
+        let want = (starts.partition_point(|s| *s < b) - starts.partition_point(|s| *s < a)) as u64;
+        assert_eq!(reads.count(span)?.items, want, "{label}: count {a}..{b}");
+    }
+    for o in c.idx {
+        let t = reads.times(*o)?.ok_or("an item")?;
+        let i = *o as usize;
+        assert_eq!((t.start, t.end, t.flags), (starts[i], ends[i], flags_of(i)), "{label}: get {o}");
+        assert_eq!(reads.start(*o)?, Some(starts[i]), "{label}: start {o}");
+    }
+    Ok(())
+}
+
+/// Walks over every item of `reads`, both ways, one at a time and by blocks.
+fn check_walks(c: &Case<'_>, reads: &EventReads<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    let (label, starts, ends, n) = (c.label, c.starts, c.ends, c.starts.len());
+    let mut k = 0usize;
+    for t in reads.iter_times(0..n as u64) {
+        let t = t?;
+        assert_eq!((t.ordinal, t.start, t.end), (k as u64, starts[k], ends[k]), "{label}: forward");
+        k += 1;
+    }
+    assert_eq!(k, n);
+    for t in reads.iter_times(0..n as u64).rev() {
+        k -= 1;
+        assert_eq!(t?.start, starts[k], "{label}: backward");
+    }
+    let mut k = 0usize;
+    reads.scan(0..n as u64, false, |b| {
+        for (j, s) in b.starts.iter().enumerate() {
+            assert_eq!((b.first as usize + j, *s, b.ends[j]), (k, starts[k], ends[k]), "{label}: scan");
             k += 1;
         }
-        assert_eq!(k, n);
-        for t in reads.iter_times(0..n as u64).rev() {
+        core::ops::ControlFlow::Continue(())
+    })?;
+    assert_eq!(k, n);
+    reads.scan(0..n as u64, true, |b| {
+        for (j, s) in b.starts.iter().enumerate().rev() {
             k -= 1;
-            assert_eq!(t?.start, starts[k], "{label}: backward");
+            assert_eq!((b.first as usize + j, *s), (k, starts[k]), "{label}: scan back");
         }
-        let mut k = 0usize;
-        reads.scan(0..n as u64, false, |b| {
-            for (j, s) in b.starts.iter().enumerate() {
-                assert_eq!((b.first as usize + j, *s, b.ends[j]), (k, starts[k], ends[k]), "{label}: scan");
-                k += 1;
-            }
-            core::ops::ControlFlow::Continue(())
-        })?;
-        assert_eq!(k, n);
-        reads.scan(0..n as u64, true, |b| {
-            for (j, s) in b.starts.iter().enumerate().rev() {
-                k -= 1;
-                assert_eq!((b.first as usize + j, *s), (k, starts[k]), "{label}: scan back");
-            }
-            core::ops::ControlFlow::Continue(())
-        })?;
-        assert_eq!(k, 0);
-        let levels = r.event_tree_levels(id)?;
-        for (level, per) in &levels {
-            let tree = r.event_tree(id, *level, 0..n as u64)?;
-            assert!(tree.uncovered.is_empty(), "{label}: level {level} covers every item");
-            for node in &tree.nodes {
-                let (a, b) = (node.first_item as usize, (node.first_item + node.items) as usize);
-                let mut want = EventNode::item(starts[a], ends[a], flags_of(a));
-                for i in a + 1..b {
-                    want.merge(&EventNode::item(starts[i], ends[i], flags_of(i)));
-                }
-                assert_eq!(node.node, EventSummary::from(want), "{label}: level {level} node at {a}");
-                assert_eq!(node.items, (*per).min(n as u64 - node.first_item));
-            }
-            assert_eq!(Some(*per), tree_node_items(*level));
-        }
+        core::ops::ControlFlow::Continue(())
+    })?;
+    assert_eq!(k, 0);
+    Ok(())
+}
 
-        // then timed
-        let lower = ns_per(QUERIES, |i| reads.lower_bound(ts[i]).unwrap_or(0));
-        let last = ns_per(QUERIES, |i| reads.last_at_or_before(ts[i]).ok().flatten().unwrap_or(0));
-        let get = ns_per(QUERIES, |i| reads.start(idx[i]).ok().flatten().map_or(0, |t| t as u64));
-        let get_times = ns_per(QUERIES, |i| reads.times(idx[i]).ok().flatten().map_or(0, |t| t.start as u64));
-        let count = ns_per(QUERIES / 2, |i| {
-            let (a, b) = (ts[2 * i].min(ts[2 * i + 1]), ts[2 * i].max(ts[2 * i + 1]) + 1);
-            TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok().map(|c| c.items)).unwrap_or(0)
-        });
-        // the same queries on the plain sorted starts, in the same conditions: what the ratios are against
-        let raw_lower = ns_per(QUERIES, |i| starts.partition_point(|s| *s < ts[i]) as u64);
-        let raw_get = ns_per(QUERIES, |i| starts[idx[i] as usize] as u64);
-        // the codec alone: every chunk's bytes in memory, parsed once, found by division
-        let blocks: Vec<Vec<u8>> = r
-            .chunks(id)
-            .iter()
-            .map(|c| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-                use eventfull_store::PieceSources;
-                let at = r.pieces()[c.piece];
-                let src = r.sources().open(at.source)?;
-                let mut buf = vec![0u8; c.len as usize];
-                ww_tape::ByteSource::read_at(&*src, c.offset, &mut buf).map_err(|e| format!("{e:?}"))?;
-                Ok(buf)
-            })
-            .collect::<Result<_, _>>()?;
-        let parsed: Vec<ww_tape::times::EventTimes<'_>> = blocks
-            .iter()
-            .map(|b| -> Result<_, Box<dyn std::error::Error>> {
-                let block = ww_tape::Block::read(b).map_err(|e| format!("{e:?}"))?;
-                let chunk = block.chunk().ok_or("a chunk")?;
-                Ok(ww_tape::times::EventTimes::read(&chunk).map_err(|e| format!("{e:?}"))?)
-            })
-            .collect::<Result<_, _>>()?;
-        let per = r.chunks(id)[0].count as usize;
-        let direct_get = ns_per(QUERIES, |i| {
-            let o = idx[i] as usize;
-            parsed[o / per].start(o % per) as u64
-        });
-        let from = (n / 2) as u64;
-        let span = 100_000u64.min(n as u64 / 2);
-        let fwd = ns_per(1, |_| {
-            reads
-                .iter_times(from..from + span)
-                .map(|t| t.map_or(0, |t| t.start as u64))
-                .fold(0, u64::wrapping_add)
-        }) / span as f64;
-        let back = ns_per(1, |_| {
-            reads
-                .iter_times(from..from + span)
-                .rev()
-                .map(|t| t.map_or(0, |t| t.start as u64))
-                .fold(0, u64::wrapping_add)
-        }) / span as f64;
-        let scan = |back: bool| {
-            ns_per(1, |_| {
-                let mut acc = 0u64;
-                reads
-                    .scan(from..from + span, back, |b| {
-                        acc = b.starts.iter().fold(acc, |a, s| a.wrapping_add(*s as u64));
-                        core::ops::ControlFlow::Continue(())
-                    })
-                    .expect("the bench's run reads back");
-                acc
-            }) / span as f64
-        };
-        let (scan_fwd, scan_back) = (scan(false), scan(true));
-        let tree_ns = ns_per(10, |_| {
-            levels
-                .iter()
-                .map(|(l, _)| r.event_tree(id, *l, 0..n as u64).map_or(0, |t| t.nodes.len() as u64))
-                .sum()
-        });
-        println!(
-            "{label:16} {n} items, {:.2} B/item on disk, write {write_ns:.1} ns/item | get {get:.1} ns (start, end, flags {get_times:.1} ns), lower bound {lower:.1} ns, \
-             last at or before {last:.1} ns, count {count:.1} ns, forward {fwd:.2} ns/item, backward {back:.2} ns/item, \
-             scan {scan_fwd:.2} ns/item, back {scan_back:.2} ns/item, \
-             every tree level {:.0} µs ({} levels) | codec get {direct_get:.1} ns, raw get {raw_get:.1} ns, raw lower bound {raw_lower:.1} ns",
-            bytes as f64 / n as f64,
-            tree_ns / 1000.0,
-            levels.len()
-        );
+/// Every tree level of track `id` in `r` against the items it was written from.
+fn check_tree(c: &Case<'_>, r: &ChainReader<PieceFiles>, id: TrackId) -> Result<(), Box<dyn std::error::Error>> {
+    let (label, starts, ends, n) = (c.label, c.starts, c.ends, c.starts.len());
+    let levels = r.event_tree_levels(id)?;
+    for (level, per) in &levels {
+        let tree = r.event_tree(id, *level, 0..n as u64)?;
+        assert!(tree.uncovered.is_empty(), "{label}: level {level} covers every item");
+        for node in &tree.nodes {
+            let (a, b) = (node.first_item as usize, (node.first_item + node.items) as usize);
+            let mut want = EventNode::item(starts[a], ends[a], flags_of(a));
+            for i in a + 1..b {
+                want.merge(&EventNode::item(starts[i], ends[i], flags_of(i)));
+            }
+            assert_eq!(node.node, EventSummary::from(want), "{label}: level {level} node at {a}");
+            assert_eq!(node.items, (*per).min(n as u64 - node.first_item));
+        }
+        assert_eq!(Some(*per), tree_node_items(*level));
     }
+
+    Ok(())
+}
+
+/// Times the reads of `c` and prints them beside the run's bytes on disk and write time, `(bytes, write_ns)`.
+fn time(
+    c: &Case<'_>,
+    r: &ChainReader<PieceFiles>,
+    reads: &EventReads<'_>,
+    id: TrackId,
+    (bytes, write_ns): (u64, f64),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (label, starts, n) = (c.label, c.starts, c.starts.len());
+    let levels = r.event_tree_levels(id)?;
+    // then timed
+    let lower = ns_per(QUERIES, |i| reads.lower_bound(c.ts[i]).unwrap_or(0));
+    let last = ns_per(QUERIES, |i| reads.last_at_or_before(c.ts[i]).ok().flatten().unwrap_or(0));
+    let get = ns_per(QUERIES, |i| reads.start(c.idx[i]).ok().flatten().map_or(0, |t| t as u64));
+    let get_times = ns_per(QUERIES, |i| reads.times(c.idx[i]).ok().flatten().map_or(0, |t| t.start as u64));
+    let count = ns_per(QUERIES / 2, |i| {
+        let (a, b) = (c.ts[2 * i].min(c.ts[2 * i + 1]), c.ts[2 * i].max(c.ts[2 * i + 1]) + 1);
+        TickSpan::new(Tick(a), Tick(b)).and_then(|s| reads.count(s).ok().map(|c| c.items)).unwrap_or(0)
+    });
+    // the same queries on the plain sorted starts, in the same conditions: what the ratios are against
+    let raw_lower = ns_per(QUERIES, |i| starts.partition_point(|s| *s < c.ts[i]) as u64);
+    let raw_get = ns_per(QUERIES, |i| starts[c.idx[i] as usize] as u64);
+    // the codec alone: every chunk's bytes in memory, parsed once, found by division
+    let blocks: Vec<Vec<u8>> = r
+        .chunks(id)
+        .iter()
+        .map(|c| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            use eventfull_store::PieceSources;
+            let at = r.pieces()[c.piece];
+            let src = r.sources().open(at.source)?;
+            let mut buf = vec![0u8; c.len as usize];
+            ww_tape::ByteSource::read_at(&*src, c.offset, &mut buf).map_err(|e| format!("{e:?}"))?;
+            Ok(buf)
+        })
+        .collect::<Result<_, _>>()?;
+    let parsed: Vec<ww_tape::times::EventTimes<'_>> = blocks
+        .iter()
+        .map(|b| -> Result<_, Box<dyn std::error::Error>> {
+            let block = ww_tape::Block::read(b).map_err(|e| format!("{e:?}"))?;
+            let chunk = block.chunk().ok_or("a chunk")?;
+            Ok(ww_tape::times::EventTimes::read(&chunk).map_err(|e| format!("{e:?}"))?)
+        })
+        .collect::<Result<_, _>>()?;
+    let per = r.chunks(id)[0].count as usize;
+    let direct_get = ns_per(QUERIES, |i| {
+        let o = c.idx[i] as usize;
+        parsed[o / per].start(o % per) as u64
+    });
+    let from = (n / 2) as u64;
+    let span = 100_000u64.min(n as u64 / 2);
+    let fwd = ns_per(1, |_| {
+        reads
+            .iter_times(from..from + span)
+            .map(|t| t.map_or(0, |t| t.start as u64))
+            .fold(0, u64::wrapping_add)
+    }) / span as f64;
+    let back = ns_per(1, |_| {
+        reads
+            .iter_times(from..from + span)
+            .rev()
+            .map(|t| t.map_or(0, |t| t.start as u64))
+            .fold(0, u64::wrapping_add)
+    }) / span as f64;
+    let scan = |back: bool| {
+        ns_per(1, |_| {
+            let mut acc = 0u64;
+            reads
+                .scan(from..from + span, back, |b| {
+                    acc = b.starts.iter().fold(acc, |a, s| a.wrapping_add(*s as u64));
+                    core::ops::ControlFlow::Continue(())
+                })
+                .expect("the bench's run reads back");
+            acc
+        }) / span as f64
+    };
+    let (scan_fwd, scan_back) = (scan(false), scan(true));
+    let tree_ns = ns_per(10, |_| {
+        levels
+            .iter()
+            .map(|(l, _)| r.event_tree(id, *l, 0..n as u64).map_or(0, |t| t.nodes.len() as u64))
+            .sum()
+    });
+    println!(
+        "{label:16} {n} items, {:.2} B/item on disk, write {write_ns:.1} ns/item | get {get:.1} ns (start, end, flags {get_times:.1} ns), lower bound {lower:.1} ns, \
+         last at or before {last:.1} ns, count {count:.1} ns, forward {fwd:.2} ns/item, backward {back:.2} ns/item, \
+         scan {scan_fwd:.2} ns/item, back {scan_back:.2} ns/item, \
+         every tree level {:.0} µs ({} levels) | codec get {direct_get:.1} ns, raw get {raw_get:.1} ns, raw lower bound {raw_lower:.1} ns",
+        bytes as f64 / n as f64,
+        tree_ns / 1000.0,
+        levels.len()
+    );
     Ok(())
 }
