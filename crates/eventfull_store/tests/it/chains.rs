@@ -1,7 +1,6 @@
 //! Runs cut into several pieces: whole chains, chains whose head was deleted, concatenated and open chains.
 
 use eventfull_store::{ChainReader, ReadMode};
-use ww_tape::FinishState;
 use ww_tape::piece::{ChainEnd, ChainLink};
 
 use crate::common;
@@ -39,7 +38,7 @@ fn a_chain_whose_first_pieces_are_gone_is_head_cut() {
     }
     let r = common::read_dir(&done.dir.events());
     assert!(r.report().head_cut);
-    assert_eq!(r.report().end, ChainEnd::Complete);
+    assert_eq!(r.report().end, ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert!(r.report().links.iter().all(|l| *l == ChainLink::Linked));
     for w in &written {
         let id = eventfull_store::describe::track_def_id(&w.def);
@@ -81,8 +80,8 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
     // a crash: the writer goes away without a finish, its last piece stays `.partial`
     drop(w);
     let r = common::read_dir(&dir);
-    assert_eq!(r.report().end, ChainEnd::Open);
-    assert_eq!(r.finish_state(), None);
+    assert_eq!(r.report().end, ChainEnd::Unclosed);
+    assert_eq!(r.end(), ChainEnd::Unclosed);
     let sealed = 1400; // 7 chunks of 200; the open chunk's 100 items were never written
     assert_eq!(r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items[..sealed]);
     let last = r.piece_info(r.pieces().len() - 1).expect("a piece");
@@ -90,7 +89,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
         last.found,
         ww_tape::reader::Found::Checkpoint { .. } | ww_tape::reader::Found::Scan { .. }
     ));
-    assert_ne!(r.finish_state(), Some(FinishState::Complete));
+    assert_ne!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
 }
 
 #[test]

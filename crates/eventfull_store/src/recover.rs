@@ -27,7 +27,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, RunRecordOwned, StoreNote};
 use shrink_wrap::prelude::*;
-use ww_tape::{ByteSource, DescribeOwned, FinishState, TapeReader, TrackKindOwned};
+use ww_tape::piece::ChainEnd;
+use ww_tape::{ByteSource, CloseReason, DescribeOwned, TapeReader, TrackKindOwned};
 use ww_tape_fs::{FileSource, FsError};
 
 use crate::chain::Chain;
@@ -179,7 +180,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     }
     // checked before anything is written: a run cut inside its first describe set has no record to end it with
     let run = reader.events.described().run.clone();
-    if run.is_none() && reader.events.finish_state().is_none() {
+    if run.is_none() && reader.events.end() == ChainEnd::Unclosed {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
     }
     let unread = unread_relations(&reader.events);
@@ -206,19 +207,20 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         (None, Some(p)) => p.clone(),
         (None, None) => String::new(),
     };
-    let events = Chain::resume(sinks, &dir.events(), (Scope::Events, &producer), id, EVENTS_CHAIN, &options)?;
+    let events = Chain::resume(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), reader.events.end(), &options)?;
     let mut owns = Vec::new();
     for (number, track, _) in &own {
-        if let Some(c) = Chain::resume(sinks, &dir.series(*track), (Scope::Series(*number), &producer), id, track.0, &options)? {
+        let end = reader.series.get(track).map_or(ChainEnd::Unclosed, ChainReader::end);
+        if let Some(c) = Chain::resume(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), end, &options)? {
             owns.push((*track, c));
         }
     }
-    let state = FinishState::Aborted;
+    let close = CloseReason::Aborted;
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), lock)?;
             accept_breaks(&shared, &unread)?;
-            let done = shared.end(state, Some(RECOVERED_REASON)).map_err(unread_refused)?;
+            let done = shared.end(close, Some(RECOVERED_REASON)).map_err(unread_refused)?;
             (done, Holder::Shared(shared))
         }
         (Some(_), None) => unreachable!("an unfinished shared chain without a run record was refused above"),
@@ -228,7 +230,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             describe.add_abort(RECOVERED_REASON)?;
             let done = RunFinished {
                 dir,
-                state,
+                close,
                 events: Vec::new(),
                 series: BTreeMap::new(),
                 backfill: None,
@@ -240,7 +242,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     for (track, mut chain) in owns {
         let finished = describe.with(|d| {
             chain.sync(d)?;
-            chain.finish(state)
+            chain.close(close)
         })?;
         done.series.insert(track, finished);
     }

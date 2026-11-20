@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
+use ww_tape::piece::ChainEnd;
 
 use crate::error::{StoreError, io};
 use crate::layout::RunDir;
@@ -52,7 +53,7 @@ impl RunIndex {
         let r = &self.reader;
         r.missing.is_empty()
             && r.failed.is_empty()
-            && std::iter::once(&r.events).chain(r.series.values()).all(|c| c.finish_state().is_some())
+            && std::iter::once(&r.events).chain(r.series.values()).all(|c| c.end() != ChainEnd::Unclosed)
     }
 }
 

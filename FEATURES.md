@@ -267,7 +267,7 @@ the note says so.
   frames per second leaves append time unchanged (`eventfull_benchmarks store-live`). Recovery of a stopped writer's
   run and `Store::memory` are CORE-72.
 - 🚧 **CORE-72 store-on-ww-tape-writer**: eventfull_store writes through ww_tape's own writer (P2555#16nov-1143). Each
-  chain is a ww_tape `PieceChain` (`chain.rs`), cut by its `cut_due` and `cut_now`, finished by `finish_as`; the chain
+  chain is a ww_tape `PieceChain` (`chain.rs`), cut by its `cut_due` and `cut_now`, closed by `close_as`; the chain
   keeps only what it wrote of the describe state. Recovery (`recover.rs`): `RunWriter::recover` and `Store::recover`
   (journalled finished, not complete) end a run whose writer stopped, a user's command, never automatic. A writer holds
   `<run>/writer.lock` while it lives (removed at the finish), so a run another process still writes is refused

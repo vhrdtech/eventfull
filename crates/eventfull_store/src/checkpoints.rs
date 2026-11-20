@@ -432,7 +432,7 @@ fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + '
             .head
             .as_ref()
             .is_some_and(|(_, starts)| starts.iter().any(|t| t.track_id == track.0 && t.owner.0 != [0; 32]));
-        if p.finish.is_none() || owned {
+        if p.close.is_none() || owned {
             return Ok(None);
         }
         let entries = match tape.track_entries(i, track.0) {
@@ -482,14 +482,14 @@ fn source_of<P: PieceSources>(chain: &ChainReader<P>, i: usize) -> usize {
     chain.pieces().get(i).expect("chunks name pieces of their chain").source
 }
 
-/// Whether piece `i` of the chain, read by `tape`, verifies whole; None for a piece without its finish.
+/// Whether piece `i` of the chain, read by `tape`, verifies whole; None for a piece without a close.
 fn verified<P: PieceSources, S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + 'static>>(
     chain: &ChainReader<P>,
     tape: &TapeReader<S>,
     i: usize,
     verified: &mut BTreeMap<usize, bool>,
 ) -> Result<Option<bool>, StoreError> {
-    if chain.piece_info(i).is_none_or(|p| p.finish.is_none()) {
+    if chain.piece_info(i).is_none_or(|p| p.close.is_none()) {
         return Ok(None);
     }
     if let Some(v) = verified.get(&i) {
@@ -497,7 +497,7 @@ fn verified<P: PieceSources, S: ww_tape::ByteSource<Error: core::fmt::Debug + Se
     }
     let at = chain.pieces().get(i).expect("a piece of the chain").piece;
     let v = match tape.verify(at) {
-        Ok(v) => v,
+        Ok(v) => v.holds,
         Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
         Err(_) => false,
     };

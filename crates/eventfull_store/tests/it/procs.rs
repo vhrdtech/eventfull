@@ -161,7 +161,7 @@ fn a_reader_in_another_process_follows_each_item() {
     // reported, not asserted: the bound is the log's half latency, the child's tick and the poll
     eprintln!("worst latency from push to a reader in another process: {worst:?}");
     let r = RunReader::open(&run_dir(root.path()), ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Complete));
+    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert_eq!(r.events.items(track_id(), None).expect("items").items.len(), 150);
 }
 

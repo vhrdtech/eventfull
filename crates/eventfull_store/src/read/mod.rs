@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex};
 use eventfull_core::{ChainRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
-use ww_tape::piece::ChainReport;
+use ww_tape::piece::{ChainEnd, ChainReport};
 use ww_tape::{
-    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, FinishState, ItemHash, PieceInfo, Recovery, Sample,
-    SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, CloseReason, FileBlocks, FileError, ItemHash, PieceId, PieceInfo, Recovery,
+    Sample, SampleShape, Samples, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
 };
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
@@ -313,6 +313,13 @@ where
     }
 }
 
+/// How piece `p` ended, as [check_chain](ww_tape::piece::check_chain) reads it: the reason its close in force
+/// gives and the piece that close continues in; None while it is unclosed (no close, or blocks after its last).
+pub(crate) fn piece_end(p: &PieceInfo) -> Option<(CloseReason, Option<PieceId>)> {
+    let summary = p.summary().filter(|s| !s.unclosed)?;
+    summary.end.map(|(reason, _, next)| (reason, next))
+}
+
 pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
     StoreError::Read(Box::new(e))
 }
@@ -385,8 +392,8 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(version) = r.infos.iter().flatten().find_map(|p| p.version) {
             return Err(StoreError::Refused(Refused::OtherFormat { version }));
         }
-        // nor a piece whose good head or finish block doesn't read: ww_tape's layout before its format change
-        if let Some(error) = r.infos.iter().flatten().find_map(|p| p.head_error.or(p.finish_error)) {
+        // nor a piece whose good head or close record doesn't read: ww_tape's layout before its format change
+        if let Some(error) = r.infos.iter().flatten().find_map(|p| p.head_error.or(p.close_error)) {
             return Err(StoreError::Refused(Refused::OtherLayout { error }));
         }
         let mut all: Vec<PieceAt> = Vec::new();
@@ -642,12 +649,10 @@ impl<P: PieceSources> ChainReader<P> {
         self.infos.get(at.source)?.get(at.piece)
     }
 
-    /// How the chain's last piece ended; None when it has no finish (live or cut off).
-    pub fn finish_state(&self) -> Option<FinishState> {
-        // the chain's pieces come first in `pieces`, in order
-        let last = self.report.order.len().checked_sub(1)?;
-        let info = self.piece_info(last)?;
-        info.finish.as_ref().map(|(f, _)| f.state).or(info.tail.map(|t| t.state))
+    /// How the chain ends: its last piece closed for a reason, continued in a piece not there, or unclosed (live or
+    /// cut off).
+    pub fn end(&self) -> ChainEnd {
+        self.report.end
     }
 
     /// The tracks the chain holds chunks of, by id, with their definitions where the definitions have them.
@@ -684,25 +689,25 @@ impl<P: PieceSources> ChainReader<P> {
         &self.sources
     }
 
-    /// The first source holding a finished piece that doesn't hold up, None when each does: ww_tape's
-    /// [TapeReader::verify], its content hash over the blocks walked against its finish's, its final index the same
+    /// The first source holding a closed piece that doesn't hold up, None when each does: ww_tape's
+    /// [TapeReader::verify], its content hash over the blocks walked against each close's, its final index the same
     /// set as the blocks walked, its monotone relations in order. Stronger than the chunk checks a read makes (a CRC
-    /// per chunk): it finds a block a CRC can't, one swapped or left out. Reads every finished piece whole, a source
+    /// per chunk): it finds a block a CRC can't, one swapped or left out. Reads every closed piece whole, a source
     /// at a time.
     pub fn verify_pieces(&self) -> Result<Option<usize>, StoreError> {
         for (source, infos) in self.infos.iter().enumerate() {
-            if infos.iter().all(|p| p.finish.is_none()) {
+            if infos.iter().all(|p| p.close.is_none()) {
                 continue;
             }
             let src = self.sources.open(source)?;
             let t = TapeReader::open(&*src).map_err(read_err)?;
             for (i, p) in t.pieces().iter().enumerate() {
-                if p.finish.is_none() {
+                if p.close.is_none() {
                     continue;
                 }
                 match t.verify(i) {
-                    Ok(true) => {}
-                    Ok(false) | Err(ww_tape::ReadError::RelationOrder { .. }) => return Ok(Some(source)),
+                    Ok(v) if v.holds => {}
+                    Ok(_) | Err(ww_tape::ReadError::RelationOrder { .. }) => return Ok(Some(source)),
                     Err(e) => return Err(read_err(e)),
                 }
             }

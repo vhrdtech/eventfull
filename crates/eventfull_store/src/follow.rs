@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use ww_tape::index::IndexEntry;
-use ww_tape::{BlockKind, Cut, FileBlocks, FileError, FinishState, TrackKindOwned};
+use ww_tape::{BlockKind, CloseReason, Cut, FileBlocks, FileError, PieceId, TrackKindOwned};
 use ww_tape_fs::partial_name;
 use ww_tape_fs::piece_name;
 
@@ -32,8 +32,8 @@ use crate::layout::{RunDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
 use crate::read::{
-    Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, state_items, state_part, take_records, take_state,
-    unowned_after,
+    Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, piece_end, state_items, state_part, take_records,
+    take_state, unowned_after,
 };
 use crate::relations::StoredValues;
 use crate::sources::OpenFiles;
@@ -74,8 +74,8 @@ pub struct RunFollower {
     seq: Option<u64>,
     /// Where the next block of piece `seq` starts, while it is walked
     walk: Option<u64>,
-    /// How the chain ended, once a piece says it did
-    finish: Option<FinishState>,
+    /// Why the chain closed, once a piece closes it without naming a next one
+    closed: Option<CloseReason>,
     damage: Vec<Damage>,
     /// Places of [Self::damage] an index names as a block: the rest no block is known to own
     attributed: BTreeSet<(usize, u64)>,
@@ -104,7 +104,7 @@ impl RunFollower {
             tracks: BTreeMap::new(),
             seq: None,
             walk: None,
-            finish: None,
+            closed: None,
             damage: Vec::new(),
             attributed: BTreeSet::new(),
             lost_states: LostStates::default(),
@@ -116,9 +116,9 @@ impl RunFollower {
         self.run
     }
 
-    /// How the chain ended (complete or aborted); None while it may go on.
-    pub fn finish(&self) -> Option<FinishState> {
-        self.finish
+    /// Why the chain closed (finished or aborted); None while it may go on.
+    pub fn closed(&self) -> Option<CloseReason> {
+        self.closed
     }
 
     /// What the describe records read so far say.
@@ -147,13 +147,13 @@ impl RunFollower {
             },
         };
         self.seq = Some(seq);
-        while self.finish.is_none() {
+        while self.closed.is_none() {
             let Some(seq) = self.seq else { break };
             let done = self.dir.join(piece_name(seq));
             // the final name first: a piece found finished then is read whole
             let finished =
                 done.exists() || self.dir.join(piece_name(seq + 1)).exists() || partial_name(&self.dir.join(piece_name(seq + 1))).exists();
-            let state = match self.walk {
+            let end = match self.walk {
                 None if finished => self.index_finished(seq, &done)?,
                 _ => {
                     let from = self.walk.unwrap_or(0);
@@ -167,12 +167,12 @@ impl RunFollower {
                     }
                 }
             };
-            match state {
-                Some(FinishState::Continued) | None => {
+            match end {
+                Some((_, Some(_))) | None => {
                     self.seq = Some(seq + 1);
                     self.walk = None;
                 }
-                Some(s) => self.finish = Some(s),
+                Some((reason, None)) => self.closed = Some(reason),
             }
         }
         Ok(self.changed(before))
@@ -183,7 +183,7 @@ impl RunFollower {
     }
 
     /// Piece `seq`, found finished at `path` before any of it was walked, by its index; how it ended.
-    fn index_finished(&mut self, seq: u64, path: &Path) -> Result<Option<FinishState>, StoreError> {
+    fn index_finished(&mut self, seq: u64, path: &Path) -> Result<Option<(CloseReason, Option<PieceId>)>, StoreError> {
         let loc = Arc::new(self.piece_loc(seq));
         let src = self.files.get(path)?;
         let source = seq as usize;
@@ -206,7 +206,7 @@ impl RunFollower {
             })?;
         }
         self.attributed.extend(self.damage.iter().skip(named).map(|d| (d.source, d.offset)));
-        Ok(infos.last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state))))
+        Ok(infos.last().and_then(piece_end))
     }
 
     /// Walk piece `seq` from byte `from` to the end of its file now; None when it has no file yet.
@@ -385,11 +385,11 @@ fn piece_seq(path: &Path) -> Option<u64> {
     name.get(..8)?.parse().ok()
 }
 
-/// How the finished piece at `done` ended, by its tail; None when that doesn't read.
-fn finish_of(done: &Path) -> Option<FinishState> {
+/// How the finished piece at `done` ended ([piece_end]); None when that doesn't read.
+fn finish_of(done: &Path) -> Option<(CloseReason, Option<PieceId>)> {
     let file = ww_tape_fs::FileSource::open(done).ok()?;
     let t = ww_tape::TapeReader::open(&file).ok()?;
-    t.pieces().last().and_then(|p| p.finish.as_ref().map(|(f, _)| f.state).or(p.tail.map(|t| t.state)))
+    t.pieces().last().and_then(piece_end)
 }
 
 /// What a [Watcher] saw of a followed run.
@@ -449,7 +449,7 @@ impl Watcher {
                 return false;
             }
             match f.refresh() {
-                Ok(_) if f.finish().is_some() => {
+                Ok(_) if f.closed().is_some() => {
                     seen.push((*id, Seen::Finished));
                     settled.insert(*id);
                     return false;
@@ -475,7 +475,7 @@ fn written(dir: &RunDir) -> Option<bool> {
     }
     let newest = files.last().expect("not empty, checked above");
     match finish_of(newest) {
-        Some(FinishState::Continued) => None,
+        Some((_, Some(_))) => None,
         _ => Some(false),
     }
 }

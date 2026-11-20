@@ -17,7 +17,7 @@ use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
 use ww_tape::{
-    ALIGNMENT, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, FinishState, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
+    ALIGNMENT, BlockKind, ChunkHead, CloseReason, Codec, ColumnKind, ColumnSpec, EndMode, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
     SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
 };
 use ww_tape_summary::SeriesStart;
@@ -260,15 +260,15 @@ impl SeriesTrack {
         Ok(())
     }
 
-    /// End the own chain in `state`: summaries ended, what the run added since it last took it, the finish. None
+    /// Close the own chain for `close`: summaries ended, what the run added since it last took it, the close. None
     /// for a series in the shared chain, which ends with it.
-    pub fn finish_own(self: Box<Self>, describe: &DescribeState, state: FinishState) -> Result<Option<Vec<FinishedPiece>>, StoreError> {
+    pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<FinishedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);
         };
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
-        own.chain.finish(state).map(Some)
+        own.chain.close(close).map(Some)
     }
 }
 

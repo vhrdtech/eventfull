@@ -33,6 +33,7 @@ use std::time::Duration;
 use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::*;
+use ww_tape::piece::ChainEnd;
 use ww_tape::{BlockKind, BlockWriter, ClockTime, Definitions, DescribeOwned, SessionTag, SyncPolicy, TapeWriter};
 use ww_tape_fs::FileSink;
 
@@ -205,7 +206,7 @@ impl JournalWriter {
     }
 
     pub(crate) fn finish(self) -> Result<(), StoreError> {
-        self.tape.finish()?;
+        self.tape.close()?;
         Ok(())
     }
 }
@@ -729,7 +730,7 @@ impl Store {
         self.stop_watcher();
         let journal = std::mem::replace(&mut *self.inner.journal.held("no panic holds the journal"), JournalSlot::Closed);
         if let JournalSlot::Open(j) = journal {
-            j.tape.finish()?;
+            j.tape.close()?;
         }
         Ok(())
     }
@@ -891,10 +892,10 @@ impl Inner {
             // what it read, from its lineage track; a run that doesn't read now is learned again later
             let Ok(index) = self.run_index(id) else { continue };
             let events = &index.reader.events;
-            let reads = if events.finish_state().is_some() {
-                Reads::Final
-            } else {
+            let reads = if events.end() == ChainEnd::Unclosed {
                 Reads::Open
+            } else {
+                Reads::Final
             };
             let read = match crate::input::run_lineage(events) {
                 Ok(RunLineage::Kept { readers, .. }) => {
@@ -1397,7 +1398,7 @@ impl Inner {
     fn extent_of(&self, id: RunId) -> Option<JournalKindOwned> {
         let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, self.files(), &self.verdicts).ok()?;
         let chains = || std::iter::once(&r.events).chain(r.series.values());
-        let whole = r.failed.is_empty() && r.missing.is_empty() && chains().all(|c| c.damage().is_empty() && c.finish_state().is_some());
+        let whole = r.failed.is_empty() && r.missing.is_empty() && chains().all(|c| c.damage().is_empty() && c.end() != ChainEnd::Unclosed);
         if !whole {
             return None;
         }

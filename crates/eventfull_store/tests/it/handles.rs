@@ -126,7 +126,7 @@ fn an_abort_ends_the_run_with_handles_out() {
     parked.push(Tick(7), Tick(7), 0, &[]).expect("push");
     drop(parked);
     let done = w.abort("a worker hung").expect("an abort always ends the run");
-    assert_eq!(done.state, ww_tape::FinishState::Aborted);
+    assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let e = hung.push(Tick(4), Tick(4), 0, &[]).expect_err("the handle out ended with its run");
     assert!(matches!(e, StoreError::Refused(Refused::Ended)), "{e}");
     assert!(matches!(hung.seal(), Err(StoreError::Refused(Refused::Ended))));

@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{Codec, CutPolicy, FinishState, IndexPolicy, SyncPolicy, TrackDefOwned};
+use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
 use ww_tape_summary::{EventTree, SeriesStart};
 
 use crate::chain::{Chain, FinishedPiece};
@@ -254,7 +254,8 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFinished {
     pub dir: RunDir,
-    pub state: FinishState,
+    /// Why its chains closed: [CloseReason::Closed] for a finished run, [CloseReason::Aborted] for an aborted one.
+    pub close: CloseReason,
     /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
     pub events: Vec<FinishedPiece>,
     /// The pieces of each series chain of its own, in order, by track id.
@@ -751,10 +752,10 @@ impl Shared {
         self.park(t.number, Parked::Events(Box::new(t)));
     }
 
-    /// Seal everything and end the run in `state`, `reason` in every chain's describe records when aborted.
+    /// Seal everything and close every chain for `close`, `reason` in every chain's describe records when aborted.
     /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
     /// with what it sealed and refuses every later call.
-    pub(crate) fn end(&self, state: FinishState, reason: Option<&str>) -> Result<RunFinished, StoreError> {
+    pub(crate) fn end(&self, close: CloseReason, reason: Option<&str>) -> Result<RunFinished, StoreError> {
         self.check_open()?;
         if self.options.lineage.is_some() {
             // the last fold reads the sources' files: outside the shared lock
@@ -776,7 +777,7 @@ impl Shared {
         // a handle out from here on refuses its next call
         self.ended.store(true, Ordering::Release);
         let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
-            Some(b) => Some(Box::new(b.end(state, reason)?)),
+            Some(b) => Some(Box::new(b.end(close, reason)?)),
             None => None,
         };
         let mut own = Vec::new();
@@ -811,19 +812,19 @@ impl Shared {
         let mut series = BTreeMap::new();
         for t in own {
             let id = TrackId(t.id);
-            if let Some(finished) = t.finish_own(&core.describe, state)? {
+            if let Some(finished) = t.finish_own(&core.describe, close)? {
                 series.insert(id, finished);
             }
         }
         let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
-        let events = chain.finish(state)?;
+        let events = chain.close(close)?;
         if self.lock.is_some() {
             crate::recover::remove_writer_lock(&self.dir)?;
         }
         let late_items = self.live.tracks().iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
         Ok(RunFinished {
             dir: self.dir.clone(),
-            state,
+            close,
             events,
             series,
             backfill,
@@ -1089,14 +1090,14 @@ impl RunWriter {
     /// [Refused::TrackHeld] while a handle is out, and nothing changes: drop the handles and call again, or
     /// [Self::abort].
     pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
-        self.shared.end(FinishState::Complete, None)
+        self.shared.end(CloseReason::Closed, None)
     }
 
     /// Seal everything written so far and end the run as aborted, with `reason` in every chain's describe records.
     /// Handles still out keep only what they sealed (a series with a chain of its own leaves it unfinished) and refuse
     /// every later call with [Refused::Ended].
     pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
-        self.shared.end(FinishState::Aborted, Some(reason))
+        self.shared.end(CloseReason::Aborted, Some(reason))
     }
 }
 

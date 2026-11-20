@@ -434,7 +434,7 @@ pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u6
         let len = b.finish();
         tape.write_block(&defs, &buf[..len]).expect("write");
     }
-    tape.finish().expect("finish");
+    tape.close().expect("close");
 }
 
 pub(crate) const FAR: u64 = 1 << 40;

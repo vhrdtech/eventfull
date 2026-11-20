@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
+use ww_tape::piece::ChainEnd;
 use ww_tape::{
-    ChainOptions, ClockRef, Definitions, Describe, DescribeError, FinishState, Finished, HEAD_ENTRIES, Layout, PieceChain, WriterOptions,
+    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, HEAD_ENTRIES, Layout, PieceChain, WriterOptions,
 };
 use ww_tape_fs::Files;
 
@@ -45,7 +46,7 @@ pub(crate) struct Chain {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedPiece {
     pub path: PathBuf,
-    pub piece: Finished,
+    pub piece: Closed,
 }
 
 /// The options of chain `scope`'s pieces, named for `producer`: a series chain of its own has its chunk payloads
@@ -101,20 +102,21 @@ impl Chain {
     }
 
     /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]); it takes the
-    /// describe state again from its start. None when its last piece ended already.
+    /// describe state again from its start. None when `end`, the chain's end as a reader found it, says its last
+    /// piece closed already: ww_tape would write on after that close, and a run's closed chain stays closed.
     pub(crate) fn resume(
         sinks: &Sinks,
         dir: &Path,
         (scope, producer): (Scope, &str),
-        id: RunId,
-        number: u64,
+        (id, number): (RunId, u64),
+        end: ChainEnd,
         options: &RunOptions,
     ) -> Result<Option<Self>, StoreError> {
-        match PieceChain::resume_on(sinks.at(dir), id.to_tape(), number, chain_options(scope, options, producer)) {
-            Ok((pieces, _)) => Ok(Some(Self::with(scope, Some(pieces), options))),
-            Err(ww_tape::WriteError::Ended(_)) => Ok(None),
-            Err(e) => Err(e.into()),
+        if matches!(end, ChainEnd::Closed { .. }) {
+            return Ok(None);
         }
+        let (pieces, _) = PieceChain::resume_on(sinks.at(dir), id.to_tape(), number, chain_options(scope, options, producer))?;
+        Ok(Some(Self::with(scope, Some(pieces), options)))
     }
 
     /// A chain that ended: every write is refused.
@@ -247,11 +249,11 @@ impl Chain {
         Ok(())
     }
 
-    /// Finish the last piece in `state`; every piece of the chain.
-    pub(crate) fn finish(mut self, state: FinishState) -> Result<Vec<FinishedPiece>, StoreError> {
+    /// Close the last piece for `reason`; every piece of the chain.
+    pub(crate) fn close(mut self, reason: CloseReason) -> Result<Vec<FinishedPiece>, StoreError> {
         let pieces = self.pieces.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         let files = pieces.tapes().clone();
-        let done = pieces.finish_as(state)?;
+        let done = pieces.close_as(reason)?;
         Ok(done.into_iter().map(|c| FinishedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
     }
 }

@@ -11,7 +11,6 @@ use eventfull_store::{
     StoreRoots,
 };
 use eventfull_time::Tick;
-use ww_tape::FinishState;
 
 use crate::live::{options, track_id, writer};
 
@@ -97,7 +96,7 @@ fn boundaries(bytes: &[u8]) -> Vec<usize> {
 
 fn assert_recovered(dir: &RunDir, want: &[EventItem]) {
     let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.finish_state(), Some(FinishState::Aborted));
+    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
     assert_eq!(r.events.described().abort.as_ref().map(|a| a.reason.as_str()), Some(RECOVERED_REASON));
     assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
     assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
@@ -114,7 +113,7 @@ fn a_stopped_run_recovers_with_every_item_it_logged() {
     let (dir, want) = stopped(root.path(), 41, 60, o.clone(), &clock);
     assert_eq!(read_all(&dir), want, "the log holds every item");
     let done = RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
-    assert_eq!(done.state, FinishState::Aborted);
+    assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     assert_recovered(&dir, &want);
     assert!(
         matches!(
@@ -228,7 +227,7 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     assert_recovered(&dir, &want);
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
     let v = &r.series[&volts_id];
-    assert_eq!(v.finish_state(), Some(FinishState::Aborted));
+    assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
     assert_eq!(v.described().abort.as_ref().map(|a| a.reason.as_str()), Some(RECOVERED_REASON));
     let after = v.samples::<i32>(volts_id, None).expect("samples");
     assert_eq!((after.runs, after.stopped), (before, None), "the sealed samples stay");
@@ -260,7 +259,7 @@ fn a_store_recovers_a_run_another_session_left_and_journals_it() {
     drop(first);
     let second = eventfull_store::Store::open(roots.clone(), session(2)).expect("open");
     let done = second.recover(id, &options(8, 0)).expect("recover");
-    assert_eq!(done.state, FinishState::Aborted);
+    assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     assert!(second.snapshot().expect("snapshot").finished.contains(&id));
     let journal = second.journal().expect("journal");
     let finished = journal.sessions[&2]
@@ -306,7 +305,7 @@ fn a_stopped_backfill_run_recovers_its_items_in_any_order() {
     drop(w);
     for id in [main, backfill] {
         let done = RunWriter::recover(root.path(), id, &o).expect("recover");
-        assert_eq!(done.state, FinishState::Aborted);
+        assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     }
     let r = RunReader::open(&RunDir::new(root.path(), backfill), ReadMode::Prefix).expect("open");
     assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());

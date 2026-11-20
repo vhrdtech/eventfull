@@ -180,19 +180,19 @@ fn a_run_whose_piece_does_not_verify_is_not_straightened() {
     let (finish, finish_len, tail, tail_len) = {
         let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
         let p = &t.pieces()[0];
-        let finish = (p.start + p.finish_offset.expect("finished")) as usize;
+        let finish = (p.start + p.close_offset.expect("closed")) as usize;
         let finish_len = ww_tape::Block::read(&bytes[finish..]).expect("finish").len();
         let tail = finish + finish_len;
         (finish, finish_len, tail, ww_tape::Block::read(&bytes[tail..]).expect("tail").len())
     };
-    // the content hash: finish bytes 40..72, tail bytes 56..88
+    // the content hash: close record bytes 40..72, tail bytes 56..88
     bytes[finish + 40] ^= 0x55;
     common::reseal(&mut bytes[finish..finish + finish_len]);
     bytes[tail + 56] ^= 0x55;
     common::reseal(&mut bytes[tail..tail + tail_len]);
     let t = ww_tape::TapeReader::open(&bytes[..]).expect("open");
-    assert!(t.pieces()[0].finish_error.is_none() && t.pieces()[0].tail.is_some(), "finish and tail read");
-    assert!(!t.verify(0).expect("verify"), "the piece does not verify");
+    assert!(t.pieces()[0].close_error.is_none() && t.pieces()[0].tail.is_some(), "close and tail read");
+    assert!(!t.verify(0).expect("verify").holds, "the piece does not verify");
     std::fs::write(&piece, &bytes).expect("forged");
     let store = open(root.path(), 2);
     match refused(store.straighten(main).expect_err("not verified")) {
@@ -401,12 +401,16 @@ fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
     drop(first);
     let store = open(root.path(), 2);
     for id in [main, backfill] {
-        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").state, ww_tape::FinishState::Aborted);
+        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").close, ww_tape::CloseReason::Aborted);
     }
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
-    assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Aborted), "aborted stays aborted");
+    assert_eq!(
+        r.events.end(),
+        ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted },
+        "aborted stays aborted"
+    );
     let reason = format!("{}{}", eventfull_store::straighten::STRAIGHTENED_FROM, eventfull_store::recover::RECOVERED_REASON);
     assert_eq!(r.events.described().abort.as_ref().map(|a| a.reason.as_str()), Some(reason.as_str()));
     assert_eq!(refused(store.set_current(s.run).expect_err("aborted")), RunRefused::Aborted { run: s.run });

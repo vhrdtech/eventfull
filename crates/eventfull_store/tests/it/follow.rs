@@ -4,7 +4,6 @@ use std::path::Path;
 
 use eventfull_store::{EventItem, OpenFiles, ReadMode, RunDir, RunFollower, RunReader};
 use eventfull_time::Tick;
-use ww_tape::FinishState;
 
 use crate::live::{cache, options, track_id, writer};
 
@@ -38,12 +37,12 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
             let sealed = t.sealed.items() as usize;
             let mine = t.items(None, &cache()).expect("items").items;
             assert_eq!(followed(&f), mine[..sealed], "after item {i}");
-            assert_eq!(f.finish(), None);
+            assert_eq!(f.closed(), None);
         }
     }
     let done = w.finish().expect("finish");
     f.refresh().expect("refresh");
-    assert_eq!(f.finish(), Some(FinishState::Complete));
+    assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     assert_eq!(followed(&f), r.events.items(track_id(), None).expect("items").items);
     assert!(f.damage().is_empty(), "{:?}", f.damage());
@@ -108,7 +107,7 @@ fn a_follower_waits_at_a_block_cut_by_the_end_of_the_file() {
         seen = got.len();
     });
     assert_eq!(seen, want.len());
-    assert_eq!(f.finish(), Some(FinishState::Complete));
+    assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
     assert!(f.damage().is_empty(), "{:?}", f.damage());
 }
 
@@ -147,7 +146,7 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
         f.refresh().expect("refresh");
     });
     assert!(broke);
-    assert_eq!(f.finish(), Some(FinishState::Complete));
+    assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
     assert_eq!(f.damage().len(), 1, "{:?}", f.damage());
     assert_eq!(f.damage()[0].source, 0);
     let got = followed(&f);

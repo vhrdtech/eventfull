@@ -1,7 +1,6 @@
 //! A run written and read back: items, clocks, maps, tracks, run record, finish.
 
 use eventfull_store::{ReadMode, RunReader};
-use ww_tape::FinishState;
 
 use crate::common::{self, DEV, HOST};
 
@@ -9,12 +8,12 @@ use crate::common::{self, DEV, HOST};
 fn events_spans_and_flags_read_back() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::RunOptions::deterministic());
-    assert_eq!(done.state, FinishState::Complete);
+    assert_eq!(done.close, ww_tape::CloseReason::Closed);
     assert_eq!(done.events.len(), 1, "one piece at the default cut size");
     assert!(done.dir.events().join("00000000.wwt").is_file());
     let r = common::read_dir(&done.dir.events());
     assert!(r.report().is_whole(), "{:?}", r.report());
-    assert_eq!(r.finish_state(), Some(FinishState::Complete));
+    assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     common::assert_items(&r, &written);
 }
 
@@ -73,7 +72,7 @@ fn summaries_and_chunk_directory() {
     }
     // the item tree's blocks are in the piece's index beside the chunks
     let info = r.piece_info(0).expect("a piece");
-    let ranges = &info.finish.as_ref().expect("finished").1;
+    let ranges = &info.close.as_ref().expect("closed").1;
     assert_eq!(ranges.len(), 3);
     assert!(ranges.iter().all(|t| t.items == 5000));
 }
@@ -91,9 +90,9 @@ fn an_aborted_run_keeps_its_items_and_reason() {
             .expect("push");
     }
     let done = w.abort("out of memory").expect("abort");
-    assert_eq!(done.state, FinishState::Aborted);
+    assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let r = common::read_dir(&done.dir.events());
-    assert_eq!(r.finish_state(), Some(FinishState::Aborted));
+    assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
     assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("out of memory"));
     assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items);
 }

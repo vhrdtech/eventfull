@@ -29,7 +29,8 @@
 use std::path::PathBuf;
 
 use eventfull_core::{ChainRef, JournalKindOwned, RunId, StoreNote, TrackId};
-use ww_tape::{FinishState, TrackDefOwned, TrackKindOwned};
+use ww_tape::piece::ChainEnd;
+use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::gc::Kept;
@@ -231,12 +232,8 @@ impl Store {
         let r = &index.reader;
         let ended = std::iter::once(&r.events).chain(r.series.values()).all(|c| {
             let reason = c.described().abort.as_ref().map(|a| a.reason.as_str());
-            let state = if end.is_some() {
-                FinishState::Aborted
-            } else {
-                FinishState::Complete
-            };
-            c.finish_state() == Some(state) && reason == end
+            let close = if end.is_some() { CloseReason::Aborted } else { CloseReason::Closed };
+            c.end() == ChainEnd::Closed { reason: close } && reason == end
         });
         Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
     }
@@ -302,7 +299,7 @@ fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<Strin
         let index = inner.run_index(*s)?;
         let r = &index.reader;
         for c in std::iter::once(&r.events).chain(r.series.values()) {
-            if c.finish_state() == Some(FinishState::Aborted) {
+            if c.end() == (ChainEnd::Closed { reason: CloseReason::Aborted }) {
                 let reason = c.described().abort.as_ref().map_or("no reason given", |a| a.reason.as_str());
                 if !reasons.iter().any(|r| r == reason) {
                     reasons.push(reason.to_owned());
@@ -339,7 +336,7 @@ pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError>
         if let Some((source, _)) = c.unread().first() {
             return not_whole(piece(*source));
         }
-        if !ends_whole(c.report()) || c.finish_state().is_none() {
+        if !ends_whole(c.report()) || c.end() == ChainEnd::Unclosed {
             return not_whole(folder(&chain));
         }
         if let Some(source) = c.verify_pieces()? {
@@ -349,11 +346,11 @@ pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError>
     Ok(())
 }
 
-/// Every piece there, linked, from the first to an end: complete, or aborted. A recovered run ends aborted and holds
+/// Every piece there, linked, from the first to a close of the last: finished, or aborted. A recovered run ends aborted and holds
 /// every item a reader takes of it.
 fn ends_whole(report: &ww_tape::piece::ChainReport) -> bool {
     !report.head_cut
         && report.strays.is_empty()
-        && matches!(report.end, ww_tape::piece::ChainEnd::Complete | ww_tape::piece::ChainEnd::Aborted)
+        && matches!(report.end, ww_tape::piece::ChainEnd::Closed { .. })
         && report.links.iter().all(|l| *l == ww_tape::piece::ChainLink::Linked)
 }

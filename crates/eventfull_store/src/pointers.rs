@@ -190,7 +190,7 @@ impl Inner {
         }
         let was_aborted = std::iter::once(&r.events)
             .chain(r.series.values())
-            .any(|c| c.finish_state() == Some(ww_tape::FinishState::Aborted));
+            .any(|c| c.end() == ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
         if was_aborted && aborted == Aborted::Refuse {
             return Err(StoreError::Runs(RunRefused::Aborted { run: id }));
         }

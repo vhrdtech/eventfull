@@ -190,11 +190,11 @@ fn a_run_with_events_and_two_series_round_trips() {
     assert_eq!(done.series.len(), 2);
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
-    assert_eq!(r.events.finish_state(), Some(ww_tape::FinishState::Complete));
+    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert_eq!(r.series.len(), 2);
 
     let v = &r.series[&id(&voltage())];
-    assert_eq!(v.finish_state(), Some(ww_tape::FinishState::Complete));
+    assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     assert!(v.chunks(id(&voltage())).len() > 5, "several chunks");
     let all = volts.all();
     assert_eq!(
@@ -457,7 +457,7 @@ fn an_empty_events_chain_reads_as_missing_beside_the_series() {
     std::fs::create_dir(done.dir.events()).expect("an empty events chain");
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("an empty events chain is no error");
     assert_eq!(r.events.pieces(), []);
-    assert_eq!(r.events.finish_state(), None);
+    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Unclosed);
     assert_eq!(r.missing, [eventfull_core::ChainRef::Events]);
     assert_eq!(r.series[&id(&iq())].samples::<i16>(id(&iq()), None).expect("samples").runs[0].values, iq_values);
 }

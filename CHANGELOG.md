@@ -25,6 +25,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `rust-version` is 1.99, the oldest Rust that builds the workspace and its dependencies.
 - rustix 1.1.6, tokio 1.54.1 and clipboard-win 5.4.3, past RUSTSEC-2026-0486, RUSTSEC-2026-0386 and a yanked release.
 - `Store` and `SourceProofs` debug output ends in `, ..` for the fields it leaves out (CORE-19).
+- ww_tape at 17ad6a7: a piece may close more than once; runs still close once and stay closed (CORE-72).
+- **Breaking:** `RunFinished::state` is `close`, a ww_tape `CloseReason`: `Closed` for a finished run (CORE-72).
+- **Breaking:** `ChainReader::finish_state` is `end`, a ww_tape `ChainEnd`; `RunFollower::finish` is `closed` (CORE-72).
+- **Breaking:** `FinishedPiece::piece` is ww_tape's `Closed`, as `Finished` was renamed there (CORE-72).
 
 ## [0.13.0] - 2026-11-20
 
