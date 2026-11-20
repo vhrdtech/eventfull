@@ -109,8 +109,7 @@ fn texts(r: &EventRow, severity: Severity) -> Vec<&str> {
     r.labels.iter().filter(|l| l.severity == severity).map(|l| l.text.as_str()).collect()
 }
 
-/// Counts read: "×23 430", "~23k"; errors by the names of their flag bits, with a count only where their items were
-/// read.
+/// Counts read: "×23 430", "~23k".
 #[test]
 fn count_label_texts() {
     assert_eq!(group_digits(7), "7");
@@ -121,11 +120,21 @@ fn count_label_texts() {
     assert_eq!(count_texts(2_340), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
     assert_eq!(count_texts(5_000), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
     assert_eq!(count_texts(44_000), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
+}
+
+/// Errors by the names of their flag bits, with a count only where their items were read.
+#[test]
+fn error_label_texts() {
     assert_eq!(error_texts(3, true, &["CRC", "form"]), ["3 errors \u{b7} CRC, form", "3 errors", "3 err", "3"]);
     assert_eq!(error_texts(3, true, &[]), ["3 errors", "3 err", "3"]);
     assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
     assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
     assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
+}
+
+/// A group's count, marked where its flags were not read or no read has checked it.
+#[test]
+fn group_label_texts() {
     assert_eq!(group_texts(23_430, Checked::Read), count_texts(23_430), "a whole group's count");
     assert_eq!(
         group_texts(4_096, Checked::FlagsUnread),
@@ -488,30 +497,36 @@ fn rows_hold_their_rules_over_random_windows() {
                 let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Floor).expect("a tick");
                 counted_once(&r, &reads, lo.0..hi.0, &at);
             }
-            let (normal, errors) = r.marks.split_at(r.errors_from);
-            assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
-            assert!(errors.iter().all(|m| m.flags & 1 != 0), "{at}");
-            for m in &r.marks {
-                if let Glyph::Instant { half_px } = m.glyph {
-                    assert!(half_px >= events::INSTANT_HALF_PX, "{at}");
-                }
-            }
-            let mut boxes: Vec<_> = r.labels.iter().collect();
-            for l in &boxes {
-                // along, a label is anchored to its glyph and cut by the row's ends as the glyph is
-                assert!(l.along0 >= 0.0 && l.along1 <= len && l.along0 < l.along1, "{at}: held to the row: {l:?}");
-                assert!(l.reach.0 <= l.along0 && l.reach.1 >= l.along1, "{at}: {l:?}");
-                assert!(l.across0 >= EDGE_PAD_PX && l.across1 <= across - EDGE_PAD_PX, "{at}: {l:?}");
-            }
-            boxes.sort_by(|p, q| p.along0.total_cmp(&q.along0));
-            for w in boxes.windows(2) {
-                if let [p, q] = w {
-                    assert!(p.along1 <= q.along0 + 1e-9, "{at}: {p:?} {q:?}");
-                }
-            }
-            assert!(r.labels.iter().all(|l| l.kind == LabelKind::Count || l.kind == LabelKind::Item));
+            marks_and_labels_hold(&r, len, across, &at);
         }
     }
+}
+
+/// Asserts the rules of row `r`'s marks and labels: errors in their own pass, labels held to the row and clear of
+/// each other.
+fn marks_and_labels_hold(r: &EventRow, len: f64, across: f64, at: &str) {
+    let (normal, errors) = r.marks.split_at(r.errors_from);
+    assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
+    assert!(errors.iter().all(|m| m.flags & 1 != 0), "{at}");
+    for m in &r.marks {
+        if let Glyph::Instant { half_px } = m.glyph {
+            assert!(half_px >= events::INSTANT_HALF_PX, "{at}");
+        }
+    }
+    let mut boxes: Vec<_> = r.labels.iter().collect();
+    for l in &boxes {
+        // along, a label is anchored to its glyph and cut by the row's ends as the glyph is
+        assert!(l.along0 >= 0.0 && l.along1 <= len && l.along0 < l.along1, "{at}: held to the row: {l:?}");
+        assert!(l.reach.0 <= l.along0 && l.reach.1 >= l.along1, "{at}: {l:?}");
+        assert!(l.across0 >= EDGE_PAD_PX && l.across1 <= across - EDGE_PAD_PX, "{at}: {l:?}");
+    }
+    boxes.sort_by(|p, q| p.along0.total_cmp(&q.along0));
+    for w in boxes.windows(2) {
+        if let [p, q] = w {
+            assert!(p.along1 <= q.along0 + 1e-9, "{at}: {p:?} {q:?}");
+        }
+    }
+    assert!(r.labels.iter().all(|l| l.kind == LabelKind::Count || l.kind == LabelKind::Item));
 }
 
 /// What a mark shows, by its first tick: glyph, count and bars in thousandths.
