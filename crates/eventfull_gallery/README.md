@@ -9,7 +9,7 @@ eventfull-gallery --version  # version, git SHA, commit time
 
 ## The window
 
-- **Pages** on the left, by group. The chosen page fills the middle, painted on the theme's `bg`.
+- The **page list** on the left, by group. The chosen page fills the middle, painted on the theme's `bg`.
 - **Switches** on top; every page honours them:
   - theme: light or dark (`eventfull_timeline::theme::Theme`), egui's own widgets follow;
   - orientation: time running left to right or top to bottom;
