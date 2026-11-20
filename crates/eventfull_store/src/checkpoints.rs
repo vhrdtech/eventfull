@@ -274,7 +274,7 @@ impl<S: ww_tape::ByteSource + ?Sized> core::fmt::Debug for SourceProofs<S> {
         f.debug_struct("SourceProofs")
             .field("verified", &self.verified)
             .field("tapes", &self.tapes.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

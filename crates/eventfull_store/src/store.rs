@@ -271,7 +271,7 @@ impl core::fmt::Debug for Store {
         f.debug_struct("Store")
             .field("roots", &self.inner.roots)
             .field("session", &self.inner.session)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
