@@ -366,7 +366,7 @@ impl<const B: usize, const MODE: u8> Codec for Lin<B, MODE> {
             lo = lo.min(hi);
         }
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = usize::midpoint(lo, hi);
             if self.get_in(b, mid) < t { lo = mid + 1 } else { hi = mid }
         }
         b * B + lo

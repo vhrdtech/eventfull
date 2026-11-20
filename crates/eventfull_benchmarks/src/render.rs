@@ -174,7 +174,7 @@ fn hybrid(r: &Row, t0: i64, t1: i64) -> Out {
                     let e = edge(k + 1, t0, span);
                     let (mut l, mut h) = (lo, end);
                     while l < h {
-                        let m = (l + h) / 2;
+                        let m = usize::midpoint(l, h);
                         if r.tr.get(m) < e { l = m + 1 } else { h = m }
                     }
                     l

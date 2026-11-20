@@ -867,7 +867,7 @@ fn check(l: &RulerLayout, a: &TimeAxis, f: &LabelFit, style: RulerStyle, o: Orie
     if let Some(c) = &l.cursor {
         let (h, x) = match o {
             Orientation::Horizontal => {
-                let h = (f.size(&c.text, true) + f.px(10.0)) / 2.0;
+                let h = f64::midpoint(f.size(&c.text, true), f.px(10.0));
                 (h, c.along.clamp(h, (len - h).max(h)))
             }
             Orientation::Vertical => (f64::max(f.px(9.0), c.text.split('\n').count() as f64 * f.px(6.0) + f.px(3.0)), c.along),

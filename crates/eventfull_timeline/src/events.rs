@@ -96,7 +96,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
 fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
     let (fg, _) = colours(&theme.colors, m);
     // centred on the whole diamond: one the row's edge cuts is drawn cut
-    let c = f.pt((m.reach.0 + m.reach.1) / 2.0, (band.0 + band.1) / 2.0);
+    let c = f.pt(f64::midpoint(m.reach.0, m.reach.1), f32::midpoint(band.0, band.1));
     let pts = vec![
         c + egui::vec2(0.0, -half),
         c + egui::vec2(half, 0.0),
@@ -215,7 +215,7 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
 /// Where along the axis the chevron of `m` sits: the middle of the whole glyph, so a pan never moves it against the
 /// group, held to the part of the glyph the row shows.
 pub(crate) fn over_at(m: &Mark) -> f64 {
-    ((m.reach.0 + m.reach.1) / 2.0).clamp(m.along0, m.along1)
+    f64::midpoint(m.reach.0, m.reach.1).clamp(m.along0, m.along1)
 }
 
 /// A chevron past the band's top over a group whose count is past its scale's full count, drawn full height.

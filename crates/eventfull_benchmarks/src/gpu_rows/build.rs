@@ -304,7 +304,7 @@ fn mark(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, band: (f32, f32)) {
     let hair = theme.sizes.hairline_px;
     match &m.glyph {
         Glyph::Instant { half_px } => {
-            let c = pt(body, (m.reach.0 + m.reach.1) / 2.0, (band.0 + band.1) / 2.0);
+            let c = pt(body, f64::midpoint(m.reach.0, m.reach.1), f32::midpoint(band.0, band.1));
             o.diamond(c, *half_px as f32, fg);
         }
         Glyph::Span => {
@@ -345,7 +345,7 @@ fn group(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, g: &GroupMark, band: 
         o.fill(span_rect(body, m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0, theme.colors.warn);
     }
     if g.over {
-        let mid = (m.along0 + m.along1) / 2.0;
+        let mid = f64::midpoint(m.along0, m.along1);
         let (base, tip) = (band.0 - 1.0, band.0 - 1.0 - OVER_HIGH_PX);
         let side = f64::from(OVER_HALF_PX);
         let (p, q, s) = (pt(body, mid - side, base), pt(body, mid, tip), pt(body, mid + side, base));

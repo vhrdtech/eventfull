@@ -159,7 +159,7 @@ pub(super) fn mark(
     let (reach0, reach1, glyph) = if m.single.is_some() {
         if width < ticks(INSTANT_BELOW_PX, tpp) {
             let half_px = if m.error { INSTANT_ERROR_HALF_PX } else { INSTANT_HALF_PX };
-            let mid = (a0 + a1) / 2.0;
+            let mid = f64::midpoint(a0, a1);
             (mid - half_px, mid + half_px, Glyph::Instant { half_px })
         } else {
             (a0, a1, Glyph::Span)

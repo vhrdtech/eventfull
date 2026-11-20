@@ -279,14 +279,14 @@ fn window(
             // the target lies between the two spans: halve towards it
             let (mut lo, mut hi, lo_below) = (a, b, below(&prev.1));
             for _ in 0..DENSE_BISECTIONS {
-                let mid = at((lo + hi) / 2.0)?;
+                let mid = at(f64::midpoint(lo, hi))?;
                 if within(&mid.1) {
                     return Ok(Some(mid));
                 }
                 if below(&mid.1) == lo_below {
-                    lo = (lo + hi) / 2.0;
+                    lo = f64::midpoint(lo, hi);
                 } else {
-                    hi = (lo + hi) / 2.0;
+                    hi = f64::midpoint(lo, hi);
                 }
             }
         }

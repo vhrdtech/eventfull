@@ -303,7 +303,7 @@ impl<'a> Columns<'a> {
     fn flush(&mut self) {
         let Some((j, first, last)) = self.at else { return };
         let place = match ((self.along)(first), (self.along)(last)) {
-            (Some(a), Some(b)) => Some((a + b) / 2.0).filter(|x| *x >= 0.0 && *x <= self.len_px),
+            (Some(a), Some(b)) => Some(f64::midpoint(a, b)).filter(|x| *x >= 0.0 && *x <= self.len_px),
             _ => None,
         };
         for ((a, runs), marks) in self.acc.iter_mut().zip(&mut self.runs).zip(&mut self.marks) {

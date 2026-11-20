@@ -1229,7 +1229,7 @@ fn cursor_flag(x: f64, t: Instant, c: &FlagCtx, prefix: &str) -> (CursorFlag, f6
         let half = c.fit.px(FLAG_HALF_V).max(c.fit.size(&text, true) / 2.0 + c.fit.px(FLAG_PAD_V));
         return (CursorFlag { along: x, text }, x - half, x + half);
     }
-    let half = (c.fit.size(&text, true) + c.fit.px(FLAG_PAD)) / 2.0;
+    let half = f64::midpoint(c.fit.size(&text, true), c.fit.px(FLAG_PAD));
     let m = x.clamp(half, (c.len - half).max(half));
     (CursorFlag { along: x, text }, m - half, m + half)
 }

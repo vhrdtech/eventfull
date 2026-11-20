@@ -70,7 +70,10 @@ pub(super) fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &
         }
         // the middle, else as near either end as the room taken allows
         let (lo, hi) = (s.along0 + pad / 2.0 + w / 2.0, s.along1 - pad / 2.0 - w / 2.0);
-        if let Some(c) = [(s.along0 + s.along1) / 2.0, lo, hi].into_iter().find(|c| taken.free(c - w / 2.0, c + w / 2.0)) {
+        if let Some(c) = [f64::midpoint(s.along0, s.along1), lo, hi]
+            .into_iter()
+            .find(|c| taken.free(c - w / 2.0, c + w / 2.0))
+        {
             taken.take(c - w / 2.0, c + w / 2.0);
             out.push(Landmark { along: c, at: c, text, kind: LandmarkKind::Span, alpha: 1.0 });
             return true;
@@ -109,7 +112,7 @@ pub(super) fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Opti
     if a >= 1.0 && taken.free(a, b) && fit.fits_across(&left, false, lm.room_v) {
         taken.take(a, b);
         out.push(Landmark {
-            along: (a + b) / 2.0,
+            along: f64::midpoint(a, b),
             at: s.along0,
             text: left,
             kind: LandmarkKind::Edge,
@@ -121,7 +124,7 @@ pub(super) fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Opti
     if b <= lm.len - 1.0 && taken.free(a, b) && fit.fits_across(&right, false, lm.room_v) {
         taken.take(a, b);
         out.push(Landmark {
-            along: (a + b) / 2.0,
+            along: f64::midpoint(a, b),
             at: s.along1,
             text: right,
             kind: LandmarkKind::Edge,

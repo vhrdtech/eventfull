@@ -108,7 +108,7 @@ struct Room<'a> {
 
 impl Room<'_> {
     fn mid(&self) -> f64 {
-        (self.band.0 + self.band.1) / 2.0
+        f64::midpoint(self.band.0, self.band.1)
     }
 
     /// The box of `text` starting at `a` along, centred across the band with time across, from `c` across with
@@ -141,7 +141,7 @@ impl Room<'_> {
         let b = match (&m.glyph, spot) {
             (Glyph::Instant { .. }, Spot::Inside) => return None,
             (Glyph::Instant { half_px }, Spot::After) if v => {
-                let mid = (r0 + r1) / 2.0;
+                let mid = f64::midpoint(r0, r1);
                 self.at(text, mid - self.line / 2.0, self.mid() + half_px + LABEL_GAP_PX)
             }
             (Glyph::Span, Spot::Inside) => {
@@ -319,7 +319,7 @@ pub(super) fn place(
         let (taken, before_alone) = prev.at(c);
         // an error's label passes over the normal glyph under it, up to the next one starting after it
         let at = if matches!(m.glyph, Glyph::Instant { .. }) {
-            (m.reach.0 + m.reach.1) / 2.0
+            f64::midpoint(m.reach.0, m.reach.1)
         } else {
             m.reach.0
         };

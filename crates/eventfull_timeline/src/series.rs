@@ -189,7 +189,7 @@ fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: &Envelope, how: Ban
     for c in &e.columns {
         let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
         // a column as short as a point still shows: half a point either side of its middle at least
-        let (lo, hi) = (a.min(b).min((a + b) / 2.0 - 0.5), a.max(b).max((a + b) / 2.0 + 0.5));
+        let (lo, hi) = (a.min(b).min(f32::midpoint(a, b) - 0.5), a.max(b).max(f32::midpoint(a, b) + 0.5));
         match how {
             Band::Quads => mesh.add_colored_rect(quad(f, ppp, band, c.along, (lo, hi)), band.color),
             Band::Strips { feathering } => strip(&mut mesh, f, (ppp, feathering), band, c.along, (lo, hi)),
@@ -307,7 +307,7 @@ fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
 /// the longest of its texts that fits before `next` along and in the lane across.
 fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &EdgeMark, next: f64) {
     let Some(lane) = row.lanes.get(m.lane) else { return };
-    let inward: f32 = if m.across <= (lane.across0 + lane.across1) / 2.0 {
+    let inward: f32 = if m.across <= f64::midpoint(lane.across0, lane.across1) {
         1.0
     } else {
         -1.0
@@ -316,7 +316,7 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &E
         Off::NotANumber => theme.colors.error,
         Off::Above | Off::Below => theme.colors.warn,
     };
-    let middle = (m.along0 + m.along1) / 2.0;
+    let middle = f64::midpoint(m.along0, m.along1);
     let half = ((m.along1 - m.along0) / 2.0).max(EDGE_MARK_MIN_PX / 2.0);
     let (a0, a1) = (middle - half, middle + half);
     let edge = m.across as f32;
@@ -402,7 +402,7 @@ fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)
         Orientation::Vertical => text.size().y,
     };
     if room >= need + NO_DATA_ROOM_PX {
-        let at = f.pt((along0 + along1) / 2.0, mid);
+        let at = f.pt(f64::midpoint(along0, along1), mid);
         let r = Rect::from_center_size(at, text.size() + vec2(4.0, 2.0));
         painter.rect_filled(r, CornerRadius::same(2), theme.colors.bg);
         painter.galley(r.center() - text.size() / 2.0, text, theme.colors.ink3);
@@ -614,7 +614,7 @@ mod tests {
         (0..e.columns.len())
             .filter(|&k| {
                 let c = e.columns[k];
-                let mid = (e.map.across(c.min) + e.map.across(c.max)) / 2.0;
+                let mid = f64::midpoint(e.map.across(c.min), e.map.across(c.max));
                 let at = f.pt(c.along, mid as f32);
                 !boxes.iter().any(|b| b.contains(at))
             })

@@ -201,7 +201,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         paint_fold(painter, &f, theme, fold);
     }
     for s in &ruler.skips {
-        let mid = (s.along0 + s.along1) / 2.0;
+        let mid = f64::midpoint(s.along0, s.along1);
         let at = match f.o {
             Orientation::Horizontal => f.pt(mid, f.u(3.0 + PILL_PX / 2.0)),
             Orientation::Vertical => f.pt(mid, f.thick() / 2.0),
@@ -303,7 +303,7 @@ fn paint_fold(painter: &Painter, f: &Frame, theme: &Theme, fold: &FoldMark) {
             .collect();
         painter.add(Shape::line(pts, Stroke::new(theme.sizes.hairline_px, c.ink3.gamma_multiply(fade))));
     }
-    pill(painter, f, theme, f.pt((along0 + along1) / 2.0, f.thick() / 2.0), &fold.text, c.ink2, fade);
+    pill(painter, f, theme, f.pt(f64::midpoint(along0, along1), f.thick() / 2.0), &fold.text, c.ink2, fade);
 }
 
 /// A pill with `text`, centred on `at`, `fade` opaque.

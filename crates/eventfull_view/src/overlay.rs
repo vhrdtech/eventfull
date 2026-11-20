@@ -280,7 +280,7 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
         }
         RowFacts::Series(r) => {
             let cols = r.envelopes.first().map(|e| e.columns.as_slice()).unwrap_or_default();
-            let edges: Vec<f64> = cols.iter().zip(cols.iter().skip(1)).map(|(a, b)| (a.along + b.along) / 2.0).collect();
+            let edges: Vec<f64> = cols.iter().zip(cols.iter().skip(1)).map(|(a, b)| f64::midpoint(a.along, b.along)).collect();
             let dense = too_dense(edges.iter().copied(), len);
             if !dense {
                 out.lines
