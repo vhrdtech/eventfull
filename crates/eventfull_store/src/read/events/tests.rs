@@ -897,7 +897,7 @@ fn with_lost<'r>(r: &'r ChainReader<PieceFiles>, lost: &'static [usize]) -> Even
 /// ordinals between two held items of the range as a count with their spans, and a lost stretch at an end, whose
 /// items may start in the range or outside it, as its span. The items held are what a walk over the range gives.
 #[test]
-#[allow(clippy::single_range_in_vec_init)]
+#[expect(clippy::single_range_in_vec_init, reason = "one lost range")]
 fn a_lost_chunk_is_never_a_smaller_count() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run_with(root.path(), 1000, 6000);
@@ -992,7 +992,7 @@ fn tail_damage_lists_the_first_places_and_counts_all() {
 /// a block. Bytes no block owns after the last chunk are said apart: the track may go on there. A healthy track
 /// whose other blocks are damaged has lost nothing.
 #[test]
-#[allow(clippy::single_range_in_vec_init)]
+#[expect(clippy::single_range_in_vec_init, reason = "one lost range")]
 fn a_lost_last_chunk_is_never_a_smaller_count() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), 50, 1000));
