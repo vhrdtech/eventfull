@@ -41,7 +41,12 @@ fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
                 for t in snap.tracks.values() {
                     let items = t.items(None, &cache).expect("items").items;
                     // each track's items are its own, in order, none lost or doubled
-                    assert!(items.iter().enumerate().all(|(i, it)| it.ordinal == i as u64 && it.start == i as i64 * 10));
+                    assert!(
+                        items
+                            .iter()
+                            .enumerate()
+                            .all(|(i, it)| it.ordinal == i as u64 && it.start == (i as u64).cast_signed() * 10)
+                    );
                 }
                 frames += 1;
             }
@@ -71,7 +76,12 @@ fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
         let id = eventfull_store::describe::track_def_id(&events_track(n));
         let items = r.events.items(id, None).expect("items").items;
         assert_eq!(items.len(), ITEMS as usize, "track {n}");
-        assert!(items.iter().enumerate().all(|(i, it)| it.start == i as i64 * 10 && it.payload == n.to_le_bytes()));
+        assert!(
+            items
+                .iter()
+                .enumerate()
+                .all(|(i, it)| it.start == (i as u64).cast_signed() * 10 && it.payload == n.to_le_bytes())
+        );
     }
 }
 
@@ -342,7 +352,7 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
         .collect();
     for round in 0..3i16 {
         for (i, h) in slow_handles.iter_mut().enumerate() {
-            h.push_samples(&[i as i16, round]).expect("slow samples");
+            h.push_samples(&[i16::try_from(i).expect("SLOW handles fit i16"), round]).expect("slow samples");
         }
         for h in &mut fast_handles {
             h.push_samples(&vec![round; 300_000]).expect("fast samples");

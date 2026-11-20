@@ -151,7 +151,7 @@ fn a_reader_in_another_process_follows_each_item() {
     for n in 0..150i64 {
         let sent = Instant::now();
         writeln!(stdin, "push {n}").expect("send");
-        let s = wait_until(&reading, &mut sub, |s| s.len() as i64 == n + 1);
+        let s = wait_until(&reading, &mut sub, |s| (s.len() as u64).cast_signed() == n + 1);
         assert_eq!(s, (0..=n).collect::<Vec<_>>());
         worst = worst.max(sent.elapsed());
     }
@@ -193,7 +193,7 @@ fn a_writer_killed_loses_only_what_its_log_had_not_written() {
     assert!(items.len() >= before, "{} read after the kill, {before} seen before it", items.len());
     assert_eq!(
         items,
-        (0..items.len() as i64).collect::<Vec<_>>(),
+        (0..(items.len() as u64).cast_signed()).collect::<Vec<_>>(),
         "a prefix of what was pushed, nothing out of place"
     );
 }

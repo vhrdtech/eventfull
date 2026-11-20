@@ -115,13 +115,13 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut hp = w.add_events_track(&plain)?;
     let mut hr = w.add_events_track(&related)?;
     let t0 = Instant::now();
-    for i in 0..n as i64 {
+    for i in 0..(n as u64).cast_signed() {
         hp.push(Tick(i * 1000), Tick(i * 1000), 0, &[])?;
     }
     let plain_ns = t0.elapsed().as_nanos() as f64 / n as f64;
     let t0 = Instant::now();
     for i in 0..n as u64 {
-        let t = Tick(i as i64 * 1000);
+        let t = Tick(i.cast_signed() * 1000);
         hr.push_related(t, t, 0, &[], &[i / CHILDREN, key_of(i)])?;
     }
     let related_ns = t0.elapsed().as_nanos() as f64 / n as f64;

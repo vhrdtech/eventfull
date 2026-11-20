@@ -616,7 +616,7 @@ fn a_fold_never_blows_up_a_sliver() {
         rng ^= rng << 13;
         rng ^= rng >> 7;
         rng ^= rng << 17;
-        (rng % 2_000_000_000) as i64
+        (rng % 2_000_000_000).cast_signed()
     };
     for _ in 0..2000 {
         let idle: Spans = (0..4)
@@ -1087,7 +1087,7 @@ fn drifting(devs: &[f64]) -> (Clock, ClockMap) {
         let slope = Ratio64::new(n, 1_000_000).expect("ratio");
         segs.push(MapSegment::new(Tick(a), Some(Tick(a + DRIFT_SEG)), Tick(b), slope, 0).expect("segment"));
         a += DRIFT_SEG;
-        b += DRIFT_SEG / 1_000_000 * n as i64;
+        b += DRIFT_SEG / 1_000_000 * n.cast_signed();
     }
     (dev, ClockMap::new(ClockKey(2), ClockKey(1), segs).expect("increasing"))
 }

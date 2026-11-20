@@ -123,7 +123,7 @@ fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Re
                     snap.tracks.insert(t.id, t.snapshot());
                     waits.push(t0.elapsed().as_nanos() as u64);
                 }
-                let end = newest.load(Ordering::Relaxed) as i64;
+                let end = (newest.load(Ordering::Relaxed)).cast_signed();
                 if let Some(span) = TickSpan::new(Tick(end - FRAME_ITEMS), Tick(end + 1)) {
                     for t in snap.tracks.values() {
                         std::hint::black_box(t.items(Some(span), &cache).map(|r| r.items.len()).unwrap_or(0));

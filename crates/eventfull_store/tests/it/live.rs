@@ -471,7 +471,7 @@ proptest! {
         let live = w.live();
         let mut model = Model::default();
         for (i, (jitter, flags, len)) in steps.iter().enumerate() {
-            let start = i as i64 * 10 - jitter;
+            let start = (i as u64).cast_signed() * 10 - jitter;
             let payload: Vec<u8> = (0..*len).map(|b| (i + b) as u8).collect();
             w.push(1, Tick(start), Tick(start), *flags, &payload).expect("no item is refused");
             model.push(chunk as usize, window as usize, start, *flags, payload);

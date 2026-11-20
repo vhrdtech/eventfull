@@ -54,7 +54,7 @@ pub(crate) fn zigzag(v: i64) -> u64 {
 }
 
 pub(crate) fn unzigzag(v: u64) -> i64 {
-    ((v >> 1) as i64) ^ -((v & 1) as i64)
+    (v >> 1).cast_signed() ^ -(v & 1).cast_signed()
 }
 
 pub(crate) fn put_uvar(out: &mut Vec<u8>, mut v: u64) {

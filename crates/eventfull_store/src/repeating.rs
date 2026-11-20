@@ -638,8 +638,8 @@ mod tests {
     fn item(i: u64, payload: Vec<u8>) -> EventItem {
         EventItem {
             ordinal: i,
-            start: i as i64,
-            end: i as i64,
+            start: i.cast_signed(),
+            end: i.cast_signed(),
             flags: 0,
             payload,
             suspect: false,
@@ -1046,7 +1046,7 @@ mod tests {
                 .map(|(a, b, p)| {
                     let flags = flags[a..=b].iter().fold(0, |x, f| x | f);
                     let sequence = payloads[a..a + p].iter().map(|x| vec![*x]).collect();
-                    (a as i64, b as i64, flags, sequence, ((b + 1 - a) / p) as u64)
+                    ((a as u64).cast_signed(), (b as u64).cast_signed(), flags, sequence, ((b + 1 - a) / p) as u64)
                 })
                 .collect();
             prop_assert_eq!(one, want);

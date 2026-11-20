@@ -140,7 +140,7 @@ fn verify_root(root: &std::path::Path, n: usize, chunk: u32) -> Result<RunId, Bo
         &cache,
     )?;
     for i in 0..n {
-        h.push(Tick(i as i64), Tick(i as i64), 0, &[])?;
+        h.push(Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, &[])?;
     }
     drop(h);
     src.finish()?;

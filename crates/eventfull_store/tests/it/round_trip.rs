@@ -186,7 +186,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
     // 4096 items of 20 KiB: 80 MiB in one open chunk, over a block
     let items: Vec<Vec<u8>> = (0..4096u64).map(|i| noise(20 << 10, i + 3)).collect();
     for (i, p) in items.iter().enumerate() {
-        w.push(1, Tick(i as i64), Tick(i as i64), 0, p).expect("push");
+        w.push(1, Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, p).expect("push");
     }
     let done = w.finish().expect("finish");
     let r = RunReader::open(&done.dir, ReadMode::Prefix).expect("open");

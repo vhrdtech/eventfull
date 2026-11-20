@@ -455,7 +455,7 @@ proptest! {
     ) {
         let (items, t) = walk(&steps);
         let ranges = [0, 1].map(|k| {
-            let a = -110 + (from[k] as i64 % (t + 120).max(1));
+            let a = -110 + ((from[k]).cast_signed() % (t + 120).max(1));
             span(a, a + len[k])
         });
         invariants(&items, chunk, ranges, windows)?;
@@ -824,7 +824,7 @@ fn zoomed_in_an_overview_gives_an_item_reaching_in_alone() {
         assert_eq!(finished.first(), Some(&single(2500, 25_000, 10_000_000, 0)), "range {range:?}");
         assert!(nested(finished, &strict), "range {range:?}: {finished:?}");
         for s in finished.iter().filter(|s| s.count() > 1) {
-            assert!(s.end() - s.start() < window as i64, "range {range:?}: {s:?}");
+            assert!(s.end() - s.start() < window.cast_signed(), "range {range:?}: {s:?}");
         }
     }
 }
@@ -834,7 +834,7 @@ fn zoomed_in_an_overview_gives_an_item_reaching_in_alone() {
 #[test]
 fn a_node_takes_a_block_per_size() {
     let n = 300_000u64;
-    let (_root, r) = bursts(n as i64, 4096);
+    let (_root, r) = bursts(n.cast_signed(), 4096);
     let reads = r.event_reads(track_def_id(&def())).expect("reads");
     let levels = top(n) - 10;
     for range in [0..n, 37..n - 5, 2048..4096 * 9] {

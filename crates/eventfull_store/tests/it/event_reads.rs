@@ -336,7 +336,11 @@ fn edge_items(n: usize, chunk: usize) -> Vec<EventItem> {
         if !(near(128) || near(chunk)) {
             t += 7;
         }
-        let end = if i % 10 == 0 { t + 100_000 } else { t + (i % 3) as i64 };
+        let end = if i % 10 == 0 {
+            t + 100_000
+        } else {
+            t + ((i % 3) as u64).cast_signed()
+        };
         out.push(EventItem {
             ordinal: i as u64,
             start: t,

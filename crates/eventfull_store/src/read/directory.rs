@@ -674,9 +674,9 @@ mod tests {
             at: Place { source: 0, offset: first_item, len: 1 },
             first_item,
             count,
-            first_tick: first_item as i64,
-            last_tick: (first_item + count - 1) as i64,
-            latest_end: (first_item + count - 1) as i64,
+            first_tick: first_item.cast_signed(),
+            last_tick: (first_item + count - 1).cast_signed(),
+            latest_end: (first_item + count - 1).cast_signed(),
         }
     }
 

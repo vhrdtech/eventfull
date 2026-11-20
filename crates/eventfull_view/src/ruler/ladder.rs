@@ -58,7 +58,7 @@ impl Rung {
     /// The step in seconds; months and years at their mean length.
     pub fn nominal_s(self) -> f64 {
         match self {
-            Self::Sub { n, k } => n as f64 * 10f64.powi(-(k as i32)),
+            Self::Sub { n, k } => n as f64 * 10f64.powi(-k.cast_signed()),
             Self::Secs(n) => n as f64,
             Self::Days(n) => (n * DAY_S) as f64,
             Self::Months(n) => n as f64 * MONTH_MEAN_S,

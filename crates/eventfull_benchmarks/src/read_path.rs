@@ -140,7 +140,7 @@ fn timed(frames: usize, mut f: impl FnMut() -> Res<u64>) -> Res<(f64, f64)> {
 }
 
 fn span(from: u64, to: u64) -> Res<TickSpan> {
-    TickSpan::new(Tick(from as i64 * STEP), Tick(to as i64 * STEP)).ok_or_else(|| "a span".into())
+    TickSpan::new(Tick(from.cast_signed() * STEP), Tick(to.cast_signed() * STEP)).ok_or_else(|| "a span".into())
 }
 
 /// Newest 2000 items from a new snapshot per frame, ns per item: through `items` and `reads`, from the open chunk
@@ -152,7 +152,7 @@ fn newest(scratch: &str) -> Res<()> {
     let h = hs.first_mut().ok_or("a track")?;
     // 97 chunks sealed, the rest open
     let n: u64 = 97 * 4096 + 2500;
-    push(h, 0, n as i64, 8)?;
+    push(h, 0, n.cast_signed(), 8)?;
     let live = w.live();
     let cache = Arc::clone(store.cache());
     let snap = live.snapshot();
@@ -286,7 +286,7 @@ fn snapshots(scratch: &str) -> Res<()> {
             let mut per_track = Vec::with_capacity(frames);
             for f in 0..frames {
                 for h in &mut hs {
-                    push(h, f as i64 * per_frame, (f as i64 + 1) * per_frame, 8)?;
+                    push(h, (f as u64).cast_signed() * per_frame, ((f as u64).cast_signed() + 1) * per_frame, 8)?;
                 }
                 if !hold {
                     drop(last.take());

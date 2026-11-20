@@ -117,7 +117,7 @@ impl Codec for Fixed {
             + match &self.offs {
                 Offs::U16(o) => o[i] as i64,
                 Offs::U32(o) => o[i] as i64,
-                Offs::U64(o) => o[i] as i64,
+                Offs::U64(o) => (o[i]).cast_signed(),
             }
     }
     #[inline]
@@ -140,7 +140,7 @@ impl Codec for Fixed {
         match &self.offs {
             Offs::U16(o) => o[a..b].iter().for_each(|&x| f(base + x as i64)),
             Offs::U32(o) => o[a..b].iter().for_each(|&x| f(base + x as i64)),
-            Offs::U64(o) => o[a..b].iter().for_each(|&x| f(base + x as i64)),
+            Offs::U64(o) => o[a..b].iter().for_each(|&x| f(base + x.cast_signed())),
         }
     }
 }
@@ -182,7 +182,7 @@ impl<const B: usize, const MODE: u8> Lin<B, MODE> {
     const SLOPE: bool = MODE > 0;
     #[inline(always)]
     fn pred(slope: i64, j: usize) -> i64 {
-        (j as i64 * slope) >> 16
+        ((j as u64).cast_signed() * slope) >> 16
     }
 
     /// Block meta as stored. MODE 0: first i64, width u8, offset u32 (the minimum residual is 0).
@@ -278,7 +278,7 @@ impl<const B: usize, const MODE: u8> Lin<B, MODE> {
         let h = &self.hdr[b];
         let w = h.width as u32;
         let r = read_bits(&self.data, h.off as usize * 8 + j * w as usize, w);
-        h.base + Self::pred(h.slope, j) + r as i64
+        h.base + Self::pred(h.slope, j) + r.cast_signed()
     }
 
     fn decode_block(&self, b: usize, j0: usize, j1: usize, f: &mut impl FnMut(i64)) {
@@ -293,7 +293,7 @@ impl<const B: usize, const MODE: u8> Lin<B, MODE> {
             }
         } else {
             for j in j0..j1 {
-                f(base + Self::pred(sl, j) + read_bits(&self.data, bit0 + j * w as usize, w) as i64);
+                f(base + Self::pred(sl, j) + (read_bits(&self.data, bit0 + j * w as usize, w)).cast_signed());
             }
         }
     }
@@ -326,7 +326,7 @@ impl<const B: usize, const MODE: u8> Codec for Lin<B, MODE> {
     #[inline]
     fn get(&self, i: usize) -> i64 {
         if let Some((f, p)) = self.implicit {
-            return f + i as i64 * p;
+            return f + (i as u64).cast_signed() * p;
         }
         self.get_in(i / B, i % B)
     }
@@ -339,7 +339,7 @@ impl<const B: usize, const MODE: u8> Codec for Lin<B, MODE> {
             if p == 0 {
                 return self.n;
             }
-            return (((t - f) + p - 1) / p).min(self.n as i64) as usize;
+            return (((t - f) + p - 1) / p).min((self.n as u64).cast_signed()) as usize;
         }
         let nb = self.first.partition_point(|&x| x < t);
         if nb == 0 {
@@ -374,7 +374,7 @@ impl<const B: usize, const MODE: u8> Codec for Lin<B, MODE> {
     fn for_each(&self, a: usize, b: usize, f: &mut impl FnMut(i64)) {
         if let Some((s, p)) = self.implicit {
             for i in a..b {
-                f(s + i as i64 * p);
+                f(s + (i as u64).cast_signed() * p);
             }
             return;
         }
@@ -419,7 +419,7 @@ impl<const ORDER: usize> DeltaBp<ORDER> {
             return;
         }
         for j in 1..upto {
-            let r = read_bits(&self.data, bit0 + (j - 1) * w as usize, w) as i64 + m;
+            let r = (read_bits(&self.data, bit0 + (j - 1) * w as usize, w)).cast_signed() + m;
             if ORDER == 1 {
                 x += r;
             } else {
@@ -749,7 +749,7 @@ impl Codec for EliasFano {
     fn get(&self, i: usize) -> i64 {
         let p = self.select1(i);
         let hi = (p - i) as u64;
-        self.base + ((hi << self.l) | self.low(i)) as i64
+        self.base + ((hi << self.l) | self.low(i)).cast_signed()
     }
     fn lower_bound(&self, t: i64) -> usize {
         if t <= self.base {
@@ -791,7 +791,7 @@ impl Codec for EliasFano {
             p = w * 64 + cur.trailing_zeros() as usize;
             cur &= cur - 1;
             let hi = (p - i) as u64;
-            f(self.base + ((hi << self.l) | self.low(i)) as i64);
+            f(self.base + ((hi << self.l) | self.low(i)).cast_signed());
         }
     }
 }
@@ -836,7 +836,7 @@ impl Durations {
     pub(crate) fn get(&self, i: usize) -> i64 {
         let b = i / 128;
         let w = self.width[b] as u32;
-        self.min[b] + read_bits(&self.data, self.off[b] as usize * 8 + (i % 128) * w as usize, w) as i64
+        self.min[b] + (read_bits(&self.data, self.off[b] as usize * 8 + (i % 128) * w as usize, w)).cast_signed()
     }
 }
 

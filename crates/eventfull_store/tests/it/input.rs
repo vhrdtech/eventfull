@@ -115,9 +115,11 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     let src_dir = src.dir().clone();
     let finished = src.finish().expect("finish source");
     read.extend(drain(&mut input, 64));
-    assert_eq!(read.len() as i64, n, "every item, once the source finished");
+    assert_eq!((read.len() as u64).cast_signed(), n, "every item, once the source finished");
     assert!(
-        read.iter().enumerate().all(|(i, item)| item.ordinal == i as u64 && item.start == i as i64 * 10),
+        read.iter()
+            .enumerate()
+            .all(|(i, item)| item.ordinal == i as u64 && item.start == (i as u64).cast_signed() * 10),
         "in order"
     );
     drop(input);
@@ -198,7 +200,7 @@ fn a_checkpoint_comes_after_the_interval_of_the_writers_clock() {
     let got: Vec<_> = cps.iter().map(|(t, c)| (*t, c.first, c.end, c.at_finish)).collect();
     assert_eq!(
         got,
-        [(ns(10) as i64, 0, 8, false), (ns(40) as i64, 8, 8, true)],
+        [((ns(10)).cast_signed(), 0, 8, false), ((ns(40)).cast_signed(), 8, 8, true)],
         "one by the clock, then the finish's"
     );
     src.finish().expect("finish source");

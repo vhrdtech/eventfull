@@ -830,7 +830,7 @@ mod tests {
                 bad.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         };
-        let seen = 500usize.next_multiple_of(CHECK_ITEMS) as i64;
+        let seen = (500usize.next_multiple_of(CHECK_ITEMS) as u64).cast_signed();
         assert_eq!(starts, (0..seen).collect::<Vec<_>>(), "the group in hand ends, then the look");
         assert_eq!(damaged, [span(seen, 3000)], "the rest is a hole");
         assert!(e.next().expect("in memory").is_none(), "nothing after");

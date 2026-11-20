@@ -47,7 +47,7 @@ fn walk(n: usize, seed: u64, range: i64) -> Vec<i64> {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            v = (v + (x % 2001) as i64 - 1000).clamp(-range, range);
+            v = (v + (x % 2001).cast_signed() - 1000).clamp(-range, range);
             v
         })
         .collect()

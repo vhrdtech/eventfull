@@ -197,7 +197,7 @@ mod x86 {
     #[target_feature(enable = "avx512f")]
     #[inline]
     fn mask(w: u32) -> __m512i {
-        _mm512_set1_epi32(mask32(w) as i32)
+        _mm512_set1_epi32((mask32(w)).cast_signed())
     }
 
     /// Residuals 16 b .. 16 b + 16 of an 8-lane group: rows 2 b and 2 b + 1 in one register.
@@ -220,7 +220,7 @@ mod x86 {
         };
         let lo = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(l0), l1);
         let hi = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(h0), h1);
-        let s = _mm512_inserti64x4::<1>(_mm512_set1_epi32(s0 as i32), _mm256_set1_epi32(s1 as i32));
+        let s = _mm512_inserti64x4::<1>(_mm512_set1_epi32(s0.cast_signed()), _mm256_set1_epi32(s1.cast_signed()));
         // a left shift by 32 (s = 0) gives 0, so no branch on straddling
         let t = _mm512_sub_epi32(_mm512_set1_epi32(32), s);
         _mm512_and_si512(_mm512_or_si512(_mm512_srlv_epi32(lo, s), _mm512_sllv_epi32(hi, t)), m)
@@ -236,9 +236,9 @@ mod x86 {
         // SAFETY: k <= 7 * 32 / 32 = 7, so the last word read is (k + 2) * 16 - 1 = 143 < V16WORDS (asserted above);
         // loadu has no alignment requirement.
         let (lo, hi) = unsafe { (_mm512_loadu_si512(p.add(k * LANES16).cast()), _mm512_loadu_si512(p.add((k + 1) * LANES16).cast())) };
-        let v = _mm512_srl_epi32(lo, _mm_cvtsi32_si128(s as i32));
+        let v = _mm512_srl_epi32(lo, _mm_cvtsi32_si128(s.cast_signed()));
         if s + w > 32 {
-            _mm512_and_si512(_mm512_or_si512(v, _mm512_sll_epi32(hi, _mm_cvtsi32_si128((32 - s) as i32))), m)
+            _mm512_and_si512(_mm512_or_si512(v, _mm512_sll_epi32(hi, _mm_cvtsi32_si128((32 - s).cast_signed()))), m)
         } else {
             _mm512_and_si512(v, m)
         }
@@ -258,7 +258,10 @@ mod x86 {
     #[target_feature(enable = "avx512f")]
     #[inline]
     fn h_ctx(w: u32) -> HCtx {
-        let iw = _mm512_mullo_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm512_set1_epi32(w as i32));
+        let iw = _mm512_mullo_epi32(
+            _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+            _mm512_set1_epi32(w.cast_signed()),
+        );
         // first byte of residual i, copied into the 4 bytes of its lane, plus 0..3 (lo) and 4..7 (hi)
         let first = _mm512_mullo_epi32(_mm512_srli_epi32::<3>(iw), _mm512_set1_epi32(0x0101_0101));
         // bytes past 2 w hold no bits of the block, so an index wrapped to 0..63 only fills discarded bits

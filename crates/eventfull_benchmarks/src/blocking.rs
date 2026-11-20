@@ -116,7 +116,7 @@ fn live() -> RunOptions {
 fn push_events(h: &mut eventfull_store::EventsWriter, from: i64, n: usize) -> Result<Vec<u64>, eventfull_store::StoreError> {
     let payload = [0x5au8; PAYLOAD_BYTES];
     let mut lat = Vec::with_capacity(n);
-    for i in 0..n as i64 {
+    for i in 0..(n as u64).cast_signed() {
         let t = Tick(from + i);
         let t0 = Instant::now();
         h.push(t, t, 0, &payload)?;
@@ -192,7 +192,7 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
             let (mut snaps, mut warm, mut cold_reads) = (Vec::new(), Vec::new(), Vec::new());
             while !stop.load(Ordering::Relaxed) {
                 // the newest item before the snapshot, so the snapshot holds the range read
-                let end = newest.load(Ordering::Acquire) as i64;
+                let end = (newest.load(Ordering::Acquire)).cast_signed();
                 let t0 = Instant::now();
                 let snap = track.snapshot();
                 snaps.push(t0.elapsed().as_nanos() as u64);
@@ -213,7 +213,7 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     };
     let payload = [0x5au8; PAYLOAD_BYTES];
     let mut lat = Vec::with_capacity(n);
-    for i in 0..n as i64 {
+    for i in 0..(n as u64).cast_signed() {
         let t0 = Instant::now();
         h.push(Tick(i), Tick(i), 0, &payload)?;
         lat.push(t0.elapsed().as_nanos() as u64);
@@ -286,7 +286,7 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::sleep(Duration::from_millis(50));
     let payload = [0x5au8; PAYLOAD_BYTES];
     let mut push_ns = Vec::with_capacity(WAIT_ITEMS);
-    for i in 0..WAIT_ITEMS as i64 {
+    for i in 0..(WAIT_ITEMS as u64).cast_signed() {
         let next = Instant::now() + WAIT_GAP;
         let t0 = since(base);
         pushed.store(t0, Ordering::Release);

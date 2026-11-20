@@ -376,7 +376,7 @@ mod tests {
 
     /// `n` values of `T` from small signed numbers, so the packed widths take them.
     fn values<T: Sample>(n: usize, of: impl Fn(i64) -> T) -> Vec<T> {
-        (0..n as i64).map(|i| of((i * 37) % 401 - 200)).collect()
+        (0..(n as u64).cast_signed()).map(|i| of((i * 37) % 401 - 200)).collect()
     }
 
     #[test]

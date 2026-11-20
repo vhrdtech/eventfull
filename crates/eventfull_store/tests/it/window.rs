@@ -60,7 +60,7 @@ proptest! {
         let mut prev: Vec<EventItem> = Vec::new();
         let mut held: Vec<RunSnapshot> = Vec::new();
         for (i, (jitter, flags, len, snap_now, op)) in steps.iter().enumerate() {
-            let start = i as i64 * 10 - jitter;
+            let start = (i as u64).cast_signed() * 10 - jitter;
             let payload: Vec<u8> = (0..*len).map(|b| (i + b) as u8).collect();
             w.push(1, Tick(start), Tick(start), *flags, &payload).expect("push");
             if *op == 0 {

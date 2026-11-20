@@ -137,7 +137,7 @@ impl Drift {
             let slope = Ratio64::new(n, SLOPE_DEN).expect("a positive slope");
             segs.extend(MapSegment::new(Tick(a), Some(Tick(a + SEG_NS)), Tick(b), slope, 0));
             a += SEG_NS;
-            b += SEG_NS / SLOPE_DEN as i64 * n as i64;
+            b += SEG_NS / SLOPE_DEN.cast_signed() * n.cast_signed();
         }
         let map = ClockMap::new(device.key(), host, segs)?;
         let inverse = map.inverse()?;

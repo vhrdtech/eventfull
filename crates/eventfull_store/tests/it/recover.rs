@@ -209,7 +209,8 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     let values = crate::series::wave_i32(20_000, 3);
     for (i, part) in values.chunks(1000).enumerate() {
         w.push_samples(10, part).expect("samples");
-        w.push(1, Tick(i as i64 * 7), Tick(i as i64 * 7), 0, b"ev").expect("push");
+        w.push(1, Tick((i as u64).cast_signed() * 7), Tick((i as u64).cast_signed() * 7), 0, b"ev")
+            .expect("push");
         clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
         w.tick().expect("tick");
     }
@@ -481,7 +482,7 @@ fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
         "the chunk lost"
     );
     let reads = r.events.event_reads(track_id()).expect("reads");
-    let all = eventfull_time::TickSpan::new(Tick(0), Tick(want.len() as i64 * 3)).expect("a span");
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick((want.len() as u64).cast_signed() * 3)).expect("a span");
     let c = reads.count(all).expect("count");
     assert_eq!((c.items, c.lost, c.lost_at_ends.len(), c.tail_damage.len()), (want.len() as u64, 0, 0, 0), "{c:?}");
 }

@@ -55,7 +55,7 @@ fn refines(fine: &[crate::Segment], coarse: &[crate::Segment]) -> bool {
 
 /// The summary of items `range` of [run_with]'s track, item by item.
 fn naive_node(range: Range<u64>) -> EventSummary {
-    let item = |i: u64| EventNode::item(i as i64 * 10, i as i64 * 10, flag_of(i as i64));
+    let item = |i: u64| EventNode::item(i.cast_signed() * 10, i.cast_signed() * 10, flag_of(i.cast_signed()));
     let mut n = item(range.start);
     for i in range.start + 1..range.end {
         n.merge(&item(i));
@@ -206,7 +206,7 @@ fn without_leaf_nodes_an_overview_gives_chunk_entries() {
         })
         .collect();
     let want: Vec<_> = (0..6u64)
-        .map(|c| (c * 1000..(c + 1) * 1000, 1000, c as i64 * 10_000, c as i64 * 10_000 + 9990, 1))
+        .map(|c| (c * 1000..(c + 1) * 1000, 1000, c.cast_signed() * 10_000, c.cast_signed() * 10_000 + 9990, 1))
         .collect();
     assert_eq!(entries, want);
     assert!(all.iter().all(|s| s.flags().is_none()), "flags unknown");
@@ -767,7 +767,7 @@ fn count_and_node_read_only_the_end_chunks() {
     const ITEMS: u64 = 20_000;
     for chunk in [256u32, 3000] {
         let root = tempfile::tempdir().expect("scratch");
-        let r = run_with(root.path(), chunk, ITEMS as i64);
+        let r = run_with(root.path(), chunk, ITEMS.cast_signed());
         let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
         let took = || std::mem::take(&mut *fetched.lock().expect("no panic holds it"));
         let reads = |checks| {
@@ -791,7 +791,7 @@ fn count_and_node_read_only_the_end_chunks() {
         for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
             for rg in &ranges {
                 let ends = [of(rg.start), of(rg.end.min(ITEMS - 1))];
-                let span = TickSpan::new(Tick(rg.start as i64 * 10), Tick(rg.end as i64 * 10)).expect("a span");
+                let span = TickSpan::new(Tick(rg.start.cast_signed() * 10), Tick(rg.end.cast_signed() * 10)).expect("a span");
                 let q = reads(checks);
                 if checks == ChunkChecks::Strict {
                     q.verify(0..ITEMS).expect("verify");
@@ -824,7 +824,7 @@ fn count_and_node_read_only_the_end_chunks() {
         for (a, b) in [(0, 1), (1, chunks), (2, 5), (0, chunks)] {
             let to = (b * u64::from(chunk)).min(ITEMS);
             let from = a * u64::from(chunk);
-            let span = TickSpan::new(Tick(from as i64 * 10), Tick(to as i64 * 10)).expect("a span");
+            let span = TickSpan::new(Tick(from.cast_signed() * 10), Tick(to.cast_signed() * 10)).expect("a span");
             assert_eq!(reads(ChunkChecks::Overview).count(span).expect("count").items, to - from);
             assert_eq!(took(), std::collections::BTreeSet::new(), "chunk {chunk}: count {from}..{to} reads no chunk");
         }
@@ -925,7 +925,7 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         let a = (seed >> 33) % 6000;
         let b = a + 1 + (seed >> 17) % (6000 - a);
-        let span = ticks(a as i64 * 10, b as i64 * 10);
+        let span = ticks(a.cast_signed() * 10, b.cast_signed() * 10);
         let c = reads.count(span).expect("count");
         let walk = reads.iter_times(reads.span_ordinals(span).expect("ordinals")).count() as u64;
         assert_eq!(c.items, walk, "{a}..{b}");
@@ -1112,7 +1112,7 @@ mod damage_rule {
     /// The fixture run's single piece, written once.
     pub(super) static PIECE: LazyLock<Vec<u8>> = LazyLock::new(|| {
         let root = tempfile::tempdir().expect("scratch");
-        let r = run_with(root.path(), CHUNK, ITEMS as i64);
+        let r = run_with(root.path(), CHUNK, ITEMS.cast_signed());
         assert_eq!(r.chunks(crate::describe::track_def_id(&def())).len(), CHUNKS);
         let dir = std::fs::read_dir(root.path()).expect("the root").find_map(Result::ok).expect("a run folder");
         let pieces = crate::layout::piece_files(&crate::layout::RunDir::at(&dir.path()).expect("a run folder").events()).expect("pieces");
@@ -1191,7 +1191,7 @@ mod damage_rule {
 
     /// The ticks of items `range`.
     fn ticks(range: &Range<u64>) -> TickSpan {
-        TickSpan::new(Tick(range.start as i64 * 10), Tick(range.end as i64 * 10)).expect("a span")
+        TickSpan::new(Tick(range.start.cast_signed() * 10), Tick(range.end.cast_signed() * 10)).expect("a span")
     }
 
     /// Segments over ordinals `range` at `window`, unread counts left out once held to the chunks under each group;
@@ -1405,7 +1405,7 @@ mod damage_rule {
                 .expect("clock");
             w.add_clock(&c).expect("clock");
             let mut ev = w.add_events_track(&def()).expect("track");
-            for i in 0..ITEMS as i64 {
+            for i in 0..ITEMS.cast_signed() {
                 ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[i as u8]).expect("push");
             }
             let snap = w.live().snapshot();
@@ -1537,7 +1537,7 @@ mod every_shape {
             range.clone().prop_map(Shape::Verify),
             range.clone().prop_map(Shape::ChainItems),
             (0..CHUNKS).prop_map(Shape::Columns),
-            (0..ITEMS as i64 * 10).prop_map(Shape::LowerBound),
+            (0..ITEMS.cast_signed() * 10).prop_map(Shape::LowerBound),
             range.prop_map(Shape::Count),
         ]
     }
@@ -1563,7 +1563,7 @@ mod every_shape {
     }
 
     fn span(r: &Range<u64>) -> TickSpan {
-        TickSpan::new(Tick(r.start as i64 * 10), Tick(r.end as i64 * 10)).expect("a span")
+        TickSpan::new(Tick(r.start.cast_signed() * 10), Tick(r.end.cast_signed() * 10)).expect("a span")
     }
 
     /// The fixture's bad chunks, all of them good to a salvaging read: bytes flipped fail a read that doesn't
@@ -1826,7 +1826,7 @@ mod every_shape {
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
         w.add_clock(&c).expect("clock");
         let mut ev = w.add_events_track(&def()).expect("track");
-        for i in 0..ITEMS as i64 {
+        for i in 0..ITEMS.cast_signed() {
             ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[i as u8]).expect("push");
         }
         (w, ev)

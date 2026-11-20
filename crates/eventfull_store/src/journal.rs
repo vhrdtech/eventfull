@@ -586,8 +586,11 @@ mod tests {
     fn times_are_split_by_bytes_and_read_back_whole() {
         let span = |i: u64| eventfull_time::ClockSpan {
             clock: eventfull_time::ClockKey(i),
-            span: eventfull_time::TickSpan::new(eventfull_time::Tick(-(i as i64) << 36), eventfull_time::Tick((i as i64 + 1) << 36))
-                .expect("ordered"),
+            span: eventfull_time::TickSpan::new(
+                eventfull_time::Tick(-i.cast_signed() << 36),
+                eventfull_time::Tick((i.cast_signed() + 1) << 36),
+            )
+            .expect("ordered"),
         };
         let mut s = JournalState::default();
         // fewer runs than an entry holds by count: a split comes from the bytes

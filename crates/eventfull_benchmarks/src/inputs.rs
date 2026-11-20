@@ -68,14 +68,14 @@ fn one(
     let mut busy = std::time::Duration::ZERO;
     if !live {
         for i in 0..n {
-            h.push(Tick(i as i64), Tick(i as i64), 0, &[])?;
+            h.push(Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, &[])?;
         }
         h.seal()?;
     }
     for step in 0..n.div_ceil(BATCH) {
         if live {
             for i in step * BATCH..((step + 1) * BATCH).min(n) {
-                h.push(Tick(i as i64), Tick(i as i64), 0, &[])?;
+                h.push(Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, &[])?;
             }
         }
         let t = Instant::now();

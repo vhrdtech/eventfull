@@ -1257,7 +1257,7 @@ fn deeply_overlapping(store: &Store, def: EventsDef, late: usize) -> (common::W<
     let mut x = 7u64;
     for _ in 0..late {
         x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        let s = ((x >> 33) % 99_000) as i64;
+        let s = ((x >> 33) % 99_000).cast_signed();
         w.push(1, Tick(s), Tick(s), 0, b"late").expect("never too late");
         want.push(s);
     }
@@ -1383,7 +1383,13 @@ fn rising_with_late(from: i64, to: i64, step: i64) -> Vec<i64> {
     (from..to)
         .step_by(step as usize)
         .enumerate()
-        .map(|(i, s)| if i % 4 == 3 { from + (i as i64 * 37) % (to - from) } else { s })
+        .map(|(i, s)| {
+            if i % 4 == 3 {
+                from + ((i as u64).cast_signed() * 37) % (to - from)
+            } else {
+                s
+            }
+        })
         .collect()
 }
 

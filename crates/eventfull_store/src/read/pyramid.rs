@@ -152,8 +152,8 @@ mod tests {
     use crate::read::EventSummary;
 
     fn node(first_item: u64, items: u64) -> LeafNode {
-        let first = first_item as i64 * 10;
-        let last = (first_item + items - 1) as i64 * 10;
+        let first = first_item.cast_signed() * 10;
+        let last = (first_item + items - 1).cast_signed() * 10;
         let summary = EventSummary {
             first_start: first,
             last_start: last,
@@ -174,7 +174,7 @@ mod tests {
         }
         assert_eq!(p.levels(), 3, "three level-0 blocks need two levels above");
         let whole = p.whole(0, 0).expect("block 0 is whole");
-        assert_eq!((whole.first_tick, whole.last_tick, whole.flags), (0, (leaf as i64 - 1) * 10, 0b011));
+        assert_eq!((whole.first_tick, whole.last_tick, whole.flags), (0, (leaf.cast_signed() - 1) * 10, 0b011));
         assert!(p.whole(1, 0).is_some(), "blocks 0 and 1 make a whole level-1 block");
         assert_eq!(p.whole(0, 2 * leaf), None, "seven items of 2048");
         assert_eq!(p.whole(2, 0), None);

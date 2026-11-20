@@ -102,7 +102,7 @@ fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
     let mut t = 0i64;
     let mut starts = Vec::new();
     for i in 0..10_000u64 {
-        t += 3 + (i as i64 * 7919) % 41;
+        t += 3 + (i.cast_signed() * 7919) % 41;
         starts.push(t);
         w.push(1, Tick(t), Tick(t), u32::from(i % 97 == 0), &[(i % 251) as u8; 24]).expect("push");
     }

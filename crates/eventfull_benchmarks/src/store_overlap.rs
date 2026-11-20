@@ -87,7 +87,7 @@ fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, B
     }
     let mut rng = data::Rng::new(11);
     for _ in 0..late {
-        let s = (rng.next_u64() % (ON_TIME as u64 * 100)) as i64;
+        let s = (rng.next_u64() % (ON_TIME as u64 * 100)).cast_signed();
         h.push(Tick(s), Tick(s), 0, &[1u8; 8])?;
     }
     drop(h);

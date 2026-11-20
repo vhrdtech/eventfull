@@ -173,7 +173,7 @@ mod x86 {
                 hi: _mm256_loadu_si256(TABLES.hi[w].as_ptr().cast()),
                 sh: _mm256_loadu_si256(TABLES.sh[w].as_ptr().cast()),
                 sh_hi: _mm256_loadu_si256(TABLES.sh_hi[w].as_ptr().cast()),
-                m: _mm256_set1_epi32(mask32(w as u32) as i32),
+                m: _mm256_set1_epi32((mask32(w as u32)).cast_signed()),
             }
         }
     }

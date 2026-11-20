@@ -222,7 +222,7 @@ proptest! {
             // parent any value, as the backfill run keeps no order of values
             let late = *op == 2 && in_run > window + 1;
             let p = if late { Pushed { start: -1 - jitter, parent: *free, key: *key, id: i as u32 } } else {
-                let start = (i as i64 * 4 - jitter).max(0);
+                let start = ((i as u64).cast_signed() * 4 - jitter).max(0);
                 Pushed { start, parent: parent_of(start), key: *key, id: i as u32 }
             };
             h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key]).expect("push");
@@ -264,7 +264,12 @@ fn late_values_that_decrease_read_back() {
     h.push_related(Tick(1000), Tick(1000), 0, &0u32.to_le_bytes(), &[100, 0]).expect("push");
     let mut model = vec![Pushed { start: 1000, parent: 100, key: 0, id: 0 }];
     for (i, parent) in [40u64, 5, 30, 1, 45].into_iter().enumerate() {
-        let p = Pushed { start: i as i64, parent, key: i as u64, id: i as u32 + 1 };
+        let p = Pushed {
+            start: (i as u64).cast_signed(),
+            parent,
+            key: i as u64,
+            id: i as u32 + 1,
+        };
         h.push_related(Tick(p.start), Tick(p.start), 0, &p.id.to_le_bytes(), &[p.parent, p.key])
             .expect("late");
         model.push(p);
@@ -551,7 +556,7 @@ fn a_reader_beside_the_writer_sees_lookups_equal_to_the_items_pushed_so_far() {
 fn a_scan_past_its_max_is_refused_not_answered_in_part() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, mut h) = related_writer(root.path(), 38, options(1, 0));
-    let n = eventfull_store::RELATION_SCAN_CHUNKS_MAX as i64 + 1;
+    let n = (eventfull_store::RELATION_SCAN_CHUNKS_MAX as u64).cast_signed() + 1;
     for i in 0..n {
         h.push_related(Tick(i), Tick(i), 0, b"", &[0, 1]).expect("push");
     }
@@ -596,7 +601,8 @@ fn a_damaged_last_chunk_refuses_recovery_until_a_break_is_accepted() {
     let id = eventfull_store::describe::track_def_id(&seq_def());
     // two chunks of 64-byte payloads with seq 10..18, then two items only the live log holds
     for i in 0..10u64 {
-        h.push_related(Tick(i as i64), Tick(i as i64), 0, &[i as u8; 64], &[10 + i]).expect("push");
+        h.push_related(Tick(i.cast_signed()), Tick(i.cast_signed()), 0, &[i as u8; 64], &[10 + i])
+            .expect("push");
     }
     clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
     w.tick().expect("tick");
@@ -748,7 +754,7 @@ proptest! {
         w.add_events_track(&spans_def()).expect("track");
         let mut pushed = Vec::new();
         for (i, (jitter, len, _)) in items.iter().enumerate() {
-            let start = (i as i64 * 5 - jitter).max(0);
+            let start = ((i as u64).cast_signed() * 5 - jitter).max(0);
             w.push(1, Tick(start), Tick(start + len), 0, b"").expect("push");
             pushed.push((start, start + len));
         }
@@ -785,7 +791,8 @@ fn a_lookup_outside_every_late_value_reads_no_backfill_chunk() {
     h.push_related(Tick(1000), Tick(1000), 0, b"run", &[500, 0]).expect("push");
     // eight late items in four backfill chunks, parents 10..18
     for i in 0..8u64 {
-        h.push_related(Tick(i as i64), Tick(i as i64), 0, b"late", &[10 + i, i % 3]).expect("late");
+        h.push_related(Tick(i.cast_signed()), Tick(i.cast_signed()), 0, b"late", &[10 + i, i % 3])
+            .expect("late");
     }
     h.seal().expect("seal");
     let snap = w.live().snapshot();
@@ -823,7 +830,8 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let (w, mut h) = related_writer(root.path(), 43, options(2, 0));
     for i in 0..6u64 {
-        h.push_related(Tick(i as i64), Tick(i as i64), 0, &[i as u8; 64], &[i, 0]).expect("push");
+        h.push_related(Tick(i.cast_signed()), Tick(i.cast_signed()), 0, &[i as u8; 64], &[i, 0])
+            .expect("push");
     }
     h.seal().expect("seal");
     let first = w.live().snapshot().tracks[&related_id()].sealed.iter().next().expect("a chunk").clone();

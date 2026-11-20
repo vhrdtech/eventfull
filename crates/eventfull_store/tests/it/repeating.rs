@@ -24,7 +24,7 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
         frames.push((vec![0xff, burst], 0));
     }
     for (i, (payload, flags)) in frames.iter().enumerate() {
-        let t = Tick(1000 * i as i64);
+        let t = Tick(1000 * (i as u64).cast_signed());
         w.push(1, t, t, *flags, payload).expect("push");
     }
     let done = w.finish().expect("finish");
@@ -71,8 +71,8 @@ fn repeats_refuse_a_destination_that_cannot_take_them() {
     let polls: Vec<EventItem> = (0..6)
         .map(|i| EventItem {
             ordinal: i,
-            start: i as i64,
-            end: i as i64,
+            start: i.cast_signed(),
+            end: i.cast_signed(),
             flags: 0,
             payload: vec![(i % 2) as u8],
             suspect: false,

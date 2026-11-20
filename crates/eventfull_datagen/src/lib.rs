@@ -46,9 +46,9 @@ impl Rng {
         assert!(hi >= lo, "empty range {lo}..={hi}");
         let width = hi.abs_diff(lo).wrapping_add(1);
         if width == 0 {
-            return self.next_u64() as i64;
+            return self.next_u64().cast_signed();
         }
-        lo.wrapping_add((self.next_u64() % width) as i64)
+        lo.wrapping_add((self.next_u64() % width).cast_signed())
     }
 
     /// Log-uniform in `[lo, hi)`, truncated to an integer: as many values per decade.
@@ -122,7 +122,9 @@ fn bursty_impl(n: usize, seed: u64, spans: bool) -> Workload {
 pub fn periodic_jitter(n: usize, seed: u64, period: i64, jitter: i64) -> Workload {
     assert!(jitter >= 0 && 2 * jitter < period, "jitter {jitter} must be below half the period {period}");
     let mut r = Rng::new(seed);
-    let starts = (0..n as i64).map(|i| i * period + r.range(-jitter, jitter)).collect();
+    let starts = (0..i64::try_from(n).expect("a count of items fits i64"))
+        .map(|i| i * period + r.range(-jitter, jitter))
+        .collect();
     Workload {
         name: "periodic-jitter",
         source: format!("{n} events, seed {seed}, every {period} +-{jitter} ticks"),

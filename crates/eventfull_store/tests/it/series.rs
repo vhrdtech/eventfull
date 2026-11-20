@@ -52,11 +52,13 @@ fn iq() -> TrackDefOwned {
 
 /// A seeded ramp of `n` values that wraps inside `T`'s range.
 pub fn wave_i32(n: usize, seed: i32) -> Vec<i32> {
-    (0..n as i32).map(|i| (i.wrapping_mul(37) + seed).rem_euclid(20_000) - 10_000).collect()
+    (0..i32::try_from(n).expect("a test-sized count"))
+        .map(|i| (i.wrapping_mul(37) + seed).rem_euclid(20_000) - 10_000)
+        .collect()
 }
 
 fn wave_i16(n: usize, seed: i16) -> Vec<i16> {
-    (0..n).map(|i| (i as i16).wrapping_mul(13).wrapping_add(seed)).collect()
+    (0..n).map(|i| (i as u16).cast_signed().wrapping_mul(13).wrapping_add(seed)).collect()
 }
 
 /// The voltage samples by segment, as written: 4000, then a gap, 1500, then microvolts, 1000.
