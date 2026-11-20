@@ -16,7 +16,14 @@ fn events_spans_and_flags_read_back() {
     assert!(r.report().is_whole(), "{:?}", r.report());
     assert_eq!(r.finish_state(), Some(FinishState::Complete));
     common::assert_items(&r, &written);
+}
 
+/// The run's description reads back as written: producer, run record, clocks and their map, tracks, API bundle.
+#[test]
+fn the_description_reads_back() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 5000, 7, eventfull_store::RunOptions::deterministic());
+    let r = common::read_dir(&done.dir.events());
     let d = r.described();
     assert_eq!(d.producer.as_deref(), Some("test"));
     assert_eq!(d.run, Some(common::run_record(7)));
