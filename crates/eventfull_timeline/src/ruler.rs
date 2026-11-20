@@ -164,29 +164,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
     if let Some(y) = g.hairline {
         painter.line_segment([f.pt(0.0, y + 0.5), f.pt(f.len(), y + 0.5)], Stroke::new(theme.sizes.hairline_px, c.ink3));
     }
-    for l in &ruler.labels {
-        let (across, right, font, colour) = match l.scale {
-            Scale::Wall => (g.wall_label, false, bold_font(theme, l.bold), if l.bold { c.ink } else { c.ink2 }),
-            Scale::Offset if ruler.style.known() == RulerStyle::Compact && f.o == Orientation::Vertical => {
-                (g.offset_label, false, theme.tick_font(), c.ink3)
-            }
-            Scale::Offset => (g.offset_label, true, bold_font(theme, l.bold), c.ink3),
-        };
-        // vertical compact: two lines, the wall time over its offset
-        let shift = match (ruler.style.known(), f.o, l.scale) {
-            (RulerStyle::Compact, Orientation::Vertical, Scale::Wall) => -f64::from(f.u(6.0)),
-            (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => f64::from(f.u(6.0)),
-            _ => 0.0,
-        };
-        if l.alpha <= 0.0 {
-            continue;
-        }
-        let colour = colour.gamma_multiply(l.alpha as f32);
-        let r = painter.text(f.pt(l.along + shift, across), f.text_align(right), &l.text, font, colour);
-        if l.edge {
-            paint_edge_mark(painter, &f, theme, r, l.alpha as f32);
-        }
-    }
+    paint_labels(painter, &f, theme, ruler, &g);
     paint_landmarks(painter, &f, theme, ruler, &g);
     if let (Some(along), Some((a, b))) = (ruler.reference_along, g.reference) {
         painter.line_segment([f.sharp(along, a), f.sharp(along, b)], Stroke::new(theme.sizes.selection_px, c.ink));
@@ -214,6 +192,34 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         Orientation::Vertical => [body.right_top() - vec2(0.5, 0.0), body.right_bottom() - vec2(0.5, 0.0)],
     };
     painter.line_segment(edge, hair);
+}
+
+/// The tick labels: wall times and offsets, faded by their alpha, an edge mark on a label held at the edge.
+fn paint_labels(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout, g: &Geometry) {
+    let c = &theme.colors;
+    for l in &ruler.labels {
+        let (across, right, font, colour) = match l.scale {
+            Scale::Wall => (g.wall_label, false, bold_font(theme, l.bold), if l.bold { c.ink } else { c.ink2 }),
+            Scale::Offset if ruler.style.known() == RulerStyle::Compact && f.o == Orientation::Vertical => {
+                (g.offset_label, false, theme.tick_font(), c.ink3)
+            }
+            Scale::Offset => (g.offset_label, true, bold_font(theme, l.bold), c.ink3),
+        };
+        // vertical compact: two lines, the wall time over its offset
+        let shift = match (ruler.style.known(), f.o, l.scale) {
+            (RulerStyle::Compact, Orientation::Vertical, Scale::Wall) => -f64::from(f.u(6.0)),
+            (RulerStyle::Compact, Orientation::Vertical, Scale::Offset) => f64::from(f.u(6.0)),
+            _ => 0.0,
+        };
+        if l.alpha <= 0.0 {
+            continue;
+        }
+        let colour = colour.gamma_multiply(l.alpha as f32);
+        let r = painter.text(f.pt(l.along + shift, across), f.text_align(right), &l.text, font, colour);
+        if l.edge {
+            paint_edge_mark(painter, f, theme, r, l.alpha as f32);
+        }
+    }
 }
 
 fn bold_font(theme: &Theme, bold: bool) -> FontId {
