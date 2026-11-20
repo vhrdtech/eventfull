@@ -363,7 +363,7 @@ fn series_chunks_stay_within_a_block() {
     assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
     let runs = r.samples::<i64>(id(&def), None).expect("samples").runs;
     assert_eq!(runs.len(), 1);
-    assert!(runs[0].values == values);
+    assert_eq!(runs[0].values, values);
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn an_open_chain_reads_up_to_its_last_sealed_chunk() {
         last.found,
         ww_tape::reader::Found::Checkpoint { .. } | ww_tape::reader::Found::Scan { .. }
     ));
-    assert!(r.finish_state() != Some(FinishState::Complete));
+    assert_ne!(r.finish_state(), Some(FinishState::Complete));
 }
 
 #[test]
