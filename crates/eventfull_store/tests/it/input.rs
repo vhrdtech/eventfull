@@ -92,6 +92,28 @@ fn drain(r: &mut InputReader, max: usize) -> Vec<EventItem> {
     }
 }
 
+/// Checkpoints `cps` of the reads of `run` name whole chunks, one range after the other from 0 to `n`, each hash
+/// the source's own (`src_dir`) over that range; the last one, at the finish, names every read.
+fn checkpoints_follow(cps: &[(i64, InputCheckpoint)], run: eventfull_core::RunId, src_dir: &eventfull_store::RunDir, n: u64) {
+    let mut next = 0;
+    for (tick, cp) in cps {
+        assert_eq!((cp.run, cp.track, cp.reader), (run, track_id(), 0));
+        assert_eq!(cp.first, next, "ranges follow each other");
+        assert!(cp.end % 64 == 0 || cp.end == n, "whole chunks: {cp:?}");
+        assert!(cp.end == cp.first || cp.end - cp.first >= CHECKPOINT_ITEMS_MIN || cp.at_finish, "the floor: {cp:?}");
+        assert_eq!(hash_of(cp), source_hash(src_dir, track_id(), cp.first, cp.end), "the source's own hash of {cp:?}");
+        if let RangeHashed::Folded { stated, read, .. } = cp.hash {
+            assert_eq!((stated + read) * 64, cp.end - cp.first, "each chunk counted once: {cp:?}");
+        }
+        assert_eq!((cp.late, cp.source_late, cp.past_final), (0, 0, false));
+        assert!(*tick >= 0);
+        next = cp.end;
+    }
+    let last = cps.last().expect("one").1;
+    assert!(last.at_finish && last.tail.is_none(), "the finish names every read: {last:?}");
+    assert_eq!(next, n, "the finish checkpoints the rest");
+}
+
 /// A reader hands out the source's final items only, in order of ordinal; the run's checkpoints name whole chunks,
 /// one range after the other from 0, each hash equal to the source's own over that range, stated by its index.
 #[test]
@@ -126,23 +148,7 @@ fn checkpoints_cover_the_chunks_read_whole_and_hash_as_the_source_states() {
     let done = w.finish().expect("finish");
     let cps = checkpoints(&done.dir);
     assert!(cps.len() > 3, "checkpoints along the way: {}", cps.len());
-    let mut next = 0;
-    for (tick, cp) in &cps {
-        assert_eq!((cp.run, cp.track, cp.reader), (finished.dir.id(), track_id(), 0));
-        assert_eq!(cp.first, next, "ranges follow each other");
-        assert!(cp.end % 64 == 0 || cp.end == n as u64, "whole chunks: {cp:?}");
-        assert!(cp.end == cp.first || cp.end - cp.first >= CHECKPOINT_ITEMS_MIN || cp.at_finish, "the floor: {cp:?}");
-        assert_eq!(hash_of(cp), source_hash(&src_dir, track_id(), cp.first, cp.end), "the source's own hash of {cp:?}");
-        if let RangeHashed::Folded { stated, read, .. } = cp.hash {
-            assert_eq!((stated + read) * 64, cp.end - cp.first, "each chunk counted once: {cp:?}");
-        }
-        assert_eq!((cp.late, cp.source_late, cp.past_final), (0, 0, false));
-        assert!(*tick >= 0);
-        next = cp.end;
-    }
-    let last = cps.last().expect("one").1;
-    assert!(last.at_finish && last.tail.is_none(), "the finish names every read: {last:?}");
-    assert_eq!(next, n as u64, "the finish checkpoints the rest");
+    checkpoints_follow(&cps, finished.dir.id(), &src_dir, n as u64);
 }
 
 /// A run without lineage writes no lineage track and says so in its files; one that read nothing has nothing to say.
