@@ -1,0 +1,6 @@
+# taplo, run by spirit_level's taplo-fmt lint
+
+[formatting]
+# as wide as the Rust code (rustfmt.toml), indented as the manifests already are
+column_width = 140
+indent_string = "    "
