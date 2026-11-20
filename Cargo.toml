@@ -3,6 +3,7 @@ authors = ["Roman Isaikin <roman@vhrd.tech>"]
 edition = "2024"
 version = "0.13.0"
 rust-version = "1.89"
+repository = "https://github.com/vhrdtech/eventfull"
 include = [
     # "../../Cargo.lock", # So that users can pass `--locked` to `cargo install x`
     "**/*.rs",
