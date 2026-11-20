@@ -687,7 +687,7 @@ mod tests {
         }
     }
 
-    // Ported from eventfull_legacy's repeating_sequences tests.
+    // Ported from the removed legacy engine's repeating-sequence tests.
 
     #[test]
     fn repeat_nothing_in_distinct_or_empty() {

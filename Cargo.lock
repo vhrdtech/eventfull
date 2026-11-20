@@ -176,17 +176,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
-name = "bitfield-struct"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ca6739863c590881f038d033a146c51ddae239186a4327014839fd864f44ed5"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -969,15 +958,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_legacy"
-version = "0.12.44"
-dependencies = [
- "human-repr",
- "rand",
- "tracing",
-]
-
-[[package]]
 name = "eventfull_samples"
 version = "0.12.44"
 dependencies = [
@@ -1034,19 +1014,14 @@ dependencies = [
 name = "eventfull_timeline"
 version = "0.12.44"
 dependencies = [
- "bitfield-struct",
  "egui",
  "egui-wgpu",
  "egui_kittest",
  "eventfull_datagen",
- "eventfull_legacy",
  "eventfull_samples",
  "eventfull_time",
  "eventfull_view",
  "exact_units",
- "human-repr",
- "serde",
- "tracing",
 ]
 
 [[package]]
@@ -1410,12 +1385,6 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
-name = "human-repr"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f58b778a5761513caf593693f8951c97a5b610841e754788400f32102eefdff1"
 
 [[package]]
 name = "hybrid-array"

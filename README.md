@@ -12,10 +12,10 @@ app that wants a live or recorded event timeline in egui.
 - `eventfull_core` — the contract: track identity and definitions, runs, run records, user items and ops, as
   wire_weaver types with a versioned schema snapshot. No I/O.
 - `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
-- `eventfull_legacy` — the in-memory event engine the widget runs on until the store replaces it: tracks,
-  segmentation, repeating-sequence detection, a synthetic event generator. Nothing new depends on it.
-- `eventfull_timeline` — an egui widget (`TimelineView`) that renders `eventfull_legacy` tracks on a zoomable
-  timeline, with pluggable per-protocol decoders, colorizers and tooltips.
+- `eventfull_store` — runs on disk: writers, live snapshots, reads by range, segments for drawing, recovery.
+- `eventfull_view` — the view model without egui: view state, axis, row layouts.
+- `eventfull_timeline` — egui painters of the timeline: ruler, event and series rows, theme. The assembled
+  widget over the store is in progress.
 
 ## Status
 
@@ -26,7 +26,7 @@ for current status and [CHANGELOG.md](CHANGELOG.md) for what changed recently.
 
 ```toml
 [dependencies]
-eventfull_legacy = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
+eventfull_store = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
 eventfull_timeline = { git = "ssh://git@github.com/vhrdtech/eventfull.git" }
 ```
 

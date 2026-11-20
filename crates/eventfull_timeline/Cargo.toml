@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_timeline"
-description = "egui timeline widget for eventfull tracks, and the theme of its new UI"
+description = "egui painters of the eventfull timeline: ruler, event and series rows, and the theme"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -10,12 +10,7 @@ include = ["**/*.rs", "Cargo.toml", "fonts/*"]
 
 [dependencies]
 egui = { workspace = true }
-tracing = "0.1"
-eventfull_legacy = { path = "../eventfull_legacy" }
 eventfull_view = { workspace = true }
-serde = { workspace = true }
-human-repr = "1.1.0"
-bitfield-struct = { workspace = true }
 
 [dev-dependencies]
 eventfull_datagen = { workspace = true }

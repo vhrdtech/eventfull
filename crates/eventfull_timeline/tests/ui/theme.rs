@@ -9,8 +9,6 @@ use egui_kittest::SnapshotOptions;
 use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX, SWATCH_ROW_PX};
 use eventfull_timeline::theme::{self, Colors, Mode, Theme};
 
-use crate::app::*;
-
 /// WCAG relative luminance of an opaque sRGB colour.
 fn luminance(c: Color32) -> f64 {
     let lin = |v: u8| {
@@ -78,15 +76,6 @@ fn install_fonts_leaves_egui_families_alone() {
     assert_eq!(answers.last(), Some(&true), "bound from the next frame on");
 }
 
-/// The legacy widget draws exactly as before with the theme's fonts installed beside it.
-#[test]
-fn legacy_overview_unchanged_with_theme_fonts() {
-    let mut h = harness(&[Spec::bus()]);
-    theme::install_fonts(&h.ctx);
-    h.run();
-    h.snapshot_options("overview", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(40));
-}
-
 fn board(ui: &mut Ui) {
     if !theme::install_fonts(ui.ctx()) {
         return;
@@ -113,4 +102,9 @@ fn theme_swatches_snapshot() {
     let swatch_mid = |col: f32, row: f32| pos2(col * COLUMN_PX + 12.0 + 18.0, 36.0 + row * SWATCH_ROW_PX + SWATCH_ROW_PX / 2.0);
     assert!(near(at(swatch_mid(0.0, accent_row)), Colors::LIGHT.accent, 2));
     assert!(near(at(swatch_mid(1.0, accent_row)), Colors::DARK.accent, 2));
+}
+
+/// True when two colours are within `tol` per channel.
+fn near(a: Color32, b: Color32, tol: u8) -> bool {
+    a.to_array().iter().zip(b.to_array()).all(|(x, y)| x.abs_diff(y) <= tol)
 }

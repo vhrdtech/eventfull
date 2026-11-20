@@ -39,7 +39,6 @@ by IOWeaver" rather than "verified here".
 | Crate | Role |
 |---|---|
 | `eventfull_core` | The contract: track identity and definitions, runs, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
-| `eventfull_legacy` | The in-memory engine the widget runs on until the store replaces it: tracks, timeline (a synced set of tracks), segmentation, repeating-sequence detection, a channel-based non-blocking sink, `Ty`. Nothing new depends on it. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, rows, commands and edit intents. |
@@ -47,26 +46,15 @@ by IOWeaver" rather than "verified here".
 | `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
-| `eventfull_timeline` | egui widget (`TimelineView`) rendering `eventfull_legacy` tracks: panning, zooming, per-track rows, pluggable tooltip/event-paint/colorizer functions keyed by protocol. |
+| `eventfull_timeline` | egui painters of the timeline: ruler, event and series rows, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
 
-CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfull_core` the contract crate.
-
-- ✅ **CORE-1 Track**: append-only event storage keyed by time range (`insert`, `insert_std`/`_now_std`/`_till_now_std`
-  helpers using `std::time::Instant`), typed by `Ty`, with user flags per event and optional `user_data`
-  (`crates/eventfull_legacy/src/track.rs`).
-- ✅ **CORE-2 Track queries**: `iter` over a time range, `get`/`first`/`last` by key, `len`, `range`, `stats`
-  (`TrackStats`) (`track.rs`).
-- ✅ **CORE-3 Track mutation**: `modify_last`, `drag_last_std` (extend the last event's end), `timeshift` (shift
-  all or a tail of events), `set_active` (`track.rs`).
-- ✅ **CORE-4 Segmentation**: `enable_segmentation` with a set of window sizes; `segmented_iter` groups nearby
-  events so a zoomed-out view iterates a bounded number of segments instead of every raw event
-  (`segmentation.rs`, `SegmentedTrackIter`). This is what keeps `eventfull_timeline` fast on large tracks; don't
-  bypass it when rendering (see AGENTS.md). Ported onto the store as `EventReads::segments` (`eventfull_store/src/read/segments.rs`,
-  P2555#17nov-2314b): any window, no levels kept, the same live and finished; the legacy defects S1 to S13 (tpm
-  P2555 design/ram-store.md) are fixed there. Segments are aligned blocks of items, answered from summaries when zoomed
-  out (CORE-81). The widget moves to it with widget-on-store (P2555#14nov-2105d).
+- ✅ **CORE-4 Segmentation**: `EventReads::segments` groups items too close together to tell apart, so a zoomed-out
+  view draws a bounded number of segments instead of every item; rows must not bypass it (see AGENTS.md)
+  (`eventfull_store/src/read/segments.rs`, P2555#17nov-2314b): any window, no levels kept, the same live and finished;
+  the legacy defects S1 to S13 (tpm P2555 design/ram-store.md) are fixed there. Segments are aligned blocks of items,
+  answered from summaries when zoomed out (CORE-81).
 - ✅ **CORE-7 Repeating sequence detection**: `RepeatFinder` is fed a track's items one by one (batch and live are
   one code) and finds repeated runs: any period up to `depth`, the longest stretch winning, at least two whole
   cycles (`eventfull_store/src/repeating.rs`, tpm P2555#17nov-2314c). A repeat carries its sequence and cycle count
@@ -78,12 +66,6 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   are `Refused::Repeat`.
   Defects R1 to R10 of the legacy code (tpm `prj/P2555-eventfull/design/ram-store.md` §4) each have a test; writing
   the result as a derived unsaved run waits for the RAM store (RS3).
-- ✅ **CORE-8 Event generator**: synthetic event streams for tests/demos: `Generator` appends a batch to a
-  `&mut Track` each time its owner calls `step`, continuing from where it stopped (`event_generator.rs`).
-- ✅ **CORE-9 Ty / value types and BinaryFormat**: the typed value model events are declared with, and the binary
-  layout tag used to pick a decoder (`ty.rs`). Not in the contract: item types there come from wire_weaver bundles
-  (CORE-63).
-- ✅ **CORE-10 Instant/Duration**: serializable wrappers around `std::time` (`time.rs`).
 - ✅ **CORE-62 time-types**: crate `eventfull_time`. Clocks with key, origin, exact rate and resolution
   (`clock.rs`); `Tick`, `Ticks`, `At`, half-open `TickSpan` (`tick.rs`); exact `Period` and `SeriesTiming`
   (`period.rs`); `ClockMap` of strictly increasing `MapSegment`s with `Ratio64` slopes and error bounds, exact
@@ -108,12 +90,6 @@ CORE-1 to CORE-10 live in `crates/eventfull_legacy/` since CORE-63 made `eventfu
   `sink_blocking`). The rest were style-only (missing `Default` for `Timeline`, a double-dereference,
   `sort_unstable_by_key`, `Track::len` without `is_empty`, `same_item_push`, a `let...else` that could be `?`)
   (`timeline.rs`, `track.rs`).
-- ✅ **CORE-18 fill-track generator**: `event_generator::fill_track` inserts N synthetic events synchronously
-  (deterministic with `Delay::Constant`), a one-shot `Generator`; used by the
-  timeline tests (`event_generator.rs`, unit tests there).
-- 📋 **CORE-12 Count with `saturating_add`, warn on overflow** (`track.rs:123` TODO).
-- 📋 **CORE-13 Lazy stats** if insert performance needs it (`track.rs:124` TODO).
-- 📋 **CORE-14 `timeshift` `starting_from` doesn't update `active_ranges`** (`track.rs:416` TODO).
 - ✅ **CORE-15 repeats compare flags**: `RepeatOptions::compare_flags` makes flags part of the match
   (`eventfull_store/src/repeating.rs`).
 
@@ -121,10 +97,6 @@ Collected on 13 Oct 2026 from the consumers' trackers (see
 [Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless
 the note says so.
 
-- 🐛 **CORE-40 events-vanish-briefly**: a track loses events for a second or two: in RockFace, connect with defmt,
-  hover the DEFMT status-bar item, wait about 10 s; zoomed on the start, only the negative-time events disappear
-  (RockFace BUG-1, RF NB#1). Not reproduced on 3 Oct 2026, and whether the storage, the timeshift or the widget
-  drops them is not known. Related: `track.rs:382` TODO on indexing after an insert before the start.
 - ✅ **CORE-19 save-load-file-format**: runs as ww_tape v2 files. A run is a folder
   `<run id>/events/<seq>.wwt` (all event and span tracks and slow series, CORE-69) and `<run id>/<track id>/<seq>.wwt` per high-rate series track,
   each a chain of tape pieces (`crates/eventfull_store/src/layout.rs`). `RunWriter` writes each chain's describe
@@ -798,24 +770,6 @@ the storage.
 
 ## Timeline widget (`TL`)
 
-- ✅ **TL-1 TimelineView**: egui widget drawing a set of tracks against a shared time axis, with pan and zoom
-  (`crates/eventfull_timeline/src/lib.rs`).
-- ✅ **TL-2 Pluggable per-protocol rendering**: `TooltipDecoder`, `EventDecoder` and `Colorizer` function pointers
-  registered by `BinaryFormat`, so a consuming app supplies protocol-specific tooltip text, event painting and
-  colouring without this crate knowing about the protocol (`lib.rs`).
-- ✅ **TL-3 Hover and tooltips for event groups**: segmented/grouped events show an aggregate tooltip instead of
-  one per raw event (`lib.rs`, see CORE-4).
-- 🚧 **TL-4 User-type-id based decoders**: a newer `colorizers_new: HashMap<&'static str, Colorizer>` keyed by
-  `user_type_id` exists alongside the older `BinaryFormat`-keyed maps; the old ones are still used for
-  tooltip/event decoders (`lib.rs:33` TODO "retire old decoders and use user type id").
-- 📋 **TL-5 Skip painting tracks outside the visible rect** (`lib.rs:423` TODO).
-- 📋 **TL-6 Un-hardcode row height** (`HEIGHT: f32 = 120.0`, `lib.rs:440` TODO).
-- 🐛 **TL-7 Grid line spacing can overflow** multiplying `grid_spacing_ns * 100` (`lib.rs:746` TODO, marked
-  "panics" in the source). Reproduced at a window of 1e20 ns by the ignored test `bugs.rs`
-  `zooming_far_out_does_not_panic`.
-- 📋 **TL-8 f16/f64 sample support in the float value renderer**, currently f32 only, silently falls back to 0.0 on
-  a decode error instead of showing it (`lib.rs:448-450` TODO).
-- 📋 **TL-9 Render delta events as a directional marker** instead of the current shape (`lib.rs:560` TODO).
 - ✅ **TL-10 egui 0.33 -> 0.36**: bumped `egui` in `[workspace.dependencies]` (part of vhrd_egui PLT-1
   one-egui-version). Only API change needed was dropping `ui.visuals_mut().clip_rect_margin = 0.0` (the field
   was removed in 0.36; it's zero by default since 0.36's `Window` margin rework, so no visual change)
@@ -824,21 +778,13 @@ the storage.
   closure, a collapsible `if`, an identity op, two more let-and-returns, a needless borrow, an unneeded `..`
   pattern) that weren't previously tracked here.
 
-- ✅ **TL-11 kittest-suite**: headless egui_kittest tests drive `TimelineView` in a small example app of synthetic
-  tracks (`fill_track`, CORE-18): pan (drag, scroll), zoom (in/out, point under the pointer stays), one row per
-  track, tooltip, event-paint and colorizer hooks (by `BinaryFormat` and by `user_type_id`, with the standard-color
-  fallback), segmented rendering on a 100k-event track, float plot, hover dimming, three image snapshots. They
-  observe state, hook calls (the painter's shapes are not in the AccessKit tree), tooltip labels and pixels read
-  back from a wgpu render; snapshots tolerate 40 pixels so they pass on a GPU and on lavapipe, and show a single
-  track (written while row order was random, TL-13). `crates/eventfull_timeline/tests/ui/`. Known bugs are `#[ignore]`d tests in `bugs.rs` and
-  `segmented.rs` (run: `cargo nextest run -p eventfull_timeline --run-ignored only`). Not covered: the grid and its
-  time labels beyond the snapshots, click/double-click (nothing happens, TL-12), `TimelineView` in a real window.
-- 🐛 **TL-12 double-click-reset-dead**: double-clicking the canvas sets `zoom_to_relative_ns_range` ("Reset view"),
-  but nothing reads that field any more (the code that consumed it is commented out), so the view isn't reset
-  (`lib.rs` `interact_with_canvas`).
-- ✅ **TL-13 random-row-order**: fixed. `TimelineView::ui` takes the tracks as `&Track`s the host owns and draws
-  one row each in the host's order, the same on every run; reordering them reorders the rows on the next frame.
-  Tests: `rows.rs` `row_order_is_the_same_on_every_run`, `rows_follow_the_hosts_order`.
+- ✅ **TL-11 kittest-suite**: headless egui_kittest tests of the painters in `crates/eventfull_timeline/tests/ui/`:
+  ruler, event and series rows, overlay and theme, laid out by `eventfull_view` over `eventfull_samples` runs, checked
+  by pixels read back and image snapshots on a CPU rasteriser. The suite on the legacy `TimelineView` (pan, zoom, rows,
+  hooks, segmented groups, float plot, hover dimming, three snapshots) is removed with it; the assembled widget gets
+  a new suite in widget-on-store (P2555#14nov-2105d).
+- ✅ **TL-13 random-row-order**: fixed in the legacy widget, which drew host-ordered rows; it is removed. Rows from
+  track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
   itself with `inventory` (`PageEntry`); a top bar of switches every page honours: light or dark, horizontal or
@@ -853,9 +799,6 @@ the storage.
   drifting through a map of 480 segments (its rate in ppm on a strip, magnified 1x, 100x or 10 000x); style, dates,
   the ruler's size, the fade and the fold knobs apply to all, pan and zoom linked or each alone, only rungs in view laid out.
   Switches, page and window size are kept between runs.
-- 🐛 **TL-14 stacked-group-tooltips**: the hover area of a segment is widened to 8 px, so when zoomed out and the
-  groups are narrower than that, several neighbours are hovered at once and each opens a tooltip (same pointer
-  anchor): they stack. Test: `segmented.rs` `one_tooltip_while_hovering_narrow_groups` (ignored).
 
 Collected on 13 Oct 2026 from the consumers' trackers (see
 [Where the collected items come from](#where-the-collected-items-come-from)); none of it is started here unless
@@ -866,9 +809,7 @@ the note says so.
   arrows / 2D orientation, FFT), a "quick graph" button on any numeric value, several values on one chart
   (IOWeaver TL-4 and VIEW-8, N#161, N#50, N#36; RockFace TL-9, RF N#134, N#133, N#154, N#171, N#173, N#177; journal
   1 Jun 2024).
-- 🐛 **TL-36 bottom-track-hidden**: the view can't scroll to the bottom track, it stays hidden (RockFace BUG-9,
-  RF NB#12; not reproduced on 3 Oct 2026). Related: TL-5, TL-6.
-- 📋 **TL-15 pan-zoom-controls**: drag, scroll and pointer-anchored zoom work (TL-1, tested by TL-11). Open:
+- 📋 **TL-15 pan-zoom-controls**: drag pan and pointer-anchored zoom are in `ViewState` (`pan_px`, `zoom_about_px`); the widget binds them in widget-on-store. Open:
   keyboard shortcuts, buttons, trackpad gestures and a proper time strip (IOWeaver TL-2, N#158, launch).
 - 📋 **TL-16 resize-tracks**: the user resizes a row; plain scaling for most tracks, a changed layout for tracks
   with richer data (IOWeaver TL-3, N#159, launch). Needs TL-6.
@@ -900,7 +841,7 @@ the note says so.
   (N#64 "Buttons to go backwards/forwards").
 - 📋 **TL-28 highlight-and-dim**: dim parts of a track or whole tracks, highlight single events, groups and time
   ranges, driven by search results or by a decoder's results in another track; blink on a search result (N#36
-  "Highlight"; IOWeaver ANA-6, N#124). Hover dimming exists (TL-11 tests it).
+  "Highlight"; IOWeaver ANA-6, N#124). Hover dimming comes with widget-on-store.
 - 📋 **TL-29 rollback-slider**: a handle that sets a virtual end of the capture and hides everything after it,
   with pause and resume, and a switch back to real time; needs the data processing behind it (N#36 "Rollback";
   IOWeaver TL-10, N#133, for CAN).
@@ -917,8 +858,7 @@ the note says so.
   (N#36 "Debug" and "Performance"; RockFace `main_window/status_bar.rs:27` TODO). Numbers from CORE-32.
 - 📋 **TL-35 hover-snapping**: widen the hover window when nothing else is around, snap better to single events
   or raise their minimum width to 3-4 px, show some of the real data when hovering a group (in a scroll area),
-  and no tooltips at all when more than a few events overlap (N#66, N#36; `lib.rs:558` TODO). TL-14 is the bug
-  this would also fix.
+  and no tooltips at all when more than a few events overlap (N#66, N#36).
 - 📋 **TL-39 builtin-track-renderers**: ready-made rendering for the kinds every app has, so each app doesn't
   write its own: bytes of a stream (USART), text and log lines with level and module, state transitions (CORE-45),
   notes at a time. Protocol frames (CAN, I2C) stay with the app's decoders (N#36 list of track kinds; RockFace
@@ -1480,7 +1420,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   linked both ways; a view can be pinned to stay on its own range, which gives a zoomed-out context over a
   zoomed-in detail or two captures side by side; stacked views align their time axes to the pixel (CANoe,
   Ellisys "all views are linked", Trace Compass, Grafana shared crosshair, uPlot sync keys, Praat's Group
-  button, Surfer viewports). Today the view state is private to `TimelineView`. *expected* The model is built:
+  button, Surfer viewports). *expected* The model is built:
   `eventfull_view::ViewContext` (`context.rs`) and `ViewState` (`state.rs`), pinned views sharing cursor, hover
   and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
 - 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
@@ -1688,6 +1628,30 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 ## Dropped and superseded
 
+- ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes: P2555#20nov-0714.
+- ❌ **CORE-2 Track queries**: removed with `eventfull_legacy`; `EventReads` by range and ordinal, `ItemRef`.
+- ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`. Growing spans: P2555#20nov-0714b; timeshift as a map segment (P2555#14nov-2105).
+- ❌ **CORE-8 Event generator**: removed with `eventfull_legacy`; `eventfull_datagen` and `eventfull_samples`.
+- ❌ **CORE-9 Ty and BinaryFormat**: removed with `eventfull_legacy`; item types are wire_weaver types (CORE-63).
+- ❌ **CORE-10 Instant/Duration**: removed with `eventfull_legacy`; `eventfull_time` (CORE-62).
+- ❌ **CORE-18 fill-track generator**: removed with `eventfull_legacy` and the tests that used it.
+- ❌ **CORE-12 Count with saturating_add**: `TrackStats` is gone with `eventfull_legacy`.
+- ❌ **CORE-13 Lazy stats**: `TrackStats` is gone with `eventfull_legacy`.
+- ❌ **CORE-14 timeshift and active_ranges**: both gone with `eventfull_legacy`; capture state is P2555#20nov-0714c.
+- ❌ **CORE-40 events-vanish-briefly**: the legacy `Track` it was seen on is removed; recheck once RockFace runs on the store.
+- ❌ **TL-1 TimelineView**: the legacy widget is removed with `eventfull_legacy`; the assembled widget over the store is widget-on-store (P2555#14nov-2105d).
+- ❌ **TL-2 Pluggable per-protocol rendering**: removed with the legacy widget; decoders keyed by item type come with widget-on-store.
+- ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on widget-on-store.
+- ❌ **TL-4 User-type-id based decoders**: removed with the legacy widget; decoders by item type (widget-on-store).
+- ❌ **TL-5 Skip painting tracks outside the visible rect**: legacy widget removed.
+- ❌ **TL-6 Un-hardcode row height**: legacy widget removed; rows have their own size (eventfull_view rows).
+- ❌ **TL-7 Grid line spacing overflow**: the legacy grid is removed; the ruler (TL-47) replaces it.
+- ❌ **TL-8 f16/f64 in the float renderer**: legacy plot removed; series rows (TL-45).
+- ❌ **TL-9 Delta events as a directional marker**: legacy widget removed; instant glyphs (TL-44).
+- ❌ **TL-12 double-click-reset-dead**: legacy widget removed; double-click fits is named on widget-on-store.
+- ❌ **TL-14 stacked-group-tooltips**: legacy widget removed; tooltips are named on widget-on-store.
+- ❌ **TL-36 bottom-track-hidden**: legacy widget removed; a scroll area reaching the bottom row is named on widget-on-store.
+
 - ❌ **CORE-5 SharedTrack / Timeline**: superseded by the store (`eventfull_store`, CORE-19). The `Arc<RwLock<Track>>`
   wrapper and `Timeline`, a synced map of tracks shared between a producer task and the UI, are removed with tokio
   from `eventfull_legacy`; a `Track` is plain data its owner shares, and `TimelineView::ui` takes `&Track`s.
@@ -1704,6 +1668,5 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
   from the pre-IOWeaver prototype, reachable in git history (`crates/eventfull_table` at the `cde206f` graft
   point) but not carried forward as a current crate.
 - 💡 **basic_timeline_view example**: the pre-IOWeaver prototype's `examples/basic_timeline_view`
-  (`eframe` demo app) doesn't build against the current `Timeline`/`TimelineView` API (`try_push_track`,
-  `TimelineOptions` as a separate argument and the `ui()` signature all changed since Apr 2025). Reachable in
+  (`eframe` demo app) targets the removed `Timeline`/`TimelineView` API. Reachable in
   git history at the same graft point; porting it forward to a current example is an idea, not scheduled.

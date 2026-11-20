@@ -50,11 +50,6 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   `[package.metadata.wire_weaver]`, checked by `tests/evolution.rs` (`just api-check`); from `w1.0` on,
   `just api-save` keeps `api_snapshots/`. `build.rs` embeds the crate's bundle, with every definition in-line, and its
   ApiHash (`BUNDLE`, `API_HASH`).
-- `crates/eventfull_legacy/` — the in-memory engine the widget runs on until widget-on-store (P2555#14nov-2105d)
-  deletes it; nothing new depends on it: `track.rs` (event storage and queries; plain data, no locks: sharing
-  between threads is the store's job), `segmentation.rs` (splitting a track into drawable pieces),
-  `repeating_sequences.rs`, `event_generator.rs` (synthetic streams), `ty.rs` (value types), `time.rs`
-  (`Instant`/`Duration`).
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps,
   composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines). no_std with
   alloc on exact_units; keep it building for `wasm32-unknown-unknown`. Exact or refused: every rounding is named.
@@ -78,11 +73,11 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors, to force the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe: `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory), `pages/` (a module per page: theme, view model, ruler, event row, series row; `panel.rs` what the element pages share).
-- `crates/eventfull_timeline/` — `lib.rs` (`TimelineView`, the egui widget: panning, zooming, per-track rows, pluggable tooltip/event/colorizer functions keyed by protocol), `colorizer.rs`, `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event row's painter), `series.rs` (the series row's painter), `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
+- `crates/eventfull_timeline/` — the egui painters; the assembled widget over the store comes with widget-on-store (P2555#14nov-2105d): `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event row's painter), `series.rs` (the series row's painter), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter), `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI): a protocol decoder
-belongs in the app that knows the protocol, registered with `eventfull_timeline` through the `TooltipDecoder` /
-`EventDecoder` / `Colorizer` function pointers, not inside this repo.
+belongs in the app that knows the protocol and reaches the rows through their hooks (an event row's `look`), not
+inside this repo.
 
 ## Consumers
 
@@ -119,20 +114,18 @@ Keep the justfile recipes a superset of what the workflow does.
   internal invariants (e.g. indices this crate itself produced) may assume they hold.
 - `eventfull_core` has no UI dependency and no I/O; don't add either. `eventfull_timeline` depends on `egui` only, kept in
   `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version.
-- Big data stays fast: `segmentation.rs` exists so the timeline draws a bounded number of shapes regardless of
-  track length; don't reintroduce an O(track length) pass per frame.
+- Big data stays fast: rows draw from `EventReads::segments` and series summaries, a bounded number of shapes
+  regardless of track length; don't reintroduce an O(track length) pass per frame.
 
 ## Tests
 
-Pure logic (`track.rs`, `segmentation.rs`, `repeating_sequences.rs`): unit tests, as already present in
-`track.rs`. UI behavior in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one
-test binary, as egui_tabular does), driving `app.rs`, a small app of synthetic tracks made with
-`eventfull_legacy::event_generator::fill_track`. The timeline paints with the painter, so shapes are not in the
-AccessKit tree: assert on `TimelineOptions`/`TimelineView::range()`, on the calls the hooks receive (`app::LOG`),
-on tooltip labels, and on pixels read back from `render()`; image snapshots (`tests/snapshots/`) render on a CPU
-rasteriser on every PC (`cpu_harness` in `tests/ui/main.rs`: llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose
-rounding differs), so one PC's PNGs pass on another; build harnesses with it. Snapshots show one track (row order is random,
-TL-13). Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
+Pure logic: unit tests beside the code and integration tests in each crate's `tests/it/`. UI in
+`eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one test binary, as
+egui_tabular does) that lay a row out with `eventfull_view` over `eventfull_samples` runs and paint it. The painters
+draw with egui's painter, so shapes are not in the AccessKit tree: assert on the layouts and on pixels read back;
+image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`cpu_harness` in `tests/ui/main.rs`:
+llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose rounding differs),
+so one PC's PNGs pass on another; build harnesses with it. Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`. A bug fix starts with a failing test
 when the bug can be reproduced in one.
 
 ## Commits
