@@ -291,33 +291,39 @@ fn rows_hold_their_rules_over_random_windows() {
             assert!(r.nodes_read as f64 <= (len * NODES_PER_PX_MAX).ceil() * 3.0, "{at}: {}", r.nodes_read);
             assert!(r.samples_read as f64 <= (len * RAW_SAMPLES_PER_PX_MAX).ceil() + 6.0, "{at}: {}", r.samples_read);
             assert!(r.marks.is_empty(), "{at}: a finished run's range holds all its samples: {:?}", r.marks);
-            let inside_cut = |x: f64| r.cuts.iter().any(|c| x > c.along0 + 1e-6 && x < c.along1 - 1e-6);
-            for e in &r.envelopes {
-                assert!(e.columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
-                for c in &e.columns {
-                    assert!(c.along >= 0.0 && c.along < len + 1.0, "{at}: {c:?}");
-                    assert!(c.min <= c.mean + 1e-9 && c.mean <= c.max + 1e-9, "{at}: {c:?}");
-                    assert!(c.min >= e.map.bounds().0 && c.max <= e.map.bounds().1, "{at}: {c:?} in {:?}", e.map.range());
-                    if c.along > 1.0 && c.along < len - 1.0 {
-                        assert!(!inside_cut(c.along), "{at}: a column inside a restart: {c:?}");
-                    }
-                }
-            }
-            for t in &r.traces {
-                assert!(
-                    t.points.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along && b.index == a.index + 1)),
-                    "{at}"
-                );
-                assert!(t.points.iter().all(|q| !inside_cut(q.along)), "{at}");
-            }
-            assert!(r.pills.iter().all(|p| p.along >= 0.0), "{at}");
-            assert_eq!(
-                r.pills.len(),
-                r.pills.iter().map(|p| p.segment).collect::<std::collections::BTreeSet<_>>().len(),
-                "{at}"
-            );
+            drawn_in_order(&r, len, &at);
         }
     }
+}
+
+/// Asserts that row `r` draws its columns and points in order inside the row, none inside a restart, every value
+/// inside its range.
+fn drawn_in_order(r: &SeriesRow, len: f64, at: &str) {
+    let inside_cut = |x: f64| r.cuts.iter().any(|c| x > c.along0 + 1e-6 && x < c.along1 - 1e-6);
+    for e in &r.envelopes {
+        assert!(e.columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
+        for c in &e.columns {
+            assert!(c.along >= 0.0 && c.along < len + 1.0, "{at}: {c:?}");
+            assert!(c.min <= c.mean + 1e-9 && c.mean <= c.max + 1e-9, "{at}: {c:?}");
+            assert!(c.min >= e.map.bounds().0 && c.max <= e.map.bounds().1, "{at}: {c:?} in {:?}", e.map.range());
+            if c.along > 1.0 && c.along < len - 1.0 {
+                assert!(!inside_cut(c.along), "{at}: a column inside a restart: {c:?}");
+            }
+        }
+    }
+    for t in &r.traces {
+        assert!(
+            t.points.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along && b.index == a.index + 1)),
+            "{at}"
+        );
+        assert!(t.points.iter().all(|q| !inside_cut(q.along)), "{at}");
+    }
+    assert!(r.pills.iter().all(|p| p.along >= 0.0), "{at}");
+    assert_eq!(
+        r.pills.len(),
+        r.pills.iter().map(|p| p.segment).collect::<std::collections::BTreeSet<_>>().len(),
+        "{at}"
+    );
 }
 
 /// Each channel's columns of `r` with their middles from `lo` to `hi` along: (channel, along, min, max, mean).
@@ -513,17 +519,27 @@ fn marked(r: &SeriesRow, off: Off) -> Option<u64> {
     r.marks.iter().filter(|m| m.off == off).map(|m| m.count).sum()
 }
 
-/// NaN and infinite samples stay out of envelopes, lines and the value range, and are counted and marked at the
-/// lane's edge: zoomed out and zoomed in.
+/// The texts of `r`'s marks of kind `off`.
+fn texts(r: &SeriesRow, off: Off) -> Vec<Vec<String>> {
+    r.marks.iter().filter(|m| m.off == off).map(|m| m.texts.clone()).collect()
+}
+
+/// NaN and infinite samples stay out of envelopes and the value range, and are counted and marked at the lane's
+/// edge.
 #[test]
 fn non_finite_samples_are_counted_and_marked() {
     let f = floats();
     let r = row(f, &axis(f.0.clock(), 0.0, 20.0, 200.0), Orientation::Horizontal, Channels::Auto, "V");
     assert_eq!(tick_texts(&r), [["2 V", "0", "\u{2212}2"]], "the range of the finite samples");
     assert!(r.level.is_some(), "zoomed out reads summaries");
-    for c in r.envelopes.iter().flat_map(|e| &e.columns) {
-        assert!(c.min.is_finite() && c.max.is_finite() && c.mean.is_finite(), "{c:?}");
-    }
+    assert!(
+        r.envelopes
+            .iter()
+            .flat_map(|e| &e.columns)
+            .all(|c| c.min.is_finite() && c.max.is_finite() && c.mean.is_finite()),
+        "{:?}",
+        r.envelopes
+    );
     assert_eq!(marked(&r, Off::NotANumber), Some(1003));
     assert_eq!(marked(&r, Off::Above), Some(1));
     assert_eq!(marked(&r, Off::Below), Some(2));
@@ -542,22 +558,32 @@ fn non_finite_samples_are_counted_and_marked() {
             .count()
     };
     assert_eq!(around(15.5), 0, "no envelope runs through a second of NaN");
+    assert_eq!(texts(&r, Off::Above), [["1 over", "1"]]);
+    assert_eq!(texts(&r, Off::Below), [["2 under", "2"]]);
+    assert!(texts(&r, Off::NotANumber).contains(&vec!["1\u{202f}000 NaN".to_owned(), "1\u{202f}000".to_owned()]));
+    marks_at_lane_edges(&r);
+}
+
+/// Asserts that `r`'s marks sit at its first lane's edges: over at the top, under and NaN at the bottom.
+fn marks_at_lane_edges(r: &SeriesRow) {
+    let lane = r.lanes.first().expect("a lane");
+    for m in &r.marks {
+        let edge = if m.off == Off::Above { lane.across0 } else { lane.across1 };
+        assert_eq!(m.across, edge, "over at the top edge, under and NaN at the bottom: {m:?}");
+    }
+}
+
+/// Zoomed in, the line breaks at a NaN sample, which is counted and marked.
+#[test]
+fn a_line_breaks_at_a_non_finite_sample() {
+    let f = floats();
     let zoomed = row(f, &axis(f.0.clock(), 4.99, 0.02, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
     assert_eq!(zoomed.level, None);
     assert_eq!(zoomed.traces.len(), 2, "the line breaks at the NaN");
     assert!(zoomed.traces.iter().flat_map(|t| &t.points).all(|p| p.value.is_finite()));
     assert_eq!(marked(&zoomed, Off::NotANumber), Some(3));
     assert_eq!(zoomed.marks.len(), 1);
-    let texts = |r: &SeriesRow, off: Off| r.marks.iter().filter(|m| m.off == off).map(|m| m.texts.clone()).collect::<Vec<_>>();
     assert_eq!(texts(&zoomed, Off::NotANumber), [["3 NaN", "3"]]);
-    assert_eq!(texts(&r, Off::Above), [["1 over", "1"]]);
-    assert_eq!(texts(&r, Off::Below), [["2 under", "2"]]);
-    assert!(texts(&r, Off::NotANumber).contains(&vec!["1\u{202f}000 NaN".to_owned(), "1\u{202f}000".to_owned()]));
-    let lane = r.lanes.first().expect("a lane");
-    for m in &r.marks {
-        let edge = if m.off == Off::Above { lane.across0 } else { lane.across1 };
-        assert_eq!(m.across, edge, "over at the top edge, under and NaN at the bottom: {m:?}");
-    }
 }
 
 /// The growing track opened on its first half by `rule`, its whole run, and the track refreshed on it.
