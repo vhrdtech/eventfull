@@ -855,6 +855,42 @@ struct Sel {
     per_s: i128,
 }
 
+/// The cursor's flag at `(t, x)`, its place taken from the wall slots and, vertical, from the offset slots: the
+/// landmarks' column it reaches into.
+fn take_flag((t, x): (Instant, f64), fc: &FlagCtx, prefix: &str, (wall_slots, off_slots): (&mut Slots, &mut Slots)) -> CursorFlag {
+    let flag = cursor_flag(x, t, fc, prefix);
+    wall_slots.take(flag.1, flag.2);
+    if fc.fit.orientation == Orientation::Vertical {
+        off_slots.take(flag.1, flag.2);
+    }
+    flag.0
+}
+
+/// Vertical compact, two lines per label: under each wall time of `placed`, that tick's offset from the reference,
+/// as opaque as the wall label.
+fn compact_offsets(
+    placed: Vec<(Instant, f64)>,
+    off: &impl Fn(Instant) -> Option<String>,
+    fit: &LabelFit,
+    style: RulerStyle,
+    labels: &mut Vec<RulerLabel>,
+) {
+    let walls: Vec<f64> = labels.iter().map(|l| l.alpha).collect();
+    for ((t, along), alpha) in placed.into_iter().zip(walls) {
+        let Some(text) = off(t) else { continue };
+        if fit.fits_across(&text, false, fit.px(style.label_room_v(Scale::Offset))) {
+            labels.push(RulerLabel {
+                along,
+                text,
+                bold: false,
+                scale: Scale::Offset,
+                edge: false,
+                alpha,
+            });
+        }
+    }
+}
+
 /// The ruler over `axis`, its labels fitted by `fit`.
 pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayout {
     let clock = input.clock;
@@ -927,15 +963,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
 
     let fc = FlagCtx { g, calendar, dmy, style, fit, len };
     let flag_at = cursor.and_then(|(t, s)| Some((t, axis.along_at(s).filter(|x| *x <= len)?)));
-    if let Some((t, x)) = flag_at {
-        let flag = cursor_flag(x, t, &fc, &out.prefix);
-        wall_slots.take(flag.1, flag.2);
-        if vertical {
-            // a vertical flag reaches across into the landmarks' column
-            off_slots.take(flag.1, flag.2);
-        }
-        out.cursor = Some(flag.0);
-    }
+    out.cursor = flag_at.map(|at| take_flag(at, &fc, &out.prefix, (&mut wall_slots, &mut off_slots)));
     if let Some(s) = sel {
         for x in [s.along0, s.along1] {
             wall_slots.take(x - SEL_EDGE_PX, x + SEL_EDGE_PX);
@@ -986,21 +1014,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.prefix_full = full(*t);
     }
     if compact_v {
-        // two lines per label: under each wall time, that tick's offset from the reference, as opaque as it
-        let walls: Vec<f64> = out.labels.iter().map(|l| l.alpha).collect();
-        for ((t, along), alpha) in placed.into_iter().zip(walls) {
-            let Some(text) = off(t) else { continue };
-            if fit.fits_across(&text, false, fit.px(style.label_room_v(Scale::Offset))) {
-                out.labels.push(RulerLabel {
-                    along,
-                    text,
-                    bold: false,
-                    scale: Scale::Offset,
-                    edge: false,
-                    alpha,
-                });
-            }
-        }
+        compact_offsets(placed, &off, fit, style, &mut out.labels);
     }
 
     offset_side(axis, input, sel, &off, &runs, &off_steps, fit, &mut off_slots, &mut out);
