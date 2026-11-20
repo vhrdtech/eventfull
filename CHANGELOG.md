@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-21
+
 ### Added
 
 - `eventfull_store::ReadTimes`: time in piece file reads and parses, counted while a `count_read_times` guard lives (CORE-95).
