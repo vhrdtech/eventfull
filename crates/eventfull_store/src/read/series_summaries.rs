@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use ww_tape::Magnitude;
-use ww_tape::{SummaryError, TrackKindOwned};
+use ww_tape::{Block, SummaryError, TrackKindOwned};
 use ww_tape_summary::Summary;
 use ww_tape_summary::{ChannelStats, FANOUT_SHIFT, LEVEL_MAX, Layout, SeriesNode, SeriesSummarySpec, Stat, Value};
 
@@ -493,6 +493,14 @@ impl<P: PieceSources> ChainReader<P> {
     /// Summary block `r` of a series at `level` from its bytes `buf`, checked and decoded; Err with where when it is
     /// bad.
     fn decode_series_bytes(&self, r: &ChunkRef, buf: &[u8], level: u8, shift: Option<u8>) -> Result<Arc<SeriesBlock>, Damage> {
+        let t = crate::read_times::Timer::start();
+        let decoded = self.decode_series_untimed(r, buf, level, shift);
+        t.parse();
+        decoded
+    }
+
+    /// [Self::decode_series_bytes] without counting its time.
+    fn decode_series_untimed(&self, r: &ChunkRef, buf: &[u8], level: u8, shift: Option<u8>) -> Result<Arc<SeriesBlock>, Damage> {
         let bad = self.block_damage(r);
         let block = match self.block_of(r, buf) {
             ChunkBlock::Stop(d) => return Err(d),
@@ -620,32 +628,42 @@ impl<P: PieceSources> ChainReader<P> {
             // a summary is only as good as all its bytes: a salvaged one is not used
             ChunkBlock::Read(_) | ChunkBlock::Skip => return Ok(Err(bad)),
         };
-        let Some(s) = Summary::of_block(&block) else { return Ok(Err(bad)) };
-        let head = s.head();
-        if Some(head.node_shift) != shift || head.level != level {
-            return Ok(Err(bad));
-        }
-        let mut nodes = Vec::new();
-        for i in 0..s.node_count() {
-            let Some((first_item, items)) = head.node_items(i as u64) else {
-                return Ok(Err(bad));
-            };
-            if !reaches(gaps, first_item, items) {
-                continue;
-            }
-            let Some(n) = node(&s, i, level, first_item, items) else {
-                return Ok(Err(bad));
-            };
-            nodes.push(n);
-        }
-        out.extend(nodes);
-        Ok(Ok(()))
+        let t = crate::read_times::Timer::start();
+        let taken = take_block_nodes(&block, (level, shift), gaps, node, out).ok_or(bad);
+        t.parse();
+        Ok(taken)
     }
 
     /// The summary blocks of `track` at `level`, by first sample.
     fn summary_refs(&self, track: TrackId, level: u8) -> &[ChunkRef] {
         self.summaries.get(&(track.0, level)).map_or(&[], Vec::as_slice)
     }
+}
+
+/// Adds the nodes of summary `block` of `level` (nodes of `2^shift` items) that reach into `gaps` to `out`, all or
+/// none; None when the block is no such summary.
+fn take_block_nodes<N>(
+    block: &Block<'_>,
+    (level, shift): (u8, Option<u8>),
+    gaps: &[Range<u64>],
+    node: &impl Fn(&Summary<'_>, usize, u8, u64, u64) -> Option<N>,
+    out: &mut Vec<N>,
+) -> Option<()> {
+    let s = Summary::of_block(block)?;
+    let head = s.head();
+    if Some(head.node_shift) != shift || head.level != level {
+        return None;
+    }
+    let mut nodes = Vec::new();
+    for i in 0..s.node_count() {
+        let (first_item, items) = head.node_items(i as u64)?;
+        if !reaches(gaps, first_item, items) {
+            continue;
+        }
+        nodes.push(node(&s, i, level, first_item, items)?);
+    }
+    out.extend(nodes);
+    Some(())
 }
 
 /// What a stored tree read found: nodes in item order, the ranges no node covers, and the damage met.

@@ -1324,6 +1324,21 @@ fn read_samples<T: Sample>(
     skip: u64,
     count: u64,
 ) -> Result<Option<(Vec<T>, bool)>, StoreError> {
+    let t = crate::read_times::Timer::start();
+    let read = read_samples_untimed(chunk, mode, shape, lanes, skip, count);
+    t.parse();
+    read
+}
+
+/// [read_samples] without counting its time.
+fn read_samples_untimed<T: Sample>(
+    chunk: &ParsedChunk,
+    mode: ReadMode,
+    shape: SampleShape,
+    lanes: usize,
+    skip: u64,
+    count: u64,
+) -> Result<Option<(Vec<T>, bool)>, StoreError> {
     let salvage = mode == ReadMode::Salvage;
     let samples_err = |e| StoreError::Codec(CodecError::Samples(e));
     // the check took only chunks with a samples column

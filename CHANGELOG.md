@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+
+
 ## [0.14.0] - 2026-11-21
 
 ### Added

@@ -34,6 +34,7 @@ pub mod origin;
 pub(crate) mod parts;
 pub mod pointers;
 pub mod read;
+pub mod read_times;
 pub mod recover;
 mod relations;
 pub mod repeating;
@@ -79,6 +80,7 @@ pub use read::{
     TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
+pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
 };

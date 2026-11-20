@@ -90,7 +90,10 @@ impl ByteSource for PieceFile {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
-        self.source.read_at(offset, buf)
+        let t = crate::read_times::Timer::start();
+        let read = self.source.read_at(offset, buf);
+        t.read(buf.len());
+        read
     }
 }
 

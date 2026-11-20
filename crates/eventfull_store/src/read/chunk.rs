@@ -208,6 +208,14 @@ impl ParsedChunk {
     /// Check block `bytes` and parse its columns; a block that fails its check is salvaged with `salvage`. None when
     /// it doesn't read.
     pub(crate) fn parse(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
+        let t = crate::read_times::Timer::start();
+        let parsed = Self::parse_untimed(bytes, salvage);
+        t.parse();
+        parsed
+    }
+
+    /// [Self::parse] without counting its time.
+    fn parse_untimed(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
         yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| {
             let block = match Block::read(b) {
                 Ok(block) => block,
@@ -589,7 +597,10 @@ pub(crate) fn decode_items(
     shows: &dyn Fn(i64) -> bool,
 ) -> Result<ItemColumns, StoreError> {
     let mut out = ItemColumns::default();
-    decode_into(parsed, from, range, shows, &mut out)?;
+    let t = crate::read_times::Timer::start();
+    let decoded = decode_into(parsed, from, range, shows, &mut out);
+    t.parse();
+    decoded?;
     // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
     // counts about what it holds
     if out.bytes() > 2 * out.used_bytes() {

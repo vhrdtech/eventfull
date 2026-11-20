@@ -669,6 +669,13 @@ the note says so.
   and no raise skips a clear flag. Tested: `notify::tests::a_raise_with_every_flag_raised_visits_no_subscriber`,
   `a_dropped_subscriber_whose_flag_was_clear_leaves_no_count`, `a_take_held_after_its_swap_loses_no_other_subscribers_raise`
   (a pause point inside a take), `no_subscriber_sleeps_with_an_unseen_raise_while_others_look` (8 threads looking beside 2 raising).
+- ✅ **CORE-95 read-time-counters**: the time the store's reads spend in piece file reads and in parses (a chunk block
+  checked and split, items decoded, a run of items for an event read, a summary block decoded or its nodes taken,
+  samples decoded), with the reads' bytes and counts, summed over the process while a `Counting` from
+  `count_read_times(clock)` lives (`read_times.rs`, `ReadTimes::now`, `since`). Opening a chain counts as reads only.
+  Time comes from the `LiveClock` given, so tests set it. Off by default: a relaxed load per read or parse; on, two
+  clock reads and three atomic adds. What a frame's store read and parse time is in the self-performance tracks
+  (TL-69). Tested: `read_times.rs` tests, `tests/it/read_times.rs`.
 - ✅ **CORE-81 segments-from-summaries**: `EventReads::segments` zoomed out answers from block summaries, reading no
   chunk (tpm P2555#19nov-0008). A segment is the coarsest ordinal-aligned block of `2^k` items narrower than the
   window, or one item; strict end segments are clipped to the range's items. An overview zoomed out reads no chunk:

@@ -17,6 +17,7 @@ mod input;
 mod live;
 mod livelog;
 mod procs;
+mod read_times;
 mod recover;
 mod relations;
 mod repeating;

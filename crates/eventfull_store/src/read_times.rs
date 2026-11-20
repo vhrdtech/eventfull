@@ -1,0 +1,224 @@
+//! Time the store's reads spend reading piece files and parsing what they read, summed over the process while a
+//! [Counting] lives ([count_read_times]); what a self-performance recorder takes per frame.
+//!
+//! A read is a read of a piece file ([PieceFile](crate::sources::PieceFile)); bytes already in memory are no read.
+//! A parse is a chunk block checked and split into columns, items decoded from it (a chunk's columns or a run of
+//! items for an event read), a series summary block decoded or its nodes taken, or samples decoded from a series
+//! chunk. The two never overlap: a parse starts on bytes already read. Opening a chain (piece heads, indexes and
+//! definitions read as found) counts as reads only.
+//!
+//! Counting off, each of those costs one relaxed load more; on, two clock reads and three atomic adds. Time is
+//! read from the [LiveClock] the counting was started with, so a test sets it; a set clock is read under a lock.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::livelog::LiveClock;
+
+/// Counters one kind of work adds to together: each on its own cache line, so reads and parses on two threads
+/// don't share one.
+#[repr(align(64))]
+struct Line {
+    ns: AtomicU64,
+    count: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl Line {
+    const fn new() -> Line {
+        Line {
+            ns: AtomicU64::new(0),
+            count: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+        }
+    }
+}
+
+// Process-wide: reads happen in every reader of the process, none of which takes a handle to report to; this module
+// owns the counters and only adds to them. The clock is set while the first [Counting] lives.
+static COUNTING: AtomicUsize = AtomicUsize::new(0);
+static CLOCK: Mutex<Option<LiveClock>> = Mutex::new(None);
+/// [CLOCK] is the system's: read without its lock.
+static SYSTEM: AtomicBool = AtomicBool::new(false);
+static READS: Line = Line::new();
+static PARSES: Line = Line::new();
+
+/// The clock in force; a poisoned lock panics.
+fn clock() -> MutexGuard<'static, Option<LiveClock>> {
+    CLOCK.lock().expect("the read times clock lock is never held across a panic")
+}
+
+/// Counting on while it lives; the last one dropped turns counting off. Counts so far stay.
+#[derive(Debug)]
+#[must_use = "counting stops when it is dropped"]
+pub struct Counting(());
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        let mut c = clock();
+        if COUNTING.fetch_sub(1, Ordering::Relaxed) == 1 {
+            *c = None;
+        }
+    }
+}
+
+/// Counting already on with another clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherClock;
+
+impl std::fmt::Display for OtherClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the store's read times are counted on another clock")
+    }
+}
+
+impl std::error::Error for OtherClock {}
+
+/// Turns counting on for the whole process, with time read from `clock`, until the [Counting] given back and every
+/// other one are dropped. Refused while counting is on with another clock.
+pub fn count_read_times(clock_in: LiveClock) -> Result<Counting, OtherClock> {
+    let mut c = clock();
+    match c.as_ref() {
+        Some(on) if *on != clock_in => return Err(OtherClock),
+        Some(_) => {}
+        None => {
+            SYSTEM.store(clock_in == LiveClock::System, Ordering::Relaxed);
+            *c = Some(clock_in);
+        }
+    }
+    COUNTING.fetch_add(1, Ordering::Relaxed);
+    Ok(Counting(()))
+}
+
+/// Whether counting is on.
+pub fn counts_read_times() -> bool {
+    COUNTING.load(Ordering::Relaxed) > 0
+}
+
+/// What the store's reads spent so far while counting was on, in the whole process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadTimes {
+    /// Nanoseconds in piece file reads.
+    pub read_ns: u64,
+    /// Bytes those reads read.
+    pub read_bytes: u64,
+    /// Piece file reads.
+    pub reads: u64,
+    /// Nanoseconds parsing and decoding what was read.
+    pub parse_ns: u64,
+    /// Parses and decodes.
+    pub parses: u64,
+}
+
+impl ReadTimes {
+    /// The counts now.
+    pub fn now() -> ReadTimes {
+        ReadTimes {
+            read_ns: READS.ns.load(Ordering::Relaxed),
+            read_bytes: READS.bytes.load(Ordering::Relaxed),
+            reads: READS.count.load(Ordering::Relaxed),
+            parse_ns: PARSES.ns.load(Ordering::Relaxed),
+            parses: PARSES.count.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What was counted from `earlier` to `self`.
+    #[must_use]
+    pub fn since(&self, earlier: &ReadTimes) -> ReadTimes {
+        ReadTimes {
+            read_ns: self.read_ns.wrapping_sub(earlier.read_ns),
+            read_bytes: self.read_bytes.wrapping_sub(earlier.read_bytes),
+            reads: self.reads.wrapping_sub(earlier.reads),
+            parse_ns: self.parse_ns.wrapping_sub(earlier.parse_ns),
+            parses: self.parses.wrapping_sub(earlier.parses),
+        }
+    }
+}
+
+/// The counting clock's time now; none while counting is off.
+fn now() -> Option<Duration> {
+    if !counts_read_times() {
+        return None;
+    }
+    if SYSTEM.load(Ordering::Relaxed) {
+        return Some(LiveClock::System.now());
+    }
+    clock().as_ref().map(LiveClock::now)
+}
+
+/// A read or a parse being timed; started only while counting is on.
+pub(crate) struct Timer(Option<Duration>);
+
+impl Timer {
+    pub(crate) fn start() -> Timer {
+        Timer(now())
+    }
+
+    /// Counts a read of `bytes` that took from the start to now.
+    pub(crate) fn read(self, bytes: usize) {
+        if let Some(ns) = self.elapsed_ns() {
+            READS.ns.fetch_add(ns, Ordering::Relaxed);
+            READS.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+            READS.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts a parse that took from the start to now.
+    pub(crate) fn parse(self) {
+        if let Some(ns) = self.elapsed_ns() {
+            PARSES.ns.fetch_add(ns, Ordering::Relaxed);
+            PARSES.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// From the start to now; none for a timer started while off, or when counting stopped since.
+    fn elapsed_ns(&self) -> Option<u64> {
+        let (from, to) = (self.0?, now()?);
+        Some(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{LiveClock, ReadTimes, Timer, count_read_times, counts_read_times};
+
+    /// A read and a parse on a set clock each count their own time, bytes and number, never the other's.
+    #[test]
+    fn reads_and_parses_count_apart() {
+        let ns = Arc::new(AtomicU64::new(1000));
+        let on = count_read_times(LiveClock::Manual(Arc::clone(&ns))).expect("counting");
+        let before = ReadTimes::now();
+        let t = Timer::start();
+        ns.fetch_add(70, Ordering::Release);
+        t.read(512);
+        let t = Timer::start();
+        ns.fetch_add(5, Ordering::Release);
+        t.parse();
+        let d = ReadTimes::now().since(&before);
+        assert_eq!(d, ReadTimes { read_ns: 70, read_bytes: 512, reads: 1, parse_ns: 5, parses: 1 });
+        drop(on);
+    }
+
+    /// Counting lasts while any [super::Counting] lives, refuses another clock, and counts nothing once off.
+    #[test]
+    fn counting_lives_with_its_guards() {
+        let ns = Arc::new(AtomicU64::new(0));
+        let a = count_read_times(LiveClock::Manual(Arc::clone(&ns))).expect("first");
+        let b = count_read_times(LiveClock::Manual(Arc::clone(&ns))).expect("the same clock again");
+        assert!(count_read_times(LiveClock::Manual(Arc::default())).is_err(), "another clock is refused");
+        drop(a);
+        assert!(counts_read_times(), "on while one guard lives");
+        drop(b);
+        assert!(!counts_read_times(), "off with the last");
+        let before = ReadTimes::now();
+        let t = Timer::start();
+        ns.fetch_add(9, Ordering::Release);
+        t.parse();
+        assert_eq!(ReadTimes::now(), before, "nothing counted while off");
+        drop(count_read_times(LiveClock::Manual(Arc::default())).expect("another clock once off"));
+    }
+}

@@ -1241,6 +1241,13 @@ impl<'a> EventReads<'a> {
 
     /// Items `from..to` of chunk `ci`, parsed as `c`, which holds them all, decoded into `out` in order.
     fn decode_run(&self, ci: usize, c: &Parsed, from: u64, to: u64, out: &mut VecDeque<EventItem>) {
+        let t = crate::read_times::Timer::start();
+        self.decode_run_untimed(ci, c, from, to, out);
+        t.parse();
+    }
+
+    /// [Self::decode_run] without counting its time.
+    fn decode_run_untimed(&self, ci: usize, c: &Parsed, from: u64, to: u64, out: &mut VecDeque<EventItem>) {
         let e = self.dir.entry(ci).expect("ci names a chunk");
         let t = c.times();
         let salvaged = c.salvaged();
