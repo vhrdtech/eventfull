@@ -10,6 +10,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.12.43] - 2026-11-20
+
 ### Added
 
 - `ruler::head_need`: a ruler head's least length along the axis for its name and longest prefix (TL-77).
