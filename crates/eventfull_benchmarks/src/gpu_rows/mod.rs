@@ -332,10 +332,10 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
         for &path in paths {
             let c = b.case(&scene, path, frames)?;
             let gpu = c.gpu_ms.map_or_else(|| "      -".to_owned(), ms);
-            let inst = if path != Path::Egui {
-                ms(c.instances_ms)
-            } else {
+            let inst = if path == Path::Egui {
                 "       ".to_owned()
+            } else {
+                ms(c.instances_ms)
             };
             let name = match kind {
                 Kind::Dense(m) => format!("Ev{m}"),

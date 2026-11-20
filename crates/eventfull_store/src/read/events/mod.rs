@@ -1162,23 +1162,23 @@ impl<'a> EventReads<'a> {
         let mut buf: Option<Box<GroupBuf>> = None;
         let mut chunk: Option<(usize, Held<'_>)> = None;
         while it.front < it.back {
-            let o = if !back {
-                match self.next_held(it.front) {
-                    Some(o) if o < it.back => o,
+            let o = if back {
+                match self.prev_held(it.back) {
+                    Some(o) if o >= it.front => o,
                     _ => break,
                 }
             } else {
-                match self.prev_held(it.back) {
-                    Some(o) if o >= it.front => o,
+                match self.next_held(it.front) {
+                    Some(o) if o < it.back => o,
                     _ => break,
                 }
             };
             if let Some(at) = self.open_index(o) {
                 // the open items from `o` in one batch
-                let (lo, hi) = if !back {
-                    (at, (it.back.min(self.open_end) - self.open_first) as usize)
-                } else {
+                let (lo, hi) = if back {
                     ((it.front.max(self.open_first) - self.open_first) as usize, at + 1)
+                } else {
+                    (at, (it.back.min(self.open_end) - self.open_first) as usize)
                 };
                 let batch = TimesBatch {
                     first: self.open_first + lo as u64,
@@ -1186,10 +1186,10 @@ impl<'a> EventReads<'a> {
                     ends: self.open.ends.get(lo..hi).unwrap_or(&[]),
                     flags: self.open.flags.get(lo..hi).unwrap_or(&[]),
                 };
-                if !back {
-                    it.front = batch.first + batch.starts.len() as u64
-                } else {
+                if back {
                     it.back = batch.first
+                } else {
+                    it.front = batch.first + batch.starts.len() as u64
                 }
                 if f(&batch).is_break() {
                     break;
@@ -1206,10 +1206,10 @@ impl<'a> EventReads<'a> {
                 ends: b.ends.get(lo..hi).unwrap_or(&[]),
                 flags: b.flags.get(lo..hi).unwrap_or(&[]),
             };
-            if !back {
-                it.front = batch.first + batch.starts.len() as u64
-            } else {
+            if back {
                 it.back = batch.first
+            } else {
+                it.front = batch.first + batch.starts.len() as u64
             }
             if f(&batch).is_break() {
                 break;
