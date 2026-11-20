@@ -283,7 +283,12 @@ fn a_refresh_after_one_more_chunk_reads_a_bounded_number_of_bytes() {
 /// `seals` seals of one second each, a piece cut every 35 chunks so the folder holds many; a reader opened on it
 /// through counted files, and warmed.
 fn second_seals(root: &Path, seals: usize) -> (W, ChainReader<Counted>, Arc<AtomicU64>) {
-    let mut w = common::start(root, 33, live_options(35));
+    second_seals_in(root, seals, 35)
+}
+
+/// [second_seals] with pieces cut every `chunks_per_piece` chunks, 0 for none.
+fn second_seals_in(root: &Path, seals: usize, chunks_per_piece: u64) -> (W, ChainReader<Counted>, Arc<AtomicU64>) {
+    let mut w = common::start(root, 33, live_options(chunks_per_piece));
     w.chain = eventfull_store::SeriesChain::Shared;
     for n in 0..4 {
         w.add_series_track(&ms_series(n), Tick(0), default_codec(Element::I32)).expect("series");
@@ -324,10 +329,11 @@ pub(crate) fn second(w: &mut W, s: usize) {
 }
 
 /// The median over 14 refreshes, each after one more second, of what a refresh allocates (allocations, bytes) and
-/// reads (bytes), on a run of `seals` seconds.
-fn refresh_work(seals: usize) -> (u64, u64, u64) {
+/// reads (bytes), on a run of `seals` seconds, its pieces cut every `chunks_per_piece` chunks (0: one piece), read by
+/// a reader opened at its end.
+fn refresh_work(seals: usize, chunks_per_piece: u64) -> (u64, u64, u64) {
     let root = tempfile::tempdir().expect("scratch");
-    let (mut w, mut r, read) = second_seals(root.path(), seals);
+    let (mut w, mut r, read) = second_seals_in(root.path(), seals, chunks_per_piece);
     let mut steps = Vec::new();
     for k in 0..14 {
         second(&mut w, seals + k);
@@ -354,8 +360,22 @@ fn refresh_work(seals: usize) -> (u64, u64, u64) {
 /// median.
 #[test]
 fn a_refresh_does_the_same_work_however_long_the_run() {
-    let short = refresh_work(100);
-    let long = refresh_work(3000);
+    let short = refresh_work(100, 35);
+    let long = refresh_work(3000, 35);
+    assert_work_alike(short, long);
+}
+
+/// A reader opened on a long piece still being written refreshes at the work of one opened on a short one: what it
+/// keeps of the piece's blocks to undo a refresh that fails is not a copy of them (review M-a).
+#[test]
+fn a_reader_opened_on_a_long_piece_refreshes_as_one_opened_early() {
+    let short = refresh_work(100, 0);
+    let long = refresh_work(3000, 0);
+    assert_work_alike(short, long);
+}
+
+/// Work `long` within a quarter of work `short`: allocations, bytes allocated, bytes read.
+fn assert_work_alike(short: (u64, u64, u64), long: (u64, u64, u64)) {
     for (what, a, b) in [
         ("allocations", short.0, long.0),
         ("bytes allocated", short.1, long.1),

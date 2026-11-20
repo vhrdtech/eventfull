@@ -710,7 +710,8 @@ the note says so.
   bounds, open chunks, snapshots a caller keeps, nor the pieces a reader not refreshed since a drop still holds
   (`MemoryBound` docs). `RunWriter::memory_held` counts what is held and dropped; `memory_first_tick` names the first
   tick each track, or any track, still has. Ordinals count from a track's end, never lowered: a track whose chunks
-  were all dropped keeps its count, and `Dropped { items, first_tick_held }` names what went
+  were all dropped keeps its count and its reads' `end_ordinal` (its `extent` is of items held: None), and
+  `Dropped { items, last_tick_dropped, first_tick_held }` names what went, up to the start of its last dropped item
   (`TrackSnapshot::dropped`, `ChainReader::dropped`, `EventCount::dropped`, `ChunksExplain::dropped`); a reader takes
   its base from the first held piece's head. A read through an older snapshot of a chunk no cache holds answers
   `StoreError::NoLongerHeld { piece }`. A reader in the process reads it through `RunWriter::memory_chain`
@@ -719,7 +720,9 @@ the note says so.
   chain, at the cost of the segments dropped (`Held`, `Numbered`, `Pyramid::drop_before`). It reads the chain again
   whole only when it can't number the pieces held as an open would, holds live log or lost state records, or a
   source was cut back below its walk. A refresh takes what it found only at its end: one that fails leaves the reader
-  as it was. Measured with the review's probe (writer and a reader refreshed each frame, 150 s, release, load about
+  as it was; a source failing while a new piece is indexed fails the refresh, never turns into damage. What a refresh
+  keeps to undo is the walked piece's changed fields, not its entries. `verdict_cells` counts the verdict cells a
+  writer or reader holds. Measured with the review's probe (writer and a reader refreshed each frame, 150 s, release, load about
   20; resident set above the baseline, heap growth per GiB dropped; no reopen in any run):
 
   | Bound | Rate | Resident set | x bound | Heap per GiB dropped |
@@ -734,11 +737,14 @@ the note says so.
   The heap grows only by the entry ww_tape keeps per piece cut (CORE-99). Before, at 32 MiB and the high rate, the
   resident set reached 13.7 times the bound in 20 minutes. Open: CORE-99, CORE-100. Tested: `tests/it/memory.rs`
   (held bytes within the bound and a piece, drops counted; a reader refreshed across drops never read again and equal
-  to a fresh open at each step; a refresh that drops costs what a cut costs, with the bound and 8 times it; a chain
+  to a fresh open at each step; a refresh that drops costs what a cut costs, with the bound and 8 times it; a bound
+  below the least refused; a drop lets go of the writer's and a reader's verdict cells; a chain
   without its first pieces; the live chunk cache, also letting go of dropped pieces; the live lists after drops and
-  `NoLongerHeld`; a track wholly dropped keeps its count; a refresh meeting a read error leaves its reader whole; a
+  `NoLongerHeld`; a track wholly dropped keeps its count and end ordinal in the writer's reads, a follower and a fresh
+  open; a refresh meeting a read error, at any read with pieces cut every 4 chunks, leaves its reader whole; a
   reader behind its whole chain drops it in place; records of dropped pieces go; late items and own chains refused),
-  `tests/it/refresh.rs` (a piece cut back under a reader), `live::tests` (a list cut short at the front),
+  `tests/it/refresh.rs` (a piece cut back under a reader; a reader opened on a long piece refreshes as one opened
+  early), `live::tests` (a list cut short at the front),
   `verdicts::tests` (a drop lets the oldest cells go), `read::directory::tests`, `read::pyramid::tests`,
   `read::held::tests`.
 - 🐛 **CORE-99 memory-run-piece-entries**: a run in memory still grows by about 0.7 KB per piece dropped, 0.7 MiB per

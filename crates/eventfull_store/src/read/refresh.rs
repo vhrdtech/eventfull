@@ -68,8 +68,11 @@ pub(super) struct Added {
 /// What a refresh changes before it takes what it found, kept to put back when it fails.
 pub(super) struct Saved {
     walk: Option<Walk>,
-    /// The walked piece's source: its pieces and length
-    walked: Option<(usize, Vec<ww_tape::PieceInfo>, Option<u64>)>,
+    /// What a walk changes of the walked piece, and its source's length: a few fields, never the piece's entries,
+    /// whose copy would cost the piece's size
+    walked: Option<WalkedPiece>,
+    /// The pieces of the walked source as they were, when the refresh found them again ([ChainReader::find_again])
+    found_again: Option<(usize, Vec<ww_tape::PieceInfo>)>,
     infos_end: usize,
     lens_end: usize,
     pieces_end: usize,
@@ -83,6 +86,18 @@ pub(super) struct Saved {
     log: crate::livelog::LogReader,
     damage_len: usize,
     lost_states: super::LostStates,
+}
+
+/// The fields of the piece being written that a walk changes, as they were.
+struct WalkedPiece {
+    source: usize,
+    piece: usize,
+    len: Option<u64>,
+    end: u64,
+    cut: Option<u64>,
+    close: Option<(ww_tape::piece::Close, Vec<ww_tape::piece::TrackRange>)>,
+    close_error: Option<ww_tape::index::IndexError>,
+    close_offset: Option<u64>,
 }
 
 /// How a walk of the piece being written ended.
@@ -187,12 +202,23 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// What a refresh changes before it takes what it found: put back by [Self::restore] when it fails.
     fn save(&self) -> Saved {
         let walked = self.walk.and_then(|w| {
-            let source = self.pieces.get(w.pos)?.source;
-            Some((source, self.infos.get(source)?.clone(), self.lens.get(source).copied()))
+            let at = *self.pieces.get(w.pos)?;
+            let p = self.infos.get(at.source)?.get(at.piece)?;
+            Some(WalkedPiece {
+                source: at.source,
+                piece: at.piece,
+                len: self.lens.get(at.source).copied(),
+                end: p.end,
+                cut: p.cut,
+                close: p.close.clone(),
+                close_error: p.close_error,
+                close_offset: p.close_offset,
+            })
         });
         Saved {
             walk: self.walk,
             walked,
+            found_again: None,
             infos_end: self.infos.end(),
             lens_end: self.lens.end(),
             pieces_end: self.pieces.end(),
@@ -212,11 +238,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.walk = saved.walk;
         self.infos.truncate(saved.infos_end);
         self.lens.truncate(saved.lens_end);
-        if let Some((source, infos, len)) = saved.walked {
-            if let Some(p) = self.infos.get_mut(source) {
-                *p = infos;
+        if let Some((source, infos)) = saved.found_again
+            && let Some(p) = self.infos.get_mut(source)
+        {
+            *p = infos;
+        }
+        if let Some(w) = saved.walked {
+            if let Some(p) = self.infos.get_mut(w.source).and_then(|p| p.get_mut(w.piece)) {
+                p.end = w.end;
+                p.cut = w.cut;
+                p.close = w.close;
+                p.close_error = w.close_error;
+                p.close_offset = w.close_offset;
             }
-            if let (Some(l), Some(len)) = (self.lens.get_mut(source), len) {
+            if let (Some(l), Some(len)) = (self.lens.get_mut(w.source), w.len) {
                 *l = len;
             }
         }
@@ -258,7 +293,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 Walked::Waiting { bad: true } if !rechain && !self.moved => {}
                 Walked::Waiting { bad: true } | Walked::Unexpected => return Ok(false),
                 Walked::Finished => {
-                    if !self.find_again(w)? {
+                    if !self.find_again(w, saved)? {
                         return Ok(false);
                     }
                     self.walk = None;
@@ -390,7 +425,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 
     /// Find the pieces of the walked piece's source again, now that its tail is written; false when they are not
     /// the pieces found before.
-    fn find_again(&mut self, w: Walk) -> Result<bool, StoreError> {
+    fn find_again(&mut self, w: Walk, saved: &mut Saved) -> Result<bool, StoreError> {
         let at = *self.pieces.get(w.pos).expect("the walk names a piece of this reader");
         let src = self.sources.open(at.source)?;
         let t = TapeReader::open(&*src).map_err(read_err)?;
@@ -399,7 +434,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         };
         let same = t.pieces().len() == old.len() && t.pieces().iter().zip(old.iter()).all(|(a, b)| a.start == b.start);
         if same {
-            *old = t.pieces().to_vec();
+            saved.found_again = Some((at.source, std::mem::replace(old, t.pieces().to_vec())));
             if let Some(l) = self.lens.get_mut(at.source) {
                 *l = t.len();
             }

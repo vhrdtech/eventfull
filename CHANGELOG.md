@@ -27,6 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `PieceSources::first`, `Rescanned::dropped`: sources numbered from the first held; `MemoryChain` source `i` is piece `i` (CORE-98).
 - `StoreError::NoLongerHeld`: a read through an old live snapshot of a chunk its run's bound dropped (CORE-98).
 - `Dropped`, `TrackSnapshot::dropped`, `ChainReader::dropped`, `EventCount::dropped`, `ChunksExplain::dropped`: what a memory run dropped (CORE-98).
+- `Dropped::last_tick_dropped`: the start of a track's last dropped item, where its dropped stretch ends (CORE-98).
+- `VerdictTable::cells_held`, `LiveRun::verdict_cells`, `ChainReader::verdict_cells`: verdict cells held (CORE-98).
 - `MEMORY_BYTES_MIN`, `MEMORY_PIECE_BYTES_MAX`: a memory run's smallest bound and largest piece, both 1 MiB (CORE-98).
 - `refused_late_items` on `LiveTrack`, `TrackSnapshot`, `RunFinished`: late items a memory run refused (CORE-98).
 - `eventfull_benchmarks memory-run`: a memory run's follow at a drop, a cut and else, and its peak resident set (CORE-98).
