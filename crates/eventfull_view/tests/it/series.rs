@@ -572,6 +572,7 @@ fn grown(rule: RangeRule) -> (SeriesRun, SeriesTrack, bool) {
 /// Widen: the range takes the samples past it at the first of them, a mark there names both ranges, and nothing is
 /// marked past the range; a refresh without new samples changes nothing.
 #[test]
+#[expect(clippy::maybe_infinite_iter, reason = "the growing track passes 1 V within its samples")]
 fn a_growing_track_widens_its_range_where_it_grew() {
     let (run, mut track, widened) = grown(RangeRule::Widen);
     assert!(widened);

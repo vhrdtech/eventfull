@@ -803,6 +803,7 @@ fn a_pan_never_changes_a_glyph_or_its_label() {
 /// A group's height rises at every decade of its count, from one item at [events::LEVEL_MIN] to the scale's full
 /// count at 1 (S31): on the default scale 1, 10, ..., 10^6 each draw higher, a tenth of the band apart at least.
 #[test]
+#[expect(clippy::maybe_infinite_iter, reason = "take_while stops at the scale's full count")]
 fn group_heights_rise_at_every_decade() {
     assert_eq!(CountScale::default(), CountScale::To1M, "the default spans 1 to 10^6");
     for scale in [CountScale::To10k, CountScale::To1M, CountScale::To1G] {
