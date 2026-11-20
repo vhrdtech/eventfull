@@ -156,8 +156,8 @@ impl Recording {
         })
     }
 
-    /// Its handles dropped, the run finished.
-    fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
+    /// Closes the recording: drops its handles, then finishes the run.
+    fn close(self) -> Result<(), Box<dyn std::error::Error>> {
         let Self { mut run, frame, store, memory, ingest, hitch, .. } = self;
         drop((frame, store, memory, ingest, hitch));
         run.finish()?;
@@ -414,5 +414,5 @@ pub(crate) fn run(follow: bool, bytes_max: u64, rate: Rate) -> Result<(), Box<dy
             stale.chain.pieces().len()
         );
     }
-    rec.finish()
+    rec.close()
 }

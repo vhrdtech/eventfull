@@ -4,7 +4,7 @@
 //! A left list holds the pages, a top bar the switches every page honours ([Globals]): light or dark theme,
 //! horizontal or vertical time axis, the UI zoom on the display's native scale, a frame-time readout with a
 //! switch to repaint continuously, and the self-performance switch: on, the gallery records its own frames
-//! ([eventfull_selfperf]) and the Live page shows them as rows under its data.
+//! ([eventfull_selfperf]) into a run kept in memory and the Live page shows them as lanes under its data.
 //!
 //! Pages register themselves with [inventory]: a page is a struct implementing [Page] and one
 //! `inventory::submit!` of a [PageEntry] beside it, so adding a page edits no list here. The switches and the
