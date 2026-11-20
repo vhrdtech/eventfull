@@ -72,7 +72,7 @@ fn block(b: &[i16], lo: i16, hi: i16, n: &mut CI16Node) {
         // at most 2^31: (-2^15)² twice
         let p = (ii as u32) + (qq as u32);
         pmax = pmax.max(p);
-        clipped += u32::from((i <= lo) | (i >= hi) | (q <= lo) | (q >= hi));
+        clipped += u32::from((i <= lo) || (i >= hi) || (q <= lo) || (q >= hi));
     }
     n.min = [n.min[0].min(mn_i), n.min[1].min(mn_q)];
     n.max = [n.max[0].max(mx_i), n.max[1].max(mx_q)];
