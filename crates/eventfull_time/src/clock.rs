@@ -94,6 +94,10 @@ impl Clock {
 
     /// A clock whose resolution is one tick.
     pub fn with_tick_resolution(key: ClockKey, origin: ClockOrigin, rate: Rate, label: String) -> Result<Clock, ClockError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a positive magnitude's reciprocal fails only past the exponent range: a rate with a part past u64"
+        )]
         let resolution = Resolution::new(rate.magnitude().checked_recip().map_err(|_| ClockError::RateNotRational)?);
         Clock::new(key, origin, rate, resolution, label)
     }

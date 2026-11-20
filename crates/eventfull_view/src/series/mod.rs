@@ -159,6 +159,10 @@ impl SeriesTrack {
         if element.parts() != 1 || element == Element::Bool {
             return Err(SeriesRowError::Element(element));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a TryFromIntError says only out of range; the variant names the value"
+        )]
         let channels = usize::try_from(s.shape.channels.0).map_err(|_| SeriesRowError::Element(element))?;
         let (timeline, _) = chain.series_timeline(track)?;
         let mut levels = chain.series_levels(track)?;

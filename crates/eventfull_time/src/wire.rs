@@ -46,6 +46,10 @@ impl Segments for ClockMapDefOwned {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "shrink_wrap's validate hooks return its own error, which holds no source"
+)]
 fn validate_map(m: &impl Segments) -> Result<(), shrink_wrap::Error> {
     let segments = m.segments()?;
     // the keys don't matter to the order of segments
@@ -85,6 +89,10 @@ impl ClockMap {
     /// The map of a wire record, refused where [ClockMap::new] refuses it; a segment that doesn't decode is refused as
     /// unordered at its index.
     pub fn from_def(def: &ClockMapDef<'_>) -> Result<ClockMap, MapError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "documented: a segment that doesn't decode is refused as unordered at its index"
+        )]
         let segments = def
             .segments
             .iter()

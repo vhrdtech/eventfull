@@ -67,6 +67,10 @@ fn def(
     period: Ratio64,
     scale: Magnitude,
 ) -> Result<TrackDefOwned, SampleError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a TryFromIntError says only out of range; the variant names the value"
+    )]
     let channels = u16::try_from(channels).map_err(|_| SampleError::Shape { channels })?;
     let shape = SampleShape::new(element, u32::from(channels));
     Ok(TrackDefOwned {

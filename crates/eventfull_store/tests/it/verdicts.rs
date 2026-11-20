@@ -223,6 +223,7 @@ fn prefix_and_salvage_readers_answer_alike_in_either_order() {
         let r = ChainReader::from_bytes(vec![bytes.clone()], m).expect("open");
         let reads = r.event_reads(id).expect("reads");
         let wide = unread(reads.node(0..2048));
+        #[expect(clippy::map_err_ignore, reason = "the test compares whether the read failed, not why")]
         let got = reads.get(hit + 5).map(|i| i.map(|i| i.suspect)).map_err(|_| ());
         (wide, got, unread(reads.node(0..2048)), unread(reads.node(0..512)))
     };

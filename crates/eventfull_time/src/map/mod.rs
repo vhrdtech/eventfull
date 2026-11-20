@@ -515,6 +515,10 @@ fn compose_segments(s: &MapSegment, n: &MapSegment, refit: Refit) -> Result<Opti
     } else {
         // off the grid of `s`: whole plus the floor of (rem·r)/(q·sd), the line less than 2 ticks above it
         let extra = (u128::from(rem) * u128::from(r)) / u128::from(q) / u128::from(sd);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a TryFromIntError says only out of range, which the overflow error says"
+        )]
         let b0 = whole.checked_add(i128::try_from(extra).map_err(|_| ov)?).ok_or(ov)?;
         (b0, scaled_error.div_ceil(u128::from(sd)).checked_add(2).ok_or(ov)?)
     };
@@ -546,6 +550,10 @@ fn composed_slope(a: Ratio64, b: Ratio64, lo: i128, hi: Option<i128>, refit: Ref
         return Err(SegmentError::Slope);
     };
     // |x - p/q| < 1/(q · next_den), so over d < hi - lo ticks the line moves less than (hi - lo - 1)/(q · next_den)
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a TryFromIntError says only out of range, which the overflow error says"
+    )]
     let span = u128::try_from(hi - lo - 1).map_err(|_| SegmentError::Overflow)?;
     let added = match u128::from(slope.parts().1).checked_mul(next_den) {
         Some(qq) => span.div_ceil(qq),

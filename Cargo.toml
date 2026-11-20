@@ -86,6 +86,7 @@ incremental = true
 opt-level = 2
 
 [workspace.lints.clippy]
+map_err_ignore = "warn"                   # `map_err(|_| ...)` throws the cause away; wrap it as the source
 str_to_string = "warn"                    # to_owned says what happens: a copy of a borrowed str
 cargo = { level = "warn", priority = -1 } # manifest hygiene: feature names, wildcard versions
 allow_attributes = "warn"                 # #[expect] fails once the lint stops firing, so an exception cannot outlive its cause
