@@ -89,7 +89,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
+        Self {
             enabled: false,
             sample_period_us: 1000,
             frame_budget_us: 16_667,
@@ -146,11 +146,11 @@ pub enum SelfPerfError {
 impl std::fmt::Display for SelfPerfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SelfPerfError::Store(e) => write!(f, "store: {e}"),
-            SelfPerfError::Clock(e) => write!(f, "host clock: {e}"),
-            SelfPerfError::OtherClock(e) => e.fmt(f),
-            SelfPerfError::Settings(why) => write!(f, "settings: {why}"),
-            SelfPerfError::RunRemoved(dir) => write!(f, "the run's folder {} was removed", dir.display()),
+            Self::Store(e) => write!(f, "store: {e}"),
+            Self::Clock(e) => write!(f, "host clock: {e}"),
+            Self::OtherClock(e) => e.fmt(f),
+            Self::Settings(why) => write!(f, "settings: {why}"),
+            Self::RunRemoved(dir) => write!(f, "the run's folder {} was removed", dir.display()),
         }
     }
 }
@@ -158,17 +158,17 @@ impl std::fmt::Display for SelfPerfError {
 impl std::error::Error for SelfPerfError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            SelfPerfError::Store(e) => Some(e),
-            SelfPerfError::Clock(e) => Some(e),
-            SelfPerfError::OtherClock(e) => Some(e),
-            SelfPerfError::Settings(_) | SelfPerfError::RunRemoved(_) => None,
+            Self::Store(e) => Some(e),
+            Self::Clock(e) => Some(e),
+            Self::OtherClock(e) => Some(e),
+            Self::Settings(_) | Self::RunRemoved(_) => None,
         }
     }
 }
 
 impl From<StoreError> for SelfPerfError {
     fn from(e: StoreError) -> Self {
-        SelfPerfError::Store(e)
+        Self::Store(e)
     }
 }
 
@@ -220,7 +220,7 @@ const HITCH_HEAD_BYTES: usize = 24;
 
 impl<'a> Hitch<'a> {
     /// The hitch in `payload`; none for bytes that are no hitch.
-    pub fn decode(payload: &'a [u8]) -> Option<Hitch<'a>> {
+    pub fn decode(payload: &'a [u8]) -> Option<Self> {
         let (head, lane) = payload.split_at_checked(HITCH_HEAD_BYTES)?;
         let word = |i: usize| head.get(i * 8..i * 8 + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
         Some(Hitch {
@@ -284,14 +284,14 @@ pub fn run_options() -> RunOptions {
 
 impl SelfPerf {
     /// A recorder that records nothing.
-    pub fn off() -> SelfPerf {
-        SelfPerf { rec: None }
+    pub fn off() -> Self {
+        Self { rec: None }
     }
 
     /// A recorder of `settings` writing a run of `producer` under `root` with [run_options], reading `host`; off, it
     /// touches nothing. On, it counts the store's read times ([Host::count_read_times]) until it is closed or dropped.
-    pub fn create(root: &Path, producer: ProducerOwned, settings: &Settings, host: Arc<dyn Host>) -> Result<SelfPerf, SelfPerfError> {
-        SelfPerf::create_with(root, producer, settings, host, run_options())
+    pub fn create(root: &Path, producer: ProducerOwned, settings: &Settings, host: Arc<dyn Host>) -> Result<Self, SelfPerfError> {
+        Self::create_with(root, producer, settings, host, run_options())
     }
 
     /// As [Self::create], the run written with `options`.
@@ -301,13 +301,13 @@ impl SelfPerf {
         settings: &Settings,
         host: Arc<dyn Host>,
         options: RunOptions,
-    ) -> Result<SelfPerf, SelfPerfError> {
+    ) -> Result<Self, SelfPerfError> {
         if !settings.enabled {
-            return Ok(SelfPerf::off());
+            return Ok(Self::off());
         }
         settings.check()?;
         let rec = Recording::create(root, producer, settings, host, options)?;
-        Ok(SelfPerf { rec: Some(Box::new(rec)) })
+        Ok(Self { rec: Some(Box::new(rec)) })
     }
 
     /// Whether it records.
@@ -317,7 +317,7 @@ impl SelfPerf {
 
     /// The run's folder while it records.
     pub fn run_dir(&self) -> Option<&RunDir> {
-        self.rec.as_ref().map(|r| r.run.dir().expect("a folder"))
+        self.rec.as_ref().and_then(|r| r.run.dir())
     }
 
     /// What it counted so far; zeros when off.
@@ -362,7 +362,7 @@ struct Series<T> {
 
 impl<T: Sample + Send + Copy + 'static> Series<T> {
     fn new(w: SeriesWriter, channels: usize, zero: T) -> Self {
-        Series { w, channels, buf: vec![zero; FILL_SAMPLES * channels] }
+        Self { w, channels, buf: vec![zero; FILL_SAMPLES * channels] }
     }
 
     /// Pushes `n` samples of `values`, one per channel, with `flags`.
@@ -443,12 +443,12 @@ struct Values {
 
 impl Values {
     /// Empty, the levels (memory) kept.
-    fn next(&self) -> Values {
-        Values {
+    fn next(&self) -> Self {
+        Self {
             resident_bytes: self.resident_bytes,
             caches_bytes: self.caches_bytes,
             group_sums_bytes: self.group_sums_bytes,
-            ..Values::default()
+            ..Self::default()
         }
     }
 }
@@ -482,13 +482,7 @@ struct Recording {
 }
 
 impl Recording {
-    fn create(
-        root: &Path,
-        producer: ProducerOwned,
-        s: &Settings,
-        host: Arc<dyn Host>,
-        options: RunOptions,
-    ) -> Result<Recording, SelfPerfError> {
+    fn create(root: &Path, producer: ProducerOwned, s: &Settings, host: Arc<dyn Host>, options: RunOptions) -> Result<Self, SelfPerfError> {
         let record = RunRecordOwned {
             producer,
             settings: None,
@@ -503,7 +497,7 @@ impl Recording {
         let hitch = run.add_events_track(&tracks::hitch(tracks::HITCH_NUMBER, clock))?;
         let counting = host.count_read_times().map_err(SelfPerfError::OtherClock)?;
         let reads = host.read_times();
-        Ok(Recording {
+        Ok(Self {
             run,
             host,
             _counting: counting,
@@ -626,7 +620,7 @@ impl Recording {
         if filled == 0 {
             return Ok(());
         }
-        let last_point = t0 + (filled as i64 - 1) * period;
+        let last_point = t0 + (filled.cast_signed() - 1) * period;
         if start - last_point > hold_ns {
             series.gap(Tick(start))?;
             self.t0 = start;
@@ -698,7 +692,7 @@ impl Recording {
     /// Seals what is open and finishes the run, its handles given back first.
     fn close(mut self) -> Result<(), SelfPerfError> {
         self.flush()?;
-        let Recording { mut run, series, hitch, .. } = self;
+        let Self { mut run, series, hitch, .. } = self;
         drop(series);
         drop(hitch);
         run.finish()?;

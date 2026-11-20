@@ -26,8 +26,8 @@ struct Line {
 }
 
 impl Line {
-    const fn new() -> Line {
-        Line {
+    const fn new() -> Self {
+        Self {
             ns: AtomicU64::new(0),
             count: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -113,8 +113,8 @@ pub struct ReadTimes {
 
 impl ReadTimes {
     /// The counts now.
-    pub fn now() -> ReadTimes {
-        ReadTimes {
+    pub fn now() -> Self {
+        Self {
             read_ns: READS.ns.load(Ordering::Relaxed),
             read_bytes: READS.bytes.load(Ordering::Relaxed),
             reads: READS.count.load(Ordering::Relaxed),
@@ -125,8 +125,8 @@ impl ReadTimes {
 
     /// What was counted from `earlier` to `self`.
     #[must_use]
-    pub fn since(&self, earlier: &ReadTimes) -> ReadTimes {
-        ReadTimes {
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
             read_ns: self.read_ns.wrapping_sub(earlier.read_ns),
             read_bytes: self.read_bytes.wrapping_sub(earlier.read_bytes),
             reads: self.reads.wrapping_sub(earlier.reads),
@@ -151,8 +151,8 @@ fn now() -> Option<Duration> {
 pub(crate) struct Timer(Option<Duration>);
 
 impl Timer {
-    pub(crate) fn start() -> Timer {
-        Timer(now())
+    pub(crate) fn start() -> Self {
+        Self(now())
     }
 
     /// Counts a read of `bytes` that took from the start to now.

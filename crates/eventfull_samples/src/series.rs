@@ -318,7 +318,8 @@ pub const LIVE_RATE_HZ: u32 = 1000;
 /// Events a second of a [LiveSeries]' events track.
 const LIVE_EVENTS: i64 = 5;
 
-/// A run written a second at a time while a reader follows it, as the gallery's Live page writes its own:
+/// A run written a second at a time while a reader follows it, as the gallery's Live page writes its own.
+///
 /// [LIVE_SERIES] series of `i16` counts on a 1 ms grid and one events track, all in the shared chain, every track
 /// sealed each second, nothing synced. Written in a scratch folder deleted with it.
 pub struct LiveSeries {
@@ -332,7 +333,7 @@ pub struct LiveSeries {
 
 impl LiveSeries {
     /// The run, nothing written yet; its pieces cut every `cut_chunks` chunks, 0 for the default size.
-    pub fn new(cut_chunks: u64) -> Result<LiveSeries, SampleError> {
+    pub fn new(cut_chunks: u64) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
         let mut o = RunOptions::deterministic();
         o.sync = ww_tape::SyncPolicy::None;
@@ -355,22 +356,27 @@ impl LiveSeries {
         let ev = crate::def("live.events", number);
         let events = run.add_events_track(&ev)?;
         let events_track = eventfull_store::describe::track_def_id(&ev);
-        Ok(LiveSeries { run, series, events, events_track, seconds: 0, _dir: dir })
+        Ok(Self { run, series, events, events_track, seconds: 0, _dir: dir })
     }
 
     /// Writes the next second of every track and seals them.
+    ///
+    /// # Panics
+    ///
+    /// Never: its counts are below 2000.
     pub fn second(&mut self) -> Result<(), SampleError> {
         let s = self.seconds;
         let mut block = vec![0i16; LIVE_RATE_HZ as usize];
         for (k, (_, h)) in self.series.iter_mut().enumerate() {
             for (i, v) in block.iter_mut().enumerate() {
-                *v = ((s as usize * 7 + i * 13 + k * 101) % 2000) as i16 - 1000;
+                let x = (s * 7 + u64::try_from(i * 13 + k * 101).expect("small")) % 2000;
+                *v = i16::try_from(x).expect("below 2000") - 1000;
             }
             h.push_samples(&block)?;
             h.seal()?;
         }
         for e in 0..LIVE_EVENTS {
-            let t = Tick(s as i64 * 1_000_000_000 + e * (1_000_000_000 / LIVE_EVENTS));
+            let t = Tick(s.cast_signed() * 1_000_000_000 + e * (1_000_000_000 / LIVE_EVENTS));
             self.events.push(t, t, 0, b"tick")?;
         }
         self.events.seal()?;
@@ -380,6 +386,10 @@ impl LiveSeries {
     }
 
     /// The shared chain's folder, for a [ChainReader::open_dir] that follows it.
+    ///
+    /// # Panics
+    ///
+    /// Never: the run is written in a folder.
     pub fn chain_dir(&self) -> std::path::PathBuf {
         self.run.dir().expect("a folder").events()
     }

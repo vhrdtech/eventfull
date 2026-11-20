@@ -6,6 +6,7 @@
 //! chain, following it in place after each flush of a second more frames (`ChainReader::refresh` and each series
 //! lane's `SeriesTrack::refresh`), and laying out each series lane over the newest 10 s, 1200 points long.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -161,7 +162,7 @@ fn show(scratch: &str, producer: &ProducerOwned, minutes: i64) -> Result<(), Box
         let (layout_ms, layout_max) = time(|| {
             std::hint::black_box(layout(&chain, &track, &input).ok());
         });
-        line.push_str(&format!(", {label} track {track_ms:.2} + layout {layout_ms:.2}/{layout_max:.2} ms"));
+        write!(line, ", {label} track {track_ms:.2} + layout {layout_ms:.2}/{layout_max:.2} ms")?;
     }
     perf.close()?;
     println!("{line}");

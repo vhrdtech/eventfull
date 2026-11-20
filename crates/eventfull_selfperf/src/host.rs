@@ -45,14 +45,14 @@ pub struct SystemHost {
 
 impl SystemHost {
     /// The system, its resident set read through a file kept open.
-    pub fn new() -> SystemHost {
-        SystemHost { resident: Resident::new() }
+    pub fn new() -> Self {
+        Self { resident: Resident::new() }
     }
 }
 
 impl Default for SystemHost {
     fn default() -> Self {
-        SystemHost::new()
+        Self::new()
     }
 }
 
@@ -98,8 +98,8 @@ pub struct ManualHost {
 
 impl ManualHost {
     /// At tick `at`, still, resident set not told, no read times.
-    pub fn new(at: Tick) -> ManualHost {
-        ManualHost {
+    pub fn new(at: Tick) -> Self {
+        Self {
             now: AtomicI64::new(at.0),
             step: AtomicI64::new(0),
             resident: AtomicU64::new(u64::MAX),
@@ -128,6 +128,10 @@ impl ManualHost {
     }
 
     /// Adds `more` to the read times.
+    ///
+    /// # Panics
+    ///
+    /// When a thread panicked while holding the read times.
     pub fn add_read_times(&self, more: ReadTimes) {
         let mut r = self.reads.lock().expect("the read times lock is never held across a panic");
         r.read_ns += more.read_ns;

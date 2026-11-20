@@ -6,8 +6,10 @@ use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{DimensionOwned, Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-/// The frame track: milliseconds of the frame's UI pass, from the frame before's start, of the app's layout within
-/// the pass, and of the recorder's own time on the frame before, f32 at 10^-3 s a count. Frames a second are
+/// The frame track: milliseconds a frame takes.
+///
+/// Its channels: the frame's UI pass, from the frame before's start, the app's layout within
+/// the pass, and the recorder's own time on the frame before, f32 at 10^-3 s a count. Frames a second are
 /// 1000 / interval: no channel of their own.
 pub const FRAME: &str = "selfperf.frame";
 /// The frame track's channels.

@@ -131,8 +131,13 @@ fn tracks_appear_and_read_back() {
     assert_eq!(ingest.len(), points);
     assert_eq!(ingest[100], 1000.0, "16 items over 16 ms");
 
-    assert_eq!(track(&r, HITCH), eventfull_selfperf::tracks::hitch_id(), "the hitch track's id is known before it");
-    let hitches = hitches(&r);
+    assert_one_hitch(&r, base);
+}
+
+/// `r` holds one hitch: the long frame at `base` + 50 frames, naming its lane.
+fn assert_one_hitch(r: &ChainReader<PieceFiles>, base: i64) {
+    assert_eq!(track(r, HITCH), eventfull_selfperf::tracks::hitch_id(), "the hitch track's id is known before it");
+    let hitches = hitches(r);
     assert_eq!(hitches.len(), 1, "one frame over budget");
     let h = &hitches[0];
     assert_eq!((h.start, h.end, h.flags), (base + 50 * 16 * MS, base + 50 * 16 * MS + 40 * MS, HITCH_CPU));

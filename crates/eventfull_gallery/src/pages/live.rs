@@ -77,10 +77,10 @@ struct PerfLanes {
 
 impl PerfLanes {
     /// The run's chain at `run`, each of its tracks found by label.
-    fn open(run: &PerfRun) -> Result<PerfLanes, String> {
+    fn open(run: &PerfRun) -> Result<Self, String> {
         let chain = ChainReader::open_dir(&run.chain, ReadMode::Prefix).map_err(|e| e.to_string())?;
         let lanes = Self::lanes(&chain)?;
-        Ok(PerfLanes { chain, lanes })
+        Ok(Self { chain, lanes })
     }
 
     /// The lanes of the tracks `chain` holds; the hitch track's before its first hitch too.
@@ -138,7 +138,7 @@ struct LivePage {
 }
 
 impl LivePage {
-    fn new() -> LivePage {
+    fn new() -> Self {
         let clock = host::clock().map_err(|e| e.to_string());
         let live = clock.clone().and_then(|c| LiveEvents::new(c, "live.stream").map_err(|e| e.to_string()));
         // the window is placed at the first frame, while following
@@ -147,7 +147,7 @@ impl LivePage {
                 .and_then(|w| ViewState::new(c, w))
                 .map_err(|e| e.to_string())
         });
-        LivePage {
+        Self {
             live,
             view,
             ruler_style: RulerStyle::Compact,
@@ -333,30 +333,27 @@ fn perf_lane(
     let started = host.now();
     painter.rect_filled(head, 0.0, theme.colors.surface);
     painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, lane.label, theme.label_font(), theme.colors.ink);
-    let laid = match &lane.series {
-        Some((track, unit)) => {
-            let input = SeriesRowInput {
-                axis: &band.axis,
-                clock: &band.clock,
-                orientation: vo,
-                across_px: f64::from(across_px),
-                channels: Channels::Overlay,
-                unit,
-                cursor,
-            };
-            let r = eventfull_view::series::layout(&perf.chain, track, &input).map_err(|e| e.to_string())?;
-            let laid = host.now();
-            series::paint_value_axis(painter, head, vo, theme, &r);
-            series::paint(painter, body, vo, theme, &r);
-            laid
-        }
-        None => {
-            let reads = perf.chain.event_reads(lane.track).map_err(|e| e.to_string())?;
-            let r = event_lane(painter, theme, (&band.axis, &band.clock), body, vo, hitch_flags(), &reads).map_err(|e| e.to_string())?;
-            let laid = host.now();
-            events::paint(painter, body, vo, theme, &r);
-            laid
-        }
+    let laid = if let Some((track, unit)) = &lane.series {
+        let input = SeriesRowInput {
+            axis: &band.axis,
+            clock: &band.clock,
+            orientation: vo,
+            across_px: f64::from(across_px),
+            channels: Channels::Overlay,
+            unit,
+            cursor,
+        };
+        let r = eventfull_view::series::layout(&perf.chain, track, &input).map_err(|e| e.to_string())?;
+        let laid = host.now();
+        series::paint_value_axis(painter, head, vo, theme, &r);
+        series::paint(painter, body, vo, theme, &r);
+        laid
+    } else {
+        let reads = perf.chain.event_reads(lane.track).map_err(|e| e.to_string())?;
+        let r = event_lane(painter, theme, (&band.axis, &band.clock), body, vo, hitch_flags(), &reads).map_err(|e| e.to_string())?;
+        let laid = host.now();
+        events::paint(painter, body, vo, theme, &r);
+        laid
     };
     Ok((started, laid, host.now()))
 }

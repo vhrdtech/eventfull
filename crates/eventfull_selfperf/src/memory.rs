@@ -14,8 +14,8 @@ pub(crate) struct Resident {
 
 impl Resident {
     /// Opens `/proc/self/statm` where there is one.
-    pub(crate) fn new() -> Resident {
-        Resident {
+    pub(crate) fn new() -> Self {
+        Self {
             #[cfg(target_os = "linux")]
             statm: std::fs::File::open("/proc/self/statm").ok(),
         }
