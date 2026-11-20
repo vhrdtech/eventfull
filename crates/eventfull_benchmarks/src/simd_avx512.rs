@@ -113,7 +113,7 @@ fn unpack(src: Src<'_>, w: u32, width: Width, out: &mut [u32; N]) {
     assert!(w <= WIDTH_MAX, "width {w} over {WIDTH_MAX}");
     #[cfg(target_arch = "x86_64")]
     if has_avx512(src) {
-        use x86::*;
+        use x86::{unpack_h, unpack_v8, unpack_v16};
         let w0 = match width {
             Width::Run => 0,
             Width::Const => w,
@@ -141,7 +141,7 @@ fn decode(src: Src<'_>, w: u32, width: Width, base: i64, slope: i64, out: &mut [
     assert!(w <= WIDTH_MAX, "width {w} over {WIDTH_MAX}");
     #[cfg(target_arch = "x86_64")]
     if has_avx512(src) {
-        use x86::*;
+        use x86::{decode_h, decode_v8, decode_v16};
         let w0 = match width {
             Width::Run => 0,
             Width::Const => w,
@@ -167,7 +167,13 @@ fn decode(src: Src<'_>, w: u32, width: Width, base: i64, slope: i64, out: &mut [
 mod x86 {
     use super::{BLOCKS, HGroup, LANES16, N, V16Group, VGroup};
     use crate::simd::{HBYTES, LANES, VWORDS, mask32};
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m512i, _mm_cvtsi32_si128, _mm256_loadu_si256, _mm256_set1_epi32, _mm512_add_epi32, _mm512_add_epi64, _mm512_and_si512,
+        _mm512_castsi256_si512, _mm512_castsi512_si256, _mm512_cvtepu32_epi64, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
+        _mm512_loadu_si512, _mm512_mullo_epi32, _mm512_or_si512, _mm512_permutexvar_epi8, _mm512_set1_epi32, _mm512_set1_epi64,
+        _mm512_setr_epi32, _mm512_setr_epi64, _mm512_shrdv_epi32, _mm512_sll_epi32, _mm512_sllv_epi32, _mm512_srai_epi64, _mm512_srl_epi32,
+        _mm512_srli_epi32, _mm512_srlv_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
+    };
 
     // Every block reads whole registers at word k and k + 1 of its rows; the padding row keeps them in bounds.
     const _: () = assert!(VWORDS >= (N / LANES) * LANES + LANES, "8-lane group lacks its padding row");

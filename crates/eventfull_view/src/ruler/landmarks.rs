@@ -1,7 +1,10 @@
 //! What the ruler marks under its spine: the spine's data and selection, the selection's extent and edges, and
 //! numbered markers.
 
-use super::*;
+use super::{
+    Clock, Instant, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots, Spans,
+    SpineKind, SpineRun, TimeAxis, delta, gallop, in_window, wrap,
+};
 
 /// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
 /// Stretches that end within a point of the spine drawn so far are passed over: the spine is exact to a point.

@@ -93,7 +93,7 @@ fn unpack(src: &HGroup, w: u32, width: Width, out: &mut [u32; N]) {
     assert!(w <= WIDTH_MAX, "width {w} over {WIDTH_MAX}");
     #[cfg(target_arch = "x86_64")]
     if has_avx2() {
-        use x86::*;
+        use x86::{unpack_h_const, unpack_h_rt};
         // SAFETY: has_avx2 checked the feature the kernels enable.
         unsafe {
             match width {
@@ -118,7 +118,7 @@ fn decode(src: &HGroup, w: u32, width: Width, base: i64, slope: i64, out: &mut [
     assert!(w <= WIDTH_MAX, "width {w} over {WIDTH_MAX}");
     #[cfg(target_arch = "x86_64")]
     if has_avx2() {
-        use x86::*;
+        use x86::{decode_h_const, decode_h_rt};
         let line = (base, slope);
         // SAFETY: has_avx2 checked the feature the kernels enable.
         unsafe {
@@ -140,7 +140,11 @@ fn decode(src: &HGroup, w: u32, width: Width, base: i64, slope: i64, out: &mut [
 mod x86 {
     use super::{BLOCKS, HGroup, N, TABLES, WIDTH_ONE_SHUFFLE_MAX};
     use crate::simd::{HBYTES, mask32};
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cvtepu32_epi64, _mm256_extracti128_si256,
+        _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_or_si256, _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setr_epi64x,
+        _mm256_shuffle_epi8, _mm256_sllv_epi32, _mm256_srli_epi64, _mm256_srlv_epi32, _mm256_storeu_si256,
+    };
 
     // Block b loads 16 bytes at byte b w + w / 2, at most 15 * 32 + 16 = 496.
     const _: () = assert!(HBYTES >= (BLOCKS - 1) * 32 + 16 + 16, "horizontal group too short for the last block's load");

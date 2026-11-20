@@ -65,7 +65,9 @@ mod summary_kernel;
 mod timing;
 mod track;
 
-use codec::*;
+use codec::{
+    Codec, Delta128, DeltaVar, Dod128, DodVar, Durations, EliasFano, Fixed, For128, Lin64, Lin128, Lin256, LinC128, LinC256, Raw, end_sizes,
+};
 use data::{Rng, Workload};
 use std::hint::black_box;
 use std::path::Path;
