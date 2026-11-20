@@ -1201,9 +1201,9 @@ impl<P: PieceSources> ChainReader<P> {
         let d = self.directory_kept(track);
         let i = d.ending_after(c.first_item);
         if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
-            d.cell(i).advance(Verdict::Failed)
+            d.cell(i).advance(Verdict::Failed);
         } else {
-            d.verdicts().cell(c.first_item).advance(Verdict::Failed)
+            d.verdicts().cell(c.first_item).advance(Verdict::Failed);
         }
     }
 

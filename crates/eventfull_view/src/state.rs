@@ -397,7 +397,7 @@ impl ViewState {
             && let Some(l) = &self.link
         {
             if let Some(w) = l.ctx.get().1.window {
-                self.take_window(w)
+                self.take_window(w);
             } else {
                 let w = self.window;
                 self.push(|s| s.window = Some(w));

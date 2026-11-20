@@ -1187,9 +1187,9 @@ impl<'a> EventReads<'a> {
                     flags: self.open.flags.get(lo..hi).unwrap_or(&[]),
                 };
                 if back {
-                    it.back = batch.first
+                    it.back = batch.first;
                 } else {
-                    it.front = batch.first + batch.starts.len() as u64
+                    it.front = batch.first + batch.starts.len() as u64;
                 }
                 if f(&batch).is_break() {
                     break;
@@ -1207,9 +1207,9 @@ impl<'a> EventReads<'a> {
                 flags: b.flags.get(lo..hi).unwrap_or(&[]),
             };
             if back {
-                it.back = batch.first
+                it.back = batch.first;
             } else {
-                it.front = batch.first + batch.starts.len() as u64
+                it.front = batch.first + batch.starts.len() as u64;
             }
             if f(&batch).is_break() {
                 break;

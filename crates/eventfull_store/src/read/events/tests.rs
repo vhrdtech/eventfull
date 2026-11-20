@@ -1299,9 +1299,9 @@ mod damage_rule {
                         let want = segments(clean, r, *w).expect("clean");
                         let near = chunks_of(reads, &super::leaf_blocks(r)).any(|ci| bad(hurt, ci, mode));
                         if reads.checks == ChunkChecks::Strict && near {
-                            assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}")
+                            assert!(refines(&got, &want), "segments {r:?} at {w}: {got:?} refine {want:?}");
                         } else {
-                            assert_eq!(got, want, "segments {r:?} at {w}")
+                            assert_eq!(got, want, "segments {r:?} at {w}");
                         }
                     }
                     // a lower bound past the range may meet a bad chunk first: any chunk known damaged

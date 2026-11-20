@@ -886,7 +886,7 @@ impl Inner {
         };
         for id in unknown {
             if let Some(r) = self.record_of(id) {
-                self.learn_record(id, &r)
+                self.learn_record(id, &r);
             } else {
                 self.lock_index().learn_id(id);
                 continue;

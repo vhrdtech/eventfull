@@ -316,9 +316,9 @@ fn scanned(reads: &EventReads<'_>, ordinals: core::ops::Range<u64>, back: bool) 
                 flags: bt.flags[j],
             });
             if back {
-                drop(got.splice(0..0, batch))
+                drop(got.splice(0..0, batch));
             } else {
-                got.extend(batch)
+                got.extend(batch);
             }
             core::ops::ControlFlow::Continue(())
         })
