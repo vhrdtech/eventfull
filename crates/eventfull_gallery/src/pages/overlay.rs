@@ -320,7 +320,9 @@ fn show_panel(
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let (lane, strip) = overlay::readout_strip(band.body, vo, theme);
     let (lane, under) = overlay::split_lane(lane, vo, theme, settings);
+    let (head, head_under) = overlay::split_lane(band.head, vo, theme, settings);
     band.body = lane;
+    band.head = head;
     let across_px = f64::from(match vo {
         eventfull_view::Orientation::Horizontal => lane.height(),
         eventfull_view::Orientation::Vertical => lane.width(),
@@ -333,6 +335,7 @@ fn show_panel(
     if let Ok(o) = &ov {
         overlay::paint(painter, band.body, vo, theme, o);
         overlay::paint_lane(painter, under, vo, theme, settings, &o.lane);
+        overlay::paint_lane_head(painter, head_under, vo, theme, settings, &o.lane);
         overlay::paint_readout(painter, strip, theme, o);
         hover_readout(ui, (band.body, strip), vo, o, panel.name.as_str());
         if !o.lane.is_empty() {

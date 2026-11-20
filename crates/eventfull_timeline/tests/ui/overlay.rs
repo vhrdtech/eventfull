@@ -1,7 +1,7 @@
 //! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
 //! and both orientations: chunk lines, the level strip, the stretch strip and the one-line readout strip beside the
 //! lane, no text over the lane's data; in the layout and memory styles (TL-76) the bands under the lane: pieces, chunks,
-//! the summary levels, the memory total. The layout
+//! the summary levels, the memory total, with their names and scales in the lane's head and a legend. The layout
 //! pins no time: the boards pass no measured time, so they are the same on every run. The texts are pinned by
 //! eventfull_view's tests; these show the looks.
 
@@ -23,7 +23,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 /// The header cell, along a horizontal row and above a vertical one.
 const HEAD_H_PX: f32 = 120.0;
-const HEAD_V_PX: f32 = 30.0;
+const HEAD_V_PX: f32 = 90.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
@@ -99,6 +99,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
     };
     let (body, strip) = overlay::readout_strip(body, o, theme);
     let (body, under) = overlay::split_lane(body, o, theme, on(style));
+    let (head, head_under) = overlay::split_lane(head, o, theme, on(style));
     let (len, across) = match o {
         Orientation::Horizontal => (f64::from(body.width()), f64::from(body.height())),
         Orientation::Vertical => (f64::from(body.height()), f64::from(body.width())),
@@ -110,6 +111,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
     let lane = |ov: &RowOverlay| {
         overlay::paint(p, body, o, theme, ov);
         overlay::paint_lane(p, under, o, theme, on(style), &ov.lane);
+        overlay::paint_lane_head(p, head_under, o, theme, on(style), &ov.lane);
         overlay::paint_readout(p, strip, theme, ov);
     };
     match shown {

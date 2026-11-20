@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Debug overlay styles facts, layout and memory laid out: chunk, piece and pyramid bands, memory total (TL-76).
 - Command `view.debug_overlay_style`; `RowCost::stamp`, `EventRow::read`, `SeriesTrack::tick_of` (TL-76).
 - Debug overlay bands painted under the lane, both orientations, with a hover readout per box (TL-76).
+- `overlay::paint_lane_head`: band names and scales in the lane's head; a legend in the readout strip (TL-76).
 - Theme colour `held` and sizes `overlay_*_px` for the overlay's bands (TL-76).
 - Gallery Debug overlay page: style and part switches, the bands under each lane (TL-76).
 

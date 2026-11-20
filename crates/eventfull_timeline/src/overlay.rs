@@ -11,11 +11,12 @@
 //! summary levels and the memory total, each from the theme's sizes, every box on whole points. [lane_hover] gives the
 //! readout of the box under the pointer.
 
-use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::events::group_digits;
 use eventfull_view::overlay::{
     Answered, BandKind, ChunkBand, LaneBands, LineKind, MemoryArea, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle, Residency,
-    RowOverlay, StretchKind,
+    RowOverlay, StretchKind, bytes,
 };
 
 use crate::frame::Frame;
@@ -123,8 +124,45 @@ pub fn paint_readout(painter: &Painter, strip: Rect, theme: &Theme, overlay: &Ro
     let c = &theme.colors;
     let painter = painter.with_clip_rect(strip.intersect(painter.clip_rect()));
     painter.rect_filled(strip, CornerRadius::ZERO, c.surface);
-    let at = strip.left_center() + vec2(PAD_PX, 0.0);
+    let mut at = strip.left_center() + vec2(PAD_PX, 0.0);
+    if !overlay.lane.is_empty() {
+        at.x = legend(&painter, at, theme) + 2.0 * PAD_PX;
+    }
     painter.text(at, Align2::LEFT_CENTER, overlay.texts.join("  |  "), theme.caption_font(), c.ink2);
+}
+
+/// The legend of the bands under the lane from `at`, centred on its height: a swatch and a name per chunk state,
+/// then the marks of a box standing for several and of one read this frame. Returns where it ends.
+fn legend(painter: &Painter, at: Pos2, theme: &Theme) -> f32 {
+    let c = &theme.colors;
+    let px = 8.0;
+    let mut x = at.x;
+    let swatch = |x: f32| Rect::from_min_size(pos2(x, at.y - px / 2.0).round(), vec2(px, px));
+    let name = |x: f32, t: &str| painter.text(pos2(x, at.y), Align2::LEFT_CENTER, t, theme.tick_font(), c.ink3).right() + 2.0 * PAD_PX;
+    for (t, r) in [
+        ("RAM", Residency::Ram),
+        ("disk", Residency::Disk),
+        ("unread", Residency::Unread),
+        ("bad", Residency::Damaged),
+    ] {
+        let s = swatch(x);
+        match r {
+            Residency::Unread => {
+                painter.rect_stroke(s, CornerRadius::ZERO, Stroke::new(theme.sizes.hairline_px, state_colour(c, r)), StrokeKind::Inside)
+            }
+            _ => painter.rect_filled(s, CornerRadius::ZERO, state_colour(c, r)),
+        };
+        x = name(x + px + 2.0, t);
+    }
+    let s = swatch(x);
+    painter.rect_filled(s, CornerRadius::ZERO, c.held);
+    let f = Frame { rect: s, o: Orientation::Horizontal, k: 1.0 };
+    merge_mark(painter, &f, (0.0, f64::from(px)), px / 2.0, c.surface);
+    x = name(x + px + 2.0, "merged");
+    let s = swatch(x);
+    painter.rect_stroke(s, CornerRadius::ZERO, Stroke::new(theme.sizes.hairline_px, c.ink4), StrokeKind::Inside);
+    painter.rect_filled(Rect::from_min_size(s.min, vec2(px, 2.0)), CornerRadius::ZERO, c.ink);
+    name(x + px + 2.0, "read now")
 }
 
 /// Where each band lies across the bands under a lane, from their near edge, and their thickness in all.
@@ -345,6 +383,76 @@ fn paint_memory(painter: &Painter, f: &Frame, theme: &Theme, slot: (f32, f32), m
         let px = ((*total as f32 / m.scale.max(1) as f32) * h).round().clamp(1.0, h);
         painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1), CornerRadius::ZERO, held.gamma_multiply(MEMORY_ALPHA));
         painter.rect_filled(f.rect(*a, next, slot.1 - px, slot.1 - px + 1.0), CornerRadius::ZERO, held);
+    }
+}
+
+/// Paints the names and scales of `bands` in `head`, the lane head's cell beside the bands that [split_lane] cuts
+/// from the head as from the body: the chunk band's count and full scale with a legend of its states, each level's
+/// name, the level that answered in the warning colour, and the memory total's scale. A text is drawn where it
+/// fits, along the head with time across, rotated with time down.
+pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, settings: OverlaySettings, bands: &LaneBands) {
+    let painter = painter.with_clip_rect(head.intersect(painter.clip_rect()));
+    let c = &theme.colors;
+    let sl = slots(theme, settings);
+    painter.rect_filled(head, CornerRadius::ZERO, c.surface);
+    let cell = HeadCell { painter: &painter, head, o, theme };
+    if let (Some(slot), false) = (sl.pieces, bands.pieces.is_empty()) {
+        cell.text(slot, 0.0, "pieces", c.ink3);
+    }
+    if let (Some(slot), Some(band)) = (sl.chunks, &bands.chunks) {
+        let mid = (slot.0 + slot.1) / 2.0;
+        cell.text((slot.0, mid), 0.0, &format!("chunks {}", group_digits(band.total as u64)), c.ink2);
+        cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(band.scale)), c.ink3);
+    }
+    if let Some(slot) = sl.pyramid {
+        for (l, lane) in bands.pyramid.iter().zip(level_lanes(slot, &lane_weights(bands))) {
+            let ink = if l.answers() { c.warn } else { c.ink2 };
+            cell.text(lane, 0.0, &l.short(), ink);
+        }
+    }
+    if let (Some(slot), Some(m)) = (sl.memory, &bands.memory) {
+        let mid = (slot.0 + slot.1) / 2.0;
+        cell.text((slot.0, mid), 0.0, &format!("memory {}", bytes(m.total)), c.ink2);
+        cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(m.scale)), c.ink3);
+    }
+}
+
+/// The head cell texts are drawn in.
+struct HeadCell<'p> {
+    painter: &'p Painter,
+    head: Rect,
+    o: Orientation,
+    theme: &'p Theme,
+}
+
+impl HeadCell<'_> {
+    /// `text` in `slot` across the bands, from `from` points along the head; returns where it ends along it, or
+    /// `from` when it does not fit and is not drawn.
+    fn text(&self, slot: (f32, f32), from: f32, text: &str, ink: Color32) -> f32 {
+        let g = self.painter.layout_no_wrap(text.to_owned(), self.theme.tick_font(), ink);
+        let (len, across) = (g.size().x, g.size().y);
+        let room = match self.o {
+            Orientation::Horizontal => self.head.width(),
+            Orientation::Vertical => self.head.height(),
+        };
+        // a name may reach a little past a narrow lane: the head holds no data
+        if across > slot.1 - slot.0 + 4.0 || from + len + 2.0 * PAD_PX > room {
+            return from;
+        }
+        let mid = (slot.0 + slot.1 - across) / 2.0;
+        match self.o {
+            Orientation::Horizontal => {
+                let at = Pos2::new(self.head.left() + from + PAD_PX, self.head.top() + mid).round();
+                self.painter.galley(at, g, ink);
+            }
+            Orientation::Vertical => {
+                // read from the bottom up, along the head's height
+                let at = Pos2::new(self.head.left() + mid, self.head.bottom() - from - PAD_PX).round();
+                let shape = egui::epaint::TextShape::new(at, g, ink).with_angle(-std::f32::consts::FRAC_PI_2);
+                self.painter.add(shape);
+            }
+        }
+        from + len + 2.0 * PAD_PX
     }
 }
 
