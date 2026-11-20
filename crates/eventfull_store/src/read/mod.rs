@@ -1731,7 +1731,7 @@ impl RunReader {
         let present = |c: &ChainRef| match c {
             ChainRef::Events => !events.pieces().is_empty(),
             ChainRef::Series(id) => series.contains_key(id),
-            _ => true,
+            ChainRef::Unknown(_) => true,
         };
         let missing = manifest.keys().filter(|c| !present(c) && !failed.iter().any(|(f, _)| f == *c)).copied().collect();
         Ok(Self { events, series, manifest, missing, failed })
