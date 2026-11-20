@@ -364,7 +364,9 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
 }
 
 /// The ruler's head cell, drawn alone: the clock, the prefix every wall label leaves out and what offsets count from;
-/// no style switch, which only [show_head] draws, as it takes the clicks. The texts it cut, for [cut::show].
+/// no style switch, which only [show_head] draws, as it takes the clicks.
+///
+/// The texts it cut, for [cut::show].
 pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str) -> Vec<Cut> {
     head_cell(painter, head, theme, ruler, clock, false).0
 }
@@ -386,13 +388,13 @@ struct HeadPlan {
 impl HeadPlan {
     /// The plan of a head `width` wide for `clock` in `theme`, already sized to the ruler; `switch` where it draws
     /// the switch.
-    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: bool) -> HeadPlan {
+    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: bool) -> Self {
         let room = width - 2.0 * HEAD_PAD_PX;
         let name = text_size(painter, clock, theme.tick_bold_font()).x;
         let beside = room - switch_len(k) - 4.0;
         let at_foot = switch && (width < SWITCH_FOOT_BELOW_PX || name > beside);
         let name_room = if at_foot || !switch { room } else { beside };
-        HeadPlan { k, room, at_foot, name_room }
+        Self { k, room, at_foot, name_room }
     }
 
     fn u(&self, x: f32) -> f32 {
@@ -437,10 +439,13 @@ fn longest_prefix(painter: &Painter, theme: &Theme, ruler: &RulerLayout) -> Stri
     }
 }
 
-/// The head cell's least extent along the ruler's axis in which its clock's name and the longest prefix its labels
-/// can leave out ([RulerLayout::prefix_full] past the characters every label keeps) show whole, with the style
-/// switch: its width with time across; its height, for a head `across` points wide, with time down. A text wider
-/// than a head of time down, whose width is the ruler's, is cut and shows in full on hover.
+/// The head cell's least extent along the ruler's axis.
+///
+/// In it the clock's name and the longest prefix its labels can leave out ([RulerLayout::prefix_full] past the
+/// characters every label keeps) show whole, with the style switch: its width with time across; its height, for a
+/// head `across` points wide, with time down.
+///
+/// A text wider than a head of time down, whose width is the ruler's, is cut and shows in full on hover.
 ///
 /// It does not change as the view pans or zooms. `theme` is the design's, as for [show_head].
 pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &str, across: f32) -> f32 {

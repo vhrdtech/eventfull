@@ -151,7 +151,7 @@ enum Band {
 
 impl Band {
     /// The way for a stroke `width` points wide, by `painter`'s scale and egui's tessellation options.
-    fn of(painter: &Painter, width: f32) -> Band {
+    fn of(painter: &Painter, width: f32) -> Self {
         let ppp = painter.pixels_per_point();
         let (feathered, size_px, rounds) = painter
             .ctx()
@@ -159,13 +159,13 @@ impl Band {
         let feathering = size_px / ppp;
         if !(feathered && rounds) || width <= THIN_SHARE * feathering {
             let pulled_in = if feathered { feathering } else { 0.0 };
-            return Band::Segments { rounds: rounds.then_some(pulled_in) };
+            return Self::Segments { rounds: rounds.then_some(pulled_in) };
         }
         let width_px = width * ppp;
         if size_px == 1.0 && width_px >= 1.0 && (width_px - width_px.round()).abs() < WHOLE_PX_EPSILON {
-            Band::Quads
+            Self::Quads
         } else {
-            Band::Strips { feathering }
+            Self::Strips { feathering }
         }
     }
 }
@@ -484,6 +484,7 @@ fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Al
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built")]
 mod tests {
     use egui::epaint::{ClippedPrimitive, Primitive};
     use eventfull_view::series::{Column, Round, ValueRange};

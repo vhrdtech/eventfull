@@ -92,7 +92,7 @@ const fn rgba(c: u32) -> Color32 {
 
 impl Colors {
     /// The light values.
-    pub const LIGHT: Colors = Colors {
+    pub const LIGHT: Self = Self {
         bg: rgb(0xffffff),
         surface: rgb(0xf6f6f6),
         stripe: rgb(0xfafafa),
@@ -131,7 +131,7 @@ impl Colors {
     };
 
     /// The dark values.
-    pub const DARK: Colors = Colors {
+    pub const DARK: Self = Self {
         bg: rgb(0x0f0f10),
         surface: rgb(0x161617),
         stripe: rgb(0x131314),
@@ -269,7 +269,7 @@ pub struct Sizes {
 
 impl Sizes {
     /// The sizes of the design.
-    pub const DEFAULT: Sizes = Sizes {
+    pub const DEFAULT: Self = Self {
         toolbar_px: 36.0,
         overview_px: 28.0,
         marker_lane_px: (20.0, 24.0),
@@ -298,8 +298,8 @@ impl Sizes {
 }
 
 impl Default for Sizes {
-    fn default() -> Sizes {
-        Sizes::DEFAULT
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -316,24 +316,24 @@ pub struct Theme {
 
 impl Theme {
     /// The light theme.
-    pub const LIGHT: Theme = Theme { mode: Mode::Light, colors: Colors::LIGHT, sizes: Sizes::DEFAULT };
+    pub const LIGHT: Self = Self { mode: Mode::Light, colors: Colors::LIGHT, sizes: Sizes::DEFAULT };
 
     /// The dark theme.
-    pub const DARK: Theme = Theme { mode: Mode::Dark, colors: Colors::DARK, sizes: Sizes::DEFAULT };
+    pub const DARK: Self = Self { mode: Mode::Dark, colors: Colors::DARK, sizes: Sizes::DEFAULT };
 
     /// The theme of `mode`.
-    pub fn of(mode: Mode) -> Theme {
+    pub fn of(mode: Mode) -> Self {
         match mode {
-            Mode::Light => Theme::LIGHT,
-            Mode::Dark => Theme::DARK,
+            Mode::Light => Self::LIGHT,
+            Mode::Dark => Self::DARK,
         }
     }
 
     /// The theme matching egui's, so the timeline follows the host's light or dark switch.
-    pub fn for_egui(theme: egui::Theme) -> Theme {
+    pub fn for_egui(theme: egui::Theme) -> Self {
         match theme {
-            egui::Theme::Light => Theme::LIGHT,
-            egui::Theme::Dark => Theme::DARK,
+            egui::Theme::Light => Self::LIGHT,
+            egui::Theme::Dark => Self::DARK,
         }
     }
 
@@ -350,7 +350,7 @@ impl Theme {
     /// The theme a ruler of size `factor` draws with ([RulerSize](eventfull_view::ruler::RulerSize), S30): its text
     /// (tick, label and UI sizes), ruler and comb thickness grow by it, thicknesses rounded to whole points; colours
     /// and lines stay.
-    pub fn ruler_sized(&self, factor: f64) -> Theme {
+    pub fn ruler_sized(&self, factor: f64) -> Self {
         let k = factor as f32;
         let thick = |t: RulerThickness| RulerThickness {
             instrument_px: (t.instrument_px * k).round(),

@@ -21,3 +21,6 @@ egui_kittest = { workspace = true }
 egui-wgpu = { workspace = true }
 eventfull_time = { workspace = true }
 exact_units = { workspace = true }
+
+[lints]
+workspace = true

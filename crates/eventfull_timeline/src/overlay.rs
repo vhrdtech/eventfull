@@ -90,9 +90,10 @@ pub fn readout_px(theme: &Theme) -> f32 {
     (theme.sizes.text_caption_px + 2.0 * PAD_PX).round()
 }
 
-/// The row's data cell and the readout strip of `body`: with time across, the strip is the body's last [readout_px]
-/// across, the data cell the rest; with time down, the data cell is the body and the strip lies past its end, where the
-/// host leaves room.
+/// The row's data cell and the readout strip of `body`.
+///
+/// With time across, the strip is the body's last [readout_px] across, the data cell the rest; with time down, the data
+/// cell is the body and the strip lies past its end, where the host leaves room.
 pub fn readout_strip(body: Rect, o: Orientation, theme: &Theme) -> (Rect, Rect) {
     let px = readout_px(theme);
     match o {

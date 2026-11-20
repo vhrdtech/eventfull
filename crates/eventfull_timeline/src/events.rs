@@ -312,8 +312,7 @@ fn hatch(painter: &Painter, shown: Rect, anchor: Pos2, slant: Slant, colour: Col
 fn cut_band(pts: &[Pos2], k: f32, lo: f32, hi: f32) -> Vec<Pos2> {
     let keep = |pts: &[Pos2], side: &dyn Fn(Pos2) -> f32| {
         let mut out = Vec::with_capacity(pts.len() + 2);
-        for (i, &a) in pts.iter().enumerate() {
-            let b = pts[(i + 1) % pts.len()];
+        for (&a, &b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
             let (sa, sb) = (side(a), side(b));
             if sa >= 0.0 {
                 out.push(a);
@@ -352,6 +351,7 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> 
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built")]
 mod tests {
     use eventfull_time::Tick;
     use eventfull_view::events::{Glyph, Mark, Severity};
