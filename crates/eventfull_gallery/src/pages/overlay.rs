@@ -349,6 +349,7 @@ fn events_row(
     let cost = RowCost {
         layout_us: Some(since_us(t0)),
         reads: Some(reads.counters().since(&before)),
+        stamp: None,
     };
     cut::show(ui, &events::paint(painter, band.body, vo, theme, &row));
     Ok(eventfull_view::overlay::events(reads, &row, (&band.axis, &band.clock), settings, cost))
@@ -372,9 +373,10 @@ fn series_row(
         unit: "A",
         cursor: None,
     };
+    let stamp = run.chain().series_reads(track.track()).map_err(|e| e.to_string())?.stamp();
     let t0 = Instant::now();
     let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
-    let cost = RowCost { layout_us: Some(since_us(t0)), reads: None };
+    let cost = RowCost { layout_us: Some(since_us(t0)), reads: None, stamp: Some(stamp) };
     series::paint_value_axis(painter, band.head, vo, theme, &row);
     series::paint(painter, band.body, vo, theme, &row);
     eventfull_view::overlay::series(run.chain(), track, &row, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())

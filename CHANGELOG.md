@@ -15,11 +15,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Explain gives each chunk's bytes in memory and every summary level's blocks, held or not, read stamps (CORE-96).
+- Debug overlay styles facts, layout and memory laid out: chunk, piece and pyramid bands, memory total (TL-76).
+- Command `view.debug_overlay_style`; `RowCost::stamp`, `EventRow::read`, `SeriesTrack::tick_of` (TL-76).
 
 ### Changed
 
 - **Breaking:** `ChunksExplain::summary_blocks` and `SummaryBlocks` replaced by `levels` (`LevelBlocks`, `Rung`, `BlockFacts`) (CORE-96).
 - **Breaking:** `ChunkFacts` gains `held_bytes` and `sums_bytes` (CORE-96).
+- **Breaking:** `OverlaySettings`, `RowCost`, `EventRow`, `RowOverlay` and `OverlayInput` gain fields (TL-76).
+- **Breaking:** `CommandArg` and `ArgKind` gain `OverlayStyle` (TL-76).
 
 ### Fixed
 

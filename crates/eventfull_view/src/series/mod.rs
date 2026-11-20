@@ -228,6 +228,13 @@ impl SeriesTrack {
         }
     }
 
+    /// The tick of sample `i`, from the stretch holding it; None for a sample no stretch holds or past i64.
+    pub fn tick_of(&self, i: u64) -> Option<i64> {
+        let ss = self.timeline.stretches();
+        let s = ss.get(ss.partition_point(|s| s.end_item <= i))?;
+        (s.first_item <= i).then(|| read::tick(s, self.timeline.period(), i)).flatten()
+    }
+
     /// Where in [Self::levels] the highest summary level is whose nodes hold at most `samples` samples.
     fn level_for(&self, samples: f64) -> Option<usize> {
         #[expect(clippy::cast_precision_loss, reason = "node sizes against a drawn scale")]

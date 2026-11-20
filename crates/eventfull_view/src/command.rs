@@ -6,6 +6,7 @@ use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::layout::{GroupKeyOwned, LayoutOwned};
+use crate::overlay::OverlayStyle;
 use crate::rows::TrackInfo;
 use crate::state::{Selection, ViewState};
 use crate::window::WindowError;
@@ -23,6 +24,8 @@ pub enum ArgKind {
     Bool,
     /// A group key.
     Group,
+    /// A debug overlay style.
+    OverlayStyle,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -38,6 +41,8 @@ pub enum CommandArg {
     Bool(bool),
     /// A group key.
     Group(GroupKeyOwned),
+    /// A debug overlay style.
+    OverlayStyle(OverlayStyle),
 }
 
 /// A command as a palette lists it.
@@ -143,6 +148,8 @@ commands! {
     Unfold(Group: GroupKeyOwned, "group") => "rows.unfold", "Unfold group";
     /// Draws the debug overlay over the rows, or stops (TL-68): its parts as the layout keeps them.
     DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay";
+    /// Sets the debug overlay's style (TL-76): facts, layout or memory; its parts as the layout keeps them.
+    DebugOverlayStyle(OverlayStyle: OverlayStyle, "style") => "view.debug_overlay_style", "Debug overlay style";
 }
 
 /// Which way to step.
@@ -256,6 +263,7 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
         Command::HideRow(t) => layout.row_mut(*t).hidden = true,
         Command::ShowRow(t) => layout.row_mut(*t).hidden = false,
         Command::DebugOverlay(on) => layout.overlay.on = *on,
+        Command::DebugOverlayStyle(s) => layout.overlay.style = *s,
         Command::Fold(g) => {
             layout.set_collapsed(g, true);
         }

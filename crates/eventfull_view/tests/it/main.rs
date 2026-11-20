@@ -10,6 +10,7 @@ mod follow;
 mod intents;
 mod layout;
 mod overlay;
+mod overlay_styles;
 mod rows;
 mod ruler;
 mod series;

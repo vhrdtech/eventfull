@@ -77,6 +77,7 @@ fn ids_are_unique_and_parse_back() {
         Command::Fold(GroupKeyOwned::User { name: "g".into() }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
+        Command::DebugOverlayStyle(eventfull_view::overlay::OverlayStyle::Layout),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -158,4 +159,29 @@ fn the_debug_overlay_is_a_layout_setting() {
     assert!(layout.overlay.on && !layout.overlay.timings && layout.overlay.damage);
     apply(&Command::DebugOverlay(false), &mut v, &mut layout, &env).expect("turns off");
     assert!(!layout.overlay.on && !layout.overlay.timings);
+}
+
+/// The debug overlay's style is the layout's setting too (TL-76): facts by default, the command sets it by its typed
+/// argument, keeps the parts as set, and it survives a save.
+#[test]
+fn the_debug_overlay_style_is_a_layout_setting() {
+    use eventfull_view::overlay::OverlayStyle;
+    use shrink_wrap::prelude::*;
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    assert_eq!(layout.overlay.style, OverlayStyle::Facts);
+    layout.overlay.pyramid = false;
+    let cmd = Command::from_id("view.debug_overlay_style", vec![CommandArg::OverlayStyle(OverlayStyle::Memory)]).expect("a command");
+    assert_eq!(cmd.args(), [CommandArg::OverlayStyle(OverlayStyle::Memory)]);
+    apply(&cmd, &mut v, &mut layout, &env).expect("sets the style");
+    assert_eq!(layout.overlay.style, OverlayStyle::Memory);
+    assert!(!layout.overlay.pyramid && layout.overlay.memory, "the parts stay as set");
+    assert_eq!(
+        Command::from_id("view.debug_overlay_style", vec![CommandArg::Bool(true)]),
+        Err(CommandError::Arguments { id: "view.debug_overlay_style" })
+    );
+    let bytes = layout.to_ww_bytes_owned().expect("saves");
+    let back = LayoutOwned::from_ww_bytes_owned(&bytes).expect("loads");
+    assert_eq!(back.overlay, layout.overlay);
 }

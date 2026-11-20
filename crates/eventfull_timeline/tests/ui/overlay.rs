@@ -94,7 +94,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
     p.rect_filled(head, 0.0, theme.colors.surface);
     let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
     // no time measured: the boards are the same on every run
-    let cost = |reads| RowCost { layout_us: None, reads };
+    let cost = |reads, stamp| RowCost { layout_us: None, reads, stamp };
     match shown {
         Shown::Events(k) => {
             name("can0");
@@ -120,7 +120,7 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             };
             let before = reads.counters();
             let row = eventfull_view::events::layout(&reads, &input).expect("a row");
-            let c = cost(Some(reads.counters().since(&before)));
+            let c = cost(Some(reads.counters().since(&before)), None);
             events::paint(p, body, o, theme, &row);
             let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(), c);
             overlay::paint(p, body, o, theme, &ov);
@@ -142,7 +142,8 @@ fn panel(p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, shown: 
             };
             let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
             series::paint(p, body, o, theme, &row);
-            let ov = eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(), cost(None)).expect("an overlay");
+            let ov =
+                eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(), cost(None, None)).expect("an overlay");
             overlay::paint(p, body, o, theme, &ov);
             overlay::paint_readout(p, strip, theme, &ov);
             ov

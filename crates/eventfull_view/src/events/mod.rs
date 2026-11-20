@@ -455,6 +455,42 @@ pub struct EventRow {
     pub cells: Vec<CellMark>,
     /// Segments read by the level that answered them ([Answered::of_segment]), finest first, each level once.
     pub answered: Vec<(Answered, usize)>,
+    /// The segments read, neighbours answered from one level by blocks of one size joined, in order: what the debug
+    /// overlay marks as read this frame (TL-76). Empty unless the input asks to explain.
+    pub read: Vec<ReadSpan>,
+}
+
+/// Neighbouring segments a lane read, answered from one level by blocks of one size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadSpan {
+    /// The level that answered them.
+    pub answered: Answered,
+    /// Items of the block each stands for: the smallest power of two holding its ordinals.
+    pub block: u64,
+    /// Their ordinals.
+    pub ordinals: Range<u64>,
+    /// Where the first starts along the axis.
+    pub along0: f64,
+    /// Where the latest end is along the axis.
+    pub along1: f64,
+}
+
+/// The segments `leaves` as read spans.
+fn read_spans(leaves: &[eventfull_store::Segment], along: &dyn Fn(i64) -> f64) -> Vec<ReadSpan> {
+    let mut out: Vec<ReadSpan> = Vec::new();
+    for s in leaves {
+        let (answered, ordinals) = (Answered::of_segment(s), s.ordinals());
+        let block = (ordinals.end - ordinals.start).max(1).next_power_of_two();
+        let (a, z) = (along(s.start()), along(s.end().max(s.start())));
+        match out.last_mut() {
+            Some(r) if r.answered == answered && r.block == block && r.ordinals.end == ordinals.start => {
+                r.ordinals.end = ordinals.end;
+                r.along1 = r.along1.max(z);
+            }
+            _ => out.push(ReadSpan { answered, block, ordinals, along0: a, along1: z }),
+        }
+    }
+    out
 }
 
 /// A cell of the row ([CELL_PX]): where its items start along the axis, past the row's edges too, and the finest level
@@ -618,6 +654,10 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
     } else {
         (Vec::new(), Vec::new())
     };
+    let read_spans = match input.explain {
+        true => read_spans(&leaves, &along),
+        false => Vec::new(),
+    };
     let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
     let mut marks = Vec::with_capacity(normal.len() + errors.len());
     for m in normal.iter().chain(&errors) {
@@ -658,6 +698,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
         cells: cell_marks,
         answered,
         dropped: None,
+        read: read_spans,
     })
 }
 

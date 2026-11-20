@@ -42,7 +42,11 @@ fn ticks(run: &EventsRun, a: &TimeAxis) -> TickSpan {
 fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventRow, RowOverlay, ReadCounters) {
     let before = reads.counters();
     let r = row(reads, run, a, &can(), settings.on);
-    let cost = RowCost { layout_us: None, reads: Some(reads.counters().since(&before)) };
+    let cost = RowCost {
+        layout_us: None,
+        reads: Some(reads.counters().since(&before)),
+        stamp: None,
+    };
     let o = if settings.on {
         let explain = reads.explain(ticks(run, a));
         overlay::layout(&OverlayInput {
@@ -52,6 +56,7 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
             explain: &explain,
             row: RowFacts::Events(&r),
             cost,
+            sample_tick: None,
         })
     } else {
         RowOverlay::default()
@@ -73,7 +78,12 @@ fn the_overlay_changes_no_read_count_of_the_row() {
         // off, the row builds nothing for the overlay; on, its cells and levels, and nothing else differs
         assert!(r0.cells.is_empty() && r0.answered.is_empty(), "{start}: off builds no cells");
         assert!(!r1.cells.is_empty() && !r1.answered.is_empty(), "{start}: on builds cells");
-        let bare = EventRow { cells: Vec::new(), answered: Vec::new(), ..r1.clone() };
+        let bare = EventRow {
+            cells: Vec::new(),
+            answered: Vec::new(),
+            read: Vec::new(),
+            ..r1.clone()
+        };
         assert_eq!(r0, bare, "the overlay changes nothing drawn");
         assert_eq!(cold_off.pieces, cold_on.pieces, "{start}: {cold_off:?} {cold_on:?}");
         assert_eq!((cold_off.parses, cold_off.bytes_read), (cold_on.parses, cold_on.bytes_read), "{start}");
@@ -116,6 +126,7 @@ fn the_overlay_says_what_answered_the_row() {
         levels: false,
         timings: true,
         damage: false,
+        ..OverlaySettings::default()
     };
     let (_, t, _) = frame(&reads, run, &a, only);
     assert_eq!((t.lines.len(), t.bands.len(), t.texts.len()), (0, 0, 1), "{t:?}");

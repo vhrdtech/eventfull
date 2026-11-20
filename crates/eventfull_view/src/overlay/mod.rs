@@ -25,17 +25,58 @@ use crate::digits::group_digits;
 use crate::events::EventRow;
 use crate::series::{SeriesRow, SeriesTrack};
 
+mod lane;
+
+pub use lane::{BOX_MIN_PX, BlockBox, ChunkBand, ChunkBox, LaneBands, MemoryArea, PieceBox, PyramidLane, Taken};
+
 /// Lines of one kind closer than this are not drawn, in points: the texts say how many there are.
 pub const LINE_GAP_MIN_PX: f64 = 3.0;
 
+/// How the debug overlay shows what the store did (TL-76).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum OverlayStyle {
+    /// Facts over the lane: chunk and cell lines, the level and stretch strips, the facts in the readout.
+    #[default]
+    Facts,
+    /// The store's layout under the lane, on its time axis: the chunk band with its pieces, and the pyramid band of
+    /// summary levels.
+    Layout,
+    /// The bytes held in memory under the lane, a running total along it, with the chunk band.
+    Memory,
+}
+
+impl OverlayStyle {
+    /// Every style, in switch order.
+    pub const ALL: [OverlayStyle; 3] = [OverlayStyle::Facts, OverlayStyle::Layout, OverlayStyle::Memory];
+
+    /// The style itself, or the default for one a newer layout saved that this build does not know.
+    pub fn known(self) -> OverlayStyle {
+        match self {
+            OverlayStyle::Unknown(_) => OverlayStyle::Facts,
+            s => s,
+        }
+    }
+
+    /// Its name: "facts", "layout", "memory".
+    pub fn name(self) -> &'static str {
+        match self.known() {
+            OverlayStyle::Layout => "layout",
+            OverlayStyle::Memory => "memory",
+            _ => "facts",
+        }
+    }
+}
+
 /// The debug overlay's switches: a setting of the view saved with its layout ([Layout::overlay]), off by default,
-/// its parts on once it is.
+/// its parts on once it is. The style picks which parts are drawn; each part still switches alone.
 ///
 /// [Layout::overlay]: crate::Layout::overlay
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct OverlaySettings {
     /// Whether the overlay is drawn at all.
     pub on: bool,
+    /// Its style.
+    pub style: OverlayStyle,
     /// Chunk and piece boundaries, each chunk's items, bytes, ratio and codec.
     pub boundaries: bool,
     /// The levels that answered and the cell or column grid.
@@ -44,6 +85,14 @@ pub struct OverlaySettings {
     pub timings: bool,
     /// Unread, lost and damaged stretches with their places.
     pub damage: bool,
+    /// The chunk band under the lane: layout and memory styles.
+    pub chunks: bool,
+    /// The piece band over the chunk band: layout style.
+    pub pieces: bool,
+    /// The pyramid band of summary levels: layout style.
+    pub pyramid: bool,
+    /// The running total of bytes held: memory style.
+    pub memory: bool,
 }
 
 impl Default for OverlaySettings {
@@ -54,6 +103,11 @@ impl Default for OverlaySettings {
             levels: true,
             timings: true,
             damage: true,
+            style: OverlayStyle::Facts,
+            chunks: true,
+            pieces: true,
+            pyramid: true,
+            memory: true,
         }
     }
 }
@@ -65,6 +119,9 @@ pub struct RowCost {
     pub layout_us: Option<u64>,
     /// The track's read counters' difference over the layout; None for a series track, which keeps none.
     pub reads: Option<ReadCounters>,
+    /// A series track's read stamp before the layout ([SeriesReads::stamp](eventfull_store::SeriesReads::stamp)):
+    /// summary blocks stamped past it were read this frame. None for an events track.
+    pub stamp: Option<u64>,
 }
 
 /// What an overlay line marks.
@@ -122,6 +179,8 @@ pub struct RowOverlay {
     pub bands: Vec<OverlayBand>,
     /// The row's facts, a line each, for a readout beside the row.
     pub texts: Vec<String>,
+    /// The bands under the lane, in the layout and memory styles.
+    pub lane: LaneBands,
 }
 
 /// The row the overlay explains.
@@ -147,6 +206,8 @@ pub struct OverlayInput<'a> {
     pub row: RowFacts<'a>,
     /// The frame's cost.
     pub cost: RowCost,
+    /// A series track's tick of a sample, to place its summary blocks; None for an events track.
+    pub sample_tick: Option<&'a dyn Fn(u64) -> Option<i64>>,
 }
 
 /// Lays out the overlay of `input.row`; empty when it is off or the track's clock is not the axis'.
@@ -180,6 +241,25 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
     }
     if s.timings {
         out.texts.push(timings(input.cost, input.row));
+    }
+    let style = s.style.known();
+    if style != OverlayStyle::Facts {
+        // the facts stay in the readout; the lane carries no line or strip
+        out.lines.clear();
+        out.bands.clear();
+        let parts = lane::Parts {
+            chunks: s.chunks,
+            pieces: s.pieces && style == OverlayStyle::Layout,
+            pyramid: s.pyramid && style == OverlayStyle::Layout,
+            memory: s.memory && style == OverlayStyle::Memory,
+        };
+        let taken = match (input.row, input.cost.stamp) {
+            (RowFacts::Events(r), _) => Taken::Segments(&r.read),
+            (RowFacts::Series(r), Some(st)) => Taken::Stamp(st, r.answered),
+            (RowFacts::Series(_), None) => Taken::Unknown,
+        };
+        let at = lane::Along { tick: &along, sample: input.sample_tick, len };
+        out.lane = lane::bands(e, &at, taken, parts);
     }
     out
 }
@@ -216,6 +296,7 @@ pub fn events(
         explain: &explain,
         row: RowFacts::Events(row),
         cost,
+        sample_tick: None,
     })
 }
 
@@ -233,11 +314,13 @@ pub fn series<P: PieceSources>(
         return Ok(RowOverlay::default());
     };
     let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi));
+    let sample_tick = |i: u64| track.tick_of(i);
     Ok(layout(&OverlayInput {
         axis,
         clock,
         settings,
         explain: &explain,
+        sample_tick: Some(&sample_tick),
         row: RowFacts::Series(row),
         cost,
     }))
