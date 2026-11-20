@@ -13,8 +13,8 @@ reason = "native windowing (winit, wgpu) and wire_weaver_core's pest stack guard
 expires = "2027-03-31"
 
 [lints.workspace-inheritance]
-level = "allow"
-reason = "owner, 20 Nov 2026: no licence chosen yet"
+keys = ["edition", "rust-version", "repository"]
+reason = "owner, 20 Nov 2026: no licence chosen yet, so license is not inherited; the other keys are"
 expires = "2027-03-31"
 
 [lints.package-license]
