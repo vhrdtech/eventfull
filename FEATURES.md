@@ -1243,8 +1243,8 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   eventfull looks (`eventfull_book_shots`). ww_tape_example records the drive's hour at full rate; `ChainReader::from_bytes`
   reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
   `phase_a` rows, from the timeline's painters, 880 points wide at one pixel a point, in the light and the dark theme:
-  `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (an hour, a second, 2 ms). They render on
-  the CPU rasteriser (`eventfull_headless`), PNG at best compression, 19 to 58 KB each. `just book-shots` writes them
+  `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the trip, 4 ms at the peak). They render on
+  the CPU rasteriser (`eventfull_headless`), PNG at best compression, 19 to 65 KB each. `just book-shots` writes them
   and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
   book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 80 KB, and against the
   committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),

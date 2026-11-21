@@ -8,7 +8,7 @@ ww_tape_example records the drive's hour, the book's running example; eventfull'
 |---|---|
 | `drive-hour` | the hour: the mode's puts, the CAN frames as groups, the phase current's envelope |
 | `fault` | 40 ms up to the fault at minute 52, then 6 ms of it with each frame named |
-| `summary-zoom` | the phase current over the hour, one second and 2 ms |
+| `summary-zoom` | the phase current over the hour, the second before the trip and 4 ms at its peak |
 
 ```sh
 just book-shots   # render into crates/eventfull_book_shots/shots/ with manifest.toml, then commit
