@@ -15,7 +15,7 @@ use egui::{
 };
 use eventfull_view::Orientation;
 use eventfull_view::series::{
-    CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesRow, Trace, ValueAxisState, ValueMap, ValueScale,
+    Column, CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesRow, Trace, ValueAxisState, ValueMap, ValueScale,
 };
 
 use crate::frame::Frame;
@@ -26,6 +26,9 @@ const BAND_SHARED_ALPHA: f32 = 0.35;
 const BAND_ALONE_ALPHA: f32 = 0.45;
 /// The mean line's width, and a sample line's, in points.
 const MEAN_PX: f32 = 1.2;
+/// The width of the lines along an envelope's extremes, in points, and their opacity.
+const EDGE_PX: f32 = 1.0;
+const EDGE_ALPHA: f32 = 0.8;
 /// The width of an envelope's columns, one a point, in points.
 const COLUMN_PX: f32 = 1.0;
 const LINE_PX: f32 = 1.3;
@@ -144,10 +147,16 @@ fn dashed(painter: &Painter, theme: &Theme, a: Pos2, b: Pos2, colour: Color32) {
     painter.extend(Shape::dashed_line(&[a, b], Stroke::new(theme.sizes.hairline_px, colour), DASH_PX, DASH_GAP_PX));
 }
 
-/// An envelope: its band of a column a point wide each, then its mean line.
+/// An envelope: its band of a column a point wide each, the band's edges as lines, then its mean line.
 fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: &Envelope, alpha: f32) {
     let band = Stroke::new(COLUMN_PX, colour.gamma_multiply(alpha));
     paint_band(painter, f, band, e, Band::of(painter, band.width));
+    // the extremes outlined: a short burst one column wide still stands out of the band (TL-84)
+    let edge = Stroke::new(EDGE_PX, colour.gamma_multiply(EDGE_ALPHA));
+    for value in [|c: &Column| c.max, |c: &Column| c.min] {
+        let pts = e.columns.iter().map(|c| f.pt(c.along, e.map.across(value(c)) as f32)).collect();
+        painter.add(Shape::line(pts, edge));
+    }
     let mean = e.columns.iter().map(|c| f.pt(c.along, e.map.across(c.mean) as f32)).collect();
     painter.add(Shape::line(mean, Stroke::new(MEAN_PX, colour)));
 }

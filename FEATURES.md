@@ -1270,6 +1270,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the band showed light stripes every 13 to 26 points. The band is now one mesh of whole-pixel rects
   (`series::pixels`): columns in one pixel fold together and each reaches to the next one's pixel, so every pixel
   is covered once at any scale (`series::tests::each_band_pixel_is_covered_once`).
+- ✅ **TL-84 envelope-edge-lines**: an envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the
+  channel's colour (`series::envelope`). A short burst one column wide stands out of the band as a spike, where the
+  band alone showed it as a faint hairline (the book's `rf-minute` shot: five 2 ms bursts in a minute).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
