@@ -425,3 +425,42 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     let salvage = eventfull_store::RunReader::open(done.dir.as_ref().expect("a folder"), eventfull_store::ReadMode::Salvage).expect("open");
     assert!(!damaged(&salvage), "a salvaging reader, with a table of its own, reads the bytes as they are");
 }
+
+/// A run this store closed, reopened and closed again by a writer outside it (another process's place): a wait for
+/// items is not answered from the counts at this store's close, and a following store says the run changed.
+#[test]
+fn a_run_written_on_elsewhere_is_not_counted_from_its_close() {
+    for follow in [FollowOthers::Off, FollowOthers::OnPoll] {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(StoreRoots::one(root.path()), StoreOptions { follow, ..session(1) }).expect("open");
+        let mut sub = store.subscribe();
+        let mut w = begin(&store, 1, 4);
+        let id = w.id();
+        for i in 0..40i64 {
+            w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+        }
+        w.close(CloseAs::Closed).expect("close");
+        store.poll().expect("poll");
+        sub.take();
+
+        let mut other = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).expect("reopen");
+        let mut h = other.events(1).expect("the track's handle");
+        for i in 40..60i64 {
+            h.push(Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+        }
+        drop(h);
+        other.close(CloseAs::Closed).expect("close");
+        store.poll().expect("poll");
+        if follow == FollowOthers::OnPoll {
+            assert!(sub.take().contains(&Change::Run { run: id, writer: false }), "the files changed");
+        }
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let got = sub.poll_items(id, track_id(), 41, eventfull_store::Count::Sealed, &mut cx);
+        assert!(
+            matches!(got, std::task::Poll::Ready(eventfull_store::store::ItemsWait::ReadFiles)),
+            "{follow:?}: {got:?}"
+        );
+        assert_eq!(store.read_run(id).expect("read").events.items(track_id(), None).expect("items").items.len(), 60);
+        assert!(!store.poll().expect("poll"), "{follow:?}: idle after");
+    }
+}

@@ -784,7 +784,8 @@ the note says so.
   fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). A writer is a runtime fact:
   `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the writer lock
   (`Inner::writer_on`). `RunFollower` walks on from a close when its piece grows or a next one comes; the watcher
-  follows a closed run again once a writer holds its writer lock (`follow.rs`). Tested: `tests/it/reopen.rs`,
+  keeps a stamp of each closed run and follows it again, or says it grew, when the stamp changes (`follow.rs`);
+  counts kept at a close answer waits only while the run's stamp holds (`store.rs` `locate`). Tested: `tests/it/reopen.rs`,
   `runs.rs`, `follow.rs`, `store.rs`. Open: WRITE-9's cuts with definitions.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,

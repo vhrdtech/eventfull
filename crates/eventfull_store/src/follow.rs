@@ -32,6 +32,7 @@ use crate::error::StoreError;
 use crate::layout::{RunDir, open_piece, piece_files};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::LogReader;
+use crate::parts::Stamp;
 use crate::read::{
     Damage, LostStates, Taken, TrackRecords, find_pieces, index_piece, is_state_block, piece_end, state_items, state_part, take_records,
     take_state, unowned_after,
@@ -127,12 +128,9 @@ impl RunFollower {
         self.closed
     }
 
-    /// Whether a writer holds the run now ([writer_holds](crate::recover::writer_holds)).
-    fn writer_holds(&self) -> Result<bool, StoreError> {
-        match self.dir.parent().and_then(RunDir::at) {
-            Some(d) => crate::recover::writer_holds(&d),
-            None => Ok(false),
-        }
+    /// The run's folder; None for a chain folder outside one.
+    fn run_dir(&self) -> Option<RunDir> {
+        self.dir.parent().and_then(RunDir::at)
     }
 
     /// What the describe records read so far say.
@@ -456,19 +454,27 @@ pub(crate) enum Seen {
     Followed(Arc<RunSnapshot>),
     /// No writer holds it: read it from its files.
     Closed,
+    /// Seen closed before, its files changed since: a writer reopened it and closed it again between two looks.
+    Grown,
 }
 
 /// Followers of the runs other processes write in one run root, see the [module docs](self).
 #[derive(Default)]
 pub(crate) struct Watcher {
     followers: BTreeMap<RunId, RunFollower>,
-    /// Run folders seen closed: looked at again only once a writer holds the run's writer lock
-    settled: BTreeSet<RunId>,
+    /// Run folders seen closed, with the stamp of their files then: followed again once it changes
+    settled: BTreeMap<RunId, Stamp>,
     /// The newest failure of each followed run's refresh
     pub(crate) failed: BTreeMap<RunId, StoreError>,
 }
 
 impl Watcher {
+    /// Run `id`, closed by this process, as its files are now: a change from `stamp` on is a reopen.
+    pub(crate) fn settle(&mut self, id: RunId, stamp: Stamp) {
+        self.followers.remove(&id);
+        self.settled.insert(id, stamp);
+    }
+
     /// Look for new runs in `root` and read what the followed ones added. `skip` are runs not to follow (the
     /// store's own), `shown` those the store shows as followed already. Returns what changed.
     pub(crate) fn poll(
@@ -480,6 +486,7 @@ impl Watcher {
         shown: &BTreeSet<RunId>,
     ) -> Result<Vec<(RunId, Seen)>, StoreError> {
         let listed = std::fs::read_dir(root).map_err(crate::error::io("listing the run root", root))?;
+        let mut seen = Vec::new();
         for e in listed {
             let Some(dir) = e.ok().and_then(|e| RunDir::at(&e.path())) else {
                 continue;
@@ -488,38 +495,45 @@ impl Watcher {
             if skip.contains(&id) || self.followers.contains_key(&id) {
                 continue;
             }
-            // a writer reopens a closed run under its writer lock: one file looked for while there is none
-            if self.settled.contains(&id) {
-                if !dir.path().join(crate::recover::WRITER_LOCK).exists() || !crate::recover::writer_holds(&dir)? {
+            // a closed run is idle while its files keep their stamp; a writer may reopen it at any time
+            let was = self.settled.contains_key(&id);
+            if was {
+                let now = Stamp::of(&dir)?;
+                if self.settled.get(&id) == Some(&now) {
                     continue;
                 }
-                self.settled.remove(&id);
+                self.settled.insert(id, now);
             }
             match written(&dir) {
                 Some(true) => {
+                    self.settled.remove(&id);
                     self.followers.insert(id, RunFollower::new_in(&dir, Arc::clone(files), Arc::clone(verdicts)));
                 }
-                Some(false) => {
-                    self.settled.insert(id);
-                }
+                Some(false) if was => seen.push((id, Seen::Grown)),
+                Some(false) => _ = self.settled.insert(id, Stamp::of(&dir)?),
                 // a folder made a moment ago, or a piece being cut: the next piece comes next
                 None => {}
             }
         }
-        let mut seen = Vec::new();
         let Self { followers, settled, failed } = self;
         followers.retain(|id, f| {
             if skip.contains(id) {
                 return false;
             }
-            // followed on while a writer holds it: one reopening it writes on after the close
-            match f.refresh().and_then(|c| Ok((c, f.closed().is_some() && !f.writer_holds()?))) {
-                Ok((_, true)) => {
+            // followed on while a writer writes it: one reopening it writes on after the close
+            let settles = |f: &RunFollower| -> Result<Option<Stamp>, StoreError> {
+                match f.run_dir() {
+                    Some(d) if f.closed().is_some() && written(&d) != Some(true) => Stamp::of(&d).map(Some),
+                    _ => Ok(None),
+                }
+            };
+            match f.refresh().and_then(|c| Ok((c, settles(f)?))) {
+                Ok((_, Some(stamp))) => {
                     seen.push((*id, Seen::Closed));
-                    settled.insert(*id);
+                    settled.insert(*id, stamp);
                     return false;
                 }
-                Ok((c, false)) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
+                Ok((c, None)) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
                 Ok(_) => {}
                 Err(e) => {
                     failed.insert(*id, e);
@@ -531,14 +545,18 @@ impl Watcher {
     }
 }
 
-/// Whether a piece of the run's events chain is being written; None while it can't be told yet: the chain has no
-/// piece, or its newest piece is finished and continued by one not there yet.
+/// Whether a piece of the run's events chain is being written: one under its partial name, or the newest with a
+/// writer's lock file beside it (a writer that resumes it in place). None while it can't be told yet: the chain has no
+/// piece, or its newest piece is closed and continued by one not there yet.
 fn written(dir: &RunDir) -> Option<bool> {
     let files = piece_files(&dir.events()).ok().filter(|f| !f.is_empty())?;
     if files.iter().any(|p| p.extension().is_some_and(|e| e == "partial")) {
         return Some(true);
     }
     let newest = files.last().expect("not empty, checked above");
+    if ww_tape_fs::lock_name(newest).exists() {
+        return Some(true);
+    }
     match finish_of(newest) {
         Some((_, Some(_), _)) => None,
         _ => Some(false),

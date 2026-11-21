@@ -158,6 +158,9 @@ pub fn system_wall_ns() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
+/// The stamp of a closed run's files and its tracks' counts when it was stamped.
+type ClosedCounts = (crate::parts::Stamp, BTreeMap<TrackId, ItemCounts>);
+
 /// A run as the store holds it.
 #[derive(Debug, Clone)]
 enum Entry {
@@ -168,8 +171,9 @@ enum Entry {
     Live(Arc<LiveRun>),
     /// Written by another process, as last read, held while followed.
     Followed(Arc<RunSnapshot>, Hold),
-    /// Seen with no writer: read it from its files.
-    Closed,
+    /// Seen with no writer: read it from its files. The number counts the times its files were seen changed while
+    /// closed: another process reopened it and closed it again between two looks.
+    Closed(u64),
 }
 
 /// This session's journal file and the number of entries in it.
@@ -230,9 +234,9 @@ pub(crate) struct Inner {
     hub: Arc<Hub>,
     /// Tasks waiting for item counts of runs not written here: followed, or not made yet
     others: FollowedWaits,
-    /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading files.
-    /// One entry per run closed here, as the run map holds one
-    closed: Mutex<BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>>,
+    /// Each run closed in this process: the stamp of its files and its tracks' counts at the close, so a wait answers
+    /// without reading them while the stamp holds. One entry per run closed here, as the run map holds one
+    closed: Mutex<BTreeMap<RunId, ClosedCounts>>,
     /// The merged journal; taken before `journal` when both are
     pub(crate) state: Mutex<JournalState>,
     journal: Mutex<JournalSlot>,
@@ -622,7 +626,7 @@ impl Store {
                         snap.runs.insert(id, RunSnapshot::clone(&s));
                     }
                 }
-                Entry::Closed => {
+                Entry::Closed(_) => {
                     if hold(id)? {
                         snap.closed.insert(id);
                     }
@@ -766,7 +770,7 @@ impl Store {
         let hold = self.inner.holds.take(id)?;
         let done = RunWriter::recover_with(&self.inner.roots.runs, id, options, breaks)?;
         let extent = self.inner.extent_of(id);
-        self.inner.lock_runs().insert(id, Entry::Closed);
+        self.inner.lock_runs().insert(id, Entry::Closed(0));
         drop(hold);
         self.inner.hub.raise();
         self.inner.others.wake_if(|w| w.run == id, |_| None);
@@ -1042,7 +1046,7 @@ impl Inner {
         }
         let mut runs = self.lock_runs();
         for id in ids {
-            if matches!(runs.get(id), Some(Entry::Closed | Entry::Followed(..))) {
+            if matches!(runs.get(id), Some(Entry::Closed(_) | Entry::Followed(..))) {
                 runs.remove(id);
             }
         }
@@ -1057,7 +1061,8 @@ impl Inner {
         &self.files
     }
 
-    /// Where track `track` of run `run` is counted now, from memory only: no file is read.
+    /// Where track `track` of run `run` is counted now, from memory: no file is read, but for the stamp of a run
+    /// closed here, whose counts go once its files changed (another process reopened it).
     fn locate(&self, run: RunId, track: TrackId) -> Located {
         let live = {
             let runs = self.lock_runs();
@@ -1072,11 +1077,17 @@ impl Inner {
                         })
                     });
                 }
-                Some(Entry::Closed) => {
-                    return match self.lock_closed().get(&run) {
-                        Some(tracks) => tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c)),
-                        None => Located::ReadFiles,
+                Some(Entry::Closed(_)) => {
+                    let mut closed = self.lock_closed();
+                    let Some((stamp, tracks)) = closed.get(&run) else {
+                        return Located::ReadFiles;
                     };
+                    // a stamp that doesn't read is no proof the files are as counted: read them
+                    if crate::parts::Stamp::of(&RunDir::new(&self.roots.runs, run)).ok().as_ref() != Some(stamp) {
+                        closed.remove(&run);
+                        return Located::ReadFiles;
+                    }
+                    return tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c));
                 }
                 Some(Entry::Claimed) => {
                     // a backfill run is shown inside the run it is the backfill of
@@ -1095,7 +1106,7 @@ impl Inner {
         live.track(track).map_or(Located::NoSuchTrack, Located::Live)
     }
 
-    fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
+    fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, ClosedCounts>> {
         self.closed.held("no panic holds the closed runs' counts")
     }
 
@@ -1191,14 +1202,14 @@ impl Inner {
             match e {
                 Entry::Followed(..) => _ = shown.insert(*id),
                 Entry::Claimed | Entry::Live(_) => _ = skip.insert(*id),
-                Entry::Closed => {}
+                Entry::Closed(_) => {}
             }
         }
         let seen = self.lock_watch().poll(&self.roots.runs, &self.files, &self.verdicts, &skip, &shown)?;
         {
             // counts kept at this process's close are stale once a writer writes on
             let mut closed = self.lock_closed();
-            for (id, _) in seen.iter().filter(|(_, s)| matches!(s, Seen::Followed(_))) {
+            for (id, _) in seen.iter().filter(|(_, s)| matches!(s, Seen::Followed(_) | Seen::Grown)) {
                 closed.remove(id);
             }
         }
@@ -1241,11 +1252,12 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
     for (id, s) in seen {
         let entry = match (runs.get(&id), s) {
             (Some(Entry::Followed(_, h)), Seen::Followed(snap)) => Entry::Followed(snap, h.clone()),
-            (None | Some(Entry::Closed), Seen::Followed(snap)) => match hold(id) {
+            (None | Some(Entry::Closed(_)), Seen::Followed(snap)) => match hold(id) {
                 Some(h) => Entry::Followed(snap, h),
                 None => continue,
             },
-            (None | Some(Entry::Followed(..)), Seen::Closed) => Entry::Closed,
+            (None | Some(Entry::Followed(..)), Seen::Closed) => Entry::Closed(0),
+            (Some(Entry::Closed(seen)), Seen::Grown) => Entry::Closed(seen + 1),
             _ => continue,
         };
         runs.insert(id, entry);
@@ -1439,17 +1451,31 @@ impl Inner {
             }
             lives
         };
+        // without a stamp the counts can't be checked: waits read the files
+        let stamps: Vec<(RunId, crate::parts::Stamp)> = lives
+            .iter()
+            .filter_map(|l| crate::parts::Stamp::of(&RunDir::new(&self.roots.runs, l.run)).ok().map(|s| (l.run, s)))
+            .collect();
         {
             let mut closed = self.lock_closed();
             for l in &lives {
-                closed.insert(l.run, l.tracks().iter().map(|t| (t.id, t.counts())).collect());
+                if let Some((_, stamp)) = stamps.iter().find(|(run, _)| *run == l.run) {
+                    closed.insert(l.run, (stamp.clone(), l.tracks().iter().map(|t| (t.id, t.counts())).collect()));
+                }
+            }
+        }
+        {
+            // the watcher sees a change from these stamps on, even before its first look
+            let mut watch = self.lock_watch();
+            for (run, stamp) in stamps {
+                watch.settle(run, stamp);
             }
         }
         {
             let mut runs = self.lock_runs();
             for id in claims {
                 if ids.contains(id) {
-                    runs.insert(*id, Entry::Closed);
+                    runs.insert(*id, Entry::Closed(0));
                 } else {
                     runs.remove(id);
                 }
@@ -1537,7 +1563,8 @@ impl StoreSnapshot {
 /// What changed since a [Subscription] last looked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// A run seen for the first time, or a writer took it or let it go: `writer` says whether one holds it now.
+    /// A run seen for the first time, a writer took it or let it go, or its files changed while no writer was seen:
+    /// `writer` says whether one holds it now.
     Run { run: RunId, writer: bool },
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet: a reader following another process's run can be raised for the track before its items
@@ -1572,8 +1599,9 @@ pub enum ItemsWait {
     Closed(u64),
     /// The run has no events track with this id.
     NoSuchTrack,
-    /// The store holds no count of the run in memory: a run closed by another process or session, or none. Read its
-    /// files ([Store::read_run]), which say which; a poll reads no file.
+    /// The store holds no count of the run in memory: a run closed by another process or session, one written on since
+    /// this store closed it, or none. Read its files ([Store::read_run]), which say which; a poll reads no file but
+    /// the stamp of a run closed here.
     ReadFiles,
     /// The run's writer was dropped without closing it: no item comes any more.
     WriterGone,
@@ -1610,7 +1638,7 @@ pub struct Subscription {
     waiting: Option<(Waiting, (RunId, TrackId, u64, Count))>,
     inner: Weak<Inner>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
-    runs: BTreeMap<RunId, bool>,
+    runs: BTreeMap<RunId, (bool, u64)>,
     journal: Option<u64>,
 }
 
@@ -1789,8 +1817,11 @@ impl Subscription {
         let mut i = 0;
         while let Some((run, entry)) = entries.get(i).cloned() {
             i += 1;
-            let writer = !matches!(entry, Entry::Closed);
-            if self.runs.insert(run, writer) != Some(writer) {
+            let (writer, seen) = match entry {
+                Entry::Closed(seen) => (false, seen),
+                _ => (true, 0),
+            };
+            if self.runs.insert(run, (writer, seen)) != Some((writer, seen)) {
                 out.push(Change::Run { run, writer });
             }
             versions.clear();
@@ -1804,7 +1835,7 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                Entry::Closed | Entry::Claimed => {}
+                Entry::Closed(_) | Entry::Claimed => {}
             }
             for (track, version) in &versions {
                 if self.tracks.insert((run, *track), *version) != Some(*version) {
@@ -2013,13 +2044,13 @@ mod tests {
         let mut runs = BTreeMap::new();
         runs.insert(id(1), Entry::Live(LiveRun::new(id(1), VerdictTable::new())));
         runs.insert(id(2), Entry::Claimed);
-        runs.insert(id(3), Entry::Closed);
+        runs.insert(id(3), Entry::Closed(0));
         let empty = |n| Arc::new(RunSnapshot { run: id(n), tracks: BTreeMap::new(), backfill: None });
         let seen = (1..=5).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
         assert!(apply(&mut runs, seen, |r| holds.take(r).ok()));
         assert!(matches!(runs.get(&id(1)), Some(Entry::Live(_))));
         assert!(matches!(runs.get(&id(2)), Some(Entry::Claimed)));
-        assert!(matches!(runs.get(&id(3)), Some(Entry::Closed)));
+        assert!(matches!(runs.get(&id(3)), Some(Entry::Closed(_))));
         assert!(matches!(runs.get(&id(4)), Some(Entry::Followed(..))), "a run of another process is shown, held");
         assert!(!holds.claim(id(4)), "a followed run is held");
         assert!(!runs.contains_key(&id(5)), "one that can't be held is left out");
