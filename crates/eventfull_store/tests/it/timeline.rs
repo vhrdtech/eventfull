@@ -556,7 +556,7 @@ fn a_missing_backfill_run_makes_its_layer_partial() {
     let backfill = store
         .snapshot()
         .expect("snapshot")
-        .finished
+        .closed
         .iter()
         .copied()
         .find(|r| *r != main)
@@ -637,7 +637,7 @@ fn a_backfill_run_whose_run_is_collected_or_gone_is_deleted_alone() {
         let backfill = store
             .snapshot()
             .expect("snapshot")
-            .finished
+            .closed
             .iter()
             .copied()
             .find(|r| *r != main)

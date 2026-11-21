@@ -82,7 +82,7 @@ impl Store {
     /// under its id, and its scratch folder, and writes it again.
     pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
         let refused = |r| Err(StoreError::Runs(r));
-        if self.inner.live_of(run).is_some() || crate::recover::writer_holds(&RunDir::new(&self.inner.roots.runs, run))? {
+        if self.inner.writer_on(run)? {
             return refused(RunRefused::Writing { run });
         }
         let index = self.inner.run_index(run)?;
@@ -260,7 +260,7 @@ impl Store {
             return Err(StoreError::Refused(Refused::Exists));
         }
         drop(reader);
-        self.delete(id)?;
+        self.delete_locked(id, &lock)?;
         if !self.inner.holds.claim(id) {
             return Err(StoreError::Runs(RunRefused::Kept { run: id, why: Kept::Held }));
         }

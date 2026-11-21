@@ -38,6 +38,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `RunRefused::NotFinished` goes: straighten says `Writing` or `Unclosed` (CORE-105).
 - **Breaking:** recovery closes a run after a `Recovered` fact, not aborted; `RECOVERED_REASON` goes (CORE-105).
 - Every close writes a `Closed` fact; `Described::abort` is the newest abort, `Described::recovered` added (CORE-105).
+- **Breaking:** `Change::Run { writer }` replaces `{ finished }`; `StoreSnapshot::closed` replaces `finished` (CORE-105).
+- Delete and gc keep a run a writer in another process holds (`Kept::Writing`) (CORE-105).
 - The timeline re-reads any run whose files changed, closed runs too (CORE-105).
 - **Breaking:** `EventReads::explain` and `SeriesReads::explain` take the columns to answer at (CORE-96).
 - **Breaking:** `ChunksExplain` drops `chunks`, `bytes_listed` and `summary_blocks` (`SummaryBlocks`); gains `groups`, `levels` and more (CORE-96).

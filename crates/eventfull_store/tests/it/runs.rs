@@ -94,6 +94,18 @@ fn a_live_run_is_layered_over_an_older_one() {
     w.close(CloseAs::Closed).expect("close");
 }
 
+/// A closed run a writer outside this store reopened is kept from delete while the writer holds it.
+#[test]
+fn a_run_another_writer_reopened_is_not_deleted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let id = write(&store, &common::run_record(1), options(4, 0));
+    let mut w = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).expect("reopen");
+    assert_eq!(refused(store.delete(id).expect_err("held")), RunRefused::Kept { run: id, why: Kept::Writing });
+    w.close(CloseAs::Closed).expect("close");
+    store.delete(id).expect("no writer holds it");
+}
+
 #[test]
 fn a_pointer_names_only_runs_that_read() {
     let root = tempfile::tempdir().expect("scratch");

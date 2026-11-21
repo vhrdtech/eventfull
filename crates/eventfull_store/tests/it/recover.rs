@@ -260,7 +260,7 @@ fn a_store_recovers_a_run_another_session_left_and_journals_it() {
     let second = eventfull_store::Store::open(roots.clone(), session(2)).expect("open");
     let done = second.recover(id, &options(8, 0)).expect("recover");
     assert_eq!(done.close, ww_tape::CloseReason::Closed);
-    assert!(second.snapshot().expect("snapshot").finished.contains(&id));
+    assert!(second.snapshot().expect("snapshot").closed.contains(&id));
     let journal = second.journal().expect("journal");
     let finished = journal.sessions[&2]
         .iter()

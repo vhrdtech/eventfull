@@ -168,8 +168,8 @@ enum Entry {
     Live(Arc<LiveRun>),
     /// Written by another process, as last read, held while followed.
     Followed(Arc<RunSnapshot>, Hold),
-    /// Seen finished: read it from its files.
-    Finished,
+    /// Seen with no writer: read it from its files.
+    Closed,
 }
 
 /// This session's journal file and the number of entries in it.
@@ -557,7 +557,7 @@ impl Store {
     }
 
     /// Every run being written as it is now, in this process or another (as last polled), the runs seen
-    /// finished and the current pointers, with every session's journal read now. The snapshot holds every run it
+    /// closed and the current pointers, with every session's journal read now. The snapshot holds every run it
     /// names: gc leaves their files in place while it lives. A run gone since it was seen is left out, and a
     /// pointer layer naming one is dropped and its run listed in [StoreSnapshot::missing].
     pub fn snapshot(&self) -> Result<StoreSnapshot, StoreError> {
@@ -622,9 +622,9 @@ impl Store {
                         snap.runs.insert(id, RunSnapshot::clone(&s));
                     }
                 }
-                Entry::Finished => {
+                Entry::Closed => {
                     if hold(id)? {
-                        snap.finished.insert(id);
+                        snap.closed.insert(id);
                     }
                 }
                 Entry::Claimed => {}
@@ -741,7 +741,7 @@ impl Store {
     }
 
     /// Read the run `id` and its backfill run, if it has one, from their files, held while the readers live: the
-    /// lookups by relation value of a finished run ([HeldRelations::relations]) cover its late items.
+    /// lookups by relation value of a closed run ([HeldRelations::relations]) cover its late items.
     pub fn read_relations(&self, id: RunId) -> Result<HeldRelations, StoreError> {
         let run = self.read_run(id)?;
         let backfill = self.inner.lock_backfills().iter().find(|(_, of)| **of == id).map(|(b, _)| *b);
@@ -750,8 +750,8 @@ impl Store {
     }
 
     /// Recover run `id` of the run root, whose writer stopped before the finish, as [RunWriter::recover] does with
-    /// `options` (the ones it was written with), and journal it finished, not complete. A user's command: it appends
-    /// to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
+    /// `options` (the ones it was written with), and journal it closed, not complete: it may have lost open chunks. A
+    /// user's command: it appends to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
     pub fn recover(&self, id: RunId, options: &RunOptions) -> Result<RunClosed, StoreError> {
         self.recover_with(id, options, crate::recover::Breaks::Refuse)
     }
@@ -766,7 +766,7 @@ impl Store {
         let hold = self.inner.holds.take(id)?;
         let done = RunWriter::recover_with(&self.inner.roots.runs, id, options, breaks)?;
         let extent = self.inner.extent_of(id);
-        self.inner.lock_runs().insert(id, Entry::Finished);
+        self.inner.lock_runs().insert(id, Entry::Closed);
         drop(hold);
         self.inner.hub.raise();
         self.inner.others.wake_if(|w| w.run == id, |_| None);
@@ -870,6 +870,11 @@ impl Inner {
     /// The entry of `id` in this process, if any: Some(true) when this process writes it.
     pub(crate) fn writes(&self, id: RunId) -> bool {
         matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Live(_)))
+    }
+
+    /// Whether a writer holds run `id` now: this store writes it, or a writer in any process holds its writer lock.
+    pub(crate) fn writer_on(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(self.writes(id) || crate::recover::writer_holds(&RunDir::new(&self.roots.runs, id))?)
     }
 
     /// The writer's view of run `id` when this process writes it.
@@ -1037,7 +1042,7 @@ impl Inner {
         }
         let mut runs = self.lock_runs();
         for id in ids {
-            if matches!(runs.get(id), Some(Entry::Finished | Entry::Followed(..))) {
+            if matches!(runs.get(id), Some(Entry::Closed | Entry::Followed(..))) {
                 runs.remove(id);
             }
         }
@@ -1067,7 +1072,7 @@ impl Inner {
                         })
                     });
                 }
-                Some(Entry::Finished) => {
+                Some(Entry::Closed) => {
                     return match self.lock_closed().get(&run) {
                         Some(tracks) => tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c)),
                         None => Located::ReadFiles,
@@ -1232,7 +1237,7 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
                 Some(h) => Entry::Followed(snap, h),
                 None => continue,
             },
-            (None | Some(Entry::Followed(..)), Seen::Finished) => Entry::Finished,
+            (None | Some(Entry::Followed(..)), Seen::Closed) => Entry::Closed,
             _ => continue,
         };
         runs.insert(id, entry);
@@ -1389,15 +1394,16 @@ impl StoreWriter {
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
         let done = self.writer.close(how)?;
         self.closed = true;
-        self.inner.finished(&self.claims, &done, how == CloseAs::Closed)?;
+        self.inner.closed(&self.claims, &done, how == CloseAs::Closed)?;
         self.inputs.clear();
         Ok(done)
     }
 }
 
 impl Inner {
-    /// The run of `claims` is `done`: it and the backfill runs it got are finished, the others never come.
-    fn finished(&self, claims: &[RunId], done: &RunClosed, complete: bool) -> Result<(), StoreError> {
+    /// The run of `claims` is `done`: it and the backfill runs it got are closed, the others never come. The journal
+    /// takes a [Finished](JournalKindOwned::Finished) entry per closed run, `complete` unless aborted.
+    fn closed(&self, claims: &[RunId], done: &RunClosed, complete: bool) -> Result<(), StoreError> {
         let mut backfill = done.backfill.as_deref();
         let mut ids = vec![done.id];
         while let Some(b) = backfill {
@@ -1430,7 +1436,7 @@ impl Inner {
             let mut runs = self.lock_runs();
             for id in claims {
                 if ids.contains(id) {
-                    runs.insert(*id, Entry::Finished);
+                    runs.insert(*id, Entry::Closed);
                 } else {
                     runs.remove(id);
                 }
@@ -1499,8 +1505,8 @@ impl Inner {
 pub struct StoreSnapshot {
     /// Runs being written, by id.
     pub runs: BTreeMap<RunId, RunSnapshot>,
-    /// Runs seen finished while the store was open: read them from their files.
-    pub finished: BTreeSet<RunId>,
+    /// Runs seen with no writer while the store was open: read them from their files.
+    pub closed: BTreeSet<RunId>,
     /// The layers of each track's current pointer, oldest first; every run they name is held.
     pub pointers: BTreeMap<TrackId, Vec<Layer>>,
     /// Runs a pointer names whose folder is gone: their layers are left out of [Self::pointers].
@@ -1518,8 +1524,8 @@ impl StoreSnapshot {
 /// What changed since a [Subscription] last looked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// A run seen for the first time, or seen finished.
-    Run { run: RunId, finished: bool },
+    /// A run seen for the first time, or a writer took it or let it go: `writer` says whether one holds it now.
+    Run { run: RunId, writer: bool },
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet: a reader following another process's run can be raised for the track before its items
     /// reach the files, and is raised again when they do. A wait for items waits for them, not for the first change.
@@ -1770,9 +1776,9 @@ impl Subscription {
         let mut i = 0;
         while let Some((run, entry)) = entries.get(i).cloned() {
             i += 1;
-            let finished = matches!(entry, Entry::Finished);
-            if self.runs.insert(run, finished) != Some(finished) {
-                out.push(Change::Run { run, finished });
+            let writer = !matches!(entry, Entry::Closed);
+            if self.runs.insert(run, writer) != Some(writer) {
+                out.push(Change::Run { run, writer });
             }
             versions.clear();
             match &entry {
@@ -1785,7 +1791,7 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                Entry::Finished | Entry::Claimed => {}
+                Entry::Closed | Entry::Claimed => {}
             }
             for (track, version) in &versions {
                 if self.tracks.insert((run, *track), *version) != Some(*version) {
@@ -1994,16 +2000,16 @@ mod tests {
         let mut runs = BTreeMap::new();
         runs.insert(id(1), Entry::Live(LiveRun::new(id(1), VerdictTable::new())));
         runs.insert(id(2), Entry::Claimed);
-        runs.insert(id(3), Entry::Finished);
+        runs.insert(id(3), Entry::Closed);
         let empty = |n| Arc::new(RunSnapshot { run: id(n), tracks: BTreeMap::new(), backfill: None });
         let seen = (1..=5).map(|n| (id(n), Seen::Followed(empty(n)))).collect();
         assert!(apply(&mut runs, seen, |r| holds.take(r).ok()));
         assert!(matches!(runs.get(&id(1)), Some(Entry::Live(_))));
         assert!(matches!(runs.get(&id(2)), Some(Entry::Claimed)));
-        assert!(matches!(runs.get(&id(3)), Some(Entry::Finished)));
+        assert!(matches!(runs.get(&id(3)), Some(Entry::Closed)));
         assert!(matches!(runs.get(&id(4)), Some(Entry::Followed(..))), "a run of another process is shown, held");
         assert!(!holds.claim(id(4)), "a followed run is held");
         assert!(!runs.contains_key(&id(5)), "one that can't be held is left out");
-        assert!(!apply(&mut runs, vec![(id(1), Seen::Finished)], |r| holds.take(r).ok()));
+        assert!(!apply(&mut runs, vec![(id(1), Seen::Closed)], |r| holds.take(r).ok()));
     }
 }

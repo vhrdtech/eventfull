@@ -408,8 +408,8 @@ fn finish_of(done: &Path) -> Option<(CloseReason, Option<PieceId>)> {
 pub(crate) enum Seen {
     /// Being written, as read now.
     Followed(Arc<RunSnapshot>),
-    /// Finished: read it from its files.
-    Finished,
+    /// No writer holds it: read it from its files.
+    Closed,
 }
 
 /// Followers of the runs other processes write in one run root, see the [module docs](self).
@@ -461,7 +461,7 @@ impl Watcher {
             }
             match f.refresh() {
                 Ok(_) if f.closed().is_some() => {
-                    seen.push((*id, Seen::Finished));
+                    seen.push((*id, Seen::Closed));
                     settled.insert(*id);
                     return false;
                 }

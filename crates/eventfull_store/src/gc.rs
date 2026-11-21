@@ -42,7 +42,7 @@ pub enum Kept {
     Input { by: RunId },
     /// A reader or snapshot of this process holds it.
     Held,
-    /// This process writes it.
+    /// A writer holds it: this process, or another through the run's writer lock.
     Writing,
     /// It is a backfill run of this run, not deleted: it goes with its run.
     Backfill { of: RunId },
@@ -76,16 +76,27 @@ type Graph = BTreeMap<RunId, Inputs>;
 
 impl Store {
     /// Mark run `id` deleted: [Self::gc] may remove its files later. Readers keep reading it until then, and no new
-    /// pointer or run may name it. Refused when a current pointer names it, a run kept reads it, this process
-    /// writes it, or the run record of a run it would have to follow doesn't read. Deleting a deleted run does
+    /// pointer or run may name it. Refused when a current pointer names it, a run kept reads it, a writer in any
+    /// process holds it, or the run record of a run it would have to follow doesn't read. Deleting a deleted run does
     /// nothing.
     pub fn delete(&self, id: RunId) -> Result<(), StoreError> {
+        self.delete_as(id, None)
+    }
+
+    /// [Self::delete] of run `id`, whose writer lock the caller holds as `lock`.
+    pub(crate) fn delete_locked(&self, id: RunId, lock: &crate::recover::WriterLock) -> Result<(), StoreError> {
+        self.delete_as(id, Some(lock))
+    }
+
+    /// [Self::delete], the writer lock of run `id` held by the caller when `lock` is given.
+    fn delete_as(&self, id: RunId, lock: Option<&crate::recover::WriterLock>) -> Result<(), StoreError> {
+        let writer_on = |r: RunId| if r == id && lock.is_some() { Ok(self.inner.writes(r)) } else { self.inner.writer_on(r) };
         let graph = self.inner.input_graph()?;
         let mut state = self.inner.lock_state();
         self.inner.refresh_journal(&mut state)?;
         let graph = self.inner.with_cached(graph);
         let kept = |why| Err(StoreError::Runs(RunRefused::Kept { run: id, why }));
-        if self.inner.writes(id) {
+        if writer_on(id)? {
             return kept(Kept::Writing);
         }
         match state.status(id) {
@@ -109,7 +120,7 @@ impl Store {
             if let Some(track) = state.named_by(*r) {
                 return kept(Kept::Pointed { track });
             }
-            if self.inner.writes(*r) {
+            if writer_on(*r)? {
                 return kept(Kept::Writing);
             }
         }
@@ -353,7 +364,7 @@ impl Inner {
         let mut kept: BTreeMap<RunId, Kept> = BTreeMap::new();
         let mut claimed = Vec::new();
         for id in candidates {
-            if self.writes(id) {
+            if self.writer_on(id)? {
                 kept.insert(id, Kept::Writing);
             } else if let Some(track) = state.named_by(id) {
                 kept.insert(id, Kept::Pointed { track });

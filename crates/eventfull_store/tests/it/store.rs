@@ -102,7 +102,7 @@ fn a_subscriber_sees_each_change_once() {
     let mut w = begin(&store, 1, 4);
     let id = w.id();
     let first = sub.take();
-    assert!(first.contains(&Change::Run { run: id, finished: false }), "{first:?}");
+    assert!(first.contains(&Change::Run { run: id, writer: true }), "{first:?}");
     assert_eq!(sub.take(), [], "nothing new");
     for i in 0..10i64 {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
@@ -114,8 +114,8 @@ fn a_subscriber_sees_each_change_once() {
         "{changes:?}"
     );
     w.close(CloseAs::Closed).expect("close");
-    assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Run { run: id, finished: true }]);
-    assert!(store.snapshot().expect("snapshot").finished.contains(&id));
+    assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Run { run: id, writer: false }]);
+    assert!(store.snapshot().expect("snapshot").closed.contains(&id));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_store_follows_a_run_another_store_writes() {
     }
     assert!(reading.poll().expect("poll"));
     let changes = sub.take();
-    assert!(changes.contains(&Change::Run { run: id, finished: false }), "{changes:?}");
+    assert!(changes.contains(&Change::Run { run: id, writer: true }), "{changes:?}");
     assert!(changes.iter().any(|c| matches!(c, Change::Track { run, .. } if *run == id)), "{changes:?}");
     let snap = reading.snapshot().expect("snapshot");
     let items = snap.runs[&id].tracks[&track_id()].items(None, &cache()).expect("items").items;
@@ -141,7 +141,7 @@ fn a_store_follows_a_run_another_store_writes() {
     assert!(!reading.poll().expect("poll"), "nothing new");
     w.close(CloseAs::Closed).expect("close");
     assert!(reading.poll().expect("poll"));
-    assert!(sub.take().contains(&Change::Run { run: id, finished: true }));
+    assert!(sub.take().contains(&Change::Run { run: id, writer: false }));
     let r = reading.read_run(id).expect("read");
     assert_eq!(r.events.items(track_id(), None).expect("items").items.len(), 10);
     assert!(reading.take_watch_failures().is_empty());
@@ -245,7 +245,7 @@ fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
         ]
     );
     assert_eq!(
-        store.snapshot().expect("snapshot").finished,
+        store.snapshot().expect("snapshot").closed,
         [id, b].into_iter().collect(),
         "the backfill runs that never came are let go"
     );

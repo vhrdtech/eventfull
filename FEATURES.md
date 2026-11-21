@@ -781,8 +781,9 @@ the note says so.
   told when its next sample is (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run
   whose writer stopped is recovered first. Straighten asks whether a writer holds the run (`RunRefused::Writing`,
   `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Every close writes a `Closed`
-  fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). Tested: `tests/it/reopen.rs`.
-  Open: the writer as a runtime fact (`Change::Run { writer }`), the follower never settling.
+  fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). A writer is a runtime fact:
+  `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the writer lock
+  (`Inner::writer_on`). Tested: `tests/it/reopen.rs`, `runs.rs`. Open: the follower never settling.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in
