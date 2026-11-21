@@ -251,8 +251,9 @@ impl PieceId {
     }
 
     /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and
-    /// unchanged since, or written on (as long or longer) when it was unfinished. A finished piece doesn't grow: one longer than it was is a
-    /// file written again in place (a restore over a piece damage cut short).
+    /// unchanged since, or written on (as long or longer) when it was unfinished. A closed piece grows only when a
+    /// writer reopens its run, and a restore over a piece damage cut short makes it longer too: either way its
+    /// verdicts are taken again, as for a file written again in place.
     fn grown_to(&self, now: &Self) -> bool {
         let same = now.size_bytes == self.size_bytes && now.modified == self.modified;
         self.key == now.key && (same || (self.unfinished && now.size_bytes >= self.size_bytes))

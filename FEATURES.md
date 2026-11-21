@@ -783,7 +783,9 @@ the note says so.
   `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Every close writes a `Closed`
   fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). A writer is a runtime fact:
   `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the writer lock
-  (`Inner::writer_on`). Tested: `tests/it/reopen.rs`, `runs.rs`. Open: the follower never settling.
+  (`Inner::writer_on`). `RunFollower` walks on from a close when its piece grows or a next one comes; the watcher
+  follows a closed run again once a writer holds its writer lock (`follow.rs`). Tested: `tests/it/reopen.rs`,
+  `runs.rs`, `follow.rs`, `store.rs`. Open: WRITE-9's cuts with definitions.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in

@@ -147,6 +147,51 @@ fn a_store_follows_a_run_another_store_writes() {
     assert!(reading.take_watch_failures().is_empty());
 }
 
+/// A run another store closed and reopens: the following store sees the writer go, come back with the items of the
+/// new session, and go again.
+#[test]
+fn a_store_follows_a_run_another_store_reopens() {
+    let root = tempfile::tempdir().expect("scratch");
+    let writing = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let reading = Store::open(StoreRoots::one(root.path()), following(2)).expect("open");
+    let mut sub = reading.subscribe();
+    let mut w = begin(&writing, 1, 4);
+    let id = w.id();
+    for i in 0..8i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+    }
+    // followed while written, then seen closed
+    assert!(reading.poll().expect("poll"));
+    w.close(CloseAs::Closed).expect("close");
+    assert!(reading.poll().expect("poll"));
+    assert!(reading.snapshot().expect("snapshot").closed.contains(&id));
+    sub.take();
+
+    let mut w = common::W::new(writing.reopen(id, options(4, 0)).expect("reopen"));
+    w.events.insert(1, w.w.events(1).expect("the track's handle"));
+    for i in 8..16i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+    }
+    assert!(reading.poll().expect("poll"));
+    let changes = sub.take();
+    assert!(changes.contains(&Change::Run { run: id, writer: true }), "{changes:?}");
+    let snap = reading.snapshot().expect("snapshot");
+    let items = snap.runs[&id].tracks[&track_id()].items(None, &cache()).expect("items").items;
+    assert_eq!(
+        items.iter().map(|i| i.start).collect::<Vec<_>>(),
+        (0..16).collect::<Vec<_>>(),
+        "both sessions' sealed chunks"
+    );
+
+    drop(w.events.remove(&1));
+    w.w.close(CloseAs::Closed).expect("close");
+    assert!(reading.poll().expect("poll"));
+    assert!(sub.take().contains(&Change::Run { run: id, writer: false }));
+    let r = reading.read_run(id).expect("read");
+    assert_eq!(r.events.items(track_id(), None).expect("items").items.len(), 16);
+    assert!(reading.take_watch_failures().is_empty());
+}
+
 #[test]
 fn the_watcher_thread_finds_a_new_run_by_itself() {
     let root = tempfile::tempdir().expect("scratch");

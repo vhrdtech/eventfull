@@ -1186,14 +1186,22 @@ impl Inner {
             return Ok(false);
         }
         let (mut skip, mut shown) = (BTreeSet::new(), BTreeSet::new());
+        // a closed run is followed again once another process reopens it
         for (id, e) in self.lock_runs().iter() {
-            if matches!(e, Entry::Followed(..)) {
-                shown.insert(*id)
-            } else {
-                skip.insert(*id)
-            };
+            match e {
+                Entry::Followed(..) => _ = shown.insert(*id),
+                Entry::Claimed | Entry::Live(_) => _ = skip.insert(*id),
+                Entry::Closed => {}
+            }
         }
         let seen = self.lock_watch().poll(&self.roots.runs, &self.files, &self.verdicts, &skip, &shown)?;
+        {
+            // counts kept at this process's close are stale once a writer writes on
+            let mut closed = self.lock_closed();
+            for (id, _) in seen.iter().filter(|(_, s)| matches!(s, Seen::Followed(_))) {
+                closed.remove(id);
+            }
+        }
         let mut changed = apply(&mut self.lock_runs(), seen, |id| self.holds.take(id).ok());
         changed |= self.refresh_journal(&mut self.lock_state())?;
         if changed {
@@ -1233,7 +1241,7 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
     for (id, s) in seen {
         let entry = match (runs.get(&id), s) {
             (Some(Entry::Followed(_, h)), Seen::Followed(snap)) => Entry::Followed(snap, h.clone()),
-            (None, Seen::Followed(snap)) => match hold(id) {
+            (None | Some(Entry::Closed), Seen::Followed(snap)) => match hold(id) {
                 Some(h) => Entry::Followed(snap, h),
                 None => continue,
             },

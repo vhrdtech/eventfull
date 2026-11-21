@@ -225,3 +225,31 @@ fn a_reopened_run_ends_at_its_last_close() {
     );
     assert!(!r.described().recovered, "no recovery closed it");
 }
+
+/// A reader of a closed run, refreshed after the run was reopened and written on, reads what a fresh open reads.
+#[test]
+fn a_refresh_after_a_reopen_reads_the_new_session() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, mut written) = common::write(root.path(), 200, 46, RunOptions::deterministic());
+    let events = done.dir.as_ref().expect("a folder").events();
+    let mut r = common::read_dir(&events);
+    common::assert_items(&r, &written);
+    let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+    for t in &mut written {
+        let mut h = w.events(t.def.number.0).expect("the track's handle again");
+        let last = t.items.iter().map(|i| i.start).max().expect("items");
+        let added = more(t.items.len() as u64, t.items.len() as u64 + 30, last);
+        for i in &added {
+            h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload).expect("push");
+        }
+        h.seal().expect("seal");
+        t.items.extend(added);
+    }
+    r.refresh().expect("refresh while written");
+    common::assert_items(&r, &written);
+    w.close(CloseAs::Closed).expect("close");
+    r.refresh().expect("refresh after the close");
+    assert_eq!(r.end(), ChainEnd::Closed { reason: CloseReason::Closed });
+    common::assert_items(&r, &written);
+    assert!(r.damage().is_empty(), "{:?}", r.damage());
+}

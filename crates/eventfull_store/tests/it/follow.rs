@@ -223,3 +223,51 @@ fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let early = reads.count(eventfull_time::TickSpan::new(Tick(0), Tick(30)).expect("a span")).expect("count");
     assert_eq!((early.items, early.tail_damage_places), (10, 0), "a range before the end says nothing of it");
 }
+
+/// A run followed to its close, reopened and written on: the follower walks on past the close into what the new
+/// session wrote, as a reader of the files reads it, with no damage, in both the first and the next session.
+#[test]
+fn a_follower_walks_on_past_a_close_into_a_reopened_session() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = writer(root.path(), 12, options(16, 0));
+    let dir = w.dir().expect("a folder").clone();
+    let mut f = RunFollower::new(&dir, files());
+    let mut n = 0i64;
+    let mut push = |w: &mut crate::common::W, count: i64| {
+        for _ in 0..count {
+            w.push(1, Tick(n), Tick(n), 0, &n.to_le_bytes()).expect("push");
+            n += 1;
+        }
+    };
+    push(&mut w, 100);
+    let done = w.close(CloseAs::Closed).expect("close");
+    f.refresh().expect("refresh");
+    assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
+    let read = || {
+        RunReader::open(&dir, ReadMode::Prefix)
+            .expect("open")
+            .events
+            .items(track_id(), None)
+            .expect("items")
+            .items
+    };
+    assert_eq!(followed(&f), read());
+
+    for session in 0..2 {
+        let w = eventfull_store::RunWriter::reopen(root.path(), done.id, options(16, 0)).expect("reopen");
+        let mut w = crate::common::W::new(w);
+        w.events.insert(1, w.w.events(1).expect("the track's handle"));
+        push(&mut w, 40);
+        w.seal_all().expect("seal");
+        f.refresh().expect("refresh");
+        assert_eq!(f.closed(), None, "session {session}: a writer holds it");
+        assert_eq!(followed(&f).len(), 140 + 80 * session, "session {session}: the sealed items");
+        push(&mut w, 40);
+        drop(w.events.remove(&1));
+        w.w.close(CloseAs::Closed).expect("close");
+        f.refresh().expect("refresh");
+        assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed), "session {session}");
+        assert_eq!(followed(&f), read(), "session {session}");
+        assert!(f.damage().is_empty(), "session {session}: {:?}", f.damage());
+    }
+}

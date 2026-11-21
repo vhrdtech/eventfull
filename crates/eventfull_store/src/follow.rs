@@ -10,7 +10,8 @@
 //! [RunFollower::snapshot] gives the same [RunSnapshot] a reader in the writer's process gets, without the open
 //! chunk: a follower sees an item once its chunk is sealed. Series chains are read with [ChainReader](crate::ChainReader).
 //!
-//! A `Watcher` finds such runs in a run root and keeps a follower of each until it is finished. A
+//! A `Watcher` finds such runs in a run root and keeps a follower of each while a writer holds it; a closed run is
+//! followed again once a writer holds its writer lock (a reopen). A
 //! [Store](crate::Store) runs one only when [StoreOptions::follow](crate::StoreOptions::follow) asks for it, and never
 //! for a run the store itself registered.
 
@@ -74,8 +75,11 @@ pub struct RunFollower {
     seq: Option<u64>,
     /// Where the next block of piece `seq` starts, while it is walked
     walk: Option<u64>,
-    /// Why the chain closed, once a piece closes it without naming a next one
+    /// Why the chain closed, while its last piece ends at a close that names no next piece: a writer may reopen
+    /// it, and the walk goes on from the close
     closed: Option<CloseReason>,
+    /// Where piece `seq`'s last close ends, while [Self::closed]: padding after it is no damage
+    closed_end: Option<u64>,
     damage: Vec<Damage>,
     /// Places of [Self::damage] an index names as a block: the rest no block is known to own
     attributed: BTreeSet<(usize, u64)>,
@@ -105,6 +109,7 @@ impl RunFollower {
             seq: None,
             walk: None,
             closed: None,
+            closed_end: None,
             damage: Vec::new(),
             attributed: BTreeSet::new(),
             lost_states: LostStates::default(),
@@ -116,9 +121,18 @@ impl RunFollower {
         self.run
     }
 
-    /// Why the chain closed (finished or aborted); None while it may go on.
+    /// Why the chain's last close closed it, as read now; None while a writer writes on or the walk has not reached
+    /// it. A writer may reopen a closed run: a later refresh walks on from the close.
     pub fn closed(&self) -> Option<CloseReason> {
         self.closed
+    }
+
+    /// Whether a writer holds the run now ([writer_holds](crate::recover::writer_holds)).
+    fn writer_holds(&self) -> Result<bool, StoreError> {
+        match self.dir.parent().and_then(RunDir::at) {
+            Some(d) => crate::recover::writer_holds(&d),
+            None => Ok(false),
+        }
     }
 
     /// What the describe records read so far say.
@@ -152,35 +166,61 @@ impl RunFollower {
             },
         };
         self.seq = Some(seq);
+        if self.closed.is_some() {
+            // a writer that reopens the run writes on after the close, then cuts to a next piece
+            let len = std::fs::metadata(self.dir.join(piece_name(seq))).map_or(0, |m| m.len());
+            if len <= self.walk.unwrap_or(0) && !self.next_there(seq) {
+                return Ok(false);
+            }
+            self.closed = None;
+        }
         while self.closed.is_none() {
             let Some(seq) = self.seq else { break };
             let done = self.dir.join(piece_name(seq));
-            // the final name first: a piece found finished then is read whole
-            let finished =
-                done.exists() || self.dir.join(piece_name(seq + 1)).exists() || partial_name(&self.dir.join(piece_name(seq + 1))).exists();
+            let named = done.exists();
+            // a later piece there: this one is done, and what doesn't read in it is damage
+            let next = self.next_there(seq);
             let end = match self.walk {
-                None if finished => self.index_finished(seq, &done)?,
+                // the final name first: a piece found closed then is read by its index
+                None if named || next => self.index_finished(seq, &done)?,
                 _ => {
                     let from = self.walk.unwrap_or(0);
                     match self.walk_piece(seq, from)? {
-                        Some(Walked::End) if finished => finish_of(&done),
-                        Some(Walked::Stopped { offset, len }) if finished => {
-                            self.damage.push(Damage::new(seq as usize, offset, len));
-                            finish_of(&done)
-                        }
+                        Some(Walked::End) if named || next => finish_of(&done),
+                        // bytes before the last close never change: a block there that doesn't read is damage, as is
+                        // one in a piece a later piece follows; after the close a writer may be appending it
+                        Some(Walked::Stopped { offset, len }) => match finish_of(&done) {
+                            Some(end) if next || end.2.is_some_and(|e| offset < e) => {
+                                self.damage.push(Damage::new(seq as usize, offset, len.min(end.2.map_or(len, |e| e - offset))));
+                                Some(end)
+                            }
+                            _ => return Ok(self.changed(before)),
+                        },
                         None | Some(_) => return Ok(self.changed(before)),
                     }
                 }
             };
             match end {
-                Some((_, Some(_))) | None => {
+                Some((_, Some(_), _)) | None => {
                     self.seq = Some(seq + 1);
                     self.walk = None;
+                    self.closed_end = None;
                 }
-                Some((reason, None)) => self.closed = Some(reason),
+                Some((reason, None, close_end)) => {
+                    self.closed = Some(reason);
+                    // walked on from the close, or from where the walk is when past it
+                    self.walk = self.walk.max(close_end);
+                    self.closed_end = self.walk;
+                }
             }
         }
         Ok(self.changed(before))
+    }
+
+    /// Whether a piece after piece `seq` is there, closed or being written.
+    fn next_there(&self, seq: u64) -> bool {
+        let next = self.dir.join(piece_name(seq + 1));
+        next.exists() || partial_name(&next).exists()
     }
 
     fn changed(&self, before: u64) -> bool {
@@ -188,7 +228,7 @@ impl RunFollower {
     }
 
     /// Piece `seq`, found finished at `path` before any of it was walked, by its index; how it ended.
-    fn index_finished(&mut self, seq: u64, path: &Path) -> Result<Option<(CloseReason, Option<PieceId>)>, StoreError> {
+    fn index_finished(&mut self, seq: u64, path: &Path) -> Result<Option<PieceEnd>, StoreError> {
         let loc = Arc::new(self.piece_loc(seq));
         let src = self.files.get(path)?;
         let source = seq as usize;
@@ -212,7 +252,7 @@ impl RunFollower {
             })?;
         }
         self.attributed.extend(self.damage.iter().skip(named).map(|d| (d.source, d.offset)));
-        Ok(infos.last().and_then(piece_end))
+        Ok(infos.last().and_then(|p| piece_end(p).map(|(reason, next)| (reason, next, p.closed_end()))))
     }
 
     /// Walk piece `seq` from byte `from` to the end of its file now; None when it has no file yet.
@@ -260,6 +300,8 @@ impl RunFollower {
                     self.walk = Some(at + n);
                 }
                 Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                // a close pads its piece: what a reopened session writes comes after the padding
+                Err(FileError::Gap { offset, .. }) if Some(offset) == self.closed_end => {}
                 Err(FileError::Gap { offset, len }) => self.damage.push(Damage::new(seq as usize, offset, len)),
                 Err(FileError::Cut { offset, why: Cut::Truncated { len } } | FileError::Truncated { offset, len }) => {
                     self.walk = Some(offset);
@@ -396,11 +438,15 @@ fn piece_seq(path: &Path) -> Option<u64> {
     name.get(..8)?.parse().ok()
 }
 
-/// How the finished piece at `done` ended ([piece_end]); None when that doesn't read.
-fn finish_of(done: &Path) -> Option<(CloseReason, Option<PieceId>)> {
+/// How a piece ended at its last close ([piece_end]), and where that close ends in its file.
+type PieceEnd = (CloseReason, Option<PieceId>, Option<u64>);
+
+/// How the piece at `done` ended at its last close; None when that doesn't read.
+fn finish_of(done: &Path) -> Option<PieceEnd> {
     let file = ww_tape_fs::FileSource::open(done).ok()?;
     let t = ww_tape::TapeReader::open(&file).ok()?;
-    t.pieces().last().and_then(piece_end)
+    let last = t.pieces().last()?;
+    piece_end(last).map(|(reason, next)| (reason, next, last.closed_end()))
 }
 
 /// What a [Watcher] saw of a followed run.
@@ -416,7 +462,7 @@ pub(crate) enum Seen {
 #[derive(Default)]
 pub(crate) struct Watcher {
     followers: BTreeMap<RunId, RunFollower>,
-    /// Run folders seen finished, or not written by anyone: not looked at again
+    /// Run folders seen closed: looked at again only once a writer holds the run's writer lock
     settled: BTreeSet<RunId>,
     /// The newest failure of each followed run's refresh
     pub(crate) failed: BTreeMap<RunId, StoreError>,
@@ -439,8 +485,15 @@ impl Watcher {
                 continue;
             };
             let id = dir.id();
-            if skip.contains(&id) || self.followers.contains_key(&id) || self.settled.contains(&id) {
+            if skip.contains(&id) || self.followers.contains_key(&id) {
                 continue;
+            }
+            // a writer reopens a closed run under its writer lock: one file looked for while there is none
+            if self.settled.contains(&id) {
+                if !dir.path().join(crate::recover::WRITER_LOCK).exists() || !crate::recover::writer_holds(&dir)? {
+                    continue;
+                }
+                self.settled.remove(&id);
             }
             match written(&dir) {
                 Some(true) => {
@@ -459,13 +512,14 @@ impl Watcher {
             if skip.contains(id) {
                 return false;
             }
-            match f.refresh() {
-                Ok(_) if f.closed().is_some() => {
+            // followed on while a writer holds it: one reopening it writes on after the close
+            match f.refresh().and_then(|c| Ok((c, f.closed().is_some() && !f.writer_holds()?))) {
+                Ok((_, true)) => {
                     seen.push((*id, Seen::Closed));
                     settled.insert(*id);
                     return false;
                 }
-                Ok(c) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
+                Ok((c, false)) if c || !shown.contains(id) => seen.push((*id, Seen::Followed(Arc::new(f.snapshot())))),
                 Ok(_) => {}
                 Err(e) => {
                     failed.insert(*id, e);
@@ -486,7 +540,7 @@ fn written(dir: &RunDir) -> Option<bool> {
     }
     let newest = files.last().expect("not empty, checked above");
     match finish_of(newest) {
-        Some((_, Some(_))) => None,
+        Some((_, Some(_), _)) => None,
         _ => Some(false),
     }
 }

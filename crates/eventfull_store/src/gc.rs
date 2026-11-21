@@ -90,7 +90,13 @@ impl Store {
 
     /// [Self::delete], the writer lock of run `id` held by the caller when `lock` is given.
     fn delete_as(&self, id: RunId, lock: Option<&crate::recover::WriterLock>) -> Result<(), StoreError> {
-        let writer_on = |r: RunId| if r == id && lock.is_some() { Ok(self.inner.writes(r)) } else { self.inner.writer_on(r) };
+        let writer_on = |r: RunId| {
+            if r == id && lock.is_some() {
+                Ok(self.inner.writes(r))
+            } else {
+                self.inner.writer_on(r)
+            }
+        };
         let graph = self.inner.input_graph()?;
         let mut state = self.inner.lock_state();
         self.inner.refresh_journal(&mut state)?;
