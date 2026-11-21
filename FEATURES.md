@@ -759,10 +759,9 @@ the note says so.
   GiB, past its bound: ww_tape's `PieceChain` keeps a `ChainPiece` with its track starts for every piece ever
   finished and has no way to let them go (tpm P2646#20nov-1222). Verdict cells, group sums and the caches, which grew
   the same way before, now go with their piece.
-- 🐛 **CORE-103 memory-run-quiet-definitions**: a fresh open of a run in memory has no definition for a track whose
-  chunks were all dropped, while a follower keeps it: ww_tape puts a track's definitions in a piece only beside its
-  data. Needs ww_tape to put the definitions of tracks without data in a new piece (tpm P2646#21nov-0212). Test:
-  `a_track_wholly_dropped_keeps_its_definition` (ignored).
+- ✅ **CORE-103 memory-run-quiet-definitions**: a fresh open of a run in memory keeps the definition of a track whose
+  chunks were all dropped, as a follower does: since ww_tape 5d71ea7 each new piece starts with the definitions of
+  the tracks it carries (`chain.rs`, `cut`). Test: `a_track_wholly_dropped_keeps_its_definition`.
 - 📋 **CORE-109 records-blocks-as-events**: an events track a writer puts in records blocks, not chunks (ww_tape_example's
   `log` and `temp`, a slow track), reads as events: `ChainReader` keeps records only of state tracks, so
   `event_reads` gives such a track no items. The book's drive-hour shot leaves `log` and `temp` out until it lands

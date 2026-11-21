@@ -568,9 +568,8 @@ fn a_track_wholly_dropped_keeps_its_count() {
 }
 
 /// A track whose chunks were all dropped keeps its definition: a fresh open names its kind, clock and label as a
-/// follower does. ww_tape puts a track's definitions in a piece only beside its data, so the pieces held have none.
+/// follower does: each new piece starts with the definitions of the tracks it carries.
 #[test]
-#[ignore = "CORE-103: needs ww_tape P2646#21nov-0212, a new piece carrying the definitions of tracks without data in it"]
 fn a_track_wholly_dropped_keeps_its_definition() {
     let mut w = memory_run();
     let quiet_def = common::track(2, 1, "quiet", "a", eventfull_core::EventsDef::INSTANTS);
