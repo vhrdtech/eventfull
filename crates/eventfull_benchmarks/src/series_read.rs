@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use eventfull_store::{ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use ww_tape::{Codec, Element, SampleShape};
@@ -54,7 +54,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         s.push_samples(&batch)?;
     }
     drop(s);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let open = || RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("the run opens");
     let r = open();
     let level = r.chain_of(id).series_level(id, SAMPLES as u64 / NODES)?.unwrap_or(0);

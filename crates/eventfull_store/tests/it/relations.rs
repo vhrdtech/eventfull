@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, OpenFiles, Placed, ReadMode, Refused, Related, Relations,
-    RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, Store, StoreError, StoreOptions, StoreRoots, TrackSnapshot,
+    ChunkCache, CloseAs, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, OpenFiles, Placed, ReadMode, Refused, Related,
+    Relations, RunFollower, RunOptions, RunReader, RunSnapshot, RunWriter, Scanned, Store, StoreError, StoreOptions, StoreRoots,
+    TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -236,7 +237,7 @@ proptest! {
         }
         check_snapshot(&live.snapshot(), &model, &asks, &cache, &mut exact)?;
         drop(h);
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
         let back = done.backfill.as_ref().map(|b| RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open backfill"));
         let rel = Relations::of_chain(&main.events, back.as_ref().map(|b| &b.events), related_id()).expect("relations");
@@ -278,7 +279,7 @@ fn late_values_that_decrease_read_back() {
     let asks = [(0, 100), (5, 0), (30, 15), (41, 3)];
     check_snapshot(&w.live().snapshot(), &model, &asks, &cache, &mut Exact::new()).expect("live");
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
         .expect("open backfill");
@@ -305,7 +306,7 @@ fn a_track_with_relation_values_refuses_a_push_without_them() {
     assert_eq!(refused(h.push_related(Tick(1), Tick(1), 0, b"x", &[1, 2, 3])), want(3));
     h.push_related(Tick(1), Tick(1), 0, b"x", &[1, 2]).expect("one per stored relation");
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -342,7 +343,7 @@ fn a_decrease_is_refused_against_both_neighbours_and_the_newest_sealed_item() {
     // late (before the newest final start): to the backfill run, unchecked
     h.push_related(Tick(1), Tick(1), 0, b"late", &[0, 0]).expect("late");
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.backfill.is_some());
 }
 
@@ -381,7 +382,7 @@ fn a_relation_not_built_yet_is_refused_when_its_track_is_added() {
         h.push_related(Tick(start), Tick(start), 0, b"x", &[parent_of(start), 0]).expect("push");
     }
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 const LATENCY: Duration = Duration::from_millis(50);
@@ -512,7 +513,7 @@ fn a_follower_reads_the_values_of_logged_items() {
     assert_eq!(rel.value(&third, KEY).expect("key"), Some(43));
     assert_eq!(rel.children(2).expect("children").items.iter().map(ord).collect::<Vec<_>>(), [2]);
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -550,7 +551,7 @@ fn a_reader_beside_the_writer_sees_lookups_equal_to_the_items_pushed_so_far() {
     drop(to_reader);
     reader.join().expect("the reader ends");
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -573,7 +574,7 @@ fn a_scan_past_its_max_is_refused_not_answered_in_part() {
     assert_eq!(rel.find(PARENT, 0, 0).expect("searched").items.len(), n as usize, "a monotone relation is searched");
     assert_eq!(refused(rel.find(CONTEXT, 0, 0)), Refused::NoRelationValues { track: 1, relation: CONTEXT });
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// Track 1 with one relation, `seq`: stored, never decreasing, no index.
@@ -670,7 +671,7 @@ fn context_run(store: &Store, (seed, nonce): (u64, u64), puts: &[(i64, &[u8])], 
         w.push(1, Tick(60), Tick(60), 0, b"x").expect("push");
     }
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     (id, eventfull_store::describe::track_def_id(&def))
 }
 
@@ -777,7 +778,7 @@ proptest! {
             });
             prop_assert_eq!(got, want, "span {}..{}", s, s + len);
         }
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
     }
 }
 
@@ -813,7 +814,7 @@ fn a_lookup_outside_every_late_value_reads_no_backfill_chunk() {
     let (found, scanned) = rel.enclosing(&reads, eventfull_time::TickSpan::instant(Tick(5000))).expect("enclosing");
     assert_eq!((found, scanned.map(|s| s.chunks)), (None, Some(0)), "every late item ends before it");
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let main = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let back = RunReader::open(done.backfill.as_ref().expect("late items").dir.as_ref().expect("a folder"), ReadMode::Prefix)
         .expect("open backfill");
@@ -838,7 +839,7 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     h.seal().expect("seal");
     let first = w.live().snapshot().tracks[&related_id()].sealed.iter().next().expect("a chunk").clone();
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let rel = Relations::of_chain(&r.events, None, related_id()).expect("relations");
     assert_eq!(rel.find(PARENT, 0, 5).expect("find").items.iter().map(ord).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);

@@ -1,5 +1,6 @@
 //! Deterministic mode: the same input gives the same folder and the same bytes.
 
+use eventfull_store::CloseAs;
 use std::path::Path;
 
 use crate::common;
@@ -91,7 +92,7 @@ fn write_in_turns(root: &Path) -> Vec<(String, Vec<u8>)> {
     for t in threads {
         t.join().expect("a writer");
     }
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     files(root)
 }
 

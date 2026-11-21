@@ -61,7 +61,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
 use ww_tape_summary::{EventTree, SeriesStart};
 
-use crate::chain::{Chain, FinishedPiece, MemoryBound, MemoryHeld};
+use crate::chain::{Chain, ClosedPiece, MemoryBound, MemoryHeld};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError, io};
 use crate::events::{EventTrack, EventsWriter};
@@ -282,18 +282,27 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
     Ok(id.expect("the record and the note encode, checked above"))
 }
 
-/// What a finished or aborted run is.
+/// How a writer closes its run ([RunWriter::close]); a close is no seal: the run may be reopened and written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAs<'a> {
+    /// The writer is done for now.
+    Closed,
+    /// The writer stopped on purpose without completing what it wrote, for `why`; everything written is good.
+    Aborted { why: &'a str },
+}
+
+/// What a closed run is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunFinished {
+pub struct RunClosed {
     pub id: RunId,
     /// The run's folder; None for a run kept in memory.
     pub dir: Option<RunDir>,
-    /// Why its chains closed: [CloseReason::Closed] for a finished run, [CloseReason::Aborted] for an aborted one.
+    /// Why its chains closed, as [CloseAs] said.
     pub close: CloseReason,
     /// The pieces of the shared chain (events tracks and series without a chain of their own), in order.
-    pub events: Vec<FinishedPiece>,
+    pub events: Vec<ClosedPiece>,
     /// The pieces of each series chain of its own, in order, by track id.
-    pub series: BTreeMap<TrackId, Vec<FinishedPiece>>,
+    pub series: BTreeMap<TrackId, Vec<ClosedPiece>>,
     /// The run late items went to, when there were any.
     pub backfill: Option<Box<Self>>,
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
@@ -403,8 +412,8 @@ impl Core {
 
     /// Everything before a chunk of track `track` in the shared chain: the live log, a cut when due, the definitions.
     pub fn before_chunk(&mut self, shared: &Shared, track: u32) -> Result<(), StoreError> {
-        if self.chain.is_ended() {
-            return Err(StoreError::Refused(Refused::Ended));
+        if self.chain.is_closed() {
+            return Err(StoreError::Refused(Refused::Closed));
         }
         self.make_room(Some(track))?;
         if let Some(log) = shared.log_at() {
@@ -507,8 +516,8 @@ pub(crate) struct Shared {
     backfill: Mutex<Option<Arc<Self>>>,
     /// Each track's slot, by number: its writer while no handle holds it
     parked: Mutex<BTreeMap<u32, Slot>>,
-    /// The run was finished or aborted: a handle still out refuses every call
-    pub ended: AtomicBool,
+    /// The run's writer closed it: a handle still out refuses every call
+    pub closed: AtomicBool,
     /// The run's writer lock ([writer_lock]), held while this writer lives; None in memory
     lock: Option<crate::recover::WriterLock>,
 }
@@ -543,7 +552,7 @@ impl Shared {
             log: Mutex::default(),
             backfill: Mutex::default(),
             parked: Mutex::default(),
-            ended: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             lock,
         }
     }
@@ -569,10 +578,10 @@ impl Shared {
         map.iter().map(|(n, s)| (*n, Arc::clone(s))).collect()
     }
 
-    /// Refused once the run ended.
+    /// Refused once the writer closed the run.
     pub fn check_open(&self) -> Result<(), StoreError> {
-        if self.ended.load(Ordering::Acquire) {
-            return Err(StoreError::Refused(Refused::Ended));
+        if self.closed.load(Ordering::Acquire) {
+            return Err(StoreError::Refused(Refused::Closed));
         }
         Ok(())
     }
@@ -798,7 +807,7 @@ impl Shared {
     /// Seal everything and close every chain for `close`, `reason` in every chain's describe records when aborted.
     /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
     /// with what it sealed and refuses every later call.
-    pub(crate) fn end(&self, close: CloseReason, reason: Option<&str>) -> Result<RunFinished, StoreError> {
+    pub(crate) fn end(&self, close: CloseReason, reason: Option<&str>) -> Result<RunClosed, StoreError> {
         self.check_open()?;
         if self.options.lineage.is_some() {
             // the last fold reads the sources' files: outside the shared lock
@@ -818,7 +827,7 @@ impl Shared {
             }
         }
         // a handle out from here on refuses its next call
-        self.ended.store(true, Ordering::Release);
+        self.closed.store(true, Ordering::Release);
         let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
             Some(b) => Some(Box::new(b.end(close, reason)?)),
             None => None,
@@ -861,7 +870,7 @@ impl Shared {
                 series.insert(id, finished);
             }
         }
-        let chain = std::mem::replace(&mut core.chain, Chain::ended(Scope::Events));
+        let chain = std::mem::replace(&mut core.chain, Chain::closed(Scope::Events));
         let events = chain.close(close)?;
         if let (Some(_), Some(dir)) = (&self.lock, &self.dir) {
             crate::recover::remove_writer_lock(dir)?;
@@ -869,7 +878,7 @@ impl Shared {
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
         let refused_late_items = tracks.iter().map(|t| (t.id, t.refused_late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok(RunFinished {
+        Ok(RunClosed {
             id: self.id,
             dir: self.dir.clone(),
             close,
@@ -982,7 +991,7 @@ impl RunWriter {
     /// oldest pieces are dropped once they hold more than the bound ([Self::memory_held]). A late item is refused
     /// ([Refused::LateInMemory]). It keeps no live log ([RunOptions::live_log]) and places no checkpoint index blocks
     /// ([RunOptions::index]): what they recover after a crash goes with the process, and a reader following it reads
-    /// on past each block anyway. [Self::finish] ends it as for files; nothing is renamed.
+    /// on past each block anyway. [Self::close] ends it as for files; nothing is renamed.
     pub fn create_in_memory(run: &RunRecordOwned, mut options: RunOptions, bound: MemoryBound) -> Result<Self, StoreError> {
         check_window(options.window)?;
         if let Some(l) = options.lineage.as_ref() {
@@ -1213,33 +1222,27 @@ impl RunWriter {
     ///
     /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
     /// [RunRefused::WouldDrop](crate::RunRefused::WouldDrop) where recovering would drop data a reader may take, and
-    /// [Refused::Ended] for a run whose chains all ended.
-    pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+    /// [Refused::Closed] for a run whose chains all ended.
+    pub fn recover(root: &Path, id: RunId, options: &RunOptions) -> Result<RunClosed, StoreError> {
         Self::recover_with(root, id, options, crate::recover::Breaks::Refuse)
     }
 
     /// [Self::recover], with `breaks` saying what to do where a track's newest value of a relation that never
     /// decreases is in a chunk that doesn't read ([Refused::RelationUnread] unless accepted).
-    pub fn recover_with(root: &Path, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunFinished, StoreError> {
+    pub fn recover_with(root: &Path, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunClosed, StoreError> {
         crate::recover::recover(&Sinks, root, id, options, breaks)
     }
 
-    /// Seal everything and end the run as complete: every piece of every chain finished, the last ones renamed to
-    /// their final names. The writer refuses every call after.
+    /// Seal everything and close every chain as `how` says. The writer refuses every call after.
     ///
-    /// # Errors
-    ///
-    /// [Refused::TrackHeld] while a handle is out, and nothing changes: drop the handles and call again, or
-    /// [Self::abort].
-    pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
-        self.shared.end(CloseReason::Closed, None)
-    }
-
-    /// Seal everything written so far and end the run as aborted, with `reason` in every chain's describe records.
-    /// Handles still out keep only what they sealed (a series with a chain of its own leaves it unfinished) and refuse
-    /// every later call with [Refused::Ended].
-    pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
-        self.shared.end(CloseReason::Aborted, Some(reason))
+    /// [CloseAs::Closed] is refused with [Refused::TrackHeld] while a handle is out, and nothing changes: drop the
+    /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
+    /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
+    pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        match how {
+            CloseAs::Closed => self.shared.end(CloseReason::Closed, None),
+            CloseAs::Aborted { why } => self.shared.end(CloseReason::Aborted, Some(why)),
+        }
     }
 }
 
@@ -1302,7 +1305,7 @@ mod tests {
         }
         drop(h);
         let id = w.id();
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
         id
     }
 
@@ -1327,7 +1330,7 @@ mod tests {
         }
         drop(h);
         let dir = w.dir().expect("a folder").clone();
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
         let r = crate::RunReader::open(&dir, crate::ReadMode::Prefix).expect("open");
         let id = crate::describe::track_def_id(&track());
         for _ in 0..2 {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
-use eventfull_store::{MemoryBound, RunOptions, RunWriter};
+use eventfull_store::{CloseAs, MemoryBound, RunOptions, RunWriter};
 use eventfull_time::Tick;
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -252,7 +252,7 @@ impl SelfPerfState {
         };
         let closed = perf.close().map_err(|e| e.to_string());
         drop(perf);
-        let finished = run.finish().map(drop).map_err(|e| e.to_string());
+        let finished = run.close(CloseAs::Closed).map(drop).map_err(|e| e.to_string());
         if let Err(e) = closed.and(finished) {
             self.error.get_or_insert(e);
         }

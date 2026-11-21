@@ -41,7 +41,7 @@ use crate::pointers::{backfill_of, run_of};
 use crate::read::{ReadMode, RunReader};
 use crate::store::Store;
 use crate::timeline::TrackState;
-use crate::write::{RunOptions, run_id_of};
+use crate::write::{CloseAs, RunOptions, run_id_of};
 
 /// What a straighten wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,8 +195,8 @@ impl Store {
         match copied {
             Ok(()) => {
                 match &end {
-                    None => w.finish()?,
-                    Some(reason) => w.abort(reason)?,
+                    None => w.close(CloseAs::Closed)?,
+                    Some(reason) => w.close(CloseAs::Aborted { why: reason })?,
                 };
                 self.journal_straightened(id, &checked)?;
                 removed?;
@@ -211,7 +211,7 @@ impl Store {
             }
             Err(e) => {
                 // a part copy is no straightened run: it goes, and the error says why
-                w.abort("straighten failed")?;
+                w.close(CloseAs::Aborted { why: "straighten failed" })?;
                 self.delete(id)?;
                 Err(e)
             }

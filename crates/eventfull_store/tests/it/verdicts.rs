@@ -3,8 +3,8 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    ChainReader, ChunkChecks, EventCount, EventSummary, ReadMode, RunReader, Store, StoreError, StoreOptions, StoreRoots, StoreWriter,
-    Verdict,
+    ChainReader, ChunkChecks, CloseAs, EventCount, EventSummary, ReadMode, RunReader, Store, StoreError, StoreOptions, StoreRoots,
+    StoreWriter, Verdict,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -29,7 +29,7 @@ fn write_step(store: &Store, seed: u64, step: i64) -> RunId {
     for i in 0..5000i64 {
         w.push(1, Tick(i * step), Tick(i * step), (i % 3) as u32, b"x").expect("push");
     }
-    w.finish().expect("finish").id
+    w.close(CloseAs::Closed).expect("close").id
 }
 
 /// Run `id`'s events pieces in `to` replaced from outside by those of `from`, as a restore or rsync does it: each
@@ -429,7 +429,7 @@ fn segments_from_kept_sums_count_unchecked_chunks_unread() {
     for i in 0..100_000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), (i % 7 == 0) as u32, b"x").expect("push");
     }
-    let id = w.finish().expect("finish").id;
+    let id = w.close(CloseAs::Closed).expect("close").id;
     assert!(s.group_sums().chunks >= 100, "sums kept at seal: {:?}", s.group_sums());
     let dir = eventfull_store::layout::RunDir::new(&s.roots().runs, id);
     let piece = eventfull_store::layout::piece_files(&dir.events()).expect("pieces")[0].clone();

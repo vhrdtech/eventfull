@@ -6,6 +6,7 @@ use ww_tape::{DimensionOwned, TrackDefOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use super::*;
+use crate::CloseAs;
 use crate::read::directory::Verdict;
 use crate::sync::Guarded;
 use crate::{ChainReader, PieceFiles, ReadMode, RunOptions, RunWriter};
@@ -94,7 +95,7 @@ fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader
         ev.push(Tick(i * 10), Tick(i * 10), flag_of(i), &[i as u8]).expect("push");
     }
     drop(ev);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open")
 }
 
@@ -702,7 +703,7 @@ fn reads_over_the_same_chunks_share_one_directory() {
     assert!(!Arc::ptr_eq(a.directory(), c.directory()), "a chunk sealed since");
     assert_eq!(c.directory().len(), 3);
     drop(ev);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// A node takes the stretches the directory's level-0 nodes cover whole from them, reading a chunk only for items
@@ -764,7 +765,7 @@ fn a_snapshot_node_reads_chunks_only_outside_whole_leaf_nodes() {
     }
     drop((reads, snap));
     drop(ev);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// Count and node read at most the two chunks at the range's ends, never one between, and equal the item-by-item
@@ -1956,7 +1957,7 @@ mod every_shape {
                 judge(&snap_reads, q, &got, &hurt, &mut said, || ask(Some(&clean_r), &clean, q).0)?;
             }
             drop(ev);
-            w.finish().expect("finish");
+            w.close(CloseAs::Closed).expect("close");
             let first = store.read_run(run).expect("read");
             let first_reads = first.events.event_reads(id).expect("reads").with_checks(checks);
             for (who, q) in &after {
@@ -1989,7 +1990,7 @@ mod every_shape {
                 .expect("store");
             let (mut w, ev) = write_fixture(&store);
             drop(ev);
-            let run = w.finish().expect("finish").dir.clone().expect("a folder");
+            let run = w.close(CloseAs::Closed).expect("close").dir.clone().expect("a folder");
             store.set_current(run.id()).expect("current");
             let walking = store.read_run(run.id()).expect("read");
             let reads = walking.events.event_reads(id).expect("reads");

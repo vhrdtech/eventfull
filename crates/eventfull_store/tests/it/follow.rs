@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use eventfull_store::{EventItem, OpenFiles, ReadMode, RunDir, RunFollower, RunReader};
+use eventfull_store::{CloseAs, EventItem, OpenFiles, ReadMode, RunDir, RunFollower, RunReader};
 use eventfull_time::Tick;
 
 use crate::live::{cache, options, track_id, writer};
@@ -40,7 +40,7 @@ fn a_follower_sees_every_sealed_chunk_of_a_writer() {
             assert_eq!(f.closed(), None);
         }
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     f.refresh().expect("refresh");
     assert_eq!(f.closed(), Some(ww_tape::CloseReason::Closed));
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
@@ -81,7 +81,7 @@ pub(crate) fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     for i in 0..200i64 {
         w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
     }
-    w.finish().expect("finish").dir.expect("a folder")
+    w.close(CloseAs::Closed).expect("close").dir.expect("a folder")
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn a_follower_sees_a_state_tracks_items() {
     assert!(f.refresh().expect("refresh"), "a change");
     assert_eq!(state(&f), [(5, b"a".to_vec())], "while written");
     w.push(2, Tick(20), Tick(20), 0, b"b").expect("put");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert!(f.refresh().expect("refresh"), "a change");
     assert_eq!(state(&f), [(5, b"a".to_vec()), (20, b"b".to_vec())], "finished");
 }

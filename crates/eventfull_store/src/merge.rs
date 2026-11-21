@@ -716,7 +716,7 @@ mod tests {
         fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
             if self.fails > 0 {
                 self.fails -= 1;
-                return Err(StoreError::Refused(Refused::Ended));
+                return Err(StoreError::Refused(Refused::Closed));
             }
             self.mem.load()
         }

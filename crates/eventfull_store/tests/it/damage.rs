@@ -125,7 +125,7 @@ fn a_salvaged_chunk_walks_as_it_looks_up() {
 /// kept the chunk parsed from before; strict checks and verify read a chunk's stored bytes, never trusting its writer.
 /// Each test is one of the review's probes, asserting what the store now agrees on.
 pub(crate) mod agreement {
-    use eventfull_store::{ChainReader, ChunkChecks, ReadMode, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
+    use eventfull_store::{ChainReader, ChunkChecks, CloseAs, ReadMode, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
     use eventfull_time::{Tick, TickSpan};
 
     use super::super::common::{self, HOST};
@@ -224,7 +224,7 @@ pub(crate) mod agreement {
         let snap = store.snapshot().expect("snapshot");
         let (_, live) = snap.runs.iter().next().expect("run");
         let c = live.tracks.get(&track_id()).expect("track").sealed.iter().next().expect("chunk 0").clone();
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         hurt_file(&c, 8);
         let r = store.read_run(done.id).expect("read");
         let strict = r.events.event_reads(track_id()).expect("reads").with_checks(ChunkChecks::Strict);
@@ -244,7 +244,7 @@ pub(crate) mod agreement {
         for i in 0..200i64 {
             w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
         }
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let id = done.id;
         let ra = a.read_run(id).expect("a reads");
         let c = ra.events.chunks(track_id())[0];
@@ -286,7 +286,7 @@ pub(crate) mod agreement {
         for i in 0..6000i64 {
             w.push(1, Tick(i), Tick(i), 0, &[1]).expect("push");
         }
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let unread = |r: &eventfull_store::RunReader| {
             r.events.event_reads(track_id()).expect("reads").node(0..4096).expect("node").expect("items").unread
         };
@@ -346,7 +346,7 @@ pub(crate) mod agreement {
         for i in 0..400i64 {
             w.push(1, Tick(i), Tick(i), 0, &[i as u8; 32]).expect("push");
         }
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let (r1, r2) = (store.read_run(done.id).expect("read"), store.read_run(done.id).expect("read"));
         let piece = eventfull_store::layout::piece_files(&done.dir.as_ref().expect("a folder").events()).expect("pieces")[0].clone();
         let c = r1.events.chunks(track_id())[0];

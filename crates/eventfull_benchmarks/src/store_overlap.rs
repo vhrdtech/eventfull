@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{Cursor, ReadStats, RunOptions, Store, StoreOptions, StoreRoots};
+use eventfull_store::{CloseAs, Cursor, ReadStats, RunOptions, Store, StoreOptions, StoreRoots};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -92,7 +92,7 @@ fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, B
     }
     drop(h);
     let main = w.id();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     store.set_current(main)?;
     store.close()?;
     Ok(main)

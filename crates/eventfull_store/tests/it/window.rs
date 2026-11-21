@@ -8,8 +8,8 @@ use std::time::Duration;
 use eventfull_core::EventsDef;
 use eventfull_store::write::REORDER_WINDOW_MAX;
 use eventfull_store::{
-    ChunkCache, EventItem, EventsOptions, LiveClock, LiveLog, OpenFiles, ReadMode, Refused, RunFollower, RunReader, RunSnapshot, RunWriter,
-    StoreError,
+    ChunkCache, CloseAs, EventItem, EventsOptions, LiveClock, LiveLog, OpenFiles, ReadMode, Refused, RunFollower, RunReader, RunSnapshot,
+    RunWriter, StoreError,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -83,7 +83,7 @@ proptest! {
             let old = stable_of(s, track_id(), &cache);
             prop_assert_eq!(&fin[..old.len()], &old[..]);
         }
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
     }
 }
 
@@ -103,7 +103,7 @@ fn an_item_at_the_newest_final_start_stays_and_one_tick_before_is_late() {
     let s = live.snapshot();
     assert!(s.backfill.is_some(), "one tick before is late");
     assert_eq!((s.tracks[&track_id()].len(), s.tracks[&track_id()].late_items()), (5, 1));
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert_eq!(done.late_items.get(&track_id()), Some(&1));
 }
 
@@ -142,7 +142,7 @@ fn a_state_put_before_the_newest_stays_in_the_run_and_is_counted_late() {
     let theirs = f.snapshot();
     let theirs = &theirs.tracks[&common::state_id()];
     assert_eq!((theirs.len(), theirs.stable_items()), (3, 0), "a follower's state items are never stable either");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.backfill.is_none(), "nothing in a backfill run");
     assert_eq!(done.late_items.get(&common::state_id()), Some(&1));
     assert_eq!(states(done.dir.as_ref().expect("a folder")), [Some(b"b".to_vec()), Some(b"c".to_vec())]);
@@ -193,7 +193,7 @@ fn the_byte_cap_seals_final_items_at_the_largest_window() {
     // 2000 final items of 256 bytes, sealed four at a time by the cap of 1024 bytes
     assert_eq!((t.sealed_items(), t.stable_items(), t.len()), (2000, 2000, n as u64));
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn a_follower_takes_the_sealed_items_as_stable() {
     let (mine, theirs) = (&mine.tracks[&track_id()], &theirs.tracks[&track_id()]);
     assert_eq!((mine.sealed_items(), mine.stable_items()), (24, 26), "26 final, 24 of them sealed in chunks of 8");
     assert_eq!((theirs.stable_items(), theirs.durable_items()), (24, 24), "a follower knows no window");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 const LATENCY: Duration = Duration::from_millis(50);
@@ -265,7 +265,7 @@ fn with_the_log_written_every_final_item_is_durable() {
     w.tick().expect("tick");
     let t = live.snapshot().tracks[&track_id()].clone();
     assert_eq!((t.durable_items(), t.stable_items()), (3, 3));
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -283,5 +283,5 @@ fn a_backfill_runs_open_items_are_sealed_by_the_byte_cap() {
     let b = &snap.backfill.as_deref().expect("a backfill run").tracks[&track_id()];
     // sealed four at a time by the cap of 1024 bytes: fewer than four left open
     assert!(b.len() == 3000 && b.sealed_items() > 2996, "sealed {} of {}", b.sealed_items(), b.len());
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }

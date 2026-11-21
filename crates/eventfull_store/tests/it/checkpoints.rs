@@ -8,8 +8,8 @@ use eventfull_core::{EventsDef, RunId, RunRecordOwned};
 use eventfull_store::checkpoints::{Absent, Gone, Unchecked};
 use eventfull_store::input::{FaultKind, LINEAGE_TRACK};
 use eventfull_store::{
-    ChunkChecks, InputOptions, InputReader, InputRefused, LineageCheck, LineageOptions, LiveClock, ReadMode, ReaderCheck, ReadsAfter,
-    Refused, RunReader, RunWriter, SpanCheck, Store, StoreError, StoreOptions, StoreRoots,
+    ChunkChecks, CloseAs, InputOptions, InputReader, InputRefused, LineageCheck, LineageOptions, LiveClock, ReadMode, ReaderCheck,
+    ReadsAfter, Refused, RunReader, RunWriter, SpanCheck, Store, StoreError, StoreOptions, StoreRoots,
 };
 use eventfull_store::{RunLineage, run_lineage};
 use eventfull_time::Tick;
@@ -41,13 +41,13 @@ fn source(root: &Path, owner: [u8; 32]) -> common::W {
     with_track(common::W::create(root, &common::run_record(1), source_options()).expect("create"), owner)
 }
 
-fn with_track<R: common::Finish>(mut w: common::W<R>, owner: [u8; 32]) -> common::W<R> {
+fn with_track<R: common::Closes>(mut w: common::W<R>, owner: [u8; 32]) -> common::W<R> {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&source_def(owner)).expect("track");
     w
 }
 
-fn push_source<R: common::Finish>(src: &mut common::W<R>, from: u64, to: u64, payload: &[u8]) {
+fn push_source<R: common::Closes>(src: &mut common::W<R>, from: u64, to: u64, payload: &[u8]) {
     for i in from..to {
         let t = Tick(i64::try_from(i).expect("small"));
         src.push(1, t, t, 0, payload).expect("push");
@@ -58,7 +58,7 @@ fn push_source<R: common::Finish>(src: &mut common::W<R>, from: u64, to: u64, pa
 fn finished_source(root: &Path, payload: &[u8], owner: [u8; 32]) -> RunId {
     let mut src = source(root, owner);
     push_source(&mut src, 0, ITEMS, payload);
-    src.finish().expect("finish").id
+    src.close(CloseAs::Closed).expect("close").id
 }
 
 fn drain(r: &mut InputReader) {
@@ -72,7 +72,7 @@ fn read_whole(root: &Path, finish: bool) -> (RunId, RunId) {
 }
 
 /// [read_whole] from the source `src` writes.
-fn read_from<R: common::Finish>(mut src: common::W<R>, root: &Path, finish: bool) -> (RunId, RunId) {
+fn read_from<R: common::Closes>(mut src: common::W<R>, root: &Path, finish: bool) -> (RunId, RunId) {
     let mut o = options(16, 0);
     o.cut.chunks = 2;
     o.lineage = Some(LineageOptions {
@@ -93,12 +93,12 @@ fn read_from<R: common::Finish>(mut src: common::W<R>, root: &Path, finish: bool
         }
     }
     let source = src.id();
-    src.finish().expect("finish source");
+    src.close(CloseAs::Closed).expect("finish source");
     drain(&mut input);
     drop((input, out));
     let id = w.id();
     if finish {
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
     }
     (source, id)
 }
@@ -241,7 +241,7 @@ fn a_source_not_here_is_unresolved_and_one_claimed_twice_is_ambiguous() {
         let record = RunRecordOwned { aliases: vec![source], ..common::run_record(5) };
         let mut w = common::W::new(s.begin_run(&record, options(16, 0)).expect("begin"));
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
-        w.finish().expect("finish").id
+        w.close(CloseAs::Closed).expect("close").id
     };
     let mut both = vec![source, copy];
     both.sort();
@@ -433,8 +433,8 @@ fn a_source_chunk_damaged_before_its_read_stops_the_read_and_the_lineage() {
     assert_eq!(d.ordinals.map(|o| (o.first, o.past)), Some((1312, 1328)), "{d:?}");
     drop(input);
     let run = w.id();
-    w.finish().expect("finish");
-    src.finish().expect("finish source");
+    w.close(CloseAs::Closed).expect("close");
+    src.close(CloseAs::Closed).expect("finish source");
     let r = RunReader::open(&eventfull_store::RunDir::new(root.path(), run), ReadMode::Prefix).expect("open");
     let RunLineage::Kept { readers, .. } = run_lineage(&r.events).expect("lineage") else {
         panic!("kept")
@@ -458,7 +458,7 @@ fn a_source_moved_under_an_alias_is_checked_through_it() {
     let record = RunRecordOwned { aliases: vec![source], ..common::run_record(7) };
     let mut copy = with_track(common::W::new(s.begin_run(&record, source_options()).expect("begin")), [0; 32]);
     push_source(&mut copy, 0, ITEMS, b"in");
-    copy.finish().expect("finish");
+    copy.close(CloseAs::Closed).expect("close");
     s.close().expect("close");
     std::fs::remove_dir_all(eventfull_store::RunDir::new(root.path(), source).path()).expect("remove");
     all(&checked(root.path(), run, ChunkChecks::Overview), &SpanCheck::StatedEqual);

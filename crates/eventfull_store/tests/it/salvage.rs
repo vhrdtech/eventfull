@@ -1,7 +1,7 @@
 //! Damaged bytes: the prefix read stops at them and says where, the salvaging read goes on and marks what may be
 //! wrong.
 
-use eventfull_store::{ChainReader, Damage, ReadMode};
+use eventfull_store::{ChainReader, CloseAs, Damage, ReadMode};
 
 use crate::common;
 
@@ -283,7 +283,7 @@ fn a_salvaged_chunk_of_another_track_is_never_damage_after_a_tracks_end() {
         }
         w.push(2, eventfull_time::Tick(i * 10), eventfull_time::Tick(i * 10), 0, b"").expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let clean: Vec<Vec<u8>> = done.events.iter().map(|p| std::fs::read(p.path.as_ref().expect("a file")).expect("read")).collect();
     let full = ChainReader::from_bytes(clean.clone(), ReadMode::Prefix).expect("open");
     let (a, b) = (eventfull_store::describe::track_def_id(&short), eventfull_store::describe::track_def_id(&long));

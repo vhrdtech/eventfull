@@ -8,7 +8,7 @@
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
 
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{ChainReader, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, StoreError};
+use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, StoreError};
 use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -228,7 +228,7 @@ pub(crate) fn write_events(
         h.push(it.start, it.end, it.flags, &it.payload)?;
     }
     drop(h);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Ok(())
 }
 
@@ -323,7 +323,7 @@ impl StoredEvents {
             h.push(it.start, it.end, it.flags, &it.payload)?;
         }
         drop(h);
-        let id = w.finish()?.id;
+        let id = w.close(CloseAs::Closed)?.id;
         let run = store.read_run(id)?;
         let track = run.events.tracks().map(|(t, _)| t).next().ok_or(SampleError::Empty)?;
         Ok(Self { run, track, clock, _store: store, _dir: dir })

@@ -3,8 +3,8 @@ use std::task::Poll;
 
 use eventfull_async::SubscriptionExt;
 use eventfull_core::RunId;
-use eventfull_store::Count;
 use eventfull_store::store::{ItemsWait, Look};
+use eventfull_store::{CloseAs, Count};
 
 use crate::{Live, Poller};
 
@@ -110,7 +110,7 @@ fn a_run_closed_below_the_count_ends_the_wait_with_its_count() {
     track.push(eventfull_time::Tick(1), eventfull_time::Tick(1), 0, &[1]).expect("pushed");
     assert_eq!(p.wakes(), 0, "one of five");
     drop(track);
-    writer.finish().expect("closed");
+    writer.close(CloseAs::Closed).expect("closed");
     assert_eq!(p.wakes(), 1, "the close wakes the waiter");
     let got = p.poll(&mut f);
     assert!(matches!(got, Poll::Ready(ItemsWait::Closed(1))), "{got:?}");
@@ -125,7 +125,7 @@ fn items_reached_before_the_close_read_as_reached_after_it() {
         track.push(eventfull_time::Tick(t), eventfull_time::Tick(t), 0, &[1]).expect("pushed");
     }
     drop(track);
-    writer.finish().expect("closed");
+    writer.close(CloseAs::Closed).expect("closed");
     let p = Poller::new();
     let got = p.poll(&mut sub.items(run, id, 3, Count::Stable));
     assert!(matches!(got, Poll::Ready(ItemsWait::Reached(3))), "{got:?}");

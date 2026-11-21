@@ -22,7 +22,7 @@ use ww_tape::{
 };
 use ww_tape_summary::SeriesStart;
 
-use crate::chain::{Chain, FinishedPiece};
+use crate::chain::{Chain, ClosedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
@@ -277,7 +277,7 @@ impl SeriesTrack {
 
     /// Close the own chain for `close`: summaries ended, what the run added since it last took it, the close. None
     /// for a series in the shared chain, which ends with it.
-    pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<FinishedPiece>>, StoreError> {
+    pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);
         };

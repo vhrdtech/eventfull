@@ -14,7 +14,7 @@ use eventfull_core::TrackId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Workload;
 use eventfull_store::EventSummary;
-use eventfull_store::{ChainReader, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, tree_node_items};
+use eventfull_store::{ChainReader, CloseAs, EventReads, PieceFiles, ReadMode, RunOptions, RunWriter, tree_node_items};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -109,7 +109,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             h.push(Tick(starts[i]), Tick(ends[i]), flags_of(i), &[])?;
         }
         drop(h);
-        let done = w.finish()?;
+        let done = w.close(CloseAs::Closed)?;
         let write_ns = t0.elapsed().as_nanos() as f64 / n as f64;
         let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
         let reads = r.event_reads(id)?;

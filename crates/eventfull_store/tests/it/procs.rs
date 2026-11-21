@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eventfull_core::EventsDef;
-use eventfull_store::{FollowOthers, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreRoots};
+use eventfull_store::{CloseAs, FollowOthers, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreRoots};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -72,7 +72,7 @@ fn writer_child() {
                 }
             }
             ["finish"] => {
-                w.finish().expect("finish");
+                w.close(CloseAs::Closed).expect("close");
                 store.close().expect("close");
                 writeln!(out, "done").expect("stdout");
                 return;

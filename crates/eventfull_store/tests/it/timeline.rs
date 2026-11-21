@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use eventfull_core::{ClockSpan, Ends, EventsDef, ItemRef, RunId, RunRecordOwned};
 use eventfull_store::journal::{JournalKindOwned, Layer};
 use eventfull_store::{
-    Aborted, Covered, HoleWhy, ItemName, Kept, Missing, Owner, ReadMode, Resolved, RunOptions, RunReader, RunRefused, Store, StoreError,
-    StoreOptions, StoreRoots, Timeline, TimelineItem, TrackState,
+    Aborted, CloseAs, Covered, HoleWhy, ItemName, Kept, Missing, Owner, ReadMode, Resolved, RunOptions, RunReader, RunRefused, Store,
+    StoreError, StoreOptions, StoreRoots, Timeline, TimelineItem, TrackState,
 };
 use eventfull_time::{Tick, TickSpan, Ticks};
 use proptest::prelude::*;
@@ -76,14 +76,14 @@ fn begin(store: &Store, record: &RunRecordOwned, opts: RunOptions, starts: &[i64
 fn write(store: &Store, record: &RunRecordOwned, starts: &[i64]) -> RunId {
     let w = begin(store, record, options(4, 0), starts);
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     id
 }
 
 fn write_spans(store: &Store, record: &RunRecordOwned, items: &[(i64, i64)]) -> RunId {
     let (w, _) = begin_on(store, record, options(4, 0), items, 1);
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     id
 }
 
@@ -239,7 +239,7 @@ fn a_live_run_over_older_data_shows_both() {
         Some(span(6, 16)),
         "a live run reaches what it holds"
     );
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     let (items, cover) = read_elsewhere(root.path(), span(0, 20));
     assert_eq!(items, want.iter().map(|(s, r)| (*s, run_name(*r))).collect::<Vec<_>>());
@@ -268,7 +268,7 @@ fn late_items_read_in_place_from_the_backfill_run() {
     ]
     .into();
     assert_eq!(get(&store.timeline().expect("timeline")), want, "live, with the backfill run inside its run");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     assert_eq!(
         get(&open(root.path(), 2).timeline().expect("timeline")),
@@ -285,7 +285,7 @@ fn equal_starts_in_a_run_and_its_backfill_come_run_first() {
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 10]);
     let main = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.set_current(main).expect("current");
     let items = read(&open(root.path(), 2).timeline().expect("timeline"), None).items;
     assert_eq!(starts(&items), [0, 10, 10, 20, 30]);
@@ -376,7 +376,7 @@ fn write_outside(root: &std::path::Path, record: &RunRecordOwned, starts: &[i64]
         w.push(1, Tick(*s), Tick(*s), 0, b"o").expect("push");
     }
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     id
 }
 
@@ -455,7 +455,7 @@ fn write_clocks(store: &Store, seed: u64, more: u32) -> RunId {
         w.push(n + 2, Tick(1), Tick(1), 0, b"c").expect("push");
     }
     let run = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     run
 }
 
@@ -535,7 +535,7 @@ fn a_run_whose_files_read_with_damage_at_its_finish_journals_no_extent() {
     for s in 8..12 {
         w.push(1, Tick(s), Tick(s), 0, b"x").expect("push");
     }
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let r =
         eventfull_store::RunReader::open(&eventfull_store::RunDir::new(root.path(), run), eventfull_store::ReadMode::Prefix).expect("read");
     assert_eq!(r.events.damage().len(), 1, "the damage is found");
@@ -551,7 +551,7 @@ fn a_missing_backfill_run_makes_its_layer_partial() {
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
     let main = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.set_current(main).expect("current");
     let backfill = store
         .snapshot()
@@ -590,7 +590,7 @@ fn deleting_a_run_deletes_its_backfill_runs() {
     let store = open(root.path(), 1);
     let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
     let main = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     let store = open(root.path(), 2);
     let mut collected = store.gc().expect("gc").collected;
@@ -633,7 +633,7 @@ fn a_backfill_run_whose_run_is_collected_or_gone_is_deleted_alone() {
         let store = open(root.path(), 1);
         let w = begin(&store, &record(1, None), options(2, 0), &[0, 10, 20, 30, 5]);
         let main = w.id();
-        w.finish().expect("finish");
+        w.close(CloseAs::Closed).expect("close");
         let backfill = store
             .snapshot()
             .expect("snapshot")
@@ -726,7 +726,7 @@ fn another_clock_in_a_journal_is_missing_not_merged() {
     let host = write(&store, &record(1, None), &[0, 1, 2]);
     let (w, _) = begin_on(&store, &record(2, None), options(4, 0), &[(5, 5)], 2);
     let dev = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert!(matches!(
         refused(
             store
@@ -828,7 +828,7 @@ fn a_read_holds_about_one_chunk_per_source() {
     }
     let w = begin(&store, &record(1, None), options(64, 0), &starts);
     let a = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let b = write(&store, &record(2, None), &(10_000..10_100).collect::<Vec<_>>());
     layers(&store, &[whole(a), ranged(b, 10_000, 10_100)]);
     store.close().expect("close");
@@ -870,7 +870,7 @@ fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>]
     w.add_events_track(&common::track(2, 1, label, "a", EventsDef::INSTANTS)).expect("track");
     w.push(2, Tick(1), Tick(1), 0, b"d").expect("push");
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     id
 }
 
@@ -1003,7 +1003,7 @@ fn a_run_read_then_written_on_then_finished_reads_anew() {
     }
     assert_eq!(sealed(&reader), (0..16).collect::<Vec<_>>(), "the chunks sealed since are read");
     w.push(1, Tick(16), Tick(16), 0, b"x").expect("push");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert_eq!(sealed(&reader), (0..17).collect::<Vec<_>>(), "and the last one, sealed at finish");
     let t = reader.timeline().expect("timeline");
     reader.set_current(run).expect("whole now");
@@ -1098,7 +1098,7 @@ proptest! {
             let items: Vec<(i64, i64)> = items.iter().map(|(s, len)| (*s, s + len)).collect();
             let (w, _) = begin_on(&store, &record(10 + i as u64, None), options(4, 0), &items, 1);
             ids.push(w.id());
-            w.finish().expect("finish");
+            w.close(CloseAs::Closed).expect("close");
         }
         let layers: Vec<Layer> = ranges
             .iter()
@@ -1218,7 +1218,7 @@ proptest! {
             Ok(())
         };
         check(&store.timeline().expect("timeline"), "live")?;
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         prop_assert!(done.backfill.as_ref().is_none_or(|b| b.backfill.is_none()), "one backfill run at most");
         store.close().expect("close");
         check(&open_with_read_bytes(root.path(), 2, budget).timeline().expect("timeline"), "files")?;
@@ -1295,7 +1295,7 @@ fn a_read_of_heavily_overlapping_chunks_holds_a_bounded_number_of_bytes() {
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got, want, "live, in order");
     assert!(stats.bytes_held_max <= bound(&stats), "live: {stats:?}");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     let store = open_with_read_bytes(root.path(), 2, BUDGET);
     let (got, stats) = read_starts(&store, None);
@@ -1321,7 +1321,7 @@ fn a_read_counts_the_lz4_column_and_the_payloads_it_holds() {
         w.push(1, Tick(s * 10), Tick(s * 10 + 1), 0, &[0u8; PAYLOAD]).expect("push");
     }
     let main = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.set_current(main).expect("current");
     let (got, stats) = read_starts(&store, None);
     assert_eq!(got.len(), 64);
@@ -1339,7 +1339,7 @@ fn a_read_of_1000_overlapping_chunks_decodes_each_item_once() {
     let store = open(root.path(), 1);
     let (w, want) = deeply_overlapping(&store, EventsDef::INSTANTS, 8000);
     let main = w.id();
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     store.set_current(main).expect("current");
     let backfill = done.backfill.as_ref().expect("a backfill run").dir.clone().expect("a folder");
     let mut all = Vec::new();
@@ -1476,7 +1476,7 @@ fn an_open_item_is_provisional_until_sealed_and_resolves_after_a_reorder() {
         }
     }
     assert!(matches!(store.resolve(&p).expect("resolve"), Resolved::Open(_)));
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let Resolved::Sealed(r) = store.resolve(&p).expect("resolve") else {
         panic!("sealed at the finish")
     };
@@ -1506,7 +1506,7 @@ fn a_late_item_open_in_the_backfill_run_is_provisional_and_seals_naming_that_run
     assert_eq!(r, ItemRef { run: backfill, track: track_id(), ordinal: 1 });
     let t = store.timeline().expect("timeline");
     assert_eq!(name_at(&t, 5), ItemName::Sealed(r));
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert_eq!(name_at(&store.timeline().expect("timeline"), 5), ItemName::Sealed(r), "stable after the finish");
 }
 
@@ -1564,7 +1564,7 @@ fn a_state_track_reads_in_the_timeline_live_and_finished() {
     store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
     let want = vec![(5, b"a".to_vec(), false), (8, b"b".to_vec(), false), (12, b"a".to_vec(), false)];
     assert_eq!(state_items(&store.timeline().expect("timeline")), want, "live, from the writer");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     assert_eq!(state_items(&open(root.path(), 2).timeline().expect("timeline")), want, "finished, from the files");
 }
@@ -1582,7 +1582,7 @@ fn a_state_whose_newer_put_was_lost_is_suspect_in_the_timeline() {
     }
     w.push(2, Tick(30), Tick(30), 0, b"b").expect("put");
     let run = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     store.set_pointer(&[common::state_id()], &[whole(run)], Aborted::Refuse).expect("pointer");
     store.close().expect("close");
     let piece = root.path().join(eventfull_store::layout::run_dir_name(&run)).join("events").join("00000000.wwt");

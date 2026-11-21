@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use eventfull_store::{EventItem, LiveClock, LiveLog, OpenFiles, ReadMode, RunFollower, RunOptions, RunReader};
+use eventfull_store::{CloseAs, EventItem, LiveClock, LiveLog, OpenFiles, ReadMode, RunFollower, RunOptions, RunReader};
 use eventfull_time::Tick;
 use proptest::prelude::*;
 
@@ -122,7 +122,7 @@ fn a_finished_run_reads_the_same_with_or_without_the_log() {
         advance(&clock, LATENCY / 4);
         w.tick().expect("tick");
     }
-    let (a, b) = (w.finish().expect("finish"), plain.finish().expect("finish"));
+    let (a, b) = (w.close(CloseAs::Closed).expect("close"), plain.close(CloseAs::Closed).expect("close"));
     let ra = RunReader::open(a.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let rb = RunReader::open(b.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(ra.events.items(track_id(), None).expect("items"), rb.events.items(track_id(), None).expect("items"));

@@ -1,7 +1,9 @@
 //! Explains (P2555#19nov-1515b): the chunks of a range, their state and codec, the unread and damaged stretches, from
 //! what reads found, reading nothing and counting nothing.
 
-use eventfull_store::{Answered, ChunkFacts, ChunksExplain, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, Rung, StretchKind};
+use eventfull_store::{
+    Answered, ChunkFacts, ChunksExplain, CloseAs, EXPLAIN_STRETCHES_MAX, ReadMode, Residency, RunReader, Rung, StretchKind,
+};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::live::{options, track_id, writer};
@@ -60,7 +62,7 @@ fn an_explain_reads_nothing_and_says_what_reads_found() {
     for i in 0..1000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, &[i as u8; 16]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     crate::residency::rot(&done, 7);
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
@@ -95,7 +97,7 @@ fn segments_say_which_level_answered() {
     for i in 0..20_000i64 {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let levels = |window: u64| -> Vec<Answered> {
@@ -127,7 +129,7 @@ fn an_explain_is_true_to_the_chunk_list_with_lost_and_damaged_chunks() {
         starts.push(t);
         w.push(1, Tick(t), Tick(t), u32::from(i % 97 == 0), &[(i % 251) as u8; 24]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     crate::residency::rot(&done, 12);
     let r0 = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let c5 = r0.events.chunks(track_id())[5];
@@ -179,7 +181,7 @@ fn a_cut_stretch_list_counts_and_covers_the_rest() {
     for i in 0..320_000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     for k in 0..200u64 {
@@ -208,7 +210,7 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
     for i in 0..20_000i64 {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     let all = span(0, 20_000);
@@ -294,7 +296,7 @@ fn an_explain_covers_a_long_run_at_the_columns_resolution() {
     for i in 0..1_600_000i64 {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     for k in 0..2000u64 {
@@ -350,7 +352,7 @@ fn sums_entries_say_how_many_of_their_chunks_hold_sums() {
     for i in 0..16_384i64 {
         w.push(1, Tick(i), Tick(i), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let reads = r.events.event_reads(track_id()).expect("reads");
     reads.segments(span(0, 100), 20).expect("segments").for_each(drop);

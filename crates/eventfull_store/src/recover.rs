@@ -41,7 +41,7 @@ use crate::read::{ChainReader, ReadMode, RunReader, read_err};
 use crate::relations::StoredValues;
 use crate::sink::Sinks;
 use crate::sources::PieceFiles;
-use crate::write::{Core, EVENTS_CHAIN, RunFinished, RunOptions, Shared};
+use crate::write::{Core, EVENTS_CHAIN, RunClosed, RunOptions, Shared};
 
 /// What a recovery does where a track's newest value of a relation that never decreases is in a chunk that doesn't
 /// read, see the [module docs](self).
@@ -163,7 +163,7 @@ pub(crate) fn remove_writer_lock(dir: &RunDir) -> Result<(), StoreError> {
 }
 
 /// Recover the run `id` under `root`, see the [module docs](self); `options` are the ones it was written with.
-pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOptions, breaks: Breaks) -> Result<RunFinished, StoreError> {
+pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOptions, breaks: Breaks) -> Result<RunClosed, StoreError> {
     let dir = RunDir::new(root, id);
     if !dir.path().is_dir() {
         return Err(StoreError::Runs(RunRefused::NotFound { run: id }));
@@ -224,12 +224,12 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             (done, Holder::Shared(shared))
         }
         (Some(_), None) => unreachable!("an unfinished shared chain without a run record was refused above"),
-        (None, _) if owns.is_empty() => return Err(StoreError::Refused(Refused::Ended)),
+        (None, _) if owns.is_empty() => return Err(StoreError::Refused(Refused::Closed)),
         (None, _) => {
             let mut describe = describe;
             let what = eventfull_core::FactKindOwned::Abort { reason: RECOVERED_REASON.to_owned() };
             describe.add_fact(&eventfull_core::FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
-            let done = RunFinished {
+            let done = RunClosed {
                 id: dir.id(),
                 dir: Some(dir),
                 close,

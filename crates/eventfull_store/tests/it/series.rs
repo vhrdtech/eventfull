@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use eventfull_store::{ChainReader, Damage, ReadMode, Refused, RunFinished, RunOptions, RunReader, SampleRun, StoreError, default_codec};
+use eventfull_store::{
+    ChainReader, CloseAs, Damage, ReadMode, Refused, RunClosed, RunOptions, RunReader, SampleRun, StoreError, default_codec,
+};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -76,12 +78,12 @@ pub const V_START: i64 = 1_000_000;
 const V_GAP: i64 = 900_000_000;
 
 /// Write a run of the [common::workloads] and the two series; returns what was written.
-fn write_all(root: &Path, options: RunOptions) -> (RunFinished, Vec<Written>, Volts, Vec<i16>) {
+fn write_all(root: &Path, options: RunOptions) -> (RunClosed, Vec<Written>, Volts, Vec<i16>) {
     write_all_in(root, options, eventfull_store::SeriesChain::Own)
 }
 
 /// [write_all] with the series in chains `chain` says.
-fn write_all_in(root: &Path, options: RunOptions, chain: eventfull_store::SeriesChain) -> (RunFinished, Vec<Written>, Volts, Vec<i16>) {
+fn write_all_in(root: &Path, options: RunOptions, chain: eventfull_store::SeriesChain) -> (RunClosed, Vec<Written>, Volts, Vec<i16>) {
     let mut w = common::start(root, 9, options);
     w.chain = chain;
     let written = common::push_events(&mut w, 300, 9);
@@ -99,7 +101,7 @@ fn write_all_in(root: &Path, options: RunOptions, chain: eventfull_store::Series
     w.push_samples(10, &volts.parts[1]).expect("volts after the gap");
     w.series_rescale(10, Magnitude::pow10(-6)).expect("rescale");
     w.push_samples(10, &volts.parts[2]).expect("microvolts");
-    (w.finish().expect("finish"), written, volts, iq_values)
+    (w.close(CloseAs::Closed).expect("close"), written, volts, iq_values)
 }
 
 fn small_chunks() -> RunOptions {
@@ -133,7 +135,7 @@ fn voltage_timeline(v: &ChainReader<eventfull_store::PieceFiles>) {
 }
 
 /// Each of `pieces` holds summary blocks, and every series chunk's payload starts aligned.
-fn summaries_and_aligned_payloads(pieces: &[eventfull_store::FinishedPiece]) {
+fn summaries_and_aligned_payloads(pieces: &[eventfull_store::ClosedPiece]) {
     for f in pieces {
         let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
@@ -156,7 +158,7 @@ fn summaries_and_aligned_payloads(pieces: &[eventfull_store::FinishedPiece]) {
 }
 
 /// How many level-0 summary nodes of `pieces` hold samples on both sides of sample 5500; each at the common scale.
-fn nodes_across_5500(pieces: &[eventfull_store::FinishedPiece]) -> usize {
+fn nodes_across_5500(pieces: &[eventfull_store::ClosedPiece]) -> usize {
     let mut across = 0;
     for f in pieces {
         let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
@@ -321,7 +323,7 @@ fn a_gap_writes_no_puts_of_the_series() {
         w.series_gap(10, Tick(i64::from(i + 1) * 1_000_000)).expect("gap");
     }
     w.push_samples(10, &[0]).expect("a sample");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let grids = gaps as usize + 1;
     let (puts, other) = record_blocks(done.series[&id(&def)][0].path.as_ref().expect("a file"));
     assert_eq!(other, 0, "a series chain's records are all puts");
@@ -343,7 +345,7 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
     w.push_samples(10, &wave_i32(200, 2)).expect("microvolts");
     let refused = w.series_gap(10, Tick(2 * V_GAP)).and_then(|()| w.series_rescale(10, Magnitude::pow10(-3)));
     assert!(matches!(refused, Err(StoreError::Refused(Refused::BadItem { .. }))), "{refused:?}");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
@@ -377,7 +379,7 @@ fn series_chunks_stay_within_a_block() {
     // 130 frames of 512 KiB: 65 MiB, over a block
     let values: Vec<i64> = (0..130 * i64::from(channels)).collect();
     w.push_samples(10, &values).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     assert!(r.chunks(id(&def)).len() >= 2);
     assert!(r.chunks(id(&def)).iter().all(|c| c.len as usize <= ww_tape::MAX_BLOCK_LEN));
@@ -482,7 +484,7 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     w.push_samples(12, &late_values).expect("late samples");
     let after = wave_i32(3000, 2);
     w.push_samples(10, &after).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
 
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(r.missing, [] as [eventfull_core::ChainRef; 0]);
@@ -526,7 +528,7 @@ fn a_float_series_is_noted_in_every_chain() {
     w.add_series_track(&float, Tick(V_START), default_codec(Element::F32)).expect("float");
     let values: Vec<f32> = (0..3000).map(|i| i as f32 * 0.25).collect();
     w.push_samples(12, &values).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
 
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let want = [StoreNote::FloatSeries { track: id(&float) }];
@@ -555,7 +557,7 @@ fn own_chains_past_the_limit_are_refused() {
     w.chain = eventfull_store::SeriesChain::Shared;
     w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16))
         .expect("a series in the shared chain is not limited");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -623,7 +625,7 @@ fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect("iq");
     assert!(!w.series[&10].has_own_chain());
     assert!(w.series[&11].has_own_chain());
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert_eq!(done.series.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
 }
 
@@ -658,7 +660,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     w.push_samples(10, &wave_i32(100, 1)).expect("samples");
     w.series_gap(10, Tick(1_000_000_000)).expect("gap");
     w.push_samples(10, &wave_i32(100, 2)).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     // the series' own chain, one piece: a byte of the second grid's chunk head flipped
     let path = &done.series[&id(&def)][0].path.as_ref().expect("a file");
     let mut bytes = std::fs::read(path).expect("read");
@@ -689,7 +691,7 @@ fn voltage_pieces(root: &Path, start: i64, samples: usize, frames: usize) -> Vec
     let mut w = common::start(root, 21, o);
     w.add_series_track(&voltage(), Tick(start), default_codec(Element::I32)).expect("track");
     w.push_samples(10, &wave_i32(samples, 1)).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     done.series[&id(&voltage())]
         .iter()
         .map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read"))
@@ -769,7 +771,7 @@ fn a_gap_before_the_first_sample_moves_its_tick() {
         w.series_gap(10, Tick(5_000_000)).expect("a gap before any sample");
         w.series_gap(10, Tick(7_000_000)).expect("and again");
         w.push_samples(10, &wave_i32(100, 3)).expect("samples");
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let dir = done.dir.as_ref().expect("a folder");
         let path = if matches!(chain, eventfull_store::SeriesChain::Own) {
             dir.series(id(&def))

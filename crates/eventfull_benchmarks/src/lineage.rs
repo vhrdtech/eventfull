@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::{
-    ChunkCache, ChunkChecks, InputOptions, LineageCheck, LineageOptions, OpenFiles, RunOptions, Store, StoreOptions, StoreRoots,
+    ChunkCache, ChunkChecks, CloseAs, InputOptions, LineageCheck, LineageOptions, OpenFiles, RunOptions, Store, StoreOptions, StoreRoots,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
@@ -77,7 +77,7 @@ fn context_root(root: &std::path::Path, runs: usize) -> Result<(RunId, TrackId),
     h.push(Tick(10), Tick(10), 0, b"idle")?;
     drop(h);
     let state_id = state.id();
-    state.finish()?;
+    state.close(CloseAs::Closed)?;
     let target = RelationTarget {
         run: eventfull_store::read::target_run(state_id),
         track: eventfull_store::describe::track_def_id(&state_def).0,
@@ -96,11 +96,11 @@ fn context_root(root: &std::path::Path, runs: usize) -> Result<(RunId, TrackId),
     h.push(Tick(60), Tick(60), 0, b"x")?;
     drop(h);
     let id = w.id();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     for i in 2..runs {
         let mut e = s.begin_run(&record(&format!("empty-{i}")), RunOptions::deterministic())?;
         e.add_clock(&host()?)?;
-        e.finish()?;
+        e.close(CloseAs::Closed)?;
     }
     s.close()?;
     Ok((id, eventfull_store::describe::track_def_id(&track_def)))
@@ -143,7 +143,7 @@ fn verify_root(root: &std::path::Path, n: usize, chunk: u32) -> Result<RunId, Bo
         h.push(Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, &[])?;
     }
     drop(h);
-    src.finish()?;
+    src.close(CloseAs::Closed)?;
     let mut read = 0;
     loop {
         let got = input.read(4096)?.len();
@@ -155,7 +155,7 @@ fn verify_root(root: &std::path::Path, n: usize, chunk: u32) -> Result<RunId, Bo
     assert_eq!(read, n, "every item read");
     drop(input);
     let id = w.id();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     s.close()?;
     Ok(id)
 }

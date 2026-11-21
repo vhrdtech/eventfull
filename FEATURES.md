@@ -773,6 +773,11 @@ the note says so.
   number no track has, and `SeriesWriter::gap` before the first sample moves the tick the track was added with, so a
   producer declares its tracks before it learns its first tick. Tested: `tests/it/handles.rs`
   (`a_producer_finds_a_clock_and_a_free_track_number`), `tests/it/series.rs` (`a_gap_before_the_first_sample_moves_its_tick`).
+- 🚧 **CORE-105 no-finished-state**: a run is never finished, only closed; a writer may reopen it and write on
+  (P2555 removed-ranges, *No finished state*). `RunWriter::close(CloseAs)` closes every chain, `CloseAs::Closed` or
+  `CloseAs::Aborted { why }`, said, not obeyed; `RunClosed` lists the closed pieces (`write.rs`). Open: `Store::reopen`,
+  the writer as a runtime fact (`Change::Run { writer }`), every branch on finished asking whether a writer holds the
+  run, the follower never settling, recovery closing with a `Recovered` fact.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in

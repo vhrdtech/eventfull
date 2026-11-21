@@ -708,6 +708,7 @@ fn decode_into(
 
 #[cfg(test)]
 mod tests {
+    use crate::CloseAs;
     use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
     use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
     use exact_units::Magnitude;
@@ -762,7 +763,7 @@ mod tests {
             ev.push(Tick(i * 10), Tick(i * 10 + (i % 5) * 15), (i % 3) as u32, &payload).expect("push");
         }
         drop(ev);
-        let done = w.finish().expect("finish");
+        let done = w.close(CloseAs::Closed).expect("close");
         let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix).expect("open");
         let c = *r.chunks(crate::describe::track_def_id(&def)).first().expect("a chunk");
         let mut buf = Vec::new();

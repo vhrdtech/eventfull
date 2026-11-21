@@ -49,7 +49,7 @@ pub mod timeline;
 pub mod verdicts;
 pub mod write;
 
-pub use chain::{FinishedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use chain::{ClosedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use describe::Described;
@@ -96,4 +96,4 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
-pub use write::{EventsOptions, RunFinished, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};
+pub use write::{CloseAs, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};

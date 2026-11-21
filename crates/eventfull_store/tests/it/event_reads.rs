@@ -2,7 +2,8 @@
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::{
-    ChainReader, Damage, EventItem, EventReads, EventSummary, ItemTimes, ReadMode, RunOptions, StoreError, TreeNode, tree_node_items,
+    ChainReader, CloseAs, Damage, EventItem, EventReads, EventSummary, ItemTimes, ReadMode, RunOptions, StoreError, TreeNode,
+    tree_node_items,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape_summary::EventNode;
@@ -208,7 +209,7 @@ fn snapshot_reads_hold_sealed_and_open_items() {
     assert!(!tracks.open.is_empty() && tracks.sealed_items() > 0, "some items sealed, some open");
     let reads = tracks.reads(cache()).expect("reads");
     assert_matches(&reads, &items, "live");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -225,7 +226,7 @@ fn a_track_whose_chunks_overlap_is_refused() {
     for t in [15, 5, 25, 12, 1] {
         w.push(1, Tick(t), Tick(t), 0, &[]).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let backfill = done.backfill.as_ref().expect("a backfill run");
     let r = common::read_dir(&backfill.dir.as_ref().expect("a folder").events());
     let e = r.event_reads(track_id()).expect_err("overlapping chunks");
@@ -397,7 +398,7 @@ fn edges(n: usize, chunk: u32, window: u32) {
     let snap = w.live().snapshot();
     let reads = snap.tracks.get(&id).expect("the track").reads(cache()).expect("snapshot reads");
     check(&reads, &items, &format!("live n={n} chunk={chunk}"));
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     check(&r.event_reads(id).expect("reads"), &items, &format!("done n={n} chunk={chunk}"));
     check(
@@ -427,7 +428,7 @@ fn an_empty_track_reads_as_empty() {
     let root = tempfile::tempdir().expect("scratch");
     let w = span_writer(root.path(), RunOptions::deterministic());
     let id = eventfull_store::describe::track_def_id(&span_def());
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let reads = r.event_reads(id).expect("reads");
     check(&reads, &[], "empty");
@@ -459,7 +460,7 @@ fn ticks_at_the_ends_of_i64_read() {
         w.push(1, Tick(it.start), Tick(it.end), 0, &[]).expect("push");
     }
     let id = eventfull_store::describe::track_def_id(&span_def());
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     check(
         &common::read_dir(&done.dir.as_ref().expect("a folder").events()).event_reads(id).expect("reads"),
         &items,
@@ -487,7 +488,7 @@ fn items_reordered_in_the_window_read_live_and_finished() {
         }
     }
     let id = eventfull_store::describe::track_def_id(&span_def());
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let items = r.items(id, None).expect("items").items;
     check(&r.event_reads(id).expect("reads"), &items, "reordered, finished");
@@ -636,7 +637,7 @@ fn a_state_tracks_reads_keep_its_suspect_items() {
         w.push(1, Tick(t), Tick(t), 0, b"x").expect("push");
     }
     w.push(2, Tick(30), Tick(30), 0, b"b").expect("put");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let mut bytes = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("piece");
     let (start, puts) = {
         let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("tape");
@@ -663,7 +664,7 @@ fn reads_of_a_series_track_are_refused() {
     w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::Element::I32))
         .expect("track");
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let e = r.event_reads(crate::series::id(&def)).expect_err("a series track");
     assert!(matches!(e, StoreError::Refused(eventfull_store::Refused::WrongKind { number: 10 })), "{e:?}");

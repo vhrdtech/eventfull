@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use eventfull_store::{ChunkCache, FollowOthers, OpenFiles, RunOptions, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{
+    ChunkCache, CloseAs, FollowOthers, OpenFiles, RunOptions, SeriesChain, Store, StoreOptions, StoreRoots, StoreWriter,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use ww_tape::{Codec, CutPolicy, Element, SampleShape, SyncPolicy};
@@ -133,7 +135,7 @@ fn events_one(scratch: &str, what: &str, options: RunOptions, n: usize) -> Resul
     let lat = push_events(&mut h, 0, n)?;
     drop(h);
     let t0 = Instant::now();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     let finish_ms = t0.elapsed().as_secs_f64() * 1e3;
     Tail::of(lat).print(what);
     println!("{:<44} finish {finish_ms:.1} ms", "");
@@ -154,7 +156,7 @@ fn events_many(scratch: &str, writers: u32, n: usize) -> Result<(), Box<dyn std:
     for t in threads {
         lat.extend(t.join().map_err(|_e| "a writer panicked")??);
     }
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Tail::of(lat).print(&format!("events, {writers} handles on {writers} threads, live"));
     Ok(())
 }
@@ -172,7 +174,7 @@ fn series_one(scratch: &str, chain: SeriesChain, n: usize) -> Result<(), Box<dyn
         lat.push(t0.elapsed().as_nanos() as u64);
     }
     drop(s);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Tail::of(lat).print(&format!("series i16 x {BATCH_SAMPLES}, summaries, {chain:?} chain, live"));
     Ok(())
 }
@@ -222,7 +224,7 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     stop.store(true, Ordering::Relaxed);
     let (snaps, warm, cold_reads) = reader.join().map_err(|_e| "the reader panicked")??;
     drop(h);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     drop(store);
     Tail::of(lat).print("events push, a reader beside, back to back");
     Tail::of(snaps).print("  reader: snapshot of the track");
@@ -300,7 +302,7 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let waited = waiter.join().map_err(|_e| "the waiter panicked")?;
     let woken = parked.join().map_err(|_e| "the parked thread panicked")?;
     drop(h);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Tail::of(push_ns).print("events push, 1 every 50 us, 2 subscribers");
     Tail::of(waited).print("  push to Subscription::wait returning");
     Tail::of(woken).print("  push to on_change closure's thread awake");
@@ -325,7 +327,7 @@ fn per_subscriber(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let mut h = w.add_events_track(&events_def(1))?;
         let lat = push_events(&mut h, 0, 1_000_000)?;
         drop((h, kept));
-        w.finish()?;
+        w.close(CloseAs::Closed)?;
         Tail::of(lat).print(&format!("events push, {subs} subscribers never looking"));
     }
     Ok(())
@@ -345,7 +347,7 @@ fn per_item_wait(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         let lat = push_events(&mut h, 0, 1_000_000)?;
         drop((h, subs));
-        w.finish()?;
+        w.close(CloseAs::Closed)?;
         Tail::of(lat).print(&format!("events push, {waits} item waits on its track"));
     }
     Ok(())

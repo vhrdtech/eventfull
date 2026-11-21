@@ -2,7 +2,9 @@
 //! id, their own or an alias.
 
 use eventfull_core::{EventsDef, InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
-use eventfull_store::{AmbiguousRead, Claim, InputOptions, ReadBy, RunLineage, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
+use eventfull_store::{
+    AmbiguousRead, Claim, CloseAs, InputOptions, ReadBy, RunLineage, RunRefused, Store, StoreError, StoreOptions, StoreRoots,
+};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -21,7 +23,7 @@ fn write(store: &Store, run: &RunRecordOwned) -> RunId {
         w.push(1, Tick(i), Tick(i), 0, b"x").expect("push");
     }
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     id
 }
 
@@ -120,8 +122,11 @@ fn the_runs_reading_a_track_come_from_their_lineage() {
     };
     assert_eq!(store.read_by(source, track_id()).expect("read by"), want, "runs begun here, one still open");
     assert_eq!(store.read_by(source, identity("b").id()).expect("read by"), ReadBy::default());
-    let all: Vec<RunId> = [kept, off, declared, both, open].into_iter().map(|w| w.finish().expect("finish").id).collect();
-    src.finish().expect("finish");
+    let all: Vec<RunId> = [kept, off, declared, both, open]
+        .into_iter()
+        .map(|w| w.close(CloseAs::Closed).expect("close").id)
+        .collect();
+    src.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
     let naive: Vec<RunId> = all
         .iter()

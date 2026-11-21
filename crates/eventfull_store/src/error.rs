@@ -132,8 +132,8 @@ pub enum Refused {
     TrackHeld { number: u32 },
     /// A reorder window above [REORDER_WINDOW_MAX](crate::write::REORDER_WINDOW_MAX).
     WindowAboveMax { window: u32, max: u32 },
-    /// The run was finished or aborted.
-    Ended,
+    /// The run's writer closed it: a handle still out refuses every call.
+    Closed,
     /// A late item in a run kept in memory, which has no backfill run.
     LateInMemory,
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::TrackId;
 use eventfull_datagen::series::{MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, frame4_mic, frame4_phase, phase_currents};
-use eventfull_store::{ChainReader, PieceFiles, PieceSources, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{ChainReader, CloseAs, PieceFiles, PieceSources, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -152,7 +152,7 @@ fn write_series<T: Sample + Send + 'static>(
     drop(push);
     drop(writer);
     track_def.ok_or(SampleError::Empty)?;
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Ok(())
 }
 

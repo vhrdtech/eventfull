@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
-use eventfull_store::{RunOptions, RunWriter, SeriesChain};
+use eventfull_store::{CloseAs, RunOptions, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -127,7 +127,7 @@ fn one<T: ww_tape::Sample + Send + 'static>(
     }
     drop(s);
     let pushed = start.elapsed().as_secs_f64();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     let secs = start.elapsed().as_secs_f64();
     Ok(((done * size_of::<T>()) as f64 / secs / 1e6, pushed, secs - pushed))
 }

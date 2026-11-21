@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, InputOptions, LineageOptions, OpenFiles, RunOptions, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, InputOptions, LineageOptions, OpenFiles, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -84,8 +84,8 @@ fn one(
     }
     assert_eq!(read, n, "every item read");
     drop((h, input));
-    w.finish()?;
-    src.finish()?;
+    w.close(CloseAs::Closed)?;
+    src.close(CloseAs::Closed)?;
     Ok(busy.as_nanos() as f64 / n as f64)
 }
 

@@ -5,7 +5,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use eventfull_store::{ChainReader, ChunkChecks, ChunksExplain, Damage, ReadMode, RunFinished, RunOptions, RunReader, Rung, SummaryRead};
+use eventfull_store::{
+    ChainReader, ChunkChecks, ChunksExplain, CloseAs, Damage, ReadMode, RunClosed, RunOptions, RunReader, Rung, SummaryRead,
+};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape};
@@ -29,7 +31,7 @@ fn volts() -> ww_tape::TrackDefOwned {
 
 /// A run of one i32 series of [SAMPLES] samples in its own chain, chunks of about 500 samples, summary nodes of 64
 /// samples at level 0, 1024 at level 1.
-fn write(root: &std::path::Path, seed: u64) -> RunFinished {
+fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
@@ -38,10 +40,10 @@ fn write(root: &std::path::Path, seed: u64) -> RunFinished {
     for part in wave_i32(SAMPLES, 1).chunks(700) {
         w.push_samples(10, part).expect("samples");
     }
-    w.finish().expect("finish")
+    w.close(CloseAs::Closed).expect("close")
 }
 
-fn open(done: &RunFinished, mode: ReadMode) -> RunReader {
+fn open(done: &RunClosed, mode: ReadMode) -> RunReader {
     RunReader::open(done.dir.as_ref().expect("a folder"), mode).expect("open")
 }
 
@@ -51,7 +53,7 @@ fn chain(r: &RunReader) -> &ChainReader<eventfull_store::PieceFiles> {
 
 /// Flip a byte `from_end` bytes before the end of chunk `k`'s block (a large one: in its head), keeping the file's
 /// change time as bit rot does; the chunk's first sample and its damage.
-fn rot(done: &RunFinished, k: usize, from_end: bool) -> (u64, Damage) {
+fn rot(done: &RunClosed, k: usize, from_end: bool) -> (u64, Damage) {
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
@@ -135,7 +137,7 @@ fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
 
 /// Chunk `bad` (samples `held`), bad in a way only a read finds: unread to an overview of a fresh reader, which reads
 /// no chunk; damage to every shape of that reader once `find` read it, and to a second reader without a read.
-fn unread_until_found(done: &RunFinished, held: &Range<u64>, bad: Damage, find: impl Fn(&RunReader)) {
+fn unread_until_found(done: &RunClosed, held: &Range<u64>, bad: Damage, find: impl Fn(&RunReader)) {
     let all = 0..SAMPLES as u64;
     let r = open(done, ReadMode::Prefix);
     for level in 0..2 {
@@ -273,7 +275,7 @@ fn over(s: &SummaryRead, bad: &Range<u64>) -> bool {
 /// Write chunk `k` again as `change` makes its head and the kind of its samples column, its length and CRCs good
 /// and the file's change time kept: bytes that pass their check and say something else. The chunk's samples and
 /// damage.
-fn rewrite(done: &RunFinished, k: usize, change: impl FnOnce(&mut ww_tape::ChunkHead, &mut ww_tape::ColumnKind)) -> (Range<u64>, Damage) {
+fn rewrite(done: &RunClosed, k: usize, change: impl FnOnce(&mut ww_tape::ChunkHead, &mut ww_tape::ColumnKind)) -> (Range<u64>, Damage) {
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let at = chain(&r).pieces()[c.piece];
@@ -695,7 +697,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     for part in values.chunks(3 * 300) {
         w.push_samples(10, part).expect("samples");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     fn chain<'r>(r: &'r RunReader, def: &ww_tape::TrackDefOwned) -> &'r ChainReader<eventfull_store::PieceFiles> {
         &r.series[&id(def)]
     }
@@ -1026,7 +1028,7 @@ fn a_kept_summary_block_reads_no_file() {
 }
 
 /// A run of [volts] whose scale goes to micro after `rescale_at` samples, [SAMPLES] in all; no rescale for None.
-fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunFinished {
+fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunClosed {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
@@ -1043,7 +1045,7 @@ fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) ->
             w.push_samples(10, part).expect("samples");
         }
     }
-    w.finish().expect("finish")
+    w.close(CloseAs::Closed).expect("close")
 }
 
 /// Columns of the volts run over `range` in `columns`, as their values print: what a pan must keep.
@@ -1117,7 +1119,7 @@ fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
 }
 
 /// Flip a byte in the middle of every summary block of the run, keeping the files' change time as bit rot does.
-fn rot_summaries(done: &RunFinished) {
+fn rot_summaries(done: &RunClosed) {
     let r = open(done, ReadMode::Prefix);
     let blocks = chain(&r).series_blocks_in(id(&volts()), &(0..SAMPLES as u64));
     assert!(!blocks.is_empty(), "summary blocks");
@@ -1309,12 +1311,12 @@ const LONG: usize = 1 << 18;
 
 /// A run of [volts] of [LONG] samples in chunks of the default size, so each chunk's summary blocks lie side by side;
 /// its scale goes to micro after `rescale_at` samples, no rescale for None.
-fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunFinished {
+fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunClosed {
     write_long_in(root, seed, rescale_at, RunOptions::deterministic())
 }
 
 /// [write_long] with options `o`.
-fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o: RunOptions) -> RunFinished {
+fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o: RunOptions) -> RunClosed {
     let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
@@ -1329,7 +1331,7 @@ fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o
             w.push_samples(10, part).expect("samples");
         }
     }
-    w.finish().expect("finish")
+    w.close(CloseAs::Closed).expect("close")
 }
 
 /// Columns fold one merged group of nodes a column where whole summary blocks lie in the range, and give what a fold
@@ -1488,7 +1490,7 @@ fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
     values[down] = f32::NEG_INFINITY;
     values[nan] = f32::NAN;
     w.push_samples(12, &values).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = open(&done, ReadMode::Prefix);
     // 16 columns of 512 samples: level 0, merged groups of 8 nodes
     let cols = r.series[&id(&def)].series_columns(id(&def), 0..8192, 16).expect("columns");
@@ -1542,7 +1544,7 @@ fn columns_over_a_bad_chunk_lose_only_its_nodes() {
 }
 
 /// Flip a byte in the payload of chunk `k` of [write_long]'s run, keeping the file's change time.
-fn rot_chunk(done: &RunFinished, k: usize) {
+fn rot_chunk(done: &RunClosed, k: usize) {
     let r = open(done, ReadMode::Prefix);
     let c = chain(&r).chunks(id(&volts()))[k];
     let path = &done.series[&id(&volts())][chain(&r).pieces()[c.piece].source].path.as_ref().expect("a file");

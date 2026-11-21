@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChainReader, EventItem, ReadMode, RunFinished, RunOptions, RunWriter};
+use eventfull_store::{ChainReader, CloseAs, EventItem, ReadMode, RunClosed, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -89,10 +89,10 @@ pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, Vec<EventItem>)> {
 }
 
 /// Write the [workloads] as one run under `root`, interleaving the tracks by item.
-pub fn write(root: &Path, n: usize, seed: u64, options: RunOptions) -> (RunFinished, Vec<Written>) {
+pub fn write(root: &Path, n: usize, seed: u64, options: RunOptions) -> (RunClosed, Vec<Written>) {
     let mut w = start(root, seed, options);
     let written = push_events(&mut w, n, seed);
-    (w.finish().expect("finish"), written)
+    (w.close(CloseAs::Closed).expect("close"), written)
 }
 
 /// A run of `run_record(seed)` with the host and device clocks and the map between them.
@@ -106,7 +106,7 @@ pub fn start(root: &Path, seed: u64, options: RunOptions) -> W {
 }
 
 /// Add the [workloads] as events tracks and push their items, interleaved by item.
-pub fn push_events<R: Finish>(w: &mut W<R>, n: usize, seed: u64) -> Vec<Written> {
+pub fn push_events<R: Closes>(w: &mut W<R>, n: usize, seed: u64) -> Vec<Written> {
     let tracks = workloads(n, seed);
     for (def, _) in &tracks {
         w.add_events_track(def).expect("track");
@@ -132,45 +132,39 @@ pub fn read_dir(dir: &Path) -> ChainReader<eventfull_store::PieceFiles> {
     ChainReader::open_dir(dir, ReadMode::Prefix).expect("open")
 }
 
-/// A writer that ends as a [RunWriter] does: a [RunWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
-pub trait Finish: Sized {
+/// A writer that closes as a [RunWriter] does: a [RunWriter] or a store's [StoreWriter](eventfull_store::StoreWriter).
+pub trait Closes: Sized {
     fn get(&self) -> &RunWriter;
     fn get_mut(&mut self) -> &mut RunWriter;
-    fn end(self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError>;
+    fn end(self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError>;
 }
 
-impl Finish for RunWriter {
+impl Closes for RunWriter {
     fn get(&self) -> &RunWriter {
         self
     }
     fn get_mut(&mut self) -> &mut RunWriter {
         self
     }
-    fn end(mut self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError> {
-        match abort {
-            None => self.finish(),
-            Some(r) => self.abort(r),
-        }
+    fn end(mut self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
+        self.close(how)
     }
 }
 
-impl Finish for eventfull_store::StoreWriter {
+impl Closes for eventfull_store::StoreWriter {
     fn get(&self) -> &RunWriter {
         self
     }
     fn get_mut(&mut self) -> &mut RunWriter {
         self
     }
-    fn end(mut self, abort: Option<&str>) -> Result<RunFinished, eventfull_store::StoreError> {
-        match abort {
-            None => self.finish(),
-            Some(r) => self.abort(r),
-        }
+    fn end(mut self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
+        self.close(how)
     }
 }
 
 /// A run writer with the handle of every track it added, called by track number as one thread would.
-pub struct W<R: Finish = RunWriter> {
+pub struct W<R: Closes = RunWriter> {
     pub w: R,
     pub events: std::collections::BTreeMap<u32, eventfull_store::EventsWriter>,
     pub series: std::collections::BTreeMap<u32, eventfull_store::SeriesWriter>,
@@ -184,20 +178,20 @@ impl W<RunWriter> {
     }
 }
 
-impl<R: Finish> std::ops::Deref for W<R> {
+impl<R: Closes> std::ops::Deref for W<R> {
     type Target = RunWriter;
     fn deref(&self) -> &RunWriter {
         self.w.get()
     }
 }
 
-impl<R: Finish> std::ops::DerefMut for W<R> {
+impl<R: Closes> std::ops::DerefMut for W<R> {
     fn deref_mut(&mut self) -> &mut RunWriter {
         self.w.get_mut()
     }
 }
 
-impl<R: Finish> W<R> {
+impl<R: Closes> W<R> {
     /// Series added get chains of their own, as the tests of a series chain want.
     pub fn new(w: R) -> Self {
         Self {
@@ -267,18 +261,11 @@ impl<R: Finish> W<R> {
         self.w.get().seal_all()
     }
 
-    pub fn finish(self) -> Result<RunFinished, eventfull_store::StoreError> {
+    pub fn close(self, how: CloseAs<'_>) -> Result<RunClosed, eventfull_store::StoreError> {
         let Self { w, events, series, .. } = self;
         drop(events);
         drop(series);
-        w.end(None)
-    }
-
-    pub fn abort(self, reason: &str) -> Result<RunFinished, eventfull_store::StoreError> {
-        let Self { w, events, series, .. } = self;
-        drop(events);
-        drop(series);
-        w.end(Some(reason))
+        w.end(how)
     }
 }
 

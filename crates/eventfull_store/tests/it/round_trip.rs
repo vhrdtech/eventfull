@@ -1,6 +1,6 @@
 //! A run written and read back: items, clocks, maps, tracks, run record, finish.
 
-use eventfull_store::{ReadMode, RunReader};
+use eventfull_store::{CloseAs, ReadMode, RunReader};
 
 use crate::common::{self, DEV, HOST};
 
@@ -89,7 +89,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
         w.push(1, eventfull_time::Tick(it.start), eventfull_time::Tick(it.end), it.flags, &it.payload)
             .expect("push");
     }
-    let done = w.abort("out of memory").expect("abort");
+    let done = w.close(CloseAs::Aborted { why: "out of memory" }).expect("close");
     assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
@@ -102,7 +102,7 @@ fn a_run_aborted_before_any_item_keeps_its_reason() {
     // a piece without data blocks: only the run's items are put in it
     let root = tempfile::tempdir().expect("scratch");
     let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
-    let done = w.abort("no input").expect("abort");
+    let done = w.close(CloseAs::Aborted { why: "no input" }).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.described().abort.as_deref(), Some("no input"));
     // a clock is put only before data on it
@@ -168,7 +168,7 @@ fn an_item_too_large_for_a_block_is_refused_and_the_run_still_finishes() {
     let large = noise(40 << 20, 2);
     w.push(1, Tick(3), Tick(3), 0, &large).expect("a large item");
     w.push(1, Tick(4), Tick(4), 0, b"after").expect("push");
-    let done = w.finish().expect("the run finishes");
+    let done = w.close(CloseAs::Closed).expect("the run finishes");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     let items = r.events.items(id, None).expect("items").items;
@@ -194,7 +194,7 @@ fn an_open_chunk_over_a_block_is_written_as_several() {
     for (i, p) in items.iter().enumerate() {
         w.push(1, Tick((i as u64).cast_signed()), Tick((i as u64).cast_signed()), 0, p).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&def);
     assert!(r.events.chunks(id).len() >= 2, "split into chunks that fit");

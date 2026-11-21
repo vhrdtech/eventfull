@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use eventfull_store::{ChainReader, ChunkCache, OpenFiles, ReadMode, Residency, ResidencyColumn, RunFinished, RunReader};
+use eventfull_store::{ChainReader, ChunkCache, CloseAs, OpenFiles, ReadMode, Residency, ResidencyColumn, RunClosed, RunReader};
 use eventfull_time::{Tick, TickSpan};
 use proptest::prelude::*;
 
@@ -21,16 +21,16 @@ fn span(from: i64, to: i64) -> TickSpan {
 }
 
 /// A finished run of [ITEMS] items at ticks 0, 10, ...: ten chunks, each 1000 ticks.
-fn finished(root: &std::path::Path, seed: u64) -> RunFinished {
+fn finished(root: &std::path::Path, seed: u64) -> RunClosed {
     let mut w = writer(root, seed, options(100, 0));
     for i in 0..ITEMS {
         w.push(1, Tick(i * 10), Tick(i * 10), 0, &[i as u8; 16]).expect("push");
     }
-    w.finish().expect("finish")
+    w.close(CloseAs::Closed).expect("close")
 }
 
 /// Flip a byte near the end of chunk `k`'s block, keeping the file's change time, as bit rot does.
-pub(crate) fn rot(done: &RunFinished, k: usize) {
+pub(crate) fn rot(done: &RunClosed, k: usize) {
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let c = r.events.chunks(track_id())[k];
     let path = &done.events[r.events.pieces()[c.piece].source].path.as_ref().expect("a file");
@@ -125,7 +125,7 @@ fn a_live_run_shows_the_cache_and_the_open_items() {
     t.reads(Arc::clone(&cache)).expect("reads").get(50).expect("chunk 0 reads");
     assert_eq!(watching.residency(all, 4).columns[0].state(), Ram, "kept by the cache");
     assert_ne!(watching.residency_version(), before, "the cache kept a chunk");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// Pieces given as bytes are the only copy, in memory: every chunk is in RAM, one found bad damaged.

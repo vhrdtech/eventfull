@@ -1,7 +1,7 @@
 //! A piece file cut at every byte reads its longest good prefix: every chunk that lies wholly before the cut, for
 //! events and series chains.
 
-use eventfull_store::{ChainReader, ReadMode, RunOptions, StoreError, default_codec};
+use eventfull_store::{ChainReader, CloseAs, ReadMode, RunOptions, StoreError, default_codec};
 use eventfull_time::Tick;
 use ww_tape::Element;
 
@@ -115,7 +115,7 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
     let values = wave_i32(600, 4);
     w.push_samples(10, &values).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let pieces = &done.series[&id(&def)];
     assert_eq!(pieces.len(), 1);
     let bytes = std::fs::read(pieces[0].path.as_ref().expect("a file")).expect("read");
@@ -154,7 +154,7 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     w.add_series_track(&def, Tick(V_START), default_codec(Element::I32)).expect("track");
     let values = wave_i32(600, 6);
     w.push_samples(10, &values).expect("samples");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let files = &done.series[&id(&def)];
     assert!(files.len() >= 2, "{} pieces", files.len());
     let mut pieces: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f.path.as_ref().expect("a file")).expect("read")).collect();

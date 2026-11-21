@@ -31,6 +31,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** an aborted run's reason is a `FactKind::Abort` fact; `eventfull_core::Abort` is removed; `Described::abort` is the reason (CORE-104).
 - **Breaking:** the store journal's entry types (`JournalEntry`, `JournalKind`, `Layer`, `RunStatus`...) move from `eventfull_core` to `eventfull_store::journal` (CORE-104).
+- **Breaking:** `RunWriter::close(CloseAs)` replaces `finish` and `abort`; `RunFinished` is `RunClosed`, `FinishedPiece` `ClosedPiece` (CORE-105).
+- **Breaking:** `Refused::Ended` is `Refused::Closed` (CORE-105).
 - **Breaking:** `EventReads::explain` and `SeriesReads::explain` take the columns to answer at (CORE-96).
 - **Breaking:** `ChunksExplain` drops `chunks`, `bytes_listed` and `summary_blocks` (`SummaryBlocks`); gains `groups`, `levels` and more (CORE-96).
 - **Breaking:** `EXPLAIN_CHUNKS_MAX` is gone, `EXPLAIN_COLUMNS_MAX` bounds the columns (CORE-96).

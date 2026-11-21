@@ -16,7 +16,7 @@ use std::time::Instant;
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
 use std::num::NonZeroUsize;
 
-use eventfull_store::{ChunkCache, ItemName, OpenFiles, Placed, ReadMode, Relations, RunOptions, RunReader, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, ItemName, OpenFiles, Placed, ReadMode, Relations, RunOptions, RunReader, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -135,7 +135,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let (children, value) = lookups(&rel, n)?;
         push_fmt!(live, " | live, cache {} MiB: children {children:.0} ns, value {value:.0} ns", bytes >> 20);
     }
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let bytes: u64 = done.events.iter().map(|p| p.piece.len).sum();
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
     let rel = Relations::of_chain(&r.events, None, id)?;

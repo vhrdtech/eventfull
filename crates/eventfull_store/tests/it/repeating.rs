@@ -2,7 +2,8 @@
 
 use eventfull_core::{Ends, EventsDef, RepeatedSequenceOwned};
 use eventfull_store::{
-    EventItem, ItemRule, Refused, RepeatOptions, RepeatRefused, RunOptions, StoreError, describe::track_def_id, find_repeats, write_repeats,
+    CloseAs, EventItem, ItemRule, Refused, RepeatOptions, RepeatRefused, RunOptions, StoreError, describe::track_def_id, find_repeats,
+    write_repeats,
 };
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
@@ -27,7 +28,7 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
         let t = Tick(1000 * (i as u64).cast_signed());
         w.push(1, t, t, *flags, payload).expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
 
     let read = common::read_dir(&done.dir.as_ref().expect("a folder").events())
         .items(track_def_id(&input), None)
@@ -52,7 +53,7 @@ fn repeats_of_a_written_track_round_trip_as_a_track() {
     w.add_events_track(&output).expect("track");
     let handle = w.events.get_mut(&1).expect("the handle");
     assert_eq!(write_repeats(&read.items, &options, handle).expect("write"), found.len());
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
 
     let back = common::read_dir(&done.dir.as_ref().expect("a folder").events())
         .items(track_def_id(&output), None)
@@ -98,7 +99,7 @@ fn repeats_refuse_a_destination_that_cannot_take_them() {
     let out = w.events.get_mut(&2).expect("the handle");
     assert_eq!(refused(write_repeats(&polls, &flags, out)), ItemRule::FlagsWithout);
     assert_eq!(write_repeats(&polls, &RepeatOptions::new(2), out).expect("no flags asked"), 1);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.items(track_def_id(&instants), None).expect("items").items, vec![], "nothing pushed");
     let back = r.items(track_def_id(&unflagged), None).expect("items").items;

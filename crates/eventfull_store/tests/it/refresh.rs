@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    ChainReader, ChunksExplain, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, Rung, StoreError,
+    ChainReader, ChunksExplain, CloseAs, PieceFiles, PieceSources, ReadMode, Refreshed, Rescanned, RunDir, RunOptions, Rung, StoreError,
     default_codec,
 };
 use eventfull_time::{Tick, TickSpan};
@@ -175,7 +175,7 @@ fn a_reader_refreshed_as_a_writer_seals_reads_what_a_fresh_open_reads() {
     assert!(r.pieces().len() > 3, "{} pieces: the writer cut pieces", r.pieces().len());
     assert_eq!(r.samples::<i32>(id(&voltage()), None).expect("samples").runs[0].values.len(), samples);
     assert!(r.refresh().expect("refresh").is_empty(), "nothing written since");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let done = r.refresh().expect("refresh");
     assert!(!done.reopened);
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::piece::CloseReason::Closed });

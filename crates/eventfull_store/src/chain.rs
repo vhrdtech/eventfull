@@ -173,7 +173,7 @@ impl Ring {
 
 /// A finished piece of a run's chain: its file and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinishedPiece {
+pub struct ClosedPiece {
     /// Its file; None for a piece in memory.
     pub path: Option<PathBuf>,
     pub piece: Closed,
@@ -300,8 +300,8 @@ impl Chain {
         Ok(Some(Self::with(scope, Some(pieces), options)))
     }
 
-    /// A chain that ended: every write is refused.
-    pub(crate) fn ended(scope: Scope) -> Self {
+    /// A chain its writer closed: every write is refused.
+    pub(crate) fn closed(scope: Scope) -> Self {
         Self {
             scope,
             pieces: None,
@@ -315,8 +315,8 @@ impl Chain {
         }
     }
 
-    /// Whether the chain ended.
-    pub(crate) fn is_ended(&self) -> bool {
+    /// Whether its writer closed the chain.
+    pub(crate) fn is_closed(&self) -> bool {
         self.pieces.is_none()
     }
 
@@ -438,10 +438,10 @@ impl Chain {
     }
 
     /// Close the last piece for `reason`; every piece of the chain.
-    pub(crate) fn close(mut self, reason: CloseReason) -> Result<Vec<FinishedPiece>, StoreError> {
+    pub(crate) fn close(mut self, reason: CloseReason) -> Result<Vec<ClosedPiece>, StoreError> {
         let pieces = self.pieces.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         let files = pieces.tapes().clone();
         let done = pieces.close_as(reason)?;
-        Ok(done.into_iter().map(|c| FinishedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
+        Ok(done.into_iter().map(|c| ClosedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
     }
 }

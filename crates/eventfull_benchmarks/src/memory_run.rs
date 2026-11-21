@@ -12,7 +12,9 @@
 use std::time::Instant;
 
 use eventfull_core::ProducerOwned;
-use eventfull_store::{ChainReader, EventsWriter, MemoryBound, MemoryChain, ReadMode, RunOptions, RunWriter, SeriesChain, SeriesWriter};
+use eventfull_store::{
+    ChainReader, CloseAs, EventsWriter, MemoryBound, MemoryChain, ReadMode, RunOptions, RunWriter, SeriesChain, SeriesWriter,
+};
 use eventfull_time::Tick;
 use eventfull_view::series::SeriesTrack;
 use exact_units::{Magnitude, Ratio64};
@@ -160,7 +162,7 @@ impl Recording {
     fn close(self) -> Result<(), Box<dyn std::error::Error>> {
         let Self { mut run, frame, store, memory, ingest, hitch, .. } = self;
         drop((frame, store, memory, ingest, hitch));
-        run.finish()?;
+        run.close(CloseAs::Closed)?;
         Ok(())
     }
 

@@ -54,7 +54,7 @@ use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::sync::Guarded;
 use crate::timeline::Timeline;
 use crate::verdicts::VerdictTable;
-use crate::write::{RunFinished, RunOptions, RunWriter, unique_nonce};
+use crate::write::{CloseAs, RunClosed, RunOptions, RunWriter, unique_nonce};
 
 /// A watcher thread's usual interval ([FollowOthers::Every]): the run root is polled every 50 ms.
 pub const POLL_INTERVAL_DEFAULT: Duration = Duration::from_millis(50);
@@ -675,13 +675,13 @@ impl Store {
     /// Recover run `id` of the run root, whose writer stopped before the finish, as [RunWriter::recover] does with
     /// `options` (the ones it was written with), and journal it finished, not complete. A user's command: it appends
     /// to the run's files. Refused for a run this store writes, and while a writer in another process holds it.
-    pub fn recover(&self, id: RunId, options: &RunOptions) -> Result<RunFinished, StoreError> {
+    pub fn recover(&self, id: RunId, options: &RunOptions) -> Result<RunClosed, StoreError> {
         self.recover_with(id, options, crate::recover::Breaks::Refuse)
     }
 
     /// [Self::recover], with `breaks` saying what to do where a track's newest value of a relation that never
     /// decreases is in a chunk that doesn't read ([RunWriter::recover_with]).
-    pub fn recover_with(&self, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunFinished, StoreError> {
+    pub fn recover_with(&self, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunClosed, StoreError> {
         if self.inner.writes(id) {
             return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
         }
@@ -1308,21 +1308,11 @@ impl StoreWriter {
         Ok(reader)
     }
 
-    /// [RunWriter::finish], journalled; refused as it is while a handle is out, the run still registered as
-    /// being written.
-    pub fn finish(&mut self) -> Result<RunFinished, StoreError> {
-        let done = self.writer.finish()?;
+    /// [RunWriter::close], journalled; refused as it is, the run still registered as being written.
+    pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        let done = self.writer.close(how)?;
         self.closed = true;
-        self.inner.finished(&self.claims, &done, true)?;
-        self.inputs.clear();
-        Ok(done)
-    }
-
-    /// [RunWriter::abort], journalled.
-    pub fn abort(&mut self, reason: &str) -> Result<RunFinished, StoreError> {
-        let done = self.writer.abort(reason)?;
-        self.closed = true;
-        self.inner.finished(&self.claims, &done, false)?;
+        self.inner.finished(&self.claims, &done, how == CloseAs::Closed)?;
         self.inputs.clear();
         Ok(done)
     }
@@ -1330,7 +1320,7 @@ impl StoreWriter {
 
 impl Inner {
     /// The run of `claims` is `done`: it and the backfill runs it got are finished, the others never come.
-    fn finished(&self, claims: &[RunId], done: &RunFinished, complete: bool) -> Result<(), StoreError> {
+    fn finished(&self, claims: &[RunId], done: &RunClosed, complete: bool) -> Result<(), StoreError> {
         let mut backfill = done.backfill.as_deref();
         let mut ids = vec![done.id];
         while let Some(b) = backfill {

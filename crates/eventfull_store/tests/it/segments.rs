@@ -5,7 +5,7 @@
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{ChunkChecks, EventReads, RunOptions, Segment};
+use eventfull_store::{ChunkChecks, CloseAs, EventReads, RunOptions, Segment};
 use eventfull_time::{Tick, TickSpan};
 use proptest::prelude::*;
 
@@ -246,7 +246,7 @@ fn segments_of(
             None => Vec::new(),
         })
         .collect();
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let mut parses = Vec::new();
     let finished: Vec<Vec<Segment>> = queries
@@ -617,7 +617,7 @@ fn s12_a_narrow_range_reads_only_its_chunks() {
         .expect("segments");
     assert_eq!(got.iter().map(Segment::count).sum::<u64>(), 10);
     assert!(c.checks() <= 2, "{} chunks read", c.checks());
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -667,7 +667,7 @@ fn bursts(n: i64, chunk: u32) -> (tempfile::TempDir, eventfull_store::ChainReade
         let t = i / 37 * 10_000 + i % 37 * 3;
         w.push(1, Tick(t), Tick(t + 2), u32::from(i % 1000 == 0), b"").expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     (root, r)
 }
@@ -714,7 +714,7 @@ fn below_a_leaf_block_the_cut_decodes_no_item_down_to_16() {
     for i in 0..n {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), u32::from(i % 97 == 0), b"").expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let id = track_def_id(&def());
     // items 30 000 to 33 999
@@ -768,7 +768,7 @@ fn a_block_over_lost_ordinals_counts_the_items_held() {
     for i in 0..4000i64 {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1), 0, b"").expect("push");
     }
-    let events = w.finish().expect("finish").dir.as_ref().expect("a folder").events();
+    let events = w.close(CloseAs::Closed).expect("close").dir.as_ref().expect("a folder").events();
     let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&events).expect("list").map(|e| e.expect("entry").path()).collect();
     pieces.sort();
     let middle = pieces.get(pieces.len() / 2).expect("pieces");
@@ -907,7 +907,7 @@ fn items_reaching_in_are_found_lazily() {
     for i in 0..n {
         w.push(1, Tick(i * 10), Tick(i * 10 + 1_000_000_000), 0, b"").expect("push");
     }
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     let id = track_def_id(&def());
     let range = span(55_000 * 10 + 5, 55_010 * 10);

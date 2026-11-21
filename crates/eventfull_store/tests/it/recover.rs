@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use eventfull_store::recover::RECOVERED_REASON;
 use eventfull_store::{
-    EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, Store, StoreError, StoreOptions,
-    StoreRoots,
+    CloseAs, EventItem, LiveClock, LiveLog, ReadMode, RunDir, RunOptions, RunReader, RunRefused, RunWriter, Store, StoreError,
+    StoreOptions, StoreRoots,
 };
 use eventfull_time::Tick;
 
@@ -118,7 +118,7 @@ fn a_stopped_run_recovers_with_every_item_it_logged() {
     assert!(
         matches!(
             RunWriter::recover(root.path(), dir.id(), &o),
-            Err(StoreError::Refused(eventfull_store::Refused::Ended))
+            Err(StoreError::Refused(eventfull_store::Refused::Closed))
         ),
         "a recovered run has nothing left to recover"
     );
@@ -173,7 +173,7 @@ fn a_run_being_written_is_not_recovered() {
         RunWriter::recover(root.path(), id, &options(8, 0)),
         Err(StoreError::Runs(RunRefused::Writing { run })) if run == id
     ));
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn a_pieces_lock_file_is_no_piece_and_a_finished_run_leaves_none() {
     let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
     assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock], "the run's and the piece's");
     assert_eq!(eventfull_store::layout::piece_files(&dir.events()).expect("pieces"), [partial]);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert_eq!(lock_files(dir.path()), Vec::<std::path::PathBuf>::new());
 }
 

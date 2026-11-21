@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eventfull_core::EventsDef;
 use eventfull_store::journal::JournalKindOwned;
-use eventfull_store::{Change, FollowOthers, Refused, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{Change, CloseAs, FollowOthers, Refused, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -44,10 +44,10 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     let w = begin(&store, 1, 4);
     let a = w.id();
     assert!(w.dir().expect("a folder").path().starts_with(&roots.runs));
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let w = begin(&store, 2, 4);
     let b = w.id();
-    w.abort("cable pulled").expect("abort");
+    w.close(CloseAs::Aborted { why: "cable pulled" }).expect("close");
     let twin = Store::open(roots.clone(), session(7)).expect("a session number opens again");
     assert!(
         matches!(twin.delete(a), Err(StoreError::Refused(Refused::Exists))),
@@ -113,7 +113,7 @@ fn a_subscriber_sees_each_change_once() {
         matches!(changes[..], [Change::Track { run, track, .. }] if run == id && track == track_id()),
         "{changes:?}"
     );
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert_eq!(sub.wait(Duration::from_secs(3600)), [Change::Run { run: id, finished: true }]);
     assert!(store.snapshot().expect("snapshot").finished.contains(&id));
 }
@@ -139,7 +139,7 @@ fn a_store_follows_a_run_another_store_writes() {
     // two chunks of 4 sealed; two items open, seen only by the writer's process
     assert_eq!(items.iter().map(|i| i.start).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
     assert!(!reading.poll().expect("poll"), "nothing new");
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     assert!(reading.poll().expect("poll"));
     assert!(sub.take().contains(&Change::Run { run: id, finished: true }));
     let r = reading.read_run(id).expect("read");
@@ -178,7 +178,7 @@ fn the_watcher_thread_finds_a_new_run_by_itself() {
     while held() != Some(4) {
         sub.wait(Duration::from_secs(3600));
     }
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     reading.close().expect("close");
 }
 
@@ -202,7 +202,7 @@ fn a_run_folder_seen_before_its_first_piece_is_looked_at_again() {
     }
     assert!(reading.poll().expect("poll"));
     assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 4);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// A span on the host clock, as an extent names it.
@@ -230,7 +230,7 @@ fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
     let backfill = snap.runs[&id].backfill.as_ref().expect("a backfill run");
     assert_eq!(backfill.tracks[&track_id()].len(), 1);
     let b = backfill.run;
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     let kinds: Vec<_> = store.journal().expect("journal").sessions[&3].iter().map(|e| e.kind.clone()).collect();
     assert_eq!(
         kinds,
@@ -309,7 +309,7 @@ fn a_run_seen_while_a_piece_is_cut_is_looked_at_again() {
     }
     assert!(reading.poll().expect("poll"), "the next piece is there");
     assert_eq!(reading.snapshot().expect("snapshot").runs[&id].tracks[&track_id()].len(), 12);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
     let store = Store::open(StoreRoots::one(root.path()), session(5)).expect("open");
     let w = begin(&store, 1, 4);
     let id = w.id();
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     // a journal file of session 6 that points nowhere
     std::os::unix::fs::symlink(root.path().join("gone"), root.path().join("journal").join(format!("{:016x}.wwt", 6))).expect("link");
     let read = store.journal().expect("the other journals read");
@@ -360,7 +360,7 @@ fn damage_found_while_written_stays_after_the_run_is_done() {
     std::fs::write(&path, &whole).expect("write");
     let run = *run;
     drop(snap);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let damaged =
         |r: &eventfull_store::RunReader| matches!(r.events.event_reads(track_id()).expect("reads").get(5), Err(StoreError::Damaged(_)));
     for _ in 0..2 {

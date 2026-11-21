@@ -12,7 +12,8 @@ use eventfull_selfperf::{
     WARM_ALLOCATIONS_MAX,
 };
 use eventfull_store::{
-    ChainReader, EventItem, MemoryBound, MemoryChain, ReadMode, ReadTimes, Refused, RunOptions, RunWriter, StoreError, counts_read_times,
+    ChainReader, CloseAs, EventItem, MemoryBound, MemoryChain, ReadMode, ReadTimes, Refused, RunOptions, RunWriter, StoreError,
+    counts_read_times,
 };
 use eventfull_time::Tick;
 use stats_alloc::Region;
@@ -125,7 +126,7 @@ fn close_and_read((mut run, mut perf): (RunWriter, SelfPerf)) -> Read {
     perf.close().expect("close");
     assert!(!perf.is_on(), "closed");
     let r = ChainReader::open(run.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
-    run.finish().expect("the handles were given back: the app finishes the run");
+    run.close(CloseAs::Closed).expect("the handles were given back: the app finishes the run");
     Read { r, tracks }
 }
 
@@ -208,7 +209,7 @@ fn the_same_frames_give_the_same_bytes() {
             perf.frame(&frame(MS, i, if i % 60 == 0 { 20 } else { 4 }, 16)).expect("frame");
         }
         perf.close().expect("close");
-        let done = run.finish().expect("finish");
+        let done = run.close(CloseAs::Closed).expect("close");
         let dir = done.dir.expect("a folder").events();
         let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
             .expect("chain")
@@ -325,9 +326,9 @@ fn read_times_are_counted_while_it_records() {
 fn a_refused_write_stops_it() {
     let (mut run, mut perf) = recorder(&Settings::default(), manual());
     perf.frame(&frame(0, 0, 4, 0)).expect("frame");
-    run.abort("the app ended it").expect("abort");
+    run.close(CloseAs::Aborted { why: "the app ended it" }).expect("close");
     let e = perf.frame(&frame(0, 1, 4, 0));
-    assert!(matches!(e, Err(SelfPerfError::Store(StoreError::Refused(Refused::Ended)))), "{e:?}");
+    assert!(matches!(e, Err(SelfPerfError::Store(StoreError::Refused(Refused::Closed)))), "{e:?}");
     assert!(!perf.is_on(), "stopped");
     assert_eq!(perf.counts().refused_writes, 1);
     perf.frame(&frame(0, 2, 4, 0)).expect("stopped: nothing more");

@@ -1,7 +1,9 @@
 //! Fixed-rate series as a recorder writes them: two rates in one run read back exactly, summaries equal a naive
 //! model at every level, a zoomed-out read costs the same at 1 min and at 10 h, and the codec follows the chain.
 
-use eventfull_store::{ChainReader, PieceFiles, ReadMode, RunDir, RunOptions, RunReader, RunWriter, SampleRun, SeriesChain, SummaryNode};
+use eventfull_store::{
+    ChainReader, CloseAs, PieceFiles, ReadMode, RunDir, RunOptions, RunReader, RunWriter, SampleRun, SeriesChain, SummaryNode,
+};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Codec, Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
@@ -99,7 +101,7 @@ fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) 
         rw.values.extend(rb.iter().map(|&v| i64::from(v)));
     }
     drop((a, r));
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     (done.dir.clone().expect("a folder"), aw, rw)
 }
 
@@ -257,7 +259,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
         s.push_samples(batch).expect("samples");
     }
     drop(s);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     let mut cost = Vec::new();
     for (span, samples) in [("1 min", 6_000u64), ("10 h", 3_600_000)] {
@@ -292,8 +294,8 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     own.push_samples(&[1i32, 2, 3]).expect("samples");
     shared.push_samples(&[1i16, 2, 3, 4]).expect("samples");
     drop((own, shared));
-    let done = w.finish().expect("finish");
-    let codec_of = |files: &[eventfull_store::FinishedPiece], kind_track: u32| -> Vec<Codec> {
+    let done = w.close(CloseAs::Closed).expect("close");
+    let codec_of = |files: &[eventfull_store::ClosedPiece], kind_track: u32| -> Vec<Codec> {
         let mut codecs = Vec::new();
         for f in files {
             let t =
@@ -326,7 +328,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
         s.push_flagged(&[i as i16], i % 2).expect("a frame");
     }
     drop(s);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     // 4096 runs of flags at most in an open chunk: 10 000 frames are three chunks, not one
     assert_eq!(r.chunks(id(&def)).len(), 3);
@@ -336,7 +338,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
 }
 
 /// A run of one 100 Hz series of an hour, its samples, and the piece files of its chain.
-fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store::FinishedPiece>) {
+fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store::ClosedPiece>) {
     let mut w = RunWriter::create(root, &common::run_record(74), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = series(1, "load", SampleShape::scalar(Element::I16), Ratio64::new(10_000_000, 1).expect("positive"), 4);
@@ -344,7 +346,7 @@ fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, Vec<eventfull_store
     let values: Vec<i16> = walk(360_000, 4, 30_000).into_iter().map(|v| v as i16).collect();
     s.push_samples(&values).expect("samples");
     drop(s);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let files = done.series[&id(&def)].clone();
     (def, values, files)
 }

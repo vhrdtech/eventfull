@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_core::EventsDef;
-use eventfull_store::{ReadMode, Refused, RunOptions, RunReader, RunWriter, SeriesChain, StoreError, default_codec};
+use eventfull_store::{CloseAs, ReadMode, Refused, RunOptions, RunReader, RunWriter, SeriesChain, StoreError, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, SeriesDefOwned, TrackDefOwned, TrackKindOwned};
@@ -69,7 +69,7 @@ fn worker_threads_write_their_tracks_at_once_beside_a_reader() {
     }
     stop.store(true, Ordering::Release);
     assert!(reader.join().expect("the reader") > 0, "the reader read while the workers wrote");
-    let done = w.finish().expect("finish once every handle is dropped");
+    let done = w.close(CloseAs::Closed).expect("finish once every handle is dropped");
     assert!(done.events.len() > 1, "the shared chain was cut");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     for n in 1..=WORKERS {
@@ -100,14 +100,14 @@ fn a_run_finishes_once_its_handles_are_back() {
     let h = held.join().expect("a handle moves between threads");
     let second = w.add_events_track(&events_track(2)).expect("track");
     drop(h);
-    let e = w.finish().expect_err("track 2's handle is out");
+    let e = w.close(CloseAs::Closed).expect_err("track 2's handle is out");
     assert!(matches!(e, StoreError::Refused(Refused::TrackHeld { number: 2 })), "{e}");
     drop(second);
-    let done = w.finish().expect("finished once the handle is back");
+    let done = w.close(CloseAs::Closed).expect("finished once the handle is back");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let id = eventfull_store::describe::track_def_id(&events_track(1));
     assert_eq!(r.events.items(id, None).expect("items").items.len(), 2);
-    assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::Ended))), "ended");
+    assert!(matches!(w.close(CloseAs::Closed), Err(StoreError::Refused(Refused::Closed))), "ended");
 }
 
 #[test]
@@ -125,11 +125,11 @@ fn an_abort_ends_the_run_with_handles_out() {
     let mut parked = w.add_events_track(&events_track(2)).expect("track");
     parked.push(Tick(7), Tick(7), 0, &[]).expect("push");
     drop(parked);
-    let done = w.abort("a worker hung").expect("an abort always ends the run");
+    let done = w.close(CloseAs::Aborted { why: "a worker hung" }).expect("an abort always ends the run");
     assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let e = hung.push(Tick(4), Tick(4), 0, &[]).expect_err("the handle out ended with its run");
-    assert!(matches!(e, StoreError::Refused(Refused::Ended)), "{e}");
-    assert!(matches!(hung.seal(), Err(StoreError::Refused(Refused::Ended))));
+    assert!(matches!(e, StoreError::Refused(Refused::Closed)), "{e}");
+    assert!(matches!(hung.seal(), Err(StoreError::Refused(Refused::Closed))));
     drop(hung);
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     let items = |n| {
@@ -150,9 +150,9 @@ fn a_store_writer_refused_at_the_finish_stays_registered_and_aborts() {
     let mut w = store.begin_run(&common::run_record(57), RunOptions::deterministic()).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let h = w.add_events_track(&events_track(1)).expect("track");
-    assert!(matches!(w.finish(), Err(StoreError::Refused(Refused::TrackHeld { number: 1 }))));
+    assert!(matches!(w.close(CloseAs::Closed), Err(StoreError::Refused(Refused::TrackHeld { number: 1 }))));
     assert_eq!(store.snapshot().expect("snapshot").runs.len(), 1, "still being written");
-    w.abort("given up").expect("abort");
+    w.close(CloseAs::Aborted { why: "given up" }).expect("close");
     drop(h);
     assert!(store.snapshot().expect("snapshot").runs.is_empty(), "no longer being written");
 }
@@ -174,7 +174,7 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
         .expect("added on a second try");
     h.push_samples(&[1i16, 2, 3]).expect("samples");
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert_eq!(done.series.len(), 1);
 }
 
@@ -223,7 +223,7 @@ fn overlapping_readers_never_stall_a_writer() {
         r.join().expect("a reader");
     }
     drop(h);
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn a_dropped_handle_is_sealed_at_the_finish_with_its_backfill() {
         h.push(Tick(t), Tick(t), 0, &[]).expect("push");
     }
     drop(h);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let backfill = done.backfill.as_ref().expect("the late item's run");
     let id = eventfull_store::describe::track_def_id(&events_track(1));
     let starts = |dir| {
@@ -365,7 +365,7 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
         assert!(open <= 1 + 2 * (FAST as usize + 2), "{open} files open");
     }
     drop((slow_handles, fast_handles));
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert_eq!(done.series.len(), FAST as usize);
     assert_eq!(
         std::fs::read_dir(done.dir.as_ref().expect("a folder").path()).expect("list").count(),
@@ -402,7 +402,7 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
         first.push(Tick(i64::from(n)), Tick(i64::from(n)), 0, &[]).expect("a chunk between two tracks");
     }
     drop(first);
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     let piece = std::fs::read(done.events[0].path.as_ref().expect("a file")).expect("read");
     let t = ww_tape::TapeReader::open(piece.as_slice()).expect("a piece");
     // a block of puts has an index entry per record

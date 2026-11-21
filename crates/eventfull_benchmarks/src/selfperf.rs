@@ -14,7 +14,7 @@ use std::time::Instant;
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
-use eventfull_store::{ChainReader, MemoryBound, PieceSources, ReadMode, RunOptions, RunWriter};
+use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ReadMode, RunOptions, RunWriter};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -106,7 +106,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     perf.close()?;
     let held = run.memory_held().ok_or("in memory")??;
     let bytes = held.bytes + held.dropped_bytes - before;
-    run.finish()?;
+    run.close(CloseAs::Closed)?;
     let mut off = SelfPerf::off();
     let off = time_frames(&mut off)?;
     println!("== selfperf: {FRAMES} frames at 60 Hz, defaults, a hitch a second, {flushes} flushes");
@@ -116,7 +116,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for minutes in [1, 160, 1440] {
         let mut run = memory_run()?;
         show("memory", &mut run, minutes, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
-        run.finish()?;
+        run.close(CloseAs::Closed)?;
         let dir = tempfile::tempdir_in(scratch)?;
         let mut run = RunWriter::create(dir.path(), &record(), options())?;
         show("folder", &mut run, minutes, |r| {
@@ -126,7 +126,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
                 eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
             )?)
         })?;
-        run.finish()?;
+        run.close(CloseAs::Closed)?;
     }
     Ok(())
 }

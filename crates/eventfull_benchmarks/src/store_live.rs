@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned};
-use eventfull_store::{ChunkCache, EventsWriter, OpenFiles, RunOptions, RunWriter};
+use eventfull_store::{ChunkCache, CloseAs, EventsWriter, OpenFiles, RunOptions, RunWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -168,7 +168,7 @@ fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Re
     let busy = waits.len() as u64;
     let wait_p99_ns = waits.get(waits.len() * 99 / 100).copied().unwrap_or(0);
     let wait_max_ns = waits.last().copied().unwrap_or(0);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     lat.sort_unstable();
     let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
     let max_ns = lat.last().copied().unwrap_or(0);
@@ -250,7 +250,7 @@ fn windows(scratch: &str, disordered: &[i64]) -> Result<(), Box<dyn std::error::
         let stable_ns = t0.elapsed().as_nanos() as f64 / f64::from(calls);
         let late_items = live.late_items();
         drop(h);
-        w.finish()?;
+        w.close(CloseAs::Closed)?;
         lat.sort_unstable();
         let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
         println!(

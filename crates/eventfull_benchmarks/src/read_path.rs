@@ -24,7 +24,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
-use eventfull_store::{ChainReader, ChunkChecks, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter};
+use eventfull_store::{
+    ChainReader, ChunkChecks, CloseAs, Cursor, EventsWriter, ReadMode, RunOptions, Store, StoreOptions, StoreRoots, StoreWriter,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -193,7 +195,7 @@ fn newest(scratch: &str) -> Res<()> {
         );
     }
     drop(hs);
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     Ok(())
 }
 
@@ -237,7 +239,7 @@ fn sealed_20(scratch: &str) -> Res<()> {
             reads.1 / 1e3
         );
         drop(hs);
-        w.finish()?;
+        w.close(CloseAs::Closed)?;
     }
     Ok(())
 }
@@ -250,7 +252,7 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
     let n = 40 * 4096;
     push(hs.first_mut().ok_or("a track")?, 0, n, 8)?;
     drop(hs);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     let span = 20_000u64;
     let walk = |budget: Option<usize>| -> Res<f64> {
@@ -309,7 +311,7 @@ fn snapshots(scratch: &str) -> Res<()> {
                 median * f64::from(tracks) / 1e3
             );
             drop(hs);
-            w.finish()?;
+            w.close(CloseAs::Closed)?;
         }
     }
     Ok(())
@@ -354,7 +356,7 @@ fn nodes(scratch: &str) -> Res<()> {
         );
     }
     drop(hs);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     for ((slices, snap), snap_ns) in cases.into_iter().zip(snap_ns) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, (slices, snap)))?;
@@ -445,7 +447,7 @@ fn segments(scratch: &str) -> Res<()> {
         })?);
     }
     drop(hs);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     for (segments, (snap_ns, _)) in [160, 1600].into_iter().zip(snap) {
         let (chain_ns, _) = timed(20, || frame(&r.event_reads(id(1))?, segments))?;
@@ -508,7 +510,7 @@ fn zoom(scratch: &str) -> Res<()> {
     let (mut w, mut hs) = begin_defs(&store, &[spans])?;
     can_bursts(hs.first_mut().ok_or("a track")?, n)?;
     drop(hs);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let path = done.dir.as_ref().expect("a folder").events();
     let r = ChainReader::open_dir(&path, ReadMode::Prefix)?;
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
@@ -591,7 +593,7 @@ fn residency(scratch: &str) -> Res<()> {
         })?);
     }
     drop(hs);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     let reads = r.event_reads(id(1))?;
     reads.verify(0..(n / 2) as u64)?;
@@ -673,7 +675,7 @@ fn timeline(scratch: &str) -> Res<()> {
     drop(snap);
     drop(hs);
     let run = w.id();
-    w.finish()?;
+    w.close(CloseAs::Closed)?;
     store.set_current(run)?;
     row("finished", &store)?;
     Ok(())
@@ -711,7 +713,7 @@ fn series(scratch: &str) -> Res<()> {
         s.push_samples(&batch)?;
     }
     drop(s);
-    let done = w.finish()?;
+    let done = w.close(CloseAs::Closed)?;
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix)?;
     let chain = r.chain_of(id);
     println!("== series summaries of {SERIES_FRAMES} frames of 3 i16 channels, {SERIES_COLUMNS} columns, reader kept");
@@ -766,7 +768,7 @@ fn sweep(scratch: &str) -> Res<()> {
             let (mut w, mut hs) = begin_defs(&store, &[spans])?;
             can_bursts(hs.first_mut().ok_or("a track")?, n)?;
             drop(hs);
-            let events = w.finish()?.dir.as_ref().expect("a folder").events();
+            let events = w.close(CloseAs::Closed)?.dir.as_ref().expect("a folder").events();
             if let Some(p) = &kept_run {
                 std::fs::create_dir_all(p)?;
                 std::os::unix::fs::symlink(&events, p.join("events"))?;

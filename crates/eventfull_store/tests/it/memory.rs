@@ -2,8 +2,8 @@
 //! and a reader in the process reads and follows it as it reads a chain of files.
 
 use eventfull_store::{
-    ChainReader, ChunkCache, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ReadMode, Refused, Rescanned,
-    RunOptions, RunWriter, SeriesChain, StoreError, default_codec,
+    ChainReader, ChunkCache, CloseAs, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ReadMode, Refused,
+    Rescanned, RunOptions, RunWriter, SeriesChain, StoreError, default_codec,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,7 +80,7 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     assert!(held.dropped_pieces > 20, "{held:?}");
     assert!(held.dropped_bytes > 20 * BOUND / 16, "{held:?}");
     assert!(largest <= BOUND / 8 + (64 << 10), "a piece is cut at an eighth of the bound: {largest}");
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.dir.is_none());
     assert!(done.events.iter().all(|p| p.path.is_none()), "pieces in memory have no file");
 }
@@ -183,7 +183,7 @@ fn a_memory_chain_refreshed_across_drops_reads_what_a_fresh_open_reads() {
             assert_eq!((count.dropped.clone(), count.lost_at_ends.len()), (Some(d.items), 0), "second {s}: {count:?}");
         }
     }
-    w.finish().expect("finish");
+    w.close(CloseAs::Closed).expect("close");
     r.refresh().expect("refresh");
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::piece::CloseReason::Closed });
     assert_same(&r, &ChainReader::open(chain_of_finished(&r), ReadMode::Prefix).expect("open"), "finished");
@@ -344,7 +344,7 @@ fn a_memory_run_refuses_late_items_and_chains_of_their_own() {
         (0, 1),
         "a refused item is not one that went to a backfill run"
     );
-    let done = w.finish().expect("finish");
+    let done = w.close(CloseAs::Closed).expect("close");
     assert!(done.late_items.is_empty() && done.backfill.is_none());
     assert_eq!(done.refused_late_items.get(&ev), Some(&1));
 }
