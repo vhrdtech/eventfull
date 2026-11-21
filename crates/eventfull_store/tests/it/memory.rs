@@ -269,6 +269,37 @@ fn the_explain_of_a_memory_run_counts_only_the_chunks_held() {
     assert_eq!(tree(&x), tree(&y), "the item tree's blocks of the chunks held");
 }
 
+/// A memory run whose largest chunk is its first: read on in place, its explain names the largest chunk held, as a
+/// fresh open of the same pieces does at every second, also once that first chunk is gone.
+#[test]
+fn the_explain_of_a_memory_run_lets_go_of_its_largest_chunk() {
+    let mut w = memory_run();
+    for k in 0..5i64 {
+        w.push(1, Tick(k), Tick(k), 0, &[7; 3000]).expect("push");
+    }
+    second(&mut w, 0);
+    let ev = eventfull_store::describe::track_def_id(&events_track());
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let mut r = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+    let first = r.event_reads(ev).expect("reads").explain(all, 64).largest;
+    let mut seconds = 1;
+    let mut last = first;
+    while w.memory_held().expect("in memory").expect("held").first_piece <= 3 {
+        assert!(seconds < 3000, "{seconds} seconds and 3 pieces held");
+        second(&mut w, seconds);
+        seconds += 1;
+        assert!(!r.refresh().expect("refresh").reopened, "second {seconds}: read on in place");
+        let fresh = ChainReader::open(chain(&w), ReadMode::Prefix).expect("open");
+        let (x, y) = (
+            r.event_reads(ev).expect("reads").explain(all, 64),
+            fresh.event_reads(ev).expect("reads").explain(all, 64),
+        );
+        assert_eq!((x.total, x.bytes, x.largest), (y.total, y.bytes, y.largest), "second {seconds}");
+        last = x.largest;
+    }
+    assert!(last < first, "the first chunk of {first} bytes is gone, the largest now {last}");
+}
+
 /// The writer's own live reads read sealed chunks of a run in memory through the chunk cache.
 #[test]
 fn the_live_chunk_cache_reads_a_memory_run() {
