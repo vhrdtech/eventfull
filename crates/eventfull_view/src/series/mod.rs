@@ -71,7 +71,8 @@ pub const LANE_TICKS_MIN_V_PX: f64 = 120.0;
 /// How a row draws its channels (S5), saved per row ([crate::RowDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum Channels {
-    /// Lanes from [LANES_FROM_CHANNELS] channels, overlaid below (the design's pick).
+    /// Lanes from [LANES_FROM_CHANNELS] channels, overlaid below (the design's pick); I and Q of a complex
+    /// element in lanes of their own.
     #[default]
     Auto,
     /// All channels in one lane on one scale.
@@ -136,7 +137,10 @@ pub struct SeriesTrack {
     track: TrackId,
     timeline: SeriesTimeline,
     element: Element,
+    /// Values drawn per sample: each channel's parts in turn (I, Q of a complex element).
     channels: usize,
+    /// Parts of a value: 2 for a complex element, else 1.
+    parts: usize,
     levels: Vec<(u8, u64)>,
     /// The data's extent per scale, of the samples before [Self::seen].
     extents: Extents,
@@ -163,14 +167,14 @@ impl SeriesTrack {
             return Err(SeriesRowError::NotSeries);
         };
         let element = s.shape.element;
-        if element.parts() != 1 || element == Element::Bool {
+        if element == Element::Bool {
             return Err(SeriesRowError::Element(element));
         }
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "a TryFromIntError says only out of range; the variant names the value"
-        )]
-        let channels = usize::try_from(s.shape.channels.0).map_err(|_| SeriesRowError::Element(element))?;
+        let parts = parts_of(element);
+        let channels = usize::try_from(s.shape.channels.0)
+            .ok()
+            .and_then(|c| c.checked_mul(parts))
+            .ok_or(SeriesRowError::Element(element))?;
         let (timeline, _) = chain.series_timeline(track)?;
         let mut levels = chain.series_levels(track)?;
         levels.sort_unstable();
@@ -189,6 +193,7 @@ impl SeriesTrack {
             timeline,
             element,
             channels,
+            parts,
             levels,
             extents,
             axes,
@@ -203,9 +208,17 @@ impl SeriesTrack {
         self.track
     }
 
-    /// Channels per sample.
+    /// Values drawn per sample: each channel's parts in turn, so a complex channel draws its I and Q apart.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// Whether its rows drawn by `channels` give each value a lane: I and Q of a complex element by default.
+    fn lane_each(&self, channels: Channels) -> bool {
+        match channels {
+            Channels::Auto | Channels::Unknown(_) if self.parts > 1 => true,
+            c => c.lanes(self.channels),
+        }
     }
 
     /// The stretches between restarts and rescales.
@@ -274,7 +287,8 @@ fn stretch_extent<P: PieceSources>(
     part: Range<u64>,
     (levels, top): (&[(u8, u64)], usize),
 ) -> Result<(f64, f64), StoreError> {
-    let mut pieces = read::Pieces::default();
+    let parts = parts_of(element);
+    let mut pieces = read::Pieces::new(parts);
     read::pieces(chain, track, (levels, top), part, &(s.first_item..s.end_item), &mut pieces)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |a: f64, b: f64| {
@@ -287,10 +301,7 @@ fn stretch_extent<P: PieceSources>(
         match p {
             read::Piece::Column(_, stats) => stats.into_iter().for_each(|(a, b, _)| take(a, b)),
             read::Piece::Node(n) => {
-                let k = n.node.scale.to_f64();
-                for c in &n.node.channels {
-                    take(c.min[0].as_f64() * k, c.max[0].as_f64() * k);
-                }
+                read::node_values(&n, parts).for_each(|(a, b, _)| take(a, b));
             }
             read::Piece::Raw(r) => {
                 let k = s.grid.scale.to_f64();
@@ -307,9 +318,28 @@ fn stretch_extent<P: PieceSources>(
     Ok((lo, hi))
 }
 
+/// The name of value `i` of `channels` values, `parts` per channel: `[i]`, or `I`, `Q` of a complex channel, `[c] I`
+/// where there are more.
+fn lane_name(i: usize, (channels, parts): (usize, usize)) -> String {
+    if parts != 2 {
+        return format!("[{i}]");
+    }
+    let part = if i.is_multiple_of(2) { "I" } else { "Q" };
+    if channels > 2 {
+        format!("[{}] {part}", i / 2)
+    } else {
+        part.to_owned()
+    }
+}
+
+/// Parts of a value of `element`: 2 for a complex element (I, Q), else 1.
+fn parts_of(element: Element) -> usize {
+    if element.parts() == 2 { 2 } else { 1 }
+}
+
 /// The whole range of `element` at `scale`, in the unit; -1 to 1 for floats.
 fn element_extent(element: Element, scale: f64) -> (f64, f64) {
-    let (lo, hi) = match element {
+    let (lo, hi) = match element.scalar() {
         Element::I8 => (f64::from(i8::MIN), f64::from(i8::MAX)),
         Element::I16 => (f64::from(i16::MIN), f64::from(i16::MAX)),
         Element::I32 => (f64::from(i32::MIN), f64::from(i32::MAX)),
@@ -595,8 +625,9 @@ fn along_ext(axis: &TimeAxis, s: f64) -> f64 {
     }
 }
 
-/// The lanes of a row `across_px` thick for `channels` channels, one per channel or one for all.
-fn lanes(across_px: f64, channels: usize, each: bool) -> Vec<Lane> {
+/// The lanes of a row `across_px` thick for `channels` values of `parts` parts each channel, one per value or one
+/// for all.
+fn lanes(across_px: f64, (channels, parts): (usize, usize), each: bool) -> Vec<Lane> {
     let n = if each { channels.max(1) } else { 1 };
     #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
     let nf = n as f64;
@@ -609,7 +640,7 @@ fn lanes(across_px: f64, channels: usize, each: bool) -> Vec<Lane> {
                 across0: a,
                 across1: a + h,
                 channels: if each { i..i + 1 } else { 0..channels },
-                name: each.then(|| format!("[{i}]")),
+                name: each.then(|| lane_name(i, (channels, parts))),
                 ticks: Vec::new(),
             }
         })
@@ -712,9 +743,9 @@ pub fn layout<P: PieceSources>(
     let axis = input.axis;
     let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesRowError::OtherClock)?;
     let anchor = axis.anchor();
-    let each = input.channels.lanes(track.channels);
+    let each = track.lane_each(input.channels);
     let mut row = SeriesRow {
-        lanes: lanes(input.across_px, track.channels, each),
+        lanes: lanes(input.across_px, (track.channels, track.parts), each),
         dropped: crate::dropped::mark(chain.dropped(track.track), axis, &aff),
         ..SeriesRow::default()
     };
@@ -956,7 +987,7 @@ fn fold_stretch<P: PieceSources>(
     let along = |i: u64| at(i).map(|(a, _)| a);
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
-    let mut pieces = read::Pieces::default();
+    let mut pieces = read::Pieces::new(track.parts);
     let mut answered = Answered::Samples;
     match level {
         Some(i) => {
@@ -995,13 +1026,11 @@ fn fold_stretch<P: PieceSources>(
                 }
             }
             read::Piece::Node(n) => {
-                let k = n.node.scale.to_f64();
                 #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
                 let items = n.items as f64;
-                for (c, st) in n.node.channels.iter().enumerate() {
-                    let (mn, mx) = (st.min[0].as_f64() * k, st.max[0].as_f64() * k);
+                for (c, (mn, mx, sum)) in read::node_values(&n, track.parts).enumerate() {
                     if mn <= mx {
-                        cols.add((n.first_item, n.first_item + n.items - 1), c, (mn, mx, st.sum[0] * k, items));
+                        cols.add((n.first_item, n.first_item + n.items - 1), c, (mn, mx, sum, items));
                     }
                 }
             }

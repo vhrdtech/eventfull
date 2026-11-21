@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_book_shots`: the ww_tape book's drive-hour, fault and summary-zoom shots, rendered headless and checked (TL-79).
+- A series row draws a complex track's I and Q apart, each in its own lane by default (TL-82).
 - `eventfull_headless::cpu_harness`, the CPU-rasteriser harness the snapshot tests share (TL-79).
 - `Fact` on a run's track 0 with actor and wall time: `Put`, `Withdraw`, `Abort`, `Closed`, `Recovered`; `FactRef` (CORE-104).
 - `StoreNote::Began` and `InputRead::last_close` (CORE-104).
@@ -73,6 +74,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `SeriesRowInput` gains `value`; `SeriesRow::pills` and `Pill` give way to `rescales` (TL-45).
 - **Breaking:** `SeriesTrack::range_of` is `SeriesTrack::axis`; `ValueMap::new` takes a `ValueAxis`; `Widening` holds axes (TL-45).
 - **Breaking:** `eventfull_datagen::series::Stretch::start_s` is an `Option`: none continues the grid at a new scale (TL-45).
+- `SeriesTrack::channels` counts values drawn: a complex channel counts 2, its I and Q (TL-82).
 - `EventReads` keeps a bit per chunk held, so an explain walks only the chunks held (CORE-96).
 
 ### Fixed

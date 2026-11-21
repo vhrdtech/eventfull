@@ -105,6 +105,7 @@ pub fn value_text(element: Element, v: f64, scale: Magnitude, unit: &str) -> Str
 }
 
 fn number_text(element: Element, v: f64, scale: Magnitude) -> String {
+    let element = element.scalar();
     if v.is_nan() {
         return "NaN".to_owned();
     }

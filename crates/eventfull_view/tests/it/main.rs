@@ -2,6 +2,7 @@
 
 mod alloc;
 mod commands;
+mod complex;
 mod context;
 mod dropped;
 mod events;

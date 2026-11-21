@@ -340,7 +340,7 @@ impl<'a> Columns<'a> {
     }
 }
 
-/// Raw samples as f64: `channels` per sample, read from the track by its element.
+/// Raw samples as f64, read from the track by its element: per sample each channel's parts in turn (I, Q).
 pub(super) fn samples<P: PieceSources>(
     chain: &ChainReader<P>,
     track: TrackId,
@@ -357,7 +357,7 @@ pub(super) fn samples<P: PieceSources>(
         Ok(r.runs.into_iter().map(|run| (run.first_index, run.values.into_iter().map(&f).collect())).collect())
     }
     #[expect(clippy::cast_precision_loss, reason = "a 64-bit sample drawn")]
-    match element {
+    match element.scalar() {
         Element::I8 => read(chain, track, range, |v: i8| f64::from(v)),
         Element::I16 => read(chain, track, range, |v: i16| f64::from(v)),
         Element::I32 => read(chain, track, range, |v: i32| f64::from(v)),
@@ -446,8 +446,10 @@ pub(super) enum Piece {
 pub(super) type ColumnFold = Vec<(f64, f64, f64)>;
 
 /// The pieces of a stretch's samples, columns, nodes and raw ranges apart.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Pieces {
+    /// Parts of a value: 2 for a complex element, else 1.
+    parts: usize,
     /// The store's columns: their samples and per channel the minimum, maximum and sum, in the unit.
     columns: Vec<(Range<u64>, ColumnFold)>,
     nodes: Vec<SummaryNode>,
@@ -455,6 +457,11 @@ pub(super) struct Pieces {
 }
 
 impl Pieces {
+    /// No pieces yet, of a track whose values have `parts` parts.
+    pub fn new(parts: usize) -> Self {
+        Self { parts, columns: Vec::new(), nodes: Vec::new(), raw: Vec::new() }
+    }
+
     /// Adds samples `r` to read raw.
     pub fn raw_range(&mut self, r: Range<u64>) {
         self.raw.push(r);
@@ -471,13 +478,24 @@ impl Pieces {
     }
 }
 
-/// Whether every statistic of `n` is a finite number: the store leaves NaN out of a node's minimum and maximum
-/// but not its sum, and keeps infinities.
-fn finite(n: &SummaryNode) -> bool {
-    n.node
-        .channels
-        .iter()
-        .all(|c| c.min[0].as_f64().is_finite() && c.max[0].as_f64().is_finite() && c.sum[0].is_finite())
+/// Whether every statistic of `n`'s first `parts` parts is a finite number: the store leaves NaN out of a node's
+/// minimum and maximum but not its sum, and keeps infinities.
+fn finite(n: &SummaryNode, parts: usize) -> bool {
+    node_values(n, parts).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite())
+}
+
+/// The minimum, maximum and sum of each value of node `n`, in the unit: each channel's first `parts` parts in turn
+/// (I, then Q of a complex element).
+pub(super) fn node_values(n: &SummaryNode, parts: usize) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+    let k = n.node.scale.to_f64();
+    n.node.channels.iter().flat_map(move |c| {
+        c.min
+            .iter()
+            .zip(&c.max)
+            .zip(&c.sum)
+            .take(parts)
+            .map(move |((a, b), sum)| (a.as_f64() * k, b.as_f64() * k, sum * k))
+    })
 }
 
 /// The pieces of samples `range` of the stretch holding samples `stretch` in about `columns` columns, from the store's
@@ -510,12 +528,14 @@ pub(super) fn column_pieces<P: PieceSources>(
         }
         let inside = span.start >= stretch.start && span.end <= stretch.end;
         let stats: Vec<&ColumnStats> = (0..read.channels).filter_map(|c| read.get(j, c)).collect();
+        let parts = out.parts;
+        let values = |c: &&ColumnStats| c.min.into_iter().zip(c.max).zip(c.sum).take(parts).map(|((a, b), sum)| (a, b, sum));
         let finite = stats
             .iter()
-            .all(|c| c.samples > 0 && c.min[0].is_finite() && c.max[0].is_finite() && c.sum[0].is_finite());
+            .all(|c| c.samples > 0 && values(c).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite()));
         nodes += usize::try_from((span.end - span.start).div_ceil(size)).unwrap_or(usize::MAX);
         if inside && finite && stats.len() == read.channels {
-            out.columns.push((span.clone(), stats.iter().map(|c| (c.min[0], c.max[0], c.sum[0])).collect()));
+            out.columns.push((span.clone(), stats.iter().flat_map(values).collect()));
             continue;
         }
         let part = span.start.max(range.start).max(stretch.start)..span.end.min(range.end).min(stretch.end);
@@ -552,7 +572,7 @@ pub(super) fn pieces<P: PieceSources>(
     for n in read.nodes {
         let end = n.first_item + n.items;
         let inside = n.first_item >= stretch.start && end <= stretch.end;
-        if inside && finite(&n) {
+        if inside && finite(&n, out.parts) {
             out.nodes.push(n);
             continue;
         }

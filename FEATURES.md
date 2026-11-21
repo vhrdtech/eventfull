@@ -1258,6 +1258,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-81 lost-data-in-rows**: event and series rows mark stretches whose chunks are lost or damaged, as a reader
   sees a damaged tape (ww_tape's damage page: a flipped bit loses a second of `phase_a`). Today only the debug
   overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).
+- ✅ **TL-82 complex-series-lanes**: a series row draws a complex element (`ComplexI16`, `ComplexF32`) as two
+  values per channel, I and Q, in lanes of their own by default (`Channels::Auto`), named `I` and `Q`. Zoomed out
+  from the per-component minimum, maximum and sum the summaries keep, zoomed in from the samples
+  (`series/read.rs` `node_values`; `SeriesTrack::channels` counts the values).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

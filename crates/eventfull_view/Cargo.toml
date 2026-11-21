@@ -27,6 +27,7 @@ ww_tape = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 wire_weaver_evolution = { workspace = true }
+ww_tape_example = { workspace = true }
 
 [lints]
 workspace = true

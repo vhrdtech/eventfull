@@ -95,7 +95,7 @@ fn first_beyond<P: PieceSources>(
     (lo, hi): (f64, f64),
 ) -> Result<Option<u64>, StoreError> {
     let beyond = |v: f64| v.is_finite() && (v < lo || v > hi);
-    let mut pieces = read::Pieces::default();
+    let mut pieces = read::Pieces::new(track.parts);
     match at {
         Some(i) => {
             read::pieces(chain, track.track, (&track.levels, i), part, &(s.first_item..s.end_item), &mut pieces)?;
@@ -107,8 +107,7 @@ fn first_beyond<P: PieceSources>(
             // [read::pieces] gives no store column: only [read::column_pieces] does
             read::Piece::Column(..) => {}
             read::Piece::Node(n) => {
-                let k = n.node.scale.to_f64();
-                if n.node.channels.iter().any(|c| beyond(c.min[0].as_f64() * k) || beyond(c.max[0].as_f64() * k)) {
+                if read::node_values(&n, track.parts).any(|(a, b, _)| beyond(a) || beyond(b)) {
                     let below = n.level.checked_sub(1).and_then(|l| track.levels.iter().position(|(m, _)| *m == l));
                     let r = n.first_item..n.first_item + n.items;
                     if let Some(i) = first_beyond(chain, track, (s, r), below, (lo, hi))? {
