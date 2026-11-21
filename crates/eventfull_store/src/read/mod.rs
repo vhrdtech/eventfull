@@ -439,6 +439,12 @@ impl<P: PieceSources> ChainReader<P> {
         if mode == ReadMode::Salvage {
             // a piece whose head is lost still holds self-locating chunks
             order.extend(headless);
+        } else if let [lone] = headless[..]
+            && all.is_empty()
+            && r.infos.get(lone.source).and_then(|i| i.get(lone.piece)).is_some_and(is_lone)
+        {
+            // a lone tape is a whole recording: a chain of one piece, read by its index
+            order.push(lone);
         }
         r.pieces = Numbered::from_vec(r.infos.first(), order);
         // the piece a refresh walks on needs its index read
@@ -1581,6 +1587,12 @@ where
         }
     }
     Ok((t.pieces().to_vec(), t.len(), entries))
+}
+
+/// Whether a piece is a lone tape, one a writer started without a piece head and closed: its close names no ident.
+/// A piece whose head is lost to damage has a close that names its ident.
+fn is_lone(p: &PieceInfo) -> bool {
+    p.head.is_none() && p.head_error.is_none() && p.close.as_ref().is_some_and(|(c, _)| c.ident.is_none())
 }
 
 /// Where [index_piece] puts what it takes.

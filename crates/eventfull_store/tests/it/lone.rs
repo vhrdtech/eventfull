@@ -1,0 +1,21 @@
+//! A lone tape: one piece a bare `TapeWriter` wrote, without a piece head, read like a chain of one piece.
+
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{ChainReader, ReadMode};
+use ww_tape_example::rf::{IQ, RF_CLOCK, Rf};
+
+#[test]
+fn a_lone_tape_reads_by_its_index() {
+    let rf = Rf::scaled(1000).expect("a scaled capture");
+    let captured = rf.record().expect("recorded");
+    let r = ChainReader::from_bytes(vec![captured.bytes.clone()], ReadMode::Prefix).expect("open");
+    assert_eq!(r.pieces().len(), 1, "the tape is one piece");
+    assert!(r.damage().is_empty(), "no damage: {:?}", r.damage());
+    let d = r.described();
+    assert!(d.clocks.contains_key(&RF_CLOCK), "the capture's clock is defined");
+    let id = d.tracks.get(&IQ).map(track_def_id).expect("the track iq is defined");
+    assert_eq!(r.chunks(id).len() as u64, captured.chunks, "every chunk is found by the index");
+
+    let salvaged = ChainReader::from_bytes(vec![captured.bytes], ReadMode::Salvage).expect("open");
+    assert_eq!(salvaged.chunks(id).len(), r.chunks(id).len(), "a walk finds the same chunks");
+}

@@ -766,6 +766,9 @@ the note says so.
   `log` and `temp`, a slow track), reads as events: `ChainReader` keeps records only of state tracks, so
   `event_reads` gives such a track no items. The book's drive-hour shot leaves `log` and `temp` out until it lands
   (TL-79, TL-39).
+- ✅ **CORE-110 lone-tape-prefix**: `ChainReader` in `ReadMode::Prefix` reads a lone tape, a closed piece a bare
+  `TapeWriter` wrote without a piece head (ww_tape_example's RF capture), as a chain of one piece by its index
+  (`read/mod.rs` `is_lone`). A headless piece beside chain pieces, or one with a lost head, reads only in Salvage.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the

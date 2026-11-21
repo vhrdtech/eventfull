@@ -17,6 +17,7 @@ mod handles;
 mod input;
 mod live;
 mod livelog;
+mod lone;
 mod memory;
 mod procs;
 mod read_times;
