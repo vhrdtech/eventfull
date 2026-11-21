@@ -49,6 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The run's writer lock is std's file lock (`flock`), not an `fcntl` record lock (CORE-105).
 - **Breaking:** `RunFollower::closed` is no longer final: a follower walks on past a close when its run is reopened (CORE-105).
 - A store follows a reopened run again (CORE-105).
+- A store says a run grew though it first saw it closed (CORE-105).
 - `continue_grid` on a reopened series with no sample is refused: `gap` names its first tick (CORE-105).
 - A reopened chain cuts at its first write: a session that writes nothing adds no piece (CORE-105).
 - Counts kept at a close answer waits while the run's files keep their stamp; `Change::Run` again on growth (CORE-105).

@@ -1258,6 +1258,8 @@ fn apply(runs: &mut BTreeMap<RunId, Entry>, seen: Vec<(RunId, Seen)>, mut hold: 
             },
             (None | Some(Entry::Followed(..)), Seen::Closed) => Entry::Closed(0),
             (Some(Entry::Closed(seen)), Seen::Grown) => Entry::Closed(seen + 1),
+            // first seen closed, with no entry: grown since
+            (None, Seen::Grown) => Entry::Closed(1),
             _ => continue,
         };
         runs.insert(id, entry);

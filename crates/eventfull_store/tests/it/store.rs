@@ -464,3 +464,34 @@ fn a_run_written_on_elsewhere_is_not_counted_from_its_close() {
         assert!(!store.poll().expect("poll"), "{follow:?}: idle after");
     }
 }
+
+/// A store that first sees a run already closed, then two sessions of another writer between its polls: it says the
+/// run changed, though it kept no entry for it.
+#[test]
+fn a_run_first_seen_closed_is_reported_when_it_grows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let writer = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let watcher = Store::open(StoreRoots::one(root.path()), StoreOptions { follow: FollowOthers::OnPoll, ..session(2) }).expect("open");
+    let mut sub = watcher.subscribe();
+    let mut w = begin(&writer, 1, 4);
+    let id = w.id();
+    for i in 0..40i64 {
+        w.push(1, Tick(i), Tick(i), 0, &[i as u8]).expect("push");
+    }
+    w.close(CloseAs::Closed).expect("close");
+    watcher.poll().expect("poll");
+    sub.take();
+    for session in 0..2i64 {
+        let mut other = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).expect("reopen");
+        let mut h = other.events(1).expect("the track's handle");
+        for i in 0..10i64 {
+            let t = 40 + session * 10 + i;
+            h.push(Tick(t), Tick(t), 0, &[t as u8]).expect("push");
+        }
+        drop(h);
+        other.close(CloseAs::Closed).expect("close");
+    }
+    assert!(watcher.poll().expect("poll"), "the run grew");
+    assert!(sub.take().contains(&Change::Run { run: id, writer: false }), "the files changed");
+    assert!(!watcher.poll().expect("poll"), "idle after");
+}
