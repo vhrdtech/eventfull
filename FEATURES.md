@@ -490,17 +490,15 @@ the note says so.
   (`a_relation_not_built_yet_is_refused_when_its_track_is_added`).
 - 🐛 **CORE-84 fork-held-locks**: a child process forked at the wrong moment (an application spawning a process, a
   test harness running a test binary) holds copies of every descriptor until it execs, and with them every `flock`
-  (P2555#18nov-2253). Fixed for the run's writer lock: a POSIX record lock owned by the process (rustix
-  `fcntl_lock`, `F_SETLK`: pure Rust on Linux, libc on macOS, no `unsafe` in the store), with an in-process
-  table so two holders in one process still exclude and the lock file is never opened while held (`recover.rs`
-  `WriterLock`; `recover::tests::the_writer_lock_goes_with_its_holder_not_with_the_descriptors_of_a_forked_child` forks a
-  child holding the descriptor with the test crate `eventfull_testfork`, fails on the old flock). Fixed for pieces
-  and the journal by ww_tape 2bfdd07 (S1): its file sink locks `NAME.lock` beside the file with a record lock too,
+  (P2555#18nov-2253). The run's writer lock is std's file lock (`flock`) again (CORE-105): a process-owned record
+  lock (`fcntl`) is dropped by any close of the file in the process, so a probe there let the writer's lock go. std
+  opens files with `O_CLOEXEC` and eventfull never forks without an exec; a child forked and not exec'd holds the
+  lock until it exits (`tests/it/recover.rs` `a_child_forked_without_exec_holds_the_writer_lock_until_it_exits`;
+  `recover::tests::a_probe_in_the_writers_process_leaves_the_lock_held`). Pieces and the journal: ww_tape
+  2bfdd07 (S1) has its file sink lock `NAME.lock` beside the file with a record lock,
   removed when the writer lets go (a crash leaves it, taken as it is); no listing of a run takes it for a piece
-  (`layout::is_piece_name`), and a run's removal takes it with the folder. End to end:
-  `tests/it/recover.rs` `a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives` (P2555#18nov-2321).
-  Open: the store lock (`holds.rs`) is still std's flock, so a forked child makes a gc refuse (`InUse`) until its
-  exec.
+  (`layout::is_piece_name`), and a run's removal takes it with the folder (P2555#18nov-2321).
+  The store lock (`holds.rs`) is std's flock too, so a forked child makes a gc refuse (`InUse`) until its exec.
 - ✅ **CORE-86 count-over-lost-chunk**: `EventReads::count` says lost chunks' ordinals apart from `items`, the
   items held (what a walk and segments give): `lost` and `lost_spans` for those certainly inside the range,
   `lost_at_ends` for stretches at its ends whose items may start inside or outside (P2555#19nov-0157; the directory

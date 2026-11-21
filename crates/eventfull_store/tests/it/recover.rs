@@ -437,14 +437,14 @@ fn a_crashed_writers_lock_files_go_with_the_recovery_and_the_run() {
     assert!(!dir.path().exists(), "the run's folder is gone with its lock file");
 }
 
-/// A child forked while a writer lives (an application spawning a process, a harness running a test binary) holds
-/// copies of the writer's descriptors until it execs. The run's writer lock and ww_tape's lock of each piece are the
-/// process's, not the descriptor's, so a recovery right after the writer is dropped takes the run while the child
-/// still lives (P2555#18nov-2253). The child is held at the point the race used to hit: no sleep, no retry. While the
-/// writer lives, refused recoveries leave its lock held.
+/// A child forked while a writer lives and not exec'd holds copies of the writer's descriptors, and with them the
+/// run's writer lock (a `flock`, the open file description's): a recovery after the writer is dropped is refused
+/// while the child lives, and takes the run once it is gone. eventfull never forks without an exec, and std opens
+/// files with `O_CLOEXEC`, so a child an application spawns lets it go at its exec. While the writer lives, refused
+/// recoveries leave its lock held.
 #[cfg(unix)]
 #[test]
-fn a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives() {
+fn a_child_forked_without_exec_holds_the_writer_lock_until_it_exits() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 46, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
@@ -455,9 +455,13 @@ fn a_recovery_takes_a_run_while_a_child_forked_before_the_drop_lives() {
     }
     let child = eventfull_testfork::HeldChild::fork();
     drop(w);
-    let recovered = RunWriter::recover(root.path(), dir.id(), &options(8, 0));
+    let refused = RunWriter::recover(root.path(), dir.id(), &options(8, 0));
+    assert!(
+        matches!(refused, Err(StoreError::Runs(RunRefused::Writing { .. }))),
+        "the child holds it: {refused:?}"
+    );
     drop(child);
-    recovered.expect("the run is taken while the child holds the dropped writer's descriptors");
+    RunWriter::recover(root.path(), dir.id(), &options(8, 0)).expect("taken once the child is gone");
 }
 
 /// A stopped writer's last chunk lost to a salvaging read, its live log after it: the log still holds the chunk's

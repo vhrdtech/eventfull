@@ -46,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Change::Run { writer }` replaces `{ finished }`; `StoreSnapshot::closed` replaces `finished` (CORE-105).
 - Delete and gc keep a run a writer in another process holds (`Kept::Writing`) (CORE-105).
 - A run's `writer.lock` is never removed; taking it retries a moment, so a probe never refuses a writer (CORE-105).
+- The run's writer lock is std's file lock (`flock`), not an `fcntl` record lock (CORE-105).
 - **Breaking:** `RunFollower::closed` is no longer final: a follower walks on past a close when its run is reopened (CORE-105).
 - A store follows a reopened run again (CORE-105).
 - A reopened chain cuts at its first write: a session that writes nothing adds no piece (CORE-105).
