@@ -466,6 +466,83 @@ impl Store {
         })
     }
 
+    /// Reopen run `id` of the run root to write on after its close, as [RunWriter::reopen] does with `options`, the
+    /// new session's: the run is written in this store again, and its backfill run when a late item comes.
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::Writing](crate::RunRefused::Writing) while this store or a writer in another process holds the
+    /// run; [RunRefused::Deleted](crate::RunRefused::Deleted) for a run deleted.
+    pub fn reopen(&self, id: RunId, options: RunOptions) -> Result<StoreWriter, StoreError> {
+        let hold = self.inner.holds.take(id)?;
+        let record = {
+            let mut state = self.inner.lock_state();
+            self.inner.refresh_journal(&mut state)?;
+            if state.status(id) == crate::journal::RunStatus::Deleted {
+                return Err(StoreError::Runs(crate::RunRefused::Deleted { run: id }));
+            }
+            let mut runs = self.inner.lock_runs();
+            if matches!(runs.get(&id), Some(Entry::Claimed | Entry::Live(_))) {
+                return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
+            }
+            runs.insert(id, Entry::Claimed);
+            drop(runs);
+            let index = self.inner.run_index(id);
+            index.map(|i| i.reader.events.described().run.clone())
+        };
+        let unclaim = |e| {
+            self.inner.lock_runs().remove(&id);
+            e
+        };
+        let run = record
+            .map_err(unclaim)?
+            .ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))
+            .map_err(unclaim)?;
+        let backfill = crate::write::run_id(&crate::write::backfill_run(&run, id), id.nonce)
+            .ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))
+            .map_err(unclaim)?;
+        let claims = vec![id, backfill];
+        {
+            let _state = self.inner.lock_state();
+            let mut runs = self.inner.lock_runs();
+            if matches!(runs.get(&backfill), Some(Entry::Claimed | Entry::Live(_))) {
+                drop(runs);
+                return Err(unclaim(StoreError::Runs(crate::RunRefused::Writing { run: backfill })));
+            }
+            runs.insert(backfill, Entry::Claimed);
+            drop(runs);
+            let read: Vec<RunId> = run.inputs.iter().map(|i| i.run).chain([id]).collect();
+            self.inner.lock_pending().insert(backfill, read);
+        }
+        let unclaim = |e| {
+            for c in &claims {
+                self.inner.lock_runs().remove(c);
+                self.inner.lock_pending().remove(c);
+            }
+            e
+        };
+        self.inner.lock_records().insert(id, run.clone());
+        self.inner.lock_index().own(id);
+        let inputs = run.inputs.iter().filter_map(|i| self.inner.holds.take(i.run).ok()).collect();
+        let writer = RunWriter::reopen_in(&self.inner.roots.runs, id, options, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
+        self.inner.lock_writing().insert(id, hold);
+        let live = writer.live();
+        live.attach(Attached {
+            hub: Arc::clone(&self.inner.hub),
+            registry: Arc::new(StoreRegistry(Arc::downgrade(&self.inner))),
+        });
+        self.inner.lock_runs().insert(id, Entry::Live(live));
+        self.inner.hub.raise();
+        self.inner.others.wake_if(|w| w.run == id, |_| None);
+        Ok(StoreWriter {
+            writer,
+            inner: Arc::clone(&self.inner),
+            claims,
+            inputs,
+            closed: false,
+        })
+    }
+
     /// A new subscriber: its first look sees every run and track as changed.
     pub fn subscribe(&self) -> Subscription {
         Subscription {

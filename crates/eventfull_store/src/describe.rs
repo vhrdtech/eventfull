@@ -279,8 +279,10 @@ impl DescribeState {
                 return Err(StoreError::Refused(Refused::WrongKind { number }));
             };
             s.manifest.entry(ChainRef::Series(track_def_id(&t))).or_default();
-            s.tracks.insert(number, (Scope::Series(number), bytes.to_vec()));
-            s.added.push(Added::Track(number));
+            // the shared chain's records may name it too: one addition, in its own chain's scope
+            if s.tracks.insert(number, (Scope::Series(number), bytes.to_vec())).is_none() {
+                s.added.push(Added::Track(number));
+            }
         }
         Ok(s)
     }

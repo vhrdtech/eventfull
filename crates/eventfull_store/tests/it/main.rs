@@ -23,6 +23,7 @@ mod read_times;
 mod recover;
 mod refresh;
 mod relations;
+mod reopen;
 mod repeating;
 mod residency;
 mod round_trip;

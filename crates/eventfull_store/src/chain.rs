@@ -282,22 +282,34 @@ impl Chain {
         }
     }
 
-    /// Reopen chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]); it takes the
+    /// Resume chain `number` of run `id` in `dir` after its writer stopped ([PieceChain::resume_on]); it takes the
     /// describe state again from its start. None when `end`, the chain's end as a reader found it, says its last
-    /// piece closed already: ww_tape would write on after that close, and a run's closed chain stays closed.
+    /// piece closed already: a recovery has nothing to do there.
     pub(crate) fn resume(
         sinks: &Sinks,
         dir: &Path,
-        (scope, producer): (Scope, &str),
-        (id, number): (RunId, u64),
+        scope: (Scope, &str),
+        run: (RunId, u64),
         end: ChainEnd,
         options: &RunOptions,
     ) -> Result<Option<Self>, StoreError> {
         if matches!(end, ChainEnd::Closed { .. }) {
             return Ok(None);
         }
+        Self::reopen(sinks, dir, scope, run, options).map(Some)
+    }
+
+    /// Reopen chain `number` of run `id` in `dir` to write on: after its last close, or after its last good block when
+    /// it has none ([PieceChain::resume_on]); it takes the describe state again from its start.
+    pub(crate) fn reopen(
+        sinks: &Sinks,
+        dir: &Path,
+        (scope, producer): (Scope, &str),
+        (id, number): (RunId, u64),
+        options: &RunOptions,
+    ) -> Result<Self, StoreError> {
         let (pieces, _) = PieceChain::resume_on(sinks.at(dir), id.to_tape(), number, chain_options(scope, options, producer))?;
-        Ok(Some(Self::with(scope, Some(pieces), options)))
+        Ok(Self::with(scope, Some(pieces), options))
     }
 
     /// A chain its writer closed: every write is refused.

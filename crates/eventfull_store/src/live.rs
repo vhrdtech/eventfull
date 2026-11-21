@@ -1497,6 +1497,20 @@ impl LiveRun {
         clock: Option<ClockKey>,
         rules: TrackRules,
     ) -> Arc<LiveTrack> {
+        let sealed = ChunkList::new(self.verdicts.track(self.run, id));
+        self.add_track_sealed(def, kind, id, clock, rules, sealed)
+    }
+
+    /// [Self::add_track] for a track that holds `sealed` already: a reopened run's chunks in its files.
+    pub(crate) fn add_track_sealed(
+        &self,
+        def: TrackDefOwned,
+        kind: EventsDef,
+        id: TrackId,
+        clock: Option<ClockKey>,
+        rules: TrackRules,
+        sealed: ChunkList,
+    ) -> Arc<LiveTrack> {
         let t = Arc::new(LiveTrack {
             stored: StoredValues::of(&def),
             def,
@@ -1507,7 +1521,7 @@ impl LiveRun {
             log_written: Arc::clone(&self.log_written),
             first_piece: Arc::clone(&self.first_piece),
             waits: TrackWaits::default(),
-            state: Mutex::new(TrackState::new(ChunkList::new(self.verdicts.track(self.run, id)))),
+            state: Mutex::new(TrackState::new(sealed)),
             notify: Arc::clone(&self.notify),
         });
         self.tracks.held("no panic holds the track map").insert(id, Arc::clone(&t));

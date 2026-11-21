@@ -16,6 +16,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
+use ww_tape::series::SeriesStretch;
 use ww_tape::{
     ALIGNMENT, BlockKind, ChunkHead, CloseReason, Codec, ColumnKind, ColumnSpec, EndMode, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
     SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
@@ -112,6 +113,9 @@ pub(crate) struct SeriesTrack {
     open: Box<dyn AnyOpen>,
     /// Its own chain; None in the shared chain
     own: Option<Own>,
+    /// Reopened, and not yet told when its next sample is: samples are refused until [SeriesWriter::gap],
+    /// [SeriesWriter::restart] or [SeriesWriter::continue_grid]
+    needs_time: bool,
 }
 
 impl SeriesTrack {
@@ -155,6 +159,9 @@ impl SeriesTrack {
     /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
     fn push_samples<T: Sample + Send + 'static>(&mut self, shared: &Shared, values: &[T], flags: u32) -> Result<(), StoreError> {
         let track = self.number;
+        if self.needs_time {
+            return Err(StoreError::Refused(Refused::NeedsTime { track }));
+        }
         let bad = |why| StoreError::Refused(Refused::BadItem { track, why });
         let lanes = self.open.as_any_mut().downcast_mut::<SeriesOpen<T>>().ok_or(bad(ItemRule::WrongSampleType))?.lanes;
         if !values.len().is_multiple_of(lanes) {
@@ -221,6 +228,13 @@ impl SeriesTrack {
     /// Seal, then go on with the grid `make` gives from the current one and the next index. A new grid starts more
     /// than a period after the last sample ([ww_tape::series::is_gap]).
     fn new_grid(&mut self, shared: &Shared, make: impl FnOnce(&SeriesGrid, u64) -> SeriesGrid) -> Result<(), StoreError> {
+        self.set_grid(shared, make)?;
+        self.needs_time = false;
+        Ok(())
+    }
+
+    /// [Self::new_grid], `needs_time` left as it is.
+    fn set_grid(&mut self, shared: &Shared, make: impl FnOnce(&SeriesGrid, u64) -> SeriesGrid) -> Result<(), StoreError> {
         self.seal(shared)?;
         let current = self.grid;
         let g = make(&current, self.next_index);
@@ -273,6 +287,57 @@ impl SeriesTrack {
             shared_series.next = start;
         }
         Ok(())
+    }
+
+    /// Series track `def` of a reopened run, parked as needing a time: `last` is the last stretch of its samples in
+    /// the files, `own` its chain of its own, reopened and cut. Its summaries start in the current piece, at its next
+    /// sample on its last grid. The codec is the one [RunWriter::add_series_track](crate::RunWriter::add_series_track)
+    /// takes without one.
+    pub(crate) fn reopened(
+        shared: &Shared,
+        def: &TrackDefOwned,
+        last: Option<SeriesStretch>,
+        own: Option<Chain>,
+    ) -> Result<Box<Self>, StoreError> {
+        let TrackKindOwned::Series(series) = &def.kind else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.0 }));
+        };
+        let shape = series.shape;
+        let codec = if own.is_some() { Codec::RAW } else { default_codec(shape.element) };
+        let (open, mut summaries) =
+            series_buf(shape, series.summaries).ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
+        let frame_bits = u64::from(shape.element.scalar_bits()) * shape.lanes().map_or(1, u64::from);
+        let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
+        let chunk_frames =
+            series_chunk_frames(codec, shape, wanted).ok_or(series_err(ww_tape::SeriesError::Def("a sample too large for a block")))?;
+        let (next_index, grid, grid_from) = match last {
+            Some(l) => (l.end_item, l.grid, l.first_item),
+            // no sample: the first gap names the first grid
+            None => (0, SeriesGrid::start(0, 0, series.scale), 0),
+        };
+        let mut t = Self {
+            id: crate::describe::track_def_id(def).0,
+            number: def.number.0,
+            codec,
+            shape,
+            period: series.period,
+            chunk_frames,
+            next_index,
+            grid,
+            grid_from,
+            open,
+            own: None,
+            needs_time: true,
+        };
+        let start = t.start_at(next_index);
+        summaries.begin(start)?;
+        match own {
+            Some(chain) => t.own = Some(Own { chain, summaries }),
+            None => {
+                shared.core().series.insert(t.number, SharedSeries { summaries, next: start });
+            }
+        }
+        Ok(Box::new(t))
     }
 
     /// Close the own chain for `close`: summaries ended, what the run added since it last took it, the close. None
@@ -370,6 +435,7 @@ impl SeriesWriter {
             grid_from: 0,
             open,
             own: None,
+            needs_time: false,
         };
         summaries.begin(t.start_at(0))?;
         Ok((t, summaries))
@@ -519,7 +585,20 @@ impl SeriesWriter {
     pub fn rescale(&mut self, scale: Magnitude) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
-        self.t().new_grid(&shared, |g, _| g.rescaled(scale))
+        let t = self.t();
+        if t.needs_time {
+            return Err(StoreError::Refused(Refused::NeedsTime { track: t.number }));
+        }
+        t.set_grid(&shared, |g, _| g.rescaled(scale))
+    }
+
+    /// Go on with the next sample on the last grid of a reopened run's series, as if no time passed while the run was
+    /// closed. A reopened series refuses samples until told when the next one is: by this, or by [Self::gap] or
+    /// [Self::restart] when time passed. Nothing to do elsewhere.
+    pub fn continue_grid(&mut self) -> Result<(), StoreError> {
+        self.shared.check_open()?;
+        self.t().needs_time = false;
+        Ok(())
     }
 
     /// Seal the open frames now, so they are in the files (a live writer's flush).

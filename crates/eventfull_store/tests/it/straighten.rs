@@ -11,7 +11,7 @@ use crate::live::{options, track_id};
 
 const SPANS: EventsDef = EventsDef { ends: Ends::Spans, flags: false };
 
-fn open(root: &std::path::Path, n: u64) -> Store {
+pub(crate) fn open(root: &std::path::Path, n: u64) -> Store {
     Store::open(StoreRoots::one(root), StoreOptions { session: Some(n), ..StoreOptions::deterministic() }).expect("open")
 }
 
@@ -38,7 +38,7 @@ fn refused(e: StoreError) -> RunRefused {
 }
 
 /// (start, end, payload) of every item of [track_id] the timeline gives.
-fn timeline_items(store: &Store) -> Vec<(i64, i64, Vec<u8>)> {
+pub(crate) fn timeline_items(store: &Store) -> Vec<(i64, i64, Vec<u8>)> {
     let items = store.timeline().expect("timeline").track(track_id()).expect("track").items(None).expect("items");
     assert_eq!(items.holes, []);
     items.items.into_iter().map(|i| (i.start, i.end, i.payload)).collect()

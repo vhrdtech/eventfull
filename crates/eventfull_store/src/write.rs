@@ -640,12 +640,29 @@ impl Shared {
             (core.clocks.clone(), core.maps.clone())
         };
         let note = Some(StoreNote::Backfill { of: self.id });
-        let b = RunWriter::create_at(&self.sinks, &root, &run, self.options.clone(), note, Arc::clone(self.live.verdicts()))?;
+        let verdicts = Arc::clone(self.live.verdicts());
+        // the nonce of the run, also when reopened by a session with options of its own
+        let options = RunOptions { nonce: self.id.nonce, ..self.options.clone() };
+        let b = match RunWriter::create_at(&self.sinks, &root, &run, options.clone(), note, Arc::clone(&verdicts)) {
+            // a reopened run's backfill run from before: taken again, with the clocks and maps it holds
+            Err(StoreError::Refused(Refused::Exists)) => {
+                let id = run_id(&run, self.id.nonce).expect("encoded by the create");
+                let dir = RunDir::new(&root, id);
+                RunWriter {
+                    shared: crate::recover::reopen(&self.sinks, &dir, options, verdicts)?,
+                }
+            }
+            made => made?,
+        };
         let ready = (|| {
-            for c in &clocks {
+            let (held_clocks, held_maps) = {
+                let core = b.shared.core();
+                (core.clocks.clone(), core.maps.clone())
+            };
+            for c in clocks.iter().filter(|c| !held_clocks.contains(c)) {
                 b.shared.add_clock(c)?;
             }
-            for m in &maps {
+            for m in maps.iter().filter(|m| !held_maps.contains(m)) {
                 b.shared.add_map(m)?;
             }
             self.live.set_backfill(b.live())
@@ -1231,6 +1248,33 @@ impl RunWriter {
     /// decreases is in a chunk that doesn't read ([Refused::RelationUnread] unless accepted).
     pub fn recover_with(root: &Path, id: RunId, options: &RunOptions, breaks: crate::recover::Breaks) -> Result<RunClosed, StoreError> {
         crate::recover::recover(&Sinks, root, id, options, breaks)
+    }
+
+    /// Reopen run `id` under `root` to write on after its close: every chain written on after its last close, each
+    /// track's handle taken again with [Self::events] and [Self::series], at its next ordinal or sample. A reopened
+    /// series is told when its next sample is before it takes samples ([SeriesWriter::continue_grid]). A run whose
+    /// writer stopped before its close is recovered first ([Self::recover]). `options` are the new session's.
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run, in this process or another;
+    /// a recovery's refusals for a run whose writer stopped.
+    pub fn reopen(root: &Path, id: RunId, options: RunOptions) -> Result<Self, StoreError> {
+        Self::reopen_in(root, id, options, VerdictTable::of_root(root))
+    }
+
+    /// [Self::reopen], its chunks' verdicts kept in the store's `verdicts`.
+    pub(crate) fn reopen_in(root: &Path, id: RunId, options: RunOptions, verdicts: Arc<VerdictTable>) -> Result<Self, StoreError> {
+        check_window(options.window)?;
+        let options = RunOptions { nonce: id.nonce, ..options };
+        let dir = RunDir::new(root, id);
+        match crate::recover::reopen(&Sinks, &dir, options.clone(), Arc::clone(&verdicts)) {
+            Err(StoreError::Runs(crate::RunRefused::Unclosed { .. })) => {
+                Self::recover(root, id, &options)?;
+                crate::recover::reopen(&Sinks, &dir, options, verdicts).map(|shared| Self { shared })
+            }
+            reopened => reopened.map(|shared| Self { shared }),
+        }
     }
 
     /// Seal everything and close every chain as `how` says. The writer refuses every call after.

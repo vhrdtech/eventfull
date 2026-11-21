@@ -131,6 +131,11 @@ impl RunFollower {
         self.records.get(&number).map_or(&[], Vec::as_slice)
     }
 
+    /// The sealed chunks of events track `track` read so far; None while none was read.
+    pub(crate) fn sealed(&self, track: TrackId) -> Option<&ChunkList> {
+        self.tracks.get(&track).map(|t| &t.sealed)
+    }
+
     /// Blocks of finished pieces that didn't read; `source` is the piece's number.
     pub fn damage(&self) -> &[Damage] {
         &self.damage

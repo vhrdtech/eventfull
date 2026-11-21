@@ -775,9 +775,14 @@ the note says so.
   (`a_producer_finds_a_clock_and_a_free_track_number`), `tests/it/series.rs` (`a_gap_before_the_first_sample_moves_its_tick`).
 - 🚧 **CORE-105 no-finished-state**: a run is never finished, only closed; a writer may reopen it and write on
   (P2555 removed-ranges, *No finished state*). `RunWriter::close(CloseAs)` closes every chain, `CloseAs::Closed` or
-  `CloseAs::Aborted { why }`, said, not obeyed; `RunClosed` lists the closed pieces (`write.rs`). Open: `Store::reopen`,
-  the writer as a runtime fact (`Change::Run { writer }`), every branch on finished asking whether a writer holds the
-  run, the follower never settling, recovery closing with a `Recovered` fact.
+  `CloseAs::Aborted { why }`, said, not obeyed; `RunClosed` lists the closed pieces (`write.rs`). `RunWriter::reopen`
+  and `Store::reopen` take a closed run again (`recover.rs` `reopen`): every chain written on in a new piece, each events
+  track at its next ordinal with its chunks listed, its backfill run reopened for late items, each series parked until
+  told when its next sample is (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run
+  whose writer stopped is recovered first. Straighten asks whether a writer holds the run (`RunRefused::Writing`,
+  `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Tested: `tests/it/reopen.rs`.
+  Open: the writer as a runtime fact (`Change::Run { writer }`), the follower never settling, recovery closing with a
+  `Recovered` fact.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in

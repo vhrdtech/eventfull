@@ -25,7 +25,7 @@ use std::fs::TryLockError;
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{RunId, RunRecordOwned, StoreNote};
+use eventfull_core::{RunId, RunRecordOwned, StoreNote, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::piece::ChainEnd;
 use ww_tape::{ByteSource, CloseReason, DescribeOwned, TapeReader, TrackKindOwned};
@@ -35,13 +35,21 @@ use crate::chain::Chain;
 use crate::describe::{DescribeState, Scope, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError, fs_err, io};
 use crate::events::EventTrack;
+use crate::follow::RunFollower;
+use crate::input::LINEAGE_TRACK;
 use crate::layout::{RunDir, piece_files};
+use crate::live::{ChunkList, TrackRules};
 use crate::live::{LiveRun, PieceHome, PieceLoc};
+use crate::livelog::LIVE_LOG_TRACK;
 use crate::read::{ChainReader, ReadMode, RunReader, read_err};
 use crate::relations::StoredValues;
+use crate::series_writer::SeriesTrack;
 use crate::sink::Sinks;
 use crate::sources::PieceFiles;
+use crate::verdicts::VerdictTable;
+use crate::write::Parked;
 use crate::write::{Core, EVENTS_CHAIN, RunClosed, RunOptions, Shared};
+use ww_tape::series::SeriesStretch;
 
 /// What a recovery does where a track's newest value of a relation that never decreases is in a chunk that doesn't
 /// read, see the [module docs](self).
@@ -210,7 +218,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
         own.push((def.number.0, *track, bytes));
     }
-    let records = describe_records(&dir.events())?;
+    let records = run_records(&dir, &series)?;
     let describe = DescribeState::from_records(id, records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
     let mut options = options.clone();
     options.live_log = None;
@@ -231,7 +239,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     let close = CloseReason::Aborted;
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
-            let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), lock)?;
+            let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), (lock, None))?;
             accept_breaks(&shared, &unread)?;
             let done = shared.end(close, Some(RECOVERED_REASON)).map_err(unread_refused)?;
             (done, Holder::Shared(shared))
@@ -266,6 +274,121 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         remove_writer_lock(dir)?;
     }
     Ok(done)
+}
+
+/// Take the run in `dir`, which every chain ends at a close, again to write on, see the [module docs](self):
+/// `options` are the new session's, `verdicts` the table its chunks' verdicts are kept in.
+pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts: Arc<VerdictTable>) -> Result<Arc<Shared>, StoreError> {
+    let id = dir.id();
+    if !dir.path().is_dir() {
+        return Err(StoreError::Runs(RunRefused::NotFound { run: id }));
+    }
+    let lock = writer_lock(dir)?;
+    let series = dir.series_chains().map_err(io("listing the run folder", dir.path()))?;
+    let reader = RunReader::open(dir, ReadMode::Prefix)?;
+    if !reader.failed.is_empty() {
+        return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
+    }
+    let ends = std::iter::once(&reader.events).chain(reader.series.values()).map(ChainReader::end);
+    if ends.into_iter().any(|e| !matches!(e, ChainEnd::Closed { .. })) {
+        return Err(StoreError::Runs(RunRefused::Unclosed { run: id }));
+    }
+    let d = reader.events.described();
+    let run = d.run.clone().ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
+    let mut own = Vec::with_capacity(series.len());
+    for (track, _) in &series {
+        let def = reader
+            .series
+            .get(track)
+            .and_then(|c| c.described().track_by_id(*track))
+            .ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
+        let bytes = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        own.push((def.number.0, *track, bytes));
+    }
+    let records = run_records(dir, &series)?;
+    let describe = DescribeState::from_records(id, records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
+    let producer = run.producer.id.clone();
+    let events = Chain::reopen(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), &options)?;
+    let mut owns = BTreeMap::new();
+    for (number, track, _) in &own {
+        let chain = Chain::reopen(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), &options)?;
+        owns.insert(*track, chain);
+    }
+    let shared = shared_chain(sinks, dir, &reader.events, describe, events, (options, run), (lock, Some(verdicts)))?;
+    for (track, mut chain) in owns {
+        let def = reader.series.get(&track).and_then(|c| c.described().track_by_id(track)).expect("listed above");
+        // what is written now gets a piece of its own, as in the shared chain
+        chain.cut()?;
+        chain.sync(&shared.core().describe)?;
+        let last = reader.series.get(&track).map(|c| series_last(c, track)).transpose()?.flatten();
+        let t = SeriesTrack::reopened(&shared, def, last, Some(chain))?;
+        shared.park(def.number.0, Parked::Series(t));
+    }
+    Ok(shared)
+}
+
+/// Park every events track and every series in the shared chain of the run of `shared`, reopened from `d`, the
+/// describe state its shared chain read: each events track at its next ordinal, the chunks in its files listed.
+fn park_reopened(
+    shared: &Arc<Shared>,
+    dir: &RunDir,
+    events: &ChainReader<PieceFiles>,
+    verdicts: Arc<VerdictTable>,
+) -> Result<(), StoreError> {
+    let d = events.described();
+    let mut follower = RunFollower::new_in(dir, crate::sources::default_open_files(), verdicts);
+    follower.refresh()?;
+    let unordered = shared.unordered;
+    for def in d.tracks.values() {
+        let number = def.number.0;
+        if number == LIVE_LOG_TRACK || number == LINEAGE_TRACK {
+            continue;
+        }
+        let track = track_def_id(def);
+        match def.kind {
+            TrackKindOwned::Events(kind) => {
+                let state = def.repeat.state().is_some();
+                let sealed = follower
+                    .sealed(track)
+                    .cloned()
+                    .unwrap_or_else(|| ChunkList::new(shared.live.verdicts().track(dir.id(), track)));
+                let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
+                let window = shared.options.window;
+                let rules = TrackRules { window, ordered: !unordered && !state, puts: state };
+                let (next_item, final_last) = (sealed.items(), sealed.last_tick());
+                let live = shared.live.add_track_sealed(def.clone(), kind, track, clock, rules, sealed);
+                shared.park_events(EventTrack {
+                    id: track.0,
+                    number,
+                    kind,
+                    stored: StoredValues::of(def),
+                    def: def.clone(),
+                    next_item,
+                    window,
+                    final_last,
+                    live,
+                    backfill: None,
+                    unordered,
+                    state,
+                });
+            }
+            // a series with a chain of its own is reopened with its chain
+            TrackKindOwned::Series(_) if dir.series(track).is_dir() => {}
+            TrackKindOwned::Series(_) => {
+                let last = series_last(events, track)?;
+                let t = SeriesTrack::reopened(shared, def, last, None)?;
+                shared.park(number, Parked::Series(t));
+            }
+            TrackKindOwned::Unknown(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The last stretch of series `track`'s samples in `chain`: its grid and where it ends; None when it has no sample.
+fn series_last(chain: &ChainReader<PieceFiles>, track: TrackId) -> Result<Option<SeriesStretch>, StoreError> {
+    let (timeline, _) = chain.series_timeline(track)?;
+    Ok(timeline.stretches().last().copied())
 }
 
 /// Per events track whose items the live log holds past a last chunk that doesn't read, each relation that never
@@ -338,23 +461,31 @@ fn shared_chain(
     describe: DescribeState,
     chain: Chain,
     (options, run): (RunOptions, RunRecordOwned),
-    lock: WriterLock,
+    (lock, verdicts): (WriterLock, Option<Arc<VerdictTable>>),
 ) -> Result<Arc<Shared>, StoreError> {
     let id = dir.id();
     let d = events.described();
+    // a reopened run takes every track again; a recovered one only those the live log holds items of
+    let reopen = verdicts.is_some();
     let mut open = Vec::new();
     for def in d.tracks.values() {
         if let TrackKindOwned::Events(kind) = def.kind
+            && !reopen
             && let Some(o) = events.unsealed(track_def_id(def))
         {
             open.push((def.clone(), kind, o));
         }
     }
     let seq = chain.seq();
+    let (clocks, maps) = if reopen {
+        (d.clocks.values().cloned().collect(), d.maps.values().cloned().collect())
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let mut core = Core {
         describe,
-        clocks: Vec::new(),
-        maps: Vec::new(),
+        clocks,
+        maps,
         chain,
         piece: Arc::new(PieceLoc {
             run: id,
@@ -379,8 +510,8 @@ fn shared_chain(
         adding_lineage: false,
         targets: Vec::new(),
     };
-    if !open.is_empty() {
-        // the resumed piece's item trees are not read back: the sealed items get a piece with trees of its own
+    if reopen || !open.is_empty() {
+        // the resumed piece's item trees and summaries are not read back: what is written now gets a piece of its own
         core.cut()?;
     }
     // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
@@ -393,8 +524,11 @@ fn shared_chain(
         unordered,
         core,
         Some(lock),
-        LiveRun::new(dir.id(), crate::VerdictTable::new()),
+        LiveRun::new(dir.id(), verdicts.clone().unwrap_or_default()),
     ));
+    if let Some(verdicts) = verdicts {
+        park_reopened(&shared, dir, events, verdicts)?;
+    }
     for (def, kind, (first, items)) in open {
         let track = track_def_id(&def);
         let clock = d.clocks.get(&def.clock.0).map(eventfull_time::Clock::key);
@@ -428,11 +562,21 @@ fn shared_chain(
     Ok(shared)
 }
 
-/// The definitions and typed items of the chain in `dir`, each once, in chain order: those in force at the end of
-/// each of its pieces, looked up by the index, which together hold everything its writer put.
-fn describe_records(dir: &Path) -> Result<Vec<Vec<u8>>, StoreError> {
-    let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
+/// The definitions and typed items of every chain of the run in `dir`, each once: the shared chain's first, then each
+/// series chain's, which hold what only their own tracks use (a clock no events track names is written there only).
+fn run_records(dir: &RunDir, series: &[(TrackId, std::path::PathBuf)]) -> Result<Vec<Vec<u8>>, StoreError> {
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
+    describe_records_into(&dir.events(), &mut out, &mut seen)?;
+    for (_, path) in series {
+        describe_records_into(path, &mut out, &mut seen)?;
+    }
+    Ok(out)
+}
+
+/// The definitions and typed items of the chain in `dir`, in chain order: those in force at the end of each of its
+/// pieces, looked up by the index, which together hold everything its writer put. Added to `out` where not `seen`.
+fn describe_records_into(dir: &Path, out: &mut Vec<Vec<u8>>, seen: &mut BTreeSet<Vec<u8>>) -> Result<(), StoreError> {
+    let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
     for path in &files {
         let file = FileSource::open(path).map_err(fs_err)?;
         let t = TapeReader::open(&file).map_err(read_err)?;
@@ -446,7 +590,7 @@ fn describe_records(dir: &Path) -> Result<Vec<Vec<u8>>, StoreError> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Refused when resuming the unfinished last piece of the chain in `dir` would drop bytes a reader might take: past

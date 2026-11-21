@@ -1,0 +1,190 @@
+//! A closed run reopened and written on (CORE-105): events at their next ordinals, series told when their next sample
+//! is, the run refused while a writer holds it.
+
+use eventfull_store::{
+    ChainReader, CloseAs, EventItem, ReadMode, Refused, RunOptions, RunRefused, RunWriter, SeriesChain, StoreError, default_codec,
+};
+use eventfull_time::Tick;
+use exact_units::Magnitude;
+use ww_tape::piece::ChainEnd;
+use ww_tape::{CloseReason, Element, SeriesGrid};
+
+use crate::common::{self, Closes};
+use crate::series::{id, voltage, wave_i32};
+
+/// Items `from..to` of a track written by [push_more]: one a microsecond past the end of what was there.
+fn more(from: u64, to: u64, after: i64) -> Vec<EventItem> {
+    (from..to)
+        .map(|i| {
+            let start = after + 1_000 * (i - from + 1).cast_signed();
+            EventItem {
+                ordinal: i,
+                start,
+                end: start,
+                flags: 0,
+                payload: vec![i as u8; 3],
+                suspect: false,
+            }
+        })
+        .collect()
+}
+
+/// A run's events tracks written, closed, reopened and written on: every item reads back in order, the ordinals going
+/// on where the first session stopped, and the run ends at a close again.
+#[test]
+fn a_closed_run_reopened_takes_items_at_its_next_ordinals() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, mut written) = common::write(root.path(), 300, 41, RunOptions::deterministic());
+    let id = done.id;
+    let mut w = RunWriter::reopen(root.path(), id, RunOptions::deterministic()).expect("reopen");
+    for t in &mut written {
+        let number = t.def.number.0;
+        let mut h = w.events(number).expect("the track's handle again");
+        let last = t.items.iter().map(|i| i.start).max().expect("items");
+        let added = more(t.items.len() as u64, t.items.len() as u64 + 50, last);
+        for i in &added {
+            h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload).expect("push after the reopen");
+        }
+        drop(h);
+        t.items.extend(added);
+    }
+    let again = w.close(CloseAs::Closed).expect("close again");
+    assert_eq!(again.id, id, "the same run");
+    let r = common::read_dir(&again.dir.as_ref().expect("a folder").events());
+    assert_eq!(r.end(), ChainEnd::Closed { reason: CloseReason::Closed });
+    common::assert_items(&r, &written);
+}
+
+/// A reopened run with nothing written closes again, and reads as before.
+#[test]
+fn a_reopen_with_nothing_written_reads_as_before() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (done, written) = common::write(root.path(), 100, 42, RunOptions::deterministic());
+    let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+    w.close(CloseAs::Closed).expect("close");
+    let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
+    assert_eq!(r.end(), ChainEnd::Closed { reason: CloseReason::Closed });
+    common::assert_items(&r, &written);
+}
+
+/// A run its writer holds is refused, in this process; a second reopen after the close is taken.
+#[test]
+fn a_run_a_writer_holds_is_not_reopened() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 43, RunOptions::deterministic());
+    common::push_events(&mut w, 10, 43);
+    let id = w.get().id();
+    let refused = RunWriter::reopen(root.path(), id, RunOptions::deterministic()).err().expect("held");
+    assert!(matches!(refused, StoreError::Runs(RunRefused::Writing { run }) if run == id), "{refused:?}");
+    w.close(CloseAs::Closed).expect("close");
+    let mut first = RunWriter::reopen(root.path(), id, RunOptions::deterministic()).expect("reopen");
+    let held = RunWriter::reopen(root.path(), id, RunOptions::deterministic()).err().expect("held by the reopen");
+    assert!(matches!(held, StoreError::Runs(RunRefused::Writing { .. })), "{held:?}");
+    first.close(CloseAs::Closed).expect("close");
+    RunWriter::reopen(root.path(), id, RunOptions::deterministic())
+        .expect("reopened again")
+        .close(CloseAs::Closed)
+        .expect("close");
+}
+
+/// The chain a series' samples are in: the shared one or its own.
+fn series_chain(dir: &eventfull_store::RunDir, chain: SeriesChain) -> ChainReader<eventfull_store::PieceFiles> {
+    let path = if matches!(chain, SeriesChain::Own) {
+        dir.series(id(&voltage()))
+    } else {
+        dir.events()
+    };
+    ChainReader::open_dir(&path, ReadMode::Prefix).expect("open")
+}
+
+/// A series written, closed and reopened: samples before it is told when the next one is are refused, so is a
+/// rescale; after `continue_grid` they go on the last grid at the next index, after `gap` on a new grid at the tick
+/// given. In the shared chain and in a chain of its own.
+#[test]
+fn a_reopened_series_takes_samples_once_told_when() {
+    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+        for go_on in ["continue", "gap"] {
+            let root = tempfile::tempdir().expect("scratch");
+            let mut w = common::start(root.path(), 44, RunOptions::deterministic());
+            w.chain = chain;
+            let def = voltage();
+            w.add_series_track(&def, Tick(1_000), default_codec(Element::I32)).expect("track");
+            let first = wave_i32(500, 1);
+            w.push_samples(10, &first).expect("samples");
+            let done = w.close(CloseAs::Closed).expect("close");
+            let dir = done.dir.clone().expect("a folder");
+
+            let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+            let mut s = w.series(10).expect("the series' handle again");
+            let refused = s.push_samples(&[1i32]).expect_err("no time yet");
+            assert!(matches!(refused, StoreError::Refused(Refused::NeedsTime { track: 10 })), "{chain:?}: {refused:?}");
+            let rescale = s.rescale(Magnitude::pow10(-6)).expect_err("a rescale says no time");
+            assert!(matches!(rescale, StoreError::Refused(Refused::NeedsTime { track: 10 })), "{chain:?}: {rescale:?}");
+            let gap_tick = 1_000_000_000;
+            match go_on {
+                "continue" => s.continue_grid().expect("continue"),
+                _ => s.gap(Tick(gap_tick)).expect("gap"),
+            }
+            let second = wave_i32(300, 2);
+            s.push_samples(&second).expect("samples after the reopen");
+            drop(s);
+            w.close(CloseAs::Closed).unwrap_or_else(|e| panic!("{chain:?} {go_on}: close: {e:?}"));
+
+            let r = series_chain(&dir, chain);
+            let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
+            assert!(errors.is_empty(), "{chain:?} {go_on}: {errors:?}");
+            let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+            let grid = SeriesGrid::start(0, 1_000, Magnitude::pow10(-3));
+            let want = match go_on {
+                "continue" => vec![(0, 800, grid)],
+                _ => vec![(0, 500, grid), (500, 800, SeriesGrid::start(500, gap_tick, Magnitude::pow10(-3)))],
+            };
+            assert_eq!(stretches, want, "{chain:?} {go_on}");
+            let read = r.samples::<i32>(id(&def), None).expect("samples");
+            let values: Vec<i32> = read.runs.iter().flat_map(|run| run.values.iter().copied()).collect();
+            assert_eq!(values, [first.clone(), second].concat(), "{chain:?} {go_on}");
+        }
+    }
+}
+
+/// A store's run with a backfill run, reopened in the store: a late item goes to the backfill run it had, taken
+/// again, the timeline gives every item of both sessions in order, and a straighten reads them all.
+#[test]
+fn a_store_reopens_a_run_and_its_backfill_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = crate::straighten::open(root.path(), 1);
+    // rising items, and every fifth one far back
+    let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1003 - i) } else { (i * 10, i * 10 + 2) }).collect();
+    let w = crate::straighten::begin(&store, &common::run_record(1), &items);
+    let main = w.id();
+    let done = w.close(CloseAs::Closed).expect("close");
+    let backfill = done.backfill.as_ref().expect("a backfill run").id;
+    store.set_current(main).expect("current");
+
+    let mut w = store.reopen(main, crate::live::options(4, 1)).expect("reopen");
+    let held = store.reopen(main, crate::live::options(4, 1)).err().expect("this store writes it");
+    assert!(matches!(held, StoreError::Runs(RunRefused::Writing { run }) if run == main), "{held:?}");
+    let mut h = w.events(1).expect("the track's handle again");
+    let more: Vec<(i64, i64)> = (200..300i64)
+        .map(|i| if i % 5 == 4 { (1500 - i, 1503 - i) } else { (i * 10, i * 10 + 2) })
+        .collect();
+    for (i, (s, e)) in more.iter().enumerate() {
+        h.push(Tick(*s), Tick(*e), 0, &((items.len() + i) as u32).to_le_bytes()).expect("push");
+    }
+    drop(h);
+    let again = w.close(CloseAs::Closed).expect("close");
+    assert_eq!(again.backfill.as_ref().map(|b| b.id), Some(backfill), "the backfill run it had");
+
+    let mut want: Vec<(i64, i64, Vec<u8>)> = items
+        .iter()
+        .chain(&more)
+        .enumerate()
+        .map(|(i, (s, e))| (*s, *e, (i as u32).to_le_bytes().to_vec()))
+        .collect();
+    want.sort_by_key(|(s, e, p)| (*s, *e, p.clone()));
+    let mut got = crate::straighten::timeline_items(&store);
+    got.sort_by_key(|(s, e, p)| (*s, *e, p.clone()));
+    assert_eq!(got, want, "every item of both sessions");
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    assert!(s.written);
+}

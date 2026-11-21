@@ -134,6 +134,13 @@ pub enum Refused {
     WindowAboveMax { window: u32, max: u32 },
     /// The run's writer closed it: a handle still out refuses every call.
     Closed,
+    /// Series track `track` of a reopened run is not yet told when its next sample is: [SeriesWriter::gap],
+    /// [SeriesWriter::restart] or [SeriesWriter::continue_grid] first.
+    ///
+    /// [SeriesWriter::gap]: crate::SeriesWriter::gap
+    /// [SeriesWriter::restart]: crate::SeriesWriter::restart
+    /// [SeriesWriter::continue_grid]: crate::SeriesWriter::continue_grid
+    NeedsTime { track: u32 },
     /// A late item in a run kept in memory, which has no backfill run.
     LateInMemory,
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
