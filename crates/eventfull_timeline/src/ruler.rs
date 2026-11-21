@@ -423,8 +423,10 @@ impl HeadPlan {
     }
 }
 
-/// The time the head names: the first wall label in full ([RulerLayout::prefix_full]), else the prefix the wall labels
-/// leave out; zeros ending its decimals dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14").
+/// The time the ruler's head names.
+///
+/// It is the first wall label in full ([RulerLayout::prefix_full]), else the prefix the wall labels leave out. Zeros
+/// ending its decimals are dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14").
 pub fn head_time(ruler: &RulerLayout) -> String {
     let t = if ruler.prefix_full.is_empty() {
         &ruler.prefix

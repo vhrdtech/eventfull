@@ -585,7 +585,8 @@ fn the_head_shows_the_full_time() {
     let rtc = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(32_768, 1)), "rtc".to_owned())
         .expect("valid");
     let rtc_window = |span_s: f64| Window::new(AxisAnchor::new(ClockKey(1), Tick(100 * 32_768 + 8_192)), 0.0, span_s).expect("valid");
-    let clocks: [(&Clock, &dyn Fn(f64) -> Window, bool); 2] = [(&utc(), &window, false), (&rtc, &rtc_window, true)];
+    type WindowAt<'a> = &'a dyn Fn(f64) -> Window;
+    let clocks: [(&Clock, WindowAt<'_>, bool); 2] = [(&utc(), &window, false), (&rtc, &rtc_window, true)];
     for (clock, win, device) in clocks {
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for style in RulerStyle::ALL {
