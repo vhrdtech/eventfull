@@ -285,7 +285,7 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
 /// How a writer closes its run ([RunWriter::close]); a close is no seal: the run may be reopened and written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAs<'a> {
-    /// The writer is done for now.
+    /// The writer is done; a later writer may reopen the run.
     Closed,
     /// The writer stopped on purpose without completing what it wrote, for `why`; everything written is good.
     Aborted { why: &'a str },
