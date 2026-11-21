@@ -38,6 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- ww_tape at 5d71ea7: each new piece starts with the definitions of the tracks it carries (CORE-19).
 - **Breaking:** an aborted run's reason is a `FactKind::Abort` fact; `eventfull_core::Abort` is removed; `Described::abort` is the reason (CORE-104).
 - **Breaking:** the store journal's entry types (`JournalEntry`, `JournalKind`, `Layer`, `RunStatus`...) move from `eventfull_core` to `eventfull_store::journal` (CORE-104).
 - **Breaking:** `RunWriter::close(CloseAs)` replaces `finish` and `abort`; `RunFinished` is `RunClosed`, `FinishedPiece` `ClosedPiece` (CORE-105).

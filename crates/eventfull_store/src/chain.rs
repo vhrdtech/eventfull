@@ -342,10 +342,6 @@ impl Chain {
         self.pieces.is_none()
     }
 
-    fn pieces(&mut self) -> Result<&mut PieceChain<RunTapes>, StoreError> {
-        self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))
-    }
-
     /// The piece being written, with the definitions the chain holds.
     pub(crate) fn out(&mut self) -> Result<Out<'_>, StoreError> {
         let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
@@ -387,7 +383,8 @@ impl Chain {
 
     /// End the current piece as continued and start the next; [Self::sync] puts the run's typed items in it.
     pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
-        self.pieces()?.cut_now()?;
+        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        pieces.cut_now(&self.defs)?;
         self.cut_pending = false;
         self.items.clear();
         self.items_in = None;

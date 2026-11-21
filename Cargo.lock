@@ -850,7 +850,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1054,7 +1054,7 @@ dependencies = [
 [[package]]
 name = "exact_units"
 version = "0.1.0"
-source = "git+https://github.com/romixlab/exact_units#7383e5273eb345567c0b8f9a89777a7011d30996"
+source = "git+https://github.com/romixlab/exact_units#510c4480882a23b4a585829b437675bcae6f269c"
 dependencies = [
  "libm",
  "serde",
@@ -2702,7 +2702,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2820,7 +2820,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#12c2742b54d3ccb8a73cda4a95bc795326c4c60f"
+source = "git+https://github.com/romixlab/shrink_wrap#03e8fdfcb26a70765784c60923c8402c96040161"
 dependencies = [
  "either",
  "pastey",
@@ -2831,7 +2831,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#12c2742b54d3ccb8a73cda4a95bc795326c4c60f"
+source = "git+https://github.com/romixlab/shrink_wrap#03e8fdfcb26a70765784c60923c8402c96040161"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3047,10 +3047,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3732,7 +3732,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4117,7 +4117,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#50bc1ad6fa32f3e2ede5531e8d5308959e854031"
+source = "git+https://github.com/vhrdtech/ww_tape#5d71ea7b340773cd6916439e5c8eaed37caa3dad"
 dependencies = [
  "blake3",
  "exact_units",
@@ -4130,7 +4130,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#50bc1ad6fa32f3e2ede5531e8d5308959e854031"
+source = "git+https://github.com/vhrdtech/ww_tape#5d71ea7b340773cd6916439e5c8eaed37caa3dad"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -4139,7 +4139,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#50bc1ad6fa32f3e2ede5531e8d5308959e854031"
+source = "git+https://github.com/vhrdtech/ww_tape#5d71ea7b340773cd6916439e5c8eaed37caa3dad"
 dependencies = [
  "blake3",
  "rustix 1.1.6",
@@ -4149,7 +4149,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_summary"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#50bc1ad6fa32f3e2ede5531e8d5308959e854031"
+source = "git+https://github.com/vhrdtech/ww_tape#5d71ea7b340773cd6916439e5c8eaed37caa3dad"
 dependencies = [
  "exact_units",
  "ww_tape",
@@ -4159,7 +4159,7 @@ dependencies = [
 [[package]]
 name = "ww_version"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#10f79f28b05b759dcadf5f30efe3dd808c7edf71"
+source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
 dependencies = [
  "hex",
  "semver",
