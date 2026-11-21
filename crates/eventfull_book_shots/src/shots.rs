@@ -74,21 +74,22 @@ const BURST_S: f64 = 7.3;
 pub const SHOTS: [Shot; 4] = [
     Shot {
         name: "drive-hour",
-        panels: &[Panel { caption: None, start_s: 0.0, span_s: 3600.0, rows: ALL_ROWS }],
+        // 64 minutes: the fault's label at minute 52 has room to show whole
+        panels: &[Panel { caption: None, start_s: 0.0, span_s: 3840.0, rows: ALL_ROWS }],
     },
     Shot {
         name: "fault",
         panels: &[
             Panel {
-                caption: Some("40 ms up to the fault at minute 52"),
+                caption: Some("40 ms up to the fault at minute 52: the current rises past its limit, then the drive stops it"),
                 start_s: FAULT_S - 0.03,
                 span_s: 0.04,
                 rows: ALL_ROWS,
             },
             Panel {
-                caption: Some("6 ms of it: each frame by its identifier"),
+                caption: Some("5 ms of it: each frame by its identifier"),
                 start_s: FAULT_S - 0.003,
-                span_s: 0.006,
+                span_s: 0.005,
                 rows: &[Row::Mode, Row::Can0],
             },
         ],
@@ -132,9 +133,9 @@ pub const SHOTS: [Shot; 4] = [
                 rows: &[Row::Iq],
             },
             Panel {
-                caption: Some("20 ms around it: the 2 ms burst"),
-                start_s: BURST_S - 0.009,
-                span_s: 0.02,
+                caption: Some("3 ms around it: the 2 ms burst, sample by sample"),
+                start_s: BURST_S - 0.0005,
+                span_s: 0.003,
                 rows: &[Row::Iq],
             },
         ],

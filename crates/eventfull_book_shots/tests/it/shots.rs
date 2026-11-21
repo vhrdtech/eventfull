@@ -10,7 +10,7 @@ use eventfull_book_shots::shots::SHOTS;
 use crate::tapes;
 
 /// A shot's PNG file may be this large: the book loads every one.
-const SHOT_BYTES_MAX: usize = 200_000;
+const SHOT_BYTES_MAX: usize = 400_000;
 
 fn committed() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("shots")

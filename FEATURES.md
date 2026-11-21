@@ -1248,10 +1248,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   `phase_a` rows, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
   theme: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
   trip, 4 ms at the peak). `rf-minute` draws the RF capture's `iq` at 1/100 of its rate (`rf.rs`), I and Q apart
-  (TL-82): the minute, 200 ms and 20 ms around the burst at 7.3 s. They render on the CPU rasteriser
-  (`eventfull_headless`), PNG at best compression, 44 to 183 KB each. `just book-shots` writes them
+  (TL-82): the minute, 200 ms and 3 ms around the burst at 7.3 s. Windows leave each label room to show whole.
+  They render on the CPU rasteriser (`eventfull_headless`), lossless PNG at best compression, 68 to 321 KB each. `just book-shots` writes them
   and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
-  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 200 KB, and against the
+  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 400 KB, and against the
   committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),
   autorange on a log axis (TL-45), damage once rows show lost data (TL-81).
 - ✅ **TL-80 flags-unread-without-flags**: fixed. A `can0` group read from chunk directory entries alone (a tape
