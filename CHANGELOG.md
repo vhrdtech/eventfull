@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunOptions::actor` and `RunOptions::wall` (`WallClock`) for the facts a writer records (CORE-104).
 - `RunWriter::reopen` and `Store::reopen`: a closed run is written on, its tracks at their next ordinals (CORE-105).
 - `SeriesWriter::continue_grid`; a reopened series refuses samples until told when (`Refused::NeedsTime`) (CORE-105).
+- `Declared`: a close puts the definitions of each track with no data, so it keeps them over a reopen (CORE-105).
 - Explain answers per column: chunks grouped where they start, each level's blocks joined per column (CORE-96).
 - Explain gives memory held once per byte, per column and for the whole track, and the track's largest chunk (CORE-96).
 - `ReadCounters::sums_bytes`: bytes of the sums of 128 the reads keep apart (CORE-96).

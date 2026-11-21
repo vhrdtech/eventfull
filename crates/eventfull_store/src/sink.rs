@@ -249,6 +249,8 @@ pub(crate) struct Out<'a> {
     pub defs: &'a Definitions,
     /// The first tick of each track with a chunk in the piece, by track id: kept for a chain in memory
     pub firsts: Option<&'a mut std::collections::BTreeMap<u64, i64>>,
+    /// The tracks a block of the chain names ([Chain::declare](crate::chain::Chain::declare))
+    pub named: &'a mut std::collections::BTreeSet<u32>,
 }
 
 impl Out<'_> {
@@ -256,6 +258,7 @@ impl Out<'_> {
     /// its unit hash as the writer states it.
     pub fn write_chunk(&mut self, head: &ChunkHead, columns: &[(ColumnSpec, &[u8])]) -> Result<Placed, StoreError> {
         let placed = self.w.write_chunk(self.defs, head, columns)?;
+        self.named.insert(head.track_number);
         if let Some(firsts) = self.firsts.as_deref_mut() {
             let first = firsts.entry(head.track_id).or_insert(head.first_tick);
             *first = (*first).min(head.first_tick);
@@ -265,23 +268,43 @@ impl Out<'_> {
 
     /// A small block placed in the next gap ([TapeWriter::defer_block]).
     pub fn defer_block(&mut self, block: Vec<u8>) -> Result<(), StoreError> {
+        // a refused block fails the write, so its tracks named too change nothing
+        name_tracks(&block, self.named);
         Ok(self.w.defer_block(self.defs, block)?)
     }
 
     /// A record block of data ([TapeWriter::write_block]).
     pub fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
         self.w.write_block(self.defs, block)?;
+        name_tracks(block, self.named);
         Ok(())
     }
 
     /// Put a state track's item at `ticks` ([TapeWriter::put]).
     pub fn put(&mut self, track: u32, ticks: i64, item: &[u8]) -> Result<(), StoreError> {
         self.w.put(self.defs, track, ticks, item)?;
+        self.named.insert(track);
         Ok(())
     }
 
     /// Session and seq of the next block the writer places ([TapeWriter::next_id]).
     pub fn next_id(&self) -> BlockId {
         self.w.next_id()
+    }
+}
+
+/// Add the tracks whose data `block`, which a writer took, holds to `named`: a chunk's or summary's track, a record
+/// block's records' tracks.
+fn name_tracks(block: &[u8], named: &mut std::collections::BTreeSet<u32>) {
+    let Ok(b) = ww_tape::Block::read(block) else { return };
+    if let Some(c) = b.chunk() {
+        named.insert(c.head().track_number);
+    } else if let Some(head) = b.summary_head() {
+        named.insert(head.track_number);
+    } else {
+        let mut buf = Vec::new();
+        if let Ok(d) = b.decode(&mut buf) {
+            named.extend(d.records().flatten().map(|r| r.track).filter(|t| *t != ww_tape::DESCRIBE_TRACK));
+        }
     }
 }

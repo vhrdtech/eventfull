@@ -413,8 +413,9 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     // a track definition and a manifest entry are some 200 bytes; the whole set each time would be some 16 MB
     assert!(put_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{put_bytes} bytes of put blocks");
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
-    // a track is defined in the files only before its data; the manifest names every track
-    assert_eq!(r.events.described().tracks.len(), 1);
+    // a track is defined in the files before its data, or declared at the close when it has none; the manifest
+    // names every track
+    assert_eq!(r.events.described().tracks.len(), TRACKS as usize);
     assert_eq!(r.manifest[&eventfull_core::ChainRef::Events].len(), TRACKS as usize);
 }
 

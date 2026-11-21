@@ -910,6 +910,9 @@ impl Shared {
         core.describe.add_facts()?;
         // the last cut, before the summaries end: what follows fits the piece
         core.make_room(None)?;
+        if core.chain.close_cut_due() {
+            core.cut()?;
+        }
         core.flush_describe()?;
         if let Some(log) = self.log_at() {
             core.write_log(&log)?;
@@ -923,6 +926,7 @@ impl Shared {
         let facts = how.facts_of(&self.options);
         let c = &mut *core;
         c.chain.sync(&c.describe)?;
+        c.chain.declare()?;
         crate::facts::write(&mut c.chain.out()?, &facts)?;
         let mut series = BTreeMap::new();
         for t in own {

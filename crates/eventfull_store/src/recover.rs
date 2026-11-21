@@ -229,7 +229,8 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         own.push((def.number.0, *track, bytes));
     }
     let records = run_records(&dir, &series)?;
-    let describe = DescribeState::from_records(id, records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
+    let describe =
+        DescribeState::from_records(id, records.records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
     let mut options = options.clone();
     options.live_log = None;
     // the options a chain was written with name the run's producer
@@ -238,11 +239,15 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         (None, Some(p)) => p.clone(),
         (None, None) => String::new(),
     };
-    let events = Chain::resume(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), reader.events.end(), &options)?;
+    let mut events = Chain::resume(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), reader.events.end(), &options)?;
+    if let Some(chain) = events.as_mut() {
+        chain.named(records.events.iter().copied());
+    }
     let mut owns = Vec::new();
     for (number, track, _) in &own {
         let end = reader.series.get(track).map_or(ChainEnd::Unclosed, ChainReader::end);
-        if let Some(c) = Chain::resume(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), end, &options)? {
+        if let Some(mut c) = Chain::resume(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), end, &options)? {
+            c.named(records.own.get(track).into_iter().flatten().copied());
             owns.push((*track, c));
         }
     }
@@ -276,6 +281,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     for (track, mut chain) in owns {
         let finished = describe.with(|d| {
             chain.sync(d)?;
+            chain.declare()?;
             crate::facts::write(&mut chain.out()?, &facts)?;
             chain.close(how.close())
         })?;
@@ -314,12 +320,15 @@ pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts:
         own.push((def.number.0, *track, bytes));
     }
     let records = run_records(dir, &series)?;
-    let describe = DescribeState::from_records(id, records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
+    let describe =
+        DescribeState::from_records(id, records.records.iter().map(Vec::as_slice), own.iter().map(|(n, _, b)| (*n, b.as_slice())))?;
     let producer = run.producer.id.clone();
-    let events = Chain::reopen(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), &options)?;
+    let mut events = Chain::reopen(sinks, &dir.events(), (Scope::Events, &producer), (id, EVENTS_CHAIN), &options)?;
+    events.named(records.events.iter().copied());
     let mut owns = BTreeMap::new();
     for (number, track, _) in &own {
-        let chain = Chain::reopen(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), &options)?;
+        let mut chain = Chain::reopen(sinks, &dir.series(*track), (Scope::Series(*number), &producer), (id, track.0), &options)?;
+        chain.named(records.own.get(track).into_iter().flatten().copied());
         owns.insert(*track, chain);
     }
     let shared = shared_chain(sinks, dir, &reader.events, describe, events, (options, run), (lock, Some(verdicts)))?;
@@ -572,33 +581,49 @@ fn shared_chain(
 
 /// The definitions and typed items of every chain of the run in `dir`, each once: the shared chain's first, then each
 /// series chain's, which hold what only their own tracks use (a clock no events track names is written there only).
-fn run_records(dir: &RunDir, series: &[(TrackId, std::path::PathBuf)]) -> Result<Vec<Vec<u8>>, StoreError> {
+/// With them, the tracks whose definitions each chain holds ([Chain::named]): the shared chain's, then by series.
+fn run_records(dir: &RunDir, series: &[(TrackId, std::path::PathBuf)]) -> Result<RunRecords, StoreError> {
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
-    describe_records_into(&dir.events(), &mut out, &mut seen)?;
-    for (_, path) in series {
-        describe_records_into(path, &mut out, &mut seen)?;
+    let events = describe_records_into(&dir.events(), &mut out, &mut seen)?;
+    let mut own = BTreeMap::new();
+    for (track, path) in series {
+        own.insert(*track, describe_records_into(path, &mut out, &mut seen)?);
     }
-    Ok(out)
+    Ok(RunRecords { records: out, events, own })
+}
+
+/// What [run_records] read.
+struct RunRecords {
+    records: Vec<Vec<u8>>,
+    /// The tracks whose definitions the shared chain holds
+    events: BTreeSet<u32>,
+    /// The same of each series chain
+    own: BTreeMap<TrackId, BTreeSet<u32>>,
 }
 
 /// The definitions and typed items of the chain in `dir`, in chain order: those in force at the end of each of its
 /// pieces, looked up by the index, which together hold everything its writer put. Added to `out` where not `seen`.
-fn describe_records_into(dir: &Path, out: &mut Vec<Vec<u8>>, seen: &mut BTreeSet<Vec<u8>>) -> Result<(), StoreError> {
+/// The tracks whose definitions it holds, those only declared ([eventfull_core::Declared]) left out.
+fn describe_records_into(dir: &Path, out: &mut Vec<Vec<u8>>, seen: &mut BTreeSet<Vec<u8>>) -> Result<BTreeSet<u32>, StoreError> {
     let files = piece_files(dir).map_err(io("listing a chain folder", dir))?;
+    let mut named = BTreeSet::new();
     for path in &files {
         let file = FileSource::open(path).map_err(fs_err)?;
         let t = TapeReader::open(&file).map_err(read_err)?;
         for piece in 0..t.pieces().len() {
             // damage is never an error: an older record of a slot stands for one that didn't read
             let at = t.definitions_at(piece, u64::MAX).map_err(read_err)?;
-            for item in at.items.into_values().map(|s| s.item) {
+            for (slot, item) in at.items.into_iter().map(|(slot, s)| (slot, s.item)) {
+                if let ww_tape::Slot::Track { number } = slot {
+                    named.insert(number);
+                }
                 if seen.insert(item.clone()) {
                     out.push(item);
                 }
             }
         }
     }
-    Ok(())
+    Ok(named)
 }
 
 /// Refused when resuming the unfinished last piece of the chain in `dir` would drop bytes a reader might take: past

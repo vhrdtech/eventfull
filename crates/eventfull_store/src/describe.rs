@@ -25,6 +25,8 @@ pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 pub const MANIFEST_PATH: &str = "RunManifest";
 /// Path of a store note in `eventfull_core`'s bundle.
 pub const NOTE_PATH: &str = "StoreNote";
+/// Path of [Declared](eventfull_core::Declared) in `eventfull_core`'s bundle.
+pub const DECLARED_PATH: &str = "Declared";
 /// Path of a live log mark in `eventfull_core`'s bundle.
 pub const LIVE_LOG_MARK_PATH: &str = "LiveLogMark";
 /// Path of a journal entry in `eventfull_core`'s bundle.
@@ -235,8 +237,10 @@ impl DescribeState {
     ) -> Result<Self, StoreError> {
         let mut s = Self::empty(run);
         let mut tracks = Vec::new();
+        let mut declared = Vec::new();
         for bytes in shared {
             match DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+                DescribeOwned::Item(item) if is_eventfull(&item, DECLARED_PATH) => declared.extend(declared_of(&item).unwrap_or_default()),
                 DescribeOwned::Track(t) => tracks.push((t, bytes.to_vec())),
                 DescribeOwned::Item(item) if is_eventfull(&item, MANIFEST_PATH) => {
                     let m = RunManifestOwned::from_ww_bytes_owned(&item.value).map_err(StoreError::Encode)?;
@@ -266,6 +270,7 @@ impl DescribeState {
                 _ => {}
             }
         }
+        s.take_declared(declared, &mut tracks)?;
         // tracks after the clocks they name, whatever order the files gave them in; the live log's and the facts' are
         // every chain's
         for (t, bytes) in tracks {
@@ -289,6 +294,28 @@ impl DescribeState {
             }
         }
         Ok(s)
+    }
+
+    /// Take the definitions of declared tracks ([eventfull_core::Declared]) where no chain wrote them, the tracks into
+    /// `tracks`: those tracks had no data.
+    fn take_declared(&mut self, declared: Vec<DescribeOwned>, tracks: &mut Vec<(TrackDefOwned, Vec<u8>)>) -> Result<(), StoreError> {
+        for d in declared {
+            let bytes = d.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            match d {
+                DescribeOwned::Track(t) if !tracks.iter().any(|(held, _)| held.number == t.number) => tracks.push((t, bytes)),
+                DescribeOwned::Clock(c) if !self.clocks.0.contains_key(&clock_from_tape(&c)?.key()) => {
+                    self.clocks.0.insert(clock_from_tape(&c)?.key(), c.number.0);
+                    self.defs.push(bytes);
+                    self.added.push(Added::Def(self.defs.len() - 1));
+                }
+                DescribeOwned::Map(_) | DescribeOwned::Bundle { .. } if !self.defs.contains(&bytes) => {
+                    self.defs.push(bytes);
+                    self.added.push(Added::Def(self.defs.len() - 1));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Additions so far: a chain that took up to this many has taken everything.
@@ -479,6 +506,21 @@ fn check_alone(bytes: &[u8]) -> Result<(), StoreError> {
     }
 }
 
+/// The encoded typed item of `declared`, which a chain puts at its close ([Chain::declare](crate::chain::Chain::declare)).
+pub(crate) fn declared_record(declared: &eventfull_core::DeclaredOwned) -> Result<Vec<u8>, StoreError> {
+    item_record(DECLARED_PATH, declared.to_ww_bytes_owned().map_err(StoreError::Encode)?)
+}
+
+/// The definitions of a [Declared](eventfull_core::Declared) typed item; None for another item.
+fn declared_of(item: &TypedItemOwned) -> Option<Vec<DescribeOwned>> {
+    if !is_eventfull(item, DECLARED_PATH) {
+        return None;
+    }
+    let declared = eventfull_core::DeclaredOwned::from_ww_bytes_owned(&item.value).ok()?;
+    // a definition that doesn't decode is left out, as a typed item that doesn't is
+    Some(declared.definitions.iter().filter_map(|d| DescribeOwned::from_ww_bytes_owned(d).ok()).collect())
+}
+
 /// The encoded typed item of `eventfull_core`'s type at `path` with `value`.
 fn item_record(path: &str, value: Vec<u8>) -> Result<Vec<u8>, StoreError> {
     DescribeOwned::Item(eventfull_item(path, value)).to_ww_bytes_owned().map_err(StoreError::Encode)
@@ -607,14 +649,27 @@ impl Described {
                 self.by_id.insert(track_def_id(&t), number);
                 self.tracks.insert(number, t);
             }
-            DescribeOwned::Item(item) => self.take_item(item),
+            DescribeOwned::Item(item) => self.take_item(item)?,
             _ => {}
         }
         Ok(())
     }
 
-    fn take_item(&mut self, item: TypedItemOwned) {
-        if is_eventfull(&item, RUN_RECORD_PATH)
+    fn take_item(&mut self, item: TypedItemOwned) -> Result<(), StoreError> {
+        if let Some(definitions) = declared_of(&item) {
+            // a definition read stands; a later one replaces what this takes
+            for d in definitions {
+                let held = match &d {
+                    DescribeOwned::Clock(c) => self.clocks.contains_key(&c.number.0),
+                    DescribeOwned::Map(m) => self.maps.contains_key(&(m.from.0, m.to.0)),
+                    DescribeOwned::Track(t) => self.tracks.contains_key(&t.number.0),
+                    _ => false,
+                };
+                if !held {
+                    self.take(&d.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+                }
+            }
+        } else if is_eventfull(&item, RUN_RECORD_PATH)
             && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
         {
             self.run = Some(run);
@@ -637,6 +692,7 @@ impl Described {
         } else if !self.items.contains(&item) {
             self.items.push(item);
         }
+        Ok(())
     }
 
     /// The track with identity id `id`.

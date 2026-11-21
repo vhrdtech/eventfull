@@ -174,6 +174,17 @@ pub struct ChainEntry<'i> {
     pub tracks: RefVec<'i, TrackId>,
 }
 
+/// The definitions of a track no block of its chain names: a typed describe item a chain puts at each close for such a
+/// track, since a tape writes a track's definition only with the track's data. They are the track's and what it names
+/// (its clocks, the maps between them, its bundles), in the order a tape puts them. A reader takes each where its
+/// chain holds no definition of that slot.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Declared<'i> {
+    /// Each a ww_tape `Describe` record's bytes: kept as bytes, so this crate's bundle, which every piece holds,
+    /// doesn't take in ww_tape's describe types.
+    pub definitions: RefVec<'i, RefVec<'i, u8>>,
+}
+
 /// Which chain of a run: the shared one (event and span tracks, slow series), or a high-rate series track's own.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u4)]
 pub enum ChainRef {

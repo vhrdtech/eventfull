@@ -36,7 +36,7 @@ pub use fact::{Fact, FactKind, FactRef, Put, Withdraw};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{
-    ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
+    ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunManifest, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
@@ -50,7 +50,9 @@ pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
-pub use run::{ChainEntryOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned};
+pub use run::{
+    ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned,
+};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 

@@ -11,7 +11,7 @@ use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, Element, SeriesGrid};
 
 use crate::common::{self, Closes};
-use crate::series::{id, voltage, wave_i32};
+use crate::series::{id, iq, voltage, wave_i32};
 
 /// Items `from..to` of a track written by [push_more]: one a microsecond past the end of what was there.
 fn more(from: u64, to: u64, after: i64) -> Vec<EventItem> {
@@ -146,6 +146,60 @@ fn a_reopened_series_takes_samples_once_told_when() {
             assert_eq!(values, [first.clone(), second].concat(), "{chain:?} {go_on}");
         }
     }
+}
+
+/// Tracks with no data keep their definitions over a close: an events track, a series in the shared chain and one with
+/// a chain of its own (on a clock only it names) take their handles again after each reopen, and a reader of the
+/// closed run knows them. Written on at last, their definitions are the files' own.
+#[test]
+fn tracks_with_no_data_are_reopened() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 45, RunOptions::deterministic());
+    w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    w.add_events_track(&common::track(2, 1, "tx", "a", eventfull_core::EventsDef::INSTANTS))
+        .expect("track");
+    w.push(2, Tick(5), Tick(5), 0, b"x").expect("push");
+    w.chain = SeriesChain::Shared;
+    w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+    w.chain = SeriesChain::Own;
+    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect("track");
+    let done = w.close(CloseAs::Closed).expect("close");
+    let dir = done.dir.clone().expect("a folder");
+    let tracks = |dir: &eventfull_store::RunDir| {
+        let mut t: Vec<u32> = common::read_dir(&dir.events()).described().tracks.keys().copied().collect();
+        let own = ChainReader::open_dir(&dir.series(id(&iq())), ReadMode::Prefix).expect("open");
+        t.extend(own.described().tracks.keys());
+        assert!(own.described().clocks.contains_key(&2), "the clock only the series names");
+        t
+    };
+    assert_eq!(tracks(&dir), [1, 2, 10, 11], "read after the first close");
+    for _ in 0..2 {
+        let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+        for n in [1, 2] {
+            drop(w.events(n).unwrap_or_else(|| panic!("events track {n} again")));
+        }
+        for n in [10, 11] {
+            drop(w.series(n).unwrap_or_else(|| panic!("series {n} again")));
+        }
+        w.close(CloseAs::Closed).expect("close again");
+        assert_eq!(tracks(&dir), [1, 2, 10, 11]);
+    }
+    let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+    let mut h = w.events(1).expect("events");
+    h.push(Tick(7), Tick(7), 0, b"y").expect("push");
+    drop(h);
+    let mut s = w.series(11).expect("series");
+    s.gap(Tick(0)).expect("gap");
+    s.push_samples(&[1i16; 8]).expect("samples");
+    drop(s);
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(tracks(&dir), [1, 2, 10, 11]);
+    let r = common::read_dir(&dir.events());
+    let items = r
+        .items(id(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS)), None)
+        .expect("items");
+    assert_eq!(common::starts_payloads(&items.items), [(7, b"y".to_vec())]);
 }
 
 /// A store's run with a backfill run, reopened in the store: a late item goes to the backfill run it had, taken

@@ -2,10 +2,11 @@
 //!
 //! The definitions sit beside the writer under the same lock: the shared chain's under the run's shared lock, a
 //! series chain's in its handle. A chain takes what the run added to its [DescribeState] before it writes
-//! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes, abort reason)
-//! in each of its pieces, so each piece reads alone.
+//! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest, notes) in
+//! each of its pieces, so each piece reads alone. At its close it puts a [Declared](eventfull_core::Declared) item for each
+//! track no block of it names, so a track with no data keeps its definition ([Chain::declare]).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,6 +47,9 @@ pub(crate) struct Chain {
     state_entries_max: usize,
     /// The bound of a chain in memory, None for files
     ring: Option<Ring>,
+    /// Tracks a block of the chain names, so their definitions are in its files: those written this session and
+    /// those its files held when it was reopened
+    named: BTreeSet<u32>,
 }
 
 /// The bound of a run kept in memory ([RunWriter::create_in_memory](crate::RunWriter::create_in_memory)).
@@ -213,6 +217,7 @@ impl Chain {
             items: Vec::new(),
             state_entries_max: options.index.state_entries_max,
             ring: None,
+            named: BTreeSet::new(),
         }
     }
 
@@ -324,6 +329,7 @@ impl Chain {
             items: Vec::new(),
             state_entries_max: 0,
             ring: None,
+            named: BTreeSet::new(),
         }
     }
 
@@ -340,7 +346,7 @@ impl Chain {
     pub(crate) fn out(&mut self) -> Result<Out<'_>, StoreError> {
         let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
         let firsts = self.ring.as_mut().and_then(|r| r.firsts.back_mut()).map(|(_, f)| f);
-        Ok(Out { w, defs: &self.defs, firsts })
+        Ok(Out { w, defs: &self.defs, firsts, named: &mut self.named })
     }
 
     /// Sequence number of the piece being written.
@@ -446,6 +452,47 @@ impl Chain {
             return Ok(());
         }
         self.waiting = waiting;
+        Ok(())
+    }
+
+    /// Record that the chain's files hold the definitions of `tracks`: a reopened chain's, as its reader found them.
+    pub(crate) fn named(&mut self, tracks: impl IntoIterator<Item = u32>) {
+        self.named.extend(tracks);
+    }
+
+    /// The tracks the chain holds that no block of it names, but the store's own (live log, facts).
+    fn unnamed(&self) -> Vec<u32> {
+        let own = [crate::livelog::LIVE_LOG_TRACK, crate::facts::FACT_TRACK];
+        self.defs.tracks().filter(|t| !self.named.contains(t) && !own.contains(t)).collect()
+    }
+
+    /// Whether the piece lacks room for what a close puts: [Self::declare]'s items and the facts.
+    pub(crate) fn close_cut_due(&mut self) -> bool {
+        let declared = if self.ring.is_some() { 0 } else { self.unnamed().len() };
+        let entries_max = self.state_entries_max;
+        let Some(pieces) = self.pieces.as_mut() else { return false };
+        pieces.cut_due()
+            || pieces.writer().is_ok_and(|w| {
+                w.state_entries().saturating_add(declared).saturating_add(PUTS_MARGIN).saturating_add(HEAD_ENTRIES) > entries_max
+            })
+    }
+
+    /// Put a [Declared](eventfull_core::Declared) item for each track the chain holds that no block of it names: its
+    /// definitions would be lost at the close else. None for a chain in memory, which is never reopened. Room made by
+    /// the caller ([Self::close_cut_due]).
+    pub(crate) fn declare(&mut self) -> Result<(), StoreError> {
+        if self.ring.is_some() {
+            return Ok(());
+        }
+        for track in self.unnamed() {
+            let definitions = self.defs.needs(track).iter().filter_map(|slot| self.defs.get(slot)).map(<[u8]>::to_vec).collect();
+            let bytes = crate::describe::declared_record(&eventfull_core::DeclaredOwned { definitions })?;
+            let Describe::Item(item) = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)? else {
+                return Err(StoreError::Describe(DescribeError::Unknown));
+            };
+            let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
+            w.put_item(&self.defs, &item)?;
+        }
         Ok(())
     }
 

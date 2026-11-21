@@ -41,7 +41,7 @@ pub fn voltage() -> TrackDefOwned {
 }
 
 /// Two channels of I/Q pairs of `i16` on the device clock, one sample per 1000 ticks.
-fn iq() -> TrackDefOwned {
+pub fn iq() -> TrackDefOwned {
     series_track(
         11,
         2,

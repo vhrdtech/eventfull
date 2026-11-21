@@ -351,8 +351,12 @@ impl SeriesTrack {
         let Some(mut own) = self.own else {
             return Ok(None);
         };
+        if own.chain.close_cut_due() {
+            own.chain.cut()?;
+        }
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
+        own.chain.declare()?;
         crate::facts::write(&mut own.chain.out()?, facts)?;
         own.chain.close(close).map(Some)
     }
