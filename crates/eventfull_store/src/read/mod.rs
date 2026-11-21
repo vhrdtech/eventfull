@@ -856,7 +856,9 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The chunk directory of events track `track` with its leaf nodes, as summaries take it, refused when a chunk
-    /// failed it. The nodes are read from the item tree the first time; the directory is kept with them.
+    /// failed it. The nodes are read from the item tree the first time; the directory is kept with them. When the
+    /// tree doesn't read, the directory comes without nodes, a query reads the chunks instead, and it is not kept as
+    /// made with them: the next call reads the whole tree again.
     fn directory(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
         let lock = || self.directories.held("no panic holds the directories");
         let kept = self.directory_kept(track);
@@ -864,7 +866,10 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((d, true)) = lock().get(&track) {
             return Ok(Arc::clone(d));
         }
-        let d = Arc::new(kept.with_nodes(|| self.leaf_nodes(track)));
+        let Some(nodes) = self.leaf_nodes(track) else {
+            return Ok(kept);
+        };
+        let d = Arc::new(kept.with_nodes(|| nodes));
         let mut map = lock();
         // a race added the nodes first: both are the same, the one kept is taken
         if let Some((first, true)) = map.get(&track) {
@@ -915,13 +920,12 @@ impl<P: PieceSources> ChainReader<P> {
         }
     }
 
-    /// The level-0 nodes of events track `track`'s item tree, in order; none when the tree doesn't read: a query
-    /// reads the chunks instead.
-    fn leaf_nodes(&self, track: TrackId) -> Vec<LeafNode> {
+    /// The level-0 nodes of events track `track`'s item tree, in order; None when the tree doesn't read.
+    fn leaf_nodes(&self, track: TrackId) -> Option<Vec<LeafNode>> {
         let Some(end) = self.chunks(track).last().map(|c| c.first_item.saturating_add(c.count)) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
-        self.leaf_nodes_of(track, 0..end).unwrap_or_default()
+        self.leaf_nodes_of(track, 0..end)
     }
 
     /// The level-0 nodes of events track `track`'s item tree covering `items`, in order; None when the tree doesn't

@@ -1010,4 +1010,36 @@ mod tests {
         }
         assert!(returned > 1, "{returned} refreshes returned");
     }
+
+    /// A fresh reader's first event reads, one of whose reads fails, leave the next reads with the leaf nodes a fresh
+    /// open reads: a directory whose item tree did not read is not kept as made with it.
+    #[test]
+    fn a_first_read_whose_leaf_nodes_did_not_read_keeps_no_directory_short() {
+        let (w, mut ev) = memory_run();
+        let id = track_def_id(&def());
+        for s in 0..16 {
+            second(&mut ev, s);
+        }
+        let fresh = ChainReader::open(w.memory_chain().expect("in memory"), ReadMode::Prefix).expect("open");
+        let want = fresh.event_reads(id).expect("reads").directory().nodes();
+        assert!(want.len() > 1, "{} leaf nodes", want.len());
+        let mut i = 0;
+        loop {
+            let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+            let chain = w.memory_chain().expect("in memory");
+            let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
+            let r = ChainReader::open(sources, ReadMode::Prefix).expect("open");
+            reads.store(0, Ordering::Relaxed);
+            fail_at.store(i, Ordering::Relaxed);
+            let first = r.event_reads(id).map(|e| e.directory().nodes().len());
+            fail_at.store(u64::MAX, Ordering::Relaxed);
+            let read = reads.load(Ordering::Relaxed);
+            assert_eq!(r.event_reads(id).expect("reads").directory().nodes(), want, "read {i} of {read} failed: {first:?}");
+            if i >= read {
+                break;
+            }
+            i += 1;
+        }
+        assert!(i > 1, "a first read of {i} reads");
+    }
 }
