@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-21
+
 ### Added
 
 - `eventfull_book_shots`: the ww_tape book's drive-hour, fault, summary-zoom and rf-minute shots at 2x, headless, checked (TL-79).
