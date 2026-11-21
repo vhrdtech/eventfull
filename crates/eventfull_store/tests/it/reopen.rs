@@ -202,6 +202,32 @@ fn tracks_with_no_data_are_reopened() {
     assert_eq!(common::starts_payloads(&items.items), [(7, b"y".to_vec())]);
 }
 
+/// A series with no sample reopened has no grid to go on with: `continue_grid` is refused, and a gap names its first
+/// tick. In the shared chain and in a chain of its own.
+#[test]
+fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
+    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut w = common::start(root.path(), 47, RunOptions::deterministic());
+        w.chain = chain;
+        w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+        let done = w.close(CloseAs::Closed).expect("close");
+        let dir = done.dir.clone().expect("a folder");
+        let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+        let mut s = w.series(10).expect("the series' handle");
+        let refused = s.continue_grid().expect_err("no grid yet");
+        assert!(matches!(refused, StoreError::Refused(Refused::NeedsTime { track: 10 })), "{chain:?}: {refused:?}");
+        s.gap(Tick(1_000)).expect("gap");
+        s.push_samples(&wave_i32(10, 1)).expect("samples");
+        drop(s);
+        w.close(CloseAs::Closed).expect("close");
+        let (timeline, errors) = series_chain(&dir, chain).series_timeline(id(&voltage())).expect("timeline");
+        assert!(errors.is_empty(), "{chain:?}: {errors:?}");
+        let grids: Vec<_> = timeline.stretches().iter().map(|s| s.grid).collect();
+        assert_eq!(grids, [SeriesGrid::start(0, 1_000, Magnitude::pow10(-3))], "{chain:?}");
+    }
+}
+
 /// A store's run with a backfill run, reopened in the store: a late item goes to the backfill run it had, taken
 /// again, the timeline gives every item of both sessions in order, and a straighten reads them all.
 #[test]

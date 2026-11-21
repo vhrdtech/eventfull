@@ -605,10 +605,15 @@ impl SeriesWriter {
 
     /// Go on with the next sample on the last grid of a reopened run's series, as if no time passed while the run was
     /// closed. A reopened series refuses samples until told when the next one is: by this, or by [Self::gap] or
-    /// [Self::restart] when time passed. Nothing to do elsewhere.
+    /// [Self::restart] when time passed. Nothing to do elsewhere. Refused with [Refused::NeedsTime] for a series with
+    /// no sample: it has no grid to go on with, so [Self::gap] names its first tick.
     pub fn continue_grid(&mut self) -> Result<(), StoreError> {
         self.shared.check_open()?;
-        self.t().needs_time = false;
+        let t = self.t();
+        if t.needs_time && t.next_index == 0 {
+            return Err(StoreError::Refused(Refused::NeedsTime { track: t.number }));
+        }
+        t.needs_time = false;
         Ok(())
     }
 
