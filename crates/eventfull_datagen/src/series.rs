@@ -24,11 +24,12 @@ const LOAD_STEPS_S: [(f64, f64); 2] = [(2.6, 3.4), (7.6, 8.4)];
 /// The noise on every phase current, amperes peak.
 const PHASE_NOISE_A: f64 = 0.15;
 
-/// A stretch of samples between restarts: where it starts and its raw counts, channels interleaved.
+/// A stretch of samples between restarts and rescales: where it starts and its raw counts, channels interleaved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stretch {
-    /// Its first sample's time, seconds from the run's start.
-    pub start_s: f64,
+    /// Its first sample's time after a restart, seconds from the run's start; None where it follows the previous
+    /// stretch on its time grid, only the count's worth changed (a rescale).
+    pub start_s: Option<f64>,
     /// What one count is worth in the signal's unit, numerator and denominator.
     pub per_count: (u32, u32),
     /// Counts, `channels` per sample.
@@ -84,7 +85,11 @@ pub fn frame4_phase(seed: u64) -> Vec<Stretch> {
         let (from, to) = (libm::round(a_s * rate) as u64, libm::round(b_s * rate) as u64);
         let mut out = Vec::new();
         phase_currents(seed, from, (to - from) as usize, &mut out);
-        Stretch { start_s: a_s, per_count: PHASE_AMPERE_PER_COUNT, counts: out }
+        Stretch {
+            start_s: Some(a_s),
+            per_count: PHASE_AMPERE_PER_COUNT,
+            counts: out,
+        }
     };
     vec![stretch(0.0, FRAME4_RESTART_S.0), stretch(FRAME4_RESTART_S.1, FRAME4_SPAN_S)]
 }
@@ -106,7 +111,45 @@ pub fn frame4_mic() -> Vec<Stretch> {
         let counts = (0..(0.040 * rate) as u64)
             .map(|k| counts(amp * libm::sin(TAU * MIC_HZ * k as f64 / rate), per_count))
             .collect();
-        Stretch { start_s, per_count, counts }
+        Stretch { start_s: Some(start_s), per_count, counts }
     };
     vec![tone(0.0, (1, 30_000)), tone(0.050, (1, 100_000))]
+}
+
+/// The autoranging current meter's rate, samples a second.
+pub const AUTORANGE_RATE_HZ: u32 = 1000;
+/// Its run length, seconds.
+pub const AUTORANGE_SPAN_S: f64 = 20.0;
+/// Where it sleeps, seconds: from the first to the second it reads in its microampere range.
+pub const AUTORANGE_SLEEP_S: (f64, f64) = (8.0, 14.0);
+/// What one count is worth in its milliampere range and in its microampere range, amperes.
+pub const AUTORANGE_MILLI_PER_COUNT: (u32, u32) = (1, 1_000_000);
+pub const AUTORANGE_MICRO_PER_COUNT: (u32, u32) = (1, 100_000_000);
+
+/// An autoranging current meter on a device that sleeps: about 12 mA awake, about 35 µA asleep.
+///
+/// Awake it reads in its milliampere range (1 µA a count), asleep in its microampere range (10 nA a count). The
+/// time grid runs on: each range switch is a rescale, never a restart. Three stretches of one channel.
+pub fn autorange_current(seed: u64) -> Vec<Stretch> {
+    let rate = f64::from(AUTORANGE_RATE_HZ);
+    let at = |s: f64| libm::round(s * rate) as u64;
+    let (sleep, wake) = (at(AUTORANGE_SLEEP_S.0), at(AUTORANGE_SLEEP_S.1));
+    let value = |k: u64| {
+        let t = k as f64 / rate;
+        if k < sleep || k >= wake {
+            0.012 + 0.006 * libm::sin(TAU * 0.5 * t) + 0.0003 * noise(seed, k)
+        } else {
+            35e-6 + 10e-6 * libm::sin(TAU * 2.0 * t) + 2e-6 * noise(seed, k)
+        }
+    };
+    let part = |r: core::ops::Range<u64>, start_s: Option<f64>, per_count: (u32, u32)| Stretch {
+        start_s,
+        per_count,
+        counts: r.map(|k| counts(value(k), per_count)).collect(),
+    };
+    vec![
+        part(0..sleep, Some(0.0), AUTORANGE_MILLI_PER_COUNT),
+        part(sleep..wake, None, AUTORANGE_MICRO_PER_COUNT),
+        part(wake..at(AUTORANGE_SPAN_S), None, AUTORANGE_MILLI_PER_COUNT),
+    ]
 }

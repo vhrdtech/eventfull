@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use eventfull_core::TrackId;
-use eventfull_datagen::series::{MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, frame4_mic, frame4_phase, phase_currents};
+use eventfull_datagen::series::{
+    AUTORANGE_RATE_HZ, MIC_RATE_HZ, PHASE_CHANNELS, PHASE_RATE_HZ, Stretch, autorange_current, frame4_mic, frame4_phase, phase_currents,
+};
 use eventfull_store::{ChainReader, CloseAs, PieceFiles, PieceSources, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -113,13 +115,14 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 }
 
 /// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
-/// from the blocks `fill` gives in order: a block starting a new stretch (its start in seconds and scale) follows a restart.
+/// from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
+/// seconds; without a start it is a rescale on the same time grid.
 fn write_series<T: Sample + Send + 'static>(
     dir: &Path,
     clock: &Clock,
     label: &str,
     (channels, rate_hz): (usize, u32),
-    mut fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
+    mut fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<(), SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
     let (n, d) = clock.ticks_per_second().parts();
@@ -129,17 +132,17 @@ fn write_series<T: Sample + Send + 'static>(
     let mut track_def = None;
     let mut writer = None;
     let mut started = false;
-    let mut push = |stretch: Option<(f64, (u32, u32))>, counts: &[T]| -> Result<(), SampleError> {
+    let mut push = |stretch: Option<(Option<f64>, (u32, u32))>, counts: &[T]| -> Result<(), SampleError> {
         if let Some((start_s, per_count)) = stretch {
-            match writer.as_mut() {
-                None => {
+            match (writer.as_mut(), start_s) {
+                (None, start_s) => {
                     let d = def(label, number, (channels, Element::of_scalar(T::SCALAR)), period, magnitude(per_count))?;
-                    writer = Some(w.add_series_track(&d, tick_of(clock, start_s), None, SeriesChain::Own)?);
+                    let tick = tick_of(clock, start_s.unwrap_or(0.0));
+                    writer = Some(w.add_series_track(&d, tick, None, SeriesChain::Own)?);
                     track_def = Some(d);
                 }
-                Some(s) => {
-                    s.restart(tick_of(clock, start_s), magnitude(per_count))?;
-                }
+                (Some(s), Some(start_s)) => s.restart(tick_of(clock, start_s), magnitude(per_count))?,
+                (Some(s), None) => s.rescale(magnitude(per_count))?,
             }
             started = true;
         }
@@ -171,7 +174,7 @@ fn series_cached<T: Sample + Send + 'static>(
     clock: Clock,
     label: &str,
     (channels, rate_hz): (usize, u32),
-    fill: impl FnMut(&mut dyn FnMut(Option<(f64, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
+    fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<SeriesRun, SampleError> {
     let dir = crate::cache::folder(key, |dir| write_series(dir, &clock, label, (channels, rate_hz), fill))?;
     open_series(&dir, clock, channels, None)
@@ -186,7 +189,10 @@ fn series_key(name: &'static str, clock: &Clock, label: &str, (channels, rate_hz
 pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, stretches: &[Stretch]) -> Result<SeriesRun, SampleError> {
     let mut key = series_key("stretches", &clock, label, (channels, rate_hz));
     for s in stretches {
-        key = key.bytes(&s.start_s.to_le_bytes()).u64(u64::from(s.per_count.0)).u64(u64::from(s.per_count.1));
+        key = key
+            .bytes(&s.start_s.map_or([0xff; 8], f64::to_le_bytes))
+            .u64(u64::from(s.per_count.0))
+            .u64(u64::from(s.per_count.1));
         key = key.u64(s.counts.len() as u64);
         for c in &s.counts {
             key = key.bytes(&c.to_le_bytes());
@@ -207,7 +213,7 @@ pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, valu
     for v in values {
         key = key.bytes(&v.to_bits().to_le_bytes());
     }
-    series_cached(&key, clock, label, (channels, rate_hz), |push| push(Some((0.0, (1, 1))), values))
+    series_cached(&key, clock, label, (channels, rate_hz), |push| push(Some((Some(0.0), (1, 1))), values))
 }
 
 /// Where [non_finite_run] holds samples that are not finite numbers: 3 NaN at 5 s, +inf at 9 s, two -inf after it
@@ -253,7 +259,7 @@ pub fn growing_count(i: usize) -> i16 {
 pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
     let run = |n: usize| {
         let counts = (0..n).map(growing_count).collect();
-        stretches_run(ns_clock()?, "v", 1, 1000, &[Stretch { start_s: 0.0, per_count: (1, 1000), counts }])
+        stretches_run(ns_clock()?, "v", 1, 1000, &[Stretch { start_s: Some(0.0), per_count: (1, 1000), counts }])
     };
     Ok([run(GROWING_HALF)?, run(2 * GROWING_HALF)?])
 }
@@ -282,6 +288,13 @@ pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     })
 }
 
+/// The autoranging current meter of `seed` as `supply.current`, one channel at 1 kHz: milliamperes, then a range switch
+/// to microamperes while the device sleeps, then back ([autorange_current]).
+pub fn autorange_run(seed: u64) -> Result<SeriesRun, SampleError> {
+    let stretches = autorange_current(seed);
+    stretches_run(ns_clock()?, "supply.current", 1, AUTORANGE_RATE_HZ, &stretches)
+}
+
 /// The longest run [long_phase_run] writes, in hours: about 24 GB on disk.
 pub const LONG_RUN_HOURS_MAX: f64 = 24.0;
 
@@ -301,7 +314,7 @@ pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun
             let n = (total - at).min(BLOCK_SAMPLES as u64);
             block.clear();
             phase_currents(seed, at, n as usize, &mut block);
-            let first = (at == 0).then_some((0.0, eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
+            let first = (at == 0).then_some((Some(0.0), eventfull_datagen::series::PHASE_AMPERE_PER_COUNT));
             push(first, &block)?;
             at += n;
         }

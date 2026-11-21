@@ -65,7 +65,7 @@ fn clock_runs() -> &'static [(SeriesRun, SeriesTrack)] {
         let mut rng = eventfull_datagen::Rng::new(4);
         let mut stretch = |start_s: f64, n: usize, per_count: (u32, u32)| {
             let counts = (0..n * 2).map(|_| (rng.unit() * 2000.0 - 1000.0) as i16).collect();
-            Stretch { start_s, per_count, counts }
+            Stretch { start_s: Some(start_s), per_count, counts }
         };
         let stretches = [
             stretch(0.0, 4000, (1, 1000)),
