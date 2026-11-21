@@ -6,7 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{ChainRef, JournalKindOwned, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
+use crate::journal::{JournalKindOwned, Layer};
+use eventfull_core::{ChainRef, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::ClockKey;
 
 use crate::error::{RunRefused, StoreError};

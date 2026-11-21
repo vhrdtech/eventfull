@@ -78,7 +78,7 @@ by IOWeaver" rather than "verified here".
   same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `SeriesDef`,
   `SeriesGrid`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
   nonce and its place in ww_tape's result id, `Abort` with the reason of an aborted run; how a run ended is ww_tape's
-  finish block (`run.rs`); the store journal of pointer layers, deletions and run times (`journal.rs`); the user log of `Op`s
+  finish block (`run.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire

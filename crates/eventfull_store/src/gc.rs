@@ -21,7 +21,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{JournalKindOwned, RunId, RunStatus, TrackId};
+use crate::journal::{JournalKindOwned, RunStatus};
+use eventfull_core::{RunId, TrackId};
 use ww_tape::SessionTag;
 
 use crate::error::{RunRefused, StoreError, io};
@@ -467,7 +468,7 @@ impl Inner {
         let mut tape = ww_tape_fs::writer::create(&aside, self.journal_sync())?;
         tape.set_session(SessionTag::from_seed(&self.session.to_le_bytes()))?;
         let mut writer = crate::store::JournalWriter::detached(tape)?;
-        let all = std::iter::once(JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT }).chain(entries);
+        let all = std::iter::once(JournalKindOwned::Format { version: crate::journal::JOURNAL_FORMAT }).chain(entries);
         for kind in all {
             crate::store::write_entry(&mut writer, self.wall_ns(), lamport, &kind)?;
         }

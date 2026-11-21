@@ -16,7 +16,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_core::{InputCheckpoint, JournalStamp, LineageOff, OpenRead, RangeHashed, RunId, RunStatus, TrackId, Unfolded};
+use crate::journal::{JournalStamp, RunStatus};
+use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId, Unfolded};
 use ww_tape::TapeReader;
 use ww_tape::piece::TrackHash;
 

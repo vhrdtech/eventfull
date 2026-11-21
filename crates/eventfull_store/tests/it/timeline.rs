@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
 
-use eventfull_core::{ClockSpan, Ends, EventsDef, ItemRef, JournalKindOwned, Layer, RunId, RunRecordOwned};
+use eventfull_core::{ClockSpan, Ends, EventsDef, ItemRef, RunId, RunRecordOwned};
+use eventfull_store::journal::{JournalKindOwned, Layer};
 use eventfull_store::{
     Aborted, Covered, HoleWhy, ItemName, Kept, Missing, Owner, ReadMode, Resolved, RunOptions, RunReader, RunRefused, Store, StoreError,
     StoreOptions, StoreRoots, Timeline, TimelineItem, TrackState,

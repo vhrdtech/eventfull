@@ -4,8 +4,7 @@
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
 //!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
 //! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4).
-//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted, a [StoreNote] what the store saw. The store journal
-//!   ([JournalEntry]) holds pointer layers, deletions and run times (R2).
+//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted, a [StoreNote] what the store saw.
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
@@ -20,7 +19,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod ids;
-mod journal;
 mod media;
 mod run;
 mod user;
@@ -31,7 +29,6 @@ pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
-pub use journal::{JOURNAL_FORMAT, JournalEntry, JournalKind, JournalStamp, Layer, PointerState, RunExtent, RunState, RunStatus, RunTimes};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{
     Abort, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
@@ -43,8 +40,6 @@ pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Mark
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
-#[cfg(feature = "std")]
-pub use journal::{JournalEntryOwned, JournalKindOwned, PointerStateOwned, RunExtentOwned, RunTimesOwned};
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]

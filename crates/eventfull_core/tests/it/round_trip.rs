@@ -252,42 +252,6 @@ fn run_id_maps_onto_a_tape_owner_id() {
 }
 
 #[test]
-fn journal() {
-    let entries = [
-        JournalKindOwned::Started { run: run(1) },
-        JournalKindOwned::Finished { run: run(1), complete: true },
-        JournalKindOwned::SetPointer {
-            tracks: vec![TrackId(5), TrackId(6)],
-            layers: vec![
-                Layer { run: run(1), range: None },
-                Layer {
-                    run: run(2),
-                    range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
-                },
-            ],
-        },
-        JournalKindOwned::Deleted { run: run(0) },
-        JournalKindOwned::Collected { runs: vec![run(0), run(3)] },
-        JournalKindOwned::Format { version: JOURNAL_FORMAT },
-        JournalKindOwned::Snapshot {
-            pointers: vec![PointerStateOwned {
-                track: TrackId(5),
-                stamp: JournalStamp { lamport: 3, session: 9, seq: 4 },
-                layers: vec![Layer { run: run(1), range: None }],
-            }],
-            runs: vec![RunState {
-                run: run(2),
-                stamp: JournalStamp { lamport: 2, session: 9, seq: 1 },
-                status: RunStatus::Deleted,
-            }],
-        },
-    ];
-    for kind in entries {
-        rt(&JournalEntryOwned { wall: Tick(1_763_200_000_000_000_000), lamport: 7, kind });
-    }
-}
-
-#[test]
 fn user_log() {
     rt(&ActorDefOwned { id: ActorId(9), name: "roman".into(), kind: ActorKind::Person });
     rt(&marker());

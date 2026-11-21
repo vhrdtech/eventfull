@@ -1,8 +1,7 @@
 //! Runs as a store holds them: run records, run ids, current pointers, deletion and gc.
 
-use eventfull_core::{
-    ClockSpan, EventsDef, InputReadOwned, JournalKindOwned, Layer, RunId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned,
-};
+use eventfull_core::{ClockSpan, EventsDef, InputReadOwned, RunId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned};
+use eventfull_store::journal::{JournalKindOwned, Layer};
 use eventfull_store::{Aborted, GcReport, Kept, RunOptions, RunRefused, Store, StoreError, StoreOptions, StoreRoots};
 use eventfull_time::{Tick, TickSpan};
 
@@ -425,7 +424,7 @@ pub(crate) fn write_journal(root: &std::path::Path, session: u64, kinds: Vec<(u6
     defs.define_all(&bytes.iter().map(|b| ww_tape::Describe::from_ww_bytes(b).expect("decode")).collect::<Vec<_>>())
         .expect("define");
     for (lamport, kind) in kinds {
-        let item = eventfull_core::JournalEntryOwned { wall: Tick(0), lamport, kind }
+        let item = eventfull_store::journal::JournalEntryOwned { wall: Tick(0), lamport, kind }
             .to_ww_bytes_owned()
             .expect("encode");
         let mut buf = vec![0u8; 4096];
@@ -555,7 +554,7 @@ fn a_writer_holds_its_inputs_from_begin_on() {
 fn unknown_entries_and_newer_formats_stop_gc() {
     for kind in [
         JournalKindOwned::Unknown(15),
-        JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT + 1 },
+        JournalKindOwned::Format { version: eventfull_store::journal::JOURNAL_FORMAT + 1 },
     ] {
         let root = tempfile::tempdir().expect("scratch");
         let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
@@ -716,7 +715,7 @@ fn a_run_of_another_format_is_refused_by_name_never_read_as_holes() {
     // a journal of an older build names the run as current
     let pointer = JournalKindOwned::SetPointer {
         tracks: vec![track_id()],
-        layers: vec![eventfull_core::Layer { run: old, range: None }],
+        layers: vec![eventfull_store::journal::Layer { run: old, range: None }],
     };
     write_journal(root.path(), 7, vec![(FAR, pointer)]);
     let store =
@@ -745,7 +744,7 @@ fn a_run_of_the_layout_before_the_format_change_is_refused_by_name() {
     drop(store);
     let pointer = JournalKindOwned::SetPointer {
         tracks: vec![first_track()],
-        layers: vec![eventfull_core::Layer { run: old, range: None }],
+        layers: vec![eventfull_store::journal::Layer { run: old, range: None }],
     };
     write_journal(root.path(), 7, vec![(FAR, pointer)]);
     let store =

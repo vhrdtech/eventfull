@@ -4,7 +4,7 @@
 //! (the user log, in a later piece) and can live in a git repo ([StoreRoots]). One path serves as both.
 //!
 //! Each [Store::open] is a store session with its own journal file, `<runs>/journal/<session>.wwt`, made at its
-//! first entry: a tape of record blocks, one [JournalEntry](eventfull_core::JournalEntry) each, written as it happens. It records when a
+//! first entry: a tape of record blocks, one [JournalEntry](crate::journal::JournalEntry) each, written as it happens. It records when a
 //! run this session writes starts and finishes, the current pointers set and the runs deleted and collected,
 //! and travels only with the run root. The store merges every session's journal ([journal](crate::journal)).
 //!
@@ -30,7 +30,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use eventfull_core::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, RunId, RunRecordOwned, StoreNote, TrackId};
+use crate::journal::{JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer};
+use eventfull_core::{RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::piece::ChainEnd;
@@ -399,14 +400,14 @@ impl Store {
             self.inner.refresh_journal(&mut state)?;
             for i in &run.inputs {
                 match state.status(i.run) {
-                    eventfull_core::RunStatus::Deleted => {
+                    crate::journal::RunStatus::Deleted => {
                         return Err(StoreError::Runs(crate::RunRefused::Deleted { run: i.run }));
                     }
-                    eventfull_core::RunStatus::Collected => {
+                    crate::journal::RunStatus::Collected => {
                         return Err(StoreError::Runs(crate::RunRefused::NotFound { run: i.run }));
                     }
                     // a run this root doesn't hold and never held: an input from elsewhere, lineage only
-                    eventfull_core::RunStatus::Live | eventfull_core::RunStatus::Unknown(_) => {}
+                    crate::journal::RunStatus::Live | crate::journal::RunStatus::Unknown(_) => {}
                 }
             }
             let mut runs = self.inner.lock_runs();
@@ -849,7 +850,7 @@ impl Inner {
     /// Why run `id` is not here: gone, as the journal says, when it ever named it; else unresolved.
     pub(crate) fn not_here(&self, id: RunId) -> Absent {
         match self.lock_state().status_of(id) {
-            Some((eventfull_core::RunStatus::Live, _)) => Absent::Gone(Gone::Run { removed: None }),
+            Some((crate::journal::RunStatus::Live, _)) => Absent::Gone(Gone::Run { removed: None }),
             Some(removed) => Absent::Gone(Gone::Run { removed: Some(removed) }),
             None => Absent::Unresolved,
         }

@@ -2,12 +2,12 @@
 //!
 //! Each store session appends to its own file, `<runs>/journal/<session>.wwt`, made at its first entry; a session
 //! opened again with the same number appends a new run to it. Every run starts with a
-//! [JournalKind::Format](eventfull_core::JournalKind::Format) entry.
+//! [JournalKind::Format] entry.
 //!
 //! The merged state does not depend on the order the files are read in: a track's pointer and a run's status
 //! are those of the entry with the largest [JournalStamp] `(lamport, session, place in its file)`. Files are read
 //! from where the last read stopped. gc, with the store to itself, compacts: it writes the merged state as
-//! [JournalKind::Snapshot](eventfull_core::JournalKind::Snapshot) entries to its own file and removes the others.
+//! [JournalKind::Snapshot] entries to its own file and removes the others.
 //!
 //! An entry this build doesn't know, a newer format, damage before the end of a file or a file that doesn't open
 //! makes the state unsure (`JournalState::unsure`): readers go on with what they know, gc refuses to collect.
@@ -16,10 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{
-    JOURNAL_FORMAT, JournalEntryOwned, JournalKindOwned, JournalStamp, Layer, PointerStateOwned, RunExtentOwned, RunId, RunState,
-    RunStatus, RunTimesOwned, TrackId,
+mod entry;
+
+pub use entry::{
+    JOURNAL_FORMAT, JournalEntry, JournalEntryOwned, JournalKind, JournalKindOwned, JournalStamp, Layer, PointerState, PointerStateOwned,
+    RunExtent, RunExtentOwned, RunState, RunStatus, RunTimes, RunTimesOwned,
 };
+
+use eventfull_core::{RunId, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, FileBlocks, FileError};
 
@@ -231,7 +235,7 @@ pub(crate) struct JournalState {
     /// When each run started and finished and what it took, by the stamps of the entries saying so; kept through
     /// compaction ([JournalKind::Times]), dropped once the run is collected
     times: BTreeMap<RunId, RunTimesOwned>,
-    /// The run each run was straightened into ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)); kept through compaction while that run
+    /// The run each run was straightened into ([JournalKind::Straightened]); kept through compaction while that run
     /// is not collected
     straightened: BTreeMap<RunId, RunId>,
     /// The tracks whose pointer names each run
@@ -488,7 +492,7 @@ impl JournalState {
         self.runs.get(&run).map_or(RunStatus::Live, |(_, s)| *s)
     }
 
-    /// The run a straighten wrote from run `run` ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)), whatever its status; None when no
+    /// The run a straighten wrote from run `run` ([JournalKind::Straightened]), whatever its status; None when no
     /// straighten of it completed.
     pub fn straightened_into(&self, run: RunId) -> Option<RunId> {
         self.straightened.get(&run).copied()

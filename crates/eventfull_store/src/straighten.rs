@@ -16,7 +16,7 @@
 //!   run, in order of the new ordinal ([StoreNote::OriginMap]) and of the source ([StoreNote::OriginBySource]). A
 //!   reference taken before resolves to the item after with [Store::item_straightened], and back with
 //!   [Store::item_origin], each a binary search over an origin track's chunks. A completed straighten is journalled
-//!   ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)), so a reference resolves after the run
+//!   ([JournalKind::Straightened](crate::journal::JournalKind::Straightened)), so a reference resolves after the run
 //!   is deleted and collected.
 //!
 //! Nothing is deleted or pointed at by a straighten. [Store::set_current] of the new run moves the pointers of its
@@ -28,7 +28,8 @@
 
 use std::path::PathBuf;
 
-use eventfull_core::{ChainRef, JournalKindOwned, RunId, StoreNote, TrackId};
+use crate::journal::JournalKindOwned;
+use eventfull_core::{ChainRef, RunId, StoreNote, TrackId};
 use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 
@@ -223,7 +224,7 @@ impl Store {
     /// `end` is None, else aborted with reason `end` ([end_of]), not deleted: a straighten done before. A part left
     /// by a failed one ends otherwise: aborted with another reason, or not finished.
     fn straightened_before(&self, id: RunId, of: RunId, end: Option<&str>) -> Result<bool, StoreError> {
-        if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != eventfull_core::RunStatus::Live
+        if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != crate::journal::RunStatus::Live
         {
             return Ok(false);
         }

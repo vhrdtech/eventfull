@@ -468,7 +468,7 @@ impl Store {
 
     /// The item of the straightened run that item `item` of a run or of one of its backfill runs became: the
     /// reference taken before a [straighten](Self::straighten), resolved after it through the journal
-    /// ([JournalKind::Straightened](eventfull_core::JournalKind::Straightened)) and the straightened run's origin
+    /// ([JournalKind::Straightened](crate::journal::JournalKind::Straightened)) and the straightened run's origin
     /// tracks ([StoreNote::OriginBySource]): it needs no file of the run, which may be deleted and collected. None
     /// when no straighten of the run completed, the straightened run is deleted or gone, or it holds no such item.
     ///
@@ -481,7 +481,7 @@ impl Store {
             let mut state = self.inner.lock_state();
             self.inner.refresh_journal(&mut state)?;
             match state.straightened_into(item.run) {
-                Some(id) if state.status(id) == eventfull_core::RunStatus::Live => id,
+                Some(id) if state.status(id) == crate::journal::RunStatus::Live => id,
                 _ => return Ok(None),
             }
         };

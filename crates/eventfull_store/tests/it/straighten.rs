@@ -282,7 +282,7 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
         store.timeline().expect("timeline").tracks().all(|t| !s.origins.contains(&t)),
         "nor is it a timeline track"
     );
-    let layer = eventfull_core::Layer { run: s.run, range: None };
+    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
     assert_eq!(
         refused(
             store
@@ -292,7 +292,7 @@ fn a_straightened_run_replaces_the_events_tracks_only() {
         RunRefused::OriginTrack { run: s.run, track: s.origins[0] }
     );
     assert_eq!(store.pointer(series).expect("pointer")[0].run, main, "the series pointer stays on the run");
-    let layer = eventfull_core::Layer { run: s.run, range: None };
+    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
     assert_eq!(
         refused(
             store
@@ -414,7 +414,7 @@ fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
     let reason = format!("{}{}", eventfull_store::straighten::STRAIGHTENED_FROM, eventfull_store::recover::RECOVERED_REASON);
     assert_eq!(r.events.described().abort.as_ref().map(|a| a.reason.as_str()), Some(reason.as_str()));
     assert_eq!(refused(store.set_current(s.run).expect_err("aborted")), RunRefused::Aborted { run: s.run });
-    let layer = eventfull_core::Layer { run: s.run, range: None };
+    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
     store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
     let again = store.straighten(main).expect("straighten").expect("a backfill run");
     assert_eq!((again.run, again.written), (s.run, false), "the aborted result is a completed straighten");

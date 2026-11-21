@@ -264,7 +264,7 @@ fn a_store_recovers_a_run_another_session_left_and_journals_it() {
     let journal = second.journal().expect("journal");
     let finished = journal.sessions[&2]
         .iter()
-        .any(|e| e.kind == eventfull_core::JournalKindOwned::Finished { run: id, complete: false });
+        .any(|e| e.kind == eventfull_store::journal::JournalKindOwned::Finished { run: id, complete: false });
     assert!(finished, "{journal:?}");
     assert_eq!(sealed(&second.read_run(id).expect("read")), first_sixteen(), "the sealed chunks stay");
 }

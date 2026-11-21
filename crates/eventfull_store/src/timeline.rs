@@ -41,7 +41,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{ItemRef, Layer, RunExtentOwned, RunId, RunRecordOwned, TrackId};
+use crate::journal::{Layer, RunExtentOwned};
+use eventfull_core::{ItemRef, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 

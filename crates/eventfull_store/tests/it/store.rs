@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use eventfull_core::{EventsDef, JournalKindOwned};
+use eventfull_core::EventsDef;
+use eventfull_store::journal::JournalKindOwned;
 use eventfull_store::{Change, FollowOthers, Refused, Store, StoreError, StoreOptions, StoreRoots, StoreWriter};
 use eventfull_time::Tick;
 
@@ -66,7 +67,7 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     assert_eq!(
         kinds,
         [
-            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
+            JournalKindOwned::Format { version: eventfull_store::journal::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: a },
             JournalKindOwned::Finished { run: a, complete: true },
             JournalKindOwned::Extent { run: a, covers: None, spans: vec![] },
@@ -80,7 +81,7 @@ fn each_session_journals_the_runs_it_starts_and_finishes() {
     assert_eq!(
         read.sessions[&8].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
         [
-            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
+            JournalKindOwned::Format { version: eventfull_store::journal::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: c }
         ]
     );
@@ -234,7 +235,7 @@ fn a_backfill_run_is_shown_inside_its_run_and_journalled() {
     assert_eq!(
         kinds,
         [
-            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
+            JournalKindOwned::Format { version: eventfull_store::journal::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: id },
             JournalKindOwned::Started { run: b },
             JournalKindOwned::Finished { run: id, complete: true },
@@ -326,7 +327,7 @@ fn a_journal_that_does_not_open_is_damage_of_its_session_only() {
     assert_eq!(
         read.sessions[&5].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
         [
-            JournalKindOwned::Format { version: eventfull_core::JOURNAL_FORMAT },
+            JournalKindOwned::Format { version: eventfull_store::journal::JOURNAL_FORMAT },
             JournalKindOwned::Started { run: id },
             JournalKindOwned::Finished { run: id, complete: true },
             JournalKindOwned::Extent { run: id, covers: None, spans: vec![] },
