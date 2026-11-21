@@ -351,6 +351,7 @@ impl SeriesTrack {
         let Some(mut own) = self.own else {
             return Ok(None);
         };
+        own.chain.close_in_place();
         if own.chain.close_cut_due() {
             own.chain.cut()?;
         }

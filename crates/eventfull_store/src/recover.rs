@@ -335,8 +335,7 @@ pub(crate) fn reopen(sinks: &Sinks, dir: &RunDir, options: RunOptions, verdicts:
     for (track, mut chain) in owns {
         let def = reader.series.get(&track).and_then(|c| c.described().track_by_id(track)).expect("listed above");
         // what is written now gets a piece of its own, as in the shared chain
-        chain.cut()?;
-        chain.sync(&shared.core().describe)?;
+        chain.cut_later();
         let last = reader.series.get(&track).map(|c| series_last(c, track)).transpose()?.flatten();
         let t = SeriesTrack::reopened(&shared, def, last, Some(chain))?;
         shared.park(def.number.0, Parked::Series(t));
@@ -527,9 +526,12 @@ fn shared_chain(
         adding_lineage: false,
         targets: Vec::new(),
     };
-    if reopen || !open.is_empty() {
-        // the resumed piece's item trees and summaries are not read back: what is written now gets a piece of its own
+    // the resumed piece's item trees and summaries are not read back: what is written now gets a piece of its own,
+    // at once for the open items a recovery seals
+    if !open.is_empty() {
         core.cut()?;
+    } else if reopen {
+        core.chain.cut_later();
     }
     // a backfill run's tracks take items in any order: its sealed chunks may overlap, and it writes no item tree
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));

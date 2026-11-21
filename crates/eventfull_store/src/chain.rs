@@ -50,6 +50,8 @@ pub(crate) struct Chain {
     /// Tracks a block of the chain names, so their definitions are in its files: those written this session and
     /// those its files held when it was reopened
     named: BTreeSet<u32>,
+    /// A reopened chain cuts before its first write ([Self::cut_later])
+    cut_pending: bool,
 }
 
 /// The bound of a run kept in memory ([RunWriter::create_in_memory](crate::RunWriter::create_in_memory)).
@@ -218,6 +220,7 @@ impl Chain {
             state_entries_max: options.index.state_entries_max,
             ring: None,
             named: BTreeSet::new(),
+            cut_pending: false,
         }
     }
 
@@ -330,6 +333,7 @@ impl Chain {
             state_entries_max: 0,
             ring: None,
             named: BTreeSet::new(),
+            cut_pending: false,
         }
     }
 
@@ -359,6 +363,9 @@ impl Chain {
     /// `track` needs, and a few puts. Checked before every write, so that every cut is the run's own: ww_tape is never
     /// left to cut a piece inside a call.
     pub(crate) fn cut_due(&mut self, track: Option<u32>, describe_len: usize) -> bool {
+        if self.cut_pending {
+            return self.pieces.is_some();
+        }
         // each addition not taken yet makes at most one typed item; a piece without the run's items gets them all,
         // at most one per addition and the manifest
         let items = if self.items_in == Some(self.seq()) {
@@ -381,6 +388,7 @@ impl Chain {
     /// End the current piece as continued and start the next; [Self::sync] puts the run's typed items in it.
     pub(crate) fn cut(&mut self) -> Result<(), StoreError> {
         self.pieces()?.cut_now()?;
+        self.cut_pending = false;
         self.items.clear();
         self.items_in = None;
         let seq = self.seq();
@@ -453,6 +461,19 @@ impl Chain {
         }
         self.waiting = waiting;
         Ok(())
+    }
+
+    /// Cut before the next write, which [Self::cut_due] says: a reopened chain's piece holds no item trees or summaries
+    /// a writer could go on with, so what is written gets a piece of its own. A session that writes nothing closes in
+    /// the piece it reopened ([Self::close_in_place]).
+    pub(crate) fn cut_later(&mut self) {
+        self.cut_pending = true;
+    }
+
+    /// At a close, drop a cut still pending: nothing was written since the reopen, and what the close puts (typed
+    /// items, facts) needs no piece of its own.
+    pub(crate) fn close_in_place(&mut self) {
+        self.cut_pending = false;
     }
 
     /// Record that the chain's files hold the definitions of `tracks`: a reopened chain's, as its reader found them.

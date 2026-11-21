@@ -909,6 +909,7 @@ impl Shared {
         // the facts' definitions held before the last cut, so every chain takes them
         core.describe.add_facts()?;
         // the last cut, before the summaries end: what follows fits the piece
+        core.chain.close_in_place();
         core.make_room(None)?;
         if core.chain.close_cut_due() {
             core.cut()?;

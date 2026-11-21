@@ -244,6 +244,61 @@ fn a_store_reopens_a_run_and_its_backfill_run() {
     assert!(s.written);
 }
 
+/// The piece files of chain folder `dir`.
+fn pieces(dir: &std::path::Path) -> usize {
+    let files = std::fs::read_dir(dir).expect("list").map(|e| e.expect("entry").path());
+    files.filter(|p| p.extension().is_some_and(|e| e == "wwt")).count()
+}
+
+/// Sessions that write nothing close in the piece they reopened: no piece is added, every item reads as before and
+/// each session's close is a fact. The first write after a reopen cuts, in the shared chain and a series' own.
+#[test]
+fn a_reopen_that_writes_nothing_adds_no_piece() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 46, RunOptions::deterministic());
+    let mut written = common::push_events(&mut w, 100, 46);
+    w.chain = SeriesChain::Own;
+    w.add_series_track(&voltage(), Tick(1_000), default_codec(Element::I32)).expect("track");
+    w.push_samples(10, &wave_i32(500, 1)).expect("samples");
+    let done = w.close(CloseAs::Closed).expect("close");
+    let dir = done.dir.clone().expect("a folder");
+    let own = dir.series(id(&voltage()));
+    let before = (pieces(&dir.events()), pieces(&own));
+    const IDLE: usize = 5;
+    for _ in 0..IDLE {
+        let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+        w.close(CloseAs::Closed).expect("close");
+        assert_eq!((pieces(&dir.events()), pieces(&own)), before, "no piece for a session that writes nothing");
+    }
+    let r = common::read_dir(&dir.events());
+    assert_eq!(r.end(), ChainEnd::Closed { reason: CloseReason::Closed });
+    common::assert_items(&r, &written);
+    let closes = r.facts().iter().filter(|f| f.what == eventfull_core::FactKindOwned::Closed).count();
+    assert_eq!(closes, 1 + IDLE, "a close per session");
+
+    let mut w = RunWriter::reopen(root.path(), done.id, RunOptions::deterministic()).expect("reopen");
+    let t = &mut written[0];
+    let mut h = w.events(t.def.number.0).expect("events");
+    let last = t.items.iter().map(|i| i.start).max().expect("items");
+    let added = more(t.items.len() as u64, t.items.len() as u64 + 10, last);
+    for i in &added {
+        h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload).expect("push");
+    }
+    drop(h);
+    t.items.extend(added);
+    let mut s = w.series(10).expect("series");
+    s.continue_grid().expect("continue");
+    s.push_samples(&wave_i32(100, 2)).expect("samples");
+    drop(s);
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!((pieces(&dir.events()), pieces(&own)), (before.0 + 1, before.1 + 1), "a piece for what was written");
+    let r = common::read_dir(&dir.events());
+    common::assert_items(&r, &written);
+    let v = ChainReader::open_dir(&own, ReadMode::Prefix).expect("open");
+    let read = v.samples::<i32>(id(&voltage()), None).expect("samples");
+    assert_eq!(read.runs.iter().map(|run| run.values.len()).sum::<usize>(), 600);
+}
+
 /// A session's options with wall time `wall`.
 fn at_wall(wall: i64) -> RunOptions {
     RunOptions { wall: WallClock::Fixed(wall), ..RunOptions::deterministic() }
