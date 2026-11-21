@@ -841,7 +841,12 @@ impl<P: PieceSources> ChainReader<P> {
             events::Ram::Own
         };
         let (lost, unknown, places) = self.lost_tail(track);
+        let flagged = match self.described.track_by_id(track).map(|d| &d.kind) {
+            Some(ww_tape::TrackKindOwned::Events(e)) => e.flags,
+            _ => true,
+        };
         Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
+            .with_flags(flagged)
             .with_ram(ram)
             .with_lost_tail(lost, unknown, places))
     }

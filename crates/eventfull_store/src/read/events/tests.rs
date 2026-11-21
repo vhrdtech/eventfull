@@ -203,7 +203,7 @@ fn without_leaf_nodes_an_overview_gives_chunk_entries() {
     let entries: Vec<_> = all
         .iter()
         .map(|s| match *s {
-            crate::Segment::Entries { first, past, count, start, end, unread } => (first..past, count, start, end, unread),
+            crate::Segment::Entries { first, past, count, start, end, unread, .. } => (first..past, count, start, end, unread),
             other => panic!("{other:?}: a chunk's entry"),
         })
         .collect();

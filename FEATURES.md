@@ -1254,9 +1254,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 200 KB, and against the
   committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),
   autorange on a log axis (TL-45), damage once rows show lost data (TL-81).
-- 🐛 **TL-80 flags-unread-without-flags**: a `can0` group read from chunk directory entries alone (a tape whose
-  writer kept no item tree, as ww_tape_example's) is labelled "flags unread" and hatched, though the track's
-  definition says it has no flags (`EventsDef::flags` false): there is nothing unread to show but the count.
+- ✅ **TL-80 flags-unread-without-flags**: fixed. A `can0` group read from chunk directory entries alone (a tape
+  whose writer kept no item tree, as ww_tape_example's) was labelled "flags unread" and hatched, though the track's
+  definition says it has no flags. `Segment::Entries` now carries `flags`: 0 where the definition has none
+  (`EventReads::with_flags`), None only where the track carries flags (`segments::entries_of_a_track_without_flags_have_them_known`).
 - 📋 **TL-81 lost-data-in-rows**: event and series rows mark stretches whose chunks are lost or damaged, as a reader
   sees a damaged tape (ww_tape's damage page: a flipped bit loses a second of `phase_a`). Today only the debug
   overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).

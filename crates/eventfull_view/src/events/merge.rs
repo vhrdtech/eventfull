@@ -224,7 +224,15 @@ mod tests {
                 flags: 1,
                 unread: 0,
             },
-            Segment::Entries { first: 10, past: 20, count: 10, start: 10, end: 19, unread: 1 },
+            Segment::Entries {
+                first: 10,
+                past: 20,
+                count: 10,
+                start: 10,
+                end: 19,
+                flags: None,
+                unread: 1,
+            },
             Segment::Single { ordinal: 20, start: 100, end: 100, flags: 0 },
         ];
         let (normal, errors) = passes(&leaves, &[0, 0, 0], leaves.len(), 1.0, MASKS);

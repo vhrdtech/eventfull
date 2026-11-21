@@ -343,6 +343,8 @@ impl<T> Slots<T> {
 /// Reads of one ordered events track, see the module docs of `read/events.rs`.
 pub struct EventReads<'a> {
     track: TrackId,
+    /// Whether the track's items carry flags ([Self::with_flags])
+    flagged: bool,
     dir: Arc<Directory>,
     fetch: Fetch<'a>,
     /// Each chunk once parsed, while within the budget
@@ -442,6 +444,8 @@ impl<'a> EventReads<'a> {
             .collect();
         Ok(EventReads {
             track,
+            // unknown until a caller who reads the definition says otherwise
+            flagged: true,
             dir,
             fetch,
             parsed,
@@ -483,6 +487,17 @@ impl<'a> EventReads<'a> {
     pub fn with_budget(mut self, bytes: usize) -> Self {
         self.budget = bytes;
         self
+    }
+
+    /// These reads of a track whose items carry flags, `flagged`, or have none by its definition.
+    pub(crate) fn with_flags(mut self, flagged: bool) -> Self {
+        self.flagged = flagged;
+        self
+    }
+
+    /// Whether the track's items carry flags: else every item's flags are 0, known without a read.
+    pub(crate) fn flagged(&self) -> bool {
+        self.flagged
     }
 
     /// These reads, their chunks held in memory also by `ram`.

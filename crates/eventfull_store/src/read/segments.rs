@@ -112,14 +112,16 @@ pub enum Segment {
         unread: u32,
     },
     /// The items of a chunk no leaf node covers, known from its directory entry alone, unread: `count` items with
-    /// ordinals in `first..past`, from the chunk's first start to its latest end; their flags unknown. `unread` is 1
-    /// when no read checked the chunk yet.
+    /// ordinals in `first..past`, from the chunk's first start to its latest end. `flags` is None where the track
+    /// carries flags, which no entry gives, and 0 where its definition says it has none. `unread` is 1 when no read
+    /// checked the chunk yet.
     Entries {
         first: u64,
         past: u64,
         count: u64,
         start: i64,
         end: i64,
+        flags: Option<u32>,
         unread: u32,
     },
 }
@@ -139,11 +141,11 @@ impl Segment {
         }
     }
 
-    /// The OR of its items' flags; None when they are unknown ([Segment::Entries]).
+    /// The OR of its items' flags; None when they are unknown ([Segment::Entries] of a track that carries flags).
     pub fn flags(&self) -> Option<u32> {
         match *self {
             Self::Single { flags, .. } | Self::Group { flags, .. } => Some(flags),
-            Self::Entries { .. } => None,
+            Self::Entries { flags, .. } => flags,
         }
     }
 
@@ -918,6 +920,7 @@ impl Segments<'_, '_> {
             count: e.end_item() - first,
             start: e.first_tick,
             end: e.latest_end.max(e.last_tick),
+            flags: if reads.flagged() { None } else { Some(0) },
             unread: u32::try_from(reads.unverified_in(ci..ci + 1)).expect("one chunk"),
         }))
     }

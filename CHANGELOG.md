@@ -75,12 +75,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `SeriesTrack::range_of` is `SeriesTrack::axis`; `ValueMap::new` takes a `ValueAxis`; `Widening` holds axes (TL-45).
 - **Breaking:** `eventfull_datagen::series::Stretch::start_s` is an `Option`: none continues the grid at a new scale (TL-45).
 - `SeriesTrack::channels` counts values drawn: a complex channel counts 2, its I and Q (TL-82).
+- **Breaking:** `Segment::Entries` gains `flags`, 0 for a track whose definition has none (TL-80).
 - `EventReads` keeps a bit per chunk held, so an explain walks only the chunks held (CORE-96).
 
 ### Fixed
 
 - The ruler head names the first wall label's time in full, smaller or wrapped where narrow, never cut (TL-47).
 - An envelope's band no longer shows light stripes where its columns overlap, at 2 pixels a point (TL-83).
+- A track without flags read from directory entries is no longer labelled "flags unread" (TL-80).
 - A prefix read of a lone tape, one piece without a piece head, reads it by its index (CORE-110).
 - A fresh open of a memory run keeps the definition of a track whose chunks were all dropped (CORE-103).
 - A refresh whose new leaf nodes fail to read no longer keeps an events directory without them (CORE-97).

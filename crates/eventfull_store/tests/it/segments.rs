@@ -934,3 +934,25 @@ fn exact_ordinals(items: &Items, range: TickSpan) -> core::ops::Range<u64> {
     let to = items.iter().position(|i| past.is_some_and(|p| i.0 >= p)).unwrap_or(items.len());
     from as u64..to.max(from) as u64
 }
+
+/// TL-80: entries of a track whose definition has no flags give flags 0, known without a read: ww_tape_example's
+/// `can0`, written by ww_tape without an item tree.
+#[test]
+fn entries_of_a_track_without_flags_have_them_known() {
+    let recording = ww_tape_example::Drive::scaled(10).expect("a scaled drive").record().expect("recorded");
+    let r = eventfull_store::ChainReader::from_bytes(recording.pieces, eventfull_store::ReadMode::Prefix).expect("open");
+    let def = r.described().tracks.get(&ww_tape_example::CAN0).expect("can0");
+    assert!(
+        matches!(&def.kind, ww_tape::TrackKindOwned::Events(e) if !e.flags),
+        "can0 has no flags: {:?}",
+        def.kind
+    );
+    let reads = r.event_reads(track_def_id(def)).expect("reads");
+    let got: Vec<Segment> = reads
+        .segments(span(i64::MIN, i64::MAX), 1 << 40)
+        .expect("segments")
+        .collect::<Result<_, _>>()
+        .expect("segments");
+    assert!(got.iter().any(|s| matches!(s, Segment::Entries { .. })), "read from entries: {got:?}");
+    assert!(got.iter().all(|s| s.flags() == Some(0)), "{got:?}");
+}
