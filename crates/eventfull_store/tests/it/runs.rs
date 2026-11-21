@@ -772,8 +772,26 @@ fn first_track() -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&common::workloads(1, 1)[0].0)
 }
 
+/// A would-be writer that opened the writer lock file while a writer closed takes the run's one lock: a close that
+/// removed the file let it lock a removed file while a reopen locked a new one, two writers at once. A `flock` belongs
+/// to the open file, so a second open in this process stands for the other process.
+#[test]
+fn a_writer_lock_opened_before_a_close_excludes_a_reopen() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let id = write(&store, &common::run_record(1), options(4, 0));
+    let lock = eventfull_store::RunDir::new(root.path(), id).path().join(eventfull_store::recover::WRITER_LOCK);
+    let mut w = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).expect("reopen");
+    let opened = std::fs::File::options().append(true).open(&lock).expect("opened while the writer holds it");
+    w.close(CloseAs::Closed).expect("close");
+    opened.try_lock().expect("the closed writer let go");
+    let again = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).map(|_| ());
+    assert!(matches!(again, Err(StoreError::Runs(RunRefused::Writing { run })) if run == id), "{again:?}");
+}
+
 /// A probe of the writer lock (a delete asking whether a writer holds the run) holds it a moment: a reopen in another
-/// thread meanwhile tries again, and is never refused for it.
+/// thread meanwhile tries again, and is never refused for it. The probe's moment is real time, so this test only
+/// shows the retries at work under load; it cannot force a probe into a reopen's one try.
 #[test]
 fn a_probe_of_the_writer_lock_never_refuses_a_reopen() {
     let root = tempfile::tempdir().expect("scratch");
