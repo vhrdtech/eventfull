@@ -74,19 +74,20 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [RunRefused::NotFinished] for a run still written or with unfinished files, [RunRefused::IsBackfill] for a
+    /// [RunRefused::Writing] while a writer holds the run, [RunRefused::Unclosed] for one whose writer stopped before its
+    /// close, [RunRefused::IsBackfill] for a
     /// backfill run, [RunRefused::Unreadable] when a backfill run is gone or a chunk doesn't read: a straighten
     /// copies every item or none, [RunRefused::NotWhole] when a chain of the run or a backfill run doesn't read whole.
     /// A failed write is aborted and deleted. The next straighten of the run removes what a failed or stopped one left
     /// under its id, and its scratch folder, and writes it again.
     pub fn straighten(&self, run: RunId) -> Result<Option<Straightened>, StoreError> {
         let refused = |r| Err(StoreError::Runs(r));
-        if self.inner.live_of(run).is_some() {
-            return refused(RunRefused::NotFinished { run });
+        if self.inner.live_of(run).is_some() || crate::recover::writer_holds(&RunDir::new(&self.inner.roots.runs, run))? {
+            return refused(RunRefused::Writing { run });
         }
         let index = self.inner.run_index(run)?;
         if !index.closed() {
-            return refused(RunRefused::NotFinished { run });
+            return refused(RunRefused::Unclosed { run });
         }
         if let Some(of) = backfill_of(&index.reader) {
             return refused(RunRefused::IsBackfill { run, of });

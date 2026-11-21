@@ -222,9 +222,8 @@ pub enum RunRefused {
     UnknownClock { run: RunId, track: TrackId },
     /// The run is kept, and why: a current pointer, an input of a kept run, a hold or a writer here.
     Kept { run: RunId, why: crate::Kept },
-    /// The run is still written, here or by another process, or its files are not finished: a straighten reads a
-    /// finished run.
-    NotFinished { run: RunId },
+    /// A chain of the run ends past its last close, and no writer holds it: a writer stopped there. Recover it.
+    Unclosed { run: RunId },
     /// A chain of the run doesn't read whole: `path`, a piece file or a chain folder, is damaged, missing, unlinked
     /// or not finished. A straighten copies every item or none.
     NotWhole { run: RunId, path: std::path::PathBuf },
@@ -234,7 +233,7 @@ pub enum RunRefused {
     Live { run: RunId },
     /// More layers or tracks than the limits allow.
     TooMany,
-    /// A writer, in this process or another, still writes the run: only a run whose writer stopped is recovered.
+    /// A writer, in this process or another, holds the run now: it is not recovered, reopened or straightened.
     Writing { run: RunId },
     /// Recovering the run would drop bytes of the piece at `path` that a reader may take: past where the piece stops
     /// reading there is more than one block cut off by the end (damage with data after it). A salvage read takes them.

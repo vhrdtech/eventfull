@@ -141,7 +141,7 @@ pub(crate) fn copy_track(
         for i in batch.items {
             // the origin tracks keep references: an item still open has none
             let ItemName::Sealed(from) = i.name else {
-                return Err(StoreError::Runs(RunRefused::NotFinished { run: i.run() }));
+                return Err(StoreError::Runs(RunRefused::Writing { run: i.run() }));
             };
             h.push(Tick(i.start), Tick(i.end), i.flags, &i.payload)?;
             first_start.get_or_insert(i.start);

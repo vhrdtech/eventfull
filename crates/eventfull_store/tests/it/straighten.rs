@@ -103,7 +103,7 @@ fn a_run_being_written_or_a_backfill_run_is_refused() {
     let store = open(root.path(), 1);
     let w = begin(&store, &common::run_record(1), &[(0, 1), (10, 11), (20, 21), (30, 31), (40, 41), (50, 51), (5, 6)]);
     let main = w.id();
-    assert_eq!(refused(store.straighten(main).expect_err("live")), RunRefused::NotFinished { run: main });
+    assert_eq!(refused(store.straighten(main).expect_err("live")), RunRefused::Writing { run: main });
     let done = w.close(CloseAs::Closed).expect("close");
     let backfill = done.backfill.as_ref().expect("a backfill run").id;
     assert_eq!(

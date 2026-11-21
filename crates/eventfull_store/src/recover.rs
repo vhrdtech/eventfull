@@ -153,6 +153,19 @@ pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
     }
 }
 
+/// Whether a writer, in this process or another, holds the run in `dir` now: a probe of its writer lock, taken and let
+/// go at once when free. False for a run without a lock file: no writer started there since its last close.
+pub(crate) fn writer_holds(dir: &RunDir) -> Result<bool, StoreError> {
+    if !dir.path().join(WRITER_LOCK).exists() {
+        return Ok(false);
+    }
+    match writer_lock(dir) {
+        Ok(_free) => Ok(false),
+        Err(StoreError::Runs(RunRefused::Writing { .. })) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// Remove the writer lock of the run in `dir`, which ended: a recovery taking it after finds every chain ended.
 pub(crate) fn remove_writer_lock(dir: &RunDir) -> Result<(), StoreError> {
     let path = dir.path().join(WRITER_LOCK);
