@@ -199,6 +199,7 @@ fn show<P: PieceSources + Clone>(
             across_px: 52.0,
             channels: Channels::Overlay,
             unit: "s",
+            value: &Default::default(),
             cursor: None,
         };
         let (layout_ms, layout_max) = time(|| {

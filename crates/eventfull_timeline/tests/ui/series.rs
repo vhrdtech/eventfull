@@ -3,7 +3,8 @@
 //! Put each PNG beside the frame's: `frame4_series_h_*` ↔ `04-series-wide-*` (panels Zoomed out, Zoomed in, Change
 //! of rate and of scale, N channels B); the `_v_` ones are the same rows with time running down, as `v05-series-*`.
 //! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge;
-//! `frame4_cursor_*` the value at the cursor.
+//! `frame4_cursor_*` the value at the cursor; `autorange_*` an autoranging meter's range switch on a linear and a log
+//! axis (TL-45).
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
 use crate::cpu_harness;
@@ -12,12 +13,12 @@ use std::sync::OnceLock;
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
+use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::series::{Channels, RangeRule, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, RangeRule, SeriesRowInput, SeriesTrack, ValueAxisState, ValueScale};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 /// The header cell, along a horizontal row and above a vertical one.
@@ -68,6 +69,11 @@ fn grown_widened() -> &'static Track {
     RUN.get_or_init(|| grown(RangeRule::Widen))
 }
 
+fn autorange() -> &'static Track {
+    static RUN: OnceLock<Track> = OnceLock::new();
+    RUN.get_or_init(|| open(autorange_run(4).expect("the autoranging meter's run")))
+}
+
 fn non_finite() -> &'static Track {
     static RUN: OnceLock<Track> = OnceLock::new();
     RUN.get_or_init(|| open(non_finite_run().expect("a run with NaN and infinities")))
@@ -83,6 +89,8 @@ struct Panel {
     channels: Channels,
     /// The cursor, seconds from the run's start.
     cursor_s: Option<f64>,
+    /// How the value axis spaces values.
+    scale: ValueScale,
 }
 
 const PANELS: [Panel; 4] = [
@@ -94,6 +102,7 @@ const PANELS: [Panel; 4] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Zoomed in: samples",
@@ -103,6 +112,7 @@ const PANELS: [Panel; 4] = [
         window_s: (14.4512, 0.003),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Change of scale",
@@ -112,6 +122,7 @@ const PANELS: [Panel; 4] = [
         window_s: (0.0, 0.09),
         channels: Channels::Auto,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "N channels: one lane per channel",
@@ -121,6 +132,7 @@ const PANELS: [Panel; 4] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
 ];
 
@@ -134,6 +146,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Zoomed in: the line breaks at NaN",
@@ -143,6 +156,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (4.99, 0.02),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Growing past its range, fixed: clipped and marked",
@@ -152,6 +166,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Growing past its range, widen: marked where it widened",
@@ -161,6 +176,7 @@ const OFF_RANGE_PANELS: [Panel; 4] = [
         window_s: (0.0, 20.0),
         channels: Channels::Overlay,
         cursor_s: None,
+        scale: ValueScale::Linear,
     },
 ];
 
@@ -174,6 +190,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (14.4512, 0.003),
         channels: Channels::Overlay,
         cursor_s: Some(14.452_51),
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "Zoomed out, a lane each: the sample under the cursor",
@@ -183,6 +200,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (0.0, FRAME4_SPAN_S),
         channels: Channels::Auto,
         cursor_s: Some(3.0),
+        scale: ValueScale::Linear,
     },
     Panel {
         caption: "On NaN",
@@ -192,6 +210,42 @@ const CURSOR_PANELS: [Panel; 3] = [
         window_s: (14.0, 3.0),
         channels: Channels::Overlay,
         cursor_s: Some(15.5),
+        scale: ValueScale::Linear,
+    },
+];
+
+/// TL-45: an autoranging meter's switch from milliamperes to microamperes and back, on one axis: linear, where asleep
+/// is the flat line near zero it is, and log, where its swing shows; then log zoomed in on the first switch.
+const AUTORANGE_PANELS: [Panel; 3] = [
+    Panel {
+        caption: "Autoranging meter, linear: asleep is near zero",
+        track: autorange,
+        name: "supply.current",
+        unit: "A",
+        window_s: (0.0, 20.0),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Linear,
+    },
+    Panel {
+        caption: "Autoranging meter, log: asleep a few decades down",
+        track: autorange,
+        name: "supply.current",
+        unit: "A",
+        window_s: (0.0, 20.0),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Log,
+    },
+    Panel {
+        caption: "Log, zoomed in on the switch to microamperes",
+        track: autorange,
+        name: "supply.current",
+        unit: "A",
+        window_s: (7.97, 0.06),
+        channels: Channels::Overlay,
+        cursor_s: None,
+        scale: ValueScale::Log,
     },
 ];
 
@@ -250,6 +304,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         across_px: f64::from(row_px),
         channels: panel.channels,
         unit: panel.unit,
+        value: &ValueAxisState { scale: panel.scale, fitted: None },
         cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
     };
     let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
@@ -352,4 +407,14 @@ fn frame4_cursor_h_light_2x() {
 #[test]
 fn frame4_series_v_dark_2x() {
     snapshot_at(2.0, &Theme::DARK, Orientation::Vertical, "frame4_series_v_dark_2x", &PANELS);
+}
+
+#[test]
+fn autorange_h_light() {
+    snapshot(&Theme::LIGHT, Orientation::Horizontal, "autorange_h_light", &AUTORANGE_PANELS);
+}
+
+#[test]
+fn autorange_v_dark() {
+    snapshot(&Theme::DARK, Orientation::Vertical, "autorange_v_dark", &AUTORANGE_PANELS);
 }

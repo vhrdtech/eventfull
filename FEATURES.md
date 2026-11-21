@@ -1063,7 +1063,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   CORE-50. *expected*
   Series rows (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
   min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
-  cut; a rescale gets a pill and its own round range. Reads are bounded by `NODES_PER_PX_MAX` and
+  cut. Reads are bounded by `NODES_PER_PX_MAX` and
   `RAW_SAMPLES_PER_PX_MAX`. Columns lie on one grid from sample 0, a power of two wide, half a point to a point
   (`column_width`): the store's (`ChainReader::series_columns`) zoomed out, the same folded from samples below the
   coarsest summary node, so a pan never changes a column and a coarser column is the finer ones under it. NaN and infinite samples stay out of envelopes, lines and ranges: they are counted and marked at the
@@ -1071,7 +1071,16 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get
   a lane each (S5). The value at the cursor is the sample on its tick, or the two it lies between, marked, written
   exactly (`CursorValue`). `eventfull_timeline::series` paints it in both orientations; the gallery's Series row
-  page shows frame 4 live. Hover, the header axis as a control and the other rules are not done.
+  page shows frame 4 live. The value axis is one per row over every stretch, never flattened per scale: linear or log
+  (`ValueScale`, saved in `RowDef::values`; rows sharing a scale share a `ValueAxisState`). Log is symmetric about zero,
+  linear within its floor, so zero and negative values stay on the axis: the floor is the decade under the smallest
+  magnitude away from zero of any scale's data, 1 to `LOG_DECADES_MAX` (6) decades under the top; ticks are decades with
+  SI prefixes, every second, fifth or tenth labelled when crowded. A change of the track's scale (an autoranging meter
+  going from mA to µA, with or without a restart) is a dashed mark saying what a count is worth before and after
+  (`SeriesRow::rescales`). The row's head is the axis' control (`value_axis_control`): double-click fits the range to
+  the window's data on either scale, right-click opens linear, log, fit and whole track, L toggles linear and log
+  (`tests/it/series.rs` in the gallery, `autorange_*` snapshots). Hover readout, drag and wheel on the axis, units on
+  right-click and the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
   equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to

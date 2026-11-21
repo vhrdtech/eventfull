@@ -4,12 +4,13 @@
 //! line through each sample, with a dot once samples are [DOTS_FROM_PX] apart.
 //!
 //! A track is opened once ([SeriesTrack::open]): its stretches between restarts and rescales, its summary levels,
-//! and a round value range per scale from its top summaries. Each frame, the window becomes a range of samples per
-//! stretch, each stretch on its own grid and period. Zoomed out, the row reads the summary level whose nodes hold at
-//! most a point's samples (`series_summaries`) and folds the nodes into columns a point wide; parts no node covers
-//! are read raw. Zoomed in, it reads the samples. A gap never draws as data: a restart cuts every line and band and
-//! is marked as a [Cut]; where the track's scale changes, each stretch gets a [Pill] naming it, and its values are
-//! drawn on its own range.
+//! and its value axes, linear and log, around the data of every scale from its top summaries. Each frame, the window
+//! becomes a range of samples per stretch, each stretch on its own grid and period. Zoomed out, the row reads the
+//! summary level whose nodes hold at most a point's samples (`series_summaries`) and folds the nodes into columns a
+//! point wide; parts no node covers are read raw. Zoomed in, it reads the samples. A gap never draws as data: a
+//! restart cuts every line and band and is marked as a [Cut]. Every stretch is drawn on the row's one axis, linear or
+//! log ([ValueScale]): a change of the track's scale (an autoranging meter switching from milliamperes to
+//! microamperes) shows as the change it is, and is marked where it happens ([SeriesRow::rescales]).
 //!
 //! What a frame reads is bounded by the row's length: at most [NODES_PER_PX_MAX] nodes and [RAW_SAMPLES_PER_PX_MAX]
 //! raw samples per point, and [STRETCHES_PER_PX_MAX] stretches; past a bound the row says where it stopped
@@ -30,17 +31,18 @@ use std::ops::Range;
 use eventfull_core::TrackId;
 use eventfull_store::{Answered, ChainReader, PieceSources, StoreError};
 use eventfull_time::{Clock, Rounding, Tick};
-use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
-use crate::ruler::fmt_hz;
 
 pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
-pub use scale::{ROUND_SLACK, ROUND_TENTHS, Round, ValueMap, ValueRange, round_up};
+pub use scale::{
+    Extents, LOG_DECADES_MAX, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up,
+    worth_text,
+};
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
@@ -136,7 +138,10 @@ pub struct SeriesTrack {
     element: Element,
     channels: usize,
     levels: Vec<(u8, u64)>,
-    ranges: Vec<(Magnitude, ValueRange)>,
+    /// The data's extent per scale, of the samples before [Self::seen].
+    extents: Extents,
+    /// The axes drawn, linear then log.
+    axes: [ValueAxis; 2],
     rule: RangeRule,
     /// Samples before this one are in [Self::ranges].
     seen: u64,
@@ -144,8 +149,8 @@ pub struct SeriesTrack {
 }
 
 impl SeriesTrack {
-    /// Opens series track `track` of `chain`: its stretches, levels, and a value range per scale from its top
-    /// summary level, or the element's whole range where it keeps no summaries; the range follows new samples by
+    /// Opens series track `track` of `chain`: its stretches, levels, and its axes around the data of every scale from
+    /// its top summary level, or the element's whole range where it keeps no summaries; the axes follow new samples by
     /// [RangeRule::default].
     pub fn open<P: PieceSources>(chain: &ChainReader<P>, track: TrackId) -> Result<Self, SeriesRowError> {
         Self::open_with(chain, track, RangeRule::default())
@@ -169,21 +174,15 @@ impl SeriesTrack {
         let (timeline, _) = chain.series_timeline(track)?;
         let mut levels = chain.series_levels(track)?;
         levels.sort_unstable();
-        let mut extents: Vec<(Magnitude, f64, f64)> = Vec::new();
+        let mut extents = Extents::default();
         for st in timeline.stretches() {
             let (lo, hi) = match levels.len().checked_sub(1) {
                 Some(top) => stretch_extent(chain, (track, element), st, st.first_item..st.end_item, (&levels, top))?,
                 None => element_extent(element, st.grid.scale.to_f64()),
             };
-            match extents.iter_mut().find(|(m, ..)| *m == st.grid.scale) {
-                Some(e) => {
-                    e.1 = e.1.min(lo);
-                    e.2 = e.2.max(hi);
-                }
-                None => extents.push((st.grid.scale, lo, hi)),
-            }
+            extents.add(st.grid.scale, lo, hi);
         }
-        let ranges = extents.into_iter().map(|(m, lo, hi)| (m, ValueRange::around(lo, hi))).collect();
+        let axes = [extents.axis(ValueScale::Linear), extents.axis(ValueScale::Log)];
         let seen = timeline.stretches().last().map_or(0, |s| s.end_item);
         Ok(Self {
             track,
@@ -191,7 +190,8 @@ impl SeriesTrack {
             element,
             channels,
             levels,
-            ranges,
+            extents,
+            axes,
             rule,
             seen,
             widened: Vec::new(),
@@ -213,9 +213,31 @@ impl SeriesTrack {
         &self.timeline
     }
 
-    /// The value range drawn for samples at `scale`.
-    pub fn range_of(&self, scale: Magnitude) -> ValueRange {
-        self.ranges.iter().find(|(m, _)| *m == scale).map_or(ValueRange::UNIT, |(_, r)| *r)
+    /// The axis its rows draw on, spaced by `scale`, around every scale's data.
+    pub fn axis(&self, scale: ValueScale) -> ValueAxis {
+        *self.axis_ref(scale)
+    }
+
+    /// The axis spaced by `scale`, to change.
+    fn axis_mut(&mut self, scale: ValueScale) -> &mut ValueAxis {
+        let [linear, log] = &mut self.axes;
+        match scale {
+            ValueScale::Linear | ValueScale::Unknown(_) => linear,
+            ValueScale::Log => log,
+        }
+    }
+
+    fn axis_ref(&self, scale: ValueScale) -> &ValueAxis {
+        let [linear, log] = &self.axes;
+        match scale {
+            ValueScale::Linear | ValueScale::Unknown(_) => linear,
+            ValueScale::Log => log,
+        }
+    }
+
+    /// The data's extent per scale.
+    pub fn extents(&self) -> &Extents {
+        &self.extents
     }
 
     /// The samples from the last at or before tick `lo` to the first after tick `hi`, over every stretch between: what
@@ -311,8 +333,10 @@ pub struct SeriesRowInput<'a> {
     pub across_px: f64,
     /// How channels are drawn.
     pub channels: Channels,
-    /// The values' unit, for the value ticks and pills: "A", or empty.
+    /// The values' unit, for the value ticks and marks: "A", or empty.
     pub unit: &'a str,
+    /// The value axis: its scale, and a range fitted to a window ([ValueAxisState]).
+    pub value: &'a ValueAxisState,
     /// The cursor, whose value the row gives when it lies on the axis.
     pub cursor: Option<Tick>,
 }
@@ -451,12 +475,13 @@ pub fn edge_texts(off: Off, count: Option<u64>) -> Vec<String> {
     }
 }
 
-/// Where a growing track's range widened: at its first sample past the range before.
+/// A mark across the row at one point along it: where a growing track's range widened, at its first sample past the
+/// range before, or where the track's scale changes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeMark {
     /// Along the axis.
     pub along: f64,
-    /// Its texts, longest first: "range ±1 V → ±3 V", "→ ±3 V".
+    /// Its texts, longest first, for a painter to draw the longest that fits: "range ±1 V → ±3 V", "→ ±3 V".
     pub texts: Vec<String>,
 }
 
@@ -469,16 +494,49 @@ pub struct Cut {
     pub along1: f64,
 }
 
-/// A stretch named where the track's scale changes: "segment 2 · 48 kHz · ±0.3".
-#[derive(Debug, Clone, PartialEq)]
-pub struct Pill {
-    /// Where it starts along the axis: its stretch's start, or the row's.
-    pub along: f64,
-    /// The stretch's number, from 1.
-    pub segment: usize,
-    /// Its texts, longest first, for a painter to draw the longest that fits: number, rate and value range, the rate
-    /// with "~" where not exact; then shorter, down to the number alone.
-    pub texts: Vec<String>,
+/// A row's value axis as a person set it from its head: how values are spaced, and the data its range was fitted to.
+///
+/// Rows that share a scale share one state. Fitting keeps the data, not a range, so the toggle between linear and
+/// log keeps the fit.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ValueAxisState {
+    /// How values are spaced.
+    pub scale: ValueScale,
+    /// The data in the window the range was last fitted to (autoscale); None follows the whole track.
+    pub fitted: Option<Extents>,
+}
+
+impl ValueAxisState {
+    /// The axis a row of `track` draws on.
+    pub fn axis(&self, track: &SeriesTrack) -> ValueAxis {
+        match &self.fitted {
+            Some(e) if e.whole().is_some() => e.axis(self.scale),
+            _ => track.axis(self.scale),
+        }
+    }
+
+    /// Switches between linear and log.
+    pub fn toggle(&mut self) {
+        self.scale = self.scale.toggled();
+    }
+
+    /// Fits the range to the data `row` drew: its window. A window without data follows the whole track again.
+    pub fn autoscale(&mut self, row: &SeriesRow) {
+        self.fitted = row.seen.whole().is_some().then(|| row.seen.clone());
+    }
+
+    /// Follows the whole track's data again.
+    pub fn whole_track(&mut self) {
+        self.fitted = None;
+    }
+
+    /// The state in words: "linear", "log · fitted".
+    pub fn text(&self) -> String {
+        match self.fitted {
+            Some(_) => format!("{} \u{b7} fitted", self.scale.name()),
+            None => self.scale.name().to_owned(),
+        }
+    }
 }
 
 /// A series row laid out.
@@ -497,14 +555,18 @@ pub struct SeriesRow {
     /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line, and
     /// values past the lane's range, drawn clipped.
     pub marks: Vec<EdgeMark>,
-    /// Where a growing track's range widened ([RangeRule::Widen]).
+    /// Where a growing track's range widened ([RangeRule::Widen]), on the axis drawn when it follows the whole track.
     pub widenings: Vec<RangeMark>,
+    /// Where the track's scale changes, with or without a restart: what one stored number is worth before and after.
+    pub rescales: Vec<RangeMark>,
+    /// The axis every lane draws on.
+    pub axis: Option<ValueAxis>,
+    /// The data drawn, per scale: what autoscale fits to ([ValueAxisState::autoscale]).
+    pub seen: Extents,
     /// The value at the cursor, when the cursor lies on the axis.
     pub cursor: Option<CursorValue>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
-    /// Stretches named.
-    pub pills: Vec<Pill>,
     /// Samples per point of true time.
     pub samples_per_px: f64,
     /// The summary level read; None when samples were read.
@@ -554,8 +616,12 @@ fn lanes(across_px: f64, channels: usize, each: bool) -> Vec<Lane> {
         .collect()
 }
 
-/// The value ticks of `map`: its upper bound with `unit`, zero inside it, its lower bound.
-fn ticks(map: &ValueMap, unit: &str) -> Vec<ValueTick> {
+/// The value ticks of `map`: on a linear axis its upper bound with `unit`, zero inside it, its lower bound; on a log
+/// axis [log_ticks], labels `gap_px` apart at least.
+fn ticks(map: &ValueMap, unit: &str, gap_px: f64) -> Vec<ValueTick> {
+    if let Some(floor) = map.axis().log_floor {
+        return log_ticks(map, (floor, gap_px), unit);
+    }
     let r = map.range();
     let mut out = vec![ValueTick {
         across: map.across(r.hi.value()),
@@ -568,6 +634,45 @@ fn ticks(map: &ValueMap, unit: &str) -> Vec<ValueTick> {
     out
 }
 
+/// Room between labelled decades of a log axis, in points: decades closer than this are ticked, every few labelled.
+pub const LOG_LABEL_GAP_PX: f64 = 18.0;
+/// ... in a vertical row, where the labels lie side by side across the lane.
+pub const LOG_LABEL_GAP_V_PX: f64 = 48.0;
+
+/// The ticks of a log axis with its floor at `10^floor`: zero where the range holds it, and each decade of either sign
+/// from the floor out to the bounds, its text with a prefixed `unit` ("10 mA"). Where decades lie closer than
+/// `gap_px` ([LOG_LABEL_GAP_PX]), every second, fifth or tenth is labelled, counted from the floor; the others are ticks
+/// without text.
+fn log_ticks(map: &ValueMap, (floor, gap_px): (i32, f64), unit: &str) -> Vec<ValueTick> {
+    let (lo, hi) = map.bounds();
+    let decade =
+        (map.across(Round { mantissa: 1, exp10: floor + 1 }.value()) - map.across(Round { mantissa: 1, exp10: floor }.value())).abs();
+    let every = [1, 2, 5, 10].into_iter().find(|k| f64::from(*k) * decade >= gap_px).unwrap_or(10);
+    let inside = |v: f64| v >= lo - lo.abs() * ROUND_SLACK && v <= hi + hi.abs() * ROUND_SLACK;
+    let top = map.range().lo.exp10.max(map.range().hi.exp10);
+    let mut out = Vec::new();
+    if inside(0.0) {
+        out.push(ValueTick { across: map.across(0.0), text: "0".into() });
+    }
+    for e in floor..=top {
+        let labelled = (e - floor) % every == 0;
+        for sign in [1, -1] {
+            let r = Round { mantissa: sign, exp10: e };
+            let v = r.value();
+            if inside(v) {
+                let t = decade_text(e, unit);
+                let text = match (labelled, sign) {
+                    (false, _) => String::new(),
+                    (true, 1) => t,
+                    (true, _) => format!("{}{t}", crate::ruler::MINUS),
+                };
+                out.push(ValueTick { across: map.across(v), text });
+            }
+        }
+    }
+    out
+}
+
 /// A bound from the row's length: `per_px` of a thing per point.
 fn budget(len_px: f64, per_px: f64) -> usize {
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a bound from a drawn length")]
@@ -575,12 +680,12 @@ fn budget(len_px: f64, per_px: f64) -> usize {
     n
 }
 
-/// A mark where `track`'s value range widened, at each widening inside the row's length `len`.
-fn widenings(track: &SeriesTrack, along: &impl Fn(i64) -> f64, len: f64, unit: &str) -> Vec<RangeMark> {
+/// A mark where `track`'s axis spaced by `scale` widened, at each widening inside the row's length `len`.
+fn widenings(track: &SeriesTrack, scale: ValueScale, along: &impl Fn(i64) -> f64, len: f64, unit: &str) -> Vec<RangeMark> {
     let stretches = track.timeline.stretches();
     let period = track.timeline.period();
     let mut out = Vec::new();
-    for w in &track.widened {
+    for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
         let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
             continue;
         };
@@ -627,20 +732,23 @@ pub fn layout<P: PieceSources>(
     let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
     let stretches = track.timeline.stretches();
     let (visible, cut_at) = read::visible(stretches, period, lo.0, hi.0, budget(axis.len_px(), STRETCHES_PER_PX_MAX));
-    let range_at_start = visible
-        .first()
-        .and_then(|v| stretches.get(v.stretch))
-        .or(stretches.first())
-        .map_or(ValueRange::UNIT, |s| track.range_of(s.grid.scale));
-    let ticks_min = match input.orientation {
-        Orientation::Horizontal => LANE_TICKS_MIN_PX,
-        Orientation::Vertical => LANE_TICKS_MIN_V_PX,
+    let value_axis = input.value.axis(track);
+    row.axis = Some(value_axis);
+    let maps: Vec<ValueMap> = row
+        .lanes
+        .iter()
+        .map(|l| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation))
+        .collect();
+    let (ticks_min, log_gap) = match input.orientation {
+        Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
+        Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
     };
-    for l in &mut row.lanes {
+    for (l, map) in row.lanes.iter_mut().zip(&maps) {
         if l.across1 - l.across0 >= ticks_min {
-            l.ticks = ticks(&ValueMap::new(range_at_start, (l.across0, l.across1), VALUE_PAD_PX, input.orientation), input.unit);
+            l.ticks = ticks(map, input.unit, log_gap);
         }
     }
+    let edges = lane_edges(&row.lanes, &maps);
     let envelope = row.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     row.dots = !envelope && 1.0 / row.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(row.samples_per_px);
@@ -659,16 +767,17 @@ pub fn layout<P: PieceSources>(
     let lane_of = |c: usize| if each { c } else { 0 };
     for v in &visible {
         let Some(s) = stretches.get(v.stretch) else { continue };
-        let maps: Vec<ValueMap> = row
-            .lanes
-            .iter()
-            .map(|l| ValueMap::new(track.range_of(s.grid.scale), (l.across0, l.across1), VALUE_PAD_PX, input.orientation))
-            .collect();
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
-        let edges = lane_edges(&row.lanes, &maps);
         if envelope {
-            let Folded { runs, marks, answered, width } =
-                fold_stretch(chain, track, (s, v.range.clone(), width), level, &at, axis.len_px(), &mut reads)?;
+            let Folded { runs, marks, answered, width } = fold_stretch(
+                chain,
+                track,
+                (s, v.range.clone(), width),
+                (level, value_axis.fit_bounds()),
+                &at,
+                axis.len_px(),
+                &mut reads,
+            )?;
             // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
             if row.answered.is_none() {
                 row.answered = Some(answered);
@@ -678,6 +787,9 @@ pub fn layout<P: PieceSources>(
             for (c, runs) in runs.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
                 let lane = lane_of(c);
+                for col in runs.iter().flatten() {
+                    row.seen.add(s.grid.scale, col.min, col.max);
+                }
                 row.envelopes.extend(
                     runs.into_iter()
                         .filter(|r| !r.is_empty())
@@ -688,12 +800,14 @@ pub fn layout<P: PieceSources>(
             let r = reads.clip_raw(v.range.clone(), &at);
             let runs = read::samples(chain, track.track, track.element, r)?;
             reads.took_raw(runs.iter().map(|(_, v)| v.len() / track.channels.max(1)).sum());
-            let range = track.range_of(s.grid.scale);
-            let (traces, marks) = read::points(&runs, track.channels, (s.grid.scale.to_f64(), range.fit_bounds()), &at, axis.len_px());
+            let (traces, marks) = read::points(&runs, track.channels, (s.grid.scale.to_f64(), value_axis.fit_bounds()), &at, axis.len_px());
             row.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
             for (c, traces) in traces.into_iter().enumerate() {
                 let Some(map) = maps.get(lane_of(c)).copied() else { continue };
                 let lane = lane_of(c);
+                for p in traces.iter().flatten().filter(|p| (0.0..=axis.len_px()).contains(&p.along)) {
+                    row.seen.add(s.grid.scale, p.value, p.value);
+                }
                 row.traces.extend(traces.into_iter().map(|points| Trace { channel: c, lane, map, points }));
             }
         }
@@ -702,21 +816,10 @@ pub fn layout<P: PieceSources>(
     row.samples_read = reads.samples;
     let stop = reads.stop;
     row.cuts = cuts(&track.timeline, &along, axis.len_px(), visible.first().map(|v| v.stretch));
-    row.widenings = widenings(track, &along, axis.len_px(), input.unit);
-    if track.ranges.len() > 1 {
-        let (tn, td) = input.clock.ticks_per_second().parts();
-        let rate = fmt_hz(i128::from(p_num) * i128::from(td), i128::from(p_den) * i128::from(tn));
-        for v in &visible {
-            let Some(s) = stretches.get(v.stretch) else { continue };
-            let a = read::tick(s, period, s.first_item).map_or(0.0, |t| along(t).max(0.0));
-            let range = track.range_of(s.grid.scale).text(input.unit);
-            row.pills.push(Pill {
-                along: a,
-                segment: v.stretch + 1,
-                texts: pill_texts(v.stretch + 1, &rate, &range),
-            });
-        }
+    if input.value.fitted.is_none() {
+        row.widenings = widenings(track, input.value.scale, &along, axis.len_px(), input.unit);
     }
+    row.rescales = rescales(&track.timeline, &along, axis.len_px(), input.unit);
     row.truncated_at = stop;
     if let Some(t) = input.cursor {
         let a = along(t.0);
@@ -838,12 +941,12 @@ pub fn column_width(samples_per_px: f64) -> NonZeroU64 {
 
 /// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
 /// ([read::Grid]), read whole: from summary level `track.levels[at]` down, or raw where no level is given, within
-/// what `reads` has left. A node falls in the column of its middle sample.
+/// what `reads` has left. A node falls in the column of its middle sample; values outside `fit` are marked.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
-    level: Option<usize>,
+    (level, fit): (Option<usize>, (f64, f64)),
     at: &dyn Fn(u64) -> Option<(f64, i64)>,
     len_px: f64,
     reads: &mut Reads,
@@ -851,7 +954,6 @@ fn fold_stretch<P: PieceSources>(
     let channels = track.channels.max(1);
     let mut grid = read::Grid { width };
     let along = |i: u64| at(i).map(|(a, _)| a);
-    let values = track.range_of(s.grid.scale);
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
     let mut pieces = read::Pieces::default();
@@ -881,7 +983,7 @@ fn fold_stretch<P: PieceSources>(
         }
         None => pieces.raw_range(range),
     }
-    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, values.fit_bounds());
+    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, fit);
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
@@ -922,14 +1024,35 @@ fn fold_stretch<P: PieceSources>(
     })
 }
 
-/// A pill's texts for stretch `n` at `rate` over `range`, longest first.
-fn pill_texts(n: usize, rate: &str, range: &str) -> Vec<String> {
-    vec![
-        format!("segment {n} \u{b7} {rate} \u{b7} {range}"),
-        format!("seg {n} \u{b7} {rate} \u{b7} {range}"),
-        format!("seg {n} \u{b7} {range}"),
-        format!("{n}"),
-    ]
+/// A mark where `timeline`'s scale changes inside a row `len_px` long, at the first sample of the new scale: what one
+/// stored number is worth before and after, with `unit`.
+fn rescales(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, unit: &str) -> Vec<RangeMark> {
+    let period = timeline.period();
+    let mut out = Vec::new();
+    for w in timeline.stretches().windows(2) {
+        let [b, a] = w else { continue };
+        if a.grid.scale == b.grid.scale {
+            continue;
+        }
+        let Some(at) = read::tick(a, period, a.first_item).map(along) else {
+            continue;
+        };
+        if at > len_px {
+            break;
+        }
+        if at >= 0.0 {
+            let (from, to) = (worth_text(b.grid.scale, unit), worth_text(a.grid.scale, unit));
+            out.push(RangeMark {
+                along: at,
+                texts: vec![
+                    format!("rescaled: {from} \u{2192} {to} a count"),
+                    format!("{from} \u{2192} {to}"),
+                    format!("\u{2192} {to}"),
+                ],
+            });
+        }
+    }
+    out
 }
 
 /// The restarts of `timeline` that touch a row `len_px` long, looked for from stretch `from` on, or all.

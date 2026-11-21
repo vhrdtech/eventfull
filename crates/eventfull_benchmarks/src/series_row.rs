@@ -79,6 +79,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     across_px: if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX },
                     channels,
                     unit: "A",
+                    value: &Default::default(),
                     cursor: None,
                 };
                 let row = layout(run.chain(), &track, &input)?;

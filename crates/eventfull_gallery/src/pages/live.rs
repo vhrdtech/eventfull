@@ -334,6 +334,7 @@ fn perf_lane(
             across_px: f64::from(across_px),
             channels: Channels::Overlay,
             unit,
+            value: &Default::default(),
             cursor,
         };
         let r = eventfull_view::series::layout(&perf.chain, track, &input).map_err(|e| e.to_string())?;

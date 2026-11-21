@@ -147,3 +147,47 @@ fn a_click_puts_the_cursor_and_its_value() {
         assert!(!status(&h, "out").contains(" · cursor "), "{o:?}: only the clicked panel");
     }
 }
+
+/// The autoranging meter's panel, scrolled to: its value axis drawn linear, toggled to log by L over the row's head,
+/// fitted to the window by a double-click, and back to linear and the whole track from the head's menu.
+#[test]
+fn the_value_axis_toggles_log_and_autoscales_from_the_head() {
+    for o in Orientation::ALL {
+        let mut h = page(o);
+        let over = on_panel(&h, "Zoomed out: envelope from summaries", o);
+        scroll_on(&mut h, over, o);
+        let axis = |h: &H| status(h, "autorange").split(" · ").nth(3).map(str::to_owned).expect("the axis");
+        assert_eq!(axis(&h), "0 to 0.02 A", "{o:?}");
+        let head = h.get_by_label("supply.current value axis").rect().center();
+        h.hover_at(head);
+        h.run();
+        h.key_press(egui::Key::L);
+        h.run_steps(3);
+        assert_eq!(axis(&h), "log 10 \u{b5}A to 100 mA", "{o:?}: L toggles log");
+        // a frame apart, and the harness' frames are 0.25 s each: a double-click may take a second here
+        h.ctx.options_mut(|opt| opt.input_options.max_double_click_delay = 1.0);
+        h.get_by_label("supply.current value axis").click();
+        h.step();
+        h.get_by_label("supply.current value axis").click();
+        h.run_steps(3);
+        let fitted = status(&h, "autorange");
+        assert!(
+            axis(&h).starts_with("log ") && axis(&h).ends_with(", fitted"),
+            "{o:?}: a double-click fits: {fitted}"
+        );
+        h.get_by_label("supply.current value axis").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Linear (L)").click();
+        h.run_steps(2);
+        assert!(
+            !axis(&h).starts_with("log ") && axis(&h).ends_with(", fitted"),
+            "{o:?}: linear, still fitted: {}",
+            axis(&h)
+        );
+        h.get_by_label("supply.current value axis").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Whole track").click();
+        h.run_steps(2);
+        assert_eq!(axis(&h), "0 to 0.02 A", "{o:?}: back on the whole track");
+    }
+}

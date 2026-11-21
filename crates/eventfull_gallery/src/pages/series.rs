@@ -1,18 +1,21 @@
 //! The series row page (E4, frame 4): the phase currents zoomed out and zoomed in, the microphone's change of scale
 //! after a restart, and the phase currents in lanes, each a compact ruler over a series row read from a real store
-//! run; then two panels past frame 4: samples that are not finite numbers, and a track that grew past its range.
+//! run; then panels past frame 4: samples that are not finite numbers, a track that grew past its range, and an
+//! autoranging current meter that switches from milliamperes to microamperes while its device sleeps.
 //! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and how a growing
-//! track's range follows its samples. Each panel pans and zooms alone; only the panels in view are laid out.
+//! track's range follows its samples. Each panel pans and zooms alone; only the panels in view are laid out. Each
+//! row's head is its value axis' control: double-click fits it to the window, right-click opens its menu, L toggles
+//! linear and log.
 
 use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_datagen::series::FRAME4_SPAN_S;
-use eventfull_samples::series::{SeriesRun, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
+use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, non_finite_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack, ValueAxisState};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
@@ -35,6 +38,7 @@ struct Samples {
     phase: Track,
     mic: Track,
     non_finite: Track,
+    autorange: Track,
     /// The growing track opened on its first half and refreshed on the whole run, by each rule.
     grown_widen: Track,
     grown_fixed: Track,
@@ -47,6 +51,7 @@ fn samples() -> &'static Result<Samples, String> {
         let phase = frame4_phase_run(SEED).map_err(|e| format!("frame 4's phase run: {e}"))?;
         let mic = frame4_mic_run().map_err(|e| format!("frame 4's microphone run: {e}"))?;
         let non_finite = non_finite_run().map_err(|e| format!("the run with NaN: {e}"))?;
+        let autorange = autorange_run(SEED).map_err(|e| format!("the autoranging meter's run: {e}"))?;
         let grown = |rule: RangeRule| -> Result<Track, String> {
             let [first, whole] = growing_runs().map_err(|e| format!("the growing runs: {e}"))?;
             let mut t = SeriesTrack::open_with(first.chain(), first.track(), rule).map_err(|e| e.to_string())?;
@@ -57,6 +62,7 @@ fn samples() -> &'static Result<Samples, String> {
             phase: open(phase)?,
             mic: open(mic)?,
             non_finite: open(non_finite)?,
+            autorange: open(autorange)?,
             grown_widen: grown(RangeRule::Widen)?,
             grown_fixed: grown(RangeRule::Fixed)?,
         })
@@ -70,6 +76,7 @@ enum Data {
     Mic,
     NonFinite,
     Grown,
+    Autorange,
 }
 
 impl Data {
@@ -79,6 +86,7 @@ impl Data {
             (Self::Phase, _) => &s.phase,
             (Self::Mic, _) => &s.mic,
             (Self::NonFinite, _) => &s.non_finite,
+            (Self::Autorange, _) => &s.autorange,
             (Self::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
             (Self::Grown, RangeRule::Fixed) => &s.grown_fixed,
         }
@@ -90,6 +98,7 @@ impl Data {
             Self::Phase => ("phase.current", "A"),
             Self::Mic => ("mic.level", ""),
             Self::NonFinite | Self::Grown => ("v", "V"),
+            Self::Autorange => ("supply.current", "A"),
         }
     }
 }
@@ -97,8 +106,8 @@ impl Data {
 /// A panel of frame 4: its name, caption, run, window start and span in seconds, and channels as the frame draws them.
 type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
-/// Frame 4's panels, then two past it.
-const PANELS: [PanelDef; 6] = [
+/// Frame 4's panels, then three past it.
+const PANELS: [PanelDef; 7] = [
     ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
@@ -111,6 +120,13 @@ const PANELS: [PanelDef; 6] = [
         Channels::Overlay,
     ),
     ("grown", "Grown past its range: the range rule decides", Data::Grown, (0.0, 20.0), Channels::Overlay),
+    (
+        "autorange",
+        "Autoranging meter: mA awake, µA asleep, one axis (L in the head: linear or log)",
+        Data::Autorange,
+        (0.0, 20.0),
+        Channels::Overlay,
+    ),
 ];
 
 /// The page's range switch: how the growing track's range follows samples past it.
@@ -147,6 +163,8 @@ struct Panel {
     data: Data,
     channels: Channels,
     view: Result<ViewState, WindowError>,
+    /// Its value axis, as set from the row's head.
+    value: ValueAxisState,
     /// The last frame's row; none when it was not laid out.
     row: Option<Result<SeriesRow, String>>,
 }
@@ -174,7 +192,12 @@ impl Panel {
                 let stop = r.truncated_at.map_or_else(String::new, |a| format!(" · stopped at {a:.0} pt"));
                 let marks = marks(r);
                 let cursor = r.cursor.as_ref().map_or_else(String::new, |c| format!(" · cursor {}", c.texts.join(" | ")));
-                format!("{lanes} · {level} · {} nodes · {} samples read{marks}{cursor}{stop}", r.nodes_read, r.samples_read)
+                let fitted = if self.value.fitted.is_some() { ", fitted" } else { "" };
+                let axis = format!("{}{fitted}", r.axis.map_or_else(String::new, |a| a.text(self.data.name_unit().1)));
+                format!(
+                    "{lanes} · {axis} · {level} · {} nodes · {} samples read{marks}{cursor}{stop}",
+                    r.nodes_read, r.samples_read
+                )
             }
         };
         format!("{} · {window} · {row}", self.name)
@@ -224,7 +247,15 @@ impl SeriesPage {
                     let clock = data.track(s, RangeRule::default()).0.clock();
                     let view =
                         Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
-                    Panel { name, caption, data, channels, view, row: None }
+                    Panel {
+                        name,
+                        caption,
+                        data,
+                        channels,
+                        view,
+                        value: ValueAxisState::default(),
+                        row: None,
+                    }
                 })
                 .collect()
         });
@@ -348,12 +379,17 @@ fn show_panel(
         across_px: f64::from(bands.row_px),
         channels,
         unit,
+        value: &panel.value,
         cursor: view.cursor(),
     };
     let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
     if let Ok(r) = &row {
         series::paint_value_axis(painter, band.head, o, theme, r);
         series::paint(painter, band.body, o, theme, r);
+        let id = ui.id().with(("value-axis", panel.name));
+        if series::value_axis_control(ui, (band.head, id, name), &mut panel.value, r).0.is_some() {
+            ui.ctx().request_repaint();
+        }
     }
     panel.row = Some(row);
     Ok(())

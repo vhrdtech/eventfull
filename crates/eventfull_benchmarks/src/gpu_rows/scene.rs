@@ -135,6 +135,7 @@ fn series_rows() -> Res<Vec<SeriesRow>> {
             across_px: f64::from(SERIES_ACROSS_PX),
             channels,
             unit: "A",
+            value: &Default::default(),
             cursor: None,
         };
         let row = eventfull_view::series::layout(run.chain(), &track, &input)?;

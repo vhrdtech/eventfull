@@ -60,6 +60,7 @@ fn rows(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         across_px: f64::from(ROW_PX),
         channels: Channels::Overlay,
         unit: "",
+        value: &Default::default(),
         cursor: None,
     };
     let se = eventfull_view::series::layout(&r, &track, &input).expect("a series row");

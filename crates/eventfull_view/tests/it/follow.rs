@@ -2,7 +2,7 @@
 //! new samples at a cost that doesn't grow with the run.
 
 use eventfull_samples::series::LiveSeries;
-use eventfull_view::series::SeriesTrack;
+use eventfull_view::series::{SeriesTrack, ValueScale};
 
 /// The median over 14 seconds of the allocations a track's refresh makes and the bytes it reads, after its reader's
 /// refresh, on a run of `seconds` seconds; each time the track equals one opened on the reader then.
@@ -23,7 +23,9 @@ fn follow_work(seconds: u64) -> (u64, u64) {
         steps.push((crate::alloc::count() - allocs, r.sources().bytes_read() - read));
         let opened = SeriesTrack::open(&r, t).expect("a track");
         assert_eq!(opened.timeline().stretches(), track.timeline().stretches());
-        assert_eq!(opened.range_of(exact_units::Magnitude::ONE), track.range_of(exact_units::Magnitude::ONE));
+        for scale in [ValueScale::Linear, ValueScale::Log] {
+            assert_eq!(opened.axis(scale), track.axis(scale), "{scale:?}");
+        }
     }
     let median = |mut v: Vec<u64>| {
         v.sort_unstable();

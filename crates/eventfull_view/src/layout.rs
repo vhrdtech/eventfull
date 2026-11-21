@@ -8,7 +8,7 @@ use eventfull_time::{ClockKey, Tick};
 use crate::events::{CountScale, GroupGlyph};
 use crate::overlay::OverlaySettings;
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, RangeRule};
+use crate::series::{Channels, RangeRule, ValueScale};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -78,6 +78,8 @@ pub struct RowDef {
     pub range: RangeRule,
     /// The count an event row's group draws at full height (S31).
     pub scale: CountScale,
+    /// How a series row spaces its values: linear or log (TL-45).
+    pub values: ValueScale,
 }
 
 /// A group a person made: a name and its members.
@@ -124,6 +126,7 @@ impl RowDef {
             channels: Channels::Auto,
             glyph: GroupGlyph::Histogram,
             range: RangeRule::Widen,
+            values: ValueScale::Linear,
             scale: CountScale::To1M,
         }
     }

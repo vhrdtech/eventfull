@@ -2,14 +2,21 @@
 //!
 //! The layout answers along the axis and across the row; `Frame` turns both into screen points by [Orientation]. An
 //! envelope is a band of min-max columns a point wide with its mean as a line; zoomed in, a line through the samples
-//! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; a
-//! rescaled stretch is named by a pill, and so is a growing track's range where it widened. Each lane clips what it
-//! draws; samples it cannot draw (NaN, infinities, values past its range) are a bar inside its edge with their count. The value axis is painted in the row's head ([paint_value_axis]).
+//! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; where
+//! the track's scale changes, and where a growing track's range widened, a dashed line crosses the row with a pill
+//! saying what changed. Each lane clips what it draws; samples it cannot draw (NaN, infinities, values past its range)
+//! are a bar inside its edge with their count. The value axis is painted in the row's head ([paint_value_axis]) and
+//! is its control there ([value_axis_control]): linear or log, fitted to the window or to the whole track.
 
 use egui::emath::GuiRounding as _;
-use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, Id, Key, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
+};
 use eventfull_view::Orientation;
-use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Envelope, Off, SeriesRow, Trace, ValueMap};
+use eventfull_view::series::{
+    CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesRow, Trace, ValueAxisState, ValueMap, ValueScale,
+};
 
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Theme};
@@ -102,9 +109,9 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
     }
 }
 
-/// The texts over the row: lane names, value pills and widenings, each reaching to the next along the axis.
+/// The texts over the row: lane names, and the marks where the scale changed and where the range widened, each pill
+/// reaching to the next along the axis.
 fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow) {
-    let thick = f.thick();
     for l in &row.lanes {
         if let Some(name) = &l.name {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
@@ -115,21 +122,21 @@ fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow) {
             painter.text(at, align, name, theme.tick_font(), theme.colors.ink3);
         }
     }
-    for (i, p) in row.pills.iter().enumerate() {
+    marks(painter, f, theme, &row.rescales, theme.colors.ink3);
+    marks(painter, f, theme, &row.widenings, theme.colors.warn);
+}
+
+/// Marks across the row in `colour`, each with the longest of its texts that fits before the next along the axis.
+fn marks(painter: &Painter, f: &Frame, theme: &Theme, marks: &[RangeMark], colour: Color32) {
+    let thick = f.thick();
+    for (i, m) in marks.iter().enumerate() {
+        dashed(painter, theme, f.sharp(m.along, 0.0), f.sharp(m.along, thick), colour);
         // along the axis a pill reaches to the next one; across, the row's thickness
         let room = match f.o {
-            Orientation::Horizontal => (row.pills.get(i + 1).map_or(f.len(), |q| q.along) - p.along) as f32,
+            Orientation::Horizontal => (marks.get(i + 1).map_or(f.len(), |q| q.along) - m.along) as f32,
             Orientation::Vertical => thick,
         } - 2.0 * PILL_INSET_PX;
-        pill(painter, f, theme, p.along, &p.texts, room);
-    }
-    for (i, w) in row.widenings.iter().enumerate() {
-        dashed(painter, theme, f.sharp(w.along, 0.0), f.sharp(w.along, thick), theme.colors.warn);
-        let room = match f.o {
-            Orientation::Horizontal => (row.widenings.get(i + 1).map_or(f.len(), |q| q.along) - w.along) as f32,
-            Orientation::Vertical => thick,
-        } - 2.0 * PILL_INSET_PX;
-        pill(painter, f, theme, w.along, &w.texts, room);
+        pill(painter, f, theme, m.along, &m.texts, room);
     }
 }
 
@@ -444,10 +451,19 @@ fn pill(painter: &Painter, f: &Frame, theme: &Theme, along: f64, texts: &[String
     painter.galley(r.min + vec2(PILL_PAD_PX, 1.0), g, theme.colors.ink2);
 }
 
-/// Paints the value ticks of `row`'s lanes in `head`, at its edge next to the body: the right edge of a horizontal
-/// row's head, the bottom of a vertical one's.
+/// Paints the value ticks of `row`'s lanes in `head`, at its edge next to the body.
+///
+/// The ticks sit at the right edge of a horizontal row's head, the bottom of a vertical one's. A log axis says so in
+/// the head's far corner from its name.
 pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, row: &SeriesRow) {
     let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
+    if row.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
+        let (at, align) = match o {
+            Orientation::Horizontal => (head.left_bottom() + vec2(PILL_INSET_PX, -PILL_INSET_PX), Align2::LEFT_BOTTOM),
+            Orientation::Vertical => (head.right_top() + vec2(-PILL_INSET_PX, PILL_INSET_PX), Align2::RIGHT_TOP),
+        };
+        painter.text(at, align, "log", theme.tick_font(), theme.colors.accent);
+    }
     for l in &row.lanes {
         for t in &l.ticks {
             let a = t.across as f32;
@@ -474,11 +490,92 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
                 }
             };
             painter.line_segment([p, q], stroke);
+            if t.text.is_empty() {
+                continue;
+            }
             // the end ticks' texts stay inside the lane: the outer ones lean inwards
             let align = edge_align(o, align, a, (l.across0 as f32, l.across1 as f32));
             painter.text(at, align, &t.text, theme.tick_font(), theme.colors.ink3);
         }
     }
+}
+
+/// What a series row's value axis control changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueAxisChange {
+    /// Linear or log, picked from the menu or toggled by its key.
+    Scale(ValueScale),
+    /// The range fitted to the window's data (autoscale).
+    Fitted,
+    /// The range following the whole track again.
+    WholeTrack,
+}
+
+/// The key that toggles linear and log while the pointer is over the value axis.
+pub const VALUE_SCALE_KEY: Key = Key::L;
+
+/// Makes `head`, where [paint_value_axis] paints `row`'s ticks, the control of its value axis `state`, named
+/// "`name` value axis" for assistive technology.
+///
+/// Double-click fits the range to the data in the window (autoscale), on a linear and a log axis alike. Right-click
+/// opens the menu: linear, log, fit to the window, follow the whole track. [VALUE_SCALE_KEY] toggles linear and log
+/// while the pointer is over it. Returns the change, and the head's response for the caller's own use.
+pub fn value_axis_control(
+    ui: &Ui,
+    (head, id, name): (Rect, Id, &str),
+    state: &mut ValueAxisState,
+    row: &SeriesRow,
+) -> (Option<ValueAxisChange>, Response) {
+    let r = ui.interact(head, id, Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{name} value axis")));
+    let mut change = None;
+    if r.double_clicked() {
+        state.autoscale(row);
+        change = Some(if state.fitted.is_some() {
+            ValueAxisChange::Fitted
+        } else {
+            ValueAxisChange::WholeTrack
+        });
+    }
+    if r.hovered() && ui.input(|i| i.key_pressed(VALUE_SCALE_KEY) && i.modifiers.is_none()) {
+        state.toggle();
+        change = Some(ValueAxisChange::Scale(state.scale));
+    }
+    r.context_menu(|ui| {
+        for scale in [ValueScale::Linear, ValueScale::Log] {
+            let text = match scale {
+                ValueScale::Log => "Log (L)",
+                _ => "Linear (L)",
+            };
+            if ui.radio(state.scale == scale, text).clicked() && state.scale != scale {
+                state.scale = scale;
+                change = Some(ValueAxisChange::Scale(scale));
+                ui.close();
+            }
+        }
+        ui.separator();
+        let fit = ui
+            .add_enabled(row.seen.whole().is_some(), egui::Button::new("Fit to window (double-click)"))
+            .on_disabled_hover_text("No data in the window: pan or zoom to some samples");
+        if fit.clicked() {
+            state.autoscale(row);
+            change = Some(ValueAxisChange::Fitted);
+            ui.close();
+        }
+        let whole = ui
+            .add_enabled(state.fitted.is_some(), egui::Button::new("Whole track"))
+            .on_disabled_hover_text("The range already follows the whole track");
+        if whole.clicked() {
+            state.whole_track();
+            change = Some(ValueAxisChange::WholeTrack);
+            ui.close();
+        }
+    });
+    let r = r.on_hover_text(format!(
+        "Value axis: {}. Double-click: fit to the window. Right-click: menu. L: linear or log.",
+        state.text()
+    ));
+    (change, r)
 }
 
 /// `align` turned so a text at `a` near a lane end lies inside the lane.
@@ -497,7 +594,7 @@ fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Al
 #[expect(clippy::indexing_slicing, reason = "tests index what they built")]
 mod tests {
     use egui::epaint::{ClippedPrimitive, Primitive};
-    use eventfull_view::series::{Column, Round, ValueRange};
+    use eventfull_view::series::{Column, Round, ValueAxis, ValueRange};
 
     use super::*;
 
@@ -524,7 +621,7 @@ mod tests {
         Envelope {
             channel: 0,
             lane: 0,
-            map: ValueMap::new(range, (0.0, 60.0), 2.0, o),
+            map: ValueMap::new(ValueAxis::linear(range), (0.0, 60.0), 2.0, o),
             columns,
         }
     }

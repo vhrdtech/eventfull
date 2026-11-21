@@ -173,6 +173,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 across_px: across,
                 channels: Channels::Overlay,
                 unit: "A",
+                value: &Default::default(),
                 cursor: None,
             };
             let stamp = run.chain().series_reads(track.track()).expect("series").stamp();

@@ -29,6 +29,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `overlay::paint_lane_head`: band names and scales in the lane's head; a legend in the readout strip (TL-76).
 - Theme colour `held` and sizes `overlay_*_px` for the overlay's bands (TL-76).
 - Gallery Debug overlay page: style and part switches, the bands under each lane (TL-76).
+- Series rows draw on a linear or a symmetric log value axis, `ValueScale`, saved per row as `RowDef::values` (TL-45).
+- Log axes: decade ticks with SI prefixes, zero and negative values kept, linear within the floor (TL-45).
+- A series row marks where its track's scale changes: what one count is worth before and after (TL-45).
+- `ValueAxisState`: a row's scale and autoscale fit; `value_axis_control` toggles it from the row's head (TL-45).
+- Value axis head: double-click fits the window, right-click menu linear, log, whole track, key L toggles (TL-45).
+- Gallery Series row page: an autoranging current meter panel; each row's head is its value axis control (TL-45).
 
 ### Changed
 
@@ -60,6 +66,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ChunkFacts` gains `held_bytes` and `sums_bytes` (CORE-96).
 - **Breaking:** `OverlaySettings`, `RowCost`, `EventRow`, `RowOverlay` and `OverlayInput` gain fields (TL-76).
 - **Breaking:** `CommandArg` and `ArgKind` gain `OverlayStyle` (TL-76).
+- **Breaking:** a series row draws every stretch on one value axis; a rescale no longer gets its own range (TL-45).
+- **Breaking:** `SeriesRowInput` gains `value`; `SeriesRow::pills` and `Pill` give way to `rescales` (TL-45).
+- **Breaking:** `SeriesTrack::range_of` is `SeriesTrack::axis`; `ValueMap::new` takes a `ValueAxis`; `Widening` holds axes (TL-45).
+- **Breaking:** `eventfull_datagen::series::Stretch::start_s` is an `Option`: none continues the grid at a new scale (TL-45).
 - `EventReads` keeps a bit per chunk held, so an explain walks only the chunks held (CORE-96).
 
 ### Fixed

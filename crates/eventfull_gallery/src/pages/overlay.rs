@@ -432,6 +432,7 @@ fn series_row(
         across_px,
         channels: Channels::Overlay,
         unit: "A",
+        value: &Default::default(),
         cursor: None,
     };
     let stamp = run.chain().series_reads(track.track()).map_err(|e| e.to_string())?.stamp();

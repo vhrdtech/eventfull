@@ -55,6 +55,7 @@ fn series_frame((run, track): &(SeriesRun, SeriesTrack), a: &TimeAxis, settings:
         across_px: 72.0,
         channels: Channels::Overlay,
         unit: "A",
+        value: &Default::default(),
         cursor: None,
     };
     let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
@@ -204,6 +205,7 @@ fn no_style_reads_anything() {
                 across_px: 72.0,
                 channels: Channels::Overlay,
                 unit: "A",
+                value: &Default::default(),
                 cursor: None,
             };
             let row = eventfull_view::series::layout(p.0.chain(), &p.1, &input).expect("a row");

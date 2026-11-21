@@ -60,6 +60,7 @@ fn series_row(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesRow {
         across_px: ROW_PX,
         channels: Channels::Overlay,
         unit: "",
+        value: &Default::default(),
         cursor: None,
     };
     series::layout(&r, &track, &input).expect("a row")

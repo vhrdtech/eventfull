@@ -8,8 +8,8 @@ use eventfull_datagen::series::Stretch;
 use eventfull_samples::series::{GROWING_HALF, SeriesRun, frame4_mic_run, frame4_phase_run, growing_count, stretches_run};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::series::{
-    self, Channels, CursorSample, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesRow, SeriesRowInput, SeriesTrack,
-    TracePoint, ValueRange, round_up, value_text,
+    self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesRow,
+    SeriesRowInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up, value_text,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -52,6 +52,7 @@ fn row(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels
         across_px: ROW_PX,
         channels,
         unit,
+        value: &Default::default(),
         cursor: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a row")
@@ -135,7 +136,7 @@ fn frame4_zoomed_out_h() {
     let cut = r.cuts.first().expect("the restart");
     let px = |s: f64| s / 20.0 * PANEL_PX;
     assert!((cut.along0 - px(10.7)).abs() < 0.1 && (cut.along1 - px(11.9)).abs() < 1e-6, "{cut:?}");
-    assert!(r.pills.is_empty(), "one scale: no pills");
+    assert!(r.rescales.is_empty(), "one scale: no rescale");
     let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| e.columns.iter());
     for c in 0..3 {
         assert!(columns(c).all(|k| k.along <= cut.along0 || k.along >= cut.along1), "nothing drawn in the restart");
@@ -191,34 +192,36 @@ fn frame4_zoomed_in_h() {
     assert_eq!(r.samples_read, 146);
 }
 
-/// The microphone's restart rescales: each stretch drawn on its own range and named by a pill.
+/// The microphone's restart rescales: both stretches drawn on the row's one axis, the quieter one smaller, and the
+/// change marked where the new scale starts.
 #[test]
 fn frame4_rescale_h() {
     let m = mic();
     let a = axis(m.0.clock(), 0.0, 0.09, PANEL_PX);
     let r = row(m, &a, Orientation::Horizontal, Channels::Auto, "");
-    let pills: Vec<&str> = r.pills.iter().filter_map(|p| p.texts.first().map(String::as_str)).collect();
-    assert_eq!(pills, ["segment 1 \u{b7} 48 kHz \u{b7} \u{b1}1", "segment 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3"]);
-    assert_eq!(
-        r.pills.get(1).map(|p| p.texts.clone()),
-        Some(vec![
-            "segment 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3".into(),
-            "seg 2 \u{b7} 48 kHz \u{b7} \u{b1}0.3".into(),
-            "seg 2 \u{b7} \u{b1}0.3".into(),
-            "2".into()
-        ])
-    );
-    assert_eq!(r.pills.first().map(|p| p.along), Some(0.0));
-    assert!(r.pills.get(1).is_some_and(|p| (p.along - 0.05 / 0.09 * PANEL_PX).abs() < 1e-6));
     assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
-    let ranges: Vec<String> = r.envelopes.iter().map(|e| e.map.range().text("")).collect();
-    assert_eq!(ranges, ["\u{b1}1", "\u{b1}0.3"]);
-    assert!(r.marks.is_empty(), "peaks a few ulps past a round bound fit in it: {:?}", r.marks);
-    // both stretches fill the lane: the tone's peaks reach the top in each
-    for e in &r.envelopes {
-        let top = e.columns.iter().map(|k| e.map.across(k.max)).fold(f64::INFINITY, f64::min);
-        assert!((top - e.map.across_hi()).abs() < 1.0, "{top} vs {}", e.map.across_hi());
-    }
+    let ranges: std::collections::BTreeSet<String> = r.envelopes.iter().map(|e| e.map.range().text("")).collect();
+    assert_eq!(ranges.into_iter().collect::<Vec<_>>(), ["\u{b1}1"], "one axis for both stretches");
+    let texts: Vec<_> = r.rescales.iter().map(|m| m.texts.clone()).collect();
+    assert_eq!(
+        texts,
+        [[
+            "rescaled: ~0.00003333 \u{2192} 0.00001 a count",
+            "~0.00003333 \u{2192} 0.00001",
+            "\u{2192} 0.00001"
+        ]]
+    );
+    assert!(r.rescales.first().is_some_and(|m| (m.along - 0.05 / 0.09 * PANEL_PX).abs() < 1e-6));
+    let peak = |lo: f64, hi: f64| {
+        r.envelopes
+            .iter()
+            .flat_map(|e| &e.columns)
+            .filter(|c| c.along >= lo && c.along < hi)
+            .map(|c| c.max)
+            .fold(0.0, f64::max)
+    };
+    let (loud, quiet) = (peak(0.0, PANEL_PX * 0.4), peak(PANEL_PX * 0.6, PANEL_PX));
+    assert!(loud > 0.9 && (quiet - 0.3).abs() < 0.02, "the quieter stretch is drawn smaller: {loud} {quiet}");
 }
 
 /// Channels: lanes from three by default, one lane each named and without ticks when thin; overlay on demand.
@@ -246,6 +249,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
             across_px: 150.0,
             channels: Channels::Overlay,
             unit: "A",
+            value: &Default::default(),
             cursor: None,
         };
         let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a row");
@@ -284,6 +288,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 across_px: 20.0 + 80.0 * rng.unit(),
                 channels: ch,
                 unit: "V",
+                value: &Default::default(),
                 cursor: None,
             };
             let r = series::layout(p.0.chain(), &p.1, &input).expect("a row");
@@ -318,12 +323,8 @@ fn drawn_in_order(r: &SeriesRow, len: f64, at: &str) {
         );
         assert!(t.points.iter().all(|q| !inside_cut(q.along)), "{at}");
     }
-    assert!(r.pills.iter().all(|p| p.along >= 0.0), "{at}");
-    assert_eq!(
-        r.pills.len(),
-        r.pills.iter().map(|p| p.segment).collect::<std::collections::BTreeSet<_>>().len(),
-        "{at}"
-    );
+    assert!(r.rescales.iter().all(|m| m.along >= 0.0 && m.along <= len), "{at}");
+    assert!(r.rescales.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
 }
 
 /// Each channel's columns of `r` with their middles from `lo` to `hi` along: (channel, along, min, max, mean).
@@ -590,7 +591,7 @@ fn a_line_breaks_at_a_non_finite_sample() {
 fn grown(rule: RangeRule) -> (SeriesRun, SeriesTrack, bool) {
     let [first, whole] = eventfull_samples::series::growing_runs().expect("the runs");
     let mut track = SeriesTrack::open_with(first.chain(), first.track(), rule).expect("a track");
-    assert_eq!(track.range_of(Magnitude::ratio(1, 1000)).text("V"), "\u{b1}1 V", "the first half's range");
+    assert_eq!(track.axis(ValueScale::Linear).text("V"), "\u{b1}1 V", "the first half's range");
     let widened = track.refresh(whole.chain()).expect("a refresh");
     (whole, track, widened)
 }
@@ -603,7 +604,7 @@ fn a_growing_track_widens_its_range_where_it_grew() {
     let (run, mut track, widened) = grown(RangeRule::Widen);
     assert!(widened);
     let first_past = (GROWING_HALF..).find(|&i| growing_count(i).abs() > 1000).expect("a sample past 1 V") as u64;
-    let w = track.widened().first().expect("a widening");
+    let w = track.widened().iter().find(|w| w.to.scale() == ValueScale::Linear).expect("a widening");
     assert_eq!((w.index, w.from.text("V"), w.to.text("V")), (first_past, "\u{b1}1 V".into(), "\u{b1}3 V".into()));
     let p = (run, track.clone());
     let r = row(&p, &axis(p.0.clock(), 0.0, 20.0, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
@@ -614,7 +615,7 @@ fn a_growing_track_widens_its_range_where_it_grew() {
     assert!((at - first_past as f64 / 20_000.0 * 1000.0).abs() < 1e-6, "{at}");
     assert!(r.marks.is_empty(), "{:?}", r.marks);
     assert!(!track.refresh(p.0.chain()).expect("a refresh"), "nothing new");
-    assert_eq!(track.widened().len(), 1);
+    assert_eq!(track.widened().len(), 2, "the linear axis and the log one");
 }
 
 /// Fixed: the range stays; samples past it are drawn clipped and marked at the lane's edge, counted where read one
@@ -653,6 +654,7 @@ fn row_at(run: &(SeriesRun, SeriesTrack), a: &TimeAxis, t: i64) -> SeriesRow {
         across_px: ROW_PX,
         channels: Channels::Overlay,
         unit: "A",
+        value: &Default::default(),
         cursor: Some(Tick(t)),
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a row")
@@ -713,4 +715,130 @@ fn the_cursor_value_holds_over_random_windows() {
             }
         }
     }
+}
+
+fn autorange() -> &'static (SeriesRun, SeriesTrack) {
+    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let run = eventfull_samples::series::autorange_run(4).expect("the autoranging meter's run");
+        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, track)
+    })
+}
+
+/// The autoranging meter's row over `window_s` with its value axis `value`.
+fn autorange_row(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> SeriesRow {
+    let p = autorange();
+    let a = axis(p.0.clock(), start_s, span_s, PANEL_PX);
+    let input = SeriesRowInput {
+        axis: &a,
+        clock: p.0.clock(),
+        orientation: Orientation::Horizontal,
+        across_px: ROW_PX,
+        channels: Channels::Overlay,
+        unit: "A",
+        value,
+        cursor: None,
+    };
+    series::layout(p.0.chain(), &p.1, &input).expect("a row")
+}
+
+/// How far across the envelopes' columns between `lo` and `hi` along spread, in points.
+fn thickest(r: &SeriesRow, lo: f64, hi: f64) -> f64 {
+    let at: Vec<f64> = r
+        .envelopes
+        .iter()
+        .flat_map(|e| e.columns.iter().map(move |c| (e.map, c)))
+        .filter(|(_, c)| c.along >= lo && c.along < hi)
+        .flat_map(|(m, c)| [m.across(c.min), m.across(c.max)])
+        .collect();
+    at.iter().copied().fold(f64::NEG_INFINITY, f64::max) - at.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+/// TL-45: a range switch of an autoranging meter keeps one axis. Linear, the microampere stretch is the flat line near
+/// zero it is; log, its swing shows a decade down; both mark the switches with what a count is worth.
+#[test]
+fn an_autoranging_meter_keeps_one_axis_linear_or_log() {
+    let asleep = |r: &SeriesRow| thickest(r, PANEL_PX * 0.45, PANEL_PX * 0.65);
+    let linear = autorange_row(&ValueAxisState::default(), (0.0, 20.0));
+    assert_eq!(linear.axis.map(|a| a.text("A")).as_deref(), Some("0 to 0.02 A"));
+    assert_eq!(tick_texts(&linear), [["0.02 A", "0"]]);
+    assert!(asleep(&linear) < 1.0, "linear, asleep is flat: {}", asleep(&linear));
+    let log = autorange_row(&ValueAxisState { scale: ValueScale::Log, fitted: None }, (0.0, 20.0));
+    let axis = log.axis.expect("an axis");
+    assert_eq!((axis.text("A"), axis.log_floor), ("log 10 \u{b5}A to 100 mA".into(), Some(-5)));
+    assert_eq!(tick_texts(&log), [["10 \u{b5}A", "", "1 mA", "", "100 mA"]], "every second decade labelled");
+    assert!(asleep(&log) > 3.0, "log, asleep swings: {}", asleep(&log));
+    for r in [&linear, &log] {
+        let texts: Vec<_> = r.rescales.iter().map(|m| m.texts.first().cloned().unwrap_or_default()).collect();
+        assert_eq!(
+            texts,
+            [
+                "rescaled: 1 \u{b5}A \u{2192} 10 nA a count",
+                "rescaled: 10 nA \u{2192} 1 \u{b5}A a count"
+            ]
+        );
+        let at: Vec<f64> = r.rescales.iter().map(|m| m.along / PANEL_PX * 20.0).collect();
+        assert!(matches!(at.as_slice(), &[a, b] if (a - 8.0).abs() < 1e-3 && (b - 14.0).abs() < 1e-3), "{at:?}");
+        assert!(r.marks.is_empty(), "every sample on the axis: {:?}", r.marks);
+    }
+}
+
+/// TL-45: autoscale fits the axis to the window's data, linear and log alike, and the toggle keeps the fit; the whole
+/// track comes back on request. A window without data leaves the axis on the whole track.
+#[test]
+fn autoscale_fits_the_window_on_both_scales() {
+    let mut value = ValueAxisState::default();
+    let asleep = autorange_row(&value, (9.0, 4.0));
+    value.autoscale(&asleep);
+    let fitted = autorange_row(&value, (9.0, 4.0));
+    assert_eq!(fitted.axis.map(|a| a.text("A")).as_deref(), Some("0 to 0.00005 A"));
+    assert!(thickest(&fitted, 0.0, PANEL_PX) > ROW_PX / 3.0, "the asleep swing fills the lane");
+    value.toggle();
+    let log = autorange_row(&value, (9.0, 4.0));
+    assert_eq!(log.axis.map(|a| a.text("A")).as_deref(), Some("log 10 \u{b5}A to 100 \u{b5}A"));
+    assert_eq!(value.text(), "log \u{b7} fitted");
+    let elsewhere = autorange_row(&value, (0.0, 20.0));
+    assert!(
+        elsewhere.widenings.is_empty() && !elsewhere.marks.is_empty(),
+        "a fitted axis marks what lies past it"
+    );
+    value.whole_track();
+    assert_eq!(
+        autorange_row(&value, (0.0, 20.0)).axis.map(|a| a.text("A")).as_deref(),
+        Some("log 10 \u{b5}A to 100 mA")
+    );
+    let empty = autorange_row(&value, (30.0, 1.0));
+    value.autoscale(&empty);
+    assert_eq!(value.fitted, None, "nothing in the window to fit");
+}
+
+/// A log axis keeps zero and negative values on it, on the side of their sign, linear within its floor, each decade
+/// past it the same room; its floor lies at most [LOG_DECADES_MAX] decades under the top.
+#[test]
+#[expect(clippy::indexing_slicing, reason = "the test indexes the values it listed")]
+fn a_log_axis_is_symmetric_about_zero() {
+    let mut e = Extents::default();
+    e.add(Magnitude::ratio(1, 1000), -0.002, 3.0);
+    let axis = e.axis(ValueScale::Log);
+    assert_eq!((axis.text("V"), axis.log_floor), ("log \u{2212}10 mV to 10 V".into(), Some(-4)));
+    let map = ValueMap::new(axis, (0.0, 100.0), 0.0, Orientation::Vertical);
+    let xs = [-0.01, -0.002, -1e-4, -1e-5, 0.0, 1e-5, 1e-4, 1e-3, 0.01, 0.1, 1.0, 10.0];
+    let at: Vec<f64> = xs.iter().map(|&v| map.across(v)).collect();
+    assert!(at.windows(2).all(|w| matches!(w, [a, b] if a < b)), "monotone: {at:?}");
+    assert!((at[0] - 0.0).abs() < 1e-9 && (at[11] - 100.0).abs() < 1e-9, "{at:?}");
+    let decade = at[8] - at[7];
+    assert!(
+        ((at[9] - at[8]) - decade).abs() < 1e-9 && ((at[10] - at[9]) - decade).abs() < 1e-9,
+        "equal decades: {at:?}"
+    );
+    assert!(((at[6] - at[4]) - decade).abs() < 1e-9, "zero to the floor is a decade's room, linear");
+    let mut wide = Extents::default();
+    wide.add(Magnitude::ONE, 0.0, 1e6);
+    assert_eq!(wide.axis(ValueScale::Log).log_floor, Some(6 - LOG_DECADES_MAX));
+    assert_eq!(wide.axis(ValueScale::Log).text(""), "log 0 to 1e6");
+    assert_eq!(decade_text(-6, "A"), "1 \u{b5}A");
+    assert_eq!(decade_text(-1, "A"), "100 mA");
+    assert_eq!(decade_text(4, "Hz"), "10 kHz");
+    assert_eq!(decade_text(-2, ""), "0.01");
 }
