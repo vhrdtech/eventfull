@@ -74,6 +74,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The ruler head names the first wall label's time in full, smaller or wrapped where narrow, never cut (TL-47).
 - A refresh whose new leaf nodes fail to read no longer keeps an events directory without them (CORE-97).
 - An events read whose item tree fails to read no longer keeps the directory without leaf nodes (CORE-79).
 

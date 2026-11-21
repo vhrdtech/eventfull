@@ -1106,7 +1106,10 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   its own size (S30, an app setting: `RulerSize` 85, 100, 115, 125, 150 %, `LabelFit::scale`, `Theme::ruler_sized`): text, combs and
   thickness grow together, rounded to whole points. A device comb through a map of many segments keeps one level along the axis, that of its
   most compressed segment, and names only real jumps; `ClockComb::rates` gives each segment's rate in ppm. `eventfull_timeline::ruler` paints it with time across or down, with the A B C switch in its head cell
-  (`tests/ui/ruler.rs`). Hover readout, stacked rulers and zoom presets are not yet in it.
+  (`tests/ui/ruler.rs`). The head names the first wall label's time in full, decimal zeros dropped (`head_time`): in
+  the tick font where the label font is too wide, then over lines broken at a space or before the decimal point, beside
+  the switch in a short head; never cut (`the_head_shows_the_full_time`). Hover readout, stacked rulers and zoom
+  presets are not yet in it.
 - ✅ **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
   them, from the store's explain (CORE-94) and the row's own layout, never a read of its own: chunk lines (piece
   changes stronger); a strip of the level that answered each cell or column (items, sums of 16 or 128, item tree,

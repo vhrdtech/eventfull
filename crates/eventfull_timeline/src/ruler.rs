@@ -8,7 +8,7 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{
-    ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, split_prefix,
+    ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, THIN_SPACE, split_prefix,
 };
 
 use crate::cut::{self, Cut};
@@ -423,6 +423,69 @@ impl HeadPlan {
     }
 }
 
+/// The time the head names: the first wall label in full ([RulerLayout::prefix_full]), else the prefix the wall labels
+/// leave out; zeros ending its decimals dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14").
+pub fn head_time(ruler: &RulerLayout) -> String {
+    let t = if ruler.prefix_full.is_empty() {
+        &ruler.prefix
+    } else {
+        &ruler.prefix_full
+    };
+    match t.rfind('.') {
+        Some(dot) if t[dot + 1..].chars().all(|c| c.is_ascii_digit() || c == THIN_SPACE) => {
+            let kept = t.trim_end_matches(['0', THIN_SPACE]);
+            kept.strip_suffix('.').unwrap_or(kept).to_owned()
+        }
+        _ => t.clone(),
+    }
+}
+
+/// The head's time laid out to its full text in `room` points: in the label font on one line where it fits, else the
+/// tick font, else the tick font over lines broken after a space or before the decimal point ([time_lines]). Nothing
+/// is cut.
+fn time_galley(painter: &Painter, theme: &Theme, text: &str, room: f32) -> std::sync::Arc<egui::Galley> {
+    for font in [theme.label_bold_font(), theme.tick_bold_font()] {
+        let g = painter.layout_no_wrap(text.to_owned(), font, theme.colors.ink);
+        if g.size().x <= room {
+            return g;
+        }
+    }
+    let font = theme.tick_bold_font();
+    let fits = |t: &str| text_size(painter, t, font.clone()).x <= room;
+    painter.layout(time_lines(text, &fits), font, theme.colors.ink, room.max(1.0))
+}
+
+/// `text` over lines, each as long as `fits` lets it: broken after a space or before a decimal point, a part that
+/// fits nowhere on a line of its own. Without its line breaks the text is unchanged.
+pub fn time_lines(text: &str, fits: &dyn Fn(&str) -> bool) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if c == '.' && i > start {
+            parts.push(&text[start..i]);
+            start = i;
+        } else if c == ' ' {
+            parts.push(&text[start..=i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&text[start..]);
+    let mut out = String::new();
+    let mut line = String::new();
+    for p in parts.into_iter().filter(|p| !p.is_empty()) {
+        let longer = format!("{line}{p}");
+        if line.is_empty() || fits(longer.trim_end()) {
+            line = longer;
+        } else {
+            out.push_str(&line);
+            out.push('\n');
+            line = p.to_owned();
+        }
+    }
+    out.push_str(&line);
+    out
+}
+
 /// `text`'s size in `font`, laid out as the painter lays it out.
 fn text_size(painter: &Painter, text: &str, font: FontId) -> egui::Vec2 {
     painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size()
@@ -447,13 +510,14 @@ fn longest_prefix(painter: &Painter, theme: &Theme, ruler: &RulerLayout) -> Stri
 
 /// The head cell's least extent along the ruler's axis.
 ///
-/// In it the clock's name and the longest prefix its labels can leave out ([RulerLayout::prefix_full] past the
-/// characters every label keeps) show whole, with the style switch: its width with time across; its height, for a
+/// In it the clock's name, the head's time on one line ([head_time]) and the longest prefix its labels can leave out
+/// ([RulerLayout::prefix_full] past the characters every label keeps) show whole, with the style switch: its width with time across; its height, for a
 /// head `across` points wide, with time down.
 ///
 /// A text wider than a head of time down, whose width is the ruler's, is cut and shows in full on hover.
 ///
-/// It does not change as the view pans or zooms. `theme` is the design's, as for [show_head].
+/// Past the head's time it does not change as the view pans or zooms: a head that only grows keeps still. `theme` is
+/// the design's, as for [show_head].
 pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &str, across: f32) -> f32 {
     let theme = &theme.ruler_sized(ruler.scale);
     let k = ruler.scale as f32;
@@ -461,15 +525,17 @@ pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &
     match ruler.orientation {
         Orientation::Horizontal => {
             let name = text_size(painter, clock, theme.tick_bold_font()).x;
-            2.0 * HEAD_PAD_PX + (name + switch_len(k) + 4.0).max(prefix.x)
+            let time = text_size(painter, &head_time(ruler), theme.tick_bold_font()).x;
+            2.0 * HEAD_PAD_PX + (name + switch_len(k) + 4.0).max(prefix.x).max(time)
         }
         Orientation::Vertical => {
             let plan = HeadPlan::new(painter, theme, k, across, clock, true);
             let name = text_size(painter, clock, theme.tick_bold_font()).y;
-            let text_end = if ruler.prefix_full.is_empty() {
+            let time = time_galley(painter, theme, &head_time(ruler), plan.room).size().y;
+            let text_end = if head_time(ruler).is_empty() {
                 plan.name_y() + name / 2.0
             } else {
-                plan.prefix_y() + prefix.y / 2.0
+                plan.prefix_y() - prefix.y / 2.0 + time.max(prefix.y)
             };
             if plan.at_foot {
                 text_end + plan.switch_up() + 2.0
@@ -509,17 +575,24 @@ fn head_cell(
     // the switch at the foot takes the hover there: no text reaches under it
     let switch_top = head.bottom() - plan.switch_up();
     let foot = if at_foot { switch_top - 2.0 } else { head.bottom() };
-    if !ruler.prefix.is_empty() {
-        // what every wall label leaves out, with the first of them in full on hover; dropped where it would reach the
-        // switch, as the wall labels name the date and time themselves
-        let font = theme.label_bold_font();
-        let (pre, _) = cut::fit(painter, &ruler.prefix, &font, room);
-        let galley = painter.layout_no_wrap(pre.clone(), font, c.ink);
-        if y + galley.size().y / 2.0 <= foot {
-            let at = pos2(left, y - galley.size().y / 2.0);
-            let rect = Rect::from_min_size(at, galley.size());
+    let time = head_time(ruler);
+    if !time.is_empty() {
+        // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow; dropped only
+        // where it would reach the switch, as the wall labels name the date and time themselves
+        let galley = time_galley(painter, theme, &time, room);
+        let line = text_size(painter, "0", theme.label_bold_font()).y;
+        let at = pos2(left, y - line / 2.0);
+        if at.y + galley.size().y <= foot {
             painter.galley(at, galley, c.ink);
-            cuts.push(Cut { rect, shown: pre, full: ruler.prefix_full.clone() });
+        } else if at_foot {
+            // a short head: beside the switch at its foot, where the room is
+            let beside = room - switch_len(k) - 4.0;
+            let galley = time_galley(painter, theme, &time, beside);
+            let cell = (SWITCH_CELL_PX * k).round();
+            let mid = switch_top + cell / 2.0;
+            if galley.size().x <= beside && mid + galley.size().y / 2.0 <= head.bottom() {
+                painter.galley(pos2(left + switch_len(k) + 4.0, mid - galley.size().y / 2.0), galley, c.ink);
+            }
         }
     }
     if ruler.style.known() != RulerStyle::Compact {

@@ -543,3 +543,126 @@ fn ruler_sizes_h_light() {
 fn ruler_sizes_v_light() {
     sizes_board(Orientation::Vertical, "ruler_sizes_v_light");
 }
+
+/// The texts `run` paints, each with its rect and clip rect.
+fn painted_texts(run: impl FnMut(&Ui)) -> Vec<(String, Rect, Rect)> {
+    let ctx = egui::Context::default();
+    let mut run = run;
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0))),
+        ..Default::default()
+    };
+    let mut fonts_ok = false;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            fonts_ok = theme::install_fonts(ui.ctx());
+            if fonts_ok {
+                run(ui);
+            }
+        });
+        out.textures_delta.clear();
+        if fonts_ok {
+            return out
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.job.text.clone(), Rect::from_min_size(t.pos, t.galley.size()), c.clip_rect)),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+    panic!("the theme's fonts did not install");
+}
+
+/// P2555#21nov-1158: the head names the first wall label's time in full, never cut to "00:" or "00:01:40.": at the
+/// gallery's head (140 points at least, grown to [ruler::head_need], live with its switch), at the book shots' (120
+/// points, painted alone, on device clocks without a date), and time down at the ruler's own thickness, as long as
+/// it needs or, wide, 40 points short, for every style, zoom and clock.
+#[test]
+fn the_head_shows_the_full_time() {
+    let theme = Theme::LIGHT;
+    let rtc = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(32_768, 1)), "rtc".to_owned())
+        .expect("valid");
+    let rtc_window = |span_s: f64| Window::new(AxisAnchor::new(ClockKey(1), Tick(100 * 32_768 + 8_192)), 0.0, span_s).expect("valid");
+    let clocks: [(&Clock, &dyn Fn(f64) -> Window, bool); 2] = [(&utc(), &window, false), (&rtc, &rtc_window, true)];
+    for (clock, win, device) in clocks {
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            for style in RulerStyle::ALL {
+                for span_s in SPANS {
+                    let thick = ruler::thickness(&theme, style, o);
+                    // a zero length is the head's own need, the gallery's design length at least
+                    let mut heads: Vec<(f32, f32, bool)> = match o {
+                        Orientation::Horizontal => vec![(0.0, thick, true)],
+                        Orientation::Vertical => vec![(thick, 0.0, true)],
+                    };
+                    match o {
+                        Orientation::Horizontal if device => heads.push((120.0, thick, false)),
+                        // a short head of time down, 40 points: the time beside the switch, where the head is wide
+                        Orientation::Vertical if device && thick >= 120.0 => heads.push((thick, 40.0, true)),
+                        _ => {}
+                    }
+                    for (w0, h0, live) in heads {
+                        let (mut w, mut h) = (w0, h0);
+                        let mut want = String::new();
+                        let texts = painted_texts(|ui| {
+                            let axis =
+                                TimeAxis::new(clock, win(span_s), Viewport::new(600.0).expect("positive"), NO_SPANS, IdleMode::Folded)
+                                    .expect("axis");
+                            let input = RulerInput {
+                                style,
+                                clock,
+                                cursor: None,
+                                selection: None,
+                                markers: &[],
+                                data: NO_SPANS,
+                                idle: NO_SPANS,
+                                reference: OffsetReference::WindowStart,
+                                date: DateStyle::default(),
+                            };
+                            let width = ruler::tick_width(ui.painter(), &theme);
+                            let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
+                            let name = format!("{} \u{b7} 32 768 Hz", clock.label());
+                            if w0 == 0.0 {
+                                w = ruler::head_need(ui.painter(), &theme, &layout, &name, h).max(140.0);
+                            }
+                            if h0 == 0.0 {
+                                h = ruler::head_need(ui.painter(), &theme, &layout, &name, w).max(40.0);
+                            }
+                            let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
+                            want = ruler::head_time(&layout);
+                            if live {
+                                ruler::show_head(ui, ui.painter(), head, &theme, &layout, &name, &mut layout.style.clone());
+                            } else {
+                                ruler::paint_head(ui.painter(), head, &theme, &layout, &name);
+                            }
+                        });
+                        let at = format!("{} {o:?} {style:?} {span_s} s, head {w}", clock.label());
+                        assert!(!want.is_empty(), "{at}: a time to name");
+                        // over lines, broken where [ruler::time_lines] breaks: the same text without its breaks
+                        let shown = texts.iter().find(|(t, ..)| t.replace('\n', "") == want);
+                        let Some((_, rect, clip)) = shown else {
+                            panic!("{at}: {want:?} not drawn whole; drawn: {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())
+                        };
+                        let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, 1e4));
+                        assert!(head.expand(0.5).contains_rect(*rect) && clip.contains_rect(*rect), "{at}: {want:?} at {rect:?}");
+                        let pieces = texts
+                            .iter()
+                            .filter(|(t, ..)| t.ends_with('\u{2026}') && want.starts_with(t.trim_end_matches('\u{2026}')));
+                        assert_eq!(pieces.count(), 0, "{at}: the time cut with an ellipsis");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A head's time over lines breaks after a space or before the decimal point, never inside a number.
+#[test]
+fn a_head_time_breaks_between_its_parts() {
+    let fits = |n: usize| move |t: &str| t.chars().count() <= n;
+    assert_eq!(ruler::time_lines("00:00:07.975", &fits(9)), "00:00:07\n.975");
+    assert_eq!(ruler::time_lines("18 Nov 2026 12:03:14.4", &fits(12)), "18 Nov 2026 \n12:03:14.4");
+    assert_eq!(ruler::time_lines("18 Nov 2026 12:03:14.4", &fits(9)), "18 Nov \n2026 \n12:03:14\n.4");
+    assert_eq!(ruler::time_lines("00:01:40", &fits(3)), "00:01:40", "a part longer than a line keeps whole");
+}
