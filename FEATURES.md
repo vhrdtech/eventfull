@@ -776,17 +776,27 @@ the note says so.
 - 🚧 **CORE-105 no-finished-state**: a run is never finished, only closed; a writer may reopen it and write on
   (P2555 removed-ranges, *No finished state*). `RunWriter::close(CloseAs)` closes every chain, `CloseAs::Closed` or
   `CloseAs::Aborted { why }`, said, not obeyed; `RunClosed` lists the closed pieces (`write.rs`). `RunWriter::reopen`
-  and `Store::reopen` take a closed run again (`recover.rs` `reopen`): every chain written on in a new piece, each events
-  track at its next ordinal with its chunks listed, its backfill run reopened for late items, each series parked until
-  told when its next sample is (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run
-  whose writer stopped is recovered first. Straighten asks whether a writer holds the run (`RunRefused::Writing`,
-  `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Every close writes a `Closed`
-  fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). A writer is a runtime fact:
-  `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the writer lock
-  (`Inner::writer_on`). `RunFollower` walks on from a close when its piece grows or a next one comes; the watcher
-  keeps a stamp of each closed run and follows it again, or says it grew, when the stamp changes (`follow.rs`);
-  counts kept at a close answer waits only while the run's stamp holds (`store.rs` `locate`). Tested: `tests/it/reopen.rs`,
-  `runs.rs`, `follow.rs`, `store.rs`. Open: WRITE-9's cuts with definitions.
+  and `Store::reopen` take a closed run again (`recover.rs` `reopen`): each chain cuts at its first write, so a session
+  that writes nothing adds no piece; each events track goes on at its next ordinal with its chunks listed, its backfill
+  run is reopened for late items, each series is parked until told when its next sample is
+  (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run whose writer stopped is recovered
+  first. A close puts a `Declared` item for each track with no data, so its definitions outlive the close (`chain.rs`
+  `declare`). Facts are records of `facts::FACT_TRACK` in every chain a close ends, read in chain order: an `Abort` or
+  `Recovered`, then `Closed` (`write.rs` `Ending`); `ChainReader::last_close` gives the last session's. Recovery closes
+  after a `Recovered` fact, not aborted; pointers refuse such a run unless `Aborted::Allow`, and a straighten of one
+  stays recovered. A writer is a runtime fact: the `writer.lock` file stays, its lock is taken with a short retry and
+  let go at the close; `Change::Run { writer }`, `StoreSnapshot::closed`; delete, gc and straighten probe the lock
+  (`Inner::writer_on`). `RunFollower` walks on from a close when its piece grows or a next one comes; the watcher keeps
+  a stamp of each closed run and follows it again, or says it grew, when the stamp changes (`follow.rs`); counts kept
+  at a close answer waits only while the run's stamp holds (`store.rs` `locate`); the timeline's reader cache checks
+  every run's files (`parts.rs` `Stamp`). Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`, `store.rs`,
+  `straighten.rs`. Open: WRITE-9's cuts with definitions.
+- 🐛 **CORE-106 reopened-series-codec**: a series in the shared chain reopened takes `default_codec`, not the codec its
+  chunks were written with (`series_writer.rs` `SeriesTrack::reopened`). Samples read, as the codec is per chunk; the
+  producer's choice is lost. Needs the last chunk's codec from the chain reader.
+- 🐛 **CORE-107 delete-reopen-race**: a delete in one process can race a reopen in another: delete probes the writer
+  lock, then journals `Deleted`; a reopen that takes the lock in between writes into a run gc removes later.
+  `Store::reopen` checks `Deleted` only in its own journal. Needs the delete to hold the writer lock while it journals.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in
