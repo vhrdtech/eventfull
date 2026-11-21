@@ -46,6 +46,8 @@ by IOWeaver" rather than "verified here".
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
 | `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
+| `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
+| `eventfull_book_shots` | The ww_tape book's data figures: eventfull rows over ww_tape_example's drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
 | `eventfull_timeline` | egui painters of the timeline: ruler, event and series rows, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
@@ -761,6 +763,10 @@ the note says so.
   chunks were all dropped, while a follower keeps it: ww_tape puts a track's definitions in a piece only beside its
   data. Needs ww_tape to put the definitions of tracks without data in a new piece (tpm P2646#21nov-0212). Test:
   `a_track_wholly_dropped_keeps_its_definition` (ignored).
+- 📋 **CORE-109 records-blocks-as-events**: an events track a writer puts in records blocks, not chunks (ww_tape_example's
+  `log` and `temp`, a slow track), reads as events: `ChainReader` keeps records only of state tracks, so
+  `event_reads` gives such a track no items. The book's drive-hour shot leaves `log` and `temp` out until it lands
+  (TL-79, TL-39).
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
@@ -1234,6 +1240,22 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   any lane over any memory run shows them; the gallery's Live page only uses them. Tested: eventfull_view
   `tests/it/dropped.rs`, eventfull_timeline `tests/ui/dropped.rs` (pixels; a quiet track wholly dropped), on
   `eventfull_samples` `LiveSeries::in_memory` and `second_without_events`.
+- ✅ **TL-79 book-shots**: the ww_tape book's data figures are eventfull screenshots, so they never drift from how
+  eventfull looks (`eventfull_book_shots`). ww_tape_example records the drive's hour at full rate; `ChainReader::from_bytes`
+  reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
+  `phase_a` rows, from the timeline's painters, 880 points wide at one pixel a point, in the light and the dark theme:
+  `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (an hour, a second, 2 ms). They render on
+  the CPU rasteriser (`eventfull_headless`), PNG at best compression, 19 to 58 KB each. `just book-shots` writes them
+  and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
+  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 80 KB, and against the
+  committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),
+  autorange on a log axis (TL-45), damage once rows show lost data (TL-81), the RF minute.
+- 🐛 **TL-80 flags-unread-without-flags**: a `can0` group read from chunk directory entries alone (a tape whose
+  writer kept no item tree, as ww_tape_example's) is labelled "flags unread" and hatched, though the track's
+  definition says it has no flags (`EventsDef::flags` false): there is nothing unread to show but the count.
+- 📋 **TL-81 lost-data-in-rows**: event and series rows mark stretches whose chunks are lost or damaged, as a reader
+  sees a damaged tape (ww_tape's damage page: a flipped bit loses a second of `phase_a`). Today only the debug
+  overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

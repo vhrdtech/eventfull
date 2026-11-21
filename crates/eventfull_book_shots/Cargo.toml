@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_book_shots"
+description = "The ww_tape book's data figures: eventfull views rendered headless from ww_tape_example's tapes"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-book-shots"
+path = "src/main.rs"
+
+[dependencies]
+egui = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_headless = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
+eventfull_timeline = { workspace = true }
+eventfull_view = { workspace = true }
+# PNG files of the rendered frames, encoded alike on every PC
+image = { workspace = true }
+# The drive's hour, the tapes every shot reads
+ww_tape_example = { workspace = true }
+
+[lints]
+workspace = true

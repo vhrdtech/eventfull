@@ -1,0 +1,181 @@
+//! A shot painted: per panel a caption, a compact ruler and the rows under it, from the same painters the timeline
+//! uses.
+
+use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::{events, ruler, series};
+use eventfull_view::events::{CountScale, EventRowInput, FlagTable, GroupGlyph};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::series::{Channels, SeriesRowInput, ValueAxisState};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+
+use crate::drive::{Hour, frame_labels, mode_labels};
+use crate::shots::{Panel, Row, Shot};
+
+/// The head column with the rows' names and value axes.
+pub const HEAD_PX: f32 = 120.0;
+/// The time axis: the book's text column less the head.
+pub const BODY_PX: f32 = 760.0;
+const EVENT_ROW_PX: f32 = 40.0;
+const SERIES_ROW_PX: f32 = 72.0;
+const CAPTION_PX: f32 = 18.0;
+/// Between panels, and after the last.
+const GAP_PX: f32 = 8.0;
+const ORIENTATION: Orientation = Orientation::Horizontal;
+
+/// Why a shot could not be laid out.
+#[derive(Debug)]
+pub enum BoardError {
+    /// The window or axis was refused.
+    Axis(String),
+    /// A row's layout failed.
+    Row(String),
+}
+
+fn row_px(row: Row) -> f32 {
+    match row {
+        Row::Mode | Row::Can0 => EVENT_ROW_PX,
+        Row::PhaseA => SERIES_ROW_PX,
+    }
+}
+
+fn panel_px(theme: &Theme, panel: &Panel) -> f32 {
+    let caption = if panel.caption.is_some() { CAPTION_PX } else { 0.0 };
+    caption + ruler::thickness(theme, RulerStyle::Compact, ORIENTATION) + panel.rows.iter().map(|r| row_px(*r)).sum::<f32>() + GAP_PX
+}
+
+/// The shot's size in points.
+pub fn size(theme: &Theme, shot: &Shot) -> Vec2 {
+    vec2(HEAD_PX + BODY_PX, shot.panels.iter().map(|p| panel_px(theme, p)).sum())
+}
+
+/// Paint `shot` of `hour`; nothing until the theme's fonts are in.
+///
+/// # Errors
+/// A panel's axis or a row's layout was refused.
+pub fn paint(ui: &Ui, theme: &Theme, hour: &Hour, shot: &Shot) -> Result<(), BoardError> {
+    if !theme::install_fonts(ui.ctx()) {
+        return Ok(());
+    }
+    let p = ui.ctx().layer_painter(LayerId::background());
+    p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
+    let mut y = 0.0;
+    for panel in shot.panels {
+        paint_panel(&p, theme, hour, panel, y)?;
+        y += panel_px(theme, panel);
+    }
+    Ok(())
+}
+
+fn paint_panel(p: &Painter, theme: &Theme, hour: &Hour, panel: &Panel, top: f32) -> Result<(), BoardError> {
+    let mut y = top;
+    if let Some(text) = panel.caption {
+        p.text(pos2(4.0, y), Align2::LEFT_TOP, text, theme.ui_font(), theme.colors.ink);
+        y += CAPTION_PX;
+    }
+    let cells = |y: f32, h: f32| {
+        (
+            Rect::from_min_size(pos2(0.0, y), vec2(HEAD_PX, h)),
+            Rect::from_min_size(pos2(HEAD_PX, y), vec2(BODY_PX, h)),
+        )
+    };
+    let clock = &hour.clock;
+    let w =
+        Window::new(AxisAnchor::new(clock.key(), Tick(0)), panel.start_s, panel.span_s).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
+    let view = Viewport::new(f64::from(BODY_PX)).ok_or_else(|| BoardError::Axis("a positive body".to_owned()))?;
+    let axis = TimeAxis::new(clock, w, view, NO_SPANS, IdleMode::TrueTime).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
+    let thick = ruler::thickness(theme, RulerStyle::Compact, ORIENTATION);
+    let (rhead, rbody) = cells(y, thick);
+    let input = RulerInput {
+        style: RulerStyle::Compact,
+        clock,
+        cursor: None,
+        selection: None,
+        markers: &[],
+        data: NO_SPANS,
+        idle: NO_SPANS,
+        reference: OffsetReference::WindowStart,
+        date: DateStyle::default(),
+    };
+    let tick_w = ruler::tick_width(p, theme);
+    let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(ORIENTATION, &tick_w));
+    ruler::paint(p, rbody, theme, &rl);
+    #[expect(clippy::cast_possible_truncation, reason = "a window of at most an hour in ns is far inside i128")]
+    let span_ns = (panel.span_s * 1e9).round() as i128;
+    ruler::paint_head(p, rhead, theme, &rl, &format!("board · {}", fmt_dur(span_ns, 1_000_000_000)));
+    y += thick;
+    for row in panel.rows {
+        let (head, body) = cells(y, row_px(*row));
+        p.rect_filled(head, 0.0, theme.colors.surface);
+        match row {
+            Row::Mode | Row::Can0 => {
+                p.text(
+                    head.left_center() + vec2(8.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    row.name(),
+                    theme.label_font(),
+                    theme.colors.ink,
+                );
+                paint_events(p, theme, hour, &axis, *row, body)?;
+            }
+            Row::PhaseA => {
+                p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, row.name(), theme.label_font(), theme.colors.ink);
+                let input = SeriesRowInput {
+                    axis: &axis,
+                    clock,
+                    orientation: ORIENTATION,
+                    across_px: f64::from(SERIES_ROW_PX),
+                    channels: Channels::Overlay,
+                    unit: "A",
+                    value: &ValueAxisState::default(),
+                    cursor: None,
+                };
+                let laid =
+                    eventfull_view::series::layout(&hour.reader, &hour.phase_a, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+                if let Some(at) = laid.truncated_at {
+                    return Err(BoardError::Row(format!("phase_a: the read stopped at {at:?}")));
+                }
+                series::paint_value_axis(p, head, ORIENTATION, theme, &laid);
+                series::paint(p, body, ORIENTATION, theme, &laid);
+            }
+        }
+        y += row_px(*row);
+    }
+    Ok(())
+}
+
+fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, row: Row, body: Rect) -> Result<(), BoardError> {
+    let track = if row == Row::Mode { hour.mode } else { hour.can0 };
+    let reads = hour.reader.event_reads(track).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+    let labels = |payload: &[u8]| {
+        if row == Row::Mode {
+            mode_labels(payload)
+        } else {
+            frame_labels(payload)
+        }
+    };
+    let look = |ordinal: u64, _flags: u32| reads.payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b));
+    let no_flags = FlagTable::new([]).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+    let width = events::label_width(p, theme);
+    let input = EventRowInput {
+        axis,
+        clock: &hour.clock,
+        orientation: ORIENTATION,
+        across_px: f64::from(EVENT_ROW_PX),
+        flags: &no_flags,
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: true,
+        width: &width,
+        line_px: events::line_px(theme),
+        look: &look,
+        explain: false,
+    };
+    let laid = eventfull_view::events::layout(&reads, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+    if let Some(at) = laid.truncated_at {
+        return Err(BoardError::Row(format!("{}: the read stopped at {at:?}", row.name())));
+    }
+    events::paint(p, body, ORIENTATION, theme, &laid);
+    Ok(())
+}

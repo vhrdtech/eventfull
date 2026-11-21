@@ -1,0 +1,83 @@
+//! The drive's hour, recorded by ww_tape_example and opened with eventfull's reader.
+
+use eventfull_core::TrackId;
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{ChainReader, PieceBytes, ReadMode, StoreError};
+use eventfull_time::Clock;
+use eventfull_view::series::{SeriesRowError, SeriesTrack};
+
+/// Why the drive's hour could not be made or read.
+#[derive(Debug)]
+pub enum DriveError {
+    /// ww_tape_example could not record the hour.
+    Record(ww_tape_example::Error),
+    /// eventfull refused the tapes.
+    Read(StoreError),
+    /// The series track did not open.
+    Series(SeriesRowError),
+    /// The recording lacks a clock or track the shots draw.
+    Missing(&'static str),
+}
+
+/// The drive's hour at full rate, read from its pieces by eventfull.
+pub struct Hour {
+    /// The chain of the hour's four pieces.
+    pub reader: ChainReader<PieceBytes>,
+    /// The board's µs clock, every track's.
+    pub clock: Clock,
+    /// The mode's state track.
+    pub mode: TrackId,
+    /// The CAN frames.
+    pub can0: TrackId,
+    /// The phase current.
+    pub phase_a: SeriesTrack,
+}
+
+impl Hour {
+    /// Record the hour and open it.
+    ///
+    /// # Errors
+    /// The recording failed, or eventfull's reader refused its pieces.
+    pub fn record() -> Result<Self, DriveError> {
+        let recording = ww_tape_example::Drive::full().record().map_err(DriveError::Record)?;
+        let reader = ChainReader::from_bytes(recording.pieces, ReadMode::Prefix).map_err(DriveError::Read)?;
+        let d = reader.described();
+        let clock = d.clocks.get(&ww_tape_example::BOARD_CLOCK).cloned().ok_or(DriveError::Missing("the board clock"))?;
+        let id = |number: u32, what| d.tracks.get(&number).map(track_def_id).ok_or(DriveError::Missing(what));
+        let mode = id(ww_tape_example::MODE, "mode")?;
+        let can0 = id(ww_tape_example::CAN0, "can0")?;
+        let phase = id(ww_tape_example::PHASE_A, "phase_a")?;
+        let phase_a = SeriesTrack::open(&reader, phase).map_err(DriveError::Series)?;
+        Ok(Self { reader, clock, mode, can0, phase_a })
+    }
+}
+
+/// The labels of CAN frame `payload`, longest first: its identifier and what the drive sends under it.
+pub fn frame_labels(payload: &[u8]) -> Vec<String> {
+    let Some(id) = payload.first_chunk::<4>().map(|b| u32::from_le_bytes(*b)) else {
+        return Vec::new();
+    };
+    let what = match id {
+        0x081 => "emergency",
+        0x101 => "command",
+        0x181 => "status",
+        0x281 => "temperature",
+        0x381 => "voltage",
+        _ => "",
+    };
+    let short = format!("{id:03x}");
+    if what.is_empty() {
+        vec![short]
+    } else {
+        vec![format!("{short} {what}"), short]
+    }
+}
+
+/// The labels of a mode item: its text, then its first word.
+pub fn mode_labels(payload: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(payload).into_owned();
+    match text.split_once(',') {
+        Some((word, _)) => vec![text.clone(), word.to_owned()],
+        None => vec![text],
+    }
+}

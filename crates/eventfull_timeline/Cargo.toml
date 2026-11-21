@@ -21,8 +21,8 @@ eventfull_samples = { workspace = true }
 eventfull_store = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)
 egui_kittest = { workspace = true }
-# The CPU adapter the snapshot harness picks (tests/ui/main.rs)
-egui-wgpu = { workspace = true }
+# The harness on a CPU rasteriser (tests/ui/main.rs)
+eventfull_headless = { workspace = true }
 eventfull_time = { workspace = true }
 exact_units = { workspace = true }
 

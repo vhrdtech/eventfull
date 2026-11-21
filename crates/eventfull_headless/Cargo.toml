@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_headless"
+description = "egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+egui_kittest = { workspace = true }
+egui-wgpu = { workspace = true }
+
+[lints]
+workspace = true

@@ -40,6 +40,10 @@ api-save:
 snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_timeline --test ui
 
+# Render the ww_tape book's data figures into crates/eventfull_book_shots/shots on llvmpipe (then commit them)
+book-shots:
+    LIBGL_ALWAYS_SOFTWARE=1 cargo run -p eventfull_book_shots
+
 # The gallery: the new UI elements live in a native window, under theme, orientation and scale switches
 gallery:
     cargo run -p eventfull_gallery --profile deploy

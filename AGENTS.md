@@ -72,6 +72,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`).
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
+- `crates/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (ww_tape_example's hour), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
 - `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
@@ -131,8 +132,7 @@ Keep the justfile recipes a superset of what the workflow does.
 - UI in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one test binary, as
   egui_tabular does). They lay a row out with `eventfull_view` over `eventfull_samples` runs and paint it.
 - The painters draw with egui's painter, so shapes are not in the AccessKit tree: assert on the layouts and on pixels read back.
-- Image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC, so one PC's PNG files pass on another.
-  Build harnesses with `cpu_harness` in `tests/ui/main.rs`.
+- Image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`eventfull_headless::cpu_harness`).
 - The CPU rasteriser is llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose rounding differs.
 - A bug fix starts with a failing test when the bug can be reproduced in one. Known bugs are `#[ignore = "ID: ..."]` tests; run them with `--run-ignored only`.
 
