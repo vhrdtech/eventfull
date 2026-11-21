@@ -780,7 +780,8 @@ the note says so.
   track at its next ordinal with its chunks listed, its backfill run reopened for late items, each series parked until
   told when its next sample is (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run
   whose writer stopped is recovered first. Straighten asks whether a writer holds the run (`RunRefused::Writing`,
-  `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Tested: `tests/it/reopen.rs`.
+  `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Every close writes a `Closed`
+  fact (`write.rs` `Ending`). Tested: `tests/it/reopen.rs`.
   Open: the writer as a runtime fact (`Change::Run { writer }`), the follower never settling, recovery closing with a
   `Recovered` fact.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says

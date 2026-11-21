@@ -43,6 +43,8 @@ fn options() -> RunOptions {
         lineage: None,
         live_log: None,
         sync: ww_tape::SyncPolicy::None,
+        // every close writes a fact with its wall time
+        wall: eventfull_store::WallClock::Fixed(0),
         ..RunOptions::live()
     }
 }

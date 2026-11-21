@@ -28,7 +28,7 @@ use std::sync::Arc;
 use eventfull_core::{RunId, RunRecordOwned, StoreNote, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::piece::ChainEnd;
-use ww_tape::{ByteSource, CloseReason, DescribeOwned, TapeReader, TrackKindOwned};
+use ww_tape::{ByteSource, DescribeOwned, TapeReader, TrackKindOwned};
 use ww_tape_fs::{FileSource, FsError};
 
 use crate::chain::Chain;
@@ -48,7 +48,7 @@ use crate::sink::Sinks;
 use crate::sources::PieceFiles;
 use crate::verdicts::VerdictTable;
 use crate::write::Parked;
-use crate::write::{Core, EVENTS_CHAIN, RunClosed, RunOptions, Shared};
+use crate::write::{Core, EVENTS_CHAIN, Ending, RunClosed, RunOptions, Shared};
 use ww_tape::series::SeriesStretch;
 
 /// What a recovery does where a track's newest value of a relation that never decreases is in a chunk that doesn't
@@ -236,24 +236,25 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             owns.push((*track, c));
         }
     }
-    let close = CloseReason::Aborted;
+    let how = Ending::Aborted(RECOVERED_REASON);
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), (lock, None))?;
             accept_breaks(&shared, &unread)?;
-            let done = shared.end(close, Some(RECOVERED_REASON)).map_err(unread_refused)?;
+            let done = shared.end(how).map_err(unread_refused)?;
             (done, Holder::Shared(shared))
         }
         (Some(_), None) => unreachable!("an unfinished shared chain without a run record was refused above"),
         (None, _) if owns.is_empty() => return Err(StoreError::Refused(Refused::Closed)),
         (None, _) => {
             let mut describe = describe;
-            let what = eventfull_core::FactKindOwned::Abort { reason: RECOVERED_REASON.to_owned() };
-            describe.add_fact(&eventfull_core::FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
+            for what in how.facts() {
+                describe.add_fact(&eventfull_core::FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
+            }
             let done = RunClosed {
                 id: dir.id(),
                 dir: Some(dir),
-                close,
+                close: how.close(),
                 events: Vec::new(),
                 series: BTreeMap::new(),
                 backfill: None,
@@ -266,7 +267,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     for (track, mut chain) in owns {
         let finished = describe.with(|d| {
             chain.sync(d)?;
-            chain.close(close)
+            chain.close(how.close())
         })?;
         done.series.insert(track, finished);
     }

@@ -291,6 +291,42 @@ pub enum CloseAs<'a> {
     Aborted { why: &'a str },
 }
 
+/// How [Shared::end] ends a session: the facts written before the close records, and the close reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending<'a> {
+    /// The writer closed it.
+    Closed,
+    /// The writer aborted it, for the reason given.
+    Aborted(&'a str),
+}
+
+impl Ending<'_> {
+    /// The close reason ww_tape writes.
+    pub(crate) fn close(self) -> CloseReason {
+        match self {
+            Self::Aborted(_) => CloseReason::Aborted,
+            Self::Closed => CloseReason::Closed,
+        }
+    }
+
+    /// The facts written before the close records, in order: the last is always [FactKindOwned::Closed].
+    pub(crate) fn facts(self) -> Vec<FactKindOwned> {
+        match self {
+            Self::Closed => vec![FactKindOwned::Closed],
+            Self::Aborted(reason) => vec![FactKindOwned::Abort { reason: reason.to_owned() }, FactKindOwned::Closed],
+        }
+    }
+}
+
+impl<'a> From<CloseAs<'a>> for Ending<'a> {
+    fn from(how: CloseAs<'a>) -> Self {
+        match how {
+            CloseAs::Closed => Self::Closed,
+            CloseAs::Aborted { why } => Self::Aborted(why),
+        }
+    }
+}
+
 /// What a closed run is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunClosed {
@@ -821,10 +857,11 @@ impl Shared {
         self.park(t.number, Parked::Events(Box::new(t)));
     }
 
-    /// Seal everything and close every chain for `close`, `reason` in every chain's describe records when aborted.
-    /// Without `reason`, refused while a handle is out, and nothing changes; with it, a handle still out is left
-    /// with what it sealed and refuses every later call.
-    pub(crate) fn end(&self, close: CloseReason, reason: Option<&str>) -> Result<RunClosed, StoreError> {
+    /// Seal everything, write the facts of `how` and close every chain with its reason. [Ending::Closed] is refused
+    /// while a handle is out, and nothing changes; else a handle still out is left with what it sealed and refuses
+    /// every later call.
+    pub(crate) fn end(&self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
+        let close = how.close();
         self.check_open()?;
         if self.options.lineage.is_some() {
             // the last fold reads the sources' files: outside the shared lock
@@ -833,7 +870,7 @@ impl Shared {
         }
         let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
         let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
-        if reason.is_none() {
+        if how == Ending::Closed {
             // the lineage track is the run's own, held by no handle
             let held = numbers
                 .iter()
@@ -846,7 +883,7 @@ impl Shared {
         // a handle out from here on refuses its next call
         self.closed.store(true, Ordering::Release);
         let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
-            Some(b) => Some(Box::new(b.end(close, reason)?)),
+            Some(b) => Some(Box::new(b.end(how)?)),
             None => None,
         };
         let mut own = Vec::new();
@@ -873,9 +910,8 @@ impl Shared {
             core.write_checkpoints(true)?;
         }
         core.end_summaries()?;
-        if let Some(reason) = reason {
-            let options = &self.options;
-            let what = FactKindOwned::Abort { reason: reason.to_owned() };
+        let options = &self.options;
+        for what in how.facts() {
             core.describe.add_fact(&FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
         }
         let c = &mut *core;
@@ -1283,10 +1319,7 @@ impl RunWriter {
     /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
     /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        match how {
-            CloseAs::Closed => self.shared.end(CloseReason::Closed, None),
-            CloseAs::Aborted { why } => self.shared.end(CloseReason::Aborted, Some(why)),
-        }
+        self.shared.end(how.into())
     }
 }
 
