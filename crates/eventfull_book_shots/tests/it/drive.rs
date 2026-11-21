@@ -1,10 +1,10 @@
 use eventfull_book_shots::drive::{frame_labels, mode_labels};
 
-use crate::hour;
+use crate::tapes;
 
 #[test]
 fn eventfull_reads_the_drive_hour() {
-    let hour = hour();
+    let hour = &tapes().hour;
     let mode = hour.reader.event_reads(hour.mode).expect("mode reads");
     assert_eq!(mode.extent().map(|(a, _)| a), Some(0), "the mode is put from boot");
     let can0 = hour.reader.event_reads(hour.can0).expect("can0 reads");

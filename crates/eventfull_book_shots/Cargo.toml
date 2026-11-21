@@ -23,8 +23,10 @@ eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
 # PNG files of the rendered frames, encoded alike on every PC
 image = { workspace = true }
-# The drive's hour, the tapes every shot reads
+# The drive's hour and the RF capture, the tapes every shot reads
 ww_tape_example = { workspace = true }
+# The memory sink's error the RF capture names
+ww_tape = { workspace = true }
 
 [lints]
 workspace = true

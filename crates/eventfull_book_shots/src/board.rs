@@ -10,8 +10,8 @@ use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, Ru
 use eventfull_view::series::{Channels, SeriesRowInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-use crate::drive::{Hour, frame_labels, mode_labels};
-use crate::shots::{Panel, Row, Shot};
+use crate::drive::{Hour, Tapes, frame_labels, mode_labels};
+use crate::shots::{Panel, Row, Shot, Tape};
 
 /// The head column with the rows' names and value axes.
 pub const HEAD_PX: f32 = 120.0;
@@ -19,6 +19,8 @@ pub const HEAD_PX: f32 = 120.0;
 pub const BODY_PX: f32 = 760.0;
 const EVENT_ROW_PX: f32 = 40.0;
 const SERIES_ROW_PX: f32 = 72.0;
+/// The IQ row: a lane for I and one for Q.
+const IQ_ROW_PX: f32 = 112.0;
 const CAPTION_PX: f32 = 18.0;
 /// Between panels, and after the last.
 const GAP_PX: f32 = 8.0;
@@ -37,6 +39,7 @@ fn row_px(row: Row) -> f32 {
     match row {
         Row::Mode | Row::Can0 => EVENT_ROW_PX,
         Row::PhaseA => SERIES_ROW_PX,
+        Row::Iq => IQ_ROW_PX,
     }
 }
 
@@ -50,11 +53,11 @@ pub fn size(theme: &Theme, shot: &Shot) -> Vec2 {
     vec2(HEAD_PX + BODY_PX, shot.panels.iter().map(|p| panel_px(theme, p)).sum())
 }
 
-/// Paint `shot` of `hour`; nothing until the theme's fonts are in.
+/// Paint `shot` of `tapes`; nothing until the theme's fonts are in.
 ///
 /// # Errors
 /// A panel's axis or a row's layout was refused.
-pub fn paint(ui: &Ui, theme: &Theme, hour: &Hour, shot: &Shot) -> Result<(), BoardError> {
+pub fn paint(ui: &Ui, theme: &Theme, tapes: &Tapes, shot: &Shot) -> Result<(), BoardError> {
     if !theme::install_fonts(ui.ctx()) {
         return Ok(());
     }
@@ -62,13 +65,13 @@ pub fn paint(ui: &Ui, theme: &Theme, hour: &Hour, shot: &Shot) -> Result<(), Boa
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
     let mut y = 0.0;
     for panel in shot.panels {
-        paint_panel(&p, theme, hour, panel, y)?;
+        paint_panel(&p, theme, tapes, panel, y)?;
         y += panel_px(theme, panel);
     }
     Ok(())
 }
 
-fn paint_panel(p: &Painter, theme: &Theme, hour: &Hour, panel: &Panel, top: f32) -> Result<(), BoardError> {
+fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f32) -> Result<(), BoardError> {
     let mut y = top;
     if let Some(text) = panel.caption {
         p.text(pos2(4.0, y), Align2::LEFT_TOP, text, theme.ui_font(), theme.colors.ink);
@@ -80,7 +83,14 @@ fn paint_panel(p: &Painter, theme: &Theme, hour: &Hour, panel: &Panel, top: f32)
             Rect::from_min_size(pos2(HEAD_PX, y), vec2(BODY_PX, h)),
         )
     };
-    let clock = &hour.clock;
+    let tape = panel.rows.first().map_or(Tape::Drive, |r| r.tape());
+    if panel.rows.iter().any(|r| r.tape() != tape) {
+        return Err(BoardError::Row("a panel's rows come from one recording".to_owned()));
+    }
+    let (clock, clock_name) = match tape {
+        Tape::Drive => (&tapes.hour.clock, "board"),
+        Tape::Rf => (&tapes.rf.clock, "capture"),
+    };
     let w =
         Window::new(AxisAnchor::new(clock.key(), Tick(0)), panel.start_s, panel.span_s).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
     let view = Viewport::new(f64::from(BODY_PX)).ok_or_else(|| BoardError::Axis("a positive body".to_owned()))?;
@@ -103,7 +113,7 @@ fn paint_panel(p: &Painter, theme: &Theme, hour: &Hour, panel: &Panel, top: f32)
     ruler::paint(p, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window of at most an hour in ns is far inside i128")]
     let span_ns = (panel.span_s * 1e9).round() as i128;
-    ruler::paint_head(p, rhead, theme, &rl, &format!("board · {}", fmt_dur(span_ns, 1_000_000_000)));
+    ruler::paint_head(p, rhead, theme, &rl, &format!("{clock_name} · {}", fmt_dur(span_ns, 1_000_000_000)));
     y += thick;
     for row in panel.rows {
         let (head, body) = cells(y, row_px(*row));
@@ -117,24 +127,27 @@ fn paint_panel(p: &Painter, theme: &Theme, hour: &Hour, panel: &Panel, top: f32)
                     theme.label_font(),
                     theme.colors.ink,
                 );
-                paint_events(p, theme, hour, &axis, *row, body)?;
+                paint_events(p, theme, &tapes.hour, &axis, *row, body)?;
             }
-            Row::PhaseA => {
+            Row::PhaseA | Row::Iq => {
                 p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, row.name(), theme.label_font(), theme.colors.ink);
+                let (reader, track, unit, channels) = match row {
+                    Row::Iq => (&tapes.rf.reader, &tapes.rf.iq, "", Channels::Auto),
+                    _ => (&tapes.hour.reader, &tapes.hour.phase_a, "A", Channels::Overlay),
+                };
                 let input = SeriesRowInput {
                     axis: &axis,
                     clock,
                     orientation: ORIENTATION,
-                    across_px: f64::from(SERIES_ROW_PX),
-                    channels: Channels::Overlay,
-                    unit: "A",
+                    across_px: f64::from(row_px(*row)),
+                    channels,
+                    unit,
                     value: &ValueAxisState::default(),
                     cursor: None,
                 };
-                let laid =
-                    eventfull_view::series::layout(&hour.reader, &hour.phase_a, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+                let laid = eventfull_view::series::layout(reader, track, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
                 if let Some(at) = laid.truncated_at {
-                    return Err(BoardError::Row(format!("phase_a: the read stopped at {at:?}")));
+                    return Err(BoardError::Row(format!("{}: the read stopped at {at:?}", row.name())));
                 }
                 series::paint_value_axis(p, head, ORIENTATION, theme, &laid);
                 series::paint(p, body, ORIENTATION, theme, &laid);

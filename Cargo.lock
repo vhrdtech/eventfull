@@ -921,6 +921,7 @@ dependencies = [
  "eventfull_timeline",
  "eventfull_view",
  "image",
+ "ww_tape",
  "ww_tape_example",
 ]
 

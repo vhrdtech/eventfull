@@ -17,6 +17,26 @@ pub enum DriveError {
     Series(SeriesRowError),
     /// The recording lacks a clock or track the shots draw.
     Missing(&'static str),
+    /// ww_tape_example could not record the RF capture.
+    Capture(ww_tape_example::rf::RfError<ww_tape::MemError>),
+}
+
+/// Every recording the shots read.
+pub struct Tapes {
+    /// The drive's hour.
+    pub hour: Hour,
+    /// The RF capture's minute.
+    pub rf: crate::rf::Capture,
+}
+
+impl Tapes {
+    /// Record and open both.
+    ///
+    /// # Errors
+    /// A recording failed, or eventfull's reader refused it.
+    pub fn record() -> Result<Self, DriveError> {
+        Ok(Self { hour: Hour::record()?, rf: crate::rf::Capture::record()? })
+    }
 }
 
 /// The drive's hour at full rate, read from its pieces by eventfull.

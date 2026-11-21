@@ -9,4 +9,5 @@ pub mod board;
 pub mod drive;
 pub mod manifest;
 pub mod render;
+pub mod rf;
 pub mod shots;

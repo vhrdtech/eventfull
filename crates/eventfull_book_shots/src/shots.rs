@@ -1,6 +1,6 @@
 //! The shots the book takes: their names, windows and rows.
 
-/// A row of the drive's hour.
+/// A row of one of the recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     /// The mode's state track, its puts as instants.
@@ -9,6 +9,17 @@ pub enum Row {
     Can0,
     /// The phase current in A.
     PhaseA,
+    /// The RF capture's IQ samples, I and Q in a lane each.
+    Iq,
+}
+
+/// Which recording a row comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tape {
+    /// The drive's hour, on the board's µs clock.
+    Drive,
+    /// The RF capture's minute, on the front end's ns clock.
+    Rf,
 }
 
 impl Row {
@@ -18,16 +29,25 @@ impl Row {
             Self::Mode => "mode",
             Self::Can0 => "can0",
             Self::PhaseA => "phase_a",
+            Self::Iq => "iq",
+        }
+    }
+
+    /// The recording it comes from.
+    pub fn tape(self) -> Tape {
+        match self {
+            Self::Mode | Self::Can0 | Self::PhaseA => Tape::Drive,
+            Self::Iq => Tape::Rf,
         }
     }
 }
 
-/// One window of the hour: a ruler over its rows.
+/// One window of a recording: a ruler over its rows, all of one [Tape].
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
     /// A line above the ruler, or none.
     pub caption: Option<&'static str>,
-    /// Seconds since the board's boot the window starts at.
+    /// Seconds on the rows' clock the window starts at.
     pub start_s: f64,
     /// Seconds the window spans.
     pub span_s: f64,
@@ -47,9 +67,11 @@ pub struct Shot {
 const ALL_ROWS: &[Row] = &[Row::Mode, Row::Can0, Row::PhaseA];
 /// The second the drive faults: minute 52.
 const FAULT_S: f64 = 52.0 * 60.0;
+/// The second the RF capture's first burst starts.
+const BURST_S: f64 = 7.3;
 
 /// The shots, in the order the book shows them.
-pub const SHOTS: [Shot; 3] = [
+pub const SHOTS: [Shot; 4] = [
     Shot {
         name: "drive-hour",
         panels: &[Panel { caption: None, start_s: 0.0, span_s: 3600.0, rows: ALL_ROWS }],
@@ -91,6 +113,29 @@ pub const SHOTS: [Shot; 3] = [
                 start_s: FAULT_S - 0.017,
                 span_s: 0.004,
                 rows: &[Row::PhaseA],
+            },
+        ],
+    },
+    Shot {
+        name: "rf-minute",
+        panels: &[
+            Panel {
+                caption: Some("The minute: five bursts above the carriers, from the summaries"),
+                start_s: 0.0,
+                span_s: 60.0,
+                rows: &[Row::Iq],
+            },
+            Panel {
+                caption: Some("200 ms around the burst at 7.3 s"),
+                start_s: BURST_S - 0.1,
+                span_s: 0.2,
+                rows: &[Row::Iq],
+            },
+            Panel {
+                caption: Some("20 ms around it: the 2 ms burst"),
+                start_s: BURST_S - 0.009,
+                span_s: 0.02,
+                rows: &[Row::Iq],
             },
         ],
     },

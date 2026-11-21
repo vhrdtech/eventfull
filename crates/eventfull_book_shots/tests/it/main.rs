@@ -5,10 +5,10 @@ mod shots;
 
 use std::sync::{Arc, OnceLock};
 
-use eventfull_book_shots::drive::Hour;
+use eventfull_book_shots::drive::Tapes;
 
-/// The drive's hour, recorded once for every test of the binary.
-fn hour() -> &'static Arc<Hour> {
-    static HOUR: OnceLock<Arc<Hour>> = OnceLock::new();
-    HOUR.get_or_init(|| Arc::new(Hour::record().expect("the drive's hour")))
+/// The recordings, made once for every test of the binary.
+fn tapes() -> &'static Arc<Tapes> {
+    static TAPES: OnceLock<Arc<Tapes>> = OnceLock::new();
+    TAPES.get_or_init(|| Arc::new(Tapes::record().expect("the recordings")))
 }

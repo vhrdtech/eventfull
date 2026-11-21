@@ -1245,13 +1245,15 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-79 book-shots**: the ww_tape book's data figures are eventfull screenshots, so they never drift from how
   eventfull looks (`eventfull_book_shots`). ww_tape_example records the drive's hour at full rate; `ChainReader::from_bytes`
   reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
-  `phase_a` rows, from the timeline's painters, 880 points wide at one pixel a point, in the light and the dark theme:
-  `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the trip, 4 ms at the peak). They render on
-  the CPU rasteriser (`eventfull_headless`), PNG at best compression, 19 to 65 KB each. `just book-shots` writes them
+  `phase_a` rows, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
+  theme: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
+  trip, 4 ms at the peak). `rf-minute` draws the RF capture's `iq` at 1/100 of its rate (`rf.rs`), I and Q apart
+  (TL-82): the minute, 200 ms and 20 ms around the burst at 7.3 s. They render on the CPU rasteriser
+  (`eventfull_headless`), PNG at best compression, 44 to 183 KB each. `just book-shots` writes them
   and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
-  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 80 KB, and against the
+  book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 200 KB, and against the
   committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),
-  autorange on a log axis (TL-45), damage once rows show lost data (TL-81), the RF minute.
+  autorange on a log axis (TL-45), damage once rows show lost data (TL-81).
 - 🐛 **TL-80 flags-unread-without-flags**: a `can0` group read from chunk directory entries alone (a tape whose
   writer kept no item tree, as ww_tape_example's) is labelled "flags unread" and hatched, though the track's
   definition says it has no flags (`EventsDef::flags` false): there is nothing unread to show but the count.

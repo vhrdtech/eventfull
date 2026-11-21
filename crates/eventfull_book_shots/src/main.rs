@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eventfull_book_shots::drive::Hour;
+use eventfull_book_shots::drive::Tapes;
 use eventfull_book_shots::manifest;
 use eventfull_book_shots::render::{THEMES, file_name, png, render};
 use eventfull_book_shots::shots::SHOTS;
@@ -15,11 +15,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| PathBuf::from("crates/eventfull_book_shots/shots"), PathBuf::from);
     std::fs::create_dir_all(&dir)?;
-    let hour = Arc::new(Hour::record().map_err(|e| format!("the drive's hour: {e:?}"))?);
+    let tapes = Arc::new(Tapes::record().map_err(|e| format!("the recordings: {e:?}"))?);
     let mut files = Vec::new();
     for shot in SHOTS {
         for (suffix, theme) in THEMES {
-            let bytes = png(&render(&hour, shot, theme).map_err(|e| format!("{}: {e:?}", shot.name))?).map_err(|e| format!("{e:?}"))?;
+            let bytes = png(&render(&tapes, shot, theme).map_err(|e| format!("{}: {e:?}", shot.name))?).map_err(|e| format!("{e:?}"))?;
             let name = file_name(&shot, suffix);
             println!("{name}: {} bytes", bytes.len());
             std::fs::write(dir.join(&name), &bytes)?;

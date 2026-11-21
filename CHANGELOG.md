@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `eventfull_book_shots`: the ww_tape book's drive-hour, fault and summary-zoom shots, rendered headless and checked (TL-79).
+- `eventfull_book_shots`: the ww_tape book's drive-hour, fault, summary-zoom and rf-minute shots at 2x, headless, checked (TL-79).
 - A series row draws a complex track's I and Q apart, each in its own lane by default (TL-82).
 - `eventfull_headless::cpu_harness`, the CPU-rasteriser harness the snapshot tests share (TL-79).
 - `Fact` on a run's track 0 with actor and wall time: `Put`, `Withdraw`, `Abort`, `Closed`, `Recovered`; `FactRef` (CORE-104).

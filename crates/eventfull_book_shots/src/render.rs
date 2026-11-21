@@ -9,11 +9,14 @@ use eventfull_timeline::theme::Theme;
 use image::{ImageEncoder, RgbaImage};
 
 use crate::board::{self, BoardError};
-use crate::drive::Hour;
+use crate::drive::Tapes;
 use crate::shots::Shot;
 
 /// The themes every shot renders in, with the suffix of its file name.
 pub const THEMES: [(&str, Theme); 2] = [("light", Theme::LIGHT), ("dark", Theme::DARK)];
+
+/// Pixels per point of every shot: sharp on a high-density screen and when zoomed.
+pub const PIXELS_PER_POINT: f32 = 2.0;
 
 /// A channel may differ by this much between two renders and still count as the same pixel.
 pub const CHANNEL_SLACK: u8 = 2;
@@ -36,18 +39,21 @@ pub fn file_name(shot: &Shot, suffix: &str) -> String {
     format!("{}-{suffix}.png", shot.name)
 }
 
-/// Render `shot` of `hour` in `theme`.
+/// Render `shot` of `tapes` in `theme`.
 ///
 /// # Errors
 /// The harness found no CPU rasteriser, or a panel's layout failed.
-pub fn render(hour: &Arc<Hour>, shot: Shot, theme: Theme) -> Result<RgbaImage, RenderError> {
+pub fn render(tapes: &Arc<Tapes>, shot: Shot, theme: Theme) -> Result<RgbaImage, RenderError> {
     let failed: Rc<RefCell<Option<BoardError>>> = Rc::default();
-    let (h2, f2) = (Arc::clone(hour), Rc::clone(&failed));
-    let mut harness = cpu_harness().with_size(board::size(&theme, &shot)).build_ui(move |ui| {
-        if let Err(e) = board::paint(ui, &theme, &h2, &shot) {
-            *f2.borrow_mut() = Some(e);
-        }
-    });
+    let (h2, f2) = (Arc::clone(tapes), Rc::clone(&failed));
+    let mut harness = cpu_harness()
+        .with_size(board::size(&theme, &shot))
+        .with_pixels_per_point(PIXELS_PER_POINT)
+        .build_ui(move |ui| {
+            if let Err(e) = board::paint(ui, &theme, &h2, &shot) {
+                *f2.borrow_mut() = Some(e);
+            }
+        });
     harness.run();
     let image = harness.render().map_err(RenderError::Harness)?;
     match failed.take() {
