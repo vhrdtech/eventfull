@@ -2,7 +2,7 @@
 //! on the user's command ([Store::straighten]).
 //!
 //! A backfill run keeps every late item, but its chunks may overlap, and a read merges them with the run's on every
-//! read ([Cursor](crate::Cursor)). A straighten reads each events track of a finished run through that merge and writes
+//! read ([Cursor](crate::Cursor)). A straighten reads each events track of a closed run through that merge and writes
 //! the items, in order of start, to a new run: the run's record with the run's nonce, the run's clocks and maps, each
 //! events track's definition, and [StoreNote::Straightened] naming the run. Bundles embedded in the run are not
 //! copied, each track's definition names its own; `eventfull_core`'s is embedded.
@@ -346,7 +346,7 @@ impl SourcesEnd {
 pub const STRAIGHTENED_FROM: &str = "straightened from an aborted run: ";
 
 /// Refused unless every chain of run `run` reads whole: none missing or failed, every piece read and linked from the
-/// first to a finished end, nothing damaged, every finished piece verified ([ChainReader::verify_pieces](crate::ChainReader::verify_pieces)). A prefix
+/// first to a closed end, nothing damaged, every finished piece verified ([ChainReader::verify_pieces](crate::ChainReader::verify_pieces)). A prefix
 /// read passes over a piece whose index doesn't read, so a read of the run's items alone would not see it gone.
 pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError> {
     let run = dir.id();

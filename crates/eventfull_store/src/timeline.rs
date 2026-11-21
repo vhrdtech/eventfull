@@ -193,7 +193,7 @@ pub(crate) struct RunAt {
     pub clock: Option<ClockKey>,
     /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
-    /// What the journal says the finished run covers and takes per clock
+    /// What the journal says the closed run covers and takes per clock
     journaled: Option<RunExtentOwned>,
 }
 

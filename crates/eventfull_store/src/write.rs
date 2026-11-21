@@ -1384,7 +1384,7 @@ mod tests {
         }
     }
 
-    /// A finished run of `run` holding `starts`, the backfill run of `of` when given; its id.
+    /// A closed run of `run` holding `starts`, the backfill run of `of` when given; its id.
     fn write(root: &Path, run: &RunRecordOwned, of: Option<RunId>, starts: &[i64]) -> RunId {
         let mut o = RunOptions::deterministic();
         o.embed_bundles = false;

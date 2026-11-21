@@ -719,7 +719,7 @@ mod tests {
     use super::*;
     use crate::{ChainReader, ReadMode, RunOptions, RunWriter};
 
-    /// One chunk of 1000 spans with payloads of 0 to 6 bytes and flags, read back from a finished run.
+    /// One chunk of 1000 spans with payloads of 0 to 6 bytes and flags, read back from a closed run.
     fn chunk() -> ParsedChunk {
         let root = tempfile::tempdir().expect("scratch");
         let rec = RunRecordOwned {

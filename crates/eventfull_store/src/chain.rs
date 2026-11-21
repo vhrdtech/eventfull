@@ -177,7 +177,7 @@ impl Ring {
     }
 }
 
-/// A finished piece of a run's chain: its file and how it ended.
+/// A closed piece of a run's chain: its file and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedPiece {
     /// Its file; None for a piece in memory.

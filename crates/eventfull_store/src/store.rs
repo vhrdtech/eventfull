@@ -252,7 +252,7 @@ pub(crate) struct Inner {
     /// The inputs of backfill runs this process may start, put in `inputs` when one starts
     pending: Mutex<BTreeMap<RunId, Vec<RunId>>>,
     runs: Mutex<BTreeMap<RunId, Entry>>,
-    /// Finished runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
+    /// Closed runs' files opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
     origin_cache: Mutex<crate::origin::OriginCache>,
@@ -1324,7 +1324,7 @@ pub struct StoreWriter {
     claims: Vec<RunId>,
     /// Holds of the inputs the run record names that the run root holds, until the run is done
     inputs: Vec<Hold>,
-    /// Finished or aborted: a drop before ends the item waits on the run
+    /// Closed, as asked or aborted: a drop before ends the item waits on the run
     closed: bool,
 }
 

@@ -65,12 +65,12 @@ fn naive_node(range: Range<u64>) -> EventSummary {
     n.into()
 }
 
-/// A finished run of one track: 2 chunks of 100 items, starts 0, 10, ...
+/// A closed run of one track: 2 chunks of 100 items, starts 0, 10, ...
 fn run(root: &std::path::Path) -> ChainReader<PieceFiles> {
     run_with(root, 100, 200)
 }
 
-/// A finished run of one track: `items` items in chunks of `chunk_items`, starts 0, 10, ...
+/// A closed run of one track: `items` items in chunks of `chunk_items`, starts 0, 10, ...
 fn run_with(root: &std::path::Path, chunk_items: u32, items: i64) -> ChainReader<PieceFiles> {
     let rec = RunRecordOwned {
         producer: ProducerOwned {
@@ -1855,7 +1855,7 @@ mod every_shape {
         Cursor,
     }
 
-    /// The ordinals a walk hands out of a finished run's track, a step at a time: None for damage it gives.
+    /// The ordinals a walk hands out of a closed run's track, a step at a time: None for damage it gives.
     fn walker<'w>(walk: Walk, reads: &'w EventReads<'w>, cursor: &'w mut crate::Cursor) -> Box<dyn Iterator<Item = Option<u64>> + 'w> {
         let ordinal = |r: Result<EventItem, StoreError>| match r {
             Ok(i) => Some(i.start as u64 / 10),
