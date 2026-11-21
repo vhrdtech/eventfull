@@ -771,3 +771,33 @@ fn a_run_of_the_layout_before_the_format_change_is_refused_by_name() {
 fn first_track() -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&common::workloads(1, 1)[0].0)
 }
+
+/// A probe of the writer lock (a delete asking whether a writer holds the run) holds it a moment: a reopen in another
+/// thread meanwhile tries again, and is never refused for it.
+#[test]
+fn a_probe_of_the_writer_lock_never_refuses_a_reopen() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(StoreRoots::one(root.path()), session(1)).expect("open");
+    let id = write(&store, &common::run_record(1), options(4, 0));
+    store.set_current(id).expect("current");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                // pointed or written: refused either way, after its probe
+                store.delete(id).expect_err("kept");
+            }
+        });
+        for _ in 0..200 {
+            let mut w = eventfull_store::RunWriter::reopen(root.path(), id, options(4, 0)).expect("a probe never refuses it");
+            w.close(CloseAs::Closed).expect("close");
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+    });
+    assert!(
+        eventfull_store::RunDir::new(root.path(), id)
+            .path()
+            .join(eventfull_store::recover::WRITER_LOCK)
+            .exists()
+    );
+}

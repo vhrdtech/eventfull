@@ -560,8 +560,8 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run's writer closed it: a handle still out refuses every call
     pub closed: AtomicBool,
-    /// The run's writer lock ([writer_lock]), held while this writer lives; None in memory
-    lock: Option<crate::recover::WriterLock>,
+    /// The run's writer lock ([writer_lock]), held until the close; None in memory
+    lock: Mutex<Option<crate::recover::WriterLock>>,
 }
 
 impl Shared {
@@ -595,7 +595,7 @@ impl Shared {
             backfill: Mutex::default(),
             parked: Mutex::default(),
             closed: AtomicBool::new(false),
-            lock,
+            lock: Mutex::new(lock),
         }
     }
 
@@ -933,9 +933,8 @@ impl Shared {
         }
         let chain = std::mem::replace(&mut core.chain, Chain::closed(Scope::Events));
         let events = chain.close(close)?;
-        if let (Some(_), Some(dir)) = (&self.lock, &self.dir) {
-            crate::recover::remove_writer_lock(dir)?;
-        }
+        // closed: a writer may take the run again
+        drop(self.lock.held("no panic holds the writer lock's slot").take());
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
         let refused_late_items = tracks.iter().map(|t| (t.id, t.refused_late_items())).filter(|(_, n)| *n > 0).collect();

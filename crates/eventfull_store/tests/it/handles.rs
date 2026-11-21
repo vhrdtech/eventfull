@@ -369,7 +369,8 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     assert_eq!(done.series.len(), FAST as usize);
     assert_eq!(
         std::fs::read_dir(done.dir.as_ref().expect("a folder").path()).expect("list").count(),
-        1 + FAST as usize,
+        // and the run's writer lock, which stays
+        2 + FAST as usize,
         "the shared chain and 4 own"
     );
 

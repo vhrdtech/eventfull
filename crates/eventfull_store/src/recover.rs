@@ -63,8 +63,13 @@ pub enum Breaks {
     Accept,
 }
 
-/// The lock file a run's writer holds, in its folder.
+/// The lock file a run's writer holds, in its folder. It is never removed: a removal while locked would let a second
+/// writer lock a new file of the same name while a third still waits on the old one.
 pub const WRITER_LOCK: &str = "writer.lock";
+/// Tries to take a run's writer lock held by someone else before it is refused: a probe holds it a moment.
+pub const WRITER_LOCK_TRIES_MAX: u32 = 8;
+/// Pause between two tries to take a run's writer lock.
+const WRITER_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Bytes read at once when checking a piece's tail for zeros.
 const TAIL_READ_BYTES: usize = 64 << 10;
@@ -113,9 +118,24 @@ impl Drop for WriterLock {
     }
 }
 
-/// Take the writer lock of the run in `dir`; refused while a writer holds it, in this process or another.
-#[cfg(unix)]
+/// Take the writer lock of the run in `dir`; refused while a writer holds it, in this process or another, after
+/// [WRITER_LOCK_TRIES_MAX] tries: a probe ([writer_holds]) holds it only a moment.
 pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
+    let mut tries = 1;
+    loop {
+        match try_writer_lock(dir) {
+            Err(StoreError::Runs(RunRefused::Writing { .. })) if tries < WRITER_LOCK_TRIES_MAX => {
+                tries += 1;
+                std::thread::sleep(WRITER_LOCK_RETRY);
+            }
+            taken => return taken,
+        }
+    }
+}
+
+/// One try of [writer_lock].
+#[cfg(unix)]
+fn try_writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
     use std::os::unix::fs::MetadataExt;
     let path = dir.path().join(WRITER_LOCK);
     let writing = || StoreError::Runs(RunRefused::Writing { run: dir.id() });
@@ -143,9 +163,9 @@ pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
     Ok(WriterLock { file: Some(file), key })
 }
 
-/// Take the writer lock of the run in `dir`; refused while a writer holds it.
+/// One try of [writer_lock].
 #[cfg(not(unix))]
-pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
+fn try_writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
     let path = dir.path().join(WRITER_LOCK);
     let file = File::options()
         .create(true)
@@ -160,24 +180,16 @@ pub(crate) fn writer_lock(dir: &RunDir) -> Result<WriterLock, StoreError> {
 }
 
 /// Whether a writer, in this process or another, holds the run in `dir` now: a probe of its writer lock, taken and let
-/// go at once when free. False for a run without a lock file: no writer started there since its last close.
+/// go at once when free (a writer that tries meanwhile tries again, [WRITER_LOCK_TRIES_MAX]). False for a run without
+/// a lock file: no writer ever started there.
 pub(crate) fn writer_holds(dir: &RunDir) -> Result<bool, StoreError> {
     if !dir.path().join(WRITER_LOCK).exists() {
         return Ok(false);
     }
-    match writer_lock(dir) {
+    match try_writer_lock(dir) {
         Ok(_free) => Ok(false),
         Err(StoreError::Runs(RunRefused::Writing { .. })) => Ok(true),
         Err(e) => Err(e),
-    }
-}
-
-/// Remove the writer lock of the run in `dir`, which ended: a recovery taking it after finds every chain ended.
-pub(crate) fn remove_writer_lock(dir: &RunDir) -> Result<(), StoreError> {
-    let path = dir.path().join(WRITER_LOCK);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io("removing the writer lock", &path)(e)),
-        _ => Ok(()),
     }
 }
 
@@ -268,9 +280,6 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             chain.close(how.close())
         })?;
         done.series.insert(track, finished);
-    }
-    if let Some(dir) = &done.dir {
-        remove_writer_lock(dir)?;
     }
     Ok(done)
 }

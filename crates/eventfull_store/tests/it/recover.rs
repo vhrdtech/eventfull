@@ -396,20 +396,21 @@ fn piece_lock(partial: &Path) -> std::path::PathBuf {
     ww_tape_fs::lock_name(&partial.with_extension(""))
 }
 
-/// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a finished run
-/// leaves no lock file.
+/// A piece being written has its lock file beside it, which no listing of the run takes for a piece; a closed run
+/// leaves only the run's, held by no one.
 #[test]
-fn a_pieces_lock_file_is_no_piece_and_a_finished_run_leaves_none() {
+fn a_pieces_lock_file_is_no_piece_and_a_closed_run_leaves_only_its_own() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = writer(root.path(), 47, options(8, 0));
     w.push(1, Tick(1), Tick(1), 0, b"x").expect("push");
     let dir = w.dir().expect("a folder").clone();
     let partial = partial(&dir);
     let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
-    assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock], "the run's and the piece's");
+    assert_eq!(lock_files(dir.path()), [piece_lock(&partial), writer_lock.clone()], "the run's and the piece's");
     assert_eq!(eventfull_store::layout::piece_files(&dir.events()).expect("pieces"), [partial]);
     w.close(CloseAs::Closed).expect("close");
-    assert_eq!(lock_files(dir.path()), Vec::<std::path::PathBuf>::new());
+    // the run's lock file stays, held by no one: removed while locked, two writers could lock two files of its name
+    assert_eq!(lock_files(dir.path()), [writer_lock]);
 }
 
 /// What a crash leaves: the run's writer lock and the unfinished piece's lock file, held by no process. A reader
@@ -426,7 +427,8 @@ fn a_crashed_writers_lock_files_go_with_the_recovery_and_the_run() {
     assert_eq!(read_all(&dir), want, "a reader passes the lock files");
     RunWriter::recover(root.path(), dir.id(), &o).expect("recover");
     assert_recovered(&dir, &want);
-    assert_eq!(lock_files(dir.path()), Vec::<std::path::PathBuf>::new(), "a recovery leaves no lock file");
+    let writer_lock = dir.path().join(eventfull_store::recover::WRITER_LOCK);
+    assert_eq!(lock_files(dir.path()), [writer_lock], "a recovery leaves the run's lock file, held by no one");
     std::fs::write(&lock, b"").expect("left by a crash");
     let store =
         Store::open(StoreRoots::one(root.path()), StoreOptions { session: Some(1), ..StoreOptions::deterministic() }).expect("open");

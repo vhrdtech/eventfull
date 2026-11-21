@@ -572,7 +572,11 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
         .expect("list")
         .map(|e| e.expect("entry").file_name())
         .collect();
-    assert_eq!(names, ["events"], "one chain folder");
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names.contains(&"events".into()) && names.contains(&eventfull_store::recover::WRITER_LOCK.into()),
+        "one chain folder, and the run's writer lock: {names:?}"
+    );
     let r = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     common::assert_items(&r.events, &written);
     let v = r.chain_of(id(&voltage()));
