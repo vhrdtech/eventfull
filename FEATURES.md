@@ -779,7 +779,7 @@ the note says so.
   run is reopened for late items, each series is parked until told when its next sample is
   (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run whose writer stopped is recovered
   first. A close puts a `Declared` item for each track with no data, so its definitions outlive the close (`chain.rs`
-  `declare`). Facts are records of `facts::FACT_TRACK` in every chain a close ends, read in chain order: an `Abort` or
+  `declare`); a damaged block holding that item loses the track, and the reader reports the damage. Facts are records of `facts::FACT_TRACK` in every chain a close ends, read in chain order: an `Abort` or
   `Recovered`, then `Closed` (`write.rs` `Ending`); `ChainReader::last_close` gives the last session's. Recovery closes
   after a `Recovered` fact, not aborted; pointers refuse such a run unless `Aborted::Allow`, and a straighten of one
   stays recovered. A writer is a runtime fact: the `writer.lock` file stays, its lock is taken with a short retry and
@@ -795,6 +795,9 @@ the note says so.
 - 🐛 **CORE-107 delete-reopen-race**: a delete in one process can race a reopen in another: delete probes the writer
   lock, then journals `Deleted`; a reopen that takes the lock in between writes into a run gc removes later.
   `Store::reopen` checks `Deleted` only in its own journal. Needs the delete to hold the writer lock while it journals.
+- 🐛 **CORE-108 idle-poll-cost**: an idle watcher's poll grows with the closed runs of its roots: it lists each
+  chain directory of every closed run to see whether a writer reopened it (`follow.rs` `Watcher`, `parts.rs`
+  `Stamp::of`). About 11 ms per poll at 1000 runs. Needs a cheaper sign of a reopen than listing every chain.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in

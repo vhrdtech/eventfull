@@ -500,7 +500,8 @@ impl Chain {
 
     /// Put a [Declared](eventfull_core::Declared) item for each track the chain holds that no block of it names: its
     /// definitions would be lost at the close else. None for a chain in memory, which is never reopened. Room made by
-    /// the caller ([Self::close_cut_due]).
+    /// the caller ([Self::close_cut_due]). A damaged block that holds a track's item loses that track: its reader
+    /// reports the damage and lists no such track.
     pub(crate) fn declare(&mut self) -> Result<(), StoreError> {
         if self.ring.is_some() {
             return Ok(());
