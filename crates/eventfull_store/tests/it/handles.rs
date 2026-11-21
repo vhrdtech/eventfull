@@ -445,3 +445,22 @@ fn a_producer_finds_a_clock_and_a_free_track_number() {
         Err(StoreError::Refused(Refused::TrackNumberTaken { .. }))
     ));
 }
+
+/// The facts' record track is the store's: a run's track can't take its number.
+#[test]
+fn the_facts_track_number_is_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = crate::common::start(root.path(), 90, eventfull_store::RunOptions::deterministic());
+    let def = crate::common::track(
+        eventfull_store::facts::FACT_TRACK,
+        1,
+        "facts",
+        "a",
+        eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true },
+    );
+    let refused = w.add_events_track(&def).expect_err("the store's");
+    assert!(
+        matches!(refused, eventfull_store::StoreError::Refused(eventfull_store::Refused::TrackNumberTaken { .. })),
+        "{refused:?}"
+    );
+}

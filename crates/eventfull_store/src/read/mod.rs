@@ -1076,6 +1076,16 @@ impl<P: PieceSources> ChainReader<P> {
         self.records.get(&number).map_or(&[], Vec::as_slice)
     }
 
+    /// The chain's facts about the run, in the order written ([facts](crate::facts)).
+    pub fn facts(&self) -> Vec<eventfull_core::FactOwned> {
+        crate::facts::decode(self.records(crate::facts::FACT_TRACK))
+    }
+
+    /// What the chain's facts say of the session its last close ends: whether the close is the end is [Self::end].
+    pub fn last_close(&self) -> crate::facts::LastClose {
+        crate::facts::LastClose::of(&self.facts())
+    }
+
     /// Items of events track `track` the live log holds past its last chunk, sorted as the writer's open chunk, and
     /// the ordinal of the first: what a writer that stopped without finishing had not sealed yet. None when there are
     /// none.

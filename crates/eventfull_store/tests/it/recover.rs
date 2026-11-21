@@ -96,8 +96,8 @@ fn boundaries(bytes: &[u8]) -> Vec<usize> {
 fn assert_recovered(dir: &RunDir, want: &[EventItem]) {
     let r = RunReader::open(dir, ReadMode::Prefix).expect("open");
     assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(r.events.described().recovered, "a recovery closed it");
-    assert_eq!(r.events.described().abort, None, "a recovery is no abort");
+    assert!(r.events.last_close().recovered, "a recovery closed it");
+    assert_eq!(r.events.last_close().abort, None, "a recovery is no abort");
     assert_eq!(r.events.unsealed(track_id()), None, "every logged item is in a chunk");
     assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
     let report = r.events.report();
@@ -228,7 +228,7 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     let r = RunReader::open(&dir, ReadMode::Prefix).expect("open");
     let v = &r.series[&volts_id];
     assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
-    assert!(v.described().recovered, "a recovery closed it");
+    assert!(v.last_close().recovered, "a recovery closed it");
     let after = v.samples::<i32>(volts_id, None).expect("samples");
     assert_eq!((after.runs, after.stopped), (before, None), "the sealed samples stay");
 }

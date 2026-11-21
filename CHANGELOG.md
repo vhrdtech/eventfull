@@ -37,7 +37,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::Ended` is `Refused::Closed` (CORE-105).
 - **Breaking:** `RunRefused::NotFinished` goes: straighten says `Writing` or `Unclosed` (CORE-105).
 - **Breaking:** recovery closes a run after a `Recovered` fact, not aborted; `RECOVERED_REASON` goes (CORE-105).
-- Every close writes a `Closed` fact; `Described::abort` is the newest abort, `Described::recovered` added (CORE-105).
+- Every close writes a `Closed` fact into each chain it closes (CORE-105).
+- **Breaking:** facts are records of `facts::FACT_TRACK`, read in chain order: `ChainReader::facts`, `last_close` (CORE-105).
+- **Breaking:** `Described::abort` goes: `ChainReader::last_close` gives the last session's abort reason (CORE-105).
+- **Breaking:** `DescribeState::add_fact` and `describe::FACT_PATH` go; `facts::FACT_PATH` replaces the path (CORE-105).
 - **Breaking:** `Change::Run { writer }` replaces `{ finished }`; `StoreSnapshot::closed` replaces `finished` (CORE-105).
 - Delete and gc keep a run a writer in another process holds (`Kept::Writing`) (CORE-105).
 - A follower walks on past a close when its run is reopened; a store follows a reopened run again (CORE-105).

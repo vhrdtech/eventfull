@@ -18,6 +18,7 @@ pub mod claims;
 pub mod describe;
 mod error;
 mod events;
+pub mod facts;
 pub mod follow;
 pub mod gc;
 pub mod holds;

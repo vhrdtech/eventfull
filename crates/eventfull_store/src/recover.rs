@@ -235,6 +235,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         }
     }
     let how = Ending::Recovered;
+    let facts = how.facts_of(&options);
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), (lock, None))?;
@@ -246,9 +247,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         (None, _) if owns.is_empty() => return Err(StoreError::Refused(Refused::Closed)),
         (None, _) => {
             let mut describe = describe;
-            for what in how.facts() {
-                describe.add_fact(&eventfull_core::FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
-            }
+            describe.add_facts()?;
             let done = RunClosed {
                 id: dir.id(),
                 dir: Some(dir),
@@ -265,6 +264,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
     for (track, mut chain) in owns {
         let finished = describe.with(|d| {
             chain.sync(d)?;
+            crate::facts::write(&mut chain.out()?, &facts)?;
             chain.close(how.close())
         })?;
         done.series.insert(track, finished);
@@ -340,7 +340,7 @@ fn park_reopened(
     let unordered = shared.unordered;
     for def in d.tracks.values() {
         let number = def.number.0;
-        if number == LIVE_LOG_TRACK || number == LINEAGE_TRACK {
+        if [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&number) {
             continue;
         }
         let track = track_def_id(def);

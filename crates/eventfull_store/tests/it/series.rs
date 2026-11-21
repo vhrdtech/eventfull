@@ -326,7 +326,7 @@ fn a_gap_writes_no_puts_of_the_series() {
     let done = w.close(CloseAs::Closed).expect("close");
     let grids = gaps as usize + 1;
     let (puts, other) = record_blocks(done.series[&id(&def)][0].path.as_ref().expect("a file"));
-    assert_eq!(other, 0, "a series chain's records are all puts");
+    assert_eq!(other, 1, "a series chain's records are puts, and the block of the close's facts");
     // the chunk heads carry the grids: puts only for the definitions and the run's items
     assert!(puts < 10, "{puts} blocks of puts for {grids} grids");
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");

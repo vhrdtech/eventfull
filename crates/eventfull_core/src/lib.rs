@@ -7,7 +7,7 @@
 //!   A [StoreNote] says what the store saw. ww_tape's close records end each write session of its pieces.
 //! - Facts: a [Fact] says something about a run after its record, by an actor at a wall time: a [Put] shows the run
 //!   over tracks above the puts it names by [FactRef], a [Withdraw] takes one back, and [FactKind] says when a writer
-//!   aborted, closed or a recovery ended the run. Facts are typed items on track 0 of the run's own chain.
+//!   aborted, closed or a recovery ended the run. Facts are records of the store's fact track, read in chain order.
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).

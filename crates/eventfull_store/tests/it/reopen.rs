@@ -195,35 +195,53 @@ fn at_wall(wall: i64) -> RunOptions {
     RunOptions { wall: WallClock::Fixed(wall), ..RunOptions::deterministic() }
 }
 
-/// An aborted run reopened and closed again ends at a clean close; aborted again, it reads the newest abort's reason.
+/// An aborted run reopened and closed again ends at a clean close; aborted again, it reads that session's reason. The
+/// facts are read in chain order: wall times going back, or the same bytes in two sessions, change nothing.
 #[test]
 fn a_reopened_run_ends_at_its_last_close() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 45, at_wall(1));
-    common::push_events(&mut w, 10, 45);
-    let done = w.close(CloseAs::Aborted { why: "first" }).expect("abort");
-    let events = done.dir.as_ref().expect("a folder").events();
-    let read = || common::read_dir(&events);
-    let r = read();
-    assert_eq!(
-        (r.end(), r.described().abort.as_deref()),
-        (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("first"))
-    );
+    for walls in [[3, 2, 1], [0, 0, 0]] {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut w = common::start(root.path(), 45, at_wall(walls[0]));
+        common::push_events(&mut w, 10, 45);
+        let done = w.close(CloseAs::Aborted { why: "first" }).expect("abort");
+        let events = done.dir.as_ref().expect("a folder").events();
+        let read = || common::read_dir(&events);
+        let r = read();
+        assert_eq!(
+            (r.end(), r.last_close().abort.as_deref()),
+            (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("first")),
+            "{walls:?}"
+        );
 
-    RunWriter::reopen(root.path(), done.id, at_wall(2))
-        .expect("reopen")
-        .close(CloseAs::Closed)
-        .expect("close");
-    assert_eq!(read().end(), ChainEnd::Closed { reason: CloseReason::Closed });
+        RunWriter::reopen(root.path(), done.id, at_wall(walls[1]))
+            .expect("reopen")
+            .close(CloseAs::Closed)
+            .expect("close");
+        let r = read();
+        assert_eq!(
+            (r.end(), r.last_close().abort),
+            (ChainEnd::Closed { reason: CloseReason::Closed }, None),
+            "{walls:?}"
+        );
 
-    let mut w = RunWriter::reopen(root.path(), done.id, at_wall(3)).expect("reopen");
-    w.close(CloseAs::Aborted { why: "third" }).expect("abort");
-    let r = read();
-    assert_eq!(
-        (r.end(), r.described().abort.as_deref()),
-        (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("third"))
-    );
-    assert!(!r.described().recovered, "no recovery closed it");
+        let mut w = RunWriter::reopen(root.path(), done.id, at_wall(walls[2])).expect("reopen");
+        w.close(CloseAs::Aborted { why: "third" }).expect("abort");
+        let r = read();
+        assert_eq!(
+            (r.end(), r.last_close().abort.as_deref()),
+            (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("third")),
+            "{walls:?}"
+        );
+        assert!(!r.last_close().recovered, "no recovery closed it");
+        let kinds: Vec<_> = r.facts().into_iter().map(|f| f.what).collect();
+        let abort = |why: &str| eventfull_core::FactKindOwned::Abort { reason: why.to_owned() };
+        let closed = eventfull_core::FactKindOwned::Closed;
+        assert_eq!(
+            kinds,
+            [abort("first"), closed.clone(), closed.clone(), abort("third"), closed],
+            "every fact once, in order"
+        );
+    }
 }
 
 /// A reader of a closed run, refreshed after the run was reopened and written on, reads what a fresh open reads.

@@ -1,4 +1,4 @@
-//! Facts: what is said about a run after its record, as typed items on track 0 of its shared chain.
+//! Facts: what is said about a run after its record, as records of the store's fact track in its chains.
 //!
 //! A fact is written by the run's writer while one holds the run, else appended to the run's last piece after its last
 //! close record. Facts are only appended, so their order in the chain (piece, then place in the piece) is fixed, and a

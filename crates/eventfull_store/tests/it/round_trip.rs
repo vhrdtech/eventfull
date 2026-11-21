@@ -26,7 +26,11 @@ fn the_description_reads_back() {
     let d = r.described();
     assert_eq!(d.producer.as_deref(), Some("test"));
     assert_eq!(d.run, Some(common::run_record(7)));
-    assert_eq!(d.abort, None);
+    assert_eq!(r.last_close(), eventfull_store::facts::LastClose::default());
+    assert_eq!(
+        r.facts().iter().map(|f| f.what.clone()).collect::<Vec<_>>(),
+        [eventfull_core::FactKindOwned::Closed]
+    );
     assert_eq!(d.clocks.get(&1).map(|c| c.key()), Some(HOST));
     assert_eq!(d.clocks.get(&2).map(|c| c.key()), Some(DEV));
     let map = d.maps.get(&(2, 1)).expect("the map from dev to host");
@@ -73,8 +77,9 @@ fn summaries_and_chunk_directory() {
     // the item tree's blocks are in the piece's index beside the chunks
     let info = r.piece_info(0).expect("a piece");
     let ranges = &info.close.as_ref().expect("closed").1;
-    assert_eq!(ranges.len(), 3);
-    assert!(ranges.iter().all(|t| t.items == 5000));
+    // the three tracks, and the facts' record track with the close's one fact
+    assert_eq!(ranges.len(), 4);
+    assert_eq!(ranges.iter().filter(|t| t.items == 5000).count(), 3);
 }
 
 #[test]
@@ -93,7 +98,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
     assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
-    assert_eq!(r.described().abort.as_deref(), Some("out of memory"));
+    assert_eq!(r.last_close().abort.as_deref(), Some("out of memory"));
     assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items);
 }
 
@@ -104,7 +109,7 @@ fn a_run_aborted_before_any_item_keeps_its_reason() {
     let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
     let done = w.close(CloseAs::Aborted { why: "no input" }).expect("close");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
-    assert_eq!(r.described().abort.as_deref(), Some("no input"));
+    assert_eq!(r.last_close().abort.as_deref(), Some("no input"));
     // a clock is put only before data on it
     assert_eq!(r.described().clocks.len(), 0);
 }

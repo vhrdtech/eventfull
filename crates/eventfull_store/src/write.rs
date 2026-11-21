@@ -311,13 +311,16 @@ impl Ending<'_> {
         }
     }
 
-    /// The facts written before the close records, in order: the last is always [FactKindOwned::Closed].
-    pub(crate) fn facts(self) -> Vec<FactKindOwned> {
-        match self {
+    /// The facts written before the close records, in order, by the writer `options` name, at its wall time now:
+    /// the last is always [FactKindOwned::Closed].
+    pub(crate) fn facts_of(self, options: &RunOptions) -> Vec<FactOwned> {
+        let kinds = match self {
             Self::Closed => vec![FactKindOwned::Closed],
             Self::Aborted(reason) => vec![FactKindOwned::Abort { reason: reason.to_owned() }, FactKindOwned::Closed],
             Self::Recovered => vec![FactKindOwned::Recovered, FactKindOwned::Closed],
-        }
+        };
+        let wall = options.wall.now();
+        kinds.into_iter().map(|what| FactOwned { actor: options.actor, wall, what }).collect()
     }
 }
 
@@ -755,7 +758,7 @@ impl Shared {
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
         let core = self.core();
-        if core.ids.contains(&id) || def.number.0 == LIVE_LOG_TRACK || def.number.0 == LINEAGE_TRACK {
+        if core.ids.contains(&id) || [LIVE_LOG_TRACK, LINEAGE_TRACK, crate::facts::FACT_TRACK].contains(&def.number.0) {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
         core.describe.check_track(def)?;
@@ -766,7 +769,8 @@ impl Shared {
     /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let id = crate::describe::track_def_id(def).0;
-        let reserved = def.number.0 == LIVE_LOG_TRACK || (def.number.0 == LINEAGE_TRACK && !core.adding_lineage);
+        let reserved =
+            [LIVE_LOG_TRACK, crate::facts::FACT_TRACK].contains(&def.number.0) || (def.number.0 == LINEAGE_TRACK && !core.adding_lineage);
         if core.ids.contains(&id) || reserved {
             return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.0 }));
         }
@@ -902,8 +906,11 @@ impl Shared {
             }
         }
         let mut core = self.core();
+        // the facts' definitions held before the last cut, so every chain takes them
+        core.describe.add_facts()?;
         // the last cut, before the summaries end: what follows fits the piece
         core.make_room(None)?;
+        core.flush_describe()?;
         if let Some(log) = self.log_at() {
             core.write_log(&log)?;
         }
@@ -913,16 +920,14 @@ impl Shared {
             core.write_checkpoints(true)?;
         }
         core.end_summaries()?;
-        let options = &self.options;
-        for what in how.facts() {
-            core.describe.add_fact(&FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
-        }
+        let facts = how.facts_of(&self.options);
         let c = &mut *core;
         c.chain.sync(&c.describe)?;
+        crate::facts::write(&mut c.chain.out()?, &facts)?;
         let mut series = BTreeMap::new();
         for t in own {
             let id = TrackId(t.id);
-            if let Some(finished) = t.finish_own(&core.describe, close)? {
+            if let Some(finished) = t.finish_own(&core.describe, close, &facts)? {
                 series.insert(id, finished);
             }
         }

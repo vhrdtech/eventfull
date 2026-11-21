@@ -342,12 +342,18 @@ impl SeriesTrack {
 
     /// Close the own chain for `close`: summaries ended, what the run added since it last took it, the close. None
     /// for a series in the shared chain, which ends with it.
-    pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
+    pub fn finish_own(
+        self: Box<Self>,
+        describe: &DescribeState,
+        close: CloseReason,
+        facts: &[eventfull_core::FactOwned],
+    ) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
         let Some(mut own) = self.own else {
             return Ok(None);
         };
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
+        crate::facts::write(&mut own.chain.out()?, facts)?;
         own.chain.close(close).map(Some)
     }
 }

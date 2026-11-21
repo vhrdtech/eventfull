@@ -2,24 +2,23 @@
 //!
 //! Clocks and maps are `eventfull_time`'s, numbered for the file in the order they are added; tracks are ww_tape's
 //! `TrackDef`. Each chain holds them in a [ww_tape::Definitions] beside its writer, which puts each before the data
-//! that needs it. The [RunRecord](eventfull_core::RunRecord), the manifest, store notes and
-//! [Fact](eventfull_core::Fact)s are typed items named by `eventfull_core`'s [type_ref](eventfull_core::type_ref),
-//! put in every piece of every chain, with `eventfull_core`'s bundle before them.
+//! that needs it. The [RunRecord](eventfull_core::RunRecord), the manifest and store notes are typed items named by
+//! `eventfull_core`'s [type_ref](eventfull_core::type_ref), put in every piece of every chain, with `eventfull_core`'s
+//! bundle before them. [Fact](eventfull_core::Fact)s are records in chain order ([facts](crate::facts)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{ChainEntryOwned, ChainRef, FactKindOwned, FactOwned, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ChainEntryOwned, ChainRef, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, TrackDefOwned, TypeRefOwned, TypedItemOwned};
 
 use crate::error::{Refused, StoreError};
+use crate::facts::{FACT_CLOCK, FACT_TRACK};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 
 /// Path of the run record in `eventfull_core`'s bundle.
 pub const RUN_RECORD_PATH: &str = "RunRecord";
-/// Path of a fact about the run in `eventfull_core`'s bundle.
-pub const FACT_PATH: &str = "Fact";
 /// Path of [LineageOff](eventfull_core::LineageOff): a run that read inputs and kept no lineage.
 pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 /// Path of the run manifest in `eventfull_core`'s bundle.
@@ -166,7 +165,7 @@ enum Added {
 pub(crate) struct DescribeState {
     /// Definitions every chain holds, encoded: bundles, clocks, maps
     defs: Vec<Vec<u8>>,
-    /// Typed items every chain puts in each piece, encoded: run record, notes, facts
+    /// Typed items every chain puts in each piece, encoded: run record, notes
     items: Vec<Vec<u8>>,
     /// Track definitions by number, encoded, with the chain that holds each
     tracks: BTreeMap<u32, (Scope, Vec<u8>)>,
@@ -176,6 +175,8 @@ pub(crate) struct DescribeState {
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
     /// Every addition, in order
     added: Vec<Added>,
+    /// Whether [Self::defs] holds the facts' clock and track ([crate::facts::definitions])
+    facts: bool,
 }
 
 /// What a chain takes of a [DescribeState] since it last looked: definitions to hold, typed items to put.
@@ -195,6 +196,7 @@ impl DescribeState {
             run,
             manifest: BTreeMap::from([(ChainRef::Events, Vec::new())]),
             added: Vec::new(),
+            facts: false,
         }
     }
 
@@ -264,9 +266,11 @@ impl DescribeState {
                 _ => {}
             }
         }
-        // tracks after the clocks they name, whatever order the files gave them in; the live log's is every chain's
+        // tracks after the clocks they name, whatever order the files gave them in; the live log's and the facts' are
+        // every chain's
         for (t, bytes) in tracks {
-            if t.number.0 == LIVE_LOG_TRACK {
+            if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK {
+                s.facts |= t.number.0 == FACT_TRACK;
                 s.defs.push(bytes);
                 s.added.push(Added::Def(s.defs.len() - 1));
                 continue;
@@ -329,7 +333,7 @@ impl DescribeState {
         }
         let number = u32::try_from(self.clocks.0.len() + 1)
             .ok()
-            .filter(|n| *n < LIVE_LOG_CLOCK)
+            .filter(|n| *n < FACT_CLOCK)
             .ok_or(StoreError::Refused(Refused::TooMany))?;
         self.push_def(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
@@ -409,10 +413,15 @@ impl DescribeState {
         self.push_item(LINEAGE_OFF_PATH, value)
     }
 
-    /// Add a fact about the run.
-    pub fn add_fact(&mut self, fact: &FactOwned) -> Result<(), StoreError> {
-        let value = fact.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        self.push_item(FACT_PATH, value)
+    /// Add the facts' clock and track, which every chain holds, unless they are there: before the first fact.
+    pub fn add_facts(&mut self) -> Result<(), StoreError> {
+        if !self.facts {
+            for d in crate::facts::definitions()? {
+                self.push_def(&d)?;
+            }
+            self.facts = true;
+        }
+        Ok(())
     }
 
     /// The typed items chain `scope` puts in each of its pieces: the run's items and the manifest (a series chain's
@@ -542,11 +551,6 @@ pub struct Described {
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     pub run: Option<RunRecordOwned>,
-    /// The reason of the run's newest [Abort](eventfull_core::FactKind::Abort) fact by wall time. Typed items read
-    /// as a set, in no order: whether the last close was an abort is the chain's close reason.
-    pub abort: Option<String>,
-    /// True when a recovery closed one of the run's sessions ([Recovered](eventfull_core::FactKind::Recovered)).
-    pub recovered: bool,
     /// Some when the run read inputs and kept no lineage: what it read is not known.
     pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The run's chains and their tracks: the union of every manifest read.
@@ -559,8 +563,6 @@ pub struct Described {
     pub notes: Vec<StoreNote>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
-    /// The wall time of the fact [Self::abort] is from
-    abort_wall: Option<eventfull_time::Tick>,
 }
 
 impl Described {
@@ -574,9 +576,9 @@ impl Described {
                     self.bundles.push(hash);
                 }
             }
-            // the live log's own: not the run's
-            DescribeOwned::Clock(c) if c.number.0 == LIVE_LOG_CLOCK => {}
-            DescribeOwned::Track(t) if t.number.0 == LIVE_LOG_TRACK => {}
+            // the live log's and the facts' own: not the run's
+            DescribeOwned::Clock(c) if c.number.0 == LIVE_LOG_CLOCK || c.number.0 == FACT_CLOCK => {}
+            DescribeOwned::Track(t) if t.number.0 == LIVE_LOG_TRACK || t.number.0 == FACT_TRACK => {}
             DescribeOwned::Clock(c) => {
                 self.clocks.insert(c.number.0, clock_from_tape(&c)?);
             }
@@ -616,16 +618,6 @@ impl Described {
             && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
         {
             self.run = Some(run);
-        } else if is_eventfull(&item, FACT_PATH)
-            && let Ok(FactOwned { what: FactKindOwned::Abort { reason }, wall, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
-        {
-            if self.abort_wall.is_none_or(|w| w <= wall) {
-                (self.abort, self.abort_wall) = (Some(reason), Some(wall));
-            }
-        } else if is_eventfull(&item, FACT_PATH)
-            && let Ok(FactOwned { what: FactKindOwned::Recovered, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
-        {
-            self.recovered = true;
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
