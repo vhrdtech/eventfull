@@ -544,6 +544,8 @@ pub struct Described {
     pub run: Option<RunRecordOwned>,
     /// The reason of the run's [Abort](eventfull_core::FactKind::Abort) fact, when it was aborted.
     pub abort: Option<String>,
+    /// True when a recovery closed one of the run's sessions ([Recovered](eventfull_core::FactKind::Recovered)).
+    pub recovered: bool,
     /// Some when the run read inputs and kept no lineage: what it read is not known.
     pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The run's chains and their tracks: the union of every manifest read.
@@ -615,6 +617,10 @@ impl Described {
             && let Ok(FactOwned { what: FactKindOwned::Abort { reason }, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
         {
             self.abort = Some(reason);
+        } else if is_eventfull(&item, FACT_PATH)
+            && let Ok(FactOwned { what: FactKindOwned::Recovered, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
+        {
+            self.recovered = true;
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {

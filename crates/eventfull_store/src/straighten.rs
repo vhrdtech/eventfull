@@ -68,7 +68,7 @@ impl Store {
     /// [module docs](crate::straighten). None when the run has no backfill run: it is ordered already. A call the
     /// application makes on the user's command, never on its own: it reads every item of the run.
     ///
-    /// An aborted or recovered run, or one with an aborted backfill run, may be straightened: the new run ends
+    /// An aborted run, or one with an aborted backfill run, may be straightened: the new run ends
     /// aborted too, its reason [STRAIGHTENED_FROM] and the sources' reasons, and a pointer names it only as
     /// [Aborted::Allow](crate::Aborted::Allow) lets it.
     ///
@@ -348,7 +348,7 @@ pub(crate) fn check_whole(r: &RunReader, dir: &RunDir) -> Result<(), StoreError>
     Ok(())
 }
 
-/// Every piece there, linked, from the first to a close of the last: finished, or aborted. A recovered run ends aborted and holds
+/// Every piece there, linked, from the first to a close of the last, closed or aborted. A recovered run closes and holds
 /// every item a reader takes of it.
 fn ends_whole(report: &ww_tape::piece::ChainReport) -> bool {
     !report.head_cut

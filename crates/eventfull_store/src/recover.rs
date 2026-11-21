@@ -10,7 +10,8 @@
 //! definitions and typed items in force at the end of each piece of the shared chain, looked up by the index; each
 //! chain holds them again and puts what it uses, which writes nothing where the same lies close behind. The items the live log holds past each events track's last chunk are sealed into
 //! chunks of a new piece, with summaries of their own; the resumed piece keeps the summaries it had. Every chain then
-//! ends aborted, [RECOVERED_REASON] in its describe records: the open chunks of tracks the log did not hold are lost.
+//! closes after a [Recovered](eventfull_core::FactKind::Recovered) fact: the open chunks of tracks the log did not hold
+//! are lost.
 //!
 //! A track whose items the log holds and whose last chunk doesn't read has lost the newest values of its relations
 //! that never decrease, which ww_tape checks a new chunk against (but for the range relation, whose newest value the
@@ -61,9 +62,6 @@ pub enum Breaks {
     /// Go on: the track's recovered chunk starts a new stretch of the relation, marked as a break.
     Accept,
 }
-
-/// The abort reason of a recovered run.
-pub const RECOVERED_REASON: &str = "the writer stopped before the finish; recovered";
 
 /// The lock file a run's writer holds, in its folder.
 pub const WRITER_LOCK: &str = "writer.lock";
@@ -236,7 +234,7 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
             owns.push((*track, c));
         }
     }
-    let how = Ending::Aborted(RECOVERED_REASON);
+    let how = Ending::Recovered;
     let (mut done, describe) = match (events, run) {
         (Some(chain), Some(run)) => {
             let shared = shared_chain(sinks, &dir, &reader.events, describe, chain, (options, run), (lock, None))?;

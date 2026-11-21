@@ -280,7 +280,7 @@ the note says so.
   (`RunRefused::Writing`). Each unfinished piece is resumed by ww_tape, refused (`RunRefused::WouldDrop`, nothing
   written) where that would drop more than one block cut off by the end or zeros; the describe state is read back from
   the shared chain's records; the live log's items past each events track's last chunk are sealed into a new piece with
-  summaries of its own; every chain ends aborted with `RECOVERED_REASON`. A run cut inside its first describe set has no
+  summaries of its own; every chain closes after a `Recovered` fact, not aborted. A run cut inside its first describe set has no
   run record and is refused. Tested: a run cut at every block boundary and inside the next block recovers exactly what a
   prefix read took; an own series chain across cuts; damage with data after it; a live writer; a store recovering
   another session's run (`tests/it/recover.rs`). Still to come: describe changes as ww_tape describe additions (waits on
@@ -357,7 +357,7 @@ the note says so.
   user's command, writes a finished run's events tracks merged with its backfill runs as one strictly ordered run:
   the run's record, an id hashed from the record and the note (a second straighten returns the run), its clocks, maps and track definitions, and `StoreNote::Straightened`.
   It refuses unless every chain of the run and its backfill runs reads whole (`RunRefused::NotWhole` names the
-  file). Aborted or recovered sources may be straightened: the new run ends aborted, with `STRAIGHTENED_FROM` and
+  file). Aborted sources may be straightened: the new run ends aborted, with `STRAIGHTENED_FROM` and
   their reasons, so the pointer rule for aborted runs applies to it. Nothing is deleted and no pointer moves. The new run replaces the events tracks only, and item ordinals
   change: each events track gets two origin tracks typed by `eventfull_core`'s embedded bundle, one `OriginStretch`
   per stretch of items from consecutive items of one run, in order of the new ordinal (`StoreNote::OriginMap`) and of
@@ -781,9 +781,8 @@ the note says so.
   told when its next sample is (`SeriesWriter::continue_grid`, `gap`, `restart`; else `Refused::NeedsTime`). A run
   whose writer stopped is recovered first. Straighten asks whether a writer holds the run (`RunRefused::Writing`,
   `Unclosed`); the timeline's reader cache checks every run's files (`parts.rs` `Stamp`). Every close writes a `Closed`
-  fact (`write.rs` `Ending`). Tested: `tests/it/reopen.rs`.
-  Open: the writer as a runtime fact (`Change::Run { writer }`), the follower never settling, recovery closing with a
-  `Recovered` fact.
+  fact; recovery closes after a `Recovered` fact, not aborted (`write.rs` `Ending`). Tested: `tests/it/reopen.rs`.
+  Open: the writer as a runtime fact (`Change::Run { writer }`), the follower never settling.
 - ✅ **CORE-96 explain-levels-memory**: the explain (CORE-94) answers for a range at a view's resolution and says
   what it holds in memory, for the debug overlay's layout and memory styles (TL-76). `EventReads::explain(ticks,
   columns)` and `SeriesReads::explain(samples, columns)` group the chunks by the column they start in

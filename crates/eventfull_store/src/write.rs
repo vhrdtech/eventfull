@@ -298,6 +298,8 @@ pub(crate) enum Ending<'a> {
     Closed,
     /// The writer aborted it, for the reason given.
     Aborted(&'a str),
+    /// A recovery closed it: its writer had stopped without closing.
+    Recovered,
 }
 
 impl Ending<'_> {
@@ -305,7 +307,7 @@ impl Ending<'_> {
     pub(crate) fn close(self) -> CloseReason {
         match self {
             Self::Aborted(_) => CloseReason::Aborted,
-            Self::Closed => CloseReason::Closed,
+            Self::Closed | Self::Recovered => CloseReason::Closed,
         }
     }
 
@@ -314,6 +316,7 @@ impl Ending<'_> {
         match self {
             Self::Closed => vec![FactKindOwned::Closed],
             Self::Aborted(reason) => vec![FactKindOwned::Abort { reason: reason.to_owned() }, FactKindOwned::Closed],
+            Self::Recovered => vec![FactKindOwned::Recovered, FactKindOwned::Closed],
         }
     }
 }
@@ -1268,7 +1271,7 @@ impl RunWriter {
 
     /// Recover the run `id` under `root` whose writer stopped before the finish (a crash, a kill): each chain's
     /// unfinished piece reopened, the items the live log holds past each events track's last chunk sealed into chunks,
-    /// the run ended aborted with [RECOVERED_REASON](crate::recover::RECOVERED_REASON). `options` are the ones the run
+    /// the run closed with a [Recovered](eventfull_core::FactKind::Recovered) fact. `options` are the ones the run
     /// was written with. A user's command: it appends to the run's files, see [recover](crate::recover).
     ///
     /// # Errors

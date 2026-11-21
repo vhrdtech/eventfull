@@ -389,20 +389,18 @@ fn references_taken_before_a_straighten_resolve_to_the_same_items_after() {
 }
 
 #[test]
-fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
+fn a_straighten_of_aborted_runs_stays_aborted_with_their_reason() {
     let root = tempfile::tempdir().expect("scratch");
-    let first = open(root.path(), 1);
+    let store = open(root.path(), 1);
     let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
-    let w = begin(&first, &common::run_record(1), &items);
+    let w = begin(&store, &common::run_record(1), &items);
     let main = w.id();
-    let backfill = w.live().snapshot().backfill.as_ref().expect("a backfill run").run;
-    // the writer stops without a finish, its store with it
-    drop(w);
-    drop(first);
-    let store = open(root.path(), 2);
-    for id in [main, backfill] {
-        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").close, ww_tape::CloseReason::Aborted);
-    }
+    let done = w.close(CloseAs::Aborted { why: "a worker hung" }).expect("abort");
+    assert_eq!(
+        done.backfill.as_ref().expect("a backfill run").close,
+        ww_tape::CloseReason::Aborted,
+        "its backfill run too"
+    );
 
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
@@ -411,7 +409,7 @@ fn a_straighten_of_recovered_runs_stays_aborted_with_their_reason() {
         ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted },
         "aborted stays aborted"
     );
-    let reason = format!("{}{}", eventfull_store::straighten::STRAIGHTENED_FROM, eventfull_store::recover::RECOVERED_REASON);
+    let reason = format!("{}a worker hung", eventfull_store::straighten::STRAIGHTENED_FROM);
     assert_eq!(r.events.described().abort.as_deref(), Some(reason.as_str()));
     assert_eq!(refused(store.set_current(s.run).expect_err("aborted")), RunRefused::Aborted { run: s.run });
     let layer = eventfull_store::journal::Layer { run: s.run, range: None };
