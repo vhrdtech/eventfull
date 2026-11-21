@@ -101,6 +101,7 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
             | StoreNote::Straightened { .. }
             | StoreNote::OriginMap { .. }
             | StoreNote::OriginBySource { .. }
+            | StoreNote::Began { .. }
             | StoreNote::Unknown(_) => None,
         })
     })
@@ -224,7 +225,11 @@ impl Inner {
             .flat_map(|c| c.described().notes.iter())
             .filter_map(|n| match n {
                 StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
-                StoreNote::FloatSeries { .. } | StoreNote::Backfill { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
+                StoreNote::FloatSeries { .. }
+                | StoreNote::Backfill { .. }
+                | StoreNote::Straightened { .. }
+                | StoreNote::Began { .. }
+                | StoreNote::Unknown(_) => None,
             })
             .collect();
         let tracks = r.manifest.values().flatten().copied().chain(own).filter(|t| !origins.contains(t)).collect();

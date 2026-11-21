@@ -44,7 +44,7 @@ stable IDs per area (`CORE-1`, `TL-1`, ...).
 Cargo workspace (`crates/*`), edition 2024, one shared version.
 
 - `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63):
-  - `ids.rs` (track identity, run and item ids), `run.rs` (run record, abort reason), `journal.rs` (the store journal),
+  - `ids.rs` (track identity, run and item ids), `run.rs` (run record, store notes), `fact.rs` (facts about a run: puts, withdrawals, aborts, closes),
     `user.rs` (the user log: ops, items, anchors, markers), `media.rs`.
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
   - No I/O. Versioned as a wire_weaver API: wire `w0.0` (the design line) in `[package.metadata.wire_weaver]`, checked by
@@ -62,7 +62,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `read/event_tree.rs`: item tree levels; `read/segments.rs`: segments for drawing; `read/chunk.rs`: a chunk parsed once, items decoded into columns. `read/directory.rs`: the chunk directory, leaf nodes, verdict cells.
   - `read/check.rs`: the one chunk check; `read/residency.rs`: per column, what is in RAM, on disk, unread or damaged; `read/refresh.rs`: a chain still being written followed in place, its dropped first pieces let go; `read/held.rs`: lists whose first items drop, `Held` and `Numbered`.
   - `sources.rs` (piece files opened while read, a bounded set of open files; `MemoryChain`, a memory run's pieces), `chain.rs` (one chain of pieces and its definitions; a memory run's bound, `Ring`), `sink.rs` (piece files or memory tapes). `events.rs` (`EventsWriter`: an events track's chunks), `live.rs` (open chunks, snapshots, chunk cache), `follow.rs` (runs another process writes, the watcher).
-  - `store.rs` (roots, registration, subscriptions), `journal.rs` (the merged store journal), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc).
+  - `store.rs` (roots, registration, subscriptions), `journal/` (the merged store journal and its entries), `pointers.rs` (current pointers), `holds.rs` (holds, the store lock), `gc.rs` (delete, gc).
   - `notify.rs` (the change hub), `livelog.rs` (slow tracks' open items as records), `timeline.rs` (the timeline: layers merged on read, track states). `merge.rs` (owners of ticks, the merge cursor), `parts.rs` (part streams, opened runs), `straighten.rs` (a run and its backfill runs as one ordered run).
   - `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per run root). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).

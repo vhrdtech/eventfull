@@ -55,7 +55,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ActorId, FactKindOwned, FactOwned, InputReadOwned, RunId, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
@@ -129,10 +129,33 @@ pub struct RunOptions {
     /// [LINEAGE_TRACK], see [input](crate::input). None writes no lineage track: what the
     /// run read is then not known.
     pub lineage: Option<LineageOptions>,
+    /// Who writes the run's facts ([Fact](eventfull_core::Fact)): the producer's actor.
+    pub actor: ActorId,
+    /// Where the wall time of the run's facts comes from.
+    pub wall: WallClock,
+}
+
+/// Where a writer takes the wall time of what it records: nanoseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallClock {
+    /// The system clock ([system_wall_ns](crate::store::system_wall_ns)).
+    System,
+    /// Always this value: 0 in deterministic mode, so the same calls write the same bytes.
+    Fixed(i64),
+}
+
+impl WallClock {
+    /// The wall time now.
+    pub fn now(self) -> Tick {
+        match self {
+            Self::System => Tick(crate::store::system_wall_ns()),
+            Self::Fixed(ns) => Tick(ns),
+        }
+    }
 }
 
 impl RunOptions {
-    /// Same calls, same bytes: nonce 0, checkpoints and cuts by bytes only.
+    /// Same calls, same bytes: nonce 0, wall time 0, actor 0, checkpoints and cuts by bytes only.
     pub fn deterministic() -> Self {
         Self {
             nonce: 0,
@@ -148,6 +171,8 @@ impl RunOptions {
             own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
+            actor: ActorId(0),
+            wall: WallClock::Fixed(0),
         }
     }
 
@@ -158,6 +183,7 @@ impl RunOptions {
             nonce: unique_nonce(),
             live_log: Some(LiveLog::default()),
             lineage: Some(LineageOptions::live()),
+            wall: WallClock::System,
             ..Self::deterministic()
         }
     }
@@ -210,7 +236,7 @@ fn check_window(window: u32) -> Result<(), StoreError> {
 /// The run record of the backfill run of run `parent`, whose run record is `run`.
 pub(crate) fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwned {
     let mut run = run.clone();
-    run.inputs.push(InputReadOwned { run: parent, tracks: Vec::new() });
+    run.inputs.push(InputReadOwned { run: parent, tracks: Vec::new(), last_close: None });
     run
 }
 
@@ -822,7 +848,9 @@ impl Shared {
         }
         core.end_summaries()?;
         if let Some(reason) = reason {
-            core.describe.add_abort(reason)?;
+            let options = &self.options;
+            let what = FactKindOwned::Abort { reason: reason.to_owned() };
+            core.describe.add_fact(&FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
         }
         let c = &mut *core;
         c.chain.sync(&c.describe)?;

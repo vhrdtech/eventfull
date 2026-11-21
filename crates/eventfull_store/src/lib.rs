@@ -96,4 +96,4 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
-pub use write::{EventsOptions, RunFinished, RunOptions, RunWriter, SeriesChain, run_id, run_id_noted};
+pub use write::{EventsOptions, RunFinished, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};

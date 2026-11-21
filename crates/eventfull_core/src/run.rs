@@ -1,4 +1,4 @@
-//! Runs: one producer run's immutable output: its run record, and why it was aborted when it was.
+//! Runs: one producer run's output: its run record, its chains, and what the store notes about it.
 
 use shrink_wrap::prelude::*;
 use ww_version::FullVersion;
@@ -11,14 +11,14 @@ use ww_tape::TypedItemOwned;
 #[cfg(feature = "std")]
 use crate::ids::TrackIdentityOwned;
 
-use crate::ids::{RunId, TrackId, TrackIdentity};
-use eventfull_time::ClockSpan;
+use crate::ids::{ContentHash, RunId, TrackId, TrackIdentity};
+use eventfull_time::{ClockSpan, Tick};
 use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///
 /// Part of the run, written in its describe. Its shrink_wrap bytes, hashed, give the [RunId] (with a nonce), so
-/// it holds nothing that differs between two runs of the same inputs: no wall time (that goes to the store journal),
+/// it holds nothing that differs between two runs of the same inputs: no wall time (that is [StoreNote::Began]),
 /// no machine name.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct RunRecord<'i> {
@@ -59,6 +59,11 @@ pub struct InputRead<'i> {
     /// The tracks read; empty when the run read none of its items (a backfill run names the run it is the
     /// backfill of).
     pub tracks: RefVec<'i, TrackRead<'i>>,
+    /// The content hash of the input's last close record when the run opened it: what was read is the input's bytes up
+    /// to that close. None when the input had no close record then (it was read from an unclosed tail), or for a
+    /// backfill run's parent.
+    #[default = Default::default()]
+    pub last_close: Option<ContentHash>,
 }
 
 /// One track a run read: its identity and the range read.
@@ -149,14 +154,6 @@ pub struct LineageOff {
     pub track: TrackId,
 }
 
-/// Why a producer stopped a run early: a typed describe item written just before ww_tape's finish block in state
-/// aborted. How a run ended, its content hash and what each track holds are the finish block's own (ww_tape `Finish`,
-/// `TrackRange`); this is the one thing it doesn't carry.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct Abort<'i> {
-    pub reason: &'i str,
-}
-
 /// The chains of a run as of the describe set holding it: a typed describe item every chain carries, so any one
 /// file names its siblings and a reader finds a chain that is missing. It names chains and tracks by id only; each
 /// track's definition is in the chain that holds it. It only grows: a chain started later is in every manifest
@@ -203,6 +200,8 @@ pub enum StoreNote {
     /// Events track `map` of a straightened run holds the [OriginStretch]es of its events track `of` in order of
     /// source run, then [OriginStretch::source_first]: what an item of a source became.
     OriginBySource { map: TrackId, of: TrackId },
+    /// A writer began the run at `wall`: nanoseconds since the Unix epoch on its machine, 0 in deterministic mode.
+    Began { wall: Tick },
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an

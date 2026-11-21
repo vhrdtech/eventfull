@@ -603,7 +603,7 @@ fn deleting_a_run_deletes_its_backfill_runs() {
 /// `record` with an input of run `of` naming no track: what a backfill run's record looks like.
 fn shaped_like_a_backfill(record: &RunRecordOwned, of: RunId) -> RunRecordOwned {
     let mut r = record.clone();
-    r.inputs.push(eventfull_core::InputReadOwned { run: of, tracks: Vec::new() });
+    r.inputs.push(eventfull_core::InputReadOwned { run: of, tracks: Vec::new(), last_close: None });
     r
 }
 
@@ -863,6 +863,7 @@ fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>]
             .iter()
             .map(|r| eventfull_core::TrackReadOwned { identity: identity.clone(), range: r.map(|(a, b)| on_host(a, b)) })
             .collect(),
+        last_close: None,
     });
     let mut w = common::W::new(store.begin_run(&rec, options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");

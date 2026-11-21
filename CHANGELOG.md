@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Fact` on a run's track 0 with actor and wall time: `Put`, `Withdraw`, `Abort`, `Closed`, `Recovered`; `FactRef` (CORE-104).
+- `StoreNote::Began` and `InputRead::last_close` (CORE-104).
+- `RunOptions::actor` and `RunOptions::wall` (`WallClock`) for the facts a writer records (CORE-104).
 - Explain answers per column: chunks grouped where they start, each level's blocks joined per column (CORE-96).
 - Explain gives memory held once per byte, per column and for the whole track, and the track's largest chunk (CORE-96).
 - `ReadCounters::sums_bytes`: bytes of the sums of 128 the reads keep apart (CORE-96).
@@ -26,6 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** an aborted run's reason is a `FactKind::Abort` fact; `eventfull_core::Abort` is removed; `Described::abort` is the reason (CORE-104).
 - **Breaking:** the store journal's entry types (`JournalEntry`, `JournalKind`, `Layer`, `RunStatus`...) move from `eventfull_core` to `eventfull_store::journal` (CORE-104).
 - **Breaking:** `EventReads::explain` and `SeriesReads::explain` take the columns to answer at (CORE-96).
 - **Breaking:** `ChunksExplain` drops `chunks`, `bytes_listed` and `summary_blocks` (`SummaryBlocks`); gains `groups`, `levels` and more (CORE-96).

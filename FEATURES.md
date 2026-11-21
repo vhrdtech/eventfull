@@ -77,13 +77,19 @@ by IOWeaver" rather than "verified here".
 - ✅ **CORE-63 core-contract**: `eventfull_core` as wire_weaver types only. Track identity (key plus dimensions, the
   same `TrackId` as ww_tape, `ids.rs`); track kinds are ww_tape's `TrackKind`, `EventsDef`, `Ends`, `SeriesDef`,
   `SeriesGrid`, `Element`, `SampleShape` and `SeriesSummarySpec`, re-exported; `RunRecord` with settings, inputs and an application value, `RunId` as SHA-256 of the record plus a
-  nonce and its place in ww_tape's result id, `Abort` with the reason of an aborted run; how a run ended is ww_tape's
-  finish block (`run.rs`); the user log of `Op`s
+  nonce and its place in ww_tape's result id; facts about a run (CORE-104, `fact.rs`); the user log of `Op`s
   with stored inverses, `UserItem`s with `Anchor`s on the pointed-at clock and an optional exact item, `Marker`,
   `Label` (`user.rs`); `MediaRef` and `Frame` (`media.rs`); the time types are `eventfull_time`'s, and `TypeRef`,
   `TypedItem`, `Dimension`, `track_id` and `track_key` are ww_tape's, all re-exported. Wire
   version `w0.0`, the design line, checked by the wire_weaver evolution test (`tests/it/evolution.rs`, `just
   api-check`); `build.rs` embeds the crate's bundle, every definition in-line, and its ApiHash, which `type_ref` names.
+- 🚧 **CORE-104 run-facts**: what is said about a run after its record lives in the run's own chain, as `Fact` items on
+  track 0 with an actor and a wall time (`eventfull_core` `fact.rs`). Kinds: `Put` (the run shown over tracks, over a
+  range or whole, above the puts it names by `FactRef`), `Withdraw`, `Abort` with its reason, `Closed`, `Recovered`.
+  `StoreNote::Began` holds a run's start time outside its record; `InputRead::last_close` names the close record an
+  input was read up to. The store writes `Abort` as a fact (`RunOptions::actor`, `RunOptions::wall`). The store
+  journal's entry types left the contract for `eventfull_store::journal`. Open: puts, withdrawals, `Closed`, `Began`
+  and `last_close` are not written yet; the journal itself goes with P2555 Journal 5.
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

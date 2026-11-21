@@ -93,7 +93,7 @@ fn an_aborted_run_keeps_its_items_and_reason() {
     assert_eq!(done.close, ww_tape::CloseReason::Aborted);
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     assert_eq!(r.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
-    assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("out of memory"));
+    assert_eq!(r.described().abort.as_deref(), Some("out of memory"));
     assert_eq!(&r.items(eventfull_store::describe::track_def_id(def), None).expect("items").items, items);
 }
 
@@ -104,7 +104,7 @@ fn a_run_aborted_before_any_item_keeps_its_reason() {
     let w = common::start(root.path(), 6, eventfull_store::RunOptions::deterministic());
     let done = w.abort("no input").expect("abort");
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
-    assert_eq!(r.described().abort.as_ref().map(|a| a.reason.as_str()), Some("no input"));
+    assert_eq!(r.described().abort.as_deref(), Some("no input"));
     // a clock is put only before data on it
     assert_eq!(r.described().clocks.len(), 0);
 }

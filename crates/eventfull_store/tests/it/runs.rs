@@ -45,6 +45,7 @@ fn reading(seed: u64, input: RunId) -> RunRecordOwned {
                 span: TickSpan::new(Tick(0), Tick(10)).expect("ordered"),
             }),
         }],
+        last_close: None,
     });
     run
 }

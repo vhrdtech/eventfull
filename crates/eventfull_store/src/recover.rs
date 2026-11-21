@@ -227,7 +227,8 @@ pub(crate) fn recover(sinks: &Sinks, root: &Path, id: RunId, options: &RunOption
         (None, _) if owns.is_empty() => return Err(StoreError::Refused(Refused::Ended)),
         (None, _) => {
             let mut describe = describe;
-            describe.add_abort(RECOVERED_REASON)?;
+            let what = eventfull_core::FactKindOwned::Abort { reason: RECOVERED_REASON.to_owned() };
+            describe.add_fact(&eventfull_core::FactOwned { actor: options.actor, wall: options.wall.now(), what })?;
             let done = RunFinished {
                 id: dir.id(),
                 dir: Some(dir),

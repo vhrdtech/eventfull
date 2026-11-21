@@ -35,6 +35,7 @@ fn reading(seed: u64, of: RunId, input: &str) -> RunRecordOwned {
     run.inputs.push(InputReadOwned {
         run: of,
         tracks: vec![TrackReadOwned { identity: identity(input), range: None }],
+        last_close: None,
     });
     run
 }
@@ -62,7 +63,7 @@ fn reader(
     let mut run = common::run_record(seed);
     if !declared.is_empty() {
         let tracks = declared.into_iter().map(|identity| TrackReadOwned { identity, range: None }).collect();
-        run.inputs.push(InputReadOwned { run: source, tracks });
+        run.inputs.push(InputReadOwned { run: source, tracks, last_close: None });
     }
     let mut o = options(4, 0);
     o.lineage = lineage;

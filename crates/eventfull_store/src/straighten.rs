@@ -232,7 +232,7 @@ impl Store {
         let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
         let r = &index.reader;
         let ended = std::iter::once(&r.events).chain(r.series.values()).all(|c| {
-            let reason = c.described().abort.as_ref().map(|a| a.reason.as_str());
+            let reason = c.described().abort.as_deref();
             let close = if end.is_some() { CloseReason::Aborted } else { CloseReason::Closed };
             c.end() == ChainEnd::Closed { reason: close } && reason == end
         });
@@ -301,7 +301,7 @@ fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<Strin
         let r = &index.reader;
         for c in std::iter::once(&r.events).chain(r.series.values()) {
             if c.end() == (ChainEnd::Closed { reason: CloseReason::Aborted }) {
-                let reason = c.described().abort.as_ref().map_or("no reason given", |a| a.reason.as_str());
+                let reason = c.described().abort.as_deref().unwrap_or("no reason given");
                 if !reasons.iter().any(|r| r == reason) {
                     reasons.push(reason.to_owned());
                 }

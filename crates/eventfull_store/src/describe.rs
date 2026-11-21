@@ -1,14 +1,14 @@
-//! eventfull's model as ww_tape definitions: clocks, maps, tracks, the run record and the abort reason.
+//! eventfull's model as ww_tape definitions: clocks, maps, tracks, the run record and its facts.
 //!
 //! Clocks and maps are `eventfull_time`'s, numbered for the file in the order they are added; tracks are ww_tape's
 //! `TrackDef`. Each chain holds them in a [ww_tape::Definitions] beside its writer, which puts each before the data
-//! that needs it. The [RunRecord](eventfull_core::RunRecord), the manifest, store notes and an
-//! [Abort](eventfull_core::Abort) are typed items named by `eventfull_core`'s [type_ref](eventfull_core::type_ref),
+//! that needs it. The [RunRecord](eventfull_core::RunRecord), the manifest, store notes and
+//! [Fact](eventfull_core::Fact)s are typed items named by `eventfull_core`'s [type_ref](eventfull_core::type_ref),
 //! put in every piece of every chain, with `eventfull_core`'s bundle before them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{AbortOwned, ChainEntryOwned, ChainRef, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{ChainEntryOwned, ChainRef, FactKindOwned, FactOwned, RunId, RunManifestOwned, RunRecordOwned, StoreNote, TrackId};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockDefOwned, ClockMapOwned, Describe, DescribeOwned, TrackDefOwned, TypeRefOwned, TypedItemOwned};
@@ -18,8 +18,8 @@ use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 
 /// Path of the run record in `eventfull_core`'s bundle.
 pub const RUN_RECORD_PATH: &str = "RunRecord";
-/// Path of the abort reason in `eventfull_core`'s bundle.
-pub const ABORT_PATH: &str = "Abort";
+/// Path of a fact about the run in `eventfull_core`'s bundle.
+pub const FACT_PATH: &str = "Fact";
 /// Path of [LineageOff](eventfull_core::LineageOff): a run that read inputs and kept no lineage.
 pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 /// Path of the run manifest in `eventfull_core`'s bundle.
@@ -150,7 +150,7 @@ pub(crate) enum Scope {
 enum Added {
     /// A definition every chain holds (bundle, clock, map), by index into the definitions
     Def(usize),
-    /// A typed item every chain puts (run record, note, abort reason), by index into the items
+    /// A typed item every chain puts (run record, note, fact), by index into the items
     Item(usize),
     /// A track's definition, by number
     Track(u32),
@@ -166,7 +166,7 @@ enum Added {
 pub(crate) struct DescribeState {
     /// Definitions every chain holds, encoded: bundles, clocks, maps
     defs: Vec<Vec<u8>>,
-    /// Typed items every chain puts in each piece, encoded: run record, notes, abort reason
+    /// Typed items every chain puts in each piece, encoded: run record, notes, facts
     items: Vec<Vec<u8>>,
     /// Track definitions by number, encoded, with the chain that holds each
     tracks: BTreeMap<u32, (Scope, Vec<u8>)>,
@@ -407,10 +407,10 @@ impl DescribeState {
         self.push_item(LINEAGE_OFF_PATH, value)
     }
 
-    /// Add the reason of an aborted run.
-    pub fn add_abort(&mut self, reason: &str) -> Result<(), StoreError> {
-        let value = AbortOwned { reason: reason.to_owned() }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        self.push_item(ABORT_PATH, value)
+    /// Add a fact about the run.
+    pub fn add_fact(&mut self, fact: &FactOwned) -> Result<(), StoreError> {
+        let value = fact.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push_item(FACT_PATH, value)
     }
 
     /// The typed items chain `scope` puts in each of its pieces: the run's items and the manifest (a series chain's
@@ -540,8 +540,8 @@ pub struct Described {
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     pub run: Option<RunRecordOwned>,
-    /// Some when the run was aborted.
-    pub abort: Option<AbortOwned>,
+    /// The reason of the run's [Abort](eventfull_core::FactKind::Abort) fact, when it was aborted.
+    pub abort: Option<String>,
     /// Some when the run read inputs and kept no lineage: what it read is not known.
     pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The run's chains and their tracks: the union of every manifest read.
@@ -609,10 +609,10 @@ impl Described {
             && let Ok(run) = RunRecordOwned::from_ww_bytes_owned(&item.value)
         {
             self.run = Some(run);
-        } else if is_eventfull(&item, ABORT_PATH)
-            && let Ok(abort) = AbortOwned::from_ww_bytes_owned(&item.value)
+        } else if is_eventfull(&item, FACT_PATH)
+            && let Ok(FactOwned { what: FactKindOwned::Abort { reason }, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
         {
-            self.abort = Some(abort);
+            self.abort = Some(reason);
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {

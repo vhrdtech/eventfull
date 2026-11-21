@@ -164,8 +164,9 @@ fn run_record() -> RunRecordOwned {
                         range: None,
                     },
                 ],
+                last_close: None,
             },
-            InputReadOwned { run: run(2), tracks: vec![] },
+            InputReadOwned { run: run(2), tracks: vec![], last_close: Some(hash(4)) },
         ],
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
@@ -177,7 +178,32 @@ fn run_record() -> RunRecordOwned {
 fn runs() {
     let record = run_record();
     rt(&record);
-    rt(&AbortOwned { reason: "killed".into() });
+    rt(&StoreNote::Began { wall: Tick(1_763_200_000_000_000_000) });
+}
+
+#[test]
+fn facts() {
+    let fact = |what| FactOwned { actor: ActorId(9), wall: Tick(1_763_200_000_000_000_000), what };
+    let put = FactRef { run: run(1), ordinal: 3 };
+    let kinds = [
+        FactKindOwned::Put(PutOwned {
+            tracks: vec![TrackId(5), TrackId(6)],
+            range: None,
+            over: Vec::new(),
+        }),
+        FactKindOwned::Put(PutOwned {
+            tracks: vec![TrackId(5)],
+            range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
+            over: vec![put, FactRef { run: run(2), ordinal: 0 }],
+        }),
+        FactKindOwned::Withdraw(WithdrawOwned { put, tracks: vec![TrackId(6)] }),
+        FactKindOwned::Abort { reason: "killed".into() },
+        FactKindOwned::Closed,
+        FactKindOwned::Recovered,
+    ];
+    for what in kinds {
+        rt(&fact(what));
+    }
 }
 
 /// [RunRecord] as it was before [RunRecord::aliases]: what records written before it hold.

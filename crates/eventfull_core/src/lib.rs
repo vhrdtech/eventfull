@@ -4,7 +4,10 @@
 //! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
 //!   [events](EventsDef) or a fixed-rate [series](SeriesDef).
 //! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4).
-//!   ww_tape's finish block ends it; an [Abort] item says why when it was aborted, a [StoreNote] what the store saw.
+//!   A [StoreNote] says what the store saw. ww_tape's close records end each write session of its pieces.
+//! - Facts: a [Fact] says something about a run after its record, by an actor at a wall time: a [Put] shows the run
+//!   over tracks above the puts it names by [FactRef], a [Withdraw] takes one back, and [FactKind] says when a writer
+//!   aborted, closed or a recovery ended the run. Facts are typed items on track 0 of the run's own chain.
 //! - The user log: [Op]s of [Change]s with stored inverses, [UserItem]s placed by an [Anchor] on the clock of what
 //!   they point at, with an optional exact [ItemRef] (R3); [Marker] and [Label] payloads.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
@@ -18,6 +21,7 @@
 //! at build time, and [API_HASH] its hash, which [type_ref]s to this crate's types name.
 #![cfg_attr(not(feature = "std"), no_std)]
 
+mod fact;
 mod ids;
 mod media;
 mod run;
@@ -28,10 +32,11 @@ pub use eventfull_time;
 pub use eventfull_time::{
     At, ClockDef, ClockKey, ClockMapDef, ClockOrigin, ClockSpan, MapSegment, Period, Rate, Resolution, Tick, TickSpan, Ticks,
 };
+pub use fact::{Fact, FactKind, FactRef, Put, Withdraw};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use media::{Frame, MediaRef, MediaStream};
 pub use run::{
-    Abort, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
+    ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunManifest, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Marker, MarkerKind, Op, OpId, OpKind, Place, UserItem};
@@ -39,13 +44,13 @@ pub use user::{ActorDef, ActorId, ActorKind, Anchor, Change, Colour, Label, Mark
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
+pub use fact::{FactKindOwned, FactOwned, PutOwned, WithdrawOwned};
+#[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use media::{MediaRefOwned, MediaStreamOwned};
 #[cfg(feature = "std")]
-pub use run::{
-    AbortOwned, ChainEntryOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned,
-};
+pub use run::{ChainEntryOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunManifestOwned, RunRecordOwned, TrackReadOwned};
 #[cfg(feature = "std")]
 pub use user::{ActorDefOwned, AnchorOwned, ChangeOwned, LabelOwned, MarkerOwned, OpKindOwned, OpOwned, UserItemOwned};
 
