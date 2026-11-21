@@ -8,11 +8,12 @@
 use egui::{Color32, Pos2, Rect, pos2};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Mark, Severity};
-use eventfull_view::series::SeriesRow;
+use eventfull_view::series::{Envelope, SeriesRow};
 
 const BAND_SHARED_ALPHA: f32 = 0.35;
 const BAND_ALONE_ALPHA: f32 = 0.45;
 const MEAN_PX: f32 = 1.2;
+const EDGE_ALPHA: f32 = 0.8;
 const LINE_PX: f32 = 1.3;
 const DASH_PX: f32 = 3.0;
 const DASH_GAP_PX: f32 = 3.0;
@@ -34,15 +35,16 @@ const KIND_HATCH: u32 = 3;
 
 /// One shape instance: `a`, `clip`, `p` as f32 bits, then kind, fill, stroke and a spare word.
 pub(crate) type Shape = [u32; 16];
-/// One envelope column: along, min, max, mean.
+/// One envelope column: along, min, max, mean; or one pixel of its band: the pixel along, the ends across, its length.
 pub(crate) type Column = [f32; 4];
 /// One envelope's uniform: place, map, colours, widths.
 pub(crate) type EnvUniform = [u32; 16];
 
-/// An envelope's draw: its uniform and its columns in [Instances::columns].
+/// An envelope's draw: its uniform, its columns and its band's pixels in [Instances::columns].
 pub(crate) struct EnvDraw {
     pub(crate) uniform: EnvUniform,
     pub(crate) columns: std::ops::Range<u32>,
+    pub(crate) band: std::ops::Range<u32>,
 }
 
 /// What one row draws through the direct path, in order: shapes before, envelopes, shapes after.
@@ -57,7 +59,7 @@ pub(crate) struct Instances {
 impl Instances {
     /// Draw calls this row issues.
     pub(crate) fn draws(&self) -> usize {
-        usize::from(!self.before.is_empty()) + 2 * self.envs.len() + usize::from(!self.after.is_empty())
+        usize::from(!self.before.is_empty()) + 4 * self.envs.len() + usize::from(!self.after.is_empty())
     }
 }
 
@@ -198,6 +200,26 @@ fn span_rect(body: Rect, along0: f64, along1: f64, across0: f32, across1: f32) -
     Rect::from_two_pos(pt(body, along0, across0), pt(body, along1, across1))
 }
 
+/// An envelope's band as the painter's whole pixels at one pixel a point: the columns whose middles fall in one pixel
+/// fold into one, a pixel long, across from the pixel their lowest end falls in to the one their highest end does.
+fn band_pixels(body: Rect, e: &Envelope) -> Vec<Column> {
+    let mut folded: Vec<Column> = Vec::with_capacity(e.columns.len());
+    for c in &e.columns {
+        let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
+        let mid = f32::midpoint(a, b);
+        let (lo, hi) = (a.min(b).min(mid - 0.5), a.max(b).max(mid + 0.5));
+        let p = (body.left() + c.along as f32).floor();
+        match folded.last_mut() {
+            Some(last) if last[0] == p => {
+                last[1] = last[1].min(lo);
+                last[2] = last[2].max(hi);
+            }
+            _ => folded.push([p, lo, hi, 1.0]),
+        }
+    }
+    folded
+}
+
 /// A series row's instances: zero lines, then each envelope's columns and mean, then the traces; and the row left
 /// for egui: lanes without their zero tick, no envelopes, no traces.
 pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Instances, SeriesRow), &'static str> {
@@ -205,6 +227,8 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
         return Err("a trace with dots: the direct path draws no rings");
     }
     let mut out = Instances::default();
+    // a column before the first envelope's, so the edges' view of each piece's previous column stays in the buffer
+    out.columns.push([0.0; 4]);
     let clip = scissor(body);
     let colour = |c: usize| theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2);
     for l in &row.lanes {
@@ -222,6 +246,8 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
         let from = out.columns.len() as u32;
         out.columns
             .extend(e.columns.iter().map(|c| [c.along as f32, c.min as f32, c.max as f32, c.mean as f32]));
+        let to = out.columns.len() as u32;
+        out.columns.extend(band_pixels(body, e));
         let c = colour(e.channel);
         let f = [
             body.left(),
@@ -239,8 +265,14 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
         }
         u[8] = u32::from_le_bytes(c.gamma_multiply(alpha).to_array());
         u[9] = u32::from_le_bytes(c.to_array());
+        u[10] = u32::from_le_bytes(c.gamma_multiply(EDGE_ALPHA).to_array());
         u[12] = MEAN_PX.to_bits();
-        out.envs.push(EnvDraw { uniform: u, columns: from..out.columns.len() as u32 });
+        u[15] = to - from;
+        out.envs.push(EnvDraw {
+            uniform: u,
+            columns: from..to,
+            band: to..out.columns.len() as u32,
+        });
     }
     for t in &row.traces {
         let lane = row

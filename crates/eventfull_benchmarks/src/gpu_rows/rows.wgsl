@@ -1,5 +1,6 @@
 // The direct path's shaders: shapes (rects with corners, inner strokes and hatching, segments with dashes, diamonds)
-// and a series envelope's columns and mean line read straight from (along, min, max, mean) per column.
+// and a series envelope's band of whole pixels, its edges as egui's mesh of them and its mean line, read straight
+// from (along, min, max, mean) per column.
 //
 // Positions are screen pixels (one pixel a point). Coverage is a one pixel box filter of each edge, which is what
 // egui's one pixel feathering gives. Colours are egui's: premultiplied, gamma space, blended One, OneMinusSrcAlpha.
@@ -162,9 +163,9 @@ struct Env {
     place: vec4<f32>,
     // value lo, hi; across_lo, across_hi
     map: vec4<f32>,
-    // band colour, mean colour
+    // band colour, mean colour, edge colour
     colours: vec4<u32>,
-    // mean line width
+    // mean line width, unused, unused, the envelope's column count (u32 bits)
     widths: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> env: Env;
@@ -173,30 +174,19 @@ fn across(v: f32) -> f32 {
     return env.map.z + (v - env.map.x) / (env.map.y - env.map.x) * (env.map.w - env.map.z);
 }
 
-// Rust's round, half away from zero (WGSL's round is half to even), to a pixel centre.
-fn rpc(v: f32) -> f32 {
-    let u = v - 0.5;
-    return sign(u) * floor(abs(u) + 0.5) + 0.5;
-}
-
 struct BandOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) y: f32,
 };
 
-// A column: a vertical one pixel line from its min to its max, at least a point long, on pixel centres as egui
-// rounds a vertical line segment.
+// A pixel of the band, (pixel along, lowest end, highest end, length) as the CPU folded it: a whole-pixel rect from
+// the pixel the lowest end falls in to the one the highest end does, as the painter's mesh.
 @vertex
 fn vs_band(@builtin(vertex_index) vi: u32, @location(0) col: vec4<f32>) -> BandOut {
-    let a = across(col.y);
-    let b = across(col.z);
-    let lo = min(min(a, b), (a + b) * 0.5 - 0.5);
-    let hi = max(max(a, b), (a + b) * 0.5 + 0.5);
-    let x = rpc(env.place.x + col.x);
-    let y0 = rpc(env.place.y + lo + 0.25) - 0.5;
-    let y1 = rpc(env.place.y + hi - 0.25) + 0.5;
+    let y0 = floor(env.place.y + col.y);
+    let y1 = max(ceil(env.place.y + col.z), y0 + 1.0);
     let k = corner(vi);
-    let px = vec2<f32>(x - 0.5 + k.x, mix(y0, y1, k.y));
+    let px = vec2<f32>(col.x + k.x * col.w, mix(y0, y1, k.y));
     var o: BandOut;
     o.pos = ndc(px);
     o.y = px.y;
@@ -230,6 +220,150 @@ fn vs_mean(@builtin(vertex_index) vi: u32, @location(0) c0: vec4<f32>, @location
     o.px = px;
     o.ab = vec4<f32>(a, b);
     return o;
+}
+
+// An edge, the line along the band's highest or lowest values, as egui tessellates a line one point wide with one
+// pixel of feathering (`epaint::tessellator`, `Path::add_open_points` and `stroke_path`): no core, a ridge of the
+// line's colour along the points fading out to a feathering either side, mitred at joins, a corner sharper than a
+// right angle cut in two normals with a wedge between them, and a feathering of fade past each end. An instance is
+// the piece from column k to k + 1, with columns k - 1 and k + 2 for its joins: eight triangles, unused ones empty.
+struct EdgeOut {
+    @builtin(position) pos: vec4<f32>,
+    // the share of the line's colour, interpolated as egui interpolates its vertex colours
+    @location(0) t: f32,
+};
+
+fn rot90(v: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(v.y, -v.x);
+}
+
+// emath's `normalized`: a zero vector stays zero.
+fn normalized(v: vec2<f32>) -> vec2<f32> {
+    let len = length(v);
+    if len <= 0.0 {
+        return v;
+    }
+    return v / len;
+}
+
+// The normals a join gives the piece arriving (xy) and the piece leaving (zw), and whether the corner was cut.
+struct Join {
+    n: vec4<f32>,
+    cut: bool,
+};
+
+fn join(n0: vec2<f32>, n1: vec2<f32>) -> Join {
+    let normal = (n0 + n1) / 2.0;
+    let length_sq = dot(normal, normal);
+    var j: Join;
+    if length_sq < 0.5 {
+        let centre = normalized(normal);
+        let n0c = (n0 + centre) / 2.0;
+        let n1c = (n1 + centre) / 2.0;
+        j.n = vec4<f32>(n0c / dot(n0c, n0c), n1c / dot(n1c, n1c));
+        j.cut = true;
+    } else {
+        j.n = vec4<f32>(normal / length_sq, normal / length_sq);
+        j.cut = false;
+    }
+    return j;
+}
+
+// Vertex `vi` of piece `k` through the points `a` (column k - 1), `b`, `c` and `d` (column k + 2) of `n` columns.
+fn edge(vi: u32, k: u32, n: u32, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, d: vec2<f32>) -> EdgeOut {
+    let first = k == 0u;
+    let last = k + 2u == n;
+    let along = normalized(c - b);
+    let nb = rot90(along);
+    // the normals at b: arriving from a, leaving towards c; at c: arriving from b, leaving towards d
+    var jb = Join(vec4<f32>(nb, nb), false);
+    if !first {
+        jb = join(rot90(normalized(b - a)), nb);
+    }
+    var jc = Join(vec4<f32>(nb, nb), false);
+    if !last {
+        jc = join(nb, rot90(normalized(d - c)));
+    }
+    let ns = jb.n.zw;
+    let ne = jc.n.xy;
+    // the outer vertices of the ends are pushed a feathering past them
+    var back = vec2<f32>(0.0);
+    if first {
+        back = -along;
+    }
+    var on = vec2<f32>(0.0);
+    if last {
+        on = along;
+    }
+    let s_plus = b + ns + back;
+    let s_minus = b - ns + back;
+    let e_plus = c + ne + on;
+    let e_minus = c - ne + on;
+    // eight triangles: the start's fade, the wedge of a cut corner at b on either side, the piece's two sides of two
+    // triangles each, the end's fade
+    var pts = array<vec2<f32>, 24>(
+        s_plus, b, s_minus,
+        b + jb.n.xy, b, b + ns,
+        b - jb.n.xy, b, b - ns,
+        s_plus, b, e_plus,
+        b, e_plus, c,
+        b, s_minus, c,
+        s_minus, c, e_minus,
+        e_plus, c, e_minus,
+    );
+    var ts = array<f32, 24>(0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+    let tri = vi / 3u;
+    let used = (tri == 0u && first) || ((tri == 1u || tri == 2u) && jb.cut && !first) || (tri >= 3u && tri <= 6u) || (tri == 7u && last);
+    var o: EdgeOut;
+    if used {
+        o.pos = ndc(pts[vi]);
+        o.t = ts[vi];
+    } else {
+        o.pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        o.t = 0.0;
+    }
+    return o;
+}
+
+fn edge_point(v: f32, c: vec4<f32>) -> vec2<f32> {
+    return env.place.xy + vec2<f32>(c.x, across(v));
+}
+
+// A piece of the line along the band's highest values.
+@vertex
+fn vs_edge_max(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) k: u32,
+    @location(0) a: vec4<f32>,
+    @location(1) b: vec4<f32>,
+    @location(2) c: vec4<f32>,
+    @location(3) d: vec4<f32>,
+) -> EdgeOut {
+    let n = bitcast<u32>(env.widths.w);
+    return edge(vi, k, n, edge_point(a.z, a), edge_point(b.z, b), edge_point(c.z, c), edge_point(d.z, d));
+}
+
+// A piece of the line along the band's lowest values.
+@vertex
+fn vs_edge_min(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) k: u32,
+    @location(0) a: vec4<f32>,
+    @location(1) b: vec4<f32>,
+    @location(2) c: vec4<f32>,
+    @location(3) d: vec4<f32>,
+) -> EdgeOut {
+    let n = bitcast<u32>(env.widths.w);
+    return edge(vi, k, n, edge_point(a.y, a), edge_point(b.y, b), edge_point(c.y, c), edge_point(d.y, d));
+}
+
+@fragment
+fn fs_edge(i: EdgeOut) -> @location(0) vec4<f32> {
+    let y = i.pos.y;
+    if y < env.place.y + env.place.z || y > env.place.y + env.place.w || i.t <= 0.0 {
+        discard;
+    }
+    return unpack(env.colours.z) * i.t;
 }
 
 @fragment

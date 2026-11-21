@@ -3,7 +3,7 @@
 //! Both paths draw the same rows ([scene]) into the same offscreen target through egui's wgpu renderer, one pixel a
 //! point, time across. The egui path calls `eventfull_timeline`'s painters, which add shapes egui tessellates into
 //! meshes. The direct path turns each row into instances ([build]): a series envelope's columns as (along, min, max,
-//! mean), mapped and drawn in the shader, and the event glyphs as rects, segments, diamonds and hatches with their
+//! mean), mapped and drawn in the shader, its band folded into whole pixels first, and the event glyphs as rects, segments, diamonds and hatches with their
 //! antialiasing in the shader ([callback], `rows.wgsl`); texts, pills and cuts stay with egui's painter and draw
 //! after the callback, as they do after the glyphs in the painters.
 //!
@@ -405,10 +405,11 @@ mod tests {
     }
 
     /// The tolerance of a picture: the mean channel difference, of 255, and the share of pixels more than
-    /// [DIFF_LOUD] apart. What remains is antialiasing: the mean line's joins over the band's top (egui mitres a
-    /// polyline, the shader draws each piece with butt ends), rounded corners (egui's are polygons, the shader's
-    /// exact) and a diamond's tips; for the event mesh, rect-like marks drawn under a diamond or label painted before
-    /// them. Measured on a Radeon 890M and on llvmpipe: series up to 0.8 % of pixels, events up to 0.3 %. Lanes of
+    /// [DIFF_LOUD] apart. What remains is antialiasing: the mean line's joins (egui mitres a polyline, the shader
+    /// draws each piece with butt ends; the translucent edges are egui's own mesh of them, so they match), rounded
+    /// corners (egui's are polygons, the shader's exact) and a diamond's tips; for the event mesh, rect-like marks drawn
+    /// under a diamond or label painted before them. Measured on a Radeon 890M and on llvmpipe: series up to 0.8 % of
+    /// pixels, 0.002 % with the band in whole pixels (TL-83) and its edges (TL-84) on llvmpipe; events up to 0.3 %. Lanes of
     /// about 200 span bars are mostly rounded corners, a dozen loud pixels each on the direct path: 3.2 % on both
     /// adapters. The event mesh keeps egui's corners: 0.0024 %, so it keeps the event tolerance.
     const SERIES_MEAN_MAX: f64 = 1.0;

@@ -1,4 +1,4 @@
-//! The direct path's GPU side: three pipelines of `rows.wgsl` and an egui paint callback per row that uploads the
+//! The direct path's GPU side: five pipelines of `rows.wgsl` and an egui paint callback per row that uploads the
 //! row's instances once a frame for all rows and draws them inside egui's render pass.
 
 use std::collections::HashMap;
@@ -69,6 +69,8 @@ pub(crate) struct Direct {
     shapes_pipe: wgpu::RenderPipeline,
     band_pipe: wgpu::RenderPipeline,
     mean_pipe: wgpu::RenderPipeline,
+    edge_max_pipe: wgpu::RenderPipeline,
+    edge_min_pipe: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     env_layout: wgpu::BindGroupLayout,
@@ -120,6 +122,8 @@ impl Direct {
         let shape_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32x4];
         let column_attrs0 = wgpu::vertex_attr_array![0 => Float32x4];
         let column_attrs1 = wgpu::vertex_attr_array![1 => Float32x4];
+        let column_attrs2 = wgpu::vertex_attr_array![2 => Float32x4];
+        let column_attrs3 = wgpu::vertex_attr_array![3 => Float32x4];
         let pipe = |label: &str, pl: &wgpu::PipelineLayout, vs: &str, fs: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -149,16 +153,20 @@ impl Direct {
         };
         let shapes_pipe = pipe("shapes", &shapes_layout, "vs_shape", "fs_shape", &[Some(layout(SHAPE_BYTES, &shape_attrs))]);
         let band_pipe = pipe("bands", &env_pipeline_layout, "vs_band", "fs_band", &[Some(layout(COLUMN_BYTES, &column_attrs0))]);
-        let mean_pipe = pipe(
-            "means",
-            &env_pipeline_layout,
-            "vs_mean",
-            "fs_mean",
-            &[
-                Some(layout(COLUMN_BYTES, &column_attrs0)),
-                Some(layout(COLUMN_BYTES, &column_attrs1)),
-            ],
-        );
+        let pairs = [
+            Some(layout(COLUMN_BYTES, &column_attrs0)),
+            Some(layout(COLUMN_BYTES, &column_attrs1)),
+        ];
+        let mean_pipe = pipe("means", &env_pipeline_layout, "vs_mean", "fs_mean", &pairs);
+        // a piece of an edge with the columns before and after it, for its joins
+        let fours = [
+            Some(layout(COLUMN_BYTES, &column_attrs0)),
+            Some(layout(COLUMN_BYTES, &column_attrs1)),
+            Some(layout(COLUMN_BYTES, &column_attrs2)),
+            Some(layout(COLUMN_BYTES, &column_attrs3)),
+        ];
+        let edge_max_pipe = pipe("edges max", &env_pipeline_layout, "vs_edge_max", "fs_edge", &fours);
+        let edge_min_pipe = pipe("edges min", &env_pipeline_layout, "vs_edge_min", "fs_edge", &fours);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: GLOBALS_BYTES,
@@ -177,6 +185,8 @@ impl Direct {
             shapes_pipe,
             band_pipe,
             mean_pipe,
+            edge_max_pipe,
+            edge_min_pipe,
             globals,
             globals_group,
             env_layout,
@@ -301,12 +311,23 @@ impl CallbackTrait for RowCallback {
             let at = p.columns + u64::from(e.columns.start) * COLUMN_BYTES;
             let end = p.columns + u64::from(e.columns.end) * COLUMN_BYTES;
             pass.set_bind_group(1, &d.env_group, &[offset]);
+            let band = p.columns + u64::from(e.band.start) * COLUMN_BYTES..p.columns + u64::from(e.band.end) * COLUMN_BYTES;
             pass.set_pipeline(&d.band_pipe);
-            pass.set_vertex_buffer(0, d.columns.buffer.slice(at..end));
-            pass.draw(0..6, 0..n);
+            pass.set_vertex_buffer(0, d.columns.buffer.slice(band));
+            pass.draw(0..6, 0..e.band.end - e.band.start);
             if n > 1 {
-                pass.set_pipeline(&d.mean_pipe);
+                // the edges, then the mean over them, as the painter draws them; an edge's piece k reads columns
+                // k - 1 to k + 2, the first from the column before the envelope's, the last from its band's pixels
+                for (slot, from) in (0u64..).zip([at - COLUMN_BYTES, at, at + COLUMN_BYTES, at + 2 * COLUMN_BYTES]) {
+                    pass.set_vertex_buffer(slot as u32, d.columns.buffer.slice(from..from + u64::from(n - 1) * COLUMN_BYTES));
+                }
+                for pipe in [&d.edge_max_pipe, &d.edge_min_pipe] {
+                    pass.set_pipeline(pipe);
+                    pass.draw(0..24, 0..n - 1);
+                }
+                pass.set_vertex_buffer(0, d.columns.buffer.slice(at..end));
                 pass.set_vertex_buffer(1, d.columns.buffer.slice(at + COLUMN_BYTES..end));
+                pass.set_pipeline(&d.mean_pipe);
                 pass.draw(0..6, 0..n - 1);
             }
         }
