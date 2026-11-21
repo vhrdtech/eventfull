@@ -6,9 +6,9 @@
 //! unsealed. Each stream passes over parts outside the range read or owned by another run without reading them,
 //! filters a part it reads to the items its run owns, and gives a part that doesn't read as damage ([Loaded]).
 //!
-//! Opened runs are kept per store ([Readers]): a finished one until it is the least recently used past
-//! [RUN_READERS_MAX], one not finished only while its files are unchanged ([Stamp]): the same chain folders, each
-//! with as many files and its newest piece as long. A timeline checks that once per run it reads.
+//! Opened runs are kept per store ([Readers]) until the least recently used past [RUN_READERS_MAX], each only while
+//! its files are unchanged ([Stamp]): the same chain folders, each with as many files and its newest piece as long. Any
+//! run may be reopened and written on after its close, so a timeline checks that once per run it reads.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -48,8 +48,8 @@ impl RunIndex {
         )
     }
 
-    /// Whether every chain of the run is finished: its files change no more.
-    pub(crate) fn finished(&self) -> bool {
+    /// Whether every chain of the run ends at a close as read, none missing or failed.
+    pub(crate) fn closed(&self) -> bool {
         let r = &self.reader;
         r.missing.is_empty()
             && r.failed.is_empty()
@@ -200,15 +200,15 @@ impl Stamp {
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
 pub(crate) struct Readers {
-    /// Each run's index, its last use, and for a run not finished the stamp of its files taken before it was opened
-    runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Option<Stamp>)>,
+    /// Each run's index, its last use, and the stamp of its files taken before it was opened
+    runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Stamp)>,
     order: BTreeMap<u64, RunId>,
     uses: u64,
 }
 
 impl Readers {
-    /// Run `id` as kept, and for a run not finished the stamp its files had: it may be used while they still do.
-    pub(crate) fn get(&mut self, id: RunId) -> Option<(Arc<RunIndex>, Option<Stamp>)> {
+    /// Run `id` as kept, and the stamp its files had: it may be used while they still do.
+    pub(crate) fn get(&mut self, id: RunId) -> Option<(Arc<RunIndex>, Stamp)> {
         let (index, used, stamp) = self.runs.get_mut(&id)?;
         self.order.remove(used);
         self.uses += 1;
@@ -217,8 +217,8 @@ impl Readers {
         Some((Arc::clone(index), stamp.clone()))
     }
 
-    /// Keep `index` of run `id`, with the stamp of its files taken before it was opened (None for a finished run).
-    pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, stamp: Option<Stamp>) {
+    /// Keep `index` of run `id`, with the stamp of its files taken before it was opened.
+    pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, stamp: Stamp) {
         self.remove(id);
         while self.runs.len() >= RUN_READERS_MAX
             && let Some((_, old)) = self.order.pop_first()
@@ -640,11 +640,12 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
+        let stamp = Stamp(Vec::new());
         for n in 0..RUN_READERS_MAX {
-            r.put(id(n), Arc::clone(&i), None);
+            r.put(id(n), Arc::clone(&i), stamp.clone());
         }
         assert!(r.get(id(0)).is_some(), "used again");
-        r.put(id(RUN_READERS_MAX), Arc::clone(&i), None);
+        r.put(id(RUN_READERS_MAX), Arc::clone(&i), stamp);
         assert_eq!(r.len(), RUN_READERS_MAX);
         assert!(r.get(id(0)).is_some(), "kept: used last but one");
         assert!(r.get(id(1)).is_none(), "the least recently used went");

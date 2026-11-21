@@ -85,7 +85,7 @@ impl Store {
             return refused(RunRefused::NotFinished { run });
         }
         let index = self.inner.run_index(run)?;
-        if !index.finished() {
+        if !index.closed() {
             return refused(RunRefused::NotFinished { run });
         }
         if let Some(of) = backfill_of(&index.reader) {

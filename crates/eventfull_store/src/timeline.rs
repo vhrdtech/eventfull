@@ -798,25 +798,19 @@ impl Inner {
         Some(r)
     }
 
-    /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)); one not finished is
-    /// opened again once its files changed. Files are read outside the lock of the kept set.
+    /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)), and opened again once its
+    /// files changed: any run may be written on after its close. Files are read outside the lock of the kept set.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
         let dir = RunDir::new(&self.roots.runs, id);
         let kept = self.lock_readers().get(id);
-        let stamp = match kept {
-            Some((index, None)) => return Ok(index),
-            Some((index, Some(was))) => {
-                let now = Stamp::of(&dir)?;
-                if now == was {
-                    return Ok(index);
-                }
-                now
-            }
-            None => Stamp::of(&dir)?,
-        };
+        let stamp = Stamp::of(&dir)?;
+        if let Some((index, was)) = kept
+            && was == stamp
+        {
+            return Ok(index);
+        }
         // the stamp is taken first: files changing while they are opened make the next lookup open them again
         let index = Arc::new(RunIndex::new(RunReader::open_in(&dir, ReadMode::Prefix, self.files(), &self.verdicts)?));
-        let stamp = (!index.finished()).then_some(stamp);
         self.lock_readers().put(id, Arc::clone(&index), stamp);
         Ok(index)
     }
