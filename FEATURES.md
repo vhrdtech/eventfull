@@ -1216,7 +1216,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   drawing the band (`series::Band`): the quad covers the pixel, the strip keeps the column's direction so its caps
   cover it, and the per-column segment path draws the pixel as a mesh, since egui turns a rect that thin back into
   a segment (`series::tests::every_column_covers_a_pixel`).
-- ✅ **TL-71 series-envelope-mesh**: a series row's envelope band is one egui mesh (`series::Band`): a quad a
+- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects) a series row's envelope band is one egui mesh (`series::Band`): a quad a
   column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
   egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
   options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)
@@ -1262,6 +1262,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   values per channel, I and Q, in lanes of their own by default (`Channels::Auto`), named `I` and `Q`. Zoomed out
   from the per-component minimum, maximum and sum the summaries keep, zoomed in from the samples
   (`series/read.rs` `node_values`; `SeriesTrack::channels` counts the values).
+- ✅ **TL-83 band-column-moire**: fixed. An envelope's band drew each column a point wide at partial alpha, but
+  the store's columns are 0.5 to 1 point apart, so neighbours overlapped once or twice in turn: at 2 pixels a point
+  the band showed light stripes every 13 to 26 points. The band is now one mesh of whole-pixel rects
+  (`series::pixels`): columns in one pixel fold together and each reaches to the next one's pixel, so every pixel
+  is covered once at any scale (`series::tests::each_band_pixel_is_covered_once`).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

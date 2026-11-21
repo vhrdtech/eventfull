@@ -80,6 +80,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - The ruler head names the first wall label's time in full, smaller or wrapped where narrow, never cut (TL-47).
+- An envelope's band no longer shows light stripes where its columns overlap, at 2 pixels a point (TL-83).
 - A prefix read of a lone tape, one piece without a piece head, reads it by its index (CORE-110).
 - A fresh open of a memory run keeps the definition of a track whose chunks were all dropped (CORE-103).
 - A refresh whose new leaf nodes fail to read no longer keeps an events directory without them (CORE-97).

@@ -152,16 +152,14 @@ fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: &Envelope, alpha: 
     painter.add(Shape::line(mean, Stroke::new(MEAN_PX, colour)));
 }
 
-/// How an envelope's band is drawn. Each way gives the picture of a line segment a column, but one: a column whose
-/// ends round to one pixel centre, where egui draws nothing, draws that pixel (TL-70). The meshes spare egui a shape
-/// and a tessellation a column.
+/// How an envelope's band is drawn. A column is the picture of a line segment a point wide, but for two things: a
+/// column whose ends round to one pixel centre, where egui draws nothing, draws that pixel (TL-70), and each pixel of
+/// the band is covered once, so columns closer than a point do not overlap in stripes of their alpha (TL-83).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Band {
-    /// One mesh of a quad a column ([quad]): the stroke is a whole number of pixels wide and egui feathers a pixel.
-    Quads,
-    /// One mesh of egui's feathered strip a column ([strip]), `feathering` points: any other width.
-    Strips { feathering: f32 },
-    /// A line segment a column: egui's tessellation options are ones the meshes do not follow (no feathering, no
+    /// One mesh of whole-pixel rects ([pixels]): egui feathers and rounds lines to pixels, as by default.
+    Pixels,
+    /// A line segment a column: egui's tessellation options are ones the mesh does not follow (no feathering, no
     /// rounding to pixels, or a line so thin egui fades it). `rounds` is the feathering egui pulls the ends in by,
     /// when it rounds them to pixels: the columns whose ends round to one pixel fill that pixel, in one mesh.
     Segments { rounds: Option<f32> },
@@ -179,50 +177,91 @@ impl Band {
             let pulled_in = if feathered { feathering } else { 0.0 };
             return Self::Segments { rounds: rounds.then_some(pulled_in) };
         }
-        let width_px = width * ppp;
-        if size_px == 1.0 && width_px >= 1.0 && (width_px - width_px.round()).abs() < WHOLE_PX_EPSILON {
-            Self::Quads
-        } else {
-            Self::Strips { feathering }
-        }
+        Self::Pixels
     }
 }
 
-/// How far from a whole number of pixels a stroke's width may be and still be drawn as quads.
-const WHOLE_PX_EPSILON: f32 = 1e-3;
+/// A stroke's width in pixels may be this much over a whole number and still count as it.
+const WIDTH_PX_SLACK: f32 = 1e-3;
 /// egui fades a line up to this share of its feathering wide instead of drawing its middle (`stroke_and_fill_path`).
 const THIN_SHARE: f32 = 0.9;
+
+/// A column's ends across, `a` and `b` points: half a point either side of its middle at least, so a column as short
+/// as a point still shows.
+fn column_ends(a: f32, b: f32) -> (f32, f32) {
+    (a.min(b).min(f32::midpoint(a, b) - 0.5), a.max(b).max(f32::midpoint(a, b) + 0.5))
+}
 
 /// The band's columns `band` wide, the way `how`.
 fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: &Envelope, how: Band) {
     let ppp = painter.pixels_per_point();
-    let mut mesh = Mesh::default();
-    let (vertices, triangles) = match how {
-        Band::Quads => (4, 2),
-        Band::Strips { .. } => (8, 10),
-        Band::Segments { .. } => (0, 0),
-    };
-    mesh.reserve_vertices(vertices * e.columns.len());
-    mesh.reserve_triangles(triangles * e.columns.len());
-    for c in &e.columns {
-        let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
-        // a column as short as a point still shows: half a point either side of its middle at least
-        let (lo, hi) = (a.min(b).min(f32::midpoint(a, b) - 0.5), a.max(b).max(f32::midpoint(a, b) + 0.5));
-        match how {
-            Band::Quads => mesh.add_colored_rect(quad(f, ppp, band, c.along, (lo, hi)), band.color),
-            Band::Strips { feathering } => strip(&mut mesh, f, (ppp, feathering), band, c.along, (lo, hi)),
-            Band::Segments { rounds } => match rounds.map(|q| ends(f, (ppp, q), band, c.along, (lo, hi))) {
-                // a mesh: egui draws a rect this thin as a line segment, which rounds to nothing again
-                Some((a, b)) if a == b => mesh.add_colored_rect(pixel(ppp, band, a, f.o), band.color),
-                _ => {
-                    painter.line_segment([f.pt(c.along, lo), f.pt(c.along, hi)], band);
+    let mesh = match how {
+        Band::Pixels => pixels(f, ppp, band, e),
+        Band::Segments { rounds } => {
+            let mut mesh = Mesh::default();
+            for c in &e.columns {
+                let (lo, hi) = column_ends(e.map.across(c.min) as f32, e.map.across(c.max) as f32);
+                match rounds.map(|q| ends(f, (ppp, q), band, c.along, (lo, hi))) {
+                    // a mesh: egui draws a rect this thin as a line segment, which rounds to nothing again
+                    Some((a, b)) if a == b => mesh.add_colored_rect(pixel(ppp, band, a, f.o), band.color),
+                    _ => {
+                        painter.line_segment([f.pt(c.along, lo), f.pt(c.along, hi)], band);
+                    }
                 }
-            },
+            }
+            mesh
         }
-    }
+    };
     if !mesh.is_empty() {
         painter.add(Shape::mesh(mesh));
     }
+}
+
+/// The band of `e` as whole-pixel rects, each pixel covered once. The columns whose middles fall in one pixel along
+/// fold into one; a column reaches along to the next one's pixel, `stroke` wide at most, and across over the pixels
+/// its ends fall in.
+fn pixels(f: &Frame, ppp: f32, stroke: Stroke, e: &Envelope) -> Mesh {
+    let (start, along_x) = match f.o {
+        Orientation::Horizontal => (f.rect.top(), true),
+        Orientation::Vertical => (f.rect.left(), false),
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "a pixel of the screen, floored")]
+    let pixel_of = |c: f32| (c * ppp).floor() as i64;
+    let mut folded: Vec<(i64, f32, f32)> = Vec::with_capacity(e.columns.len());
+    for c in &e.columns {
+        let (lo, hi) = column_ends(e.map.across(c.min) as f32, e.map.across(c.max) as f32);
+        let at = f.pt(c.along, 0.0);
+        let p = pixel_of(if along_x { at.x } else { at.y });
+        match folded.last_mut() {
+            Some(last) if last.0 == p => {
+                last.1 = last.1.min(lo);
+                last.2 = last.2.max(hi);
+            }
+            _ => folded.push((p, lo, hi)),
+        }
+    }
+    // the stroke's pixels rounded up, so columns a point apart meet at any scale
+    #[expect(clippy::cast_possible_truncation, reason = "a stroke a few pixels wide, rounded up")]
+    let widest = ((stroke.width * ppp - WIDTH_PX_SLACK).ceil() as i64).max(1);
+    let mut mesh = Mesh::default();
+    mesh.reserve_vertices(4 * folded.len());
+    mesh.reserve_triangles(2 * folded.len());
+    for (k, &(p, lo, hi)) in folded.iter().enumerate() {
+        let next = folded.get(k + 1).map_or(p + widest, |n| n.0);
+        let len = (next - p).clamp(1, widest);
+        #[expect(clippy::cast_precision_loss, reason = "a pixel of the screen")]
+        let (b0, b1) = (p as f32 / ppp, (p + len) as f32 / ppp);
+        let a0 = ((start + lo) * ppp).floor();
+        let a1 = ((start + hi) * ppp).ceil().max(a0 + 1.0);
+        let (c0, c1) = (a0 / ppp, a1 / ppp);
+        let r = if along_x {
+            Rect::from_min_max(pos2(b0, c0), pos2(b1, c1))
+        } else {
+            Rect::from_min_max(pos2(c0, b0), pos2(c1, b1))
+        };
+        mesh.add_colored_rect(r, stroke.color);
+    }
+    mesh
 }
 
 /// The ends egui gives a segment from `lo` to `hi` across at `along` (`Tessellator::tessellate_line_segment`): the
@@ -255,58 +294,6 @@ fn pixel(ppp: f32, stroke: Stroke, at: Pos2, o: Orientation) -> Rect {
         Orientation::Vertical => Rect::from_center_size(at, vec2(2.0 * half_px, 2.0 * half)),
     }
 }
-
-/// The pixels egui fills for `stroke` from `lo` to `hi` across at `along`, a whole number of pixels wide, feathered
-/// a pixel: its [ends] and half a pixel past each. Ends on one pixel centre fill that pixel, as a segment a hair
-/// long would.
-fn quad(f: &Frame, ppp: f32, stroke: Stroke, along: f64, (lo, hi): (f32, f32)) -> Rect {
-    let half_px = 0.5 / ppp;
-    let (a, b) = ends(f, (ppp, 1.0 / ppp), stroke, along, (lo, hi));
-    let half = stroke.width / 2.0;
-    match f.o {
-        Orientation::Vertical => Rect::from_min_max(pos2(a.x - half_px, a.y - half), pos2(b.x + half_px, b.y + half)),
-        Orientation::Horizontal => Rect::from_min_max(pos2(a.x - half, a.y - half_px), pos2(b.x + half, b.y + half_px)),
-    }
-}
-
-/// egui's mesh for `stroke` from `lo` to `hi` across at `along`, feathered `feathering` points: the eight vertices
-/// and ten triangles `stroke_and_fill_path` makes for an open path of two points, a cap of feathering at each end.
-/// Ends on one pixel centre keep the column's direction, where egui's has none: their caps fill that pixel.
-fn strip(out: &mut Mesh, f: &Frame, (ppp, feathering): (f32, f32), stroke: Stroke, along: f64, (lo, hi): (f32, f32)) {
-    let (a, b) = ends(f, (ppp, feathering), stroke, along, (lo, hi));
-    // across, the way the column runs: egui's `(b - a).normalized()` wherever the ends differ
-    let across = match f.o {
-        Orientation::Horizontal => vec2(0.0, 1.0),
-        Orientation::Vertical => vec2(1.0, 0.0),
-    };
-    let n = across.rot90();
-    let inner = 0.5 * (stroke.width - feathering);
-    let outer = egui::emath::fast_midpoint(stroke.width, feathering);
-    let idx = u32::try_from(out.vertices.len()).expect("a band of fewer than 4 G vertices");
-    for (p, back) in [(a, n.rot90() * feathering), (b, -n.rot90() * feathering)] {
-        out.colored_vertex(p + n * outer + back, Color32::TRANSPARENT);
-        out.colored_vertex(p + n * inner, stroke.color);
-        out.colored_vertex(p - n * inner, stroke.color);
-        out.colored_vertex(p - n * outer + back, Color32::TRANSPARENT);
-    }
-    for [i, j, k] in STRIP_TRIANGLES {
-        out.add_triangle(idx + i, idx + j, idx + k);
-    }
-}
-
-/// [strip]'s triangles in egui's order: the first cap, the body's three quads, the last cap.
-const STRIP_TRIANGLES: [[u32; 3]; 10] = [
-    [0, 1, 2],
-    [0, 2, 3],
-    [0, 1, 4],
-    [1, 4, 5],
-    [1, 2, 5],
-    [2, 5, 6],
-    [2, 3, 6],
-    [3, 6, 7],
-    [4, 5, 6],
-    [4, 6, 7],
-];
 
 fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
     let c = colour(theme, t.channel);
@@ -598,8 +585,9 @@ mod tests {
 
     use super::*;
 
-    /// An envelope of 400 columns across a 60 point lane: tall, short as a point, flat, at fractional points along.
-    fn columns(o: Orientation) -> Envelope {
+    /// An envelope of 400 columns `pitch` points apart across a 60 point lane: tall, short as a point, flat, at
+    /// fractional points along.
+    fn columns_at(o: Orientation, pitch: f64) -> Envelope {
         let range = ValueRange {
             lo: Round { mantissa: -1, exp10: 0 },
             hi: Round { mantissa: 1, exp10: 0 },
@@ -609,7 +597,7 @@ mod tests {
                 let x = f64::from(k);
                 let (v, swing) = ((x * 0.37).sin() * 0.6, [0.0, 0.004, 0.05, 0.4][k as usize % 4]);
                 Column {
-                    along: 3.3 + x * 1.7,
+                    along: 3.3 + x * pitch,
                     min: v - swing,
                     max: v + swing,
                     mean: v,
@@ -626,6 +614,11 @@ mod tests {
         }
     }
 
+    /// [columns_at] 1.7 points apart.
+    fn columns(o: Orientation) -> Envelope {
+        columns_at(o, 1.7)
+    }
+
     /// Where [tessellated] draws its lane.
     fn frame(o: Orientation) -> Frame {
         Frame {
@@ -637,9 +630,13 @@ mod tests {
 
     /// The band tessellated at `ppp`, drawn the way `how`, or the way the painter picks.
     fn tessellated(ppp: f32, o: Orientation, how: Option<Band>) -> (Band, Vec<ClippedPrimitive>) {
+        tessellated_of(&columns(o), ppp, o, how)
+    }
+
+    /// [tessellated] of envelope `e`.
+    fn tessellated_of(e: &Envelope, ppp: f32, o: Orientation, how: Option<Band>) -> (Band, Vec<ClippedPrimitive>) {
         let ctx = egui::Context::default();
         let f = frame(o);
-        let e = columns(o);
         let band = Stroke::new(1.0, Color32::from_rgb(40, 120, 200).gamma_multiply(0.35));
         let mut picked = Band::Segments { rounds: None };
         let input = egui::RawInput {
@@ -650,7 +647,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             picked = Band::of(&painter, band.width);
-            paint_band(&painter, &f, band, &e, how.unwrap_or(picked));
+            paint_band(&painter, &f, band, e, how.unwrap_or(picked));
         });
         out.textures_delta.clear();
         (picked, ctx.tessellate(out.shapes, ppp))
@@ -670,39 +667,44 @@ mod tests {
         Band::Segments { rounds: Some(1.0 / ppp) }
     }
 
-    /// Whether a strip covers no pixel: all its vertices on one point, as egui's for a segment rounded to no length.
-    fn degenerate(strip: &[egui::epaint::Vertex; 8]) -> bool {
-        strip.iter().all(|x| x.pos == strip[0].pos)
+    /// The band's rects along, in screen pixels: start and end of each, in drawing order.
+    fn spans_px(ppp: f32, o: Orientation, p: &[ClippedPrimitive]) -> Vec<(f32, f32)> {
+        meshes(p)
+            .iter()
+            .flat_map(|m| m.vertices.as_chunks::<4>().0)
+            .map(|q| {
+                let along = |v: &egui::epaint::Vertex| match o {
+                    Orientation::Horizontal => v.pos.x * ppp,
+                    Orientation::Vertical => v.pos.y * ppp,
+                };
+                q.iter().map(along).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)))
+            })
+            .collect()
     }
 
-    /// At a fractional scale the band's mesh is egui's tessellation of its segments, vertex for vertex, but where
-    /// egui's strip has no length: there the band's strip covers its pixel (TL-70).
+    /// TL-83: each pixel of the band is covered once, on whole pixels, columns closer than a point too; columns at
+    /// most a point apart leave no pixel between them uncovered.
     #[test]
-    fn strips_are_egui_segments_at_fractional_scales() {
-        let mut flat = 0;
-        for ppp in [0.95, 1.1, 1.25, 1.5, 1.75, 2.25, 2.5, 3.3] {
-            for o in [Orientation::Horizontal, Orientation::Vertical] {
-                let (picked, strips) = tessellated(ppp, o, None);
-                assert!(matches!(picked, Band::Strips { .. }), "{ppp} {o:?}: {picked:?}");
-                let (_, egui_segments) = tessellated(ppp, o, Some(Band::Segments { rounds: None }));
-                let (a, b) = (meshes(&strips), meshes(&egui_segments));
-                assert_eq!(a.len(), b.len(), "{ppp} {o:?}: meshes");
-                for (a, b) in a.iter().zip(&b) {
-                    assert_eq!(a.indices, b.indices, "{ppp} {o:?}: triangles");
-                    let (ours, egui) = (a.vertices.as_chunks::<8>().0, b.vertices.as_chunks::<8>().0);
-                    assert_eq!(ours.len(), egui.len(), "{ppp} {o:?}: strips");
-                    for (k, (x, y)) in ours.iter().zip(egui).enumerate() {
-                        assert!(!degenerate(x), "{ppp} {o:?}: strip {k} covers nothing");
-                        if degenerate(y) {
-                            flat += 1;
-                        } else {
-                            assert_eq!(x, y, "{ppp} {o:?}: strip {k}");
+    fn each_band_pixel_is_covered_once() {
+        for pitch in [1.7, 1.0, 0.52, 0.3] {
+            for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                for o in [Orientation::Horizontal, Orientation::Vertical] {
+                    let (picked, p) = tessellated_of(&columns_at(o, pitch), ppp, o, None);
+                    assert_eq!(picked, Band::Pixels);
+                    let spans = spans_px(ppp, o, &p);
+                    let at = format!("{pitch} pt apart, {ppp} {o:?}");
+                    for (a, b) in &spans {
+                        assert!((a - a.round()).abs() < 1e-3 && (b - b.round()).abs() < 1e-3, "{at}: {a}..{b} off the pixels");
+                    }
+                    for w in spans.windows(2) {
+                        assert!(w[1].0 >= w[0].1 - 1e-3, "{at}: {:?} overlaps {:?}", w[0], w[1]);
+                        if pitch <= 1.0 {
+                            assert!(w[1].0 <= w[0].1 + 1e-3, "{at}: a gap between {:?} and {:?}", w[0], w[1]);
                         }
                     }
                 }
             }
         }
-        assert!(flat > 0, "no column rounds to one pixel: the test misses TL-70");
     }
 
     /// The columns of [columns] that no triangle with area and colour covers within a pixel of their middle.
@@ -733,10 +735,10 @@ mod tests {
     #[test]
     fn every_column_covers_a_pixel() {
         for (ppp, how) in [
-            (1.0, Band::Quads),
-            (2.0, Band::Quads),
-            (1.25, Band::Strips { feathering: 0.8 }),
-            (1.5, Band::Strips { feathering: 1.0 / 1.5 }),
+            (1.0, Band::Pixels),
+            (1.25, Band::Pixels),
+            (1.5, Band::Pixels),
+            (2.0, Band::Pixels),
             (1.0, segments(1.0)),
             (1.25, segments(1.25)),
         ] {
@@ -748,11 +750,11 @@ mod tests {
         }
     }
 
-    /// Whole-pixel scales take quads; a scale where egui fades the line takes segments.
+    /// egui's default options take pixels at every scale; a scale where egui fades the line takes segments.
     #[test]
     fn band_ways_by_scale() {
-        for ppp in [1.0, 2.0, 3.0] {
-            assert_eq!(tessellated(ppp, Orientation::Horizontal, None).0, Band::Quads, "{ppp}");
+        for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            assert_eq!(tessellated(ppp, Orientation::Horizontal, None).0, Band::Pixels, "{ppp}");
         }
         assert_eq!(tessellated(0.8, Orientation::Horizontal, None).0, segments(0.8));
     }
