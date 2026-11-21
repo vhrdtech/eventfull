@@ -418,6 +418,36 @@ fn a_straighten_of_aborted_runs_stays_aborted_with_their_reason() {
     assert_eq!((again.run, again.written), (s.run, false), "the aborted result is a completed straighten");
 }
 
+/// Runs a recovery closed: their straightened run closes after a `Recovered` fact, as they did, and a pointer names
+/// either only as `Aborted::Allow` lets it.
+#[test]
+fn a_straighten_of_recovered_runs_stays_recovered() {
+    let root = tempfile::tempdir().expect("scratch");
+    let first = open(root.path(), 1);
+    let items: Vec<(i64, i64)> = (0..200i64).map(|i| if i % 5 == 4 { (1000 - i, 1001 - i) } else { (i * 10, i * 10 + 1) }).collect();
+    let w = begin(&first, &common::run_record(1), &items);
+    let main = w.id();
+    let backfill = w.live().snapshot().backfill.as_ref().expect("a backfill run").run;
+    // the writer stops without a close, its store with it
+    drop(w);
+    drop(first);
+    let store = open(root.path(), 2);
+    for id in [main, backfill] {
+        assert_eq!(store.recover(id, &options(4, 1)).expect("recover").close, ww_tape::CloseReason::Closed);
+    }
+    assert_eq!(refused(store.set_current(main).expect_err("recovered")), RunRefused::Aborted { run: main });
+
+    let s = store.straighten(main).expect("straighten").expect("a backfill run");
+    let r = RunReader::open(&RunDir::new(root.path(), s.run), ReadMode::Prefix).expect("open");
+    assert_eq!(r.events.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
+    assert!(r.events.last_close().recovered, "recovered stays recovered");
+    assert_eq!(refused(store.set_current(s.run).expect_err("recovered")), RunRefused::Aborted { run: s.run });
+    let layer = eventfull_store::journal::Layer { run: s.run, range: None };
+    store.set_pointer(&s.events, &[layer], eventfull_store::Aborted::Allow).expect("allowed");
+    let again = store.straighten(main).expect("straighten").expect("a backfill run");
+    assert_eq!((again.run, again.written), (s.run, false), "the recovered result is a completed straighten");
+}
+
 #[test]
 fn lookups_in_a_map_of_one_stretch_per_item_hold_a_bounded_number_of_bytes() {
     // a few origin chunks, not both whole maps

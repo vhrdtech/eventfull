@@ -38,6 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `RunRefused::NotFinished` goes: straighten says `Writing` or `Unclosed` (CORE-105).
 - **Breaking:** recovery closes a run after a `Recovered` fact, not aborted; `RECOVERED_REASON` goes (CORE-105).
 - Every close writes a `Closed` fact into each chain it closes (CORE-105).
+- Pointers refuse a run a recovery closed unless `Aborted::Allow`; a straighten of one stays recovered (CORE-105).
 - **Breaking:** facts are records of `facts::FACT_TRACK`, read in chain order: `ChainReader::facts`, `last_close` (CORE-105).
 - **Breaking:** `Described::abort` goes: `ChainReader::last_close` gives the last session's abort reason (CORE-105).
 - **Breaking:** `DescribeState::add_fact` and `describe::FACT_PATH` go; `facts::FACT_PATH` replaces the path (CORE-105).

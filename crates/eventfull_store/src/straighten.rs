@@ -34,6 +34,7 @@ use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::facts::LastClose;
 use crate::gc::Kept;
 use crate::layout::RunDir;
 use crate::origin::{OriginDefs, SCRATCH_DIR, copy_track, origin_defs};
@@ -41,6 +42,7 @@ use crate::pointers::{backfill_of, run_of};
 use crate::read::{ReadMode, RunReader};
 use crate::store::Store;
 use crate::timeline::TrackState;
+use crate::write::Ending;
 use crate::write::{CloseAs, RunOptions, run_id_of};
 
 /// What a straighten wrote.
@@ -145,7 +147,7 @@ impl Store {
         series_left.dedup();
         let note = StoreNote::Straightened { of: run };
         let id = run_id_of(&record, run.nonce, Some(&note))?;
-        if self.straightened_before(id, run, end.as_deref())? {
+        if self.straightened_before(id, run, end.ending())? {
             // the entry is missing when the store stopped between the finish and it
             self.journal_straightened(id, &checked)?;
             return Ok(Some(Straightened {
@@ -195,10 +197,7 @@ impl Store {
         let removed = remove_scratch(&scratch);
         match copied {
             Ok(()) => {
-                match &end {
-                    None => w.close(CloseAs::Closed)?,
-                    Some(reason) => w.close(CloseAs::Aborted { why: reason })?,
-                };
+                w.end_as(end.ending())?;
                 self.journal_straightened(id, &checked)?;
                 removed?;
                 Ok(Some(Straightened {
@@ -221,10 +220,10 @@ impl Store {
 }
 
 impl Store {
-    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it, finished when
-    /// `end` is None, else aborted with reason `end` ([end_of]), not deleted: a straighten done before. A part left
-    /// by a failed one ends otherwise: aborted with another reason, or not finished.
-    fn straightened_before(&self, id: RunId, of: RunId, end: Option<&str>) -> Result<bool, StoreError> {
+    /// Whether run `id` is a whole straighten of run `of` that ended as a completed straighten ends it ([end_of]),
+    /// not deleted: a straighten done before. A part left by a failed one ends otherwise: aborted with another
+    /// reason, or not closed.
+    fn straightened_before(&self, id: RunId, of: RunId, end: Ending<'_>) -> Result<bool, StoreError> {
         if !RunDir::new(&self.inner.roots.runs, id).path().is_dir() || self.inner.lock_state().status(id) != crate::journal::RunStatus::Live
         {
             return Ok(false);
@@ -232,12 +231,16 @@ impl Store {
         let index = self.inner.run_index(id)?;
         let noted = index.reader.events.described().notes.contains(&StoreNote::Straightened { of });
         let r = &index.reader;
-        let ended = std::iter::once(&r.events).chain(r.series.values()).all(|c| {
-            let last = c.last_close();
-            let reason = last.abort.as_deref();
-            let close = if end.is_some() { CloseReason::Aborted } else { CloseReason::Closed };
-            c.end() == ChainEnd::Closed { reason: close } && reason == end
-        });
+        let want = LastClose {
+            abort: match end {
+                Ending::Aborted(reason) => Some(reason.to_owned()),
+                Ending::Closed | Ending::Recovered => None,
+            },
+            recovered: end == Ending::Recovered,
+        };
+        let ended = std::iter::once(&r.events)
+            .chain(r.series.values())
+            .all(|c| c.end() == ChainEnd::Closed { reason: end.close() } && c.last_close() == want);
         Ok(noted && ended && check_whole(r, &RunDir::new(&self.inner.roots.runs, id)).is_ok())
     }
 
@@ -293,17 +296,20 @@ fn remove_scratch(dir: &std::path::Path) -> Result<(), StoreError> {
     }
 }
 
-/// How a straighten of the runs `sources` (a run and its backfill runs) ends its run: None, finished, when every
-/// source finished complete; else the abort reason, which names each aborted source's reason. An aborted source may
-/// have lost items, and its straightened run says so as it did.
-fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<String>, StoreError> {
+/// How a straighten of the runs `sources` (a run and its backfill runs) ends its run. Aborted when a source's last
+/// close was an abort, its reason naming each aborted source's reason; else recovered when a recovery closed a
+/// source; else closed. An aborted or recovered source may have lost items, and its straightened run says so as it
+/// did.
+fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<SourcesEnd, StoreError> {
     let mut reasons: Vec<String> = Vec::new();
+    let mut recovered = false;
     for s in sources {
         let index = inner.run_index(*s)?;
         let r = &index.reader;
         for c in std::iter::once(&r.events).chain(r.series.values()) {
+            let last = c.last_close();
+            recovered |= last.recovered;
             if c.end() == (ChainEnd::Closed { reason: CloseReason::Aborted }) {
-                let last = c.last_close();
                 let reason = last.abort.as_deref().unwrap_or("no reason given");
                 if !reasons.iter().any(|r| r == reason) {
                     reasons.push(reason.to_owned());
@@ -311,7 +317,28 @@ fn end_of(inner: &crate::store::Inner, sources: &[RunId]) -> Result<Option<Strin
             }
         }
     }
-    Ok((!reasons.is_empty()).then(|| format!("{STRAIGHTENED_FROM}{}", reasons.join("; "))))
+    Ok(match (reasons.is_empty(), recovered) {
+        (false, _) => SourcesEnd::Aborted(format!("{STRAIGHTENED_FROM}{}", reasons.join("; "))),
+        (true, true) => SourcesEnd::Recovered,
+        (true, false) => SourcesEnd::Closed,
+    })
+}
+
+/// How a straightened run ends, from its sources ([end_of]).
+enum SourcesEnd {
+    Closed,
+    Recovered,
+    Aborted(String),
+}
+
+impl SourcesEnd {
+    fn ending(&self) -> Ending<'_> {
+        match self {
+            Self::Closed => Ending::Closed,
+            Self::Recovered => Ending::Recovered,
+            Self::Aborted(reason) => Ending::Aborted(reason),
+        }
+    }
 }
 
 /// How the abort reason of a straightened run starts when a run it was straightened from was aborted; the sources'

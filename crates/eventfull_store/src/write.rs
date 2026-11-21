@@ -1327,7 +1327,12 @@ impl RunWriter {
     /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
     /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.shared.end(how.into())
+        self.end_as(how.into())
+    }
+
+    /// [Self::close] as `how` says, a recovery's ending too.
+    pub(crate) fn end_as(&mut self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
+        self.shared.end(how)
     }
 }
 

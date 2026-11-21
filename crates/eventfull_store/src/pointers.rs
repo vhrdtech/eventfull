@@ -17,7 +17,10 @@ use crate::layout::RunDir;
 use crate::read::{ReadMode, RunReader};
 use crate::store::{Inner, Store};
 
-/// Whether a pointer may name an aborted run: one whose writer stopped on purpose, everything written good.
+/// Whether a pointer may name an aborted run.
+///
+/// A run is aborted when its last close was an abort (its writer stopped on purpose, everything written good) or a
+/// recovery (its writer stopped without closing, open chunks may be lost).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Aborted {
     /// Refused with [RunRefused::Aborted].
@@ -184,7 +187,8 @@ impl Inner {
 
     /// The tracks of run `id`'s files that take a pointer, the key of each track's clock and the origin tracks
     /// ([StoreNote::OriginMap], [StoreNote::OriginBySource]), which take none; refused when it is not whole (a chain failed or missing, no chain holding
-    /// its run record) and, unless `aborted` allows it, when a chain was aborted. The caller holds it.
+    /// its run record) and, unless `aborted` allows it, when a chain's last close was an abort or a recovery. The
+    /// caller holds it.
     fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<Readable, StoreError> {
         let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, self.files(), &self.verdicts)?;
         if !r.failed.is_empty() || !r.missing.is_empty() || run_of(&r).is_none() {
@@ -192,7 +196,7 @@ impl Inner {
         }
         let was_aborted = std::iter::once(&r.events)
             .chain(r.series.values())
-            .any(|c| c.end() == ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted });
+            .any(|c| c.end() == ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Aborted } || c.last_close().recovered);
         if was_aborted && aborted == Aborted::Refuse {
             return Err(StoreError::Runs(RunRefused::Aborted { run: id }));
         }

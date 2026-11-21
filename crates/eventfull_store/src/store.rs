@@ -1400,9 +1400,14 @@ impl StoreWriter {
 
     /// [RunWriter::close], journalled; refused as it is, the run still registered as being written.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        let done = self.writer.close(how)?;
+        self.end_as(how.into())
+    }
+
+    /// [Self::close] as `how` says, a recovery's ending too: journalled complete only when closed.
+    pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>) -> Result<RunClosed, StoreError> {
+        let done = self.writer.end_as(how)?;
         self.closed = true;
-        self.inner.closed(&self.claims, &done, how == CloseAs::Closed)?;
+        self.inner.closed(&self.claims, &done, how == crate::write::Ending::Closed)?;
         self.inputs.clear();
         Ok(done)
     }
