@@ -23,7 +23,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 /// The header cell, along a horizontal row and above a vertical one.
 const HEAD_H_PX: f32 = 140.0;
-const HEAD_V_PX: f32 = 40.0;
+const HEAD_V_PX: f32 = 64.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
@@ -32,6 +32,8 @@ const ROW_H_PX: f32 = 72.0;
 const ROW_V_PX: f32 = 150.0;
 /// A panel's caption, and the gap after a panel.
 const CAPTION_PX: f32 = 18.0;
+/// ... over a column of time down, where a caption wraps to two lines within its column.
+const CAPTION_V_PX: f32 = 34.0;
 const GAP: f32 = 10.0;
 
 type Track = (SeriesRun, SeriesTrack);
@@ -332,9 +334,14 @@ fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {
         let at = k as f32 * panel_across(theme, o);
         let (c, origin) = match o {
             Orientation::Horizontal => (pos2(4.0, at), pos2(0.0, at + CAPTION_PX)),
-            Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_PX)),
+            Orientation::Vertical => (pos2(at + 4.0, 0.0), pos2(at, CAPTION_V_PX)),
         };
-        p.text(c, Align2::LEFT_TOP, pl.caption, theme.ui_font(), theme.colors.ink);
+        // a caption keeps to its panel: wrapped within a column of time down, never over the next one
+        let wrap = match o {
+            Orientation::Horizontal => f32::INFINITY,
+            Orientation::Vertical => panel_across(theme, o) - GAP - 4.0,
+        };
+        p.galley(c, p.layout(pl.caption.to_owned(), theme.ui_font(), theme.colors.ink, wrap), theme.colors.ink);
         panel(ui, &p, theme, o, origin, pl);
     }
 }
@@ -349,7 +356,7 @@ fn snapshot_at(ppp: f32, theme: &Theme, o: Orientation, name: &str, panels: &'st
     let across = panels.len() as f32 * panel_across(&theme, o);
     let size = match o {
         Orientation::Horizontal => vec2(HEAD_H_PX + BODY_H_PX, across),
-        Orientation::Vertical => vec2(across, CAPTION_PX + HEAD_V_PX + BODY_V_PX),
+        Orientation::Vertical => vec2(across, CAPTION_V_PX + HEAD_V_PX + BODY_V_PX),
     };
     let mut h = cpu_harness()
         .with_size(size)
@@ -410,11 +417,11 @@ fn frame4_series_v_dark_2x() {
 }
 
 #[test]
-fn autorange_h_light() {
-    snapshot(&Theme::LIGHT, Orientation::Horizontal, "autorange_h_light", &AUTORANGE_PANELS);
+fn autorange_h_light_2x() {
+    snapshot_at(2.0, &Theme::LIGHT, Orientation::Horizontal, "autorange_h_light_2x", &AUTORANGE_PANELS);
 }
 
 #[test]
-fn autorange_v_dark() {
-    snapshot(&Theme::DARK, Orientation::Vertical, "autorange_v_dark", &AUTORANGE_PANELS);
+fn autorange_v_dark_2x() {
+    snapshot_at(2.0, &Theme::DARK, Orientation::Vertical, "autorange_v_dark_2x", &AUTORANGE_PANELS);
 }
