@@ -542,7 +542,8 @@ pub struct Described {
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     pub run: Option<RunRecordOwned>,
-    /// The reason of the run's [Abort](eventfull_core::FactKind::Abort) fact, when it was aborted.
+    /// The reason of the run's newest [Abort](eventfull_core::FactKind::Abort) fact by wall time. Typed items read
+    /// as a set, in no order: whether the last close was an abort is the chain's close reason.
     pub abort: Option<String>,
     /// True when a recovery closed one of the run's sessions ([Recovered](eventfull_core::FactKind::Recovered)).
     pub recovered: bool,
@@ -558,6 +559,8 @@ pub struct Described {
     pub notes: Vec<StoreNote>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
+    /// The wall time of the fact [Self::abort] is from
+    abort_wall: Option<eventfull_time::Tick>,
 }
 
 impl Described {
@@ -614,9 +617,11 @@ impl Described {
         {
             self.run = Some(run);
         } else if is_eventfull(&item, FACT_PATH)
-            && let Ok(FactOwned { what: FactKindOwned::Abort { reason }, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
+            && let Ok(FactOwned { what: FactKindOwned::Abort { reason }, wall, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
         {
-            self.abort = Some(reason);
+            if self.abort_wall.is_none_or(|w| w <= wall) {
+                (self.abort, self.abort_wall) = (Some(reason), Some(wall));
+            }
         } else if is_eventfull(&item, FACT_PATH)
             && let Ok(FactOwned { what: FactKindOwned::Recovered, .. }) = FactOwned::from_ww_bytes_owned(&item.value)
         {

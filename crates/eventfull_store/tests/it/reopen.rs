@@ -2,7 +2,8 @@
 //! is, the run refused while a writer holds it.
 
 use eventfull_store::{
-    ChainReader, CloseAs, EventItem, ReadMode, Refused, RunOptions, RunRefused, RunWriter, SeriesChain, StoreError, default_codec,
+    ChainReader, CloseAs, EventItem, ReadMode, Refused, RunOptions, RunRefused, RunWriter, SeriesChain, StoreError, WallClock,
+    default_codec,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
@@ -187,4 +188,40 @@ fn a_store_reopens_a_run_and_its_backfill_run() {
     assert_eq!(got, want, "every item of both sessions");
     let s = store.straighten(main).expect("straighten").expect("a backfill run");
     assert!(s.written);
+}
+
+/// A session's options with wall time `wall`.
+fn at_wall(wall: i64) -> RunOptions {
+    RunOptions { wall: WallClock::Fixed(wall), ..RunOptions::deterministic() }
+}
+
+/// An aborted run reopened and closed again ends at a clean close; aborted again, it reads the newest abort's reason.
+#[test]
+fn a_reopened_run_ends_at_its_last_close() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 45, at_wall(1));
+    common::push_events(&mut w, 10, 45);
+    let done = w.close(CloseAs::Aborted { why: "first" }).expect("abort");
+    let events = done.dir.as_ref().expect("a folder").events();
+    let read = || common::read_dir(&events);
+    let r = read();
+    assert_eq!(
+        (r.end(), r.described().abort.as_deref()),
+        (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("first"))
+    );
+
+    RunWriter::reopen(root.path(), done.id, at_wall(2))
+        .expect("reopen")
+        .close(CloseAs::Closed)
+        .expect("close");
+    assert_eq!(read().end(), ChainEnd::Closed { reason: CloseReason::Closed });
+
+    let mut w = RunWriter::reopen(root.path(), done.id, at_wall(3)).expect("reopen");
+    w.close(CloseAs::Aborted { why: "third" }).expect("abort");
+    let r = read();
+    assert_eq!(
+        (r.end(), r.described().abort.as_deref()),
+        (ChainEnd::Closed { reason: CloseReason::Aborted }, Some("third"))
+    );
+    assert!(!r.described().recovered, "no recovery closed it");
 }
