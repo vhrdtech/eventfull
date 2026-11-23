@@ -1,12 +1,12 @@
-//! The event row's painter (E3, frame 2): draws an [EventRow] with time across or down. A label the row's edge
+//! The event lane's painter (E3, frame 2): draws an [EventLane] with time across or down. A label the lane's edge
 //! cuts comes back as a [Cut], for [crate::cut::show].
 //!
-//! The layout answers along the axis and across the row; this module turns both into screen points by
+//! The layout answers along the axis and across the lane; this module turns both into screen points by
 //! [Orientation], so one painter serves both. Glyphs turn with the axis: a diamond stays a diamond, a bar runs along
 //! time. Text never turns.
 
 use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
-use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
+use eventfull_view::events::{BIN_PX, Checked, EventLane, Glyph, GroupMark, GroupShape, Label, LabelKind, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 
 use crate::cut::Cut;
@@ -65,23 +65,23 @@ fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
     }
 }
 
-/// Paints `row` over `body`, whose length along the axis and thickness across are the layout's.
-pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &EventRow) -> Vec<Cut> {
+/// Paints `lane` over `body`, whose length along the axis and thickness across are the layout's.
+pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane: &EventLane) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
-    let band = (row.band.0 as f32, row.band.1 as f32);
-    let (normal, errors) = row.marks.split_at(row.errors_from.min(row.marks.len()));
+    let band = (lane.band.0 as f32, lane.band.1 as f32);
+    let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     let mark = |m: &Mark| match &m.glyph {
         Glyph::Instant { half_px } => diamond(&painter, &f, theme, m, *half_px as f32, band),
         Glyph::Span => span(&painter, &f, theme, m, band),
         Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
     };
-    if let Some(d) = &row.dropped {
+    if let Some(d) = &lane.dropped {
         dropped(&painter, &f, theme, d, (0.0, f.thick()));
     }
     normal.iter().for_each(mark);
     // past the read bound only errors are known: they go over the hatch
-    if let Some(at) = row.truncated_at {
+    if let Some(at) = lane.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
         painter.rect_filled(r, CornerRadius::ZERO, theme.colors.stripe);
         hatch(
@@ -93,7 +93,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
         );
     }
     errors.iter().for_each(mark);
-    row.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
+    lane.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
 }
 
 /// Paints the stretch whose items a run kept in memory dropped, `band` across (the whole lane): hatched on the stripe
@@ -141,7 +141,7 @@ const DROPPED_TEXT_INSET_PX: f32 = 4.0;
 
 fn diamond(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, half: f32, band: (f32, f32)) {
     let (fg, _) = colours(&theme.colors, m);
-    // centred on the whole diamond: one the row's edge cuts is drawn cut
+    // centred on the whole diamond: one the lane's edge cuts is drawn cut
     let c = f.pt(f64::midpoint(m.reach.0, m.reach.1), f32::midpoint(band.0, band.1));
     let pts = vec![
         c + egui::vec2(0.0, -half),
@@ -200,7 +200,7 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         over(painter, f, fg, m, band);
     }
     // items whose flags were not read may hold errors, and chunks no read checked may not hold what the tree says:
-    // hatched as unknown, as the row past its read bound is, across the slant of a hatched group's own hatch
+    // hatched as unknown, as the lane past its read bound is, across the slant of a hatched group's own hatch
     if m.checked() != Checked::Read {
         hatch(painter, r, anchor, Slant::Falling, theme.colors.ink4);
         painter.rect_stroke(
@@ -249,7 +249,7 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
         ),
     };
     painter.line_segment([a.0, a.1], stroke);
-    // an end tick where the group ends, none where the row's edge cuts it
+    // an end tick where the group ends, none where the lane's edge cuts it
     let [start, end] = b;
     for ((p, q), whole) in [(start, m.reach.0 >= m.along0), (end, m.reach.1 <= m.along1)] {
         if whole {
@@ -259,7 +259,7 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
 }
 
 /// Where along the axis the chevron of `m` sits: the middle of the whole glyph, so a pan never moves it against the
-/// group, held to the part of the glyph the row shows.
+/// group, held to the part of the glyph the lane shows.
 pub(crate) fn over_at(m: &Mark) -> f64 {
     f64::midpoint(m.reach.0, m.reach.1).clamp(m.along0, m.along1)
 }
@@ -373,7 +373,7 @@ fn cut_band(pts: &[Pos2], k: f32, lo: f32, hi: f32) -> Vec<Pos2> {
     keep(&low, &|p| hi - p.x - k * p.y)
 }
 
-/// Paints `l`; the cut where the row's edge cuts it.
+/// Paints `l`; the cut where the lane's edge cuts it.
 fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> {
     let c = &theme.colors;
     let colour = match (l.severity, l.kind, l.inside) {
@@ -388,7 +388,7 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> 
     if l.backed || over {
         painter.rect_filled(r.expand(BACKING_PAD_PX), theme.sizes.corner_px, c.bg.gamma_multiply(BACKING_ALPHA));
     }
-    // drawn from its anchor, cut by its box where the row's edge cuts it
+    // drawn from its anchor, cut by its box where the lane's edge cuts it
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);
     let p = painter.with_clip_rect(r.expand(BACKING_PAD_PX).intersect(painter.clip_rect()));
     p.text(whole.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
@@ -426,8 +426,8 @@ mod tests {
         }
     }
 
-    /// A group the row's edge cuts keeps its chevron at the middle of the whole group while a pan moves it, and the
-    /// chevron stays on the part the row shows.
+    /// A group the lane's edge cuts keeps its chevron at the middle of the whole group while a pan moves it, and the
+    /// chevron stays on the part the lane shows.
     #[test]
     fn the_chevron_moves_with_its_group() {
         for d in 0..40 {
@@ -436,7 +436,7 @@ mod tests {
             assert_eq!(over_at(&m), 30.0 - shift, "{m:?}");
         }
         let gone = mark((-200.0, 20.0), 400.0);
-        assert_eq!(over_at(&gone), 0.0, "held to the row: {gone:?}");
+        assert_eq!(over_at(&gone), 0.0, "held to the lane: {gone:?}");
     }
 
     const INK: Color32 = Color32::from_rgb(200, 120, 40);

@@ -1,11 +1,11 @@
-//! The series row's painter (E4, frame 4): draws a [SeriesRow] with time across or down.
+//! The series lane's painter (E4, frame 4): draws a [SeriesLane] with time across or down.
 //!
-//! The layout answers along the axis and across the row; `Frame` turns both into screen points by [Orientation]. An
+//! The layout answers along the axis and across the lane; `Frame` turns both into screen points by [Orientation]. An
 //! envelope is a band of min-max columns a point wide with its mean as a line; zoomed in, a line through the samples
 //! with a ring on each when they are far enough apart. A restart is a dashed cut with "no data" along its gap; where
-//! the track's scale changes, and where a growing track's range widened, a dashed line crosses the row with a pill
+//! the track's scale changes, and where a growing track's range widened, a dashed line crosses the lane with a pill
 //! saying what changed. Each lane clips what it draws; samples it cannot draw (NaN, infinities, values past its range)
-//! are a bar inside its edge with their count. The value axis is painted in the row's head ([paint_value_axis]) and
+//! are a bar inside its edge with their count. The value axis is painted in the lane's head ([paint_value_axis]) and
 //! is its control there ([value_axis_control]): linear or log, fitted to the window or to the whole track.
 
 use egui::emath::GuiRounding as _;
@@ -15,7 +15,7 @@ use egui::{
 };
 use eventfull_view::Orientation;
 use eventfull_view::series::{
-    Column, CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesRow, Trace, ValueAxisState, ValueMap, ValueScale,
+    Column, CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesLane, Trace, ValueAxisState, ValueMap, ValueScale,
 };
 
 use crate::frame::Frame;
@@ -38,7 +38,7 @@ const DOT_STROKE_PX: f32 = 1.2;
 /// Dashes of a cut, of the gap's "no data" line and of the zero line, in points.
 const DASH_PX: f32 = 3.0;
 const DASH_GAP_PX: f32 = 3.0;
-/// A pill's inner pad and its distance from the row's edge and its stretch's start, in points.
+/// A pill's inner pad and its distance from the lane's edge and its stretch's start, in points.
 const PILL_PAD_PX: f32 = 4.0;
 const PILL_INSET_PX: f32 = 3.0;
 /// A value tick's length into the head, and the gap between it and its text, in points.
@@ -59,25 +59,25 @@ fn colour(theme: &Theme, c: usize) -> Color32 {
     theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2)
 }
 
-/// Paints `row` over `body`, whose length along the axis and thickness across are the layout's.
-pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: &SeriesRow) {
+/// Paints `drawn` over `body`, whose length along the axis and thickness across are the layout's.
+pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
-    if let Some(d) = &row.dropped {
+    if let Some(d) = &drawn.dropped {
         crate::events::dropped(&painter, &f, theme, d, (0.0, f.thick()));
     }
-    let shared = row.lanes.iter().any(|l| l.channels.len() > 1);
-    for l in &row.lanes {
+    let shared = drawn.lanes.iter().any(|l| l.channels.len() > 1);
+    for l in &drawn.lanes {
         if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
             dashed(&painter, theme, f.pt(0.0, zero.across as f32), f.pt(f.len(), zero.across as f32), theme.colors.grid);
         }
     }
     // values past a lane's range are drawn up to its edge, never into the next lane
     let lane = |k: usize| {
-        let clip = row.lanes.get(k).map_or(body, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32));
+        let clip = drawn.lanes.get(k).map_or(body, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32));
         painter.with_clip_rect(clip.intersect(painter.clip_rect()))
     };
-    for e in &row.envelopes {
+    for e in &drawn.envelopes {
         envelope(
             &lane(e.lane),
             &f,
@@ -86,36 +86,36 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, row: 
             if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA },
         );
     }
-    for t in &row.traces {
-        trace(&lane(t.lane), &f, theme, t, row.dots);
+    for t in &drawn.traces {
+        trace(&lane(t.lane), &f, theme, t, drawn.dots);
     }
-    for (i, m) in row.marks.iter().enumerate() {
-        // its text reaches to the next mark on the same edge, or the row's end
-        let next = row
+    for (i, m) in drawn.marks.iter().enumerate() {
+        // its text reaches to the next mark on the same edge, or the lane's end
+        let next = drawn
             .marks
             .iter()
             .skip(i + 1)
             .find(|n| n.lane == m.lane && n.across == m.across)
             .map_or(f.len(), |n| n.along0);
-        edge_mark(&painter, &f, theme, row, m, next);
+        edge_mark(&painter, &f, theme, drawn, m, next);
     }
     let thick = f.thick();
-    for c in &row.cuts {
+    for c in &drawn.cuts {
         cut(&painter, &f, theme, (c.along0, c.along1), thick);
     }
-    paint_texts(&painter, &f, theme, row);
-    if let Some(c) = &row.cursor {
-        cursor_value(&painter, &f, theme, row, c);
+    paint_texts(&painter, &f, theme, drawn);
+    if let Some(c) = &drawn.cursor {
+        cursor_value(&painter, &f, theme, drawn, c);
     }
-    if let Some(at) = row.truncated_at {
+    if let Some(at) = drawn.truncated_at {
         painter.rect_filled(f.rect(at, f.len(), 0.0, thick), CornerRadius::ZERO, theme.colors.stripe);
     }
 }
 
-/// The texts over the row: lane names, and the marks where the scale changed and where the range widened, each pill
+/// The texts over the lane: lane names, and the marks where the scale changed and where the range widened, each pill
 /// reaching to the next along the axis.
-fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow) {
-    for l in &row.lanes {
+fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
+    for l in &drawn.lanes {
         if let Some(name) = &l.name {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
             let align = match f.o {
@@ -125,16 +125,16 @@ fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow) {
             painter.text(at, align, name, theme.tick_font(), theme.colors.ink3);
         }
     }
-    marks(painter, f, theme, &row.rescales, theme.colors.ink3);
-    marks(painter, f, theme, &row.widenings, theme.colors.warn);
+    marks(painter, f, theme, &drawn.rescales, theme.colors.ink3);
+    marks(painter, f, theme, &drawn.widenings, theme.colors.warn);
 }
 
-/// Marks across the row in `colour`, each with the longest of its texts that fits before the next along the axis.
+/// Marks across the lane in `colour`, each with the longest of its texts that fits before the next along the axis.
 fn marks(painter: &Painter, f: &Frame, theme: &Theme, marks: &[RangeMark], colour: Color32) {
     let thick = f.thick();
     for (i, m) in marks.iter().enumerate() {
         dashed(painter, theme, f.sharp(m.along, 0.0), f.sharp(m.along, thick), colour);
-        // along the axis a pill reaches to the next one; across, the row's thickness
+        // along the axis a pill reaches to the next one; across, the lane's thickness
         let room = match f.o {
             Orientation::Horizontal => (marks.get(i + 1).map_or(f.len(), |q| q.along) - m.along) as f32,
             Orientation::Vertical => thick,
@@ -319,8 +319,8 @@ fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
 
 /// Samples a lane cannot draw: a bar inward from its edge, warn for values past the range and error for NaN, and
 /// the longest of its texts that fits before `next` along and in the lane across.
-fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &EdgeMark, next: f64) {
-    let Some(lane) = row.lanes.get(m.lane) else { return };
+fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, m: &EdgeMark, next: f64) {
+    let Some(lane) = drawn.lanes.get(m.lane) else { return };
     let inward: f32 = if m.across <= f64::midpoint(lane.across0, lane.across1) {
         1.0
     } else {
@@ -356,9 +356,9 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, m: &E
     painter.galley(top_left, text, colour);
 }
 
-/// The cursor's line across the row and, beside it at the top of each lane, its channels' values in their colours,
+/// The cursor's line across the lane and, beside it at the top of each lane, its channels' values in their colours,
 /// one under the other: on the side with more room, the line dashed where the cursor lies between two samples.
-fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, c: &CursorValue) {
+fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, c: &CursorValue) {
     let thick = f.thick();
     let (a, b) = (f.sharp(c.along, 0.0), f.sharp(c.along, thick));
     match c.at {
@@ -368,8 +368,8 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, row: &SeriesRow, c:
         CursorSample::Between(..) | CursorSample::NoData => dashed(painter, theme, a, b, theme.colors.accent),
     }
     let after = c.along <= f.len() / 2.0;
-    for l in &row.lanes {
-        // one value under the other on screen: across a horizontal row, along a vertical one
+    for l in &drawn.lanes {
+        // one value under the other on screen: across a horizontal lane, along a vertical one
         let (mut across, mut down) = (l.across0 as f32 + PILL_INSET_PX, 0.0_f32);
         for ch in l.channels.clone() {
             let Some(text) = c.texts.get(ch) else { continue };
@@ -404,7 +404,7 @@ fn across(map: &ValueMap, v: f64) -> f32 {
 }
 
 /// A restart: "no data" along its gap where it fits, a dashed line through the middle, and a dashed cut across the
-/// row where the samples start again.
+/// lane where the samples start again.
 fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64), thick: f32) {
     let mid = thick / 2.0;
     dashed(painter, theme, f.pt(along0, mid), f.pt(along1, mid), theme.colors.ink4);
@@ -423,7 +423,7 @@ fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)
     }
 }
 
-/// A pill naming a stretch, at its start inside the row's top edge (its left edge with time down): the longest of
+/// A pill naming a stretch, at its start inside the lane's top edge (its left edge with time down): the longest of
 /// `texts` whose pill is at most `room` wide, none when no text fits.
 fn pill(painter: &Painter, f: &Frame, theme: &Theme, along: f64, texts: &[String], room: f32) {
     let Some(g) = texts
@@ -447,20 +447,20 @@ fn pill(painter: &Painter, f: &Frame, theme: &Theme, along: f64, texts: &[String
     painter.galley(r.min + vec2(PILL_PAD_PX, 1.0), g, theme.colors.ink2);
 }
 
-/// Paints the value ticks of `row`'s lanes in `head`, at its edge next to the body.
+/// Paints the value ticks of `drawn`'s lanes in `head`, at its edge next to the body.
 ///
-/// The ticks sit at the right edge of a horizontal row's head, the bottom of a vertical one's. A log axis says so in
+/// The ticks sit at the right edge of a horizontal lane's head, the bottom of a vertical one's. A log axis says so in
 /// the head's far corner from its name.
-pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, row: &SeriesRow) {
+pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
-    if row.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
+    if drawn.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
         let (at, align) = match o {
             Orientation::Horizontal => (head.left_bottom() + vec2(PILL_INSET_PX, -PILL_INSET_PX), Align2::LEFT_BOTTOM),
             Orientation::Vertical => (head.right_top() + vec2(-PILL_INSET_PX, PILL_INSET_PX), Align2::RIGHT_TOP),
         };
         painter.text(at, align, "log", theme.tick_font(), theme.colors.accent);
     }
-    for l in &row.lanes {
+    for l in &drawn.lanes {
         for t in &l.ticks {
             let a = t.across as f32;
             let (p, q, at, align) = match o {
@@ -496,7 +496,7 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
     }
 }
 
-/// What a series row's value axis control changed.
+/// What a series lane's value axis control changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueAxisChange {
     /// Linear or log, picked from the menu or toggled by its key.
@@ -510,7 +510,7 @@ pub enum ValueAxisChange {
 /// The key that toggles linear and log while the pointer is over the value axis.
 pub const VALUE_SCALE_KEY: Key = Key::L;
 
-/// Makes `head`, where [paint_value_axis] paints `row`'s ticks, the control of its value axis `state`, named
+/// Makes `head`, where [paint_value_axis] paints `drawn`'s ticks, the control of its value axis `state`, named
 /// "`name` value axis" for assistive technology.
 ///
 /// Double-click fits the range to the data in the window (autoscale), on a linear and a log axis alike. Right-click
@@ -520,13 +520,13 @@ pub fn value_axis_control(
     ui: &Ui,
     (head, id, name): (Rect, Id, &str),
     state: &mut ValueAxisState,
-    row: &SeriesRow,
+    drawn: &SeriesLane,
 ) -> (Option<ValueAxisChange>, Response) {
     let r = ui.interact(head, id, Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{name} value axis")));
     let mut change = None;
     if r.double_clicked() {
-        state.autoscale(row);
+        state.autoscale(drawn);
         change = Some(if state.fitted.is_some() {
             ValueAxisChange::Fitted
         } else {
@@ -551,10 +551,10 @@ pub fn value_axis_control(
         }
         ui.separator();
         let fit = ui
-            .add_enabled(row.seen.whole().is_some(), egui::Button::new("Fit to window (double-click)"))
+            .add_enabled(drawn.seen.whole().is_some(), egui::Button::new("Fit to window (double-click)"))
             .on_disabled_hover_text("No data in the window: pan or zoom to some samples");
         if fit.clicked() {
-            state.autoscale(row);
+            state.autoscale(drawn);
             change = Some(ValueAxisChange::Fitted);
             ui.close();
         }

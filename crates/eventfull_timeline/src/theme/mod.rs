@@ -32,15 +32,15 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Colors {
-    /// The canvas behind rows.
+    /// The canvas behind lanes.
     pub bg: Color32,
     /// The header column, ruler, toolbar and readout bar.
     pub surface: Color32,
-    /// Alternate rows and idle fills.
+    /// Alternate lanes and idle fills.
     pub stripe: Color32,
     /// Tooltips, menus and popovers, drawn with a soft shadow.
     pub raised: Color32,
-    /// The time grid and row separators.
+    /// The time grid and lane separators.
     pub grid: Color32,
     /// Panel and column dividers.
     pub line: Color32,
@@ -239,14 +239,14 @@ pub struct Sizes {
     pub header_px: f32,
     /// The header column on a narrow view, from the first value to the second.
     pub header_narrow_px: (f32, f32),
-    /// A micro row, from the first value to the second (TRK-5).
-    pub row_micro_px: (f32, f32),
-    /// A small row.
-    pub row_small_px: f32,
-    /// A medium row.
-    pub row_medium_px: f32,
-    /// A large row starts here and grows.
-    pub row_large_px: f32,
+    /// A micro lane, from the first value to the second (TRK-5).
+    pub lane_micro_px: (f32, f32),
+    /// A small lane.
+    pub lane_small_px: f32,
+    /// A medium lane.
+    pub lane_medium_px: f32,
+    /// A large lane starts here and grows.
+    pub lane_large_px: f32,
     /// One lane of nested items under a parent.
     pub lane_nested_px: f32,
     /// A hairline: grid, separators, outlines.
@@ -259,7 +259,7 @@ pub struct Sizes {
     pub corner_px: f32,
     /// A group's corner radius, smaller than an item's.
     pub corner_small_px: f32,
-    /// Labels on items and rows, mono.
+    /// Labels on items and lanes, mono.
     pub text_label_px: f32,
     /// Tick labels, mono.
     pub text_tick_px: f32,
@@ -295,10 +295,10 @@ impl Sizes {
         readout_px: 28.0,
         header_px: 232.0,
         header_narrow_px: (128.0, 170.0),
-        row_micro_px: (6.0, 8.0),
-        row_small_px: 20.0,
-        row_medium_px: 32.0,
-        row_large_px: 72.0,
+        lane_micro_px: (6.0, 8.0),
+        lane_small_px: 20.0,
+        lane_medium_px: 32.0,
+        lane_large_px: 72.0,
         lane_nested_px: 18.0,
         hairline_px: 1.0,
         emphasis_px: 1.5,
@@ -359,7 +359,7 @@ impl Theme {
         }
     }
 
-    /// Labels on items and rows: 11 px mono.
+    /// Labels on items and lanes: 11 px mono.
     pub fn label_font(&self) -> FontId {
         FontId::new(self.sizes.text_label_px, FontFamily::Name(FAMILY_MONO.into()))
     }

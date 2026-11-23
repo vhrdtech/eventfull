@@ -1,7 +1,7 @@
-//! The event row (E3): frame 2 as kittest snapshots, in both themes and both orientations.
+//! The event lane (E3): frame 2 as kittest snapshots, in both themes and both orientations.
 //!
 //! Put each PNG beside the frame's: `frame2_zooms_h_*` ↔ `02-zoom-levels-wide-*` (panels Zoom 1 to Zoom 5),
-//! `frame2_glyphs_*` ↔ its Group glyph panel (A, B, C); the `_v_` ones are the same rows with time running down.
+//! `frame2_glyphs_*` ↔ its Group glyph panel (A, B, C); the `_v_` ones are the same lanes with time running down.
 //! The texts on them are pinned by eventfull_view's tests; these show the looks.
 
 use crate::cpu_harness;
@@ -17,7 +17,7 @@ use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler};
 use eventfull_view::events::{
-    CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts,
+    CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts,
 };
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -32,15 +32,15 @@ fn can() -> &'static FlagTable {
     })
 }
 
-/// The header cell, along a horizontal row and above a vertical one.
+/// The header cell, along a horizontal lane and above a vertical one.
 const HEAD_H_PX: f32 = 140.0;
 const HEAD_V_PX: f32 = 40.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
-/// The row's thickness: frame 2's 40 points across; a column wide enough for ids down.
-const ROW_H_PX: f32 = 40.0;
-const ROW_V_PX: f32 = 110.0;
+/// The lane's thickness: frame 2's 40 points across; a column wide enough for ids down.
+const LANE_H_PX: f32 = 40.0;
+const LANE_V_PX: f32 = 110.0;
 /// A panel's caption, and the gap after a panel.
 const CAPTION_PX: f32 = 18.0;
 const GAP: f32 = 10.0;
@@ -62,7 +62,7 @@ fn len(body: Rect, o: Orientation) -> f64 {
     })
 }
 
-/// The ruler and the row of `run` from `start_s` for `span_s` seconds at `origin`; the row's layout.
+/// The ruler and the lane of `run` from `start_s` for `span_s` seconds at `origin`; the lane's layout.
 fn panel(
     ui: &Ui,
     p: &Painter,
@@ -71,11 +71,11 @@ fn panel(
     origin: egui::Pos2,
     (run, start_s, span_s): (&EventsRun, f64, f64),
     (glyph, unread, scale): (GroupGlyph, bool, CountScale),
-) -> EventRow {
+) -> EventLane {
     let thick = ruler::thickness(theme, RulerStyle::Compact, o);
-    let (row_px, head_px) = match o {
-        Orientation::Horizontal => (ROW_H_PX, HEAD_H_PX),
-        Orientation::Vertical => (ROW_V_PX, HEAD_V_PX),
+    let (lane_px, head_px) = match o {
+        Orientation::Horizontal => (LANE_H_PX, HEAD_H_PX),
+        Orientation::Vertical => (LANE_V_PX, HEAD_V_PX),
     };
     let cell = |across0: f32, across: f32| match o {
         Orientation::Horizontal => (
@@ -88,7 +88,7 @@ fn panel(
         ),
     };
     let (rhead, rbody) = cell(0.0, thick);
-    let (head, body) = cell(thick, row_px);
+    let (head, body) = cell(thick, lane_px);
     let clock = run.clock();
     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
     let axis = TimeAxis::new(clock, w, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
@@ -119,11 +119,11 @@ fn panel(
     let reads = run.reads().expect("reads");
     let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
     let width = events::label_width(p, theme);
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: &axis,
         clock,
         orientation: o,
-        across_px: f64::from(row_px),
+        across_px: f64::from(lane_px),
         flags: can(),
         glyph,
         scale,
@@ -133,22 +133,22 @@ fn panel(
         look: &look,
         explain: false,
     };
-    let mut row = eventfull_view::events::layout(&reads, &input).expect("a row");
+    let mut lane = eventfull_view::events::layout(&reads, &input).expect("a lane");
     if unread {
-        flags_unread(&mut row);
+        flags_unread(&mut lane);
     }
-    events::paint(p, body, o, theme, &row);
-    row
+    events::paint(p, body, o, theme, &lane);
+    lane
 }
 
-/// `row` as if the store had given each of its groups from a chunk's directory entry alone, flags unknown: a sample
+/// `lane` as if the store had given each of its groups from a chunk's directory entry alone, flags unknown: a sample
 /// run always reads its item tree, so the store gives none such ([eventfull_store::Segment::Entries]).
-fn flags_unread(row: &mut EventRow) {
-    let (normal, _) = row.marks.split_at_mut(row.errors_from);
+fn flags_unread(lane: &mut EventLane) {
+    let (normal, _) = lane.marks.split_at_mut(lane.errors_from);
     for m in normal.iter_mut().filter(|m| matches!(m.glyph, Glyph::Group(_))) {
         m.flags_known = false;
         let texts = count_texts(m.count);
-        for l in row.labels.iter_mut().filter(|l| l.kind == LabelKind::Count && texts.contains(&l.text)) {
+        for l in lane.labels.iter_mut().filter(|l| l.kind == LabelKind::Count && texts.contains(&l.text)) {
             l.text = format!("{} ?", l.text);
         }
     }
@@ -156,11 +156,11 @@ fn flags_unread(row: &mut EventRow) {
 
 /// Each panel's thickness across, with its caption.
 fn panel_across(theme: &Theme, o: Orientation) -> f32 {
-    let row = match o {
-        Orientation::Horizontal => ROW_H_PX,
-        Orientation::Vertical => ROW_V_PX,
+    let lane = match o {
+        Orientation::Horizontal => LANE_H_PX,
+        Orientation::Vertical => LANE_V_PX,
     };
-    CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + row + GAP
+    CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + lane + GAP
 }
 
 /// Where panel `k` starts, and its caption.
@@ -188,7 +188,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     for (k, z) in frame2_zooms(2).iter().enumerate() {
         let origin = caption(&p, theme, o, k, &format!("Zoom {}", k + 1));
-        let row = panel(
+        let lane = panel(
             ui,
             &p,
             theme,
@@ -197,7 +197,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
             (frame2(), z.start_s, z.span_s),
             (GroupGlyph::Histogram, false, CountScale::default()),
         );
-        assert!(row.truncated_at.is_none(), "zoom {}: read whole", k + 1);
+        assert!(lane.truncated_at.is_none(), "zoom {}: read whole", k + 1);
     }
 }
 
@@ -230,14 +230,14 @@ fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
 }
 
 /// Frame 2's whole run on the scale to 10^4, its groups past it chevroned; then a window from the middle of one of
-/// them, which the row's edge cuts: its chevron at the middle of the whole group, held to the part shown. The
+/// them, which the lane's edge cuts: its chevron at the middle of the whole group, held to the part shown. The
 /// snapshots show the looks only: a chevron put back at the middle of the part shown moves 9 to 14 pixels, under the
 /// snapshot's tolerance, so the unit test `events::tests::the_chevron_moves_with_its_group` guards its place.
 fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
     let Some(p) = background(ui, theme) else { return };
     let z = &frame2_zooms(2)[0];
     let origin = caption(&p, theme, o, 0, "Zoom 1, counts to 10^4: past it marked");
-    let row = panel(
+    let lane = panel(
         ui,
         &p,
         theme,
@@ -247,7 +247,7 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
         (GroupGlyph::Histogram, false, CountScale::To10k),
     );
     let over = |m: &&eventfull_view::events::Mark| matches!(&m.glyph, Glyph::Group(g) if g.over);
-    let big = row.marks.iter().find(over).expect("a group past 10^4");
+    let big = lane.marks.iter().find(over).expect("a group past 10^4");
     let mid_s = (big.start.0 + big.end.0) as f64 / 2e9;
     let origin = caption(&p, theme, o, 1, "From the middle of one: the edge cuts it");
     let cut = panel(

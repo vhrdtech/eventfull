@@ -1,7 +1,7 @@
-//! The series row (E4): frame 4 as kittest snapshots, in both themes and both orientations.
+//! The series lane (E4): frame 4 as kittest snapshots, in both themes and both orientations.
 //!
 //! Put each PNG beside the frame's: `frame4_series_h_*` ↔ `04-series-wide-*` (panels Zoomed out, Zoomed in, Change
-//! of rate and of scale, N channels B); the `_v_` ones are the same rows with time running down, as `v05-series-*`.
+//! of rate and of scale, N channels B); the `_v_` ones are the same lanes with time running down, as `v05-series-*`.
 //! `frame4_off_range_*` adds panels frame 4 does not draw: samples a lane cannot draw, marked at its edge;
 //! `frame4_cursor_*` the value at the cursor; `autorange_*` an autoranging meter's range switch on a linear and a log
 //! axis (TL-45).
@@ -18,18 +18,18 @@ use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::series::{Channels, RangeRule, SeriesRowInput, SeriesTrack, ValueAxisState, ValueScale};
+use eventfull_view::series::{Channels, RangeRule, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-/// The header cell, along a horizontal row and above a vertical one.
+/// The header cell, along a horizontal lane and above a vertical one.
 const HEAD_H_PX: f32 = 140.0;
 const HEAD_V_PX: f32 = 64.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
-/// The row's thickness: frame 4's 72 points across; a column of three lanes down.
-const ROW_H_PX: f32 = 72.0;
-const ROW_V_PX: f32 = 150.0;
+/// The lane's thickness: frame 4's 72 points across; a column of three lanes down.
+const LANE_H_PX: f32 = 72.0;
+const LANE_V_PX: f32 = 150.0;
 /// A panel's caption, and the gap after a panel.
 const CAPTION_PX: f32 = 18.0;
 /// ... over a column of time down, where a caption wraps to two lines within its column.
@@ -260,9 +260,9 @@ fn len(body: Rect, o: Orientation) -> f64 {
 
 fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2, panel: &Panel) {
     let thick = ruler::thickness(theme, RulerStyle::Compact, o);
-    let (row_px, head_px) = match o {
-        Orientation::Horizontal => (ROW_H_PX, HEAD_H_PX),
-        Orientation::Vertical => (ROW_V_PX, HEAD_V_PX),
+    let (lane_px, head_px) = match o {
+        Orientation::Horizontal => (LANE_H_PX, HEAD_H_PX),
+        Orientation::Vertical => (LANE_V_PX, HEAD_V_PX),
     };
     let cell = |across0: f32, across: f32| match o {
         Orientation::Horizontal => (
@@ -275,7 +275,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         ),
     };
     let (rhead, rbody) = cell(0.0, thick);
-    let (head, body) = cell(thick, row_px);
+    let (head, body) = cell(thick, lane_px);
     let (run, track) = (panel.track)();
     let clock = run.clock();
     let (start_s, span_s) = panel.window_s;
@@ -299,29 +299,29 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
     p.rect_filled(head, 0.0, theme.colors.surface);
     p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, panel.name, theme.label_font(), theme.colors.ink);
-    let input = SeriesRowInput {
+    let input = SeriesLaneInput {
         axis: &axis,
         clock,
         orientation: o,
-        across_px: f64::from(row_px),
+        across_px: f64::from(lane_px),
         channels: panel.channels,
         unit: panel.unit,
         value: &ValueAxisState { scale: panel.scale, fitted: None },
         cursor: panel.cursor_s.map(|s| Tick((s * 1e9).round() as i64)),
     };
-    let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
-    assert!(row.truncated_at.is_none(), "{}: read whole", panel.caption);
-    series::paint_value_axis(p, head, o, theme, &row);
-    series::paint(p, body, o, theme, &row);
+    let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
+    assert!(lane.truncated_at.is_none(), "{}: read whole", panel.caption);
+    series::paint_value_axis(p, head, o, theme, &lane);
+    series::paint(p, body, o, theme, &lane);
 }
 
 /// Each panel's thickness across, with its caption.
 fn panel_across(theme: &Theme, o: Orientation) -> f32 {
-    let row = match o {
-        Orientation::Horizontal => ROW_H_PX,
-        Orientation::Vertical => ROW_V_PX,
+    let lane = match o {
+        Orientation::Horizontal => LANE_H_PX,
+        Orientation::Vertical => LANE_V_PX,
     };
-    CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + row + GAP
+    CAPTION_PX + ruler::thickness(theme, RulerStyle::Compact, o) + lane + GAP
 }
 
 fn board(ui: &Ui, theme: &Theme, o: Orientation, panels: &[Panel]) {

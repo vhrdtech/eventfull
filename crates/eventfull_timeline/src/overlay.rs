@@ -1,9 +1,9 @@
-//! The debug overlay's painter (TL-68): draws a [RowOverlay] over a row already painted, with time across or down.
+//! The debug overlay's painter (TL-68): draws a [LaneOverlay] over a lane already painted, with time across or down.
 //!
-//! Lines run across the row: chunk starts thin, piece changes strong, cell or column edges faint. Bands lie in two
-//! strips at the row's far edge: the level that answered each cell or column in the outer one, unread, lost and
-//! damaged stretches and the open items in the inner one, each stretch also washing the row over it. No text of the
-//! overlay covers the row's data: the row's facts go in a one-line readout strip of its own beside the row
+//! Lines run across the lane: chunk starts thin, piece changes strong, cell or column edges faint. Bands lie in two
+//! strips at the lane's far edge: the level that answered each cell or column in the outer one, unread, lost and
+//! damaged stretches and the open items in the inner one, each stretch also washing the lane over it. No text of the
+//! overlay covers the lane's data: the lane's facts go in a one-line readout strip of its own beside the lane
 //! ([paint_readout]), the labels of lines and bands in a hover readout ([hover](eventfull_view::overlay::hover)).
 //!
 //! In the layout and memory styles (TL-76) the overlay draws under the lane instead, on its time axis, in bands of
@@ -15,22 +15,22 @@ use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKin
 use eventfull_view::Orientation;
 use eventfull_view::events::group_digits;
 use eventfull_view::overlay::{
-    Answered, BandKind, ChunkBand, LaneBands, LineKind, MemoryArea, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle, Residency,
-    RowOverlay, StretchKind, bytes,
+    Answered, BandKind, ChunkBand, LaneBands, LaneOverlay, LineKind, MemoryArea, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle,
+    Residency, StretchKind, bytes,
 };
 
 use crate::frame::Frame;
 use crate::theme::{CATEGORIES, Colors, Theme};
 
-/// A strip's thickness across the row, in points.
+/// A strip's thickness across the lane, in points.
 const STRIP_PX: f32 = 4.0;
-/// Opacity of a stretch's wash over the row.
+/// Opacity of a stretch's wash over the lane.
 const WASH_ALPHA: f32 = 0.12;
 /// Around the readout's text, in points.
 const PAD_PX: f32 = 3.0;
 
-/// Paints `overlay` over `body`, the row's body as its painter had it.
-pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, overlay: &RowOverlay) {
+/// Paints `overlay` over `body`, the lane's body as its painter had it.
+pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, overlay: &LaneOverlay) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0 };
     let thick = f.thick();
@@ -98,7 +98,7 @@ pub fn readout_px(theme: &Theme) -> f32 {
     (theme.sizes.text_caption_px + 2.0 * PAD_PX).round()
 }
 
-/// The row's data cell and the readout strip of `body`.
+/// The lane's data cell and the readout strip of `body`.
 ///
 /// With time across, the strip is the body's last [readout_px] across, the data cell the rest; with time down, the data
 /// cell is the body and the strip lies past its end, where the host leaves room.
@@ -116,8 +116,8 @@ pub fn readout_strip(body: Rect, o: Orientation, theme: &Theme) -> (Rect, Rect) 
     }
 }
 
-/// The row's facts in one line on `strip`, a strip of its own beside the row [readout_px] thick, cut by it.
-pub fn paint_readout(painter: &Painter, strip: Rect, theme: &Theme, overlay: &RowOverlay) {
+/// The lane's facts in one line on `strip`, a strip of its own beside the lane [readout_px] thick, cut by it.
+pub fn paint_readout(painter: &Painter, strip: Rect, theme: &Theme, overlay: &LaneOverlay) {
     if overlay.texts.is_empty() {
         return;
     }

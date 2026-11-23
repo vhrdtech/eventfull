@@ -1,4 +1,4 @@
-//! The debug overlay (TL-68) over frame 2's event row and frame 4's series row, as kittest snapshots in both themes
+//! The debug overlay (TL-68) over frame 2's event lane and frame 4's series lane, as kittest snapshots in both themes
 //! and both orientations: chunk lines, the level strip, the stretch strip and the one-line readout strip beside the
 //! lane, no text over the lane's data; in the layout and memory styles (TL-76) the bands under the lane: pieces, chunks,
 //! the summary levels, the memory total, with their names and scales in the lane's head and a legend, over a long
@@ -17,20 +17,20 @@ use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, overlay, series};
-use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
-use eventfull_view::overlay::{OverlaySettings, OverlayStyle, RowCost, RowOverlay};
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::overlay::{LaneCost, LaneOverlay, OverlaySettings, OverlayStyle};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-/// The header cell, along a horizontal row and above a vertical one.
+/// The header cell, along a horizontal lane and above a vertical one.
 const HEAD_H_PX: f32 = 120.0;
 const HEAD_V_PX: f32 = 90.0;
 /// The body's length.
 const BODY_H_PX: f32 = 1320.0;
 const BODY_V_PX: f32 = 600.0;
-/// The row's thickness, the readout strip under a row with time across included.
-const ROW_H_PX: f32 = 110.0;
-const ROW_V_PX: f32 = 240.0;
+/// The lane's thickness, the readout strip under a lane with time across included.
+const LANE_H_PX: f32 = 110.0;
+const LANE_V_PX: f32 = 240.0;
 /// A panel's caption, and the gap after a panel.
 const CAPTION_PX: f32 = 18.0;
 const GAP: f32 = 10.0;
@@ -88,8 +88,8 @@ fn on(style: OverlayStyle) -> OverlaySettings {
 /// A panel's lane thickness in `style`: the lane's own and the bands under it.
 fn lane_px(theme: &Theme, o: Orientation, style: OverlayStyle) -> f32 {
     let base = match o {
-        Orientation::Horizontal => ROW_H_PX,
-        Orientation::Vertical => ROW_V_PX,
+        Orientation::Horizontal => LANE_H_PX,
+        Orientation::Vertical => LANE_V_PX,
     };
     base + overlay::lane_bands_px(theme, on(style))
 }
@@ -100,7 +100,7 @@ fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64), len: f64) 
 }
 
 /// The lane of `shown` and its overlay in `style` painted at `origin`; the overlay.
-fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), origin: egui::Pos2, shown: Shown) -> RowOverlay {
+fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), origin: egui::Pos2, shown: Shown) -> LaneOverlay {
     let thick = lane_px(theme, o, style);
     let (head, body) = match o {
         Orientation::Horizontal => (
@@ -122,8 +122,8 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
     p.rect_filled(head, 0.0, theme.colors.surface);
     let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
     // no time measured: the boards are the same on every run
-    let cost = |reads, stamp| RowCost { layout_us: None, reads, stamp };
-    let lane = |ov: &RowOverlay| {
+    let cost = |reads, stamp| LaneCost { layout_us: None, reads, stamp };
+    let lane = |ov: &LaneOverlay| {
         overlay::paint(p, body, o, theme, ov);
         overlay::paint_lane(p, under, o, theme, on(style), &ov.lane);
         overlay::paint_lane_head(p, head_under, o, theme, on(style), &ov.lane);
@@ -140,7 +140,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let reads = run.reads().expect("reads");
             let width = events::label_width(p, theme);
             let none = |_: u64, _: u32| Vec::new();
-            let input = EventRowInput {
+            let input = EventLaneInput {
                 axis: &a,
                 clock: run.clock(),
                 orientation: o,
@@ -155,10 +155,10 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 explain: true,
             };
             let before = reads.counters();
-            let row = eventfull_view::events::layout(&reads, &input).expect("a row");
+            let drawn = eventfull_view::events::layout(&reads, &input).expect("a lane");
             let c = cost(Some(reads.counters().since(&before)), None);
-            events::paint(p, body, o, theme, &row);
-            let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(style), c);
+            events::paint(p, body, o, theme, &drawn);
+            let ov = eventfull_view::overlay::events(&reads, &drawn, (&a, run.clock()), on(style), c);
             lane(&ov);
             ov
         }
@@ -166,7 +166,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             name("phase");
             let (run, track) = phase();
             let a = axis(run.clock(), (start, span), len);
-            let input = SeriesRowInput {
+            let input = SeriesLaneInput {
                 axis: &a,
                 clock: run.clock(),
                 orientation: o,
@@ -177,9 +177,9 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 cursor: None,
             };
             let stamp = run.chain().series_reads(track.track()).expect("series").stamp();
-            let row = eventfull_view::series::layout(run.chain(), track, &input).expect("a row");
-            series::paint(p, body, o, theme, &row);
-            let ov = eventfull_view::overlay::series(run.chain(), track, &row, (&a, run.clock()), on(style), cost(None, Some(stamp)))
+            let drawn = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
+            series::paint(p, body, o, theme, &drawn);
+            let ov = eventfull_view::overlay::series(run.chain(), track, &drawn, (&a, run.clock()), on(style), cost(None, Some(stamp)))
                 .expect("an overlay");
             lane(&ov);
             ov
@@ -290,26 +290,26 @@ fn overlay_memory_v_dark() {
     snapshot(&Theme::DARK, (Orientation::Vertical, OverlayStyle::Memory), "overlay_memory_v_dark");
 }
 
-/// Off, the overlay is empty and asks the store nothing: the row's reads count the same as with no overlay at all.
+/// Off, the overlay is empty and asks the store nothing: the lane's reads count the same as with no overlay at all.
 #[test]
 fn off_draws_nothing_and_reads_nothing() {
     let run = frame2();
     let reads = run.reads().expect("reads");
     let a = axis(run.clock(), (0.0, 120.0), f64::from(BODY_H_PX));
-    let row = eventfull_view::events::EventRow::default();
+    let lane = eventfull_view::events::EventLane::default();
     let before = reads.counters();
-    let ov = eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), OverlaySettings::default(), RowCost::default());
-    assert_eq!(ov, RowOverlay::default());
+    let ov = eventfull_view::overlay::events(&reads, &lane, (&a, run.clock()), OverlaySettings::default(), LaneCost::default());
+    assert_eq!(ov, LaneOverlay::default());
     assert_eq!(reads.counters(), before);
 }
 
 /// Frame 2's whole run in the layout style on a lane `len` long: its overlay, the lane laid out without a painter.
-fn layout_overlay(o: Orientation, len: f64, across: f64) -> RowOverlay {
+fn layout_overlay(o: Orientation, len: f64, across: f64) -> LaneOverlay {
     let run = frame2();
     let a = axis(run.clock(), (0.0, 120.0), len);
     let reads = run.reads().expect("reads");
     let none = |_: u64, _: u32| Vec::new();
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: &a,
         clock: run.clock(),
         orientation: o,
@@ -323,8 +323,8 @@ fn layout_overlay(o: Orientation, len: f64, across: f64) -> RowOverlay {
         look: &none,
         explain: true,
     };
-    let row = eventfull_view::events::layout(&reads, &input).expect("a row");
-    eventfull_view::overlay::events(&reads, &row, (&a, run.clock()), on(OverlayStyle::Layout), RowCost::default())
+    let lane = eventfull_view::events::layout(&reads, &input).expect("a lane");
+    eventfull_view::overlay::events(&reads, &lane, (&a, run.clock()), on(OverlayStyle::Layout), LaneCost::default())
 }
 
 /// In both orientations the hover readout under the lane is that of the box under the pointer: a piece's, a chunk's,

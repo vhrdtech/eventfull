@@ -9,20 +9,20 @@ use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
-use eventfull_view::events::{CountScale, EventRowInput, FlagTable, GroupGlyph};
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::cpu_harness;
 
 const LEN_PX: f32 = 600.0;
-const ROW_PX: f32 = 40.0;
+const LANE_PX: f32 = 40.0;
 /// Seconds written: past the smallest bound several times.
 const SECONDS: u64 = 600;
 
 /// Lays out and paints the events lane in the top band and the first series lane under it, once the theme's fonts
 /// are bound; where each lane's dropped stretch ends, 0 for none.
-fn rows(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
+fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
         return None;
     }
@@ -36,11 +36,11 @@ fn rows(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     let (flags, width, look) = (FlagTable::default(), |s: &str| s.len() as f64 * 7.0, |_: u64, _: u32| Vec::new());
     let ev = eventfull_view::events::layout(
         &reads,
-        &EventRowInput {
+        &EventLaneInput {
             axis: &axis,
             clock: &clock,
             orientation: Orientation::Horizontal,
-            across_px: f64::from(ROW_PX),
+            across_px: f64::from(LANE_PX),
             flags: &flags,
             glyph: GroupGlyph::default(),
             scale: CountScale::default(),
@@ -51,22 +51,22 @@ fn rows(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
             explain: false,
         },
     )
-    .expect("an event row");
+    .expect("an event lane");
     let track = SeriesTrack::open(&r, *live.series().first().expect("a series")).expect("a track");
-    let input = SeriesRowInput {
+    let input = SeriesLaneInput {
         axis: &axis,
         clock: &clock,
         orientation: Orientation::Horizontal,
-        across_px: f64::from(ROW_PX),
+        across_px: f64::from(LANE_PX),
         channels: Channels::Overlay,
         unit: "",
         value: &Default::default(),
         cursor: None,
     };
-    let se = eventfull_view::series::layout(&r, &track, &input).expect("a series row");
+    let se = eventfull_view::series::layout(&r, &track, &input).expect("a series lane");
     let p = ui.ctx().layer_painter(egui::LayerId::background());
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
-    let body = |k: f32| Rect::from_min_size(pos2(0.0, k * ROW_PX), vec2(LEN_PX, ROW_PX));
+    let body = |k: f32| Rect::from_min_size(pos2(0.0, k * LANE_PX), vec2(LEN_PX, LANE_PX));
     events::paint(&p, body(0.0), Orientation::Horizontal, theme, &ev);
     series::paint(&p, body(1.0), Orientation::Horizontal, theme, &se);
     let end = |d: Option<eventfull_view::DroppedMark>| d.map_or(0.0, |d| d.along.1);
@@ -78,8 +78,8 @@ fn render(live: LiveSeries, theme: &Theme) -> (egui::ColorImage, (f64, f64)) {
     let theme = *theme;
     let ends = std::sync::Arc::new(std::sync::Mutex::new((0.0, 0.0)));
     let out = std::sync::Arc::clone(&ends);
-    let mut h = cpu_harness().with_size(vec2(LEN_PX, 2.0 * ROW_PX)).build_ui(move |ui| {
-        if let Some(ends) = rows(ui, &live, &theme) {
+    let mut h = cpu_harness().with_size(vec2(LEN_PX, 2.0 * LANE_PX)).build_ui(move |ui| {
+        if let Some(ends) = lanes(ui, &live, &theme) {
             *out.lock().expect("one thread") = ends;
         }
     });
@@ -95,7 +95,7 @@ fn render(live: LiveSeries, theme: &Theme) -> (egui::ColorImage, (f64, f64)) {
 fn count(img: &egui::ColorImage, theme: &Theme, lane: u32, xs: std::ops::Range<u32>) -> (usize, usize, usize, usize) {
     let (bg, stripe, ink) = (theme.colors.bg.to_array(), theme.colors.stripe.to_array(), theme.colors.ink4.to_array());
     let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).take(3).all(|(x, y)| x.abs_diff(y) <= 2);
-    let ys = (lane * ROW_PX as u32 + 2)..((lane + 1) * ROW_PX as u32 - 2);
+    let ys = (lane * LANE_PX as u32 + 2)..((lane + 1) * LANE_PX as u32 - 2);
     let (mut on_bg, mut striped, mut hatch, mut all) = (0, 0, 0, 0);
     for x in xs {
         for y in ys.clone() {
