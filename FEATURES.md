@@ -1312,8 +1312,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Store: a chain reader keeps the chunks its reads parse in a `ChunkCache`, keyed by run, chain, files, piece and
     offset, so the readers of one run share one parsed copy (a decoder's and the UI's). Readers a store opens use the
     store's cache (`StoreOptions::chunk_cache_bytes`); `RunReader::open` and readers of a run kept in memory use the
-    process' cache (`ChunkCache::process`, 64 MiB until `set_budget`); a reader of pieces of no known run keeps
-    nothing. A limit drops only the cache's copies, never a run's data. A hit allocates nothing (`read/kept.rs`).
+    process' cache (`ChunkCache::process`, 64 MiB until `set_budget`), and so do readers of pieces of no known
+    run, under a place of their own. A limit drops only the cache's copies, never a run's data. A hit allocates
+    nothing (`read/kept.rs`).
   - A verify and a strict check read the backing and keep nothing. Pieces given as bytes (`PieceBytes`) are parsed in
     place, not copied; a run kept in memory still copies a block once per parse until ww_tape freezes closed pieces
     (P2646#23nov-1608). `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
