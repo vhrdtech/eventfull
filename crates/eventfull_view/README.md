@@ -5,7 +5,7 @@ The view model of eventfull, without egui:
 - one view's state (reference clock, visible window, cursor, hover, selection)
 - a context several views share
 - the saved layout as wire_weaver types
-- the row list built from track identities
+- the lane list built from track identities
 - view commands by stable id
 - edit intents turned into `eventfull_core` ops
 

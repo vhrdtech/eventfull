@@ -16,8 +16,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
   wire_weaver types with a versioned schema snapshot. No I/O.
 - `eventfull_time` — clocks with exact rates, ticks, spans, periods, clock maps and epochs.
 - `eventfull_store` — runs on disk: writers, live snapshots, reads by range, segments for drawing, recovery.
-- `eventfull_view` — the view model without egui: view state, axis, row layouts.
-- `eventfull_timeline` — egui painters of the timeline: ruler, event and series rows, theme. The assembled
+- `eventfull_view` — the view model without egui: view state, axis, lane layouts.
+- `eventfull_timeline` — egui painters of the timeline: ruler, event and series lanes, theme. The assembled
   widget over the store is in progress.
 
 ## Status

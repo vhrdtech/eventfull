@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `EventRow`, `SeriesRow`, `RowDef`, `Rows` and `Row*` types are `*Lane*`; `rows.*` command ids are `lanes.*`.
+
 ### Removed
 
 - **Breaking:** `Op::lamport` and `OpStamp::lamport` go: the user log merges in log order (CORE-63).

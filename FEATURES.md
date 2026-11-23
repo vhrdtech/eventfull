@@ -42,19 +42,19 @@ by IOWeaver" rather than "verified here".
 | `eventfull_core` | The contract: track identity and definitions, runs, run records, the store journal, user items and ops, anchors, markers, media refs, as wire_weaver types with a versioned schema snapshot. No I/O. |
 | `eventfull_time` | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps with error bounds, epochs and axis anchors. no_std with alloc, builds for WASM. |
 | `eventfull_store` | Runs on disk: a producer run as a folder of ww_tape piece chains, written deterministically, read back by range, recovered after a crash, salvaged after damage. |
-| `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, rows, commands and edit intents. |
+| `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_samples` | Seeded sample runs written to a store in a scratch folder: an events track of any items on a clock of choice, frame 2's CAN run and a decoder naming its frames. |
-| `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and row rendering on generated and real workloads (binary, not published). |
+| `eventfull_benchmarks` | Benchmarks of event time codecs, live append, SIMD bit layouts and lane rendering on generated and real workloads (binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
-| `eventfull_book_shots` | The ww_tape book's data figures: eventfull rows over ww_tape_example's drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
+| `eventfull_book_shots` | The ww_tape book's data figures: eventfull lanes over ww_tape_example's drive hour, rendered headless to PNG (binary `eventfull-book-shots`, not published). |
 | `eventfull_gallery` | A native gallery of the new UI elements, a page each, under switches for theme, orientation and UI scale, with a frame-time readout (binary `eventfull-gallery`, not published). |
-| `eventfull_timeline` | egui painters of the timeline: ruler, event and series rows, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
+| `eventfull_timeline` | egui painters of the timeline: ruler, event and series lanes, debug overlay, text cuts, theme. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d). |
 
 ## Core storage (`CORE`)
 
 - ✅ **CORE-4 Segmentation**: `EventReads::segments` groups items too close together to tell apart, so a zoomed-out
-  view draws a bounded number of segments instead of every item; rows must not bypass it (see AGENTS.md)
+  view draws a bounded number of segments instead of every item; lanes must not bypass it (see AGENTS.md)
   (`eventfull_store/src/read/segments.rs`, P2555#17nov-2314b): any window, no levels kept, the same live and finished;
   the legacy defects S1 to S13 (tpm P2555 design/ram-store.md) are fixed there. Segments are aligned blocks of items,
   answered from summaries when zoomed out (CORE-81).
@@ -619,7 +619,7 @@ the note says so.
   chunk while another reader finds it bad; prefix and salvage reads in either order; transient failures; damage final),
   `merge.rs` (a held part found bad), `verdicts.rs`, `read/directory.rs`, `read/chunk.rs`, `write.rs`, `live.rs`; timed
   by `eventfull_benchmarks read-path` and `series-read`.
-- ✅ **CORE-80 residency-read**: what of a track is where, for the thin strip along a row (tpm P2555#18nov-2042, the
+- ✅ **CORE-80 residency-read**: what of a track is where, for the thin strip along a lane (tpm P2555#18nov-2042, the
   store half): `EventReads::residency(ticks, columns)` and `SeriesReads::residency(samples, columns)` give per column
   the chunks in RAM (a chunk cache, the reads' own parsed chunks, pieces in memory, the open items), on disk and
   checked, on disk and unread, and found bad (`ResidencyColumn`, worst first by `state()`), in `read/residency.rs`.
@@ -894,7 +894,7 @@ the storage.
   the caller accepts a break (`recover::Breaks::Accept`, `recover.rs`). `Store::context_at` reads `context`
   relations (no values) from the one run of the store claiming the target's record, its own or an alias
   (`Store::claim_record`, CORE-87), refused when several claim it (`Refused::AmbiguousTarget`). Next: the widget's
-  nested rows.
+  nested lanes.
 - 📋 **CORE-52 event-links**: a typed link from one event to another, on any track: request to response, write to
   ACK, IRQ to handler to log line, a decoded event to its source bytes. Drawn by TL-52 (Perfetto flows, Trace
   Compass arrows; Tracy users have asked for it since #149). *differentiator*
@@ -933,11 +933,11 @@ the storage.
   pattern) that weren't previously tracked here.
 
 - ✅ **TL-11 kittest-suite**: headless egui_kittest tests of the painters in `crates/eventfull_timeline/tests/ui/`:
-  ruler, event and series rows, overlay and theme, laid out by `eventfull_view` over `eventfull_samples` runs, checked
-  by pixels read back and image snapshots on a CPU rasteriser. The suite on the legacy `TimelineView` (pan, zoom, rows,
+  ruler, event and series lanes, overlay and theme, laid out by `eventfull_view` over `eventfull_samples` runs, checked
+  by pixels read back and image snapshots on a CPU rasteriser. The suite on the legacy `TimelineView` (pan, zoom, lanes,
   hooks, segmented groups, float plot, hover dimming, three snapshots) is removed with it; the assembled widget gets
   a new suite in widget-on-store (P2555#14nov-2105d).
-- ✅ **TL-13 random-row-order**: fixed in the legacy widget, which drew host-ordered rows; it is removed. Rows from
+- ✅ **TL-13 random-lane-order**: fixed in the legacy widget, which drew host-ordered lanes; it is removed. Lanes from
   track identities in a stable order come with widget-on-store (P2555#14nov-2105d).
 - ✅ **TL-63 ui-gallery**: a native window to look at the new UI elements live instead of at snapshots:
   `eventfull_gallery` (binary `eventfull-gallery`, `just gallery`). A left list of pages, each registered by
@@ -965,20 +965,20 @@ the note says so.
   1 Jun 2024).
 - 📋 **TL-15 pan-zoom-controls**: drag pan and pointer-anchored zoom are in `ViewState` (`pan_px`, `zoom_about_px`); the widget binds them in widget-on-store. Open:
   keyboard shortcuts, buttons, trackpad gestures and a proper time strip (IOWeaver TL-2, N#158, launch).
-- 📋 **TL-16 resize-tracks**: the user resizes a row; plain scaling for most tracks, a changed layout for tracks
+- 📋 **TL-16 resize-tracks**: the user resizes a lane; plain scaling for most tracks, a changed layout for tracks
   with richer data (IOWeaver TL-3, N#159, launch). Needs TL-6.
-- 📋 **TL-17 track-side-panel**: a side panel listing the tracks next to their rows (IOWeaver TL-1, N#36).
-- 📋 **TL-18 reorder-tracks**: reorder rows by drag and drop (IOWeaver TL-1, N#36). Needs a stable order first,
+- 📋 **TL-17 track-side-panel**: a side panel listing the tracks next to their lanes (IOWeaver TL-1, N#36).
+- 📋 **TL-18 reorder-tracks**: reorder lanes by drag and drop (IOWeaver TL-1, N#36). Needs a stable order first,
   TL-13.
 - 🚧 **TL-19 track-groups**: collapsible groups of tracks (IOWeaver TL-1, N#36). Groups by path prefix and from
-  the layout, folded or open, in `eventfull_view::rows` (`tests/it/rows.rs`); drawing them waits for the widget.
+  the layout, folded or open, in `eventfull_view::lanes` (`tests/it/lanes.rs`); drawing them waits for the widget.
 - 📋 **TL-21 overview-track**: a small track with handles over a longer time span, to see and move the visible
   window (IOWeaver TL-5, N#164).
 - 📋 **TL-22 time-modes-indicator**: time shown as human-readable time, ms or ns; an indicator with T+hh:mm:ss.zzz
   since the capture start, M+ since a marker, and the clock since the last reboot (IOWeaver TL-1, N#36).
 - 🚧 **TL-23 clock-domain-ui**: a horizontal separator with drag handles between clock domains, no dragging a
   track out of its domain, show the time base of a track and highlight the tracks on the same clock (N#36). The
-  storage side is CORE-28. Started: `eventfull_view::rows` puts each clock with no map path to the view's
+  storage side is CORE-28. Started: `eventfull_view::lanes` puts each clock with no map path to the view's
   reference clock in a lane group of its own; the separator and handles wait for the widget.
 - 📋 **TL-24 comments-annotations**: a comment pinned to an instant or a range, colours on events, jump between
   comments, measurements, text boxes and arrows; overlays pick a position that doesn't collide with others
@@ -1034,21 +1034,21 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   never disappears (1 px minimum); the collapse decision doesn't flicker at the screen edges; double-click a
   group zooms to fit it (Tracy, Perfetto, Saleae, Vampir, vis-timeline). Supersedes the ad-hoc part of TL-30 and
   TL-3. *expected*
-  Event rows (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
+  Event lanes (E3, frame 2): `eventfull_view::events` merges store segments under 3 px when one neighbour is under
   4 px and draws errors in their own pass on top: a store group whose flags hold an error is an error mark on its
   pixel, labelled by the names of the error bits in its flags ("CRC, form", `FlagTable`), counted only where its
   items were read, while the normal glyph under it counts its items. Wide groups get a density
   histogram on a grid of ticks fixed by the scale, a block or a hatch (OQ1, a setting). Heights rise by the
-  log of the count, one item lowest, a step each decade up to the row's `CountScale` (S31: 10^4, 10^6 the pick,
-  10^9), saved in `RowDef::scale`; a count past it draws full with a chevron (`GroupMark::over`). Panning never
+  log of the count, one item lowest, a step each decade up to the lane's `CountScale` (S31: 10^4, 10^6 the pick,
+  10^9), saved in `LaneDef::scale`; a count past it draws full with a chevron (`GroupMark::over`). Panning never
   changes what is shown of the same items: groups never cross a cell line (aligned blocks of the item tree whose
-  starts lie within `CELL_PX`, 256 pt, `events/cells.rs`), a row reads every cell it meets whole, so a group the
+  starts lie within `CELL_PX`, 256 pt, `events/cells.rs`), a lane reads every cell it meets whole, so a group the
   edge cuts counts the whole group, the merge and glyph rules run in ticks, and a glyph and its label are laid out
-  whole and cut by the row's edge (`Mark::reach`, `Label::reach`); labels are placed within their cell from the
+  whole and cut by the lane's edge (`Mark::reach`, `Label::reach`); labels are placed within their cell from the
   cell alone (`a_pan_never_changes_a_glyph_or_its_label`). A long burst shows as several groups, one per cell. A
   frame finds the cells from the item tree and makes one `EventReads::segments` call over them at a point's ticks,
   bounded by `SEGMENTS_PER_PX_MAX` and `EDGE_SEGMENTS_MAX`, and reads the payloads of the items it labels.
-  `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its Event row page. Holds
+  `eventfull_timeline::events` paints it in both orientations; the gallery shows it on its Event lane page. Holds
   and double-click to fit are not done.
 - 🚧 **TL-44 instant-glyphs-and-holds**: a zero-duration event is a fixed-size diamond or triangle whatever the
   zoom, filled when several coincide; an unchanged value between two samples is a hold bar (Blender dope sheet,
@@ -1058,7 +1058,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the widget draws the longest that fits, more detail as the event gets wider; the full text is always on hover;
   one key cycles the amount of text on the canvas: none, labels, labels and values (Tracy name shortening, Sonic
   Visualiser; Perfetto #142 is the complaint). Needs CORE-59. *expected*
-  Event rows fit the decoder's longest label clear of the edges, the next glyph and error labels, which win
+  Event lanes fit the decoder's longest label clear of the edges, the next glyph and error labels, which win
   (`eventfull_view::events`, `ItemLook`); the key cycling text amounts is not done.
 - 🚧 **TL-45 analog-drawing-rules**: per pixel column a min-max line with an inner mean or RMS band, then a line
   with a dot per sample once samples are about 4 px apart (the dots say "these are real samples"); hover reads
@@ -1069,7 +1069,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   unlinked. Stack and fit commands, a normalised overlay, a derivative view, a min / max band (Audacity,
   Joulescope, Vivado, iZotope RX, Vampir, Grafana, asammdf, After Effects). The drawing side of TL-20; data from
   CORE-50. *expected*
-  Series rows (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
+  Series lanes (E4, frame 4): `eventfull_view::series` folds the summary level of at most a point's samples into
   min-max columns with a mean, and draws a line through the samples with a dot each from 6 px apart. A restart is a
   cut. Reads are bounded by `NODES_PER_PX_MAX` and
   `RAW_SAMPLES_PER_PX_MAX`. Columns lie on one grid from sample 0, a power of two wide, half a point to a point
@@ -1078,21 +1078,21 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   lane's edge (`EdgeMark`). Each lane clips what it draws and marks samples past its range. A growing track's range
   follows `RangeRule`, a setting: widen with a mark where it widened (the pick), or fixed. Channels overlay or get
   a lane each (S5). The value at the cursor is the sample on its tick, or the two it lies between, marked, written
-  exactly (`CursorValue`). `eventfull_timeline::series` paints it in both orientations; the gallery's Series row
-  page shows frame 4 live. The value axis is one per row over every stretch, never flattened per scale: linear or log
-  (`ValueScale`, saved in `RowDef::values`; rows sharing a scale share a `ValueAxisState`). Log is symmetric about zero,
+  exactly (`CursorValue`). `eventfull_timeline::series` paints it in both orientations; the gallery's Series lane
+  page shows frame 4 live. The value axis is one per lane over every stretch, never flattened per scale: linear or log
+  (`ValueScale`, saved in `LaneDef::values`; lanes sharing a scale share a `ValueAxisState`). Log is symmetric about zero,
   linear within its floor, so zero and negative values stay on the axis: the floor is the decade under the smallest
   magnitude away from zero of any scale's data, 1 to `LOG_DECADES_MAX` (6) decades under the top; ticks are decades with
   SI prefixes, every second, fifth or tenth labelled when crowded. A change of the track's scale (an autoranging meter
   going from mA to µA, with or without a restart) is a dashed mark saying what a count is worth before and after
-  (`SeriesRow::rescales`). The row's head is the axis' control (`value_axis_control`): double-click fits the range to
+  (`SeriesLane::rescales`). The lane's head is the axis' control (`value_axis_control`): double-click fits the range to
   the window's data on either scale, right-click opens linear, log, fit and whole track, L toggles linear and log
   (`tests/it/series.rs` in the gallery, `autorange_*` snapshots). Hover readout, drag and wheel on the axis, units on
   right-click and the other rules are not done.
 - 📋 **TL-46 state-track-rules**: value to label and colour maps, thresholds that turn a number into named states,
   equal consecutive values merged, a hold / timeout policy (a state stops being drawn when no update came for
   too long), an "unknown" look, pending states, a light background for a lifetime, labels that can be hidden to
-  compress rows (Grafana state timeline, Foxglove State Transitions, SystemView). Details for TL-39 and CORE-45.
+  compress lanes (Grafana state timeline, Foxglove State Transitions, SystemView). Details for TL-39 and CORE-45.
   *expected*
 - 🚧 **TL-47 ruler-design**: two tiers, a coarse row that stays readable ("12:03:14", "T+5 s") over a fine row of
   offsets ("+250 ms"); the leftmost label is the absolute time of the window and ticks are offsets from it;
@@ -1118,21 +1118,21 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the tick font where the label font is too wide, then over lines broken at a space or before the decimal point, beside
   the switch in a short head; never cut (`the_head_shows_the_full_time`). Hover readout, stacked rulers and zoom
   presets are not yet in it.
-- ✅ **TL-68 debug-overlay**: a switchable overlay over series and event rows showing what the store did to draw
-  them, from the store's explain (CORE-94) and the row's own layout, never a read of its own: chunk lines (piece
+- ✅ **TL-68 debug-overlay**: a switchable overlay over series and event lanes showing what the store did to draw
+  them, from the store's explain (CORE-94) and the lane's own layout, never a read of its own: chunk lines (piece
   changes stronger); a strip of the level that answered each cell or column (items, sums of 16 or 128, item tree,
   entry; series level and node group) and the cell or column grid; a strip and wash of unread, lost and damaged
-  stretches with their places. No overlay text covers the row's data: the row's facts (layout time, parses, bytes
-  read, pieces, kept bytes, cold or warm; chunks, stretches, levels) make a one-line readout strip beside the row
+  stretches with their places. No overlay text covers the lane's data: the lane's facts (layout time, parses, bytes
+  read, pieces, kept bytes, cold or warm; chunks, stretches, levels) make a one-line readout strip beside the lane
   (`overlay::readout_strip`, `paint_readout`), and the labels of the chunk and bands under the pointer (items, bytes,
   ratio, codec, place) a hover readout (`overlay::hover`). Lines too dense to draw and lists cut short are counted in
   the facts. `OverlaySettings` (off by default; boundaries, levels, timings, damage switch alone), saved
   with the layout as `Layout::overlay` and switched by command `view.debug_overlay`,
   `eventfull_view::overlay` (`layout`, `events`, `series`), `eventfull_timeline::overlay::paint`, both orientations.
   Gallery page Debug overlay (`pages/overlay.rs`), frame 2 at three zooms and frame 4's phase currents. Tested:
-  `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the row, cold and warm, three zooms),
+  `eventfull_view` `tests/it/overlay.rs` (the overlay changes no read count of the lane, cold and warm, three zooms),
   `eventfull_timeline` `tests/ui/overlay.rs` (snapshots `overlay_{h,v}_{light,dark}`), gallery `tests/it/overlay.rs`.
-  Seen with it: frame 2's whole-run row parses all 21 chunks cold (TL-65).
+  Seen with it: frame 2's whole-run lane parses all 21 chunks cold (TL-65).
 - ✅ **TL-76 overlay-styles**: the debug overlay (TL-68) in three styles, `OverlayStyle` in `OverlaySettings` (saved with
   the layout, command `view.debug_overlay_style`): facts, the first version; layout, under the lane on its time axis a
   chunk band (a box per chunk, or per chunks starting in one point merged and counted, filled by its mean bytes over the
@@ -1142,7 +1142,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   this frame, the level that answered marked and two lanes thick); memory, the running total of bytes held along the
   lane against a fixed scale of the track's held bytes. Names and scales are in the lane's head (`paint_lane_head`), the
   legend in the readout strip; the facts stay in the readout in every style; hovering a box gives its numbers. Built
-  from the explain (CORE-96) at a column a point and the lane's own reads (`EventRow::read`, series read stamps), never
+  from the explain (CORE-96) at a column a point and the lane's own reads (`EventLane::read`, series read stamps), never
   a read of its own; boxes on whole points, a block the lane cannot place counted in its caption. Each part switches
   alone (`chunks`, `pieces`, `pyramid`, `memory`). Layout: `eventfull_view::overlay::LaneBands` (`overlay/lane.rs`);
   painter: `eventfull_timeline::overlay::split_lane`, `paint_lane`, `paint_lane_head`, `lane_hover`, sizes
@@ -1160,18 +1160,18 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the length, and the sample is the longest label of windows across the boundaries of every rung up to
   `CROSSING_SPANS_MAX` (20) spans, at boundaries of no longer rung. `RulerLayout::wall_level` names it
   (`the_labelled_level_holds_while_panning`).
-- 🐛 **TL-65 event-row-cost**: an event row's first frame on a new reader misses its 2 ms budget for 2000 points
-  between about 100 and 2000 items a point (`eventfull_benchmarks event-row`, 19 Nov 2026, store 0.12.30, 120 M
+- 🐛 **TL-65 event-lane-cost**: an event lane's first frame on a new reader misses its 2 ms budget for 2000 points
+  between about 100 and 2000 items a point (`eventfull_benchmarks event-lane`, 19 Nov 2026, store 0.12.30, 120 M
   frames, load 4 to 7; cold 2.8 ms at 100, 12 ms at 500, 47 ms at 2000). Warm frames take 0.4 to 0.8 ms, 0.7 ms at
-  2000 a point. Cold, the store's segments read parses every chunk of the window (P2555#19nov-0709); the row adds
-  0.1 to 0.3 ms to the store's read. The row makes one segments read a frame and finds errors from the
+  2000 a point. Cold, the store's segments read parses every chunk of the window (P2555#19nov-0709); the lane adds
+  0.1 to 0.3 ms to the store's read. The lane makes one segments read a frame and finds errors from the
   groups' flags. Zoomed out the store's overview segments read no chunk: whole blocks of `LEAF_ITEMS` or more; a chunk known from
   its directory alone is hatched as unknown and labelled "flags unread" or "?" (`Mark::flags_known`, `group_texts`),
   as is a count from chunks no read has checked, "unchecked" (`Mark::unread`, `Mark::checked`).
 - ✅ **TL-72 cut-text-tooltips**: a text drawn shorter than it is shows its full form on hover. Painters fit texts with
   `cut::fit` and answer each cut text as a `Cut`; `cut::show` gives each a tooltip and its shown text to assistive
   technology. Cut: a ruler head's clock name and prefix (the prefix's tooltip is `RulerLayout::prefix_full`, the
-  first label in full), a second clock's head, a row head's name, an event label the row's edge cuts. Vertical heads
+  first label in full), a second clock's head, a lane head's name, an event label the lane's edge cuts. Vertical heads
   are as wide as the ruler, so names there are cut. A head too short for the prefix above a switch at its foot
   drops the prefix, which the wall labels name (`every_cut_text_on_the_rulers_shows_its_full_form`, every ruler page).
 - ✅ **TL-77 ruler-head-cuts**: ruler heads cut timestamps with an ellipsis although the cell had room. The head
@@ -1183,32 +1183,32 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   the ruler page) across, 40 (64) to 120 pt down (`panel::HeadFit`); a vertical head is as wide as its ruler and
   cuts what is wider. Captions are clipped to their cell, so a wrapped one no longer covers a head's hover
   (`no_ruler_head_cuts_a_text_that_fits`: every ruler page, style, size, orientation, window and zoom).
-- ✅ **TL-73 dead-ruler-switch**: the ruler style switch was drawn on the gallery's row pages but took no click.
+- ✅ **TL-73 dead-ruler-switch**: the ruler style switch was drawn on the gallery's lane pages but took no click.
   Only `ruler::show_head`, which takes the style to set, draws the A B C switch; `paint_head` draws none, so an
-  app cannot draw a switch that does nothing. The row pages keep the style (`a_row_page_switch_picks_the_ruler_style`).
+  app cannot draw a switch that does nothing. The lane pages keep the style (`a_lane_page_switch_picks_the_ruler_style`).
 - ✅ **TL-74 hatch-per-renderer**: a hatched glyph rasterised differently on a GPU (RADV) and on the software
-  renderer, so event row snapshots failed on one PC: anti-aliased lines from fractional points under a scissor.
+  renderer, so event lane snapshots failed on one PC: anti-aliased lines from fractional points under a scissor.
   `events::hatch` fills bands of whole pixels as one unfeathered mesh, cut to the rect rounded to pixels, edges
   clear of every pixel centre (`a_hatch_covers_whole_pixels`). The bands take their phase from the whole glyph, so a
   glyph the lane's edge cuts keeps its hatch on a pan (`a_hatch_moves_with_its_glyph`). Unknown (unread, past the
   read bound) leans the other way, across a hatched group's own lines.
-  `event-row` times whole warm frames since 19 Nov 2026: layout, the painter's egui frame and tessellation, without
-  the GPU (load 8 to 12): 0.3 to 0.9 ms up to 2000 items a point, but 3.8 to 5.4 ms at 5000, where 2560 marks a row
+  `event-lane` times whole warm frames since 19 Nov 2026: layout, the painter's egui frame and tessellation, without
+  the GPU (load 8 to 12): 0.3 to 0.9 ms up to 2000 items a point, but 3.8 to 5.4 ms at 5000, where 2560 marks a lane
   take 1.6 to 2.8 ms to tessellate beside 1.8 ms of layout, and 0.8 to 3.9 ms at 50 000.
-- ✅ **TL-66 gpu-rows-measure**: `eventfull_benchmarks gpu-rows` draws series and event rows headless three ways and
+- ✅ **TL-66 gpu-lanes-measure**: `eventfull_benchmarks gpu-lanes` draws series and event lanes headless three ways and
   times each frame: through the painters' egui shapes, through egui with each envelope's columns as one mesh, and
-  through wgpu directly in an egui paint callback (`src/gpu_rows/`: instanced columns and shapes, antialiasing in
-  `rows.wgsl`, texts left to egui). On a Radeon 890M, 19 Nov 2026, a frame of 1, 10 and 100 series rows takes 8.1,
-  50 and 478 ms through egui's shapes, 1.5, 16 and 129 ms as a mesh, 0.33, 1.3 and 13 ms direct; event rows 0.19,
-  0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_rows::tests` hold the pictures together: at most 1 % of pixels apart
+  through wgpu directly in an egui paint callback (`src/gpu_lanes/`: instanced columns and shapes, antialiasing in
+  `lanes.wgsl`, texts left to egui). On a Radeon 890M, 19 Nov 2026, a frame of 1, 10 and 100 series lanes takes 8.1,
+  50 and 478 ms through egui's shapes, 1.5, 16 and 129 ms as a mesh, 0.33, 1.3 and 13 ms direct; event lanes 0.19,
+  0.72, 6.9 ms against 0.13, 0.40, 2.9 ms. `gpu_lanes::tests` hold the pictures together: at most 1 % of pixels apart
   for series, 0.5 % for events. The mesh path became the series painter (TL-71) and left the bench. Dense event
   scenes (`Kind::Dense`) fill lanes to about 1000 egui shapes (histogram and hatched groups of a busy CAN bus) or
   200 (rounded span bars); the event mesh path puts a lane's rect-like shapes in one mesh. On the Radeon, 50 lanes
   of 1000 shapes take 10.0 ms through egui's shapes, 10.8 ms as a mesh and 3.8 ms direct; 50 lanes of 200 spans
   7.9, 7.9 and 0.8 ms. Numbers, llvmpipe and the recommendation: tpm `prj/P2555-eventfull/design/wgpu-rows.md`.
 - ✅ **TL-67 value-map-parse-per-call**: fixed. `ValueMap::across` wrote both range bounds as decimal text and parsed
-  them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a row's 3.6 ms of shapes.
-  `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a row (`gpu-rows`).
+  them on every call, 91 ns a call; the series painter's three calls a column took 2.9 of a lane's 3.6 ms of shapes.
+  `ValueMap::new` parses them once (`ValueMap::bounds`): 1 ns a call, 0.44 ms of shapes a lane (`gpu-lanes`).
 - ✅ **TL-70 point-columns-vanish**: fixed. An envelope column a point long could vanish: the painter widens a
   short column to a point, but egui pulls a segment's ends in a quarter pixel and rounds them to pixel centres, so a
   point long segment could round to no length, which egui draws as nothing. A flat stretch showed only its mean
@@ -1216,15 +1216,15 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   drawing the band (`series::Band`): the quad covers the pixel, the strip keeps the column's direction so its caps
   cover it, and the per-column segment path draws the pixel as a mesh, since egui turns a rect that thin back into
   a segment (`series::tests::every_column_covers_a_pixel`).
-- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects) a series row's envelope band is one egui mesh (`series::Band`): a quad a
+- ✅ **TL-71 series-envelope-mesh**: (the quads and strips gave way to TL-83's pixel rects) a series lane's envelope band is one egui mesh (`series::Band`): a quad a
   column where a column's stroke is a whole number of pixels wide (1, 2, 3 pixels a point, `series::quad`), else
   egui's own feathered strip of eight vertices a column (1.25, 1.5 pixels a point, `series::strip`). Only egui
   options the painter does not follow (no feathering, no rounding to pixels, a line under 0.9 of the feathering)
   keep a line segment a column. The picture is the segments' pixel for pixel, but for TL-70's one-pixel columns: every series snapshot at 1, 1.5 and
   2 pixels a point, both orientations (`frame4_cursor_h_light_2x`, `frame4_series_v_dark_2x`); the strips are
-  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3, those columns aside (`series::tests`). One row of `gpu-rows`, 19 Nov 2026, Radeon 890M, load
+  egui's tessellation vertex for vertex at 8 scales from 0.95 to 3.3, those columns aside (`series::tests`). One lane of `gpu-lanes`, 19 Nov 2026, Radeon 890M, load
   8: shapes 0.28 ms, tessellation 0.74 ms, frame 2.0 ms; 8.1 ms before TL-67 and this.
-  `series-row` times whole frames since: layout, painting and tessellation take at most 1.55 ms a row against its
+  `series-lane` times whole frames since: layout, painting and tessellation take at most 1.55 ms a lane against its
   3 ms budget (10 h at 48 kHz, whole run, vertical overlay: 0.49 + 0.22 + 0.34 ms).
 - ✅ **TL-75 snapshots-per-host**: fixed. The snapshot tests drew on whatever adapter egui_kittest found: lavapipe
   where Mesa's Vulkan CPU driver is installed (build-1), else the GPU (RADV on gpd-omarchy). A GPU rounds blending
@@ -1233,7 +1233,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   llvmpipe first (`LIBGL_ALWAYS_SOFTWARE=1`, set for this crate's tests alone in `.config/nextest.toml`), and fails
   without one (`tests/ui/main.rs`, `cpu_harness`). llvmpipe and lavapipe draw every snapshot alike.
 - ✅ **TL-78 dropped-stretch-lanes**: an event lane and a series lane over a run kept in memory mark what its bound
-  dropped (CORE-98): `EventRow::dropped` and `SeriesRow::dropped` are a `DroppedMark` (`eventfull_view` `dropped.rs`)
+  dropped (CORE-98): `EventLane::dropped` and `SeriesLane::dropped` are a `DroppedMark` (`eventfull_view` `dropped.rs`)
   from the axis' start to the start of the last item dropped (`Dropped::last_tick_dropped`), with the number of items
   dropped. Its end is open, as that item may run past its start: the stripe fades out over its last 8 points,
   unhatched. Time the run still holds is never marked, also for a track whose items were all dropped. The painters
@@ -1245,23 +1245,23 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-79 book-shots**: the ww_tape book's data figures are eventfull screenshots, so they never drift from how
   eventfull looks (`eventfull_book_shots`). ww_tape_example records the drive's hour at full rate; `ChainReader::from_bytes`
   reads its four pieces as ww_tape wrote them. Each shot stacks panels of a compact ruler over the `mode`, `can0` and
-  `phase_a` rows, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
+  `phase_a` lanes, from the timeline's painters, 880 points wide at two pixels a point, in the light and the dark
   theme: `drive-hour`, `fault` (40 ms and 6 ms up to minute 52) and `summary-zoom` (the hour, the second before the
   trip, 4 ms at the peak). `rf-minute` draws the RF capture's `iq` at 1/100 of its rate (`rf.rs`), I and Q apart
   (TL-82): the minute, 200 ms and 3 ms around the burst at 7.3 s. Windows leave each label room to show whole.
   They render on the CPU rasteriser (`eventfull_headless`), lossless PNG at best compression, 68 to 321 KB each. `just book-shots` writes them
   and `shots/manifest.toml` (the ww_tape commit of Cargo.lock) to `crates/eventfull_book_shots/shots/`, and ww_tape's
   book copies them. Tested: `tests/it/shots.rs` renders each twice to equal bytes, under 400 KB, and against the
-  committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp rows (CORE-109, TL-39),
-  autorange on a log axis (TL-45), damage once rows show lost data (TL-81).
+  committed pixels; the manifest names the ww_tape commit built. Waiting: the log and temp lanes (CORE-109, TL-39),
+  autorange on a log axis (TL-45), damage once lanes show lost data (TL-81).
 - ✅ **TL-80 flags-unread-without-flags**: fixed. A `can0` group read from chunk directory entries alone (a tape
   whose writer kept no item tree, as ww_tape_example's) was labelled "flags unread" and hatched, though the track's
   definition says it has no flags. `Segment::Entries` now carries `flags`: 0 where the definition has none
   (`EventReads::with_flags`), None only where the track carries flags (`segments::entries_of_a_track_without_flags_have_them_known`).
-- 📋 **TL-81 lost-data-in-rows**: event and series rows mark stretches whose chunks are lost or damaged, as a reader
+- 📋 **TL-81 lost-data-in-lanes**: event and series lanes mark stretches whose chunks are lost or damaged, as a reader
   sees a damaged tape (ww_tape's damage page: a flipped bit loses a second of `phase_a`). Today only the debug
   overlay (TL-68) shows lost and damaged washes. The book's damage shot waits for it (TL-79).
-- ✅ **TL-82 complex-series-lanes**: a series row draws a complex element (`ComplexI16`, `ComplexF32`) as two
+- ✅ **TL-82 complex-series-lanes**: a series lane draws a complex element (`ComplexI16`, `ComplexF32`) as two
   values per channel, I and Q, in lanes of their own by default (`Channels::Auto`), named `I` and `Q`. Zoomed out
   from the per-component minimum, maximum and sum the summaries keep, zoomed in from the samples
   (`series/read.rs` `node_values`; `SeriesTrack::channels` counts the values).
@@ -1338,7 +1338,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   user can draw a link between two events as an annotation; a sequence-chart view (a line per endpoint, an arrow
   per event) and the critical path of a chain (Perfetto, Trace Compass, Tracy, Gantt dependencies, Wireshark flow
   graph, Chrome annotations, Grafana Tempo). TBL-1 "races" is the same data in the table. *differentiator*
-- 💡 **TL-49 cycle-ruler**: for periodic systems (a control loop tick, CAN SYNC, a sample period) a row under the
+- 💡 **TL-49 cycle-ruler**: for periodic systems (a control loop tick, CAN SYNC, a sample period) a lane under the
   ruler with one cell per cycle, whose label shrinks with width, separators projected over all tracks, and an
   overview bar per cycle: height is duration, colour is against the target (under half, under, over, far over),
   the maximum wins when cycles merge, a click goes to the worst one; the overrun part is painted on the timeline
@@ -1406,7 +1406,7 @@ that model; the new viewer starts here.
 - 📋 **IX-7 edge-stepping**: Tab moves the cursor to the next event edge on the focused track, Shift+Tab extends
   the time selection to it: two keys select "this frame to the next" and the readout shows the exact delta.
   With several tracks focused it goes to the nearest edge on any of them; `.` and `,` step on any visible
-  track; a small previous / next button sits at each end of a row for the next event that is off screen; a
+  track; a small previous / next button sits at each end of a lane for the next event that is off screen; a
   repeat count (Pro Tools tab-to-transient, Vivado, Saleae, Perfetto, Trace Compass, GTKWave). Makes the jumps of
   TL-27 cursor movements. *differentiator*
 - 📋 **IX-8 zoom-gestures**: zoom to a dragged range, to the selection, fit everything, fit one event or group on
@@ -1429,7 +1429,7 @@ that model; the new viewer starts here.
   the user is the most hated behaviour in every family surveyed. *expected*
 - 📋 **IX-10 keyboard-map**: a full map that works without the mouse: W / S zoom and A / D pan (shared by
   Perfetto, Chrome, Tracy, Trace Compass, Speedscope), F fit selection, 0 fit all, + / - zoom, arrows for events
-  and rows, Ctrl+F find with Enter / Shift+Enter, `?` shows the keys, every button's tooltip names its key.
+  and lanes, Ctrl+F find with Enter / Shift+Enter, `?` shows the keys, every button's tooltip names its key.
   *expected*
 - 📋 **IX-11 input-mapping**: (context, button, modifiers, gesture) maps to a command through a table the host app
   can replace: what a plain drag does (pan or select), what the wheel does (zoom or scroll). Presets for people
@@ -1455,7 +1455,7 @@ that model; the new viewer starts here.
   tracks, in the overview and in the table, everything else fades, and the jump keys walk only those; Esc
   clears. Hovering any event outlines all of its kind at once (League of Legends Pro View, Tracy, Unreal
   Insights). Sticky form of TL-28. *differentiator*
-- 📋 **IX-17 hidden-state-indicators**: whenever something is hidden or altered (a filter, solo, shy rows, focus,
+- 📋 **IX-17 hidden-state-indicators**: whenever something is hidden or altered (a filter, solo, shy lanes, focus,
   collapsed gaps, a timeshift, a rollback) a badge sits on the control that undoes it, with a count ("12 of 40
   tracks"), and one popover lists everything that is hidden with a reset each (Final Cut, Unreal, Tracy's
   reminder icons). An analysis tool that hides data silently loses trust. *expected*
@@ -1496,35 +1496,35 @@ that model; the new viewer starts here.
   module, direction) and merges them back, without touching the storage; one lane can be focused while the
   rest shrink to tick strips; colour follows the key (Final Cut roles and lanes, Ellisys "by master", Foxglove
   dynamic series, SavvyCAN). RockFace TL-7 is one case of it. *differentiator*
-- 📋 **TRK-8 nested-rows**: a track shows parent and child events (CORE-53) as lanes inside the row, its height
+- 📋 **TRK-8 nested-lanes**: a track shows parent and child events (CORE-53) as lanes inside the lane, its height
   following the depth, with a depth limit control; folded, the parent keeps the error flags of its children.
   A compound item (a transaction, a repeating sequence of CORE-7, an "N similar" group of CORE-38, a virtual
-  event of CORE-47) expands in place into child rows, or is stepped into: the view fits it, shows only the
+  event of CORE-47) expands in place into child lanes, or is stepped into: the view fits it, shows only the
   tracks that take part, and a breadcrumb leads back (`capture > boot #3 > I2C init`). A layer selector shows
-  all layers or one. Decoder chains show as child rows that fold (Tracy, Chrome, Ellisys, Total Phase, PulseView
+  all layers or one. Decoder chains show as child lanes that fold (Tracy, Chrome, Ellisys, Total Phase, PulseView
   and DSView decoder stacks, compound clips). *expected* for protocol work
-- 💡 **TRK-9 field-sub-rows**: a frame track opens into one sub-row per decoded field, each a state or value
+- 💡 **TRK-9 field-sub-lanes**: a frame track opens into one sub-lane per decoded field, each a state or value
   strip; one key shows only the fields whose value changes in the window or selection (After Effects twirl-down
   and its "show what changed" key). The general form of TL-31's sub-track columns. *differentiator*
-- 💡 **TRK-10 layers-in-a-row**: a row holds layers that share time and each have their own vertical scale: the
+- 💡 **TRK-10 layers-in-a-lane**: a lane holds layers that share time and each have their own vertical scale: the
   raw signal, the frames decoded from it, error instants from a checker, a derived value, a user annotation
   layer; one is active, each can be hidden. A small closed set of generic layer kinds: instants, time values
   (points, stems, curve), regions, boxes (a time by value rectangle: "the voltage stays within this window
   during this interval"), text; each imports and exports CSV, so an external script can annotate a capture. A
   slider blends two renderings of the same data (Sonic Visualiser, iZotope RX, Audacity multi-view). Would unify
   TL-20, TL-24, TL-28, TL-33 and TL-39. *differentiator*
-- 📋 **TRK-11 group-summary-row**: a collapsed group shows a merged strip of its children: activity, density, the
+- 📋 **TRK-11 group-summary-lane**: a collapsed group shows a merged strip of its children: activity, density, the
   worst flag, so collapsing never hides an error; middle-click on a label zooms to the extent of its contents
-  (Blender's summary row, SystemView's unified row, Tracealyzer, Tracy). For TL-19. *expected*
-- 📋 **TRK-12 row-housekeeping**: dividers with labels, blank and comment rows, multi-select of rows by drag,
-  select by regex, sort, a colour per row and a colour cycle, cut / copy / paste of rows, a resizable label
+  (Blender's summary lane, SystemView's unified lane, Tracealyzer, Tracy). For TL-19. *expected*
+- 📋 **TRK-12 lane-housekeeping**: dividers with labels, blank and comment lanes, multi-select of lanes by drag,
+  select by regex, sort, a colour per lane and a colour cycle, cut / copy / paste of lanes, a resizable label
   column, and undo / redo of layout changes, separate from view history (Surfer, GTKWave, Vivado; losing drag
   multi-select is a Saleae Logic 2 complaint). *expected*
 - 💡 **TRK-13 track-manager**: the track table (TBL-2) with show / hide cells to click or sweep, a text filter,
-  double-click scrolls the track into view, selection mirrored with the timeline, rows dragged to reorder
+  double-click scrolls the track into view, selection mirrored with the timeline, lanes dragged to reorder
   (Reaper track manager, Cubase visibility tab). *expected* at 30+ tracks
-- 💡 **TRK-14 track-versions**: one row holds alternatives, switched in place: run 1, 2, 3 of a test, or the
-  same bytes under other decoder settings (baud rate, endianness, DBC version); switching one switches all rows
+- 💡 **TRK-14 track-versions**: one lane holds alternatives, switched in place: run 1, 2, 3 of a test, or the
+  same bytes under other decoder settings (baud rate, endianness, DBC version); switching one switches all lanes
   to the version with the same id (Cubase track versions, Final Cut auditions). *delight*
 - 📋 **TRK-15 time-shift-gestures**: Ctrl+drag shifts one track in time, releasing the modifier first cancels;
   pick an event on each of two tracks and "align these" computes the offset; two pairs give a linear correction
@@ -1675,13 +1675,13 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in
   and out, click, double-click, context menu, cursor moved, marker changed (vis-timeline, uPlot). Today the
   host gets three function pointers. *expected*
-- 🚧 **API-2 view-state**: one serialisable value holds the layout: rows and their order, heights, groups,
-  pinned and hidden rows, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
+- 🚧 **API-2 view-state**: one serialisable value holds the layout: lanes and their order, heights, groups,
+  pinned and hidden lanes, formats, colour rules, time mode, markers, selections, zoom. The apps save it beside
   a capture (loaded when the capture opens) or inside it, keep several named layouts, and can pick one
   automatically from what a capture contains (PulseView `.pvs`, Surfer, GTKWave `.gtkw`, Wireshark profiles,
   rerun blueprints, Perfetto workspaces; Tracy #712 and Ableton users complain that layout is not kept).
-  *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): rows by
-  track id, heights, hidden and pinned rows, a row's channels (S5), group glyph and range rule, groups, depth
+  *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): lanes by
+  track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
   limit, reference clock, zoom; round-trips in
   `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. Formats,
   colour rules, markers and picking a layout by content are not yet in it.
@@ -1719,7 +1719,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **BUILD-6 time-storage-benchmarks**: `eventfull_benchmarks`, the bench behind tpm P2555 `design/time-storage.md`:
   candidate start-tick codecs (raw, fixed-width, frame of reference, linear frame of reference, delta and
   delta-of-delta bit-packing and varints, Elias-Fano) with every operation timed, live append, SIMD bit layouts,
-  per-pixel row rendering; unit tests check every codec, layout and renderer (`crates/eventfull_benchmarks/`).
+  per-pixel lane rendering; unit tests check every codec, layout and renderer (`crates/eventfull_benchmarks/`).
   Hand-written AVX-512 kernels (8-lane and 16-lane interleaved, horizontal with VBMI/VBMI2) unpack and decode
   to i64 ticks for widths 0 to 32, behind run-time feature detection with a scalar fallback
   (`crates/eventfull_benchmarks/src/simd_avx512.rs`). Hand-written AVX2 kernels do the same for the horizontal
@@ -1819,7 +1819,7 @@ Rules for the new viewer, each from complaints found in the survey:
 - **Side panels show together** when there is room, not one at a time (Saleae).
 - **Truncated text is always readable somewhere**, and an annotation stays on its data when zooming (Perfetto
   #142, PicoScope). TL-43, MRK-7.
-- **Row order is stable and the user's** (Perfetto #378, #555, #764; here TL-13).
+- **Lane order is stable and the user's** (Perfetto #378, #555, #764; here TL-13).
 - **Handles are unambiguous and drags have a threshold** (Audacity's label handles, Sonic Visualiser's drag
   resistance). TL-60.
 - **Don't simplify until capability is lost**, and keep a plain export next to any sync (Descript, Frame.io V4).
@@ -1892,13 +1892,13 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 - ❌ **TL-3 Hover and tooltips for event groups**: removed with the legacy widget; item and group tooltips are named on widget-on-store.
 - ❌ **TL-4 User-type-id based decoders**: removed with the legacy widget; decoders by item type (widget-on-store).
 - ❌ **TL-5 Skip painting tracks outside the visible rect**: legacy widget removed.
-- ❌ **TL-6 Un-hardcode row height**: legacy widget removed; rows have their own size (eventfull_view rows).
+- ❌ **TL-6 Un-hardcode lane height**: legacy widget removed; lanes have their own size (eventfull_view lanes).
 - ❌ **TL-7 Grid line spacing overflow**: the legacy grid is removed; the ruler (TL-47) replaces it.
-- ❌ **TL-8 f16/f64 in the float renderer**: legacy plot removed; series rows (TL-45).
+- ❌ **TL-8 f16/f64 in the float renderer**: legacy plot removed; series lanes (TL-45).
 - ❌ **TL-9 Delta events as a directional marker**: legacy widget removed; instant glyphs (TL-44).
 - ❌ **TL-12 double-click-reset-dead**: legacy widget removed; double-click fits is named on widget-on-store.
 - ❌ **TL-14 stacked-group-tooltips**: legacy widget removed; tooltips are named on widget-on-store.
-- ❌ **TL-36 bottom-track-hidden**: legacy widget removed; a scroll area reaching the bottom row is named on widget-on-store.
+- ❌ **TL-36 bottom-track-hidden**: legacy widget removed; a scroll area reaching the bottom lane is named on widget-on-store.
 
 - ❌ **CORE-5 SharedTrack / Timeline**: superseded by the store (`eventfull_store`, CORE-19). The `Arc<RwLock<Track>>`
   wrapper and `Timeline`, a synced map of tracks shared between a producer task and the UI, are removed with tokio

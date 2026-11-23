@@ -67,22 +67,22 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
   - `origin.rs` (origin tracks), `lineage.rs` (stale inputs, overlap join), `repeating.rs` (repeating sequences in a track's items), `verdicts.rs` (chunk verdicts, one table per run root). Uses ww_tape's API, never its byte layouts.
 - `crates/eventfull_async/` — futures and a stream over the store's `poll_*` methods, on any executor; no runtime (tokio only in tests).
 - `crates/eventfull_view/` — the view model, no egui:
-  - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `rows.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
-  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event row's layout: cells, store reads, merge rule, labels). `series/` (a series row's layout: envelopes, lines, cuts, value ranges).
+  - `state.rs`, `window.rs`, `context.rs` (API-1), `layout.rs` (API-2, wire `w0.0`), `lanes.rs`, `command.rs` (IX-12), `intent.rs` (edits into ops). `axis.rs` (the time axis: pieces, folds), `exact.rs` (exact time: grids, instants, the calendar), `spans.rs` (sorted stretches).
+  - `ruler/` (the ruler's layout: ladder, texts, the second clock's comb), `events/` (an event lane's layout: cells, store reads, merge rule, labels). `series/` (a series lane's layout: envelopes, lines, cuts, value ranges).
 - `crates/eventfull_datagen/` — seeded synthetic workloads (bursty, periodic, sparse, spans, CAN), libm only. `crates/eventfull_samples/` writes them to a closed store run for the gallery, tests and benches, once each into a cache every process shares (`cache.rs`).
 - `crates/eventfull_selfperf/` — own performance as tracks of a run the app lends (TL-69): `lib.rs` (`SelfPerf::attach`, the grid fill, hitches), `tracks.rs`, `host.rs` (the host clock, the `Host` port: `SystemHost`, `ManualHost`), `memory.rs` (resident set). Off by default; warm frames allocate nothing.
 - `crates/eventfull_testfork/` — tests only (unix): `HeldChild`, a child forked and held at a chosen point holding the parent's descriptors. It forces the races a fork opens; the one crate with `unsafe` for it (fork, pipe, `_exit`).
 - `crates/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (ww_tape_example's hour), `rf.rs` (its RF capture), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
-- `crates/eventfull_benchmarks/` — benchmarks of time codecs and row rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
+- `crates/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build.
 - `crates/eventfull_gallery/` — binary `eventfull-gallery` (`just gallery`), the only crate with eframe:
   - `gallery.rs` (switches, page list), `registry.rs` (`Page`, `PageEntry` via inventory).
-  - `pages/` (a module per page: theme, view model, ruler, event row, series row; `panel.rs` what the element pages share).
+  - `pages/` (a module per page: theme, view model, ruler, event lane, series lane; `panel.rs` what the element pages share).
 - `crates/eventfull_timeline/` — the egui painters. The assembled widget over the store comes with widget-on-store (P2555#14nov-2105d):
-  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event row's painter), `series.rs` (the series row's painter), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
+  - `ruler.rs` (the time ruler's painter, both orientations), `events.rs` (the event lane's painter), `series.rs` (the series lane's painter), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
 
 Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs
-in the app that knows the protocol and reaches rows through hooks (an event row's `look`), not in this repo.
+in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.
 
 ## Consumers
 
@@ -119,7 +119,7 @@ Keep the justfile recipes a superset of what the workflow does.
   invariants (e.g. indices this crate itself produced) may assume they hold.
 - `eventfull_core` has no UI dependency and no I/O; don't add either. `eventfull_timeline` depends on `egui` only, kept in
   `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version.
-- Big data stays fast: rows draw from `EventReads::segments` and series summaries, a bounded number of shapes
+- Big data stays fast: lanes draw from `EventReads::segments` and series summaries, a bounded number of shapes
   regardless of track length. Don't reintroduce an O(track length) pass per frame.
 - Native build steps allowed (spl `no-sys-crates`):
   - `cc` for blake3 through ww_tape (set `pure` so it compiles nothing) and for winit's android-activity and wayland-backend.
@@ -130,7 +130,7 @@ Keep the justfile recipes a superset of what the workflow does.
 
 - Pure logic: unit tests beside the code and integration tests in each crate's `tests/it/`.
 - UI in `eventfull_timeline`: headless egui_kittest tests in `crates/eventfull_timeline/tests/ui/` (one test binary, as
-  egui_tabular does). They lay a row out with `eventfull_view` over `eventfull_samples` runs and paint it.
+  egui_tabular does). They lay a lane out with `eventfull_view` over `eventfull_samples` runs and paint it.
 - The painters draw with egui's painter, so shapes are not in the AccessKit tree: assert on the layouts and on pixels read back.
 - Image snapshots (`tests/snapshots/`) render on a CPU rasteriser on every PC (`eventfull_headless::cpu_harness`).
 - The CPU rasteriser is llvmpipe, which `.config/nextest.toml` lists for these tests, else lavapipe; never the GPU, whose rounding differs.
