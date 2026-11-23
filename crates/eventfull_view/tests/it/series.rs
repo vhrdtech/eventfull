@@ -11,7 +11,7 @@ use eventfull_view::series::{
     self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane,
     SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up, value_text,
 };
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TextList, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 use ww_tape::Element;
 
@@ -90,8 +90,13 @@ fn clock_runs() -> &'static [(SeriesRun, SeriesTrack)] {
     })
 }
 
+/// The texts of list `l` of lane `r`.
+fn strings(r: &SeriesLane, l: TextList) -> Vec<String> {
+    r.list(l).map(str::to_owned).collect()
+}
+
 fn tick_texts(r: &SeriesLane) -> Vec<Vec<&str>> {
-    r.lanes.iter().map(|l| l.ticks.iter().map(|t| t.text.as_str()).collect()).collect()
+    r.lanes.iter().map(|l| r.ticks_of(l).iter().map(|t| r.text(t.text)).collect()).collect()
 }
 
 /// Round bounds are written exactly, a true minus sign before a negative one.
@@ -137,10 +142,10 @@ fn frame4_zoomed_out_h() {
     let px = |s: f64| s / 20.0 * PANEL_PX;
     assert!((cut.along0 - px(10.7)).abs() < 0.1 && (cut.along1 - px(11.9)).abs() < 1e-6, "{cut:?}");
     assert!(r.rescales.is_empty(), "one scale: no rescale");
-    let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| e.columns.iter());
+    let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| r.columns_of(e).iter());
     for c in 0..3 {
         assert!(columns(c).all(|k| k.along <= cut.along0 || k.along >= cut.along1), "nothing drawn in the restart");
-        let at = |s: f64| columns(c).find(|k| (k.along - px(s)).abs() <= 0.5).expect("a column");
+        let at = |s: f64| columns(c).find(|k| (k.along - px(s)).abs() <= r.column_pt() / 2.0).expect("a column");
         assert!(at(3.0).max - at(3.0).min > 15.0, "a load step: {:?}", at(3.0));
         assert!(at(1.0).max < 5.0 && at(1.0).min > -5.0 && at(1.0).max - at(1.0).min > 5.0, "at rest: {:?}", at(1.0));
         assert!(columns(c).all(|k| k.min <= k.mean && k.mean <= k.max));
@@ -166,7 +171,7 @@ fn a_series_lane_says_the_grid_the_store_drew() {
         );
         let w = r.column_samples;
         assert!(w.is_power_of_two(), "{span_s} s: {w}");
-        let columns: Vec<_> = r.envelopes.iter().flat_map(|e| e.columns.iter()).collect();
+        let columns: Vec<_> = r.envelopes.iter().flat_map(|e| r.columns_of(e).iter()).collect();
         let on_grid = columns.iter().filter(|k| k.first % w == 0 && k.last / w == k.first / w).count();
         // the stretches' ends and nodes started off the grid may not sit on it; the rest do
         assert!(on_grid * 10 >= columns.len() * 9, "{span_s} s: {on_grid} of {} on a grid of {w}", columns.len());
@@ -183,9 +188,10 @@ fn frame4_zoomed_in_h() {
     assert!(r.dots, "{} points apart", 1.0 / r.samples_per_px);
     assert_eq!(r.traces.len(), 3);
     let t = r.traces.first().expect("channel 0");
-    assert_eq!(t.points.len(), 146, "144 samples and one past each end");
-    let first = t.points.first().expect("a point");
-    assert!(first.along <= 0.0 && t.points.get(1).is_some_and(|q| q.along > 0.0));
+    let points = r.points_of(t);
+    assert_eq!(points.len(), 146, "144 samples and one past each end");
+    let first = points.first().expect("a point");
+    assert!(first.along <= 0.0 && points.get(1).is_some_and(|q| q.along > 0.0));
     let mut want = Vec::new();
     eventfull_datagen::series::phase_currents(4, first.index - 513_600 + 571_200, 1, &mut want);
     assert!((first.value - f64::from(*want.first().expect("a count")) / 1000.0).abs() < 1e-12);
@@ -202,7 +208,7 @@ fn frame4_rescale_h() {
     assert_eq!(tick_texts(&r), [["1", "0", "\u{2212}1"]]);
     let ranges: std::collections::BTreeSet<String> = r.envelopes.iter().map(|e| e.map.range().text("")).collect();
     assert_eq!(ranges.into_iter().collect::<Vec<_>>(), ["\u{b1}1"], "one axis for both stretches");
-    let texts: Vec<_> = r.rescales.iter().map(|m| m.texts.clone()).collect();
+    let texts: Vec<_> = r.rescales.iter().map(|m| strings(&r, m.texts)).collect();
     assert_eq!(
         texts,
         [[
@@ -215,7 +221,7 @@ fn frame4_rescale_h() {
     let peak = |lo: f64, hi: f64| {
         r.envelopes
             .iter()
-            .flat_map(|e| &e.columns)
+            .flat_map(|e| r.columns_of(e))
             .filter(|c| c.along >= lo && c.along < hi)
             .map(|c| c.max)
             .fold(0.0, f64::max)
@@ -231,7 +237,7 @@ fn frame4_lanes_and_overlay_both_orientations() {
     let a = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
     for o in [Orientation::Horizontal, Orientation::Vertical] {
         let lanes = layout_lane(p, &a, o, Channels::Auto, "A");
-        let names: Vec<_> = lanes.lanes.iter().map(|l| l.name.as_deref()).collect();
+        let names: Vec<_> = lanes.lanes.iter().map(|l| lanes.name(l)).collect();
         assert_eq!(names, [Some("[0]"), Some("[1]"), Some("[2]")]);
         assert!(lanes.lanes.iter().all(|l| l.ticks.is_empty()), "lanes of 21 points carry no ticks");
         assert!(lanes.envelopes.iter().all(|e| e.lane == e.channel));
@@ -255,8 +261,8 @@ fn frame4_lanes_and_overlay_both_orientations() {
         let overlay = series::layout(p.0.chain(), &p.1, &input).expect("a lane");
         assert_eq!(overlay.lanes.len(), 1);
         assert!(overlay.envelopes.iter().all(|e| e.lane == 0));
-        let hi = overlay.lanes.first().and_then(|l| l.ticks.first()).expect("the upper tick").across;
-        let lo = overlay.lanes.first().and_then(|l| l.ticks.last()).expect("the lower tick").across;
+        let hi = overlay.lanes.first().and_then(|l| overlay.ticks_of(l).first()).expect("the upper tick").across;
+        let lo = overlay.lanes.first().and_then(|l| overlay.ticks_of(l).last()).expect("the lower tick").across;
         match o {
             Orientation::Horizontal => assert!(hi < lo, "higher values up"),
             Orientation::Vertical => assert!(hi > lo, "higher values to the right"),
@@ -306,8 +312,9 @@ fn lanes_hold_their_rules_over_random_windows() {
 fn drawn_in_order(r: &SeriesLane, len: f64, at: &str) {
     let inside_cut = |x: f64| r.cuts.iter().any(|c| x > c.along0 + 1e-6 && x < c.along1 - 1e-6);
     for e in &r.envelopes {
-        assert!(e.columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
-        for c in &e.columns {
+        let columns = r.columns_of(e);
+        assert!(columns.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
+        for c in columns {
             assert!(c.along >= 0.0 && c.along < len + 1.0, "{at}: {c:?}");
             assert!(c.min <= c.mean + 1e-9 && c.mean <= c.max + 1e-9, "{at}: {c:?}");
             assert!(c.min >= e.map.bounds().0 && c.max <= e.map.bounds().1, "{at}: {c:?} in {:?}", e.map.range());
@@ -317,11 +324,12 @@ fn drawn_in_order(r: &SeriesLane, len: f64, at: &str) {
         }
     }
     for t in &r.traces {
+        let points = r.points_of(t);
         assert!(
-            t.points.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along && b.index == a.index + 1)),
+            points.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along && b.index == a.index + 1)),
             "{at}"
         );
-        assert!(t.points.iter().all(|q| !inside_cut(q.along)), "{at}");
+        assert!(points.iter().all(|q| !inside_cut(q.along)), "{at}");
     }
     assert!(r.rescales.iter().all(|m| m.along >= 0.0 && m.along <= len), "{at}");
     assert!(r.rescales.windows(2).all(|w| matches!(w, [a, b] if a.along < b.along)), "{at}");
@@ -331,7 +339,7 @@ fn drawn_in_order(r: &SeriesLane, len: f64, at: &str) {
 fn columns_between(r: &SeriesLane, lo: f64, hi: f64) -> Vec<(usize, f64, f64, f64, f64)> {
     r.envelopes
         .iter()
-        .flat_map(|e| e.columns.iter().map(move |c| (e.channel, c)))
+        .flat_map(|e| r.columns_of(e).iter().map(move |c| (e.channel, c)))
         .filter(|(_, c)| c.along >= lo && c.along <= hi)
         .map(|(ch, c)| (ch, c.along, c.min, c.max, c.mean))
         .collect()
@@ -368,17 +376,17 @@ fn a_pan_never_changes_an_envelope_in_view() {
     }
 }
 
-/// A column's width: the largest power of two at or under the samples a point, a scale a last bit under a power of
+/// A column's width: the smallest power of two at or above the samples a point, a scale a last bit above a power of
 /// two counted as it, never less than one sample.
 #[test]
 fn column_widths_are_powers_of_two() {
     let w = |x: f64| series::column_width(x).get();
-    assert_eq!(w(400.0 / 11.0), 32, "36.36 samples a point");
-    assert_eq!(w(2.5), 2, "2.5");
+    assert_eq!(w(400.0 / 11.0), 64, "36.36 samples a point");
+    assert_eq!(w(2.5), 4, "2.5");
     assert_eq!(w(64.0), 64, "a power of two");
-    assert_eq!(w(64.0 * (1.0 - 1e-15)), 64, "a last bit under a power of two");
-    assert_eq!(w(63.9), 32, "under 64");
-    assert_eq!(w(1.9), 1, "under 2");
+    assert_eq!(w(64.0 * (1.0 + 1e-15)), 64, "a last bit above a power of two");
+    assert_eq!(w(64.1), 128, "above 64");
+    assert_eq!(w(1.9), 2, "under 2");
     assert_eq!(w(0.5), 1, "under one sample");
     assert_eq!(w(f64::NAN), 1, "no scale");
 }
@@ -392,7 +400,7 @@ fn inner_columns(r: &SeriesLane, len: f64) -> Inner {
     r.envelopes
         .iter()
         .filter(|e| e.channel == 0)
-        .flat_map(|e| e.columns.iter().skip(1).take(e.columns.len().saturating_sub(2)))
+        .flat_map(|e| r.columns_of(e).iter().skip(1).take(e.columns.len().saturating_sub(2)))
         .filter(|c| c.along > 3.0 && c.along < len - 3.0)
         .map(|c| (c.first, (c.last, c.min, c.max, c.mean)))
         .collect()
@@ -483,7 +491,7 @@ fn the_switch_to_lines_keeps_the_extremes_of_the_same_samples() {
         .filter(|(f, _)| {
             env.envelopes
                 .iter()
-                .flat_map(|e| &e.columns)
+                .flat_map(|e| env.columns_of(e))
                 .any(|c| c.first == *f && (c.along - PANEL_PX / 2.0).abs() < PANEL_PX / 10.0)
         })
         .collect();
@@ -496,7 +504,7 @@ fn the_switch_to_lines_keeps_the_extremes_of_the_same_samples() {
         .traces
         .iter()
         .filter(|t| t.channel == 0)
-        .flat_map(|t| &t.points)
+        .flat_map(|t| lines.points_of(t))
         .filter(|q| (lo..=hi).contains(&q.index))
         .collect();
     assert_eq!(points.len() as u64, hi - lo + 1, "every sample {lo}..={hi} on the lines");
@@ -522,7 +530,7 @@ fn marked(r: &SeriesLane, off: Off) -> Option<u64> {
 
 /// The texts of `r`'s marks of kind `off`.
 fn texts(r: &SeriesLane, off: Off) -> Vec<Vec<String>> {
-    r.marks.iter().filter(|m| m.off == off).map(|m| m.texts.clone()).collect()
+    r.marks.iter().filter(|m| m.off == off).map(|m| strings(r, m.texts)).collect()
 }
 
 /// NaN and infinite samples stay out of envelopes and the value range, and are counted and marked at the lane's
@@ -536,7 +544,7 @@ fn non_finite_samples_are_counted_and_marked() {
     assert!(
         r.envelopes
             .iter()
-            .flat_map(|e| &e.columns)
+            .flat_map(|e| r.columns_of(e))
             .all(|c| c.min.is_finite() && c.max.is_finite() && c.mean.is_finite()),
         "{:?}",
         r.envelopes
@@ -555,7 +563,7 @@ fn non_finite_samples_are_counted_and_marked() {
     let around = |s: f64| {
         r.envelopes
             .iter()
-            .filter(|e| e.columns.first().is_some_and(|c| c.along < px(s)) && e.columns.last().is_some_and(|c| c.along > px(s)))
+            .filter(|e| r.columns_of(e).first().is_some_and(|c| c.along < px(s)) && r.columns_of(e).last().is_some_and(|c| c.along > px(s)))
             .count()
     };
     assert_eq!(around(15.5), 0, "no envelope runs through a second of NaN");
@@ -581,7 +589,7 @@ fn a_line_breaks_at_a_non_finite_sample() {
     let zoomed = layout_lane(f, &axis(f.0.clock(), 4.99, 0.02, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
     assert_eq!(zoomed.level, None);
     assert_eq!(zoomed.traces.len(), 2, "the line breaks at the NaN");
-    assert!(zoomed.traces.iter().flat_map(|t| &t.points).all(|p| p.value.is_finite()));
+    assert!(zoomed.traces.iter().flat_map(|t| zoomed.points_of(t)).all(|p| p.value.is_finite()));
     assert_eq!(marked(&zoomed, Off::NotANumber), Some(3));
     assert_eq!(zoomed.marks.len(), 1);
     assert_eq!(texts(&zoomed, Off::NotANumber), [["3 NaN", "3"]]);
@@ -609,7 +617,7 @@ fn a_growing_track_widens_its_range_where_it_grew() {
     let p = (run, track.clone());
     let r = layout_lane(&p, &axis(p.0.clock(), 0.0, 20.0, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
     assert_eq!(tick_texts(&r), [["3 V", "0", "\u{2212}3"]]);
-    let texts: Vec<_> = r.widenings.iter().map(|m| m.texts.clone()).collect();
+    let texts: Vec<_> = r.widenings.iter().map(|m| strings(&r, m.texts)).collect();
     assert_eq!(texts, [["range \u{b1}1 V \u{2192} \u{b1}3 V", "\u{2192} \u{b1}3 V"]]);
     let at = r.widenings.first().expect("a mark").along;
     assert!((at - first_past as f64 / 20_000.0 * 1000.0).abs() < 1e-6, "{at}");
@@ -631,7 +639,10 @@ fn a_fixed_range_marks_samples_past_it() {
     assert_eq!(tick_texts(&out), [["1 V", "0", "\u{2212}1"]]);
     let above: Vec<_> = out.marks.iter().filter(|m| m.off == Off::Above).collect();
     assert!(!above.is_empty() && above.iter().all(|m| m.along0 >= 100.0 - 1.0), "{above:?}");
-    assert!(above.iter().any(|m| m.count.is_none() && m.texts == ["over"]), "from summaries: {above:?}");
+    assert!(
+        above.iter().any(|m| m.count.is_none() && strings(&out, m.texts) == ["over"]),
+        "from summaries: {above:?}"
+    );
     let lane = out.lanes.first().expect("a lane");
     assert!(out.marks.iter().all(|m| m.across == if m.off == Off::Above { lane.across0 } else { lane.across1 }));
     let zoomed = layout_lane(&p, &axis(p.0.clock(), 11.0, 0.4, 1000.0), Orientation::Horizontal, Channels::Auto, "V");
@@ -642,7 +653,10 @@ fn a_fixed_range_marks_samples_past_it() {
     assert!(want(|c| c > 1000) > 0 && want(|c| c < -1000) > 0, "the window holds samples past both bounds");
     assert_eq!(count(Off::Above), Some(want(|c| c > 1000)));
     assert_eq!(count(Off::Below), Some(want(|c| c < -1000)));
-    assert!(zoomed.traces.iter().flat_map(|t| &t.points).any(|q| q.value > 1.0), "drawn, clipped by the painter");
+    assert!(
+        zoomed.traces.iter().flat_map(|t| zoomed.points_of(t)).any(|q| q.value > 1.0),
+        "drawn, clipped by the painter"
+    );
 }
 
 /// `run`'s lane over `a` with the cursor at `t`.
@@ -669,24 +683,25 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
     let milli = Magnitude::ratio(1, 1000);
     let text = |q: &TracePoint| value_text(Element::I16, (q.value * 1000.0).round(), milli, "A");
-    let on = |k: usize| zoomed.traces.iter().map(|t| *t.points.get(k).expect("a point")).collect::<Vec<_>>();
+    let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
     let (q, next) = (on(10), on(11));
     let first = *q.first().expect("channel 0");
     let r = lane_at(p, &a, first.tick);
-    let c = r.cursor.expect("on the axis");
+    let c = r.cursor.clone().expect("on the axis");
     assert_eq!(c.at, CursorSample::Exact(first.index));
-    assert_eq!(c.texts, q.iter().map(text).collect::<Vec<_>>());
+    let texts = strings(&r, c.texts);
+    assert_eq!(texts, q.iter().map(text).collect::<Vec<_>>());
     assert!((c.along - first.along).abs() < 1e-9);
-    assert!(c.texts.iter().all(|t| t.ends_with(" A") && !t.contains('~')), "{:?}", c.texts);
+    assert!(texts.iter().all(|t| t.ends_with(" A") && !t.contains('~')), "{texts:?}");
     let r = lane_at(p, &a, first.tick + 1);
-    let c = r.cursor.expect("on the axis");
+    let c = r.cursor.clone().expect("on the axis");
     assert_eq!(c.at, CursorSample::Between(first.index, first.index + 1));
     let between: Vec<String> = q.iter().zip(&next).map(|(x, y)| format!("{} \u{2026} {}", text(x), text(y))).collect();
-    assert_eq!(c.texts, between);
+    assert_eq!(strings(&r, c.texts), between);
     let wide = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
     let gap = lane_at(p, &wide, 11_000_000_000);
-    let c = gap.cursor.expect("on the axis");
-    assert_eq!((c.at, c.texts), (CursorSample::NoData, vec!["no data".to_owned(); 3]));
+    let c = gap.cursor.clone().expect("on the axis");
+    assert_eq!((c.at, strings(&gap, c.texts)), (CursorSample::NoData, vec!["no data".to_owned(); 3]));
     assert_eq!(lane_at(p, &a, 1_000_000_000).cursor, None, "off the axis");
 }
 
@@ -703,15 +718,18 @@ fn the_cursor_value_holds_over_random_windows() {
             let ticks = |s: f64| (s * n as f64 / d as f64).round() as i64;
             let t = ticks(start + span * rng.unit());
             let a = axis(p.0.clock(), start, span, 800.0);
-            let Some(c) = lane_at(p, &a, t).cursor else { continue };
+            let r = lane_at(p, &a, t);
+            let Some(c) = r.cursor.clone() else { continue };
             let at = format!("clock {k}: {start} s + {span} s, cursor {t}");
             assert_eq!(c.texts.len(), 2, "{at}");
             if let CursorSample::Between(x, y) = c.at {
                 assert_eq!(y, x + 1, "{at}");
             }
             let moved = axis(p.0.clock(), start - span / 3.0, span, 800.0);
-            if let Some(m) = lane_at(p, &moved, t).cursor {
-                assert_eq!((m.at, &m.texts), (c.at, &c.texts), "{at}: a pan changes no value");
+            let r_moved = lane_at(p, &moved, t);
+            if let Some(m) = &r_moved.cursor {
+                let texts = (strings(&r_moved, m.texts), strings(&r, c.texts));
+                assert_eq!((m.at, texts.0), (c.at, texts.1), "{at}: a pan changes no value");
             }
         }
     }
@@ -748,7 +766,7 @@ fn thickest(r: &SeriesLane, lo: f64, hi: f64) -> f64 {
     let at: Vec<f64> = r
         .envelopes
         .iter()
-        .flat_map(|e| e.columns.iter().map(move |c| (e.map, c)))
+        .flat_map(|e| r.columns_of(e).iter().map(move |c| (e.map, c)))
         .filter(|(_, c)| c.along >= lo && c.along < hi)
         .flat_map(|(m, c)| [m.across(c.min), m.across(c.max)])
         .collect();
@@ -770,7 +788,7 @@ fn an_autoranging_meter_keeps_one_axis_linear_or_log() {
     assert_eq!(tick_texts(&log), [["10 \u{b5}A", "", "1 mA", "", "100 mA"]], "every second decade labelled");
     assert!(asleep(&log) > 3.0, "log, asleep swings: {}", asleep(&log));
     for r in [&linear, &log] {
-        let texts: Vec<_> = r.rescales.iter().map(|m| m.texts.first().cloned().unwrap_or_default()).collect();
+        let texts: Vec<_> = r.rescales.iter().map(|m| r.list(m.texts).next().unwrap_or_default().to_owned()).collect();
         assert_eq!(
             texts,
             [

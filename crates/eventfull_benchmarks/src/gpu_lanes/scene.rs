@@ -54,7 +54,7 @@ pub(crate) enum Kind {
 /// One laid-out lane.
 #[derive(Clone)]
 pub(crate) enum Laid {
-    Series(SeriesLane),
+    Series(Box<SeriesLane>),
     Events(EventLane),
 }
 
@@ -99,7 +99,7 @@ impl Layouts {
             .map(|k| {
                 let body = Rect::from_min_size(Pos2::new(0.0, k as f32 * across), vec2(LANE_PX, across));
                 let laid = match kind {
-                    Kind::Series => Laid::Series(self.series[k % self.series.len()].clone()),
+                    Kind::Series => Laid::Series(Box::new(self.series[k % self.series.len()].clone())),
                     Kind::Events => Laid::Events(self.events[k % self.events.len()].clone()),
                     Kind::Dense(_) => Laid::Events(dense[k % dense.len()].clone()),
                 };

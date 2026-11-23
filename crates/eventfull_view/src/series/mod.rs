@@ -29,13 +29,15 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{Answered, ChainReader, PieceSources, StoreError};
+use eventfull_store::{Answered, ChainReader, PieceSources, SeriesColumns, StoreError, SummaryRead};
 use eventfull_time::{Clock, Rounding, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesTimeline, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
+use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
+use crate::{Text, TextList, Texts};
 
 pub use cursor::{CursorSample, CursorValue, value_text};
 pub use range::{RangeRule, Widening};
@@ -46,7 +48,7 @@ pub use scale::{
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
-/// A scale this close under a power of two samples a point counts as that power: the scale's last bits move with
+/// A scale this close above a power of two samples a point counts as that power: the scale's last bits move with
 /// where the window starts, and must not move a column's width ([column_width]).
 pub const COLUMN_WIDTH_SLACK: f64 = 1e-9;
 /// Samples this many points apart or more get a dot each.
@@ -256,7 +258,8 @@ impl SeriesTrack {
     /// The samples from the last at or before tick `lo` to the first after tick `hi`, over every stretch between: what
     /// a lane of that window reads, for the store's explain of it ([SeriesReads::explain](eventfull_store::SeriesReads::explain)).
     pub fn samples_in(&self, lo: i64, hi: i64) -> Range<u64> {
-        let (v, _) = read::visible(self.timeline.stretches(), self.timeline.period(), lo, hi, usize::MAX);
+        let mut v = Vec::new();
+        read::visible(self.timeline.stretches(), self.timeline.period(), (lo, hi), usize::MAX, &mut v);
         match (v.first(), v.last()) {
             (Some(a), Some(b)) => a.range.start..b.range.end,
             _ => 0..0,
@@ -288,8 +291,17 @@ fn stretch_extent<P: PieceSources>(
     (levels, top): (&[(u8, u64)], usize),
 ) -> Result<(f64, f64), StoreError> {
     let parts = parts_of(element);
-    let mut pieces = read::Pieces::new(parts);
-    read::pieces(chain, track, (levels, top), part, &(s.first_item..s.end_item), &mut pieces)?;
+    let mut pieces = read::Pieces::default();
+    pieces.reset(parts);
+    read::pieces(
+        chain,
+        track,
+        (levels, top),
+        part,
+        &(s.first_item..s.end_item),
+        (&mut pieces, &mut SummaryRead::default()),
+    )?;
+    pieces.sort();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |a: f64, b: f64| {
         if a <= b {
@@ -297,38 +309,32 @@ fn stretch_extent<P: PieceSources>(
             hi = hi.max(b);
         }
     };
+    let mut raw = read::RawBufs::default();
+    let k = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
-            read::Piece::Column(_, stats) => stats.into_iter().for_each(|(a, b, _)| take(a, b)),
-            read::Piece::Node(n) => {
-                read::node_values(&n, parts).for_each(|(a, b, _)| take(a, b));
-            }
-            read::Piece::Raw(r) => {
-                let k = s.grid.scale.to_f64();
-                for (_, values) in read::samples(chain, track, element, r)? {
-                    for v in values {
-                        if v.is_finite() {
-                            take(v * k, v * k);
-                        }
-                    }
+            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => stats.iter().for_each(|(a, b, _)| take(*a, *b)),
+            read::Piece::Raw(r) => read::visit_raw(chain, (track, element), r, &mut raw, &mut |_, values| {
+                for v in values.iter().filter(|v| v.is_finite()) {
+                    take(v * k, v * k);
                 }
-            }
+            })?,
         }
     }
     Ok((lo, hi))
 }
 
-/// The name of value `i` of `channels` values, `parts` per channel: `[i]`, or `I`, `Q` of a complex channel, `[c] I`
-/// where there are more.
-fn lane_name(i: usize, (channels, parts): (usize, usize)) -> String {
+/// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: `[i]`, or `I`, `Q` of a
+/// complex channel, `[c] I` where there are more.
+fn lane_name(texts: &mut Texts, i: usize, (channels, parts): (usize, usize)) -> Text {
     if parts != 2 {
-        return format!("[{i}]");
+        return texts.push_fmt(format_args!("[{i}]"));
     }
     let part = if i.is_multiple_of(2) { "I" } else { "Q" };
     if channels > 2 {
-        format!("[{}] {part}", i / 2)
+        texts.push_fmt(format_args!("[{}] {part}", i / 2))
     } else {
-        part.to_owned()
+        texts.push(part)
     }
 }
 
@@ -372,12 +378,12 @@ pub struct SeriesLaneInput<'a> {
 }
 
 /// A value tick on a lane's axis.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ValueTick {
     /// Its point across.
     pub across: f64,
-    /// Its text, exact: the upper bound carries the unit.
-    pub text: String,
+    /// Its text, exact: the upper bound carries the unit. In the lane's texts ([SeriesLane::text]).
+    pub text: Text,
 }
 
 /// A lane across the lane.
@@ -389,10 +395,11 @@ pub struct Lane {
     pub across1: f64,
     /// The channels drawn in it.
     pub channels: Range<usize>,
-    /// Its name, in lanes: `[0]`.
-    pub name: Option<String>,
-    /// Its value ticks, for the range at the lane's start; none on a lane under [LANE_TICKS_MIN_PX] ([LANE_TICKS_MIN_V_PX] in a vertical lane).
-    pub ticks: Vec<ValueTick>,
+    /// Its name, in lanes: `[0]`. In the lane's texts ([SeriesLane::text]).
+    pub name: Option<Text>,
+    /// Its value ticks in [SeriesLane::ticks] ([SeriesLane::ticks_of]), for the range at the lane's start; none on a
+    /// lane under [LANE_TICKS_MIN_PX] ([LANE_TICKS_MIN_V_PX] in a vertical lane).
+    pub ticks: Range<usize>,
 }
 
 /// One column a point wide of an envelope, in the unit.
@@ -421,8 +428,8 @@ pub struct Envelope {
     pub lane: usize,
     /// Where its values fall across.
     pub map: ValueMap,
-    /// The columns, in along order.
-    pub columns: Vec<Column>,
+    /// Its columns in [SeriesLane::columns] ([SeriesLane::columns_of]), in along order.
+    pub columns: Range<usize>,
 }
 
 /// A sample on a line.
@@ -447,8 +454,9 @@ pub struct Trace {
     pub lane: usize,
     /// Where its values fall across.
     pub map: ValueMap,
-    /// The samples, from the last at or before the window to the first after it.
-    pub points: Vec<TracePoint>,
+    /// Its samples in [SeriesLane::points] ([SeriesLane::points_of]), from the last at or before the window to the
+    /// first after it.
+    pub points: Range<usize>,
 }
 
 /// What a mark at a lane's edge stands for.
@@ -465,6 +473,15 @@ pub enum Off {
 impl Off {
     /// Every kind, in index order.
     pub const ALL: [Self; 3] = [Self::Above, Self::Below, Self::NotANumber];
+
+    /// The word for it: "over", "under", "NaN".
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Above => "over",
+            Self::Below => "under",
+            Self::NotANumber => "NaN",
+        }
+    }
 }
 
 /// Samples a lane cannot draw, marked at its edge instead: [Off::Above] at the edge of its highest values, the others
@@ -485,24 +502,22 @@ pub struct EdgeMark {
     pub count: Option<u64>,
     /// The lane's edge it is drawn at, across; a painter draws it inward from there.
     pub across: f64,
-    /// Its texts, longest first, for a painter to draw the longest that fits: "3 NaN", "3"; "NaN" without a count.
-    pub texts: Vec<String>,
+    /// Its texts, longest first, for a painter to draw the longest that fits: "3 NaN", "3"; "NaN" without a count. In
+    /// the lane's texts ([SeriesLane::list]).
+    pub texts: TextList,
 }
 
-/// An edge mark's texts for `count` samples of kind `off`, longest first.
-pub fn edge_texts(off: Off, count: Option<u64>) -> Vec<String> {
-    let word = match off {
-        Off::Above => "over",
-        Off::Below => "under",
-        Off::NotANumber => "NaN",
-    };
+/// Writes an edge mark's texts for `count` samples of kind `off` into `texts`, longest first.
+fn edge_texts(texts: &mut Texts, off: Off, count: Option<u64>) -> TextList {
+    let start = texts.list_start();
     match count {
         Some(n) => {
-            let g = crate::digits::group_digits(n);
-            vec![format!("{g} {word}"), g]
+            texts.list_fmt(format_args!("{} {}", Grouped(n), off.word()));
+            texts.list_fmt(format_args!("{}", Grouped(n)));
         }
-        None => vec![word.to_owned()],
+        None => texts.list_str(off.word()),
     }
+    texts.list_since(start)
 }
 
 /// A mark across the lane at one point along it: where a growing track's range widened, at its first sample past the
@@ -511,8 +526,9 @@ pub fn edge_texts(off: Off, count: Option<u64>) -> Vec<String> {
 pub struct RangeMark {
     /// Along the axis.
     pub along: f64,
-    /// Its texts, longest first, for a painter to draw the longest that fits: "range ±1 V → ±3 V", "→ ±3 V".
-    pub texts: Vec<String>,
+    /// Its texts, longest first, for a painter to draw the longest that fits: "range ±1 V → ±3 V", "→ ±3 V". In the
+    /// lane's texts ([SeriesLane::list]).
+    pub texts: TextList,
 }
 
 /// A restart: no samples between its last sample before and its first after, along the axis.
@@ -570,16 +586,26 @@ impl ValueAxisState {
 }
 
 /// A series lane laid out.
+///
+/// Laid out again into the same value ([layout_into]), its lists are cleared and refilled: a frame over summary blocks
+/// and chunks the store keeps allocates nothing. Envelopes, traces and lanes name their columns, points and ticks by
+/// ranges into the lane's own lists, and every text is in [Self::texts].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SeriesLane {
     /// The lanes across the lane.
     pub lanes: Vec<Lane>,
+    /// The lanes' value ticks ([Lane::ticks]).
+    pub ticks: Vec<ValueTick>,
     /// Where a run kept in memory dropped the track's samples, drawn as dropped, never as no data.
     pub dropped: Option<DroppedMark>,
     /// Envelopes, zoomed out.
     pub envelopes: Vec<Envelope>,
+    /// The envelopes' columns ([Envelope::columns]).
+    pub columns: Vec<Column>,
     /// Lines through samples, zoomed in.
     pub traces: Vec<Trace>,
+    /// The traces' samples ([Trace::points]).
+    pub points: Vec<TracePoint>,
     /// Whether each sample of a trace gets a dot.
     pub dots: bool,
     /// Samples drawn as marks at a lane's edge: NaN and infinities, never folded into an envelope or a line, and
@@ -597,6 +623,8 @@ pub struct SeriesLane {
     pub cursor: Option<CursorValue>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
+    /// Every text of the lane: names, ticks, marks and the cursor's value.
+    pub texts: Texts,
     /// Samples per point of true time.
     pub samples_per_px: f64,
     /// The summary level read; None when samples were read.
@@ -611,6 +639,184 @@ pub struct SeriesLane {
     pub answered: Option<Answered>,
     /// Where along the axis the lane stopped at a bound: nothing past it is drawn.
     pub truncated_at: Option<f64>,
+    /// The layout's own buffers, kept for the next frame.
+    scratch: Scratch,
+}
+
+impl SeriesLane {
+    /// How long along a column of the envelopes is, in points: 1 to 2; 0 for lines through samples.
+    pub fn column_pt(&self) -> f64 {
+        if self.column_samples == 0 || self.samples_per_px <= 0.0 {
+            return 0.0;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "a power of two samples")]
+        let samples = self.column_samples as f64;
+        samples / self.samples_per_px
+    }
+
+    /// The columns of envelope `e`.
+    pub fn columns_of(&self, e: &Envelope) -> &[Column] {
+        self.columns.get(e.columns.clone()).unwrap_or_default()
+    }
+
+    /// The samples of trace `t`.
+    pub fn points_of(&self, t: &Trace) -> &[TracePoint] {
+        self.points.get(t.points.clone()).unwrap_or_default()
+    }
+
+    /// The value ticks of lane `l`.
+    pub fn ticks_of(&self, l: &Lane) -> &[ValueTick] {
+        self.ticks.get(l.ticks.clone()).unwrap_or_default()
+    }
+
+    /// Text `t` of the lane.
+    pub fn text(&self, t: Text) -> &str {
+        self.texts.get(t)
+    }
+
+    /// The name of lane `l`, in lanes.
+    pub fn name(&self, l: &Lane) -> Option<&str> {
+        l.name.map(|t| self.texts.get(t))
+    }
+
+    /// The texts of list `l` of the lane, longest first.
+    pub fn list(&self, l: TextList) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.texts.list(l)
+    }
+
+    /// Adds the channels folded for one stretch ([Scratch::chans]) whose values are worth `scale`: their edge marks,
+    /// then their columns as envelopes or their points as traces, one per run, in a lane each when the lane has more.
+    fn add_chans(&mut self, scale: ww_tape::Magnitude, envelope: bool, len: f64) {
+        let Self {
+            lanes,
+            marks,
+            texts,
+            seen,
+            columns,
+            envelopes,
+            points,
+            traces,
+            scratch,
+            ..
+        } = self;
+        let each = lanes.len() > 1;
+        for (c, chan) in scratch.chans.iter().enumerate() {
+            let lane = if each { c } else { 0 };
+            let (hi, lo) = scratch.edges.get(lane).copied().unwrap_or_default();
+            for r in chan.marks.iter().filter(|r| r.along1 >= 0.0 && r.along0 <= len) {
+                marks.push(EdgeMark {
+                    channel: c,
+                    lane,
+                    off: r.off,
+                    along0: r.along0,
+                    along1: r.along1,
+                    count: r.count,
+                    across: if r.off == Off::Above { hi } else { lo },
+                    texts: edge_texts(texts, r.off, r.count),
+                });
+            }
+            let Some(map) = scratch.maps.get(lane).copied() else { continue };
+            if envelope {
+                for col in &chan.columns {
+                    seen.add(scale, col.min, col.max);
+                }
+                for run in chan.runs(chan.columns.len()) {
+                    let from = columns.len();
+                    columns.extend_from_slice(chan.columns.get(run).unwrap_or_default());
+                    envelopes.push(Envelope { channel: c, lane, map, columns: from..columns.len() });
+                }
+            } else {
+                for p in chan.points.iter().filter(|p| (0.0..=len).contains(&p.along)) {
+                    seen.add(scale, p.value, p.value);
+                }
+                for run in chan.runs(chan.points.len()) {
+                    let from = points.len();
+                    points.extend_from_slice(chan.points.get(run).unwrap_or_default());
+                    traces.push(Trace { channel: c, lane, map, points: from..points.len() });
+                }
+            }
+        }
+    }
+
+    /// Empties every list and text, keeping their room and the layout's buffers.
+    fn clear(&mut self) {
+        let Self {
+            lanes,
+            ticks,
+            dropped,
+            envelopes,
+            columns,
+            traces,
+            points,
+            dots,
+            marks,
+            widenings,
+            rescales,
+            axis,
+            seen,
+            cursor,
+            cuts,
+            texts,
+            samples_per_px,
+            level,
+            nodes_read,
+            samples_read,
+            column_samples,
+            answered,
+            truncated_at,
+            scratch: _,
+        } = self;
+        lanes.clear();
+        ticks.clear();
+        envelopes.clear();
+        columns.clear();
+        traces.clear();
+        points.clear();
+        marks.clear();
+        widenings.clear();
+        rescales.clear();
+        cuts.clear();
+        seen.clear();
+        texts.clear();
+        (*dropped, *dots, *axis, *cursor, *samples_per_px, *level) = (None, false, None, None, 0.0, None);
+        (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
+    }
+}
+
+/// A layout's buffers, kept by the lane from frame to frame: none of it is a result, so a copy starts empty and any
+/// two are equal.
+#[derive(Default)]
+struct Scratch {
+    visible: Vec<read::Visible>,
+    maps: Vec<ValueMap>,
+    /// Each lane's edge of its highest values and of its lowest, across.
+    edges: Vec<(f64, f64)>,
+    pieces: read::Pieces,
+    chans: Vec<read::Chan>,
+    block: Vec<read::Acc>,
+    raw: read::RawBufs,
+    columns: SeriesColumns,
+    summary: SummaryRead,
+    /// The samples at the cursor.
+    values: Vec<f64>,
+}
+
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Scratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scratch")
+    }
 }
 
 /// Points along `axis` at `s` seconds, outside the axis on its scale: a sample before or after the window still
@@ -626,43 +832,43 @@ fn along_ext(axis: &TimeAxis, s: f64) -> f64 {
 }
 
 /// The lanes of a lane `across_px` thick for `channels` values of `parts` parts each channel, one per value or one
-/// for all.
-fn lanes(across_px: f64, (channels, parts): (usize, usize), each: bool) -> Vec<Lane> {
+/// for all, into `out`, their names into `texts`.
+fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, parts): (usize, usize), each: bool) {
     let n = if each { channels.max(1) } else { 1 };
     #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
     let nf = n as f64;
     let h = ((across_px - LANE_GAP_PX * (nf - 1.0)) / nf).max(1.0);
-    (0..n)
-        .map(|i| {
-            #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
-            let a = i as f64 * (h + LANE_GAP_PX);
-            Lane {
-                across0: a,
-                across1: a + h,
-                channels: if each { i..i + 1 } else { 0..channels },
-                name: each.then(|| lane_name(i, (channels, parts))),
-                ticks: Vec::new(),
-            }
-        })
-        .collect()
+    for i in 0..n {
+        #[expect(clippy::cast_precision_loss, reason = "a few lanes")]
+        let a = i as f64 * (h + LANE_GAP_PX);
+        out.push(Lane {
+            across0: a,
+            across1: a + h,
+            channels: if each { i..i + 1 } else { 0..channels },
+            name: each.then(|| lane_name(texts, i, (channels, parts))),
+            ticks: 0..0,
+        });
+    }
 }
 
-/// The value ticks of `map`: on a linear axis its upper bound with `unit`, zero inside it, its lower bound; on a log
-/// axis [log_ticks], labels `gap_px` apart at least.
-fn ticks(map: &ValueMap, unit: &str, gap_px: f64) -> Vec<ValueTick> {
+/// The value ticks of `map` into `out`, their texts into `texts`: on a linear axis its upper bound with `unit`, zero
+/// inside it, its lower bound; on a log axis [log_ticks], labels `gap_px` apart at least.
+fn ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, unit: &str, gap_px: f64) {
     if let Some(floor) = map.axis().log_floor {
-        return log_ticks(map, (floor, gap_px), unit);
+        return log_ticks(out, texts, map, (floor, gap_px), unit);
     }
     let r = map.range();
-    let mut out = vec![ValueTick {
+    out.push(ValueTick {
         across: map.across(r.hi.value()),
-        text: scale::with_unit(r.hi.text(), unit),
-    }];
+        text: texts.push_fmt(format_args!("{}{}", r.hi.shown(), scale::Unit(unit))),
+    });
     if r.lo.value() < 0.0 && r.hi.value() > 0.0 {
-        out.push(ValueTick { across: map.across(0.0), text: "0".into() });
+        out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
     }
-    out.push(ValueTick { across: map.across(r.lo.value()), text: r.lo.text() });
-    out
+    out.push(ValueTick {
+        across: map.across(r.lo.value()),
+        text: texts.push_fmt(format_args!("{}", r.lo.shown())),
+    });
 }
 
 /// Room between labelled decades of a log axis, in points: decades closer than this are ticked, every few labelled.
@@ -670,20 +876,19 @@ pub const LOG_LABEL_GAP_PX: f64 = 18.0;
 /// ... in a vertical lane, where the labels lie side by side across the lane.
 pub const LOG_LABEL_GAP_V_PX: f64 = 48.0;
 
-/// The ticks of a log axis with its floor at `10^floor`: zero where the range holds it, and each decade of either sign
-/// from the floor out to the bounds, its text with a prefixed `unit` ("10 mA"). Where decades lie closer than
-/// `gap_px` ([LOG_LABEL_GAP_PX]), every second, fifth or tenth is labelled, counted from the floor; the others are ticks
-/// without text.
-fn log_ticks(map: &ValueMap, (floor, gap_px): (i32, f64), unit: &str) -> Vec<ValueTick> {
+/// The ticks of a log axis with its floor at `10^floor` into `out`: zero where the range holds it, and each decade of
+/// either sign from the floor out to the bounds, its text with a prefixed `unit` ("10 mA"). Where decades lie closer
+/// than `gap_px` ([LOG_LABEL_GAP_PX]), every second, fifth or tenth is labelled, counted from the floor; the others are
+/// ticks without text.
+fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor, gap_px): (i32, f64), unit: &str) {
     let (lo, hi) = map.bounds();
     let decade =
         (map.across(Round { mantissa: 1, exp10: floor + 1 }.value()) - map.across(Round { mantissa: 1, exp10: floor }.value())).abs();
     let every = [1, 2, 5, 10].into_iter().find(|k| f64::from(*k) * decade >= gap_px).unwrap_or(10);
     let inside = |v: f64| v >= lo - lo.abs() * ROUND_SLACK && v <= hi + hi.abs() * ROUND_SLACK;
     let top = map.range().lo.exp10.max(map.range().hi.exp10);
-    let mut out = Vec::new();
     if inside(0.0) {
-        out.push(ValueTick { across: map.across(0.0), text: "0".into() });
+        out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
     }
     for e in floor..=top {
         let labelled = (e - floor) % every == 0;
@@ -691,17 +896,16 @@ fn log_ticks(map: &ValueMap, (floor, gap_px): (i32, f64), unit: &str) -> Vec<Val
             let r = Round { mantissa: sign, exp10: e };
             let v = r.value();
             if inside(v) {
-                let t = decade_text(e, unit);
+                let t = scale::decade_shown(e, unit);
                 let text = match (labelled, sign) {
-                    (false, _) => String::new(),
-                    (true, 1) => t,
-                    (true, _) => format!("{}{t}", crate::ruler::MINUS),
+                    (false, _) => Text::EMPTY,
+                    (true, 1) => texts.push_fmt(format_args!("{t}")),
+                    (true, _) => texts.push_fmt(format_args!("{}{t}", crate::ruler::MINUS)),
                 };
                 out.push(ValueTick { across: map.across(v), text });
             }
         }
     }
-    out
 }
 
 /// A bound from the lane's length: `per_px` of a thing per point.
@@ -711,11 +915,17 @@ fn budget(len_px: f64, per_px: f64) -> usize {
     n
 }
 
-/// A mark where `track`'s axis spaced by `scale` widened, at each widening inside the lane's length `len`.
-fn widenings(track: &SeriesTrack, scale: ValueScale, along: &impl Fn(i64) -> f64, len: f64, unit: &str) -> Vec<RangeMark> {
+/// A mark where `track`'s axis spaced by `scale` widened, at each widening inside the lane's length `len`, into
+/// `out`, their texts into `texts`.
+fn widenings(
+    (out, texts): (&mut Vec<RangeMark>, &mut Texts),
+    track: &SeriesTrack,
+    scale: ValueScale,
+    (along, len): (&impl Fn(i64) -> f64, f64),
+    unit: &str,
+) {
     let stretches = track.timeline.stretches();
     let period = track.timeline.period();
-    let mut out = Vec::new();
     for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
         let Some(s) = stretches.iter().find(|s| (s.first_item..s.end_item).contains(&w.index)) else {
             continue;
@@ -724,36 +934,47 @@ fn widenings(track: &SeriesTrack, scale: ValueScale, along: &impl Fn(i64) -> f64
             continue;
         };
         if (0.0..=len).contains(&a) {
-            let to = w.to.text(unit);
-            out.push(RangeMark {
-                along: a,
-                texts: vec![format!("range {} \u{2192} {to}", w.from.text(unit)), format!("\u{2192} {to}")],
-            });
+            let to = w.to.shown(unit);
+            let start = texts.list_start();
+            texts.list_fmt(format_args!("range {} \u{2192} {to}", w.from.shown(unit)));
+            texts.list_fmt(format_args!("\u{2192} {to}"));
+            out.push(RangeMark { along: a, texts: texts.list_since(start) });
         }
     }
-    out
 }
 
-/// Lays out the lane of `track` from `chain` over `input.axis`.
+/// Lays out the lane of `track` from `chain` over `input.axis`: [layout_into] a new lane.
 pub fn layout<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
     input: &SeriesLaneInput<'_>,
 ) -> Result<SeriesLane, SeriesLaneError> {
+    let mut out = SeriesLane::default();
+    layout_into(chain, track, input, &mut out)?;
+    Ok(out)
+}
+
+/// Lays out the lane of `track` from `chain` over `input.axis` into `out`, refilling its lists and texts in place.
+///
+/// A frame over summary blocks and chunks the store keeps allocates nothing once the lists have grown.
+pub fn layout_into<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: &SeriesTrack,
+    input: &SeriesLaneInput<'_>,
+    out: &mut SeriesLane,
+) -> Result<(), SeriesLaneError> {
+    out.clear();
     let axis = input.axis;
     let aff = axis.anchor().same_clock(input.clock).ok_or(SeriesLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let each = track.lane_each(input.channels);
-    let mut out = SeriesLane {
-        lanes: lanes(input.across_px, (track.channels, track.parts), each),
-        dropped: crate::dropped::mark(chain.dropped(track.track), axis, &aff),
-        ..SeriesLane::default()
-    };
+    lanes(&mut out.lanes, &mut out.texts, input.across_px, (track.channels, track.parts), each);
+    out.dropped = crate::dropped::mark(chain.dropped(track.track), axis, &aff);
     let (Some(lo), Some(hi)) = (
         anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
         anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
     ) else {
-        return Ok(out);
+        return Ok(());
     };
     let period = track.timeline.period();
     let (p_num, p_den) = period.parts();
@@ -762,24 +983,27 @@ pub fn layout<P: PieceSources>(
     out.samples_per_px = axis.s_per_px() / sample_s;
     let along = |t: i64| along_ext(axis, aff.x(Tick(t)));
     let stretches = track.timeline.stretches();
-    let (visible, cut_at) = read::visible(stretches, period, lo.0, hi.0, budget(axis.len_px(), STRETCHES_PER_PX_MAX));
+    let len = axis.len_px();
+    let scratch = &mut out.scratch;
+    let cut_at = read::visible(stretches, period, (lo.0, hi.0), budget(len, STRETCHES_PER_PX_MAX), &mut scratch.visible);
     let value_axis = input.value.axis(track);
     out.axis = Some(value_axis);
-    let maps: Vec<ValueMap> = out
-        .lanes
-        .iter()
-        .map(|l| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation))
-        .collect();
+    scratch.maps.clear();
+    let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
+    scratch.maps.extend(out.lanes.iter().map(map_of));
     let (ticks_min, log_gap) = match input.orientation {
         Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
         Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
     };
-    for (l, map) in out.lanes.iter_mut().zip(&maps) {
+    for (l, map) in out.lanes.iter_mut().zip(&scratch.maps) {
         if l.across1 - l.across0 >= ticks_min {
-            l.ticks = ticks(map, input.unit, log_gap);
+            let from = out.ticks.len();
+            ticks(&mut out.ticks, &mut out.texts, map, input.unit, log_gap);
+            l.ticks = from..out.ticks.len();
         }
     }
-    let edges = lane_edges(&out.lanes, &maps);
+    scratch.edges.clear();
+    scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     out.dots = !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
@@ -790,77 +1014,64 @@ pub fn layout<P: PieceSources>(
         out.answered = Some(Answered::Samples);
     }
     let mut reads = Reads {
-        nodes_left: budget(axis.len_px(), NODES_PER_PX_MAX),
-        raw_left: budget(axis.len_px(), RAW_SAMPLES_PER_PX_MAX),
+        nodes_left: budget(len, NODES_PER_PX_MAX),
+        raw_left: budget(len, RAW_SAMPLES_PER_PX_MAX),
         stop: cut_at.map(along),
         ..Reads::default()
     };
-    let lane_of = |c: usize| if each { c } else { 0 };
-    for v in &visible {
+    for k in 0..out.scratch.visible.len() {
+        let scratch = &mut out.scratch;
+        let Some(v) = scratch.visible.get(k).cloned() else { continue };
         let Some(s) = stretches.get(v.stretch) else { continue };
         let at = |i: u64| read::tick(s, period, i).map(|t| (along(t), t));
+        read::Chan::reset(&mut scratch.chans, track.channels);
         if envelope {
-            let Folded { runs, marks, answered, width } = fold_stretch(
+            let (answered, width) = fold_stretch(
                 chain,
                 track,
                 (s, v.range.clone(), width),
                 (level, value_axis.fit_bounds()),
-                &at,
-                axis.len_px(),
+                (&at, len),
                 &mut reads,
+                scratch,
             )?;
             // the first stretch's: what the store answered and the grid it drew, never a guess from the width asked
             if out.answered.is_none() {
                 out.answered = Some(answered);
                 out.column_samples = width;
             }
-            out.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
-            for (c, runs) in runs.into_iter().enumerate() {
-                let Some(map) = maps.get(lane_of(c)).copied() else { continue };
-                let lane = lane_of(c);
-                for col in runs.iter().flatten() {
-                    out.seen.add(s.grid.scale, col.min, col.max);
-                }
-                out.envelopes.extend(
-                    runs.into_iter()
-                        .filter(|r| !r.is_empty())
-                        .map(|columns| Envelope { channel: c, lane, map, columns }),
-                );
-            }
         } else {
             let r = reads.clip_raw(v.range.clone(), &at);
-            let runs = read::samples(chain, track.track, track.element, r)?;
-            reads.took_raw(runs.iter().map(|(_, v)| v.len() / track.channels.max(1)).sum());
-            let (traces, marks) = read::points(&runs, track.channels, (s.grid.scale.to_f64(), value_axis.fit_bounds()), &at, axis.len_px());
-            out.marks.extend(edge_marks(marks, &lane_of, &edges, axis.len_px()));
-            for (c, traces) in traces.into_iter().enumerate() {
-                let Some(map) = maps.get(lane_of(c)).copied() else { continue };
-                let lane = lane_of(c);
-                for p in traces.iter().flatten().filter(|p| (0.0..=axis.len_px()).contains(&p.along)) {
-                    out.seen.add(s.grid.scale, p.value, p.value);
-                }
-                out.traces.extend(traces.into_iter().map(|points| Trace { channel: c, lane, map, points }));
-            }
+            let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), value_axis.fit_bounds()), &at, len);
+            let ch = track.channels.max(1);
+            let mut took = 0;
+            read::visit_raw(chain, (track.track, track.element), r, &mut scratch.raw, &mut |first, values| {
+                took += values.len() / ch;
+                lines.add(first, values);
+            })?;
+            reads.took_raw(took);
         }
+        out.add_chans(s.grid.scale, envelope, len);
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
-    let stop = reads.stop;
-    out.cuts = cuts(&track.timeline, &along, axis.len_px(), visible.first().map(|v| v.stretch));
+    let scratch = &mut out.scratch;
+    let first = scratch.visible.first().map(|v| v.stretch);
+    cuts(&mut out.cuts, &track.timeline, (&along, len), first);
     if input.value.fitted.is_none() {
-        out.widenings = widenings(track, input.value.scale, &along, axis.len_px(), input.unit);
+        widenings((&mut out.widenings, &mut out.texts), track, input.value.scale, (&along, len), input.unit);
     }
-    out.rescales = rescales(&track.timeline, &along, axis.len_px(), input.unit);
-    out.truncated_at = stop;
+    rescales((&mut out.rescales, &mut out.texts), &track.timeline, (&along, len), input.unit);
+    out.truncated_at = reads.stop;
     if let Some(t) = input.cursor {
         let a = along(t.0);
-        if (0.0..=axis.len_px()).contains(&a) {
+        if (0.0..=len).contains(&a) {
             let at = cursor::locate(track, t.0);
-            let texts = cursor::texts(chain, track, at, input.unit)?;
+            let texts = cursor::texts(chain, track, at, input.unit, (&mut out.texts, &mut scratch.values, &mut scratch.raw))?;
             out.cursor = Some(CursorValue { along: a, at: at.0, texts });
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// What a frame may still read and what it read.
@@ -901,93 +1112,58 @@ impl Reads {
     }
 }
 
-/// A stretch folded into columns.
-struct Folded {
-    /// Per channel, its runs of columns.
-    runs: Vec<Vec<Vec<Column>>>,
-    /// Per channel, its samples left out of the columns.
-    marks: Vec<Vec<read::OffRun>>,
-    /// The level that answered: the store's column read's, nodes one by one (group 0) where it fell back to
-    /// summary reads, or samples.
-    answered: Answered,
-    /// Samples a column of the grid drawn holds.
-    width: u64,
+/// A lane's edge of its highest values and of its lowest, across, as `map` places values in it.
+fn lane_edge(l: &Lane, m: &ValueMap) -> (f64, f64) {
+    if m.across_hi() < m.across_lo() {
+        (l.across0, l.across1)
+    } else {
+        (l.across1, l.across0)
+    }
 }
 
-/// The marks of each channel's samples left out, in its lane, those touching a lane `len_px` long.
-/// `edges` gives each lane's edge of its highest values and of its lowest, across.
-fn edge_marks<'a>(
-    marks: Vec<Vec<read::OffRun>>,
-    lane_of: &'a dyn Fn(usize) -> usize,
-    edges: &'a [(f64, f64)],
-    len_px: f64,
-) -> impl Iterator<Item = EdgeMark> + 'a {
-    marks.into_iter().enumerate().flat_map(move |(channel, runs)| {
-        let lane = lane_of(channel);
-        let (hi, lo) = edges.get(lane).copied().unwrap_or_default();
-        runs.into_iter().filter(move |r| r.along1 >= 0.0 && r.along0 <= len_px).map(move |r| EdgeMark {
-            channel,
-            lane,
-            off: r.off,
-            along0: r.along0,
-            along1: r.along1,
-            count: r.count,
-            across: if r.off == Off::Above { hi } else { lo },
-            texts: edge_texts(r.off, r.count),
-        })
-    })
-}
-
-/// Each lane's edge of its highest values and of its lowest, across, as `maps` place values in it.
-fn lane_edges(lanes: &[Lane], maps: &[ValueMap]) -> Vec<(f64, f64)> {
-    lanes
-        .iter()
-        .zip(maps)
-        .map(|(l, m)| {
-            if m.across_hi() < m.across_lo() {
-                (l.across0, l.across1)
-            } else {
-                (l.across1, l.across0)
-            }
-        })
-        .collect()
-}
-
-/// The samples of an envelope's column at `samples_per_px`: the largest power of two not above it, within
-/// [COLUMN_WIDTH_SLACK], and at least 1. The store's columns take the same, so the two grids are one.
+/// The samples of an envelope's column at `samples_per_px`.
+///
+/// It is the smallest power of two at or above it, within [COLUMN_WIDTH_SLACK], and at least 1, so a column is a
+/// point wide or more and a lane draws at most one per point. The store's columns take the same, so the two grids are
+/// one.
 pub fn column_width(samples_per_px: f64) -> NonZeroU64 {
-    let x = samples_per_px * (1.0 + COLUMN_WIDTH_SLACK);
-    if x.is_nan() || x < 2.0 {
+    let x = samples_per_px * (1.0 - COLUMN_WIDTH_SLACK);
+    if x.is_nan() || x <= 1.0 {
         return NonZeroU64::MIN;
     }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "at least 2, floored, held under 2^62"
+        reason = "above 1, rounded up, held under 2^62"
     )]
-    let n = x.min(4.6e18) as u64;
-    let two = NonZeroU64::MIN.saturating_add(1);
-    two.saturating_pow(n.ilog2())
+    let n = x.min(4.6e18).ceil() as u64;
+    NonZeroU64::new(n.next_power_of_two()).unwrap_or(NonZeroU64::MIN)
 }
+
+/// Where sample `i` of a stretch lies: along the axis, and its tick.
+type At<'a> = &'a dyn Fn(u64) -> Option<(f64, i64)>;
 
 /// Folds samples `range` of stretch `s` into columns of `width` samples per channel on the track's column grid
 /// ([read::Grid]), read whole: from summary level `track.levels[at]` down, or raw where no level is given, within
-/// what `reads` has left. A node falls in the column of its middle sample; values outside `fit` are marked.
+/// what `reads` has left, into the scratch's channels ([read::Chan]). A node falls in the column of its middle
+/// sample; values outside `fit` are marked. Returns the level that answered: the store's column read's, nodes one by
+/// one (group 0) where it fell back to summary reads, or samples; and the samples a column of the grid drawn holds.
 fn fold_stretch<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
     (s, range, width): (&ww_tape::SeriesStretch, Range<u64>, NonZeroU64),
     (level, fit): (Option<usize>, (f64, f64)),
-    at: &dyn Fn(u64) -> Option<(f64, i64)>,
-    len_px: f64,
+    (at, len_px): (At<'_>, f64),
     reads: &mut Reads,
-) -> Result<Folded, StoreError> {
+    scratch: &mut Scratch,
+) -> Result<(Answered, u64), StoreError> {
     let channels = track.channels.max(1);
     let mut grid = read::Grid { width };
     let along = |i: u64| at(i).map(|(a, _)| a);
     let whole = grid.whole(range);
     let range = whole.start..whole.end.min(s.end_item);
-    let mut pieces = read::Pieces::new(track.parts);
+    let Scratch { pieces, chans, block, raw, columns: column_read, summary, .. } = scratch;
+    pieces.reset(track.parts);
     let mut answered = Answered::Samples;
     match level {
         Some(i) => {
@@ -998,7 +1174,7 @@ fn fold_stretch<P: PieceSources>(
             let columns = usize::try_from((r.end - r.start) / width).unwrap_or(usize::MAX).max(1);
             let stretch = s.first_item..s.end_item;
             let n = if let Some((n, width, a)) =
-                read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, &mut pieces)?
+                read::column_pieces(chain, track.track, &track.levels, (r.clone(), columns), &stretch, (pieces, (column_read, summary)))?
             {
                 // the store's grid is drawn as it is: its columns, from sample 0, a power of two wide
                 grid = read::Grid { width };
@@ -1008,56 +1184,57 @@ fn fold_stretch<P: PieceSources>(
                 if let Some(&(level, _)) = track.levels.get(i) {
                     answered = Answered::Nodes { level, group: 0 };
                 }
-                read::pieces(chain, track.track, (&track.levels, i), r, &stretch, &mut pieces)?
+                read::pieces(chain, track.track, (&track.levels, i), r, &stretch, (pieces, summary))?
             };
             reads.took_nodes(n);
         }
         None => pieces.raw_range(range),
     }
-    let mut cols = read::Columns::new(grid, len_px, track.channels, &along, fit);
+    pieces.sort();
+    let mut cols = read::Columns::new(grid, len_px, (chans, block), &along, fit);
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
             read::Piece::Column(r, stats) => {
                 #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
                 let items = (r.end - r.start) as f64;
-                for (c, (mn, mx, sum)) in stats.into_iter().enumerate() {
-                    cols.add((r.start, r.end - 1), c, (mn, mx, sum, items));
+                for (c, (mn, mx, sum)) in stats.iter().enumerate() {
+                    cols.add((r.start, r.end - 1), c, (*mn, *mx, *sum, items));
                 }
             }
-            read::Piece::Node(n) => {
+            read::Piece::Node(n, stats) => {
                 #[expect(clippy::cast_precision_loss, reason = "a sample count, for a mean")]
                 let items = n.items as f64;
-                for (c, (mn, mx, sum)) in read::node_values(&n, track.parts).enumerate() {
+                for (c, (mn, mx, sum)) in stats.iter().enumerate() {
                     if mn <= mx {
-                        cols.add((n.first_item, n.first_item + n.items - 1), c, (mn, mx, sum, items));
+                        cols.add((n.first, n.first + n.items - 1), c, (*mn, *mx, *sum, items));
                     }
                 }
             }
             read::Piece::Raw(r) => {
                 let r = reads.clip_raw(r, at);
-                let runs = read::samples(chain, track.track, track.element, r)?;
-                for (first, values) in &runs {
-                    reads.took_raw(values.len() / channels);
-                    cols.add_samples(*first, values, channels, scale);
-                }
+                let mut took = 0;
+                read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+                    took += values.len() / channels;
+                    cols.add_samples(first, values, channels, scale);
+                })?;
+                reads.took_raw(took);
             }
         }
     }
     cols.end_runs();
-    Ok(Folded {
-        runs: cols.runs,
-        marks: cols.marks,
-        answered,
-        width: grid.width.get(),
-    })
+    Ok((answered, grid.width.get()))
 }
 
-/// A mark where `timeline`'s scale changes inside a lane `len_px` long, at the first sample of the new scale: what one
-/// stored number is worth before and after, with `unit`.
-fn rescales(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, unit: &str) -> Vec<RangeMark> {
+/// Marks where `timeline`'s scale changes inside a lane `len_px` long into `out`, at the first sample of the new
+/// scale: what one stored number is worth before and after, with `unit`; their texts into `texts`.
+fn rescales(
+    (out, texts): (&mut Vec<RangeMark>, &mut Texts),
+    timeline: &SeriesTimeline,
+    (along, len_px): (&dyn Fn(i64) -> f64, f64),
+    unit: &str,
+) {
     let period = timeline.period();
-    let mut out = Vec::new();
     for w in timeline.stretches().windows(2) {
         let [b, a] = w else { continue };
         if a.grid.scale == b.grid.scale {
@@ -1070,25 +1247,20 @@ fn rescales(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, 
             break;
         }
         if at >= 0.0 {
-            let (from, to) = (worth_text(b.grid.scale, unit), worth_text(a.grid.scale, unit));
-            out.push(RangeMark {
-                along: at,
-                texts: vec![
-                    format!("rescaled: {from} \u{2192} {to} a count"),
-                    format!("{from} \u{2192} {to}"),
-                    format!("\u{2192} {to}"),
-                ],
-            });
+            let (from, to) = (scale::worth_shown(b.grid.scale, unit), scale::worth_shown(a.grid.scale, unit));
+            let start = texts.list_start();
+            texts.list_fmt(format_args!("rescaled: {from} \u{2192} {to} a count"));
+            texts.list_fmt(format_args!("{from} \u{2192} {to}"));
+            texts.list_fmt(format_args!("\u{2192} {to}"));
+            out.push(RangeMark { along: at, texts: texts.list_since(start) });
         }
     }
-    out
 }
 
-/// The restarts of `timeline` that touch a lane `len_px` long, looked for from stretch `from` on, or all.
-fn cuts(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, from: Option<usize>) -> Vec<Cut> {
+/// The restarts of `timeline` that touch a lane `len_px` long into `out`, looked for from stretch `from` on, or all.
+fn cuts(out: &mut Vec<Cut>, timeline: &SeriesTimeline, (along, len_px): (&dyn Fn(i64) -> f64, f64), from: Option<usize>) {
     let period = timeline.period();
     let s = timeline.stretches();
-    let mut out = Vec::new();
     for k in from.unwrap_or(1).max(1)..s.len() {
         let (Some(b), Some(a)) = (s.get(k - 1), s.get(k)) else { continue };
         if !timeline.gap_before(k) {
@@ -1105,5 +1277,4 @@ fn cuts(timeline: &SeriesTimeline, along: &dyn Fn(i64) -> f64, len_px: f64, from
             out.push(Cut { along0, along1 });
         }
     }
-    out
 }

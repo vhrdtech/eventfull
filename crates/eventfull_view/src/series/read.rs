@@ -1,12 +1,14 @@
 //! A series lane's reads: the window as sample ranges per stretch, summary nodes and raw samples folded into
 //! columns a point wide, raw samples as points.
+//!
+//! Every list a read or a fold makes is a buffer the lane keeps from frame to frame ([Pieces], [Chan], [RawBufs]):
+//! cleared and refilled, so a frame over blocks and chunks the store keeps allocates nothing.
 
 use std::num::NonZeroU64;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::SummaryNode;
-use eventfull_store::{Answered, ChainReader, ColumnStats, PieceSources, StoreError};
+use eventfull_store::{Answered, ChainReader, ColumnStats, NodeView, PieceSources, SeriesColumns, StoreError, SummaryRead};
 use exact_units::Ratio64;
 use ww_tape::{Element, Sample, SeriesStretch};
 
@@ -42,30 +44,37 @@ pub(super) fn tick(s: &SeriesStretch, period: Ratio64, i: u64) -> Option<i64> {
     s.grid.tick(period, i)
 }
 
-/// The stretches of `stretches` with samples between ticks `lo` and `hi`, each with its samples from the last at or
-/// before `lo` to the first after `hi`, at most `max` of them; and the first tick past them when `max` cut the list.
-pub(super) fn visible(stretches: &[SeriesStretch], period: Ratio64, lo: i64, hi: i64, max: usize) -> (Vec<Visible>, Option<i64>) {
+/// The stretches of `stretches` with samples between ticks `lo` and `hi` into `out`, each with its samples from the
+/// last at or before `lo` to the first after `hi`, at most `max` of them; the first tick past them when `max` cut the
+/// list.
+pub(super) fn visible(
+    stretches: &[SeriesStretch],
+    period: Ratio64,
+    (lo, hi): (i64, i64),
+    max: usize,
+    out: &mut Vec<Visible>,
+) -> Option<i64> {
+    out.clear();
     let last_tick = |s: &SeriesStretch| tick(s, period, last(s)).unwrap_or(i64::MAX);
     let from = stretches.partition_point(|s| last_tick(s) < lo);
-    let mut out = Vec::new();
     for (k, s) in stretches.iter().enumerate().skip(from) {
         let first = tick(s, period, s.first_item).unwrap_or(i64::MAX);
         if first > hi {
             break;
         }
         if out.len() >= max {
-            return (out, Some(first));
+            return Some(first);
         }
         let a = index_at(s, period, lo);
         let b = (index_at(s, period, hi) + 2).min(s.end_item);
         out.push(Visible { stretch: k, range: a..b });
     }
-    (out, None)
+    None
 }
 
 /// One column's statistics per channel while folding.
 #[derive(Debug, Clone, Copy)]
-struct Acc {
+pub(super) struct Acc {
     min: f64,
     max: f64,
     sum: f64,
@@ -74,6 +83,12 @@ struct Acc {
     off: [u64; 3],
     /// Whether nodes past the range were folded in, by [Off] as an index: their samples past it are not counted.
     unsure: [bool; 3],
+}
+
+impl Default for Acc {
+    fn default() -> Self {
+        Self::EMPTY
+    }
 }
 
 impl Acc {
@@ -206,8 +221,52 @@ impl Grid {
     }
 }
 
-/// Folds values into the columns of a [Grid], one run of columns per channel; a column left empty ends a run. A
-/// column is drawn at the middle of its samples along, and only within the lane. Samples past the lane's range are
+/// One channel's fold: its column being folded, and the columns or points made, in runs without a gap; and its samples
+/// left out. Kept by the lane from frame to frame.
+#[derive(Debug, Default)]
+pub(super) struct Chan {
+    acc: Acc,
+    /// Its columns, folding into an envelope.
+    pub columns: Vec<Column>,
+    /// Its points, drawing a line.
+    pub points: Vec<TracePoint>,
+    /// Where each run of columns or points ends, but the last, which ends at the end.
+    ends: Vec<usize>,
+    /// Its samples left out.
+    pub marks: Vec<OffRun>,
+}
+
+impl Chan {
+    /// Ready for a fold of `channels` channels: each cleared, the room kept.
+    pub fn reset(chans: &mut Vec<Self>, channels: usize) {
+        chans.resize_with(channels.max(1), Self::default);
+        chans.truncate(channels.max(1));
+        for c in chans {
+            c.acc = Acc::EMPTY;
+            c.columns.clear();
+            c.points.clear();
+            c.ends.clear();
+            c.marks.clear();
+        }
+    }
+
+    /// Ends the run being made at `len` items: what comes next starts another.
+    fn end_run(&mut self, len: usize) {
+        if self.ends.last().map_or(len > 0, |e| len > *e) {
+            self.ends.push(len);
+        }
+    }
+
+    /// The runs of `len` items: ranges of its columns or points, none empty.
+    pub fn runs(&self, len: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let last = self.ends.last().copied().unwrap_or(0);
+        let tail = (len > last).then_some(last..len);
+        self.ends.iter().scan(0, |from, &end| Some(std::mem::replace(from, end)..end)).chain(tail)
+    }
+}
+
+/// Folds values into the columns of a [Grid], one run of columns per channel ([Chan]); a column left empty ends a run.
+/// A column is drawn at the middle of its samples along, and only within the lane. Samples past the lane's range are
 /// marked too: counted where read one by one.
 pub(super) struct Columns<'a> {
     grid: Grid,
@@ -217,26 +276,23 @@ pub(super) struct Columns<'a> {
     along: &'a dyn Fn(u64) -> Option<f64>,
     /// The column being folded, with its first and last sample.
     at: Option<(u64, u64, u64)>,
-    acc: Vec<Acc>,
-    /// Per channel, its runs of columns.
-    pub runs: Vec<Vec<Vec<Column>>>,
-    /// Per channel, its samples left out.
-    pub marks: Vec<Vec<OffRun>>,
+    /// Per channel, its fold.
+    chans: &'a mut [Chan],
+    /// A block's statistics per channel while folding it.
+    block: &'a mut Vec<Acc>,
 }
 
 impl<'a> Columns<'a> {
-    /// Columns of `grid` for `channels` channels in a lane `len_px` long; `along` places a sample.
-    pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>, range: (f64, f64)) -> Self {
-        Columns {
-            grid,
-            len_px,
-            range,
-            along,
-            at: None,
-            acc: vec![Acc::EMPTY; channels],
-            runs: vec![vec![Vec::new()]; channels],
-            marks: vec![Vec::new(); channels],
-        }
+    /// Columns of `grid` into `chans` ([Chan::reset]), one per channel, in a lane `len_px` long; `along` places a
+    /// sample.
+    pub fn new(
+        grid: Grid,
+        len_px: f64,
+        (chans, block): (&'a mut [Chan], &'a mut Vec<Acc>),
+        along: &'a dyn Fn(u64) -> Option<f64>,
+        range: (f64, f64),
+    ) -> Self {
+        Columns { grid, len_px, range, along, at: None, chans, block }
     }
 
     /// Adds statistics of channel `c` over samples `first` to `last`: their minimum, maximum, sum and count. They
@@ -245,7 +301,7 @@ impl<'a> Columns<'a> {
         let j = self.grid.of(first + (last - first) / 2);
         self.enter(j, (first, last));
         let (lo, hi) = self.range;
-        if let Some(a) = self.acc.get_mut(c) {
+        if let Some(a) = self.chans.get_mut(c).map(|c| &mut c.acc) {
             a.add(stats);
             const { assert!(Off::Above as usize == 0, "the order of Off") };
             const { assert!(Off::Below as usize == 1, "the order of Off") };
@@ -274,21 +330,22 @@ impl<'a> Columns<'a> {
     pub fn add_samples(&mut self, first: u64, block: &[f64], channels: usize, scale: f64) {
         let ch = channels.max(1);
         let m = block.len() / ch;
-        let mut acc = vec![Acc::EMPTY; ch];
         let mut i = 0;
         while i < m {
             let index = first + i as u64;
             let j = self.grid.of(index);
             let next = self.grid.start(j + 1);
             let e = usize::try_from(next - first).map_or(m, |e| e.min(m)).max(i + 1);
-            acc.fill(Acc::EMPTY);
+            self.block.clear();
+            self.block.resize(ch, Acc::EMPTY);
             for sample in block.get(i * ch..e * ch).unwrap_or_default().chunks_exact(ch) {
-                for (s, &x) in acc.iter_mut().zip(sample) {
+                for (s, &x) in self.block.iter_mut().zip(sample) {
                     s.sample(x, (scale, self.range));
                 }
             }
             self.enter(j, (index, first + e as u64 - 1));
-            for (s, a) in acc.iter().zip(&mut self.acc) {
+            for (s, c) in self.block.iter().zip(self.chans.iter_mut()) {
+                let a = &mut c.acc;
                 if s.n > 0.0 {
                     a.add((s.min * scale, s.max * scale, s.sum * scale, s.n));
                 }
@@ -304,10 +361,8 @@ impl<'a> Columns<'a> {
     pub fn end_runs(&mut self) {
         self.flush();
         self.at = None;
-        for r in &mut self.runs {
-            if r.last().is_some_and(|l| !l.is_empty()) {
-                r.push(Vec::new());
-            }
+        for c in self.chans.iter_mut() {
+            c.end_run(c.columns.len());
         }
     }
 
@@ -317,112 +372,143 @@ impl<'a> Columns<'a> {
             (Some(a), Some(b)) => Some(f64::midpoint(a, b)).filter(|x| *x >= 0.0 && *x <= self.len_px),
             _ => None,
         };
-        for ((a, runs), marks) in self.acc.iter_mut().zip(&mut self.runs).zip(&mut self.marks) {
+        for c in self.chans.iter_mut() {
+            let a = c.acc;
             if let Some(along) = place {
-                if a.n > 0.0
-                    && let Some(r) = runs.last_mut()
-                {
-                    r.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
-                } else if runs.last().is_some_and(|r| !r.is_empty()) {
+                if a.n > 0.0 {
+                    c.columns.push(Column { along, min: a.min, max: a.max, mean: a.sum / a.n, first, last });
+                } else {
                     // a column of no number breaks the channel's line
-                    runs.push(Vec::new());
+                    c.end_run(c.columns.len());
                 }
                 for off in Off::ALL {
                     match a.marked(off) {
                         Marked::None => {}
-                        Marked::Count(n) => mark(marks, (off, Some(n)), along, j),
-                        Marked::Unsure => mark(marks, (off, None), along, j),
+                        Marked::Count(n) => mark(&mut c.marks, (off, Some(n)), along, j),
+                        Marked::Unsure => mark(&mut c.marks, (off, None), along, j),
                     }
                 }
             }
-            *a = Acc::EMPTY;
+            c.acc = Acc::EMPTY;
         }
     }
 }
 
-/// Raw samples as f64, read from the track by its element: per sample each channel's parts in turn (I, Q).
-pub(super) fn samples<P: PieceSources>(
+/// Typed buffers raw samples are decoded into, one per element, and the samples as f64: kept by the lane.
+#[derive(Debug, Default)]
+pub(super) struct RawBufs {
+    i8: Vec<i8>,
+    i16: Vec<i16>,
+    i32: Vec<i32>,
+    i64: Vec<i64>,
+    u8: Vec<u8>,
+    u16: Vec<u16>,
+    u32: Vec<u32>,
+    u64: Vec<u64>,
+    f32: Vec<f32>,
+    f64: Vec<f64>,
+    values: Vec<f64>,
+}
+
+/// Raw samples `range` as f64, read from the track by its element, handed to `f` part by part in sample order: the
+/// first sample's index, and per sample each channel's parts in turn (I, Q).
+pub(super) fn visit_raw<P: PieceSources>(
     chain: &ChainReader<P>,
-    track: TrackId,
-    element: Element,
+    (track, element): (TrackId, Element),
     range: Range<u64>,
-) -> Result<Vec<(u64, Vec<f64>)>, StoreError> {
+    bufs: &mut RawBufs,
+    f: &mut dyn FnMut(u64, &[f64]),
+) -> Result<(), StoreError> {
     fn read<P: PieceSources, T: Sample>(
         chain: &ChainReader<P>,
-        track: TrackId,
-        range: Range<u64>,
-        f: impl Fn(T) -> f64,
-    ) -> Result<Vec<(u64, Vec<f64>)>, StoreError> {
-        let r = chain.samples::<T>(track, Some(range))?;
-        Ok(r.runs.into_iter().map(|run| (run.first_index, run.values.into_iter().map(&f).collect())).collect())
+        (track, range): (TrackId, Range<u64>),
+        (buf, values): (&mut Vec<T>, &mut Vec<f64>),
+        conv: impl Fn(T) -> f64,
+        f: &mut dyn FnMut(u64, &[f64]),
+    ) -> Result<(), StoreError> {
+        chain.visit_samples(track, Some(range), buf, |first, part, _| {
+            values.clear();
+            values.extend(part.iter().map(|v| conv(*v)));
+            f(first, values);
+        })?;
+        Ok(())
     }
+    let at = (track, range);
+    let v = &mut bufs.values;
     #[expect(clippy::cast_precision_loss, reason = "a 64-bit sample drawn")]
     match element.scalar() {
-        Element::I8 => read(chain, track, range, |v: i8| f64::from(v)),
-        Element::I16 => read(chain, track, range, |v: i16| f64::from(v)),
-        Element::I32 => read(chain, track, range, |v: i32| f64::from(v)),
-        Element::I64 => read(chain, track, range, |v: i64| v as f64),
-        Element::U8 => read(chain, track, range, |v: u8| f64::from(v)),
-        Element::U16 => read(chain, track, range, |v: u16| f64::from(v)),
-        Element::U32 => read(chain, track, range, |v: u32| f64::from(v)),
-        Element::U64 => read(chain, track, range, |v: u64| v as f64),
-        Element::F32 => read(chain, track, range, |v: f32| f64::from(v)),
-        Element::F64 => read(chain, track, range, |v: f64| v),
-        _ => Ok(Vec::new()),
+        Element::I8 => read(chain, at, (&mut bufs.i8, v), f64::from, f),
+        Element::I16 => read(chain, at, (&mut bufs.i16, v), f64::from, f),
+        Element::I32 => read(chain, at, (&mut bufs.i32, v), f64::from, f),
+        Element::I64 => read(chain, at, (&mut bufs.i64, v), |x: i64| x as f64, f),
+        Element::U8 => read(chain, at, (&mut bufs.u8, v), f64::from, f),
+        Element::U16 => read(chain, at, (&mut bufs.u16, v), f64::from, f),
+        Element::U32 => read(chain, at, (&mut bufs.u32, v), f64::from, f),
+        Element::U64 => read(chain, at, (&mut bufs.u64, v), |x: u64| x as f64, f),
+        Element::F32 => read(chain, at, (&mut bufs.f32, v), f64::from, f),
+        Element::F64 => read(chain, at, (&mut bufs.f64, v), |x: f64| x, f),
+        _ => Ok(()),
     }
 }
 
-/// Raw sample runs as points per channel, `scale` making a count a value, `along` placing a sample by its index; a
-/// run that does not follow the one before starts a new trace. A sample that is not a finite number breaks its
-/// channel's trace and is marked instead; one past `range` is marked too. Marks are made only for samples within a
-/// lane `len_px` long.
-pub(super) fn points(
-    runs: &[(u64, Vec<f64>)],
-    channels: usize,
-    (scale, (lo, hi)): (f64, (f64, f64)),
-    along: &dyn Fn(u64) -> Option<(f64, i64)>,
-    len_px: f64,
-) -> (Vec<Vec<Vec<TracePoint>>>, Vec<Vec<OffRun>>) {
-    let mut out: Vec<Vec<Vec<TracePoint>>> = vec![Vec::new(); channels];
-    let mut marks: Vec<Vec<OffRun>> = vec![Vec::new(); channels];
-    let mut next = None;
-    for (first, values) in runs {
-        if next != Some(*first) {
-            for o in &mut out {
-                o.push(Vec::new());
+/// Raw samples as points per channel ([Chan::points]), `scale` making a count a value, `along` placing a sample by its
+/// index; a part that does not follow the one before starts a new trace. A sample that is not a finite number breaks
+/// its channel's trace and is marked instead; one past `range` is marked too. Marks are made only for samples within
+/// a lane `len_px` long.
+pub(super) struct Lines<'a> {
+    pub chans: &'a mut [Chan],
+    pub scale: f64,
+    pub range: (f64, f64),
+    pub along: &'a dyn Fn(u64) -> Option<(f64, i64)>,
+    pub len_px: f64,
+    /// The sample after the last part's.
+    next: Option<u64>,
+}
+
+impl<'a> Lines<'a> {
+    /// Lines into `chans` ([Chan::reset]).
+    pub fn new(
+        chans: &'a mut [Chan],
+        (scale, range): (f64, (f64, f64)),
+        along: &'a dyn Fn(u64) -> Option<(f64, i64)>,
+        len_px: f64,
+    ) -> Self {
+        Self { chans, scale, range, along, len_px, next: None }
+    }
+
+    /// Adds samples from sample `first` on, every channel of each in turn.
+    pub fn add(&mut self, first: u64, values: &[f64]) {
+        if self.next.is_some_and(|n| n != first) {
+            for c in self.chans.iter_mut() {
+                c.end_run(c.points.len());
             }
         }
-        let mut index = *first;
-        for sample in values.chunks_exact(channels.max(1)) {
-            if let Some((a, tick)) = along(index) {
-                let inside = (0.0..=len_px).contains(&a);
-                for ((&v, o), m) in sample.iter().zip(&mut out).zip(&mut marks) {
-                    if !v.is_finite() {
-                        if inside {
-                            mark(m, (off_of(v), Some(1)), a, index);
-                        }
-                        if o.last().is_some_and(|t| !t.is_empty()) {
-                            o.push(Vec::new());
-                        }
-                    } else if let Some(t) = o.last_mut() {
-                        let value = v * scale;
+        let (lo, hi) = self.range;
+        let mut index = first;
+        for sample in values.chunks_exact(self.chans.len()) {
+            if let Some((a, tick)) = (self.along)(index) {
+                let inside = (0.0..=self.len_px).contains(&a);
+                for (&v, c) in sample.iter().zip(self.chans.iter_mut()) {
+                    if v.is_finite() {
+                        let value = v * self.scale;
                         if inside && value > hi {
-                            mark(m, (Off::Above, Some(1)), a, index);
+                            mark(&mut c.marks, (Off::Above, Some(1)), a, index);
                         } else if inside && value < lo {
-                            mark(m, (Off::Below, Some(1)), a, index);
+                            mark(&mut c.marks, (Off::Below, Some(1)), a, index);
                         }
-                        t.push(TracePoint { along: a, value, index, tick });
+                        c.points.push(TracePoint { along: a, value, index, tick });
+                    } else {
+                        if inside {
+                            mark(&mut c.marks, (off_of(v), Some(1)), a, index);
+                        }
+                        c.end_run(c.points.len());
                     }
                 }
             }
             index += 1;
         }
-        next = Some(index);
+        self.next = Some(index);
     }
-    for o in &mut out {
-        o.retain(|t| !t.is_empty());
-    }
-    (out, marks)
 }
 
 /// Index of the last sample of `s`: a stretch of a timeline holds one at least.
@@ -430,36 +516,54 @@ pub(super) fn last(s: &SeriesStretch) -> u64 {
     s.end_item.saturating_sub(1).max(s.first_item)
 }
 
-/// A part of a stretch's samples to fold: a summary node inside the stretch, or samples to read raw.
+/// A part of a stretch's samples to fold: a column of the store's grid or a summary node inside the stretch, each
+/// with per channel its minimum, maximum and sum in the unit, or samples to read raw.
 #[derive(Debug, Clone)]
-#[expect(clippy::large_enum_variant, reason = "made one at a time while folding, never stored")]
-pub(super) enum Piece {
-    /// A column of the store's grid, its samples and per channel their minimum, maximum and sum in the unit.
-    Column(Range<u64>, ColumnFold),
+pub(super) enum Piece<'p> {
+    /// A column of the store's grid: its samples.
+    Column(Range<u64>, &'p [(f64, f64, f64)]),
     /// A node, all its samples in the stretch.
-    Node(SummaryNode),
+    Node(NodeAt, &'p [(f64, f64, f64)]),
     /// Samples no node of the stretch alone covers.
     Raw(Range<u64>),
 }
 
-/// Per channel, a column's minimum, maximum and sum, in the unit.
-pub(super) type ColumnFold = Vec<(f64, f64, f64)>;
+/// Where a summary node lies: its first sample, its samples, and its level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NodeAt {
+    pub first: u64,
+    pub items: u64,
+    pub level: u8,
+}
 
-/// The pieces of a stretch's samples, columns, nodes and raw ranges apart.
-#[derive(Debug)]
+/// The pieces of a stretch's samples, columns, nodes and raw ranges apart, kept by the lane from frame to frame.
+#[derive(Debug, Default)]
 pub(super) struct Pieces {
     /// Parts of a value: 2 for a complex element, else 1.
     parts: usize,
-    /// The store's columns: their samples and per channel the minimum, maximum and sum, in the unit.
-    columns: Vec<(Range<u64>, ColumnFold)>,
-    nodes: Vec<SummaryNode>,
+    /// The store's columns: their samples and their statistics in [Self::stats].
+    columns: Vec<(Range<u64>, Range<usize>)>,
+    /// Nodes: where they lie, and their statistics in [Self::stats].
+    nodes: Vec<(NodeAt, Range<usize>)>,
+    /// Per channel of each column and node, the minimum, maximum and sum in the unit.
+    stats: Vec<(f64, f64, f64)>,
     raw: Vec<Range<u64>>,
+    /// The pieces in sample order: first sample, kind (column, node, raw) and index.
+    order: Vec<(u64, u8, usize)>,
+    /// Parts still to read from a summary level: its index in the levels, and the samples.
+    work: Vec<(usize, Range<u64>)>,
 }
 
 impl Pieces {
-    /// No pieces yet, of a track whose values have `parts` parts.
-    pub fn new(parts: usize) -> Self {
-        Self { parts, columns: Vec::new(), nodes: Vec::new(), raw: Vec::new() }
+    /// No pieces, for a track whose values have `parts` parts; the room kept.
+    pub fn reset(&mut self, parts: usize) {
+        self.parts = parts;
+        self.columns.clear();
+        self.nodes.clear();
+        self.stats.clear();
+        self.raw.clear();
+        self.order.clear();
+        self.work.clear();
     }
 
     /// Adds samples `r` to read raw.
@@ -467,28 +571,37 @@ impl Pieces {
         self.raw.push(r);
     }
 
-    /// The pieces in sample order.
-    pub fn in_order(self) -> impl Iterator<Item = Piece> {
-        let mut all: Vec<(u64, Piece)> = Vec::with_capacity(self.columns.len() + self.nodes.len() + self.raw.len());
-        all.extend(self.columns.into_iter().map(|(r, st)| (r.start, Piece::Column(r, st))));
-        all.extend(self.nodes.into_iter().map(|n| (n.first_item, Piece::Node(n))));
-        all.extend(self.raw.into_iter().map(|r| (r.start, Piece::Raw(r))));
-        all.sort_by_key(|(at, _)| *at);
-        all.into_iter().map(|(_, p)| p)
+    /// Puts the pieces in sample order, for [Self::in_order].
+    pub fn sort(&mut self) {
+        self.order.clear();
+        self.order.extend(self.columns.iter().enumerate().map(|(k, (r, _))| (r.start, 0, k)));
+        self.order.extend(self.nodes.iter().enumerate().map(|(k, (n, _))| (n.first, 1, k)));
+        self.order.extend(self.raw.iter().enumerate().map(|(k, r)| (r.start, 2, k)));
+        self.order.sort_unstable();
+    }
+
+    /// The pieces in sample order, as [Self::sort] left them.
+    pub fn in_order(&self) -> impl Iterator<Item = Piece<'_>> + '_ {
+        let stats = |r: &Range<usize>| self.stats.get(r.clone()).unwrap_or_default();
+        self.order.iter().filter_map(move |&(_, kind, k)| match kind {
+            0 => self.columns.get(k).map(|(r, s)| Piece::Column(r.clone(), stats(s))),
+            1 => self.nodes.get(k).map(|(at, s)| Piece::Node(*at, stats(s))),
+            _ => self.raw.get(k).cloned().map(Piece::Raw),
+        })
     }
 }
 
 /// Whether every statistic of `n`'s first `parts` parts is a finite number: the store leaves NaN out of a node's
 /// minimum and maximum but not its sum, and keeps infinities.
-fn finite(n: &SummaryNode, parts: usize) -> bool {
+fn finite(n: &NodeView<'_>, parts: usize) -> bool {
     node_values(n, parts).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite())
 }
 
 /// The minimum, maximum and sum of each value of node `n`, in the unit: each channel's first `parts` parts in turn
 /// (I, then Q of a complex element).
-pub(super) fn node_values(n: &SummaryNode, parts: usize) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
-    let k = n.node.scale.to_f64();
-    n.node.channels.iter().flat_map(move |c| {
+pub(super) fn node_values<'n>(n: &NodeView<'n>, parts: usize) -> impl Iterator<Item = (f64, f64, f64)> + 'n {
+    let k = n.scale.to_f64();
+    n.channels.iter().flat_map(move |c| {
         c.min
             .iter()
             .zip(&c.max)
@@ -498,21 +611,24 @@ pub(super) fn node_values(n: &SummaryNode, parts: usize) -> impl Iterator<Item =
     })
 }
 
+/// What the store's reads for pieces fill: its column read and its summary read, kept by the lane.
+pub(super) type StoreReads<'a> = (&'a mut SeriesColumns, &'a mut SummaryRead);
+
 /// The pieces of samples `range` of the stretch holding samples `stretch` in about `columns` columns, from the store's
-/// column read ([ChainReader::series_columns]): each column whose nodes lie in the stretch and hold finite statistics
-/// is one piece, whole; any other column, at the stretch's ends or over samples that are not finite numbers, is read
-/// as [pieces] reads it, from the level below the store's. None when no level is coarse enough: the caller reads raw.
-/// Returns the nodes read, the samples of a column of the store's grid and the level that answered
-/// ([SeriesColumns::answered](eventfull_store::SeriesColumns::answered)).
+/// column read ([ChainReader::series_columns_into]): each column whose nodes lie in the stretch and hold finite
+/// statistics is one piece, whole; any other column, at the stretch's ends or over samples that are not finite
+/// numbers, is read as [pieces] reads it, from the level below the store's. None when no level is coarse enough: the
+/// caller reads raw. Returns the nodes read, the samples of a column of the store's grid and the level that answered
+/// ([SeriesColumns::answered]).
 pub(super) fn column_pieces<P: PieceSources>(
     chain: &ChainReader<P>,
     track: TrackId,
     levels: &[(u8, u64)],
     (range, columns): (Range<u64>, usize),
     stretch: &Range<u64>,
-    out: &mut Pieces,
+    (out, (read, summary)): (&mut Pieces, StoreReads<'_>),
 ) -> Result<Option<(usize, NonZeroU64, Answered)>, StoreError> {
-    let read = chain.series_columns(track, range.clone(), columns)?;
+    chain.series_columns_into(track, range.clone(), columns, read)?;
     let (Some(level), Some(width)) = (read.level, NonZeroU64::new(read.width)) else {
         return Ok(None);
     };
@@ -520,22 +636,22 @@ pub(super) fn column_pieces<P: PieceSources>(
         return Ok(None);
     };
     let size = levels.get(at).map_or(1, |(_, n)| (*n).max(1));
-    out.raw.extend(read.uncovered.iter().cloned());
+    out.raw.extend_from_slice(&read.uncovered);
+    let parts = out.parts;
+    let values = |c: &ColumnStats| c.min.into_iter().zip(c.max).zip(c.sum).take(parts).map(|((a, b), sum)| (a, b, sum));
     let mut nodes = 0;
     for (j, span) in read.spans.iter().enumerate() {
         if span.is_empty() {
             continue;
         }
         let inside = span.start >= stretch.start && span.end <= stretch.end;
-        let stats: Vec<&ColumnStats> = (0..read.channels).filter_map(|c| read.get(j, c)).collect();
-        let parts = out.parts;
-        let values = |c: &&ColumnStats| c.min.into_iter().zip(c.max).zip(c.sum).take(parts).map(|((a, b), sum)| (a, b, sum));
-        let finite = stats
-            .iter()
-            .all(|c| c.samples > 0 && values(c).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite()));
+        let stats = || (0..read.channels).filter_map(|c| read.get(j, c));
+        let finite = stats().all(|c| c.samples > 0 && values(c).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite()));
         nodes += usize::try_from((span.end - span.start).div_ceil(size)).unwrap_or(usize::MAX);
-        if inside && finite && stats.len() == read.channels {
-            out.columns.push((span.clone(), stats.iter().flat_map(values).collect()));
+        if inside && finite && stats().count() == read.channels {
+            let from = out.stats.len();
+            out.stats.extend(stats().flat_map(values));
+            out.columns.push((span.clone(), from..out.stats.len()));
             continue;
         }
         let part = span.start.max(range.start).max(stretch.start)..span.end.min(range.end).min(stretch.end);
@@ -543,10 +659,11 @@ pub(super) fn column_pieces<P: PieceSources>(
             continue;
         }
         match at.checked_sub(1) {
-            Some(below) => nodes += pieces(chain, track, (levels, below), part, stretch, out)?,
+            Some(below) => out.work.push((below, part)),
             None => out.raw.push(part),
         }
     }
+    nodes += read_work(chain, track, levels, stretch, (out, summary))?;
     Ok(Some((nodes, width, read.answered())))
 }
 
@@ -560,35 +677,52 @@ pub(super) fn pieces<P: PieceSources>(
     (levels, at): (&[(u8, u64)], usize),
     range: Range<u64>,
     stretch: &Range<u64>,
-    out: &mut Pieces,
+    (out, summary): (&mut Pieces, &mut SummaryRead),
 ) -> Result<usize, StoreError> {
-    let Some((level, _)) = levels.get(at) else {
-        out.raw.push(range);
-        return Ok(0);
-    };
-    let read = chain.series_summaries(track, *level, range.clone())?;
-    let mut nodes = read.nodes.len();
-    out.raw.extend(read.uncovered);
-    for n in read.nodes {
-        let end = n.first_item + n.items;
-        let inside = n.first_item >= stretch.start && end <= stretch.end;
-        if inside && finite(&n, out.parts) {
-            out.nodes.push(n);
+    out.work.push((at, range));
+    read_work(chain, track, levels, stretch, (out, summary))
+}
+
+/// Reads the parts of [Pieces::work] as [pieces] reads them, until none is left. Returns the nodes read.
+fn read_work<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: TrackId,
+    levels: &[(u8, u64)],
+    stretch: &Range<u64>,
+    (out, summary): (&mut Pieces, &mut SummaryRead),
+) -> Result<usize, StoreError> {
+    let mut nodes = 0;
+    while let Some((at, range)) = out.work.pop() {
+        let Some((level, _)) = levels.get(at) else {
+            out.raw.push(range);
             continue;
-        }
-        // a node over NaN or an infinity is read whole from below: its samples are counted one by one
-        let part = if inside {
-            n.first_item..end
-        } else {
-            n.first_item.max(range.start).max(stretch.start)..end.min(range.end).min(stretch.end)
         };
-        if part.is_empty() {
-            continue;
-        }
-        match at.checked_sub(1) {
-            Some(below) => nodes += pieces(chain, track, (levels, below), part, stretch, out)?,
-            None => out.raw.push(part),
-        }
+        let Pieces { parts, nodes: list, stats, raw, work, .. } = out;
+        chain.series_visit_into(track, *level, range.clone(), summary, |n| {
+            nodes += 1;
+            let end = n.first_item + n.items;
+            let inside = n.first_item >= stretch.start && end <= stretch.end;
+            if inside && finite(n, *parts) {
+                let from = stats.len();
+                stats.extend(node_values(n, *parts));
+                list.push((NodeAt { first: n.first_item, items: n.items, level: n.level }, from..stats.len()));
+                return;
+            }
+            // a node over NaN or an infinity is read whole from below: its samples are counted one by one
+            let part = if inside {
+                n.first_item..end
+            } else {
+                n.first_item.max(range.start).max(stretch.start)..end.min(range.end).min(stretch.end)
+            };
+            if part.is_empty() {
+                return;
+            }
+            match at.checked_sub(1) {
+                Some(below) => work.push((below, part)),
+                None => raw.push(part),
+            }
+        })?;
+        out.raw.extend_from_slice(&summary.uncovered);
     }
     Ok(nodes)
 }
@@ -597,7 +731,7 @@ pub(super) fn pieces<P: PieceSources>(
 mod tests {
     use std::num::NonZeroU64;
 
-    use super::{Columns, Grid};
+    use super::{Chan, Columns, Grid};
 
     /// Folding a block column by column gives the columns of folding its samples one by one.
     #[test]
@@ -614,17 +748,27 @@ mod tests {
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
             let along = move |i: u64| Some(a0 + (i - origin) as f64 * step);
             let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
-            let mut whole = Columns::new(grid, 300.0, channels, &along, (-1e9, 1e9));
+            let runs = |chans: &[Chan]| -> Vec<Vec<Vec<super::Column>>> {
+                chans
+                    .iter()
+                    .map(|c| c.runs(c.columns.len()).map(|r| c.columns.get(r).unwrap_or_default().to_vec()).collect())
+                    .collect()
+            };
+            let (mut chans, mut acc) = (Vec::new(), Vec::new());
+            Chan::reset(&mut chans, channels);
+            let mut whole = Columns::new(grid, 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
             whole.add_samples(first, &block, channels, 0.5);
             whole.end_runs();
-            let mut one = Columns::new(grid, 300.0, channels, &along, (-1e9, 1e9));
+            let whole = runs(&chans);
+            Chan::reset(&mut chans, channels);
+            let mut one = Columns::new(grid, 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
             for (i, sample) in (first..).zip(block.chunks_exact(channels)) {
                 for (c, x) in sample.iter().enumerate() {
                     one.add((i, i), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));
                 }
             }
             one.end_runs();
-            assert_eq!(whole.runs, one.runs, "{channels} channels, {m} samples from {first} on {grid:?}");
+            assert_eq!(whole, runs(&chans), "{channels} channels, {m} samples from {first} on {grid:?}");
         }
     }
 

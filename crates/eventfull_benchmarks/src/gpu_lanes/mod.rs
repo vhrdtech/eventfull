@@ -127,7 +127,7 @@ impl Bench {
                     Path::Direct => {
                         let t = Instant::now();
                         let made = match laid {
-                            Laid::Series(lane) => build::series(*body, theme, lane).map(|(i, rest)| (i, Laid::Series(rest))),
+                            Laid::Series(lane) => build::series(*body, theme, lane).map(|(i, rest)| (i, Laid::Series(Box::new(rest)))),
                             Laid::Events(lane) => Ok(build::events(*body, theme, lane)).map(|(i, rest)| (i, Laid::Events(rest))),
                         };
                         instances_s += t.elapsed().as_secs_f64();
@@ -314,7 +314,12 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
         scene::LANE_PX
     );
     println!("adapter: {}", b.gpu.name);
-    let columns: Vec<usize> = b.layouts.series.iter().map(|r| r.envelopes.iter().map(|e| e.columns.len()).sum()).collect();
+    let columns: Vec<usize> = b
+        .layouts
+        .series
+        .iter()
+        .map(|r| r.envelopes.iter().map(|e| e.columns.len()).sum::<usize>())
+        .collect();
     let marks: Vec<usize> = b.layouts.events.iter().map(|r| r.marks.len()).collect();
     println!("series lanes cycle through {columns:?} envelope columns, event lanes through {marks:?} marks");
     for d in &b.layouts.dense {
@@ -322,8 +327,8 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     }
     let calls = b.layouts.series.iter().flat_map(|r| &r.envelopes).map(|e| 3 * e.columns.len()).sum::<usize>();
     let t = Instant::now();
-    for e in b.layouts.series.iter().flat_map(|r| &r.envelopes) {
-        for c in &e.columns {
+    for (r, e) in b.layouts.series.iter().flat_map(|r| r.envelopes.iter().map(move |e| (r, e))) {
+        for c in r.columns_of(e) {
             std::hint::black_box((e.map.across(c.min), e.map.across(c.max), e.map.across(c.mean)));
         }
     }

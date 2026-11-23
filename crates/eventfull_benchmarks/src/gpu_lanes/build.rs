@@ -201,14 +201,17 @@ fn span_rect(body: Rect, along0: f64, along1: f64, across0: f32, across1: f32) -
 }
 
 /// An envelope's band as the painter's whole pixels at one pixel a point: the columns whose middles fall in one pixel
-/// fold into one, a pixel long, across from the pixel their lowest end falls in to the one their highest end does.
-fn band_pixels(body: Rect, e: &Envelope) -> Vec<Column> {
-    let mut folded: Vec<Column> = Vec::with_capacity(e.columns.len());
-    for c in &e.columns {
+/// fold into one, across from the pixel their lowest end falls in to the one their highest end does, and reach along
+/// to the next one's pixel, `column_pt` long at most (a point at least).
+fn band_pixels(body: Rect, (e, columns): (&Envelope, &[eventfull_view::series::Column]), column_pt: f32) -> Vec<Column> {
+    let width = column_pt.max(1.0);
+    let mut folded: Vec<Column> = Vec::with_capacity(columns.len());
+    for c in columns {
         let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
         let mid = f32::midpoint(a, b);
         let (lo, hi) = (a.min(b).min(mid - 0.5), a.max(b).max(mid + 0.5));
-        let p = (body.left() + c.along as f32).floor();
+        // a column wider than a point starts that much before its middle, as the painter's
+        let p = (body.left() + c.along as f32 - (width - 1.0) / 2.0).floor();
         match folded.last_mut() {
             Some(last) if last[0] == p => {
                 last[1] = last[1].min(lo);
@@ -216,6 +219,13 @@ fn band_pixels(body: Rect, e: &Envelope) -> Vec<Column> {
             }
             _ => folded.push([p, lo, hi, 1.0]),
         }
+    }
+    // the painter's stroke in whole pixels, rounded up
+    let widest = (width - 1e-3).ceil().max(1.0);
+    let starts: Vec<f32> = folded.iter().map(|c| c[0]).collect();
+    for (k, c) in folded.iter_mut().enumerate() {
+        let next = starts.get(k + 1).map_or(c[0] + widest, |n| *n);
+        c[3] = (next - c[0]).clamp(1.0, widest);
     }
     folded
 }
@@ -232,7 +242,7 @@ pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(In
     let clip = scissor(body);
     let colour = |c: usize| theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2);
     for l in &lane.lanes {
-        if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
+        if let Some(zero) = lane.ticks_of(l).iter().find(|t| lane.text(t.text) == "0") {
             let (a, b) = (pt(body, 0.0, zero.across as f32), pt(body, f64::from(body.width()), zero.across as f32));
             Out { v: &mut out.before, clip }.segment([a, b], 1.0, theme.colors.grid, Some((DASH_PX, DASH_GAP_PX)));
         }
@@ -240,20 +250,20 @@ pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(In
     let shared = lane.lanes.iter().any(|l| l.channels.len() > 1);
     let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
     for e in &lane.envelopes {
-        let lane = lane.lanes.get(e.lane).map_or((0.0, body.height()), |l| (l.across0 as f32, l.across1 as f32));
+        let across = lane.lanes.get(e.lane).map_or((0.0, body.height()), |l| (l.across0 as f32, l.across1 as f32));
         // the lane's clip as egui scissors it, from the lane's top
-        let lane = ((body.top() + lane.0).round() - body.top(), (body.top() + lane.1).round() - body.top());
+        let across = ((body.top() + across.0).round() - body.top(), (body.top() + across.1).round() - body.top());
         let from = out.columns.len() as u32;
         out.columns
-            .extend(e.columns.iter().map(|c| [c.along as f32, c.min as f32, c.max as f32, c.mean as f32]));
+            .extend(lane.columns_of(e).iter().map(|c| [c.along as f32, c.min as f32, c.max as f32, c.mean as f32]));
         let to = out.columns.len() as u32;
-        out.columns.extend(band_pixels(body, e));
+        out.columns.extend(band_pixels(body, (e, lane.columns_of(e)), lane.column_pt() as f32));
         let c = colour(e.channel);
         let f = [
             body.left(),
             body.top(),
-            lane.0,
-            lane.1,
+            across.0,
+            across.1,
             e.map.bounds().0 as f32,
             e.map.bounds().1 as f32,
             e.map.across_lo() as f32,
@@ -275,12 +285,13 @@ pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(In
         });
     }
     for t in &lane.traces {
+        let points = lane.points_of(t);
         let lane = lane
             .lanes
             .get(t.lane)
             .map_or(body, |l| span_rect(body, 0.0, f64::from(body.width()), l.across0 as f32, l.across1 as f32));
         let mut o = Out { v: &mut out.after, clip: scissor(lane.intersect(body)) };
-        for w in t.points.windows(2) {
+        for w in points.windows(2) {
             if let [p, q] = w {
                 let (a, b) = (pt(body, p.along, t.map.across(p.value) as f32), pt(body, q.along, t.map.across(q.value) as f32));
                 o.segment([a, b], LINE_PX, colour(t.channel), None);
@@ -290,8 +301,12 @@ pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(In
     let mut rest = lane.clone();
     rest.envelopes.clear();
     rest.traces.clear();
+    // the zero ticks dropped, each lane's ticks named again in the shorter list
+    rest.ticks.clear();
     for l in &mut rest.lanes {
-        l.ticks.retain(|t| t.text != "0");
+        let from = rest.ticks.len();
+        rest.ticks.extend(lane.ticks_of(l).iter().filter(|t| lane.text(t.text) != "0").copied());
+        l.ticks = from..rest.ticks.len();
     }
     Ok((out, rest))
 }

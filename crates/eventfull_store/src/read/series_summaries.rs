@@ -63,6 +63,8 @@ pub struct SummaryRead {
     /// Chunks under the nodes that no read checked yet: what the nodes say of them is the writer's, not yet found
     /// in their bytes ([ChunkChecks::Overview](crate::read::ChunkChecks::Overview)).
     pub unread: u32,
+    /// The read's own buffers, kept for a read into the same value again.
+    pub(super) scratch: NodeScratch,
 }
 
 /// Bytes of decoded series summary blocks a reader keeps: about 170 000 node-channels, the top levels of a long
@@ -258,13 +260,52 @@ impl Prefetch {
     }
 }
 
-/// What a visit of stored series nodes found besides the nodes: the ranges no node covers and the damage met.
+/// What a visit of stored series nodes found besides the nodes, the ranges no node covers ([NodeScratch::uncovered])
+/// and the blocks skipped: the blocks read and where a prefix read stopped.
 #[derive(Debug, Default)]
 pub(super) struct SeriesVisit {
-    pub uncovered: Vec<Range<u64>>,
     pub blocks: usize,
-    pub skipped: Vec<Damage>,
     pub stopped: Option<Damage>,
+}
+
+/// The buffers of a visit of stored series nodes, kept from one read to the next so that a read of blocks the reader
+/// keeps allocates nothing once they have grown. None of it is a result: a copy starts empty and any two are equal.
+#[derive(Default)]
+pub(crate) struct NodeScratch {
+    /// The parts of the range no node covers yet, ascending; after a visit, those no node covers.
+    gaps: Vec<Range<u64>>,
+    next_gaps: Vec<Range<u64>>,
+    /// The blocks of the visit, let go when it ends: the reader keeps them.
+    blocks: Vec<Arc<SeriesBlock>>,
+    picked: Vec<Pick>,
+    found: Vec<Pick>,
+    /// The indexes of a level's blocks picked.
+    refs: Vec<usize>,
+}
+
+impl NodeScratch {
+    /// The parts of the last visit's range no node covers, ascending.
+    pub(super) fn uncovered(&self) -> &[Range<u64>] {
+        &self.gaps
+    }
+}
+
+impl Clone for NodeScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for NodeScratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl core::fmt::Debug for NodeScratch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NodeScratch")
+    }
 }
 
 /// A node picked from a decoded block: its place, the block's index in the visit and its own in the block.
@@ -321,6 +362,24 @@ impl<P: PieceSources> ChainReader<P> {
             .collect()
     }
 
+    /// The highest level of `track` whose nodes hold at most `samples` samples, with the samples a node of it holds:
+    /// [Self::series_levels] without the list.
+    pub(super) fn series_level_within(&self, track: TrackId, samples: u64) -> Result<Option<(u8, u64)>, StoreError> {
+        let spec = self.summary_spec(track)?;
+        let mut levels = self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), _)| *l).peekable();
+        let Some(spec) = spec else {
+            return if levels.peek().is_none() { Ok(None) } else { Err(undeclared()) };
+        };
+        let mut found = None;
+        for l in levels {
+            let n = 1u64 << node_shift(spec.base_shift, l).ok_or_else(undeclared)?;
+            if n <= samples {
+                found = Some((l, n));
+            }
+        }
+        Ok(found)
+    }
+
     /// The highest level of `track` whose nodes hold at most `samples` samples (a pixel's worth); None when even its
     /// level-0 nodes hold more, or it has no summaries.
     pub fn series_level(&self, track: TrackId, samples: u64) -> Result<Option<u8>, StoreError> {
@@ -341,36 +400,63 @@ impl<P: PieceSources> ChainReader<P> {
         self.series_reads(track)?.columns(range, columns)
     }
 
+    /// [Self::series_columns] into `out`, see [SeriesReads::columns_into](super::SeriesReads::columns_into): a read
+    /// again of blocks the reader keeps allocates nothing.
+    pub fn series_columns_into(
+        &self,
+        track: TrackId,
+        range: Range<u64>,
+        columns: usize,
+        out: &mut super::SeriesColumns,
+    ) -> Result<(), StoreError> {
+        self.series_reads(track)?.columns_into(range, columns, out)
+    }
+
+    /// [Self::series_summaries] with each node handed to `f` in sample order instead of collected, into `read`, see
+    /// [SeriesReads::visit_into](super::SeriesReads::visit_into): a read again of blocks the reader keeps allocates
+    /// nothing.
+    pub fn series_visit_into(
+        &self,
+        track: TrackId,
+        level: u8,
+        range: Range<u64>,
+        read: &mut SummaryRead,
+        f: impl FnMut(&NodeView<'_>),
+    ) -> Result<(), StoreError> {
+        self.series_reads(track)?.visit_into(level, range, read, f)
+    }
+
     /// The stored nodes of series track `track` at `level` that cover samples `range`, each handed to `f` in sample
     /// order, as the summary blocks say, the chunks' verdicts not asked: [Self::series_summaries] without the nodes
     /// collected. A stretch without nodes at `level` gives those of its highest level below it. With `group` above 0,
     /// the nodes of `level` come merged in groups of `2^group` node numbers ([GROUP_SHIFT_MAX] at most) where a block
     /// lies inside the range's parts not covered yet, as the nodes of a level of that fan-out would; else one by one.
+    /// Bad blocks passed over go to `skipped`; the parts no node covers are left in `scratch` ([NodeScratch::uncovered]).
     pub(super) fn visit_series_nodes(
         &self,
         track: TrackId,
-        level: u8,
-        range: Range<u64>,
-        group: u8,
+        (level, range, group): (u8, Range<u64>, u8),
+        (scratch, skipped): (&mut NodeScratch, &mut Vec<Damage>),
         mut f: impl FnMut(&NodeView<'_>),
     ) -> Result<SeriesVisit, StoreError> {
         let group = group.min(GROUP_SHIFT_MAX);
+        let NodeScratch { gaps, next_gaps, blocks, picked, found, refs: picked_refs, .. } = scratch;
+        gaps.clear();
+        gaps.push(range);
+        blocks.clear();
+        picked.clear();
         let Some(spec) = self.summary_spec(track)? else {
-            return Ok(SeriesVisit { uncovered: vec![range], ..SeriesVisit::default() });
+            return Ok(SeriesVisit::default());
         };
         let mut visit = SeriesVisit::default();
-        // the parts of the range no node covers yet, ascending
-        let mut gaps = vec![range];
-        let mut blocks: Vec<Arc<SeriesBlock>> = Vec::new();
-        let mut picked: Vec<Pick> = Vec::new();
         for l in (0..=level.min(LEVEL_MAX)).rev() {
             let refs = self.summary_refs(track, l);
             let verdicts = self.verdicts.summaries_in(self.run, self.generation, track, l);
-            let picked_refs: Vec<&ChunkRef> = picks(refs, &gaps).filter_map(|i| refs.get(i)).collect();
-            let prefetch = self.prefetch_series_blocks(&picked_refs)?;
-            let mut found = Vec::new();
+            picks(refs, gaps, picked_refs);
+            let prefetch = self.prefetch_series_blocks(refs, picked_refs)?;
+            found.clear();
             let level_blocks = blocks.len();
-            for r in picked_refs {
+            for r in picked_refs.iter().filter_map(|i| refs.get(*i)) {
                 let b = match self.series_block(&verdicts, r, l, node_shift(spec.base_shift, l), &prefetch)? {
                     Ok(b) => b,
                     Err(d) if self.mode == ReadMode::Prefix => {
@@ -378,19 +464,15 @@ impl<P: PieceSources> ChainReader<P> {
                         break;
                     }
                     Err(d) => {
-                        visit.skipped.push(d);
+                        skipped.push(d);
                         continue;
                     }
                 };
                 visit.blocks += 1;
                 let block = blocks.len();
                 let span = b.places.first().map_or(0, |p| p.0)..b.places.last().map_or(0, |p| p.0.saturating_add(p.1));
-                let g = if l == level && group > 0 && inside(&gaps, &span) {
-                    group
-                } else {
-                    0
-                };
-                pick_nodes(&b, block, g, &gaps, &mut found);
+                let g = if l == level && group > 0 && inside(gaps, &span) { group } else { 0 };
+                pick_nodes(&b, block, g, gaps, found);
                 blocks.push(b);
             }
             // the same node twice (a concatenated copy, a resumed piece): the one covering the most items stays,
@@ -398,21 +480,22 @@ impl<P: PieceSources> ChainReader<P> {
             if !found.is_sorted_by(|a, b| a.first_item < b.first_item) {
                 found.clear();
                 for (block, b) in blocks.iter().enumerate().skip(level_blocks) {
-                    pick_nodes(b, block, 0, &gaps, &mut found);
+                    pick_nodes(b, block, 0, gaps, found);
                 }
-                found.sort_by_key(|n| (n.first_item, Reverse(n.items)));
+                found.sort_unstable_by_key(|n| (n.first_item, Reverse(n.items)));
                 found.dedup_by_key(|n| n.first_item);
             }
-            gaps = uncovered(&gaps, &found);
-            picked.extend(found);
+            uncovered(gaps, found, next_gaps);
+            std::mem::swap(gaps, next_gaps);
+            picked.extend_from_slice(found);
             if visit.stopped.is_some() || gaps.is_empty() {
                 break;
             }
         }
         if !picked.is_sorted_by_key(|p| p.first_item) {
-            picked.sort_by_key(|p| p.first_item);
+            picked.sort_unstable_by_key(|p| p.first_item);
         }
-        for p in picked {
+        for p in picked.iter() {
             let b = blocks.get(p.block).expect("a pick names a block of the visit");
             let stats = match p.group {
                 0 => &b.stats,
@@ -427,7 +510,7 @@ impl<P: PieceSources> ChainReader<P> {
                 channels,
             });
         }
-        visit.uncovered = gaps;
+        blocks.clear();
         Ok(visit)
     }
 
@@ -502,11 +585,12 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The bytes of the blocks of `refs` not kept yet nor found bad, read in runs of neighbours: one read for each
     /// run of blocks that lie end to end in a piece, up to [PREFETCH_BYTES_MAX] bytes, instead of one per block.
-    fn prefetch_series_blocks(&self, refs: &[&ChunkRef]) -> Result<Prefetch, StoreError> {
+    fn prefetch_series_blocks(&self, refs: &Held<ChunkRef>, picked: &[usize]) -> Result<Prefetch, StoreError> {
         let mut runs: Vec<ChunkRef> = Vec::new();
         {
             let kept = self.series_blocks.held("no panic holds the series blocks");
-            for r in refs.iter().filter(|r| !kept.kept.contains_key(&(r.piece, r.offset))) {
+            let refs = picked.iter().filter_map(|i| refs.get(*i));
+            for r in refs.filter(|r| !kept.kept.contains_key(&(r.piece, r.offset))) {
                 match runs.last_mut() {
                     Some(run)
                         if run.piece == r.piece
@@ -515,7 +599,7 @@ impl<P: PieceSources> ChainReader<P> {
                     {
                         run.len += r.len;
                     }
-                    _ => runs.push(**r),
+                    _ => runs.push(*r),
                 }
             }
         }
@@ -596,10 +680,11 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The summary blocks of series track `track` at every level that reach into samples `range`, with their level.
     pub fn series_blocks_in(&self, track: TrackId, range: &Range<u64>) -> Vec<(u8, ChunkRef)> {
-        let mut out = Vec::new();
+        let (mut out, mut picked) = (Vec::new(), Vec::new());
         for l in 0..=LEVEL_MAX {
             let refs = self.summary_refs(track, l);
-            out.extend(picks(refs, std::slice::from_ref(range)).filter_map(|i| refs.get(i)).map(|r| (l, *r)));
+            picks(refs, std::slice::from_ref(range), &mut picked);
+            out.extend(picked.iter().filter_map(|i| refs.get(*i)).map(|r| (l, *r)));
         }
         out
     }
@@ -623,12 +708,13 @@ impl<P: PieceSources> ChainReader<P> {
             stopped: None,
         };
         // the parts of the range no node covers yet, ascending
-        let mut gaps = vec![range];
-        let mut buf = Vec::new();
+        let (mut gaps, mut next_gaps) = (vec![range], Vec::new());
+        let (mut buf, mut picked) = (Vec::new(), Vec::new());
         for l in (0..=level.min(LEVEL_MAX)).rev() {
             let refs = self.summary_refs(track, l);
             let mut found = Vec::new();
-            for r in picks(refs, &gaps).filter_map(|i| refs.get(i)) {
+            picks(refs, &gaps, &mut picked);
+            for r in picked.iter().filter_map(|i| refs.get(*i)) {
                 let Err(d) = self.take_nodes(r, l, shift(l), &gaps, &mut buf, &node, &mut found)? else {
                     read.blocks += 1;
                     continue;
@@ -642,7 +728,8 @@ impl<P: PieceSources> ChainReader<P> {
             // the same node twice (a concatenated copy, a resumed piece): the one covering the most items stays
             found.sort_by_key(|n| (n.first_item(), Reverse(n.items())));
             found.dedup_by_key(|n| n.first_item());
-            gaps = uncovered(&gaps, &found);
+            uncovered(&gaps, &found, &mut next_gaps);
+            std::mem::swap(&mut gaps, &mut next_gaps);
             read.nodes.extend(found);
             if read.stopped.is_some() || gaps.is_empty() {
                 break;
@@ -737,16 +824,16 @@ impl Placed for SummaryNode {
     }
 }
 
-/// The indexes of the blocks of `refs` (ascending, not overlapping) reaching into `gaps` (ascending), each once.
-fn picks(refs: &Held<ChunkRef>, gaps: &[Range<u64>]) -> impl Iterator<Item = usize> {
-    let mut picks: Vec<usize> = Vec::new();
+/// The indexes of the blocks of `refs` (ascending, not overlapping) reaching into `gaps` (ascending), each once, into
+/// `picks`.
+fn picks(refs: &Held<ChunkRef>, gaps: &[Range<u64>], picks: &mut Vec<usize>) {
+    picks.clear();
     for gap in gaps {
         let from = refs.partition_point(|r| r.first_item.saturating_add(r.count) <= gap.start);
         let reaching = refs.iter_in(from..usize::MAX).take_while(|r| r.first_item < gap.end).count();
         let past = picks.last().map_or(0, |last| last + 1);
         picks.extend(from.max(past)..from + reaching);
     }
-    picks.into_iter()
 }
 
 /// Pick the nodes of block `b`, the visit's `block`, that reach into `gaps`: merged in groups of `2^g` node numbers
@@ -812,9 +899,9 @@ fn undeclared() -> StoreError {
     )))
 }
 
-/// The parts of `gaps` (ascending, disjoint) that no node of `nodes` (ascending) covers.
-fn uncovered<N: Placed>(gaps: &[Range<u64>], nodes: &[N]) -> Vec<Range<u64>> {
-    let mut out = Vec::new();
+/// The parts of `gaps` (ascending, disjoint) that no node of `nodes` (ascending) covers, into `out`.
+fn uncovered<N: Placed>(gaps: &[Range<u64>], nodes: &[N], out: &mut Vec<Range<u64>>) {
+    out.clear();
     for gap in gaps {
         let mut at = gap.start;
         let from = nodes.partition_point(|n| n.first_item().saturating_add(n.items()) <= gap.start);
@@ -828,7 +915,6 @@ fn uncovered<N: Placed>(gaps: &[Range<u64>], nodes: &[N]) -> Vec<Range<u64>> {
             out.push(at..gap.end);
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -901,10 +987,15 @@ mod tests {
     #[test]
     fn uncovered_leaves_what_no_node_covers() {
         let all = std::slice::from_ref(&(0..100));
-        assert_eq!(uncovered::<SummaryNode>(all, &[]), all);
-        assert_eq!(uncovered(all, &[node(0, 16), node(32, 16)]), vec![16..32, 48..100]);
+        let of = |gaps: &[Range<u64>], nodes: &[SummaryNode]| {
+            let mut out = Vec::new();
+            uncovered(gaps, nodes, &mut out);
+            out
+        };
+        assert_eq!(of(all, &[]), all);
+        assert_eq!(of(all, &[node(0, 16), node(32, 16)]), vec![16..32, 48..100]);
         // nodes reaching past a gap cover only the gap
-        assert_eq!(uncovered(&[10..20, 40..50], &[node(0, 16), node(48, 16)]), vec![16..20, 40..48]);
-        assert_eq!(uncovered(std::slice::from_ref(&(0..64)), &[node(0, 64)]), []);
+        assert_eq!(of(&[10..20, 40..50], &[node(0, 16), node(48, 16)]), vec![16..20, 40..48]);
+        assert_eq!(of(std::slice::from_ref(&(0..64)), &[node(0, 64)]), []);
     }
 }

@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store::ChainReader::visit_samples`: a series read into the caller's buffer, each chunk's part in turn (TL-87).
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).
+- `series::layout_into`, `series_columns_into`, `series_visit_into`: series reads and layout into kept buffers (TL-87).
 - `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
 - `LayoutOwned::drop_gone` drops lanes and group members of tracks that are gone for good; `ClockRef`, `ClockMatch` (API-2).
 - Commands have a `description` and a default `key`; `nav.next_error`, `nav.previous_error`, `layout.undo` and `layout.redo` with `CommandHistory` (IX-12).
@@ -31,11 +32,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
+- **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
+- A series column holds the smallest power of two samples at or above a point (TL-87).
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
 - **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `Layout.reference` is a `ClockRef`; `GroupKey::User` has a `clock` (API-2).
 - `Orientation` is a wire type, saved in a layout (TL-85).
 - **Breaking:** `EventRow`, `SeriesRow`, `RowDef`, `Rows` and `Row*` types are `*Lane*`; `rows.*` command ids are `lanes.*`.
+
+### Fixed
+
+- A series column's mean no longer moves in its last bit when a pan merges its nodes differently (TL-87).
 
 ### Removed
 

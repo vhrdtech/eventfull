@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_store::{ChainReader, PieceSources, StoreError, SummaryRead};
 use shrink_wrap::prelude::*;
 use ww_tape::SeriesStretch;
 
@@ -95,22 +95,25 @@ fn first_beyond<P: PieceSources>(
     (lo, hi): (f64, f64),
 ) -> Result<Option<u64>, StoreError> {
     let beyond = |v: f64| v.is_finite() && (v < lo || v > hi);
-    let mut pieces = read::Pieces::new(track.parts);
+    let mut pieces = read::Pieces::default();
+    pieces.reset(track.parts);
     match at {
         Some(i) => {
-            read::pieces(chain, track.track, (&track.levels, i), part, &(s.first_item..s.end_item), &mut pieces)?;
+            let stretch = s.first_item..s.end_item;
+            read::pieces(chain, track.track, (&track.levels, i), part, &stretch, (&mut pieces, &mut SummaryRead::default()))?;
         }
         None => pieces.raw_range(part),
     }
+    pieces.sort();
+    let mut raw = read::RawBufs::default();
     for p in pieces.in_order() {
         match p {
             // [read::pieces] gives no store column: only [read::column_pieces] does
             read::Piece::Column(..) => {}
-            read::Piece::Node(n) => {
-                if read::node_values(&n, track.parts).any(|(a, b, _)| beyond(a) || beyond(b)) {
+            read::Piece::Node(n, stats) => {
+                if stats.iter().any(|(a, b, _)| beyond(*a) || beyond(*b)) {
                     let below = n.level.checked_sub(1).and_then(|l| track.levels.iter().position(|(m, _)| *m == l));
-                    let r = n.first_item..n.first_item + n.items;
-                    if let Some(i) = first_beyond(chain, track, (s, r), below, (lo, hi))? {
+                    if let Some(i) = first_beyond(chain, track, (s, n.first..n.first + n.items), below, (lo, hi))? {
                         return Ok(Some(i));
                     }
                 }
@@ -118,10 +121,16 @@ fn first_beyond<P: PieceSources>(
             read::Piece::Raw(r) => {
                 let k = s.grid.scale.to_f64();
                 let channels = track.channels.max(1);
-                for (first, values) in read::samples(chain, track.track, track.element, r)? {
-                    if let Some(j) = values.chunks_exact(channels).position(|v| v.iter().any(|x| beyond(x * k))) {
-                        return Ok(Some(first + j as u64));
+                let mut found = None;
+                read::visit_raw(chain, (track.track, track.element), r, &mut raw, &mut |first, values| {
+                    if found.is_none()
+                        && let Some(j) = values.chunks_exact(channels).position(|v| v.iter().any(|x| beyond(x * k)))
+                    {
+                        found = Some(first + j as u64);
                     }
+                })?;
+                if found.is_some() {
+                    return Ok(found);
                 }
             }
         }

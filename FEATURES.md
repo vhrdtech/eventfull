@@ -1318,6 +1318,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     place, not copied; a run kept in memory still copies a block once per parse until ww_tape freezes closed pieces
     (P2646#23nov-1608). `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
   - `eventfull_view::Texts`: a lane's texts in one buffer kept across frames.
+  - Series lane: `series::layout_into` refills a kept `SeriesLane`. Columns, points and ticks are flat lists named by
+    ranges, texts in its `Texts`, the layout's buffers in a private scratch. The store reads into kept values
+    (`series_columns_into`, `series_visit_into`). A column is the smallest power of two samples at or above a point,
+    so the store answers at most one column a point; the painter draws a column as long as it is. Column sums are
+    taken in stored steps and scaled once per scale, so a pan never moves a column's mean.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

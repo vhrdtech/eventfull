@@ -6,10 +6,13 @@
 //! of their sign; nothing is dropped or clamped. The floor is the decade under the smallest magnitude the data holds
 //! away from zero (from each scale's own extent), and lies 1 to [LOG_DECADES_MAX] decades under the top.
 
+use std::fmt::{self, Write as _};
+
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 
 use crate::axis::Orientation;
+use crate::digits::{MinusSign, StackText};
 use crate::ruler::MINUS;
 
 /// Mantissas of a round bound, in tenths: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 and 10 times a power of ten.
@@ -36,48 +39,73 @@ impl Round {
     ///
     /// # Panics
     ///
-    /// Only on a broken invariant of this crate: the digits of a `Round` are a plain decimal.
+    /// Only on a broken invariant of this crate: the digits of a `Round` and its exponent are a plain decimal.
     pub fn value(self) -> f64 {
         #[cfg(test)]
         tests::PARSES.with(|n| n.set(n.get() + 1));
-        // the decimal text parses to the nearest f64, where a multiplication by a power of ten would round twice
-        self.digits().parse().expect("plain decimal digits parse as f64")
+        // the decimal parses to the nearest f64, where a multiplication by a power of ten would round twice
+        let mut t = StackText::<32>::new();
+        write!(t, "{}e{}", self.mantissa, self.exp10).expect("an i64 and an i32 fit 32 bytes");
+        t.as_str().parse().expect("a decimal with an exponent parses as f64")
     }
 
-    /// Its digits in plain decimal, `-` for a minus: "12", "0.3", "-2500".
-    fn digits(self) -> String {
-        let neg = self.mantissa < 0;
-        let mut d = self.mantissa.unsigned_abs().to_string();
-        if self.mantissa == 0 {
-            return d;
+    /// Writes its digits in plain decimal with `minus` for a minus: "12", "0.3", "-2500".
+    fn write_digits(self, f: &mut impl fmt::Write, minus: char) -> fmt::Result {
+        if self.mantissa < 0 {
+            f.write_char(minus)?;
         }
-        let e = self.exp10;
-        if e >= 0 {
-            d.extend(std::iter::repeat_n('0', e.unsigned_abs() as usize));
+        let mut m = self.mantissa.unsigned_abs();
+        if m == 0 || self.exp10 >= 0 {
+            write!(f, "{m}")?;
+            if m != 0 {
+                for _ in 0..self.exp10 {
+                    f.write_char('0')?;
+                }
+            }
+            return Ok(());
+        }
+        let mut frac = self.exp10.unsigned_abs();
+        while frac > 0 && m.is_multiple_of(10) {
+            m /= 10;
+            frac -= 1;
+        }
+        let n = m.ilog10() + 1;
+        if frac == 0 {
+            write!(f, "{m}")
+        } else if n <= frac {
+            f.write_str("0.")?;
+            for _ in n..frac {
+                f.write_char('0')?;
+            }
+            write!(f, "{m}")
         } else {
-            let frac = e.unsigned_abs() as usize;
-            if d.len() <= frac {
-                d = format!("{}{d}", "0".repeat(frac + 1 - d.len()));
-            }
-            d.insert(d.len() - frac, '.');
-            while d.ends_with('0') {
-                d.pop();
-            }
-            if d.ends_with('.') {
-                d.pop();
-            }
+            let p = 10u64.pow(frac);
+            write!(f, "{}.{:0>w$}", m / p, m % p, w = frac as usize)
         }
-        if neg { format!("-{d}") } else { d }
     }
 
     /// As people read it, with a true minus sign: "12", "0.3", "−2500".
     pub fn text(self) -> String {
-        self.digits().replace('-', &MINUS.to_string())
+        self.shown().to_string()
+    }
+
+    /// [Self::text], written straight into a formatter.
+    pub(crate) fn shown(self) -> impl fmt::Display {
+        Shown(self)
     }
 
     /// The negation.
     pub fn negated(self) -> Self {
         Self { mantissa: -self.mantissa, exp10: self.exp10 }
+    }
+}
+
+/// A round number as people read it ([Round::text]).
+struct Shown(Round);
+
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write_digits(f, MINUS)
     }
 }
 
@@ -177,18 +205,29 @@ impl ValueRange {
 
     /// The range in words with its unit: "±12 A", "0 to 5 V", "−3 to 9".
     pub fn text(&self, unit: &str) -> String {
-        let t = if self.symmetric() {
-            format!("\u{b1}{}", self.hi.text())
-        } else {
-            format!("{} to {}", self.lo.text(), self.hi.text())
-        };
-        with_unit(t, unit)
+        self.shown(unit).to_string()
+    }
+
+    /// [Self::text], written straight into a formatter.
+    pub(crate) fn shown(self, unit: &str) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| {
+            if self.symmetric() {
+                write!(f, "\u{b1}{}", self.hi.shown())?;
+            } else {
+                write!(f, "{} to {}", self.lo.shown(), self.hi.shown())?;
+            }
+            write!(f, "{}", Unit(unit))
+        })
     }
 }
 
-/// `t` and its unit, a space between; `t` alone without a unit.
-pub(super) fn with_unit(t: String, unit: &str) -> String {
-    if unit.is_empty() { t } else { format!("{t} {unit}") }
+/// A unit after a number: a space and the unit, nothing without one.
+pub(super) struct Unit<'a>(pub &'a str);
+
+impl fmt::Display for Unit<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() { Ok(()) } else { write!(f, " {}", self.0) }
+    }
 }
 
 /// How a series lane spaces values across its lanes, saved per lane ([crate::LaneDef]); lanes that share a scale share
@@ -255,10 +294,15 @@ impl ValueAxis {
 
     /// The axis in words with its unit: "±12 A", "0 to 5 V"; a log axis "log 0 to 100 mA".
     pub fn text(&self, unit: &str) -> String {
-        match self.log_floor {
-            None => self.range.text(unit),
-            Some(_) => format!("log {} to {}", round_text(self.range.lo, unit), round_text(self.range.hi, unit)),
-        }
+        self.shown(unit).to_string()
+    }
+
+    /// [Self::text], written straight into a formatter.
+    pub(crate) fn shown(self, unit: &str) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| match self.log_floor {
+            None => write!(f, "{}", self.range.shown(unit)),
+            Some(_) => write!(f, "log {} to {}", round_shown(self.range.lo, unit), round_shown(self.range.hi, unit)),
+        })
     }
 
     /// The axis that holds both: the wider bounds, and the lower floor of two log axes. Axes of two scales give
@@ -279,15 +323,13 @@ impl ValueAxis {
 }
 
 /// A round bound with its unit: a power of ten with a prefix ([decade_text]), any other as [Round::text].
-fn round_text(r: Round, unit: &str) -> String {
-    match r.mantissa {
-        0 => with_unit("0".to_owned(), unit),
-        1 | -1 => {
-            let t = decade_text(r.exp10, unit);
-            if r.mantissa < 0 { format!("{MINUS}{t}") } else { t }
-        }
-        _ => with_unit(r.text(), unit),
-    }
+fn round_shown(r: Round, unit: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match r.mantissa {
+        0 => write!(f, "0{}", Unit(unit)),
+        1 => write!(f, "{}", decade_shown(r.exp10, unit)),
+        -1 => write!(f, "{MINUS}{}", decade_shown(r.exp10, unit)),
+        _ => write!(f, "{}{}", r.shown(), Unit(unit)),
+    })
 }
 
 /// SI prefixes from atto to exa, by thousands.
@@ -298,39 +340,54 @@ const PREFIX_ONE: i32 = 6;
 /// Ten to `exp10` with `unit`, an SI prefix taking the thousands: "100 mA", "10 µA", "1 kV". Without a unit,
 /// plain decimals from 0.001 to 1000, else "1e−6".
 pub fn decade_text(exp10: i32, unit: &str) -> String {
-    if unit.is_empty() {
-        return if (-3..=3).contains(&exp10) {
-            Round { mantissa: 1, exp10 }.text()
-        } else {
-            format!("1e{}", exp10.to_string().replace('-', &MINUS.to_string()))
-        };
-    }
-    let k = exp10.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
-    let rest = exp10 - 3 * k;
-    let prefix = usize::try_from(k + PREFIX_ONE).ok().and_then(|i| PREFIXES.get(i)).copied().unwrap_or("");
-    format!("{} {prefix}{unit}", Round { mantissa: 1, exp10: rest }.text())
+    decade_shown(exp10, unit).to_string()
+}
+
+/// [decade_text], written straight into a formatter.
+pub(crate) fn decade_shown(exp10: i32, unit: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        if unit.is_empty() {
+            return if (-3..=3).contains(&exp10) {
+                write!(f, "{}", Round { mantissa: 1, exp10 }.shown())
+            } else {
+                f.write_str("1e")?;
+                write!(MinusSign::new(f), "{exp10}")
+            };
+        }
+        let k = exp10.div_euclid(3).clamp(-PREFIX_ONE, PREFIX_ONE);
+        let rest = exp10 - 3 * k;
+        let prefix = usize::try_from(k + PREFIX_ONE).ok().and_then(|i| PREFIXES.get(i)).copied().unwrap_or("");
+        write!(f, "{} {prefix}{unit}", Round { mantissa: 1, exp10: rest }.shown())
+    })
 }
 
 /// What one stored number is worth, with `unit`: a power of ten with its prefix ([decade_text]), else exactly; without
 /// a unit always in plain decimals.
 pub fn worth_text(scale: Magnitude, unit: &str) -> String {
-    if unit.is_empty() {
-        return super::value_text(ww_tape::Element::I32, 1.0, scale, unit);
-    }
-    let ratio = scale.to_ratio();
-    let pow10 = |mut x: u128| {
-        let mut e = 0;
-        while x > 1 && x.is_multiple_of(10) {
-            x /= 10;
-            e += 1;
+    worth_shown(scale, unit).to_string()
+}
+
+/// [worth_text], written straight into a formatter.
+pub(crate) fn worth_shown(scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit);
+        if unit.is_empty() {
+            return write!(f, "{one}");
         }
-        (x == 1).then_some(e)
-    };
-    match ratio {
-        Some((1, d)) if pow10(d).is_some() => decade_text(-pow10(d).unwrap_or(0), unit),
-        Some((n, 1)) if pow10(n).is_some() => decade_text(pow10(n).unwrap_or(0), unit),
-        _ => super::value_text(ww_tape::Element::I32, 1.0, scale, unit),
-    }
+        let pow10 = |mut x: u128| {
+            let mut e = 0;
+            while x > 1 && x.is_multiple_of(10) {
+                x /= 10;
+                e += 1;
+            }
+            (x == 1).then_some(e)
+        };
+        match scale.to_ratio() {
+            Some((1, d)) if let Some(e) = pow10(d) => write!(f, "{}", decade_shown(-e, unit)),
+            Some((n, 1)) if let Some(e) = pow10(n) => write!(f, "{}", decade_shown(e, unit)),
+            _ => write!(f, "{one}"),
+        }
+    })
 }
 
 /// The exponent of the smallest power of ten at or above `x > 0`, within [ROUND_SLACK].
@@ -353,6 +410,11 @@ pub struct Extents {
 }
 
 impl Extents {
+    /// Drops every scale's data, keeping the room.
+    pub fn clear(&mut self) {
+        self.per_scale.clear();
+    }
+
     /// Takes values from `lo` to `hi` of samples at `scale`; an empty or not finite span is left out.
     pub fn add(&mut self, scale: Magnitude, lo: f64, hi: f64) {
         if !(lo <= hi && lo.is_finite() && hi.is_finite()) {

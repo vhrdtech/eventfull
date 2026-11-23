@@ -55,11 +55,11 @@ fn a_complex_channel_draws_i_and_q_apart() {
     let c = capture();
     assert_eq!(c.track.channels(), 2, "one channel, I and Q");
     let r = layout_lane(c, 0.0, 60.0, Channels::Auto);
-    let names: Vec<_> = r.lanes.iter().map(|l| l.name.as_deref()).collect();
+    let names: Vec<_> = r.lanes.iter().map(|l| r.name(l)).collect();
     assert_eq!(names, [Some("I"), Some("Q")]);
     assert!(r.level.is_some(), "the minute reads summaries");
     for part in 0..2 {
-        let columns: Vec<_> = r.envelopes.iter().filter(|e| e.channel == part).flat_map(|e| e.columns.iter()).collect();
+        let columns: Vec<_> = r.envelopes.iter().filter(|e| e.channel == part).flat_map(|e| r.columns_of(e).iter()).collect();
         assert!(!columns.is_empty(), "part {part} is drawn");
         let drawn = columns
             .iter()
@@ -77,8 +77,9 @@ fn zoomed_in_a_complex_channel_draws_its_samples() {
     assert_eq!(r.level, None);
     assert_eq!(r.traces.len(), 2, "a trace each for I and Q");
     for t in &r.traces {
-        assert!(t.points.len() > 10, "{} points", t.points.len());
-        for p in &t.points {
+        let points = r.points_of(t);
+        assert!(points.len() > 10, "{} points", points.len());
+        for p in points {
             let i = usize::try_from(p.index).expect("an index") * 2 + t.channel;
             assert_eq!(Some(p.value), c.raw.get(i).copied().map(f64::from), "sample {} part {}", p.index, t.channel);
         }

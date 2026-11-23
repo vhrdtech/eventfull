@@ -1,11 +1,15 @@
 //! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
 //! between, marked as such. Values are written exactly; one that cannot be gets "~" and four significant digits.
 
+use std::fmt::{self, Write as _};
+
 use eventfull_store::{ChainReader, PieceSources, StoreError};
 use exact_units::Magnitude;
 use ww_tape::{Element, SeriesStretch};
 
 use super::{SeriesTrack, read};
+use crate::digits::{MinusSign, StackText};
+use crate::{TextList, Texts};
 
 /// Significant digits of a value that is not written exactly.
 const APPROX_DIGITS: usize = 4;
@@ -29,8 +33,8 @@ pub struct CursorValue {
     /// Where it falls among the samples.
     pub at: CursorSample,
     /// Per channel, its value with the unit: "1.234 A"; between samples both, "1.234 A \u{2026} 1.240 A"; "no data"
-    /// for every channel where there is none.
-    pub texts: Vec<String>,
+    /// for every channel where there is none. In the lane's texts ([super::SeriesLane::list]).
+    pub texts: TextList,
 }
 
 /// The sample of stretch `s` at or before tick `t`, and whether it lies on `t`; None before its first sample or
@@ -65,34 +69,43 @@ pub(super) fn locate(track: &SeriesTrack, t: i64) -> (CursorSample, Option<&Seri
     (CursorSample::NoData, None)
 }
 
-/// The texts of `track`'s value at `at` in stretch `s`, per channel, with `unit`: two samples read at most.
+/// The texts of `track`'s value at `at` in stretch `s`, per channel, with `unit`, into `texts`: two samples read at
+/// most, into `values` through `raw`.
 pub(super) fn texts<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
     (at, s): (CursorSample, Option<&SeriesStretch>),
     unit: &str,
-) -> Result<Vec<String>, StoreError> {
+    (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
+) -> Result<TextList, StoreError> {
     let channels = track.channels.max(1);
+    let start = texts.list_start();
+    let no_data = |texts: &mut Texts| {
+        for _ in 0..channels {
+            texts.list_str("no data");
+        }
+        texts.list_since(start)
+    };
     let (range, between) = match at {
         CursorSample::Exact(i) => (i..i + 1, false),
         CursorSample::Between(a, b) => (a..b + 1, true),
-        CursorSample::NoData => return Ok(vec!["no data".to_owned(); channels]),
+        CursorSample::NoData => return Ok(no_data(texts)),
     };
     let Some(s) = s else {
-        return Ok(vec!["no data".to_owned(); channels]);
+        return Ok(no_data(texts));
     };
-    let values: Vec<f64> = read::samples(chain, track.track, track.element, range)?.into_iter().flat_map(|(_, v)| v).collect();
-    let text = |v: &f64| value_text(track.element, *v, s.grid.scale, unit);
-    Ok((0..channels)
-        .map(|c| {
-            let at = |k: usize| values.get(k * channels + c);
-            match (at(0), at(1), between) {
-                (Some(a), _, false) => text(a),
-                (Some(a), Some(b), true) => format!("{} \u{2026} {}", text(a), text(b)),
-                _ => "no data".to_owned(),
-            }
-        })
-        .collect())
+    values.clear();
+    read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
+    let text = |v: f64| value_shown(track.element, v, s.grid.scale, unit);
+    for c in 0..channels {
+        let at = |k: usize| values.get(k * channels + c).copied();
+        match (at(0), at(1), between) {
+            (Some(a), _, false) => texts.list_fmt(format_args!("{}", text(a))),
+            (Some(a), Some(b), true) => texts.list_fmt(format_args!("{} \u{2026} {}", text(a), text(b))),
+            _ => texts.list_str("no data"),
+        }
+    }
+    Ok(texts.list_since(start))
 }
 
 /// Sample value `v` as read (a count for an integer element) times `scale`, with `unit`: exact where its decimal ends,
@@ -100,42 +113,69 @@ pub(super) fn texts<P: PieceSources>(
 ///
 /// A float sample at scale 1 is written in the shortest form that reads back as the same float.
 pub fn value_text(element: Element, v: f64, scale: Magnitude, unit: &str) -> String {
-    let t = number_text(element, v, scale);
-    if unit.is_empty() { t } else { format!("{t} {unit}") }
+    value_shown(element, v, scale, unit).to_string()
 }
 
-fn number_text(element: Element, v: f64, scale: Magnitude) -> String {
+/// [value_text], written straight into a formatter.
+pub(crate) fn value_shown(element: Element, v: f64, scale: Magnitude, unit: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        write_number(f, element, v, scale)?;
+        write!(f, "{}", super::scale::Unit(unit))
+    })
+}
+
+fn write_number(f: &mut fmt::Formatter<'_>, element: Element, v: f64, scale: Magnitude) -> fmt::Result {
     let element = element.scalar();
     if v.is_nan() {
-        return "NaN".to_owned();
+        return f.write_str("NaN");
     }
     if v.is_infinite() {
-        return if v > 0.0 { "+inf".to_owned() } else { "\u{2212}inf".to_owned() };
+        return f.write_str(if v > 0.0 { "+inf" } else { "\u{2212}inf" });
     }
     let float = matches!(element, Element::F32 | Element::F64);
     let one = scale.to_ratio() == Some((1, 1));
     if float && one {
-        let t = if element == Element::F32 {
+        if element == Element::F32 {
             #[expect(clippy::cast_possible_truncation, reason = "an f32 sample, read as f64: back to itself")]
-            let f = v as f32;
-            f.to_string()
-        } else {
-            v.to_string()
-        };
-        return minus(&t);
+            let x = v as f32;
+            return write!(MinusSign::new(f), "{x}");
+        }
+        return write!(MinusSign::new(f), "{v}");
     }
     // an integer count below 2^53 is exact in f64; its value is count * num / den
     let exact = (!float && v.abs() < 9_007_199_254_740_992.0).then_some(()).and(scale.to_ratio());
     #[expect(clippy::cast_possible_truncation, reason = "an integer count below 2^53, exact")]
-    let decimal = exact.and_then(|(n, d)| decimal(v as i128, (n, d)));
-    match decimal {
-        Some(t) => minus(&t),
-        None => format!("~{}", minus(&significant(v * scale.to_f64(), APPROX_DIGITS))),
+    if let Some(d) = exact.and_then(|(n, d)| decimal(v as i128, (n, d))) {
+        write!(f, "{d}")
+    } else {
+        f.write_char('~')?;
+        write_significant(&mut MinusSign::new(f), v * scale.to_f64(), APPROX_DIGITS)
+    }
+}
+
+/// A decimal written exactly: its sign, integer part, and fraction of `digits` digits.
+struct Decimal {
+    negative: bool,
+    int: u128,
+    frac: u128,
+    digits: usize,
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.negative {
+            f.write_char(crate::ruler::MINUS)?;
+        }
+        write!(f, "{}", self.int)?;
+        if self.digits > 0 {
+            write!(f, ".{:0>w$}", self.frac, w = self.digits)?;
+        }
+        Ok(())
     }
 }
 
 /// `count * n / d` as a decimal written exactly, when its digits end: the reduced denominator holds only 2s and 5s.
-fn decimal(count: i128, (n, d): (u128, u128)) -> Option<String> {
+fn decimal(count: i128, (n, d): (u128, u128)) -> Option<Decimal> {
     let n = i128::try_from(n).ok()?;
     let d = i128::try_from(d).ok()?;
     let p = count.checked_mul(n)?;
@@ -154,18 +194,16 @@ fn decimal(count: i128, (n, d): (u128, u128)) -> Option<String> {
         return None;
     }
     let digits = twos.max(fives);
-    let scaled = p.checked_mul(10i128.checked_pow(digits)?)? / (d / i128::try_from(g).ok()?);
-    let neg = scaled < 0;
-    let s = scaled.unsigned_abs().to_string();
-    let digits = digits as usize;
-    let body = if digits == 0 {
-        s
-    } else {
-        let s = format!("{s:0>width$}", width = digits + 1);
-        let (int, frac) = s.split_at(s.len() - digits);
-        format!("{int}.{frac}")
-    };
-    Some(if neg { format!("-{body}") } else { body })
+    let pow = 10i128.checked_pow(digits)?;
+    let scaled = p.checked_mul(pow)? / (d / i128::try_from(g).ok()?);
+    let abs = scaled.unsigned_abs();
+    let pow = pow.unsigned_abs();
+    Some(Decimal {
+        negative: scaled < 0,
+        int: abs / pow,
+        frac: abs % pow,
+        digits: digits as usize,
+    })
 }
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {
@@ -176,16 +214,11 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 }
 
 /// `x` to `digits` significant digits, trailing zeros dropped.
-fn significant(x: f64, digits: usize) -> String {
-    let t = format!("{:.*e}", digits.saturating_sub(1), x);
-    let back: f64 = t.parse().unwrap_or(x);
-    let s = back.to_string();
-    if s.contains('e') { t } else { s }
-}
-
-/// `t` with a true minus sign.
-fn minus(t: &str) -> String {
-    t.replacen('-', "\u{2212}", 1)
+fn write_significant(f: &mut impl fmt::Write, x: f64, digits: usize) -> fmt::Result {
+    let mut t = StackText::<48>::new();
+    write!(t, "{:.*e}", digits.saturating_sub(1), x)?;
+    let back: f64 = t.as_str().parse().unwrap_or(x);
+    write!(f, "{back}")
 }
 
 #[cfg(test)]

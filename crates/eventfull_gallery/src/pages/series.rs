@@ -191,7 +191,10 @@ impl Panel {
                 let level = r.level.map_or_else(|| "samples".to_owned(), |l| format!("level {l}"));
                 let stop = r.truncated_at.map_or_else(String::new, |a| format!(" · stopped at {a:.0} pt"));
                 let marks = marks(r);
-                let cursor = r.cursor.as_ref().map_or_else(String::new, |c| format!(" · cursor {}", c.texts.join(" | ")));
+                let cursor = r
+                    .cursor
+                    .as_ref()
+                    .map_or_else(String::new, |c| format!(" · cursor {}", r.list(c.texts).collect::<Vec<_>>().join(" | ")));
                 let fitted = if self.value.fitted.is_some() { ", fitted" } else { "" };
                 let axis = format!("{}{fitted}", r.axis.map_or_else(String::new, |a| a.text(self.data.name_unit().1)));
                 format!(

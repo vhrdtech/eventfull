@@ -15,7 +15,7 @@ use egui::{
 };
 use eventfull_view::Orientation;
 use eventfull_view::series::{
-    Column, CursorSample, CursorValue, EdgeMark, Envelope, Off, RangeMark, SeriesLane, Trace, ValueAxisState, ValueMap, ValueScale,
+    Column, CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, Trace, TracePoint, ValueAxisState, ValueMap, ValueScale,
 };
 
 use crate::frame::Frame;
@@ -68,7 +68,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
     }
     let shared = drawn.lanes.iter().any(|l| l.channels.len() > 1);
     for l in &drawn.lanes {
-        if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
+        if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
             dashed(&painter, theme, f.pt(0.0, zero.across as f32), f.pt(f.len(), zero.across as f32), theme.colors.grid);
         }
     }
@@ -82,12 +82,13 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
             &lane(e.lane),
             &f,
             colour(theme, e.channel),
-            e,
+            (&e.map, drawn.columns_of(e)),
+            drawn.column_pt() as f32,
             if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA },
         );
     }
     for t in &drawn.traces {
-        trace(&lane(t.lane), &f, theme, t, drawn.dots);
+        trace(&lane(t.lane), &f, theme, (t, drawn.points_of(t)), drawn.dots);
     }
     for (i, m) in drawn.marks.iter().enumerate() {
         // its text reaches to the next mark on the same edge, or the lane's end
@@ -116,7 +117,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
 /// reaching to the next along the axis.
 fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
     for l in &drawn.lanes {
-        if let Some(name) = &l.name {
+        if let Some(name) = drawn.name(l) {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
             let align = match f.o {
                 Orientation::Horizontal => Align2::RIGHT_TOP,
@@ -125,12 +126,12 @@ fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) 
             painter.text(at, align, name, theme.tick_font(), theme.colors.ink3);
         }
     }
-    marks(painter, f, theme, &drawn.rescales, theme.colors.ink3);
-    marks(painter, f, theme, &drawn.widenings, theme.colors.warn);
+    marks(painter, f, theme, (drawn, &drawn.rescales), theme.colors.ink3);
+    marks(painter, f, theme, (drawn, &drawn.widenings), theme.colors.warn);
 }
 
 /// Marks across the lane in `colour`, each with the longest of its texts that fits before the next along the axis.
-fn marks(painter: &Painter, f: &Frame, theme: &Theme, marks: &[RangeMark], colour: Color32) {
+fn marks(painter: &Painter, f: &Frame, theme: &Theme, (drawn, marks): (&SeriesLane, &[RangeMark]), colour: Color32) {
     let thick = f.thick();
     for (i, m) in marks.iter().enumerate() {
         dashed(painter, theme, f.sharp(m.along, 0.0), f.sharp(m.along, thick), colour);
@@ -139,7 +140,7 @@ fn marks(painter: &Painter, f: &Frame, theme: &Theme, marks: &[RangeMark], colou
             Orientation::Horizontal => (marks.get(i + 1).map_or(f.len(), |q| q.along) - m.along) as f32,
             Orientation::Vertical => thick,
         } - 2.0 * PILL_INSET_PX;
-        pill(painter, f, theme, m.along, &m.texts, room);
+        pill(painter, f, theme, m.along, drawn.list(m.texts), room);
     }
 }
 
@@ -147,17 +148,22 @@ fn dashed(painter: &Painter, theme: &Theme, a: Pos2, b: Pos2, colour: Color32) {
     painter.extend(Shape::dashed_line(&[a, b], Stroke::new(theme.sizes.hairline_px, colour), DASH_PX, DASH_GAP_PX));
 }
 
-/// An envelope: its band of a column a point wide each, the band's edges as lines, then its mean line.
-fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: &Envelope, alpha: f32) {
-    let band = Stroke::new(COLUMN_PX, colour.gamma_multiply(alpha));
+/// An envelope's columns, and where their values fall across.
+type Columns<'a> = (&'a ValueMap, &'a [Column]);
+
+/// An envelope: its band of columns `column_pt` long each (a point at least), the band's edges as lines, then its
+/// mean line.
+fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: Columns<'_>, column_pt: f32, alpha: f32) {
+    let band = Stroke::new(COLUMN_PX.max(column_pt), colour.gamma_multiply(alpha));
     paint_band(painter, f, band, e, Band::of(painter, band.width));
+    let (map, columns) = e;
     // the extremes outlined: a short burst one column wide still stands out of the band (TL-84)
     let edge = Stroke::new(EDGE_PX, colour.gamma_multiply(EDGE_ALPHA));
     for value in [|c: &Column| c.max, |c: &Column| c.min] {
-        let pts = e.columns.iter().map(|c| f.pt(c.along, e.map.across(value(c)) as f32)).collect();
+        let pts = columns.iter().map(|c| f.pt(c.along, map.across(value(c)) as f32)).collect();
         painter.add(Shape::line(pts, edge));
     }
-    let mean = e.columns.iter().map(|c| f.pt(c.along, e.map.across(c.mean) as f32)).collect();
+    let mean = columns.iter().map(|c| f.pt(c.along, map.across(c.mean) as f32)).collect();
     painter.add(Shape::line(mean, Stroke::new(MEAN_PX, colour)));
 }
 
@@ -202,14 +208,15 @@ fn column_ends(a: f32, b: f32) -> (f32, f32) {
 }
 
 /// The band's columns `band` wide, the way `how`.
-fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: &Envelope, how: Band) {
+fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: Columns<'_>, how: Band) {
     let ppp = painter.pixels_per_point();
     let mesh = match how {
         Band::Pixels => pixels(f, ppp, band, e),
         Band::Segments { rounds } => {
             let mut mesh = Mesh::default();
-            for c in &e.columns {
-                let (lo, hi) = column_ends(e.map.across(c.min) as f32, e.map.across(c.max) as f32);
+            let (map, columns) = e;
+            for c in columns {
+                let (lo, hi) = column_ends(map.across(c.min) as f32, map.across(c.max) as f32);
                 match rounds.map(|q| ends(f, (ppp, q), band, c.along, (lo, hi))) {
                     // a mesh: egui draws a rect this thin as a line segment, which rounds to nothing again
                     Some((a, b)) if a == b => mesh.add_colored_rect(pixel(ppp, band, a, f.o), band.color),
@@ -229,17 +236,18 @@ fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: &Envelope, how: Ban
 /// The band of `e` as whole-pixel rects, each pixel covered once. The columns whose middles fall in one pixel along
 /// fold into one; a column reaches along to the next one's pixel, `stroke` wide at most, and across over the pixels
 /// its ends fall in.
-fn pixels(f: &Frame, ppp: f32, stroke: Stroke, e: &Envelope) -> Mesh {
+fn pixels(f: &Frame, ppp: f32, stroke: Stroke, (map, columns): Columns<'_>) -> Mesh {
     let (start, along_x) = match f.o {
         Orientation::Horizontal => (f.rect.top(), true),
         Orientation::Vertical => (f.rect.left(), false),
     };
     #[expect(clippy::cast_possible_truncation, reason = "a pixel of the screen, floored")]
     let pixel_of = |c: f32| (c * ppp).floor() as i64;
-    let mut folded: Vec<(i64, f32, f32)> = Vec::with_capacity(e.columns.len());
-    for c in &e.columns {
-        let (lo, hi) = column_ends(e.map.across(c.min) as f32, e.map.across(c.max) as f32);
-        let at = f.pt(c.along, 0.0);
+    let mut folded: Vec<(i64, f32, f32)> = Vec::with_capacity(columns.len());
+    for c in columns {
+        let (lo, hi) = column_ends(map.across(c.min) as f32, map.across(c.max) as f32);
+        // a column wider than a point starts that much before its middle
+        let at = f.pt(c.along - f64::from(stroke.width - COLUMN_PX) / 2.0, 0.0);
         let p = pixel_of(if along_x { at.x } else { at.y });
         match folded.last_mut() {
             Some(last) if last.0 == p => {
@@ -304,9 +312,9 @@ fn pixel(ppp: f32, stroke: Stroke, at: Pos2, o: Orientation) -> Rect {
     }
 }
 
-fn trace(painter: &Painter, f: &Frame, theme: &Theme, t: &Trace, dots: bool) {
+fn trace(painter: &Painter, f: &Frame, theme: &Theme, (t, points): (&Trace, &[TracePoint]), dots: bool) {
     let c = colour(theme, t.channel);
-    let pts: Vec<Pos2> = t.points.iter().map(|p| f.pt(p.along, across(&t.map, p.value))).collect();
+    let pts: Vec<Pos2> = points.iter().map(|p| f.pt(p.along, across(&t.map, p.value))).collect();
     if dots {
         painter.add(Shape::line(pts.clone(), Stroke::new(LINE_PX, c)));
         for p in pts {
@@ -338,13 +346,16 @@ fn edge_mark(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, m:
     painter.rect_filled(f.rect(a0, a1, edge.min(inner), edge.max(inner)), CornerRadius::ZERO, colour);
     let room_along = (next - a0) as f32 - EDGE_TEXT_GAP_PX;
     let room_across = (lane.across1 - lane.across0) as f32 - EDGE_MARK_PX - EDGE_TEXT_GAP_PX;
-    let fits = m.texts.iter().map(|t| painter.layout_no_wrap(t.clone(), theme.tick_font(), colour)).find(|g| {
-        let (along, across) = match f.o {
-            Orientation::Horizontal => (g.size().x, g.size().y),
-            Orientation::Vertical => (g.size().y, g.size().x),
-        };
-        along <= room_along && across <= room_across
-    });
+    let fits = drawn
+        .list(m.texts)
+        .map(|t| painter.layout_no_wrap(t.to_owned(), theme.tick_font(), colour))
+        .find(|g| {
+            let (along, across) = match f.o {
+                Orientation::Horizontal => (g.size().x, g.size().y),
+                Orientation::Vertical => (g.size().y, g.size().x),
+            };
+            along <= room_along && across <= room_across
+        });
     let Some(text) = fits else { return };
     let at = f.pt(a0, inner + inward * EDGE_TEXT_GAP_PX);
     let size = text.size();
@@ -372,13 +383,13 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane,
         // one value under the other on screen: across a horizontal lane, along a vertical one
         let (mut across, mut down) = (l.across0 as f32 + PILL_INSET_PX, 0.0_f32);
         for ch in l.channels.clone() {
-            let Some(text) = c.texts.get(ch) else { continue };
+            let Some(text) = drawn.texts.nth(c.texts, ch) else { continue };
             let colour = if c.at == CursorSample::NoData {
                 theme.colors.ink3
             } else {
                 colour(theme, ch)
             };
-            let g = painter.layout_no_wrap(text.clone(), theme.tick_font(), colour);
+            let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();
             let gap = f64::from(CURSOR_TEXT_GAP_PX);
             let at = f.pt(if after { c.along + gap } else { c.along - gap }, across) + vec2(0.0, down);
@@ -425,10 +436,10 @@ fn cut(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)
 
 /// A pill naming a stretch, at its start inside the lane's top edge (its left edge with time down): the longest of
 /// `texts` whose pill is at most `room` wide, none when no text fits.
-fn pill(painter: &Painter, f: &Frame, theme: &Theme, along: f64, texts: &[String], room: f32) {
+fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: impl Iterator<Item = &'t str>, room: f32) {
     let Some(g) = texts
-        .iter()
-        .map(|t| painter.layout_no_wrap(t.clone(), theme.tick_font(), theme.colors.ink2))
+        .by_ref()
+        .map(|t| painter.layout_no_wrap(t.to_owned(), theme.tick_font(), theme.colors.ink2))
         .find(|g| g.size().x + 2.0 * PILL_PAD_PX <= room)
     else {
         return;
@@ -461,7 +472,7 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
         painter.text(at, align, "log", theme.tick_font(), theme.colors.accent);
     }
     for l in &drawn.lanes {
-        for t in &l.ticks {
+        for t in drawn.ticks_of(l) {
             let a = t.across as f32;
             let (p, q, at, align) = match o {
                 Orientation::Horizontal => {
@@ -486,12 +497,13 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
                 }
             };
             painter.line_segment([p, q], stroke);
-            if t.text.is_empty() {
+            let text = drawn.text(t.text);
+            if text.is_empty() {
                 continue;
             }
             // the end ticks' texts stay inside the lane: the outer ones lean inwards
             let align = edge_align(o, align, a, (l.across0 as f32, l.across1 as f32));
-            painter.text(at, align, &t.text, theme.tick_font(), theme.colors.ink3);
+            painter.text(at, align, text, theme.tick_font(), theme.colors.ink3);
         }
     }
 }
@@ -596,7 +608,7 @@ mod tests {
 
     /// An envelope of 400 columns `pitch` points apart across a 60 point lane: tall, short as a point, flat, at
     /// fractional points along.
-    fn columns_at(o: Orientation, pitch: f64) -> Envelope {
+    fn columns_at(o: Orientation, pitch: f64) -> (ValueMap, Vec<Column>) {
         let range = ValueRange {
             lo: Round { mantissa: -1, exp10: 0 },
             hi: Round { mantissa: 1, exp10: 0 },
@@ -615,16 +627,11 @@ mod tests {
                 }
             })
             .collect();
-        Envelope {
-            channel: 0,
-            lane: 0,
-            map: ValueMap::new(ValueAxis::linear(range), (0.0, 60.0), 2.0, o),
-            columns,
-        }
+        (ValueMap::new(ValueAxis::linear(range), (0.0, 60.0), 2.0, o), columns)
     }
 
     /// [columns_at] 1.7 points apart.
-    fn columns(o: Orientation) -> Envelope {
+    fn columns(o: Orientation) -> (ValueMap, Vec<Column>) {
         columns_at(o, 1.7)
     }
 
@@ -643,7 +650,12 @@ mod tests {
     }
 
     /// [tessellated] of envelope `e`.
-    fn tessellated_of(e: &Envelope, ppp: f32, o: Orientation, how: Option<Band>) -> (Band, Vec<ClippedPrimitive>) {
+    fn tessellated_of(
+        (map, columns): &(ValueMap, Vec<Column>),
+        ppp: f32,
+        o: Orientation,
+        how: Option<Band>,
+    ) -> (Band, Vec<ClippedPrimitive>) {
         let ctx = egui::Context::default();
         let f = frame(o);
         let band = Stroke::new(1.0, Color32::from_rgb(40, 120, 200).gamma_multiply(0.35));
@@ -656,7 +668,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             picked = Band::of(&painter, band.width);
-            paint_band(&painter, &f, band, e, how.unwrap_or(picked));
+            paint_band(&painter, &f, band, (map, columns), how.unwrap_or(picked));
         });
         out.textures_delta.clear();
         (picked, ctx.tessellate(out.shapes, ppp))
@@ -729,11 +741,11 @@ mod tests {
                 }
             }
         }
-        let (f, e) = (frame(o), columns(o));
-        (0..e.columns.len())
+        let (f, (map, columns)) = (frame(o), columns(o));
+        (0..columns.len())
             .filter(|&k| {
-                let c = e.columns[k];
-                let mid = f64::midpoint(e.map.across(c.min), e.map.across(c.max));
+                let c = columns[k];
+                let mid = f64::midpoint(map.across(c.min), map.across(c.max));
                 let at = f.pt(c.along, mid as f32);
                 !boxes.iter().any(|b| b.contains(at))
             })

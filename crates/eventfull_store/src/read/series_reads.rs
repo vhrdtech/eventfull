@@ -91,7 +91,15 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
     /// [Self::summaries] with each node handed to `f` in sample order, borrowed from the summary block the reader
     /// keeps, instead of collected: the read's [SummaryRead::nodes] stay empty, all else is the same.
     pub fn visit(&self, level: u8, range: Range<u64>, f: impl FnMut(&NodeView<'_>)) -> Result<SummaryRead, StoreError> {
-        self.visit_grouped(level, range, 0, f)
+        let mut read = SummaryRead::default();
+        self.visit_grouped(level, range, 0, &mut read, f)?;
+        Ok(read)
+    }
+
+    /// [Self::visit] into `read`, which keeps its lists' room and its buffers: a read again of blocks the reader keeps
+    /// allocates nothing.
+    pub fn visit_into(&self, level: u8, range: Range<u64>, read: &mut SummaryRead, f: impl FnMut(&NodeView<'_>)) -> Result<(), StoreError> {
+        self.visit_grouped(level, range, 0, read, f)
     }
 
     /// [Self::visit] with the nodes of `level` merged in groups of `2^group` node numbers where whole blocks of them
@@ -102,8 +110,13 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         level: u8,
         range: Range<u64>,
         group: u8,
+        read: &mut SummaryRead,
         mut f: impl FnMut(&NodeView<'_>),
-    ) -> Result<SummaryRead, StoreError> {
+    ) -> Result<(), StoreError> {
+        let SummaryRead { nodes, uncovered, blocks, skipped, stopped, unread, scratch } = read;
+        nodes.clear();
+        uncovered.clear();
+        skipped.clear();
         let chunks = self.chunks_in(&range);
         if self.checks == ChunkChecks::Strict {
             self.check_unverified(chunks.clone())?;
@@ -112,15 +125,13 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         }
         let answer = |ci: usize| self.dir.answer(ci, self.salvage);
         let mut end = range.end;
-        let mut stopped = None;
-        let mut skipped = Vec::new();
-        if self.salvage {
-            let bad = chunks.clone().filter(|ci| answer(*ci) == Answer::Damage);
-            skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
-        } else if let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage) {
+        let mut damage_stop = None;
+        if !self.salvage
+            && let Some(ci) = chunks.clone().find(|ci| answer(*ci) == Answer::Damage)
+        {
             let e = self.dir.entry(ci).expect("ci names a chunk");
             end = e.first_item.max(range.start);
-            stopped = Some(e.damage());
+            damage_stop = Some(e.damage());
         }
         let any_bad = self.dir.verdicts().any_bad();
         // a node holds when every chunk under it is: none found bad, and a salvaging read, which finds
@@ -133,11 +144,12 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             let good = !any_bad || under.clone().all(|ci| !self.dir.verdict(ci).is_bad());
             good && (!self.salvage || self.held(under, span))
         };
-        let mut lost = Vec::new();
+        // the parts of the range lost are gathered in `uncovered`, joined at the end
+        let lost = uncovered;
         // the parts of the range under the nodes given, joined as they come in sample order, and their unread chunks
         let mut under = Unread::default();
         let group = if any_bad || self.salvage { 0 } else { group };
-        let visit = self.chain.visit_series_nodes(self.track, level, range.clone(), group, |n| {
+        let visit = self.chain.visit_series_nodes(self.track, (level, range.clone(), group), (scratch, skipped), |n| {
             let span = n.first_item..n.first_item.saturating_add(n.items);
             let part = span.start.max(range.start)..span.end.min(end);
             if part.is_empty() {
@@ -150,16 +162,16 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             under.add(self, part);
             f(n);
         })?;
-        lost.extend(cut(&visit.uncovered, end..u64::MAX));
-        skipped.splice(0..0, visit.skipped);
-        Ok(SummaryRead {
-            nodes: Vec::new(),
-            uncovered: joined(lost),
-            blocks: visit.blocks,
-            skipped,
-            stopped: visit.stopped.or(stopped),
-            unread: under.done(self),
-        })
+        cut(scratch.uncovered(), end..u64::MAX, lost);
+        join(lost);
+        if self.salvage {
+            let bad = chunks.filter(|ci| answer(*ci) == Answer::Damage);
+            skipped.extend(bad.map(|ci| self.dir.entry(ci).expect("ci names a chunk").damage()));
+        }
+        *blocks = visit.blocks;
+        *stopped = visit.stopped.or(damage_stop);
+        *unread = under.done(self);
+        Ok(())
     }
 
     /// Check now the blocks of the chunks holding samples `range`, as [EventReads::verify](super::EventReads::verify)
@@ -379,9 +391,8 @@ impl Unread {
     }
 }
 
-/// `ranges`, ascending, with `cut` taken out.
-fn cut(ranges: &[Range<u64>], cut: Range<u64>) -> Vec<Range<u64>> {
-    let mut out = Vec::new();
+/// `ranges`, ascending, with `cut` taken out, added to `out`.
+fn cut(ranges: &[Range<u64>], cut: Range<u64>, out: &mut Vec<Range<u64>>) {
     for r in ranges {
         if r.start < cut.start {
             out.push(r.start..r.end.min(cut.start));
@@ -390,21 +401,24 @@ fn cut(ranges: &[Range<u64>], cut: Range<u64>) -> Vec<Range<u64>> {
             out.push(r.start.max(cut.end)..r.end);
         }
     }
-    out
 }
 
-/// `ranges` sorted, those that touch or overlap joined, empty ones left out.
-fn joined(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+/// `ranges` sorted, those that touch or overlap joined, empty ones left out, in place.
+fn join(ranges: &mut Vec<Range<u64>>) {
     ranges.retain(|r| !r.is_empty());
-    ranges.sort_by_key(|r| r.start);
-    let mut out: Vec<Range<u64>> = Vec::new();
-    for r in ranges {
-        match out.last_mut() {
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut kept: usize = 0;
+    for i in 0..ranges.len() {
+        let r = ranges.get(i).cloned().expect("i is below the length");
+        match kept.checked_sub(1).and_then(|k| ranges.get_mut(k)) {
             Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
-            _ => out.push(r),
+            _ => {
+                *ranges.get_mut(kept).expect("kept is at most i") = r;
+                kept += 1;
+            }
         }
     }
-    out
+    ranges.truncate(kept);
 }
 
 /// The blocks `refs` of series level `l` (by first sample, not overlapping) reaching into `range` as columns `cols`
