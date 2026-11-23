@@ -640,7 +640,7 @@ fn a_live_cut_of_128_item_blocks_parses_no_chunk() {
     let small = ChunkCache::new(64 << 10, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
     let mut cuts = Vec::new();
     for _ in 0..3 {
-        let reads = snap.tracks[&track_id()].reads(Arc::clone(&small)).expect("reads").with_budget(64 << 10);
+        let reads = snap.tracks[&track_id()].reads(Arc::clone(&small)).expect("reads");
         let checks = small.checks();
         let got: Vec<_> = reads.segments(all, 3_000).expect("segments").collect::<Result<_, _>>().expect("segments");
         assert_eq!((small.checks() - checks, reads.parses()), (0, 0), "no chunk body read");

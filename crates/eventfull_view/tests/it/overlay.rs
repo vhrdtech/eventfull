@@ -72,7 +72,10 @@ fn the_overlay_changes_no_read_count_of_the_lane() {
     let on = OverlaySettings { on: true, ..OverlaySettings::default() };
     for (start, span) in [(0.0, 120.0), (30.0, 2.0), (31.0, 0.01)] {
         let a = axis(run.clock(), start, span, LEN_PX);
-        let (off_reads, with_reads) = (run.reads().expect("reads"), run.reads().expect("reads"));
+        // two readers: reads of one share the chunks its cache keeps
+        let (off_reader, with_reader) = (run.reopen().expect("a reader"), run.reopen().expect("a reader"));
+        let off_reads = off_reader.event_reads(run.track()).expect("reads");
+        let with_reads = with_reader.event_reads(run.track()).expect("reads");
         let (r0, _, cold_off) = frame(&off_reads, run, &a, OverlaySettings::default());
         let (r1, o1, cold_on) = frame(&with_reads, run, &a, on);
         // off, the lane builds nothing for the overlay; on, its cells and levels, and nothing else differs

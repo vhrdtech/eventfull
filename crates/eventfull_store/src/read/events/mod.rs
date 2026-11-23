@@ -5,8 +5,8 @@
 //! and the items no chunk holds yet (a writer's open chunk, or a stopped writer's live log), and nothing decoded.
 //! A query searches the directory, then the chunk in place through ww_tape's codecs: the group headers of the
 //! starts column, one load per item. A chunk's block is checked and parsed once, the first time a query reaches it,
-//! and kept parsed while the reads live, up to a byte budget; past it a chunk is parsed for the call and let go. A
-//! snapshot's reads take chunks a [ChunkCache](crate::ChunkCache) checked and parsed already.
+//! and kept parsed in the reader's [ChunkCache](crate::ChunkCache), shared with its other reads and dropped least
+//! recently used first past the cache's budget; reads with no cache parse a chunk for each call that reaches it.
 //!
 //! Item numbers are the track's ordinals: a chunk's items are numbered from its first item, the open items after
 //! the last sealed one. Ordinals that no chunk holds (chunks a reader passed over or lost) are skipped by
@@ -47,9 +47,6 @@ use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict};
 
 mod explain;
-
-/// Default of [EventReads::with_budget]: 64 MiB of parsed chunk bytes kept.
-pub const PARSED_BYTES_DEFAULT: usize = 64 << 20;
 
 /// The summary of a run of items: one node of the item tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,21 +241,11 @@ impl Parsed {
     }
 }
 
-/// A parsed chunk: kept by the reads, or parsed for one call past the budget.
-enum Held<'r> {
-    Kept(&'r Parsed),
-    Own(Parsed),
-}
-
-impl core::ops::Deref for Held<'_> {
-    type Target = Parsed;
-
-    fn deref(&self) -> &Parsed {
-        match self {
-            Held::Kept(p) => p,
-            Held::Own(p) => p,
-        }
-    }
+/// Where an [EventReads] keeps the chunks it parses: a [ChunkCache](crate::ChunkCache) shared with the reader's other
+/// reads, and each chunk's key in it by the index [EventReads::new]'s fetch takes.
+pub(crate) struct KeptIn<'a> {
+    pub(crate) cache: Arc<crate::ChunkCache>,
+    pub(crate) key: Box<dyn Fn(usize) -> Option<crate::live::ChunkKey> + Send + Sync + 'a>,
 }
 
 /// The start, end and flags of one item, without its payload.
@@ -284,7 +271,7 @@ const SLOTS_PAGE: usize = 64;
 
 /// A slot per chunk for its parsed form, allocated a page at a time when a query first reaches one of its chunks: reads
 /// over many chunks that touch a few allocate a little.
-struct Slots<T = Parsed> {
+struct Slots<T> {
     pages: Vec<OnceLock<Box<[OnceLock<T>]>>>,
     /// Slots of each page holding a chunk, a bit each
     held: Box<[AtomicU64]>,
@@ -347,11 +334,10 @@ pub struct EventReads<'a> {
     flagged: bool,
     dir: Arc<Directory>,
     fetch: Fetch<'a>,
-    /// Each chunk once parsed, while within the budget
-    parsed: Slots,
+    /// Where the chunks parsed are kept and looked up; None: each is parsed for its call
+    kept: Option<KeptIn<'a>>,
     /// The sums kept apart of the chunks' blocks of 128 items, taken from the store once per reads
     sums: Slots<Arc<ChunkSums>>,
-    parsed_bytes: AtomicUsize,
     /// Bytes of the sums kept apart in `sums`
     sums_bytes: AtomicUsize,
     /// Blocks checked and parsed by these reads, not those a cache gave
@@ -360,7 +346,6 @@ pub struct EventReads<'a> {
     bytes_read: AtomicU64,
     /// Summary pieces taken, see [Self::pieces_taken]
     pieces: AtomicUsize,
-    budget: usize,
     checks: ChunkChecks,
     /// Items after the sealed ones, sorted by start
     open: Arc<OpenChunk>,
@@ -432,7 +417,6 @@ impl<'a> EventReads<'a> {
         if !open_after {
             return Err(StoreError::Refused(Refused::UnorderedTrack { id: track }));
         }
-        let parsed = Slots::new(dir.len());
         let sums = Slots::new(dir.len());
         let open_payload_ends = open
             .lengths
@@ -448,14 +432,12 @@ impl<'a> EventReads<'a> {
             flagged: true,
             dir,
             fetch,
-            parsed,
+            kept: None,
             sums,
-            parsed_bytes: AtomicUsize::new(0),
             sums_bytes: AtomicUsize::new(0),
             parses: AtomicUsize::new(0),
             bytes_read: AtomicU64::new(0),
             pieces: AtomicUsize::new(0),
-            budget: PARSED_BYTES_DEFAULT,
             checks: ChunkChecks::default(),
             open,
             open_first,
@@ -483,10 +465,23 @@ impl<'a> EventReads<'a> {
         self
     }
 
-    /// Keep at most `bytes` of parsed chunk bytes (default [PARSED_BYTES_DEFAULT]).
-    pub fn with_budget(mut self, bytes: usize) -> Self {
-        self.budget = bytes;
+    /// These reads, the chunks they parse kept in and looked up from `kept`.
+    pub(crate) fn with_kept(mut self, kept: KeptIn<'a>) -> Self {
+        self.kept = Some(kept);
         self
+    }
+
+    /// These reads keeping no chunk they parse: each is parsed again for each call that reaches it, as a reader with
+    /// no cache does.
+    pub fn without_cache(mut self) -> Self {
+        self.kept = None;
+        self
+    }
+
+    /// Chunk `i` of the directory as its cache keeps it, its use not counted; None when not kept.
+    fn peek_parsed(&self, i: usize) -> Option<Arc<ParsedChunk>> {
+        let k = self.kept.as_ref()?;
+        k.cache.peek(&(k.key)(self.dir.given(i))?)
     }
 
     /// These reads of a track whose items carry flags, `flagged`, or have none by its definition.
@@ -510,14 +505,12 @@ impl<'a> EventReads<'a> {
     /// when it differs. Of these reads alone: a new snapshot's reads hold other chunks and open items, ask them
     /// again.
     pub fn residency_version(&self) -> ResidencyVersion {
-        let cache = match &self.ram {
-            Ram::Cache { cache, .. } => cache.changes(),
-            Ram::Own | Ram::All => 0,
+        let held = match (&self.kept, &self.ram) {
+            (Some(k), _) => k.cache.changes(),
+            (None, Ram::Cache { cache, .. }) => cache.changes(),
+            (None, Ram::Own | Ram::All) => 0,
         };
-        ResidencyVersion {
-            verdicts: self.dir.verdicts().changes(),
-            held: self.parsed.kept.load(Ordering::Acquire).wrapping_add(cache),
-        }
+        ResidencyVersion { verdicts: self.dir.verdicts().changes(), held }
     }
 
     /// Where the items of ticks `range` are, in `columns` columns of equal ticks (`read/residency.rs`): each
@@ -538,9 +531,9 @@ impl<'a> EventReads<'a> {
                 let b = self.dir.starting_from(tick(span.end)).max(a);
                 let mut col = match &self.ram {
                     Ram::All => column_all(&self.dir, a..b),
-                    Ram::Own => column(&self.dir, a..b, self.parsed.held_in(a..b)),
+                    Ram::Own => column(&self.dir, a..b, self.held_in(a..b).into_iter()),
                     Ram::Cache { held, .. } => {
-                        let mut all: Vec<usize> = self.parsed.held_in(a..b).collect();
+                        let mut all = self.held_in(a..b);
                         held(a..b, &mut |i| all.push(i));
                         all.sort_unstable();
                         all.dedup();
@@ -587,7 +580,7 @@ impl<'a> EventReads<'a> {
             parses: self.parses(),
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
             pieces: self.pieces_taken(),
-            kept_bytes: self.parsed_bytes.load(Ordering::Relaxed),
+            kept_bytes: self.kept.as_ref().map_or(0, |k| k.cache.bytes()),
             sums_bytes: self.sums_bytes.load(Ordering::Relaxed),
         }
     }
@@ -641,24 +634,51 @@ impl<'a> EventReads<'a> {
         sealed.max(open)
     }
 
-    /// Chunk `i` of the directory, checked ([read_checked]): kept parsed while within the budget. A kept chunk gives
-    /// what its verdict answers now: its damage once a read found it bad.
-    fn chunk(&self, i: usize) -> Result<Held<'_>, StoreError> {
-        let slot = self.parsed.slot(i);
-        if let Some(p) = slot.get() {
-            self.readable(i)?;
-            return Ok(Held::Kept(p));
-        }
+    /// Chunk `i` of the directory, checked ([read_checked]): taken from the reads' cache when it keeps it, else
+    /// fetched, checked and kept there. A kept chunk gives what its verdict answers now: its damage once a read found it
+    /// bad. A hit allocates nothing.
+    fn chunk(&self, i: usize) -> Result<Parsed, StoreError> {
         let e = self.dir.entry(i).expect("i names a chunk of the directory");
         let given = self.dir.given(i);
-        let good = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &|copy| {
+        let kept = self.kept.as_ref().and_then(|k| Some((&k.cache, (k.key)(given)?)));
+        let hit = std::cell::Cell::new(false);
+        let fetch = |copy| {
+            hit.set(false);
+            match (copy, &kept) {
+                (Copy::Any, Some((cache, key))) => {
+                    if let Some(p) = cache.parsed(key) {
+                        hit.set(true);
+                        return Ok(Fetched::Parsed(p));
+                    }
+                }
+                (Copy::Fresh, Some((cache, key))) => cache.forget(key),
+                _ => {}
+            }
             self.fetched((self.fetch)(given, copy, Keep::Yes))
-        })?
-        .map_err(StoreError::Damaged)?;
-        // the first parse of a chunk keeps its sums of 128 items apart, for the cuts that then need no body
-        self.dir.keep_group_sums(i, || good.chunk.block_sums(e.first_item).map(BlockSums::chunk_sums));
-        let len = good.chunk.held_bytes();
-        Ok(self.hold(i, slot, Parsed(good.chunk), len))
+        };
+        let read = read_checked(self.track, e, self.salvage, &self.dir.cell(i), &fetch)?;
+        // a kept copy that read again is kept already, its use counted by the fetch
+        if let Some((cache, key)) = kept.filter(|_| !(hit.get() && read.is_ok())) {
+            // a copy that read is kept for the reads after this one; one found bad is let go
+            match &read {
+                Ok(good) => drop(cache.keep_parsed(key, Arc::clone(&good.chunk))),
+                Err(_) => cache.forget(&key),
+            }
+        }
+        let good = read.map_err(StoreError::Damaged)?;
+        if !hit.get() {
+            // the first parse of a chunk keeps its sums of 128 items apart, for the cuts that then need no body
+            self.dir.keep_group_sums(i, || good.chunk.block_sums(e.first_item).map(BlockSums::chunk_sums));
+        }
+        Ok(Parsed(good.chunk))
+    }
+
+    /// The chunks of `chunks` the reads' cache keeps, ascending: a look per chunk, counting no use.
+    fn held_in(&self, chunks: Range<usize>) -> Vec<usize> {
+        match &self.kept {
+            Some(_) => chunks.filter(|i| self.peek_parsed(*i).is_some()).collect(),
+            None => Vec::new(),
+        }
     }
 
     /// Chunk `i`'s damage when its verdict answers damage to these reads
@@ -695,22 +715,6 @@ impl<'a> EventReads<'a> {
             self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
         }
         f
-    }
-
-    /// Keep `parsed`, `len` bytes, in `slot` while within the budget; else it is the caller's for the call.
-    fn hold<'r>(&'r self, i: usize, slot: &'r OnceLock<Parsed>, parsed: Parsed, len: usize) -> Held<'r> {
-        if self.parsed_bytes.fetch_add(len, Ordering::Relaxed).saturating_add(len) > self.budget {
-            self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
-            return Held::Own(parsed);
-        }
-        match slot.set(parsed) {
-            Ok(()) => self.parsed.kept(i),
-            // a race kept another copy first: either is the same, and only that one is held
-            Err(_) => {
-                self.parsed_bytes.fetch_sub(len, Ordering::Relaxed);
-            }
-        }
-        Held::Kept(slot.get().expect("set above, or by the race"))
     }
 
     /// The directory index of the chunk holding `ordinal`; None when no chunk does.
@@ -1190,7 +1194,7 @@ impl<'a> EventReads<'a> {
         let mut it = self.iter_times(ordinals);
         // on the stack: a scan allocates nothing to decode
         let mut buf = GroupBuf::new();
-        let mut chunk: Option<(usize, Held<'_>)> = None;
+        let mut chunk: Option<(usize, Parsed)> = None;
         while it.front < it.back {
             let o = if back {
                 match self.prev_held(it.back) {
@@ -1250,7 +1254,7 @@ impl<'a> EventReads<'a> {
 
     /// Items `ordinals` with their payloads, in order; `.rev()` walks them back. Decoded a batch at a time, from
     /// [ITEMS_BATCH_FIRST] items doubling up to [ITEMS_BATCH] each way, a chunk taken once per batch whatever the
-    /// parse budget: taking a few items pays for a few.
+    /// cache keeps: taking a few items pays for a few.
     pub fn iter_items(&self, ordinals: Range<u64>) -> impl DoubleEndedIterator<Item = Result<EventItem, StoreError>> + '_ {
         self.items_iter(ordinals)
     }
@@ -1831,16 +1835,16 @@ struct ItemsIter<'r, 'a> {
     /// Items the next batch from the front, and from the back, decodes
     fbatch: u64,
     bbatch: u64,
-    /// The chunk the last batch from the front, and from the back, took, held for the next: past the parse budget
-    /// a chunk is parsed once per walk, not once per batch
-    fchunk: Option<(usize, Held<'r>)>,
-    bchunk: Option<(usize, Held<'r>)>,
+    /// The chunk the last batch from the front, and from the back, took, held for the next: a chunk the cache let
+    /// go is parsed once per walk, not once per batch
+    fchunk: Option<(usize, Parsed)>,
+    bchunk: Option<(usize, Parsed)>,
 }
 
 impl ItemsIter<'_, '_> {
     /// Whether the items `chunk` gave and a queue holds still read: a chunk found bad while its items wait gives
     /// its damage, not them.
-    fn ask(&self, chunk: Option<&(usize, Held<'_>)>) -> Result<(), StoreError> {
+    fn ask(&self, chunk: Option<&(usize, Parsed)>) -> Result<(), StoreError> {
         chunk.map_or(Ok(()), |(ci, _)| self.reads.readable(*ci))
     }
 
@@ -1950,15 +1954,15 @@ pub struct TimesIter<'r, 'a> {
     back: u64,
     fbuf: Option<Box<GroupBuf>>,
     bbuf: Option<Box<GroupBuf>>,
-    /// The chunk the front and the back last decoded from, and its place: taken once, whatever the parse budget
-    fchunk: Option<(usize, Held<'r>)>,
-    bchunk: Option<(usize, Held<'r>)>,
+    /// The chunk the front and the back last decoded from, and its place: taken once, whatever the cache keeps
+    fchunk: Option<(usize, Parsed)>,
+    bchunk: Option<(usize, Parsed)>,
 }
 
 impl<'r> TimesIter<'r, '_> {
     /// Decode the group holding `ordinal`, which a chunk holds, into `buf`, taking its chunk into `chunk` unless it
     /// holds it already.
-    fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Held<'r>)>) -> Result<(), StoreError> {
+    fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Parsed)>) -> Result<(), StoreError> {
         let r = self.reads;
         let ci = r.chunk_of(ordinal).expect("a chunk holds the ordinal");
         let e = r.dir.entry(ci).expect("chunk_of names a chunk");

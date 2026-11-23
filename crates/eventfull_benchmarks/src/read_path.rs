@@ -4,7 +4,7 @@
 //! - newest: reads of the newest 2000 items of a track from a new snapshot per frame, through
 //!   `TrackSnapshot::items` and through `TrackSnapshot::reads`, split into the open chunk's items and sealed ones.
 //! - sealed 20: a read of 20 sealed items from a new snapshot per frame at 16 KiB, 140 KiB and 1 MiB chunks.
-//! - iter past budget: `EventReads::iter_items` with a parse budget of 0, per item.
+//! - iter past budget: `EventReads::iter_items` with no cache, per item.
 //! - snapshots: `LiveRun::snapshot` after each track took 1000 items, with N busy tracks, as a widget at 60 Hz
 //!   would take it; dropping the last snapshot first, or holding it.
 //! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
@@ -244,7 +244,7 @@ fn sealed_20(scratch: &str) -> Res<()> {
     Ok(())
 }
 
-/// `iter_items` on a finished run with a parse budget of 0 against the default, ns per item.
+/// `iter_items` on a finished run with no cache against the reader's cache, ns per item.
 fn iter_past_budget(scratch: &str) -> Res<()> {
     let dir = tempfile::tempdir_in(scratch)?;
     let store = open(dir.path(), 1)?;
@@ -255,13 +255,10 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
     let done = w.close(CloseAs::Closed)?;
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").events(), ReadMode::Prefix)?;
     let span = 20_000u64;
-    let walk = |budget: Option<usize>| -> Res<f64> {
+    let walk = |cached: bool| -> Res<f64> {
         let (median, _) = timed(5, || {
             let reads = r.event_reads(id(1))?;
-            let reads = match budget {
-                Some(b) => reads.with_budget(b),
-                None => reads,
-            };
+            let reads = if cached { reads } else { reads.without_cache() };
             let mut k = 0u64;
             for i in reads.iter_items(0..span) {
                 k += i?.start as u64;
@@ -270,8 +267,8 @@ fn iter_past_budget(scratch: &str) -> Res<()> {
         })?;
         Ok(median / span as f64)
     };
-    let (kept, none) = (walk(None)?, walk(Some(0))?);
-    println!("== iter_items over {span} items of a finished run: default budget {kept:.1} ns/item, budget 0 {none:.1} ns/item");
+    let (kept, none) = (walk(true)?, walk(false)?);
+    println!("== iter_items over {span} items of a finished run: the reader's cache {kept:.1} ns/item, no cache {none:.1} ns/item");
     Ok(())
 }
 
@@ -751,7 +748,7 @@ const SWEEP_ITEMS: i64 = 100_000_000;
 
 /// The segments of a 100 M item busy bus over ranges holding 1 to 50 000 items per column, at 1600 and 2000 columns,
 /// with overview and strict checks: reads kept across frames (warm) and new reads per frame (cold), and the chunks a
-/// cold frame parses. SWEEP_BUDGET (bytes) bounds what the reads keep parsed, below the window's chunks: the store's
+/// cold frame parses. SWEEP_BUDGET (bytes) bounds the process' chunk cache the reads keep parsed chunks in, below the window's chunks: the store's
 /// sums of 128 items, kept apart, then answer the cut (P2555#19nov-1104).
 fn sweep(scratch: &str) -> Res<()> {
     let n = SWEEP_ITEMS;
@@ -777,14 +774,12 @@ fn sweep(scratch: &str) -> Res<()> {
         }
     };
     let r = ChainReader::open_dir(&events, ReadMode::Prefix)?;
-    let budget: Option<usize> = std::env::var("SWEEP_BUDGET").ok().map(|b| b.parse()).transpose()?;
-    let reads = || -> Res<eventfull_store::EventReads<'_>> {
-        let reads = r.event_reads(id)?;
-        Ok(match budget {
-            Some(b) => reads.with_budget(b),
-            None => reads,
-        })
-    };
+    // the reader keeps its chunks in the process' cache: the budget bounds it
+    if let Some(b) = std::env::var("SWEEP_BUDGET").ok().map(|b| b.parse()).transpose()? {
+        eventfull_store::ChunkCache::process().set_budget(b);
+    }
+    let reads = || -> Res<eventfull_store::EventReads<'_>> { Ok(r.event_reads(id)?) };
+    let budget = eventfull_store::ChunkCache::process().budget_bytes();
     let n = n as u64;
     let rows: Vec<u64> = match std::env::var("SWEEP_PER") {
         Ok(p) => vec![p.parse()?],
@@ -792,7 +787,7 @@ fn sweep(scratch: &str) -> Res<()> {
     };
     for checks in [ChunkChecks::Overview, ChunkChecks::Strict] {
         println!(
-            "== segments of {n} bus frames by items per column, {checks:?} checks, parse budget {budget:?}: warm / cold ms (best), chunks a cold frame parses after the first, segments and blocks visited a frame"
+            "== segments of {n} bus frames by items per column, {checks:?} checks, cache budget {budget} bytes: warm / cold ms (best), chunks a cold frame parses after the first, segments and blocks visited a frame"
         );
         let kept = reads()?.with_checks(checks);
         for per in rows.iter().copied() {
