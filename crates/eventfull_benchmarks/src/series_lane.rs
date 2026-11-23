@@ -18,10 +18,11 @@ use egui::vec2;
 use eventfull_datagen::Rng;
 use eventfull_datagen::series::PHASE_RATE_HZ;
 use eventfull_samples::series::long_phase_run;
+use eventfull_store::SeriesColumns;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
+use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, layout, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::allocs;
@@ -74,6 +75,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let mut line = format!("{span_s:>12.6} s");
         let mut store = None;
         let mut warm_allocs = Vec::new();
+        let mut layout_allocs = Vec::new();
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for channels in [Channels::Overlay, Channels::Lanes] {
                 let input = SeriesLaneInput {
@@ -86,20 +88,27 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     value: &Default::default(),
                     cursor: None,
                 };
-                let lane = layout(run.chain(), &track, &input)?;
+                // one lane laid out again each frame, as an app keeps it
+                let mut kept = SeriesLane::default();
+                layout_into(run.chain(), &track, &input, &mut kept)?;
+                let lane = kept.clone();
                 let (layout_ms, _) = time(|| {
-                    std::hint::black_box(layout(run.chain(), &track, &input).ok());
+                    std::hint::black_box(layout_into(run.chain(), &track, &input, &mut kept).ok());
                 });
+                // the layout alone, its store reads in it
+                layout_allocs.push(allocs::count(|| {
+                    std::hint::black_box(layout_into(run.chain(), &track, &input, &mut kept).ok());
+                }));
                 let across = if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX };
                 let size = match o {
                     Orientation::Horizontal => vec2(LANE_PX as f32, across as f32),
                     Orientation::Vertical => vec2(across as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
-                let draw = || {
-                    layout(run.chain(), &track, &input)
+                let mut draw = || {
+                    layout_into(run.chain(), &track, &input, &mut kept)
                         .ok()
-                        .map(|lane| painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &lane)))
+                        .map(|()| painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &kept)))
                 };
                 let frame = time(|| painted.extend(draw()));
                 // one more warm frame, counted: layout, painting and tessellation together
@@ -144,23 +153,32 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             }));
         }
         let warm: Vec<String> = warm_allocs.iter().map(ToString::to_string).collect();
+        let laid: Vec<String> = layout_allocs.iter().map(ToString::to_string).collect();
         let allocs_line = format!(
-            "{:>16}  allocs a frame, warm (horizontal overlay, lanes, vertical overlay, lanes): {} | cold horizontal overlay layout: {}",
+            "{:>16}  allocs warm (horizontal overlay, lanes, vertical overlay, lanes): layout {} | frame {} | cold horizontal overlay layout: {}",
             "",
+            laid.join(", "),
             warm.join(", "),
             allocs::median(cold_allocs)
         );
         // what the lane's reads cost alone: its columns of its level's nodes, or its samples, over the window
         let samples = (start_s * rate).floor() as u64..((start_s + span_s) * rate).ceil() as u64 + 1;
-        let (median, slowest) = match store.flatten() {
-            Some(_) => time(|| {
-                std::hint::black_box(run.chain().series_columns(run.track(), samples.clone(), LANE_PX as usize).ok());
-            }),
-            None => time(|| {
-                std::hint::black_box(run.chain().samples::<i16>(run.track(), Some(samples.clone())).ok());
-            }),
+        let (mut columns, mut buf) = (SeriesColumns::default(), Vec::<i16>::new());
+        let summaries = store.flatten().is_some();
+        let mut read = || {
+            if summaries {
+                let r = run.chain().series_columns_into(run.track(), samples.clone(), LANE_PX as usize, &mut columns);
+                std::hint::black_box(r.ok());
+            } else {
+                let r = run.chain().visit_samples(run.track(), Some(samples.clone()), &mut buf, |_, s, _| {
+                    std::hint::black_box(s);
+                });
+                std::hint::black_box(r.ok());
+            }
         };
-        push_fmt!(line, "  | store {median:.3}/{slowest:.3}");
+        let (median, slowest) = time(&mut read);
+        let read_allocs = allocs::count(read);
+        push_fmt!(line, "  | store {median:.3}/{slowest:.3} {read_allocs}");
         println!("{line}");
         println!("{allocs_line}");
     }
