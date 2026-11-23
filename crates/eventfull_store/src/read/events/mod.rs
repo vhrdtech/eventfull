@@ -758,10 +758,16 @@ impl<'a> EventReads<'a> {
 
     /// The payload of item `ordinal`; None when no chunk or open item has it.
     pub fn payload(&self, ordinal: u64) -> Result<Option<Vec<u8>>, StoreError> {
+        self.with_payload(ordinal, <[u8]>::to_vec)
+    }
+
+    /// What `f` makes of the payload of item `ordinal`, read in place with no copy; None when no chunk or open item has
+    /// it.
+    pub fn with_payload<R>(&self, ordinal: u64, f: impl FnOnce(&[u8]) -> R) -> Result<Option<R>, StoreError> {
         if let Some(at) = self.open_index(ordinal) {
-            return Ok(Some(self.open_payload(at).to_vec()));
+            return Ok(Some(f(self.open_payload(at))));
         }
-        self.in_chunk(ordinal, |c, i| c.payload(i).0.to_vec())
+        self.in_chunk(ordinal, |c, i| f(c.payload(i).0))
     }
 
     #[inline]
@@ -1182,7 +1188,8 @@ impl<'a> EventReads<'a> {
         mut f: impl FnMut(&TimesBatch<'_>) -> core::ops::ControlFlow<()>,
     ) -> Result<(), StoreError> {
         let mut it = self.iter_times(ordinals);
-        let mut buf: Option<Box<GroupBuf>> = None;
+        // on the stack: a scan allocates nothing to decode
+        let mut buf = GroupBuf::new();
         let mut chunk: Option<(usize, Held<'_>)> = None;
         while it.front < it.back {
             let o = if back {
@@ -1220,7 +1227,7 @@ impl<'a> EventReads<'a> {
                 continue;
             }
             it.load(o, &mut buf, &mut chunk)?;
-            let b = buf.as_deref().expect("loaded");
+            let b = &buf;
             let lo = (it.front.max(b.first) - b.first) as usize;
             let hi = (it.back.min(b.first + b.n as u64) - b.first) as usize;
             let batch = TimesBatch {
@@ -1780,6 +1787,17 @@ struct GroupBuf {
 }
 
 impl GroupBuf {
+    /// A buffer holding no group.
+    fn new() -> Self {
+        Self {
+            first: 0,
+            n: 0,
+            starts: [0; GROUP],
+            ends: [0; GROUP],
+            flags: [0; GROUP],
+        }
+    }
+
     fn holds(&self, ordinal: u64) -> bool {
         ordinal >= self.first && ordinal < self.first + self.n as u64
     }
@@ -1940,7 +1958,7 @@ pub struct TimesIter<'r, 'a> {
 impl<'r> TimesIter<'r, '_> {
     /// Decode the group holding `ordinal`, which a chunk holds, into `buf`, taking its chunk into `chunk` unless it
     /// holds it already.
-    fn load(&self, ordinal: u64, buf: &mut Option<Box<GroupBuf>>, chunk: &mut Option<(usize, Held<'r>)>) -> Result<(), StoreError> {
+    fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Held<'r>)>) -> Result<(), StoreError> {
         let r = self.reads;
         let ci = r.chunk_of(ordinal).expect("a chunk holds the ordinal");
         let e = r.dir.entry(ci).expect("chunk_of names a chunk");
@@ -1953,15 +1971,6 @@ impl<'r> TimesIter<'r, '_> {
         let (_, c) = chunk.as_ref().expect("taken above");
         let t = c.times();
         let g = (ordinal - e.first_item) as usize / GROUP;
-        let b = buf.get_or_insert_with(|| {
-            Box::new(GroupBuf {
-                first: 0,
-                n: 0,
-                starts: [0; GROUP],
-                ends: [0; GROUP],
-                flags: [0; GROUP],
-            })
-        });
         b.n = t.decode_group_ends(g, &mut b.ends);
         t.starts().decode_group(g, &mut b.starts);
         match t.flags() {
@@ -1988,7 +1997,7 @@ impl<'r> TimesIter<'r, '_> {
         let out = if buf.as_ref().is_some_and(|b| b.holds(o)) {
             Ok(())
         } else {
-            self.load(o, &mut buf, &mut chunk)
+            self.load(o, buf.get_or_insert_with(|| Box::new(GroupBuf::new())), &mut chunk)
         }
         .map(|()| buf.as_ref().expect("loaded").at(o));
         if front {
