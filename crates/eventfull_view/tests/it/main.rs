@@ -16,6 +16,8 @@ mod overlay;
 mod overlay_styles;
 mod ruler;
 mod series;
+mod series_allocs;
+mod series_runs;
 mod window;
 
 use eventfull_core::{ItemRef, RunId, TrackId};

@@ -4,45 +4,22 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use eventfull_datagen::series::Stretch;
-use eventfull_samples::series::{GROWING_HALF, SeriesRun, frame4_mic_run, frame4_phase_run, growing_count, stretches_run};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
+use eventfull_samples::series::{GROWING_HALF, SeriesRun, growing_count};
+use eventfull_time::Tick;
 use eventfull_view::series::{
     self, Channels, CursorSample, Extents, LOG_DECADES_MAX, NODES_PER_PX_MAX, Off, RAW_SAMPLES_PER_PX_MAX, RangeRule, Round, SeriesLane,
     SeriesLaneInput, SeriesTrack, TracePoint, ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up, value_text,
 };
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TextList, TimeAxis, Viewport, Window};
+use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
 use ww_tape::Element;
+
+use crate::series_runs::{axis, clock_runs, mic, phase};
 
 /// Frame 4's panels, points long.
 const PANEL_PX: f64 = 1320.0;
 /// Frame 4's lanes, points thick.
 const LANE_PX: f64 = 72.0;
-
-fn phase() -> &'static (SeriesRun, SeriesTrack) {
-    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
-    RUN.get_or_init(|| {
-        let run = frame4_phase_run(4).expect("frame 4's phase run");
-        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
-        (run, track)
-    })
-}
-
-fn mic() -> &'static (SeriesRun, SeriesTrack) {
-    static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
-    RUN.get_or_init(|| {
-        let run = frame4_mic_run().expect("frame 4's microphone run");
-        let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
-        (run, track)
-    })
-}
-
-/// The axis over `len` points of `c` from `start_s` for `span_s` seconds, anchored at tick 0.
-fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
-    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), start_s, span_s).expect("a window");
-    TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
-}
 
 fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, channels: Channels, unit: &str) -> SeriesLane {
     let input = SeriesLaneInput {
@@ -56,38 +33,6 @@ fn layout_lane(run: &(SeriesRun, SeriesTrack), axis: &TimeAxis, o: Orientation, 
         cursor: None,
     };
     series::layout(run.0.chain(), &run.1, &input).expect("a lane")
-}
-
-/// Three stretches of two channels with a restart and a rescale, written on four clocks: 1 GHz, 1 MHz, 32 768 Hz
-/// and 1 kHz.
-fn clock_runs() -> &'static [(SeriesRun, SeriesTrack)] {
-    static RUNS: OnceLock<Vec<(SeriesRun, SeriesTrack)>> = OnceLock::new();
-    RUNS.get_or_init(|| {
-        let mut rng = eventfull_datagen::Rng::new(4);
-        let mut stretch = |start_s: f64, n: usize, per_count: (u32, u32)| {
-            let counts = (0..n * 2).map(|_| (rng.unit() * 2000.0 - 1000.0) as i16).collect();
-            Stretch { start_s: Some(start_s), per_count, counts }
-        };
-        let stretches = [
-            stretch(0.0, 4000, (1, 1000)),
-            stretch(45.0, 3500, (1, 1000)),
-            stretch(85.0, 3500, (1, 100)),
-        ];
-        [
-            Magnitude::pow10(9),
-            Magnitude::pow10(6),
-            Magnitude::ratio(32_768, 1),
-            Magnitude::pow10(3),
-        ]
-        .into_iter()
-        .map(|rate| {
-            let clock = eventfull_samples::clock(ClockKey(0x4057), rate, "dev").expect("a clock");
-            let run = stretches_run(clock, "v", 2, 100, &stretches).expect("a run");
-            let track = SeriesTrack::open(run.chain(), run.track()).expect("a track");
-            (run, track)
-        })
-        .collect()
-    })
 }
 
 /// The texts of list `l` of lane `r`.
