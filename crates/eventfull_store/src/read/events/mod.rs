@@ -1959,7 +1959,7 @@ pub struct TimesIter<'r, 'a> {
     bchunk: Option<(usize, Parsed)>,
 }
 
-impl<'r> TimesIter<'r, '_> {
+impl TimesIter<'_, '_> {
     /// Decode the group holding `ordinal`, which a chunk holds, into `buf`, taking its chunk into `chunk` unless it
     /// holds it already.
     fn load(&self, ordinal: u64, b: &mut GroupBuf, chunk: &mut Option<(usize, Parsed)>) -> Result<(), StoreError> {

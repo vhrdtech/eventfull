@@ -1724,7 +1724,7 @@ impl ChunkCache {
         self.relation_bounds.held("no panic holds the bounds kept").put((Self::key(c), relation), bounds);
     }
 
-    /// The cache every reader of the process keeps its chunks in when no store gives it one ([RunReader::open],
+    /// The cache every reader of the process keeps its chunks in when no store gives it one ([RunReader::open](crate::RunReader::open),
     /// a run kept in memory read through [MemoryChain](crate::MemoryChain)): [CHUNK_CACHE_BYTES_DEFAULT] until an app
     /// sets another budget ([Self::set_budget]). Its budget bounds those readers together, however many lanes, runs
     /// or chains they read.

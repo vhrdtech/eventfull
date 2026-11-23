@@ -40,7 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `count_texts`, `group_texts` and `error_texts` list into `&mut Texts`; `FlagTable::error_names` returns an iterator (TL-87).
 - The store's segment walk and item scans allocate nothing (TL-87).
 - `EventReads` keep parsed chunks in their reader's `ChunkCache`, shared by the run's reads; residency's RAM is what it keeps (TL-87).
-- A reader of pieces of no known run keeps chunks in the process' cache under a place of its own (TL-87).
+- Readers of no known run keep chunks in the process' cache under a place of their own (TL-87).
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
 - **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `Layout.reference` is a `ClockRef`; `GroupKey::User` has a `clock` (API-2).
