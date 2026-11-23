@@ -13,11 +13,7 @@ fn op_id(seq: u64) -> OpId {
 }
 
 fn stamp(seq: u64) -> OpStamp {
-    OpStamp {
-        id: op_id(seq),
-        lamport: 10 + seq,
-        wall: Tick(1_700_000_000_000_000_000),
-    }
+    OpStamp { id: op_id(seq), wall: Tick(1_700_000_000_000_000_000) }
 }
 
 fn anchor(place: Place) -> AnchorOwned {
@@ -56,7 +52,6 @@ fn create_marker_and_label() {
         .into_op(stamp(0))
         .expect("makes an op");
     assert_eq!(op.id, op_id(0));
-    assert_eq!(op.lamport, 10);
     assert_eq!(op.inverse, [ChangeOwned::DeleteItem { id: op_id(0) }]);
     let created = put(&op);
     assert_eq!(created.id, op_id(0));

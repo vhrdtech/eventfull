@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** `Op::lamport` and `OpStamp::lamport` go: the user log merges in log order (CORE-63).
+
 ## [0.16.0] - 2026-11-21
 
 ### Added

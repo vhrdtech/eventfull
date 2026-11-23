@@ -298,7 +298,6 @@ fn user_log() {
     for kind in ops {
         rt(&OpOwned {
             id: OpId { seq: 1, ..op },
-            lamport: 12,
             wall: Tick(1),
             kind,
             inverse: vec![

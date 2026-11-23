@@ -1,7 +1,7 @@
 //! The user log (R2): user items, manual clock map segments and pins, as operations with their inverses.
 //!
-//! Each actor session writes its own log; the store merges all logs in `(lamport, actor, session, seq)` order. The
-//! log is portable: it names runs only through anchors, which resolve without them (R3), and pins.
+//! One writer per project file applies ops in log order; the log is portable: it names runs only through anchors,
+//! which resolve without them (R3), and pins.
 
 use shrink_wrap::prelude::*;
 
@@ -48,9 +48,7 @@ pub struct OpId {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct Op<'i> {
     pub id: OpId,
-    /// Lamport clock: above every op the session has seen.
-    pub lamport: u64,
-    /// Nanoseconds since the Unix epoch on the writing machine, for people; order goes by `lamport`.
+    /// Nanoseconds since the Unix epoch on the writing machine, for people; order is log order.
     pub wall: Tick,
     pub kind: OpKind<'i>,
     pub inverse: RefVec<'i, Change<'i>>,

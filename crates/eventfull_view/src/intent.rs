@@ -50,13 +50,11 @@ pub enum EditIntent {
     },
 }
 
-/// What the store's session gives a new op: its id, Lamport clock and wall time.
+/// What the store's session gives a new op: its id and wall time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpStamp {
     /// The op's id, from the session.
     pub id: OpId,
-    /// The Lamport clock that orders ops across actors.
-    pub lamport: u64,
     /// Wall time when the op was made.
     pub wall: Tick,
 }
@@ -143,7 +141,6 @@ impl EditIntent {
         let (changes, inverse) = self.changes(stamp.id)?;
         Ok(OpOwned {
             id: stamp.id,
-            lamport: stamp.lamport,
             wall: stamp.wall,
             kind: OpKindOwned::Apply { changes },
             inverse,
