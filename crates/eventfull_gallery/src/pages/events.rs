@@ -1,6 +1,6 @@
-//! The event row page (E3, frame 2): frame 2's seeded CAN run at its five zooms, and the group glyph board in the
-//! three glyphs, each a compact ruler over an event row read from a real store run. The page's switches: the group
-//! glyph (OQ1), labels, and the row's thickness. Each panel pans and zooms alone; only the panels in view are laid
+//! The event lane page (E3, frame 2): frame 2's seeded CAN run at its five zooms, and the group glyph board in the
+//! three glyphs, each a compact ruler over an event lane read from a real store run. The page's switches: the group
+//! glyph (OQ1), labels, and the lane's thickness. Each panel pans and zooms alone; only the panels in view are laid
 //! out.
 
 use std::sync::OnceLock;
@@ -13,7 +13,7 @@ use eventfull_samples::can::{
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, events};
-use eventfull_view::events::{CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::{ViewState, Window, WindowError};
 
@@ -21,7 +21,7 @@ use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, sc
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
 
-inventory::submit! { PageEntry { name: "Event row", group: "Elements", make: || Box::new(EventsPage::new()) } }
+inventory::submit! { PageEntry { name: "Event lane", group: "Elements", make: || Box::new(EventsPage::new()) } }
 
 /// The seed of frame 2's run.
 const SEED: u64 = 2;
@@ -35,7 +35,7 @@ fn can() -> &'static FlagTable {
     })
 }
 
-/// The row's thickness across the axis.
+/// The lane's thickness across the axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Thickness {
     Thin,
@@ -48,7 +48,7 @@ enum Thickness {
 impl Thickness {
     const ALL: [Self; 3] = [Self::Thin, Self::Normal, Self::Thick];
 
-    /// Points across a horizontal row and a vertical column.
+    /// Points across a horizontal lane and a vertical column.
     fn px(self, o: Orientation) -> f32 {
         match (self, o) {
             (Self::Thin, Orientation::Horizontal) => 22.0,
@@ -109,8 +109,8 @@ struct Panel {
     caption: String,
     data: Data,
     view: Result<ViewState, WindowError>,
-    /// The last frame's row; none when it was not laid out.
-    row: Option<Result<EventRow, String>>,
+    /// The last frame's lane; none when it was not laid out.
+    lane: Option<Result<EventLane, String>>,
 }
 
 impl Panel {
@@ -120,7 +120,7 @@ impl Panel {
             Data::Board(_) => samples.board.clock(),
         };
         let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
-        Self { name, caption, data, view, row: None }
+        Self { name, caption, data, view, lane: None }
     }
 
     /// "z2 · 58.2 s + 2 s · 31 marks · 9 labels · 1 204 segments read", with what stopped it.
@@ -133,7 +133,7 @@ impl Panel {
             }
             Err(e) => format!("no view: {e}"),
         };
-        let row = match &self.row {
+        let lane = match &self.lane {
             None => "not laid out".to_owned(),
             Some(Err(e)) => format!("refused: {e}"),
             Some(Ok(r)) => {
@@ -150,7 +150,7 @@ impl Panel {
                 )
             }
         };
-        format!("{} · {window} · {row}", self.name)
+        format!("{} · {window} · {lane}", self.name)
     }
 }
 
@@ -217,7 +217,7 @@ impl EventsPage {
             ui.separator();
             ui.checkbox(&mut self.labels, "labels");
             ui.separator();
-            ui.label("Row");
+            ui.label("Lane");
             for th in Thickness::ALL {
                 ui.selectable_value(&mut self.thickness, th, format!("{} pt", th.px(g.orientation)));
             }
@@ -227,18 +227,18 @@ impl EventsPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// The page's state in one line: "event row · glyph A · full at 10^6 · labels on · row 40 pt · laid out 3 of 8 ·
+    /// The page's state in one line: "event lane · glyph A · full at 10^6 · labels on · lane 40 pt · laid out 3 of 8 ·
     /// 2 410 segments read".
     fn readout(&self, o: Orientation) -> String {
         let (laid, read, total) = match &self.panels {
             Ok(p) => {
-                let rows: Vec<&EventRow> = p.iter().filter_map(|x| x.row.as_ref().and_then(|r| r.as_ref().ok())).collect();
-                (rows.len(), rows.iter().map(|r| r.segments_read).sum::<usize>(), p.len())
+                let lanes: Vec<&EventLane> = p.iter().filter_map(|x| x.lane.as_ref().and_then(|r| r.as_ref().ok())).collect();
+                (lanes.len(), lanes.iter().map(|r| r.segments_read).sum::<usize>(), p.len())
             }
             Err(_) => (0, 0, 0),
         };
         format!(
-            "event row · glyph {} · full at {} · labels {} · row {} pt · laid out {laid} of {total} · {read} segments read · ruler {} {:.0} pt",
+            "event lane · glyph {} · full at {} · labels {} · lane {} pt · laid out {laid} of {total} · {read} segments read · ruler {} {:.0} pt",
             glyph_letter(self.glyph),
             SCALES.iter().find(|(s, _)| *s == self.scale).map_or("10^6", |(_, t)| t),
             if self.labels { "on" } else { "off" },
@@ -269,7 +269,7 @@ impl EventsPage {
         scroll(ui, g.orientation, &bands, n, |ui, k, slot| {
             let Some(panel) = panels.get_mut(k) else { return };
             let Some(slot) = slot else {
-                panel.row = None;
+                panel.lane = None;
                 return;
             };
             let (run, glyph) = match panel.data {
@@ -290,7 +290,7 @@ impl EventsPage {
     }
 }
 
-/// Lays out and paints `panel` from `origin`: its ruler, then its row in `glyph` on `scale`; pans and zooms it by the
+/// Lays out and paints `panel` from `origin`: its ruler, then its lane in `glyph` on `scale`; pans and zooms it by the
 /// pointer.
 fn show_panel(
     ui: &Ui,
@@ -308,22 +308,22 @@ fn show_panel(
         return Ok(());
     };
     let (vo, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
-    panel.row = Some(row(painter, theme, &band, run, look, vo));
-    if let Some(Ok(r)) = &panel.row {
+    panel.lane = Some(lane(painter, theme, &band, run, look, vo));
+    if let Some(Ok(r)) = &panel.lane {
         cut::show(ui, &events::paint(painter, band.body, vo, theme, r));
     }
     Ok(())
 }
 
-/// The event row of `run` over `band`, in a glyph, with or without labels.
-fn row(
+/// The event lane of `run` over `band`, in a glyph, with or without labels.
+fn lane(
     painter: &egui::Painter,
     theme: &Theme,
     band: &Band,
     run: &EventsRun,
     (glyph, scale, labels): (GroupGlyph, CountScale, bool),
     vo: eventfull_view::Orientation,
-) -> Result<EventRow, String> {
+) -> Result<EventLane, String> {
     let body = band.body;
     let reads = run.reads().map_err(|e| e.to_string())?;
     let item_look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
@@ -332,7 +332,7 @@ fn row(
         eventfull_view::Orientation::Horizontal => body.height(),
         eventfull_view::Orientation::Vertical => body.width(),
     });
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,

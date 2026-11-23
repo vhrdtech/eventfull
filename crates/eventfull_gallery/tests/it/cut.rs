@@ -1,5 +1,5 @@
-//! Cut texts and the ruler's head: a ruler head cuts a text only where it does not fit, every text a ruler or a row
-//! cuts shows its full form on hover, and the style switch in a row page's ruler head picks the style of every ruler
+//! Cut texts and the ruler's head: a ruler head cuts a text only where it does not fit, every text a ruler or a lane
+//! cuts shows its full form on hover, and the style switch in a lane page's ruler head picks the style of every ruler
 //! on the page.
 
 use egui::{Rect, vec2};
@@ -39,7 +39,7 @@ fn holding(h: &H, part: &str, shown: &str) -> Vec<String> {
 }
 
 /// The pages with rulers.
-const PAGES: [&str; 4] = ["Ruler", "Event row", "Series row", "Debug overlay"];
+const PAGES: [&str; 4] = ["Ruler", "Event lane", "Series lane", "Debug overlay"];
 
 /// The ruler sizes the ruler page offers, by their switch labels.
 const SIZES: [&str; 4] = ["85", "100", "125", "150"];
@@ -68,7 +68,7 @@ fn page_at(name: &str, o: Orientation, size: egui::Vec2, scale: Scale) -> H {
     h
 }
 
-/// Sets ruler style `letter`: the page's switch on the ruler page, a head's switch on a row page.
+/// Sets ruler style `letter`: the page's switch on the ruler page, a head's switch on a lane page.
 fn pick_style(h: &mut H, name: &str, letter: &str) {
     if name == "Ruler" {
         h.get_by_label(letter).click();
@@ -83,7 +83,7 @@ fn pick_style(h: &mut H, name: &str, letter: &str) {
     }
 }
 
-/// The sizes to check on page `name`: the ruler page's switch, or the one size a row page has.
+/// The sizes to check on page `name`: the ruler page's switch, or the one size a lane page has.
 fn sizes(name: &str) -> &'static [&'static str] {
     if name == "Ruler" { &SIZES } else { &SIZES[1..2] }
 }
@@ -160,9 +160,9 @@ fn no_ruler_head_cuts_a_text_that_fits() {
     }
 }
 
-/// The ruler ladder and the event row, series row and debug overlay lane pages, each style, ruler size and
+/// The ruler ladder and the event lane, series lane and debug overlay lane pages, each style, ruler size and
 /// orientation, in the owner's window: each text cut with an ellipsis (a clock's name, the prefix the labels leave
-/// out, a row's name) answers the pointer with its full form.
+/// out, a lane's name) answers the pointer with its full form.
 #[test]
 fn every_cut_text_on_the_rulers_shows_its_full_form() {
     for name in PAGES {
@@ -187,13 +187,13 @@ fn ruler_of(readout: &str) -> String {
     readout.rsplit(" · ruler ").next().unwrap_or_default().trim_end_matches(" pt").to_owned()
 }
 
-/// On the event row, series row and debug overlay pages, in both orientations, a click on each cell of a ruler head's switch picks that
+/// On the event lane, series lane and debug overlay pages, in both orientations, a click on each cell of a ruler head's switch picks that
 /// style for every ruler of the page, each style its own thickness.
 #[test]
-fn a_row_page_switch_picks_the_ruler_style() {
+fn a_lane_page_switch_picks_the_ruler_style() {
     for (name, readout) in [
-        ("Event row", "event row · glyph"),
-        ("Series row", "series row · channels"),
+        ("Event lane", "event lane · glyph"),
+        ("Series lane", "series lane · channels"),
         ("Debug overlay", "debug overlay · "),
     ] {
         for o in Orientation::ALL {

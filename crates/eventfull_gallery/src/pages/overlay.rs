@@ -1,5 +1,5 @@
-//! The debug overlay page (TL-68): frame 2's event row at three zooms and frame 4's phase currents zoomed out and in,
-//! each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the row's facts
+//! The debug overlay page (TL-68): frame 2's event lane at three zooms and frame 4's phase currents zoomed out and in,
+//! each with the overlay over it: chunk and piece lines, the levels that answered, the stretches, and the lane's facts
 //! with its time measured around the layout. The page's switches: the overlay, its style (facts, layout, memory:
 //! TL-76) and each of its parts. In the layout and memory styles the bands lie under each lane on its time axis, and
 //! hovering a box gives its numbers. Each panel pans and zooms alone, and keeps its reads, so its first frame reads
@@ -16,10 +16,10 @@ use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_store::EventReads;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::{cut, events, overlay, series};
-use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
-use eventfull_view::overlay::{OverlaySettings, OverlayStyle, RowCost, RowOverlay};
+use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::overlay::{LaneCost, LaneOverlay, OverlaySettings, OverlayStyle};
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
 
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
@@ -37,8 +37,8 @@ const SEED4: u64 = 4;
 /// Chunk box starts a panel's status names.
 const BOX_STARTS_SHOWN: usize = 8;
 /// The lanes' thickness, the readout strip under a lane with time across included, the overlay's bands not.
-const ROW_H_PT: f32 = 110.0;
-const ROW_V_PT: f32 = 240.0;
+const LANE_H_PT: f32 = 110.0;
+const LANE_V_PT: f32 = 240.0;
 
 fn can() -> &'static FlagTable {
     static T: OnceLock<FlagTable> = OnceLock::new();
@@ -65,7 +65,7 @@ fn samples() -> &'static Result<Samples, String> {
     })
 }
 
-/// Which row a panel shows.
+/// Which lane a panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Data {
     Events,
@@ -81,7 +81,7 @@ struct Panel {
     view: Result<ViewState, WindowError>,
     reads: Option<EventReads<'static>>,
     /// The last frame's overlay or why there was none; none when not laid out.
-    overlay: Option<Result<RowOverlay, String>>,
+    overlay: Option<Result<LaneOverlay, String>>,
 }
 
 impl Panel {
@@ -152,18 +152,18 @@ impl OverlayPage {
                 .filter_map(|k| z.get(k).map(|z| (k, z)))
                 .map(|(k, z)| {
                     let name = format!("events z{}", k + 1);
-                    Panel::new(&name, format!("Event row, zoom {} · {}", k + 1, z.what), (Data::Events, z.start_s, z.span_s), s)
+                    Panel::new(&name, format!("Event lane, zoom {} · {}", k + 1, z.what), (Data::Events, z.start_s, z.span_s), s)
                 })
                 .collect();
             out.push(Panel::new(
                 "series out",
-                "Series row zoomed out · summary nodes".to_owned(),
+                "Series lane zoomed out · summary nodes".to_owned(),
                 (Data::Series, 0.0, FRAME4_SPAN_S),
                 s,
             ));
             out.push(Panel::new(
                 "series in",
-                "Series row zoomed in · samples".to_owned(),
+                "Series lane zoomed in · samples".to_owned(),
                 (Data::Series, 14.45, 0.003),
                 s,
             ));
@@ -191,7 +191,7 @@ impl OverlayPage {
         );
         let s = &mut self.layout.overlay;
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut s.on, "overlay").on_hover_text("The debug overlay over every row");
+            ui.checkbox(&mut s.on, "overlay").on_hover_text("The debug overlay over every lane");
             ui.separator();
             ui.add_enabled_ui(s.on, |ui| {
                 for st in OverlayStyle::ALL {
@@ -213,7 +213,7 @@ impl OverlayPage {
                     .on_hover_text("The level that answered each cell or column, and the grid")
                     .on_disabled_hover_text(OVERLAY_OFF);
                 ui.checkbox(&mut s.timings, "timings")
-                    .on_hover_text("The row's layout time, parses and bytes read, cold or warm")
+                    .on_hover_text("The lane's layout time, parses and bytes read, cold or warm")
                     .on_disabled_hover_text(OVERLAY_OFF);
                 ui.checkbox(&mut s.damage, "damage")
                     .on_hover_text("Unread, lost and damaged stretches")
@@ -261,13 +261,13 @@ impl OverlayPage {
     }
 
     fn panels(&mut self, ui: &mut Ui, g: &Globals) {
-        let row_px = match g.orientation {
-            Orientation::Horizontal => ROW_H_PT,
-            Orientation::Vertical => ROW_V_PT,
+        let lane_px = match g.orientation {
+            Orientation::Horizontal => LANE_H_PT,
+            Orientation::Vertical => LANE_V_PT,
         } + overlay::lane_bands_px(&g.theme, self.layout.overlay);
         let look = (self.ruler_style, g.orientation);
         let head = self.head.len(look, head_limits(g.orientation));
-        let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (row_px, head), self.ruler_style);
+        let mut bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (lane_px, head), self.ruler_style);
         if g.orientation == Orientation::Vertical {
             // room past the bodies' end for the overlay's readout strip
             bands.body_len -= overlay::readout_px(&g.theme);
@@ -299,7 +299,7 @@ impl OverlayPage {
     }
 }
 
-/// Lays out and paints `panel` from `origin`: its ruler, its row, and the overlay over it.
+/// Lays out and paints `panel` from `origin`: its ruler, its lane, and the overlay over it.
 fn show_panel(
     ui: &Ui,
     g: &Globals,
@@ -330,9 +330,9 @@ fn show_panel(
         eventfull_view::Orientation::Vertical => lane.width(),
     });
     let ov = match (panel.data, panel.reads.as_ref()) {
-        (Data::Events, Some(reads)) => events_row(ui, theme, &band, reads, (vo, across_px), settings),
+        (Data::Events, Some(reads)) => events_lane(ui, theme, &band, reads, (vo, across_px), settings),
         (Data::Events, None) => Err("no reads".to_owned()),
-        (Data::Series, _) => series_row(painter, theme, &band, &samples.phase, (vo, across_px), settings),
+        (Data::Series, _) => series_lane(painter, theme, &band, &samples.phase, (vo, across_px), settings),
     };
     if let Ok(o) = &ov {
         overlay::paint(painter, band.body, vo, theme, o);
@@ -356,7 +356,7 @@ fn show_panel(
 
 /// The hover readouts: over the lane, the labels of the overlay's bands and the chunk under the pointer; over the
 /// readout strip, every fact line.
-fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull_view::Orientation, o: &RowOverlay, name: &str) {
+fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull_view::Orientation, o: &LaneOverlay, name: &str) {
     let lane_r = ui.interact(lane, ui.id().with(("overlay-lane", name)), egui::Sense::hover());
     if let Some(p) = lane_r.hover_pos() {
         let along = f64::from(match vo {
@@ -379,19 +379,19 @@ fn since_us(t0: Instant) -> u64 {
     u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// The event row of `reads` over `band`, painted with its cut texts' tooltips, and its overlay.
-fn events_row(
+/// The event lane of `reads` over `band`, painted with its cut texts' tooltips, and its overlay.
+fn events_lane(
     ui: &Ui,
     theme: &eventfull_timeline::theme::Theme,
     band: &Band,
     reads: &EventReads<'_>,
     (vo, across_px): (eventfull_view::Orientation, f64),
     settings: OverlaySettings,
-) -> Result<RowOverlay, String> {
+) -> Result<LaneOverlay, String> {
     let painter = ui.painter();
     let width = events::label_width(painter, theme);
     let none = |_: u64, _: u32| Vec::new();
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,
@@ -406,26 +406,26 @@ fn events_row(
         explain: settings.on,
     };
     let (before, t0) = (reads.counters(), Instant::now());
-    let row = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
-    let cost = RowCost {
+    let lane = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
+    let cost = LaneCost {
         layout_us: Some(since_us(t0)),
         reads: Some(reads.counters().since(&before)),
         stamp: None,
     };
-    cut::show(ui, &events::paint(painter, band.body, vo, theme, &row));
-    Ok(eventfull_view::overlay::events(reads, &row, (&band.axis, &band.clock), settings, cost))
+    cut::show(ui, &events::paint(painter, band.body, vo, theme, &lane));
+    Ok(eventfull_view::overlay::events(reads, &lane, (&band.axis, &band.clock), settings, cost))
 }
 
-/// The series row of `track` over `band`, painted, and its overlay.
-fn series_row(
+/// The series lane of `track` over `band`, painted, and its overlay.
+fn series_lane(
     painter: &egui::Painter,
     theme: &eventfull_timeline::theme::Theme,
     band: &Band,
     (run, track): &(SeriesRun, SeriesTrack),
     (vo, across_px): (eventfull_view::Orientation, f64),
     settings: OverlaySettings,
-) -> Result<RowOverlay, String> {
-    let input = SeriesRowInput {
+) -> Result<LaneOverlay, String> {
+    let input = SeriesLaneInput {
         axis: &band.axis,
         clock: &band.clock,
         orientation: vo,
@@ -437,11 +437,11 @@ fn series_row(
     };
     let stamp = run.chain().series_reads(track.track()).map_err(|e| e.to_string())?.stamp();
     let t0 = Instant::now();
-    let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
-    let cost = RowCost { layout_us: Some(since_us(t0)), reads: None, stamp: Some(stamp) };
-    series::paint_value_axis(painter, band.head, vo, theme, &row);
-    series::paint(painter, band.body, vo, theme, &row);
-    eventfull_view::overlay::series(run.chain(), track, &row, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())
+    let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
+    let cost = LaneCost { layout_us: Some(since_us(t0)), reads: None, stamp: Some(stamp) };
+    series::paint_value_axis(painter, band.head, vo, theme, &lane);
+    series::paint(painter, band.body, vo, theme, &lane);
+    eventfull_view::overlay::series(run.chain(), track, &lane, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())
 }
 
 impl Page for OverlayPage {

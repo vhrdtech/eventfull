@@ -1,4 +1,4 @@
-//! The debug overlay page (TL-68): on, every row in view has its overlay; its parts switch alone; off, no row has one.
+//! The debug overlay page (TL-68): on, every lane in view has its overlay; its parts switch alone; off, no lane has one.
 //! Its styles (TL-76) switch on the page, and the bands under a lane follow its pans and zooms.
 
 use egui::{Pos2, pos2};
@@ -27,7 +27,7 @@ fn status(h: &H, name: &str) -> Option<String> {
 }
 
 #[test]
-fn every_row_in_view_has_its_overlay_until_switched_off() {
+fn every_lane_in_view_has_its_overlay_until_switched_off() {
     for o in Orientation::ALL {
         let mut h = page(o);
         let all = readout(&h);
@@ -104,7 +104,7 @@ fn the_styles_switch_and_the_bands_follow_pans_and_zooms() {
         h.run_steps(3);
         let before = starts(&h, "events z1");
         assert!(before.len() >= 3, "{o:?}: {before:?}");
-        let at = on_panel(&h, "Event row, zoom 1", o);
+        let at = on_panel(&h, "Event lane, zoom 1", o);
         drag_back(&mut h, at, o);
         let after = starts(&h, "events z1");
         // every box that stays in view moved back by the 150 points dragged, to the point

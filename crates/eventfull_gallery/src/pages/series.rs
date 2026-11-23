@@ -1,10 +1,10 @@
-//! The series row page (E4, frame 4): the phase currents zoomed out and zoomed in, the microphone's change of scale
-//! after a restart, and the phase currents in lanes, each a compact ruler over a series row read from a real store
+//! The series lane page (E4, frame 4): the phase currents zoomed out and zoomed in, the microphone's change of scale
+//! after a restart, and the phase currents in lanes, each a compact ruler over a series lane read from a real store
 //! run; then panels past frame 4: samples that are not finite numbers, a track that grew past its range, and an
 //! autoranging current meter that switches from milliamperes to microamperes while its device sleeps.
 //! The page's switches: how channels are drawn (S5), each panel as frame 4 draws it by default, and how a growing
 //! track's range follows its samples. Each panel pans and zooms alone; only the panels in view are laid out. Each
-//! row's head is its value axis' control: double-click fits it to the window, right-click opens its menu, L toggles
+//! lane's head is its value axis' control: double-click fits it to the window, right-click opens its menu, L toggles
 //! linear and log.
 
 use std::sync::OnceLock;
@@ -15,20 +15,20 @@ use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, Off, RangeRule, SeriesRow, SeriesRowInput, SeriesTrack, ValueAxisState};
+use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry};
 
-inventory::submit! { PageEntry { name: "Series row", group: "Elements", make: || Box::new(SeriesPage::new()) } }
+inventory::submit! { PageEntry { name: "Series lane", group: "Elements", make: || Box::new(SeriesPage::new()) } }
 
 /// The seed of frame 4's phase currents.
 const SEED: u64 = 4;
-/// The row's thickness: frame 4's 72 points across, a column of three lanes in vertical.
-const ROW_H_PT: f32 = 72.0;
-const ROW_V_PT: f32 = 150.0;
+/// The lane's thickness: frame 4's 72 points across, a column of three lanes in vertical.
+const LANE_H_PT: f32 = 72.0;
+const LANE_V_PT: f32 = 150.0;
 
 /// A run and its track, opened once.
 type Track = (SeriesRun, SeriesTrack);
@@ -92,7 +92,7 @@ impl Data {
         }
     }
 
-    /// The row's name and its values' unit.
+    /// The lane's name and its values' unit.
     fn name_unit(self) -> (&'static str, &'static str) {
         match self {
             Self::Phase => ("phase.current", "A"),
@@ -143,7 +143,7 @@ fn range_name(r: RangeRule) -> &'static str {
     RANGES.iter().find(|x| x.0 == r).map_or("?", |x| x.1)
 }
 
-/// The page's channels switch: each panel as frame 4 draws it, or one choice for every row.
+/// The page's channels switch: each panel as frame 4 draws it, or one choice for every lane.
 const CHANNELS: [(Option<Channels>, &str, &str); 4] = [
     (None, "as drawn", "Each panel as frame 4 draws it"),
     (Some(Channels::Auto), "auto", "Lanes from 3 channels, overlaid below (the design's pick)"),
@@ -163,10 +163,10 @@ struct Panel {
     data: Data,
     channels: Channels,
     view: Result<ViewState, WindowError>,
-    /// Its value axis, as set from the row's head.
+    /// Its value axis, as set from the lane's head.
     value: ValueAxisState,
-    /// The last frame's row; none when it was not laid out.
-    row: Option<Result<SeriesRow, String>>,
+    /// The last frame's lane; none when it was not laid out.
+    lane: Option<Result<SeriesLane, String>>,
 }
 
 impl Panel {
@@ -180,7 +180,7 @@ impl Panel {
             }
             Err(e) => format!("no view: {e}"),
         };
-        let row = match &self.row {
+        let lane = match &self.lane {
             None => "not laid out".to_owned(),
             Some(Err(e)) => format!("refused: {e}"),
             Some(Ok(r)) => {
@@ -200,12 +200,12 @@ impl Panel {
                 )
             }
         };
-        format!("{} · {window} · {row}", self.name)
+        format!("{} · {window} · {lane}", self.name)
     }
 }
 
 /// The marks of `r` in words: " · marked 3 over, 1 NaN, 1 widened"; empty without marks.
-fn marks(r: &SeriesRow) -> String {
+fn marks(r: &SeriesLane) -> String {
     let mut parts = Vec::new();
     for (off, word) in [(Off::Above, "over"), (Off::Below, "under"), (Off::NotANumber, "NaN")] {
         let n = r.marks.iter().filter(|m| m.off == off).count();
@@ -254,7 +254,7 @@ impl SeriesPage {
                         channels,
                         view,
                         value: ValueAxisState::default(),
-                        row: None,
+                        lane: None,
                     }
                 })
                 .collect()
@@ -278,7 +278,7 @@ impl SeriesPage {
                 .color(t.colors.ink2),
         );
         ui.horizontal_wrapped(|ui| {
-            ui.label("Channels").on_hover_text("How a row draws its channels (S5)");
+            ui.label("Channels").on_hover_text("How a lane draws its channels (S5)");
             for (c, name, text) in CHANNELS {
                 ui.selectable_value(&mut self.channels, c, name).on_hover_text(text);
             }
@@ -295,19 +295,19 @@ impl SeriesPage {
         ui.label(RichText::new(err).font(t.ui_font()).color(t.colors.ink3));
     }
 
-    /// The page's state in one line: "series row · channels as drawn · range widen · laid out 3 of 6 · 2 600 nodes ·
+    /// The page's state in one line: "series lane · channels as drawn · range widen · laid out 3 of 6 · 2 600 nodes ·
     /// 144 samples read".
     fn readout(&self) -> String {
         let (laid, nodes, read, total) = match &self.panels {
             Ok(p) => {
-                let rows: Vec<&SeriesRow> = p.iter().filter_map(|x| x.row.as_ref().and_then(|r| r.as_ref().ok())).collect();
-                let nodes = rows.iter().map(|r| r.nodes_read).sum::<usize>();
-                (rows.len(), nodes, rows.iter().map(|r| r.samples_read).sum::<usize>(), p.len())
+                let lanes: Vec<&SeriesLane> = p.iter().filter_map(|x| x.lane.as_ref().and_then(|r| r.as_ref().ok())).collect();
+                let nodes = lanes.iter().map(|r| r.nodes_read).sum::<usize>();
+                (lanes.len(), nodes, lanes.iter().map(|r| r.samples_read).sum::<usize>(), p.len())
             }
             Err(_) => (0, 0, 0, 0),
         };
         format!(
-            "series row · channels {} · range {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read · ruler {} {:.0} pt",
+            "series lane · channels {} · range {} · laid out {laid} of {total} · {nodes} nodes · {read} samples read · ruler {} {:.0} pt",
             channels_name(self.channels),
             range_name(self.range),
             self.ruler_style.letter(),
@@ -317,13 +317,13 @@ impl SeriesPage {
 
     /// The panels in a scroll area; only panels in view are laid out.
     fn panels(&mut self, ui: &mut Ui, g: &Globals) {
-        let row_pt = match g.orientation {
-            Orientation::Horizontal => ROW_H_PT,
-            Orientation::Vertical => ROW_V_PT,
+        let lane_pt = match g.orientation {
+            Orientation::Horizontal => LANE_H_PT,
+            Orientation::Vertical => LANE_V_PT,
         };
         let look = (self.ruler_style, g.orientation);
         let head = self.head.len(look, head_limits(g.orientation));
-        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (row_pt, head), self.ruler_style);
+        let bands = Bands::new(ui.available_size(), &g.theme, g.orientation, (lane_pt, head), self.ruler_style);
         let (channels, range) = (self.channels, self.range);
         let mut style = self.ruler_style;
         self.ruler_px = bands.thick;
@@ -334,7 +334,7 @@ impl SeriesPage {
         scroll(ui, g.orientation, &bands, n, |ui, k, slot| {
             let Some(panel) = panels.get_mut(k) else { return };
             let Some(slot) = slot else {
-                panel.row = None;
+                panel.lane = None;
                 return;
             };
             let child = ui.new_child(UiBuilder::new().id_salt(("series-panel", k)).max_rect(ui.max_rect()));
@@ -352,7 +352,7 @@ impl SeriesPage {
     }
 }
 
-/// Lays out and paints `panel` from `origin`: its ruler, then its row with `channels`, the growing track by `range`;
+/// Lays out and paints `panel` from `origin`: its ruler, then its lane with `channels`, the growing track by `range`;
 /// pans and zooms it by the pointer.
 fn show_panel(
     ui: &Ui,
@@ -372,18 +372,18 @@ fn show_panel(
     };
     let (o, theme, painter) = (view_orientation(g.orientation), &g.theme, ui.painter());
     let (run, track) = panel.data.track(samples, range);
-    let input = SeriesRowInput {
+    let input = SeriesLaneInput {
         axis: &band.axis,
         clock: &band.clock,
         orientation: o,
-        across_px: f64::from(bands.row_px),
+        across_px: f64::from(bands.lane_px),
         channels,
         unit,
         value: &panel.value,
         cursor: view.cursor(),
     };
-    let row = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
-    if let Ok(r) = &row {
+    let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string());
+    if let Ok(r) = &lane {
         series::paint_value_axis(painter, band.head, o, theme, r);
         series::paint(painter, band.body, o, theme, r);
         let id = ui.id().with(("value-axis", panel.name));
@@ -391,7 +391,7 @@ fn show_panel(
             ui.ctx().request_repaint();
         }
     }
-    panel.row = Some(row);
+    panel.lane = Some(lane);
     Ok(())
 }
 

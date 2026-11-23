@@ -14,9 +14,9 @@ use eventfull_time::Clock;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
-use eventfull_view::events::{CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph};
+use eventfull_view::events::{CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{TimeAxis, ViewState, Viewport, Window};
 
 use super::panel::{Band, Bands, HEAD_H_PT, HEAD_V_PT, cells, pan_and_zoom, ruler_band};
@@ -327,7 +327,7 @@ fn perf_lane(
     painter.rect_filled(head, 0.0, theme.colors.surface);
     painter.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, lane.label, theme.label_font(), theme.colors.ink);
     let laid = if let Some((track, unit)) = &lane.series {
-        let input = SeriesRowInput {
+        let input = SeriesLaneInput {
             axis: &band.axis,
             clock: &band.clock,
             orientation: vo,
@@ -361,14 +361,14 @@ fn event_lane(
     vo: eventfull_view::Orientation,
     flags: &FlagTable,
     reads: &eventfull_store::EventReads<'_>,
-) -> Result<eventfull_view::events::EventRow, eventfull_view::events::EventRowError> {
+) -> Result<eventfull_view::events::EventLane, eventfull_view::events::EventLaneError> {
     let width = events::label_width(painter, theme);
     let across_px = f64::from(match vo {
         eventfull_view::Orientation::Horizontal => body.height(),
         eventfull_view::Orientation::Vertical => body.width(),
     });
     let look = |_: u64, _: u32| Vec::new();
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis,
         clock,
         orientation: vo,

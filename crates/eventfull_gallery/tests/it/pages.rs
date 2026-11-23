@@ -8,9 +8,9 @@ use crate::gallery;
 /// The pages there are, by group then name. A new page adds its name here.
 const EXPECTED: [(&str, &str); 7] = [
     ("Elements", "Debug overlay"),
-    ("Elements", "Event row"),
+    ("Elements", "Event lane"),
     ("Elements", "Ruler"),
-    ("Elements", "Series row"),
+    ("Elements", "Series lane"),
     ("Foundations", "Theme"),
     ("Foundations", "View model"),
     ("Live", "Live"),

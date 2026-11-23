@@ -1,4 +1,4 @@
-//! What the element pages share: panels of a ruler over a row, each with a caption, panned and zoomed alone.
+//! What the element pages share: panels of a ruler over a lane, each with a caption, panned and zoomed alone.
 
 use std::cell::Cell;
 
@@ -12,13 +12,13 @@ use eventfull_view::{IdleMode, NO_SPANS, TimeAxis, ViewState, Viewport, WindowEr
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation};
 
-/// The head cell's length along a horizontal row, and its height above a vertical one.
+/// The head cell's length along a horizontal lane, and its height above a vertical one.
 pub(super) const HEAD_H_PT: f32 = 140.0;
 pub(super) const HEAD_V_PT: f32 = 40.0;
-/// The longest a ruler head grows to show its texts whole: along a horizontal row, and above a vertical one.
+/// The longest a ruler head grows to show its texts whole: along a horizontal lane, and above a vertical one.
 pub(super) const HEAD_H_MAX_PT: f32 = 320.0;
 pub(super) const HEAD_V_MAX_PT: f32 = 120.0;
-/// A panel's caption: its height over horizontal rows, over vertical ones (it wraps).
+/// A panel's caption: its height over horizontal lanes, over vertical ones (it wraps).
 pub(super) const CAPTION_H_PT: f32 = 20.0;
 pub(super) const CAPTION_V_PT: f32 = 84.0;
 /// Room after a panel, and for the scroll bar.
@@ -151,15 +151,15 @@ pub(super) fn caption_ui(ui: &mut Ui, rect: Rect, theme: &Theme, caption: &str, 
     }
 }
 
-/// A page's panel sizes: the ruler's style and the ruler's and the row's thickness across, the bodies' length along,
+/// A page's panel sizes: the ruler's style and the ruler's and the lane's thickness across, the bodies' length along,
 /// and a panel's extent across with its caption and gap.
 pub(super) struct Bands {
     /// The rulers' style, the page's.
     pub style: RulerStyle,
     /// The ruler's thickness across.
     pub thick: f32,
-    /// The row's thickness across.
-    pub row_px: f32,
+    /// The lane's thickness across.
+    pub lane_px: f32,
     /// The bodies' length along.
     pub body_len: f32,
     /// A panel's thickness across, with its caption and the gap after it.
@@ -171,17 +171,17 @@ pub(super) struct Bands {
 }
 
 impl Bands {
-    /// The sizes in `room` of panels with a ruler in `style` over a row `row_px` thick, their heads `head` long.
-    pub fn new(room: Vec2, theme: &Theme, o: Orientation, (row_px, head): (f32, f32), style: RulerStyle) -> Self {
+    /// The sizes in `room` of panels with a ruler in `style` over a lane `lane_px` thick, their heads `head` long.
+    pub fn new(room: Vec2, theme: &Theme, o: Orientation, (lane_px, head): (f32, f32), style: RulerStyle) -> Self {
         let thick = ruler::thickness(theme, style, view_orientation(o));
         let (body_len, extent) = match o {
-            Orientation::Horizontal => (room.x - head - SCROLL_BAR_PT, CAPTION_H_PT + thick + row_px + GAP_PT),
-            Orientation::Vertical => (room.y - CAPTION_V_PT - head - SCROLL_BAR_PT, (thick + row_px).max(HEAD_H_PT) + GAP_PT),
+            Orientation::Horizontal => (room.x - head - SCROLL_BAR_PT, CAPTION_H_PT + thick + lane_px + GAP_PT),
+            Orientation::Vertical => (room.y - CAPTION_V_PT - head - SCROLL_BAR_PT, (thick + lane_px).max(HEAD_H_PT) + GAP_PT),
         };
         Self {
             style,
             thick,
-            row_px,
+            lane_px,
             body_len: body_len.max(BODY_MIN_PT),
             extent,
             head,
@@ -193,11 +193,11 @@ impl Bands {
 /// The shortest body drawn, however small the window.
 const BODY_MIN_PT: f32 = 40.0;
 
-/// Where a panel in view goes: its caption, and the origin of its ruler and row.
+/// Where a panel in view goes: its caption, and the origin of its ruler and lane.
 pub(super) struct Slot {
     /// The caption's cell.
     pub caption: Rect,
-    /// Where the ruler and the row start.
+    /// Where the ruler and the lane start.
     pub origin: Pos2,
 }
 
@@ -247,20 +247,20 @@ pub(super) fn scroll(ui: &mut Ui, o: Orientation, bands: &Bands, n: usize, mut s
     });
 }
 
-/// A panel's time axis, and the head and body cells of its row.
+/// A panel's time axis, and the head and body cells of its lane.
 pub(super) struct Band {
     /// The axis of the panel's view.
     pub axis: TimeAxis,
     /// Its clock.
     pub clock: Clock,
-    /// The row's head cell.
+    /// The lane's head cell.
     pub head: Rect,
-    /// The row's body cell.
+    /// The lane's body cell.
     pub body: Rect,
 }
 
 /// Pans and zooms `view` by the pointer over the panel at `origin`, paints its ruler in the page's style with its
-/// live head, whose switch sets `style`, and its row's head named `name`; the axis and cells for the row, None where
+/// live head, whose switch sets `style`, and its lane's head named `name`; the axis and cells for the lane, None where
 /// the body has no length.
 pub(super) fn ruler_band(
     ui: &Ui,
@@ -272,7 +272,7 @@ pub(super) fn ruler_band(
 ) -> Result<Option<Band>, WindowError> {
     let (o, vo, theme) = (g.orientation, view_orientation(g.orientation), &g.theme);
     let (rhead, rbody) = cells(o, origin, (0.0, bands.thick), bands.head, bands.body_len);
-    let (head, body) = cells(o, origin, (bands.thick, bands.row_px), bands.head, bands.body_len);
+    let (head, body) = cells(o, origin, (bands.thick, bands.lane_px), bands.head, bands.body_len);
     let Some(vp) = Viewport::new(f64::from(bands.body_len)) else {
         return Ok(None);
     };

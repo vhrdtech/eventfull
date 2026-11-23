@@ -1,6 +1,6 @@
-//! The series row page (frame 4, its Zoomed out, Zoomed in, Change of scale and N channels panels, then panels of
-//! NaN and of a track grown past its range): the channels switch changes every row, the range switch the grown
-//! track, the pointer pans and zooms one panel alone, and every row is read whole.
+//! The series lane page (frame 4, its Zoomed out, Zoomed in, Change of scale and N channels panels, then panels of
+//! NaN and of a track grown past its range): the channels switch changes every lane, the range switch the grown
+//! track, the pointer pans and zooms one panel alone, and every lane is read whole.
 
 use egui::{Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -13,7 +13,7 @@ use crate::{WINDOW, gallery};
 const PANELS: [&str; 4] = ["out", "in", "scale", "lanes"];
 
 fn readout(h: &H) -> String {
-    label(h, "series row · channels").expect("the readout line")
+    label(h, "series lane · channels").expect("the readout line")
 }
 
 /// Panel `name`'s status: its window, lanes, level and reads.
@@ -23,7 +23,7 @@ fn status(h: &H, name: &str) -> String {
 
 fn page(o: Orientation) -> H {
     let mut h = gallery(Settings {
-        page: "Series row".to_owned(),
+        page: "Series lane".to_owned(),
         orientation: o,
         ..Settings::default()
     });
@@ -31,7 +31,7 @@ fn page(o: Orientation) -> H {
     h
 }
 
-/// A point on the row of the panel captioned `caption`: under it (horizontal), or in its column below the head.
+/// A point on the lane of the panel captioned `caption`: under it (horizontal), or in its column below the head.
 fn on_panel(h: &H, caption: &str, o: Orientation) -> Pos2 {
     let c = h
         .query_all_by_label_contains(caption)
@@ -45,11 +45,11 @@ fn on_panel(h: &H, caption: &str, o: Orientation) -> Pos2 {
 }
 
 #[test]
-fn the_channels_switch_applies_to_every_row() {
+fn the_channels_switch_applies_to_every_lane() {
     for o in Orientation::ALL {
         let mut h = page(o);
         assert!(
-            readout(&h).starts_with("series row · channels as drawn · range widen · laid out "),
+            readout(&h).starts_with("series lane · channels as drawn · range widen · laid out "),
             "{o:?}: {}",
             readout(&h)
         );
@@ -57,7 +57,7 @@ fn the_channels_switch_applies_to_every_row() {
         assert_eq!(lanes(&h), ["1 lane", "1 lane", "1 lane", "3 lanes"], "{o:?}: as frame 4 draws them");
         h.get_by_label("lanes").click();
         h.run_steps(2);
-        assert!(readout(&h).starts_with("series row · channels lanes · "), "{o:?}: {}", readout(&h));
+        assert!(readout(&h).starts_with("series lane · channels lanes · "), "{o:?}: {}", readout(&h));
         assert_eq!(lanes(&h), ["3 lanes", "3 lanes", "1 lane", "3 lanes"], "{o:?}: the microphone has one channel");
         h.get_by_label("overlay").click();
         h.run_steps(2);
@@ -66,7 +66,7 @@ fn the_channels_switch_applies_to_every_row() {
 }
 
 #[test]
-fn every_row_is_read_whole_in_both_orientations() {
+fn every_lane_is_read_whole_in_both_orientations() {
     for o in Orientation::ALL {
         let h = page(o);
         for p in PANELS {
@@ -122,7 +122,11 @@ fn the_range_switch_decides_the_grown_track() {
         assert!(grown.ends_with(" · marked 1 widened"), "{o:?}: {grown}");
         h.get_by_label("fixed").click();
         h.run_steps(2);
-        assert!(readout(&h).starts_with("series row · channels as drawn · range fixed · "), "{o:?}: {}", readout(&h));
+        assert!(
+            readout(&h).starts_with("series lane · channels as drawn · range fixed · "),
+            "{o:?}: {}",
+            readout(&h)
+        );
         let grown = status(&h, "grown");
         assert!(
             grown.contains(" over, ") && grown.contains(" under") && !grown.contains("widened"),
@@ -131,7 +135,7 @@ fn the_range_switch_decides_the_grown_track() {
     }
 }
 
-/// A click on a row puts the cursor there: the row gives the value of each channel under it, exact or between two
+/// A click on a lane puts the cursor there: the lane gives the value of each channel under it, exact or between two
 /// samples, and a click elsewhere moves it.
 #[test]
 fn a_click_puts_the_cursor_and_its_value() {
@@ -148,7 +152,7 @@ fn a_click_puts_the_cursor_and_its_value() {
     }
 }
 
-/// The autoranging meter's panel, scrolled to: its value axis drawn linear, toggled to log by L over the row's head,
+/// The autoranging meter's panel, scrolled to: its value axis drawn linear, toggled to log by L over the lane's head,
 /// fitted to the window by a double-click, and back to linear and the whole track from the head's menu.
 #[test]
 fn the_value_axis_toggles_log_and_autoscales_from_the_head() {

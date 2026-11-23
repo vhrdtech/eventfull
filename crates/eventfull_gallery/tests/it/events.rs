@@ -1,5 +1,5 @@
-//! The event row page (frame 2, its Zoom 1 to Zoom 5 and Group glyph panels): the switches change every row, the
-//! pointer pans and zooms one panel alone, only the panels in view are laid out, and every row is read whole.
+//! The event lane page (frame 2, its Zoom 1 to Zoom 5 and Group glyph panels): the switches change every lane, the
+//! pointer pans and zooms one panel alone, only the panels in view are laid out, and every lane is read whole.
 
 use egui::{Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -12,7 +12,7 @@ use crate::{WINDOW, gallery};
 const PANELS: [&str; 8] = ["z1", "z2", "z3", "z4", "z5", "board A", "board B", "board C"];
 
 fn readout(h: &H) -> String {
-    label(h, "event row · glyph").expect("the readout line")
+    label(h, "event lane · glyph").expect("the readout line")
 }
 
 /// Panel `name`'s status: its window, marks, labels and reads.
@@ -31,7 +31,7 @@ fn caption(h: &H, n: usize) -> egui::Rect {
 
 fn page(o: Orientation) -> H {
     let mut h = gallery(Settings {
-        page: "Event row".to_owned(),
+        page: "Event lane".to_owned(),
         orientation: o,
         ..Settings::default()
     });
@@ -39,7 +39,7 @@ fn page(o: Orientation) -> H {
     h
 }
 
-/// A point on zoom `n`'s row: under its caption (horizontal), or in its column below the head.
+/// A point on zoom `n`'s lane: under its caption (horizontal), or in its column below the head.
 fn on_zoom(h: &H, n: usize, o: Orientation) -> Pos2 {
     let c = caption(h, n);
     match o {
@@ -54,10 +54,10 @@ fn laid_out(h: &H) -> Vec<&'static str> {
 }
 
 #[test]
-fn the_switches_apply_to_every_row() {
+fn the_switches_apply_to_every_lane() {
     let mut h = page(Orientation::Horizontal);
     let r = readout(&h);
-    assert!(r.starts_with("event row · glyph A · full at 10^6 · labels on · row 40 pt · laid out "), "{r}");
+    assert!(r.starts_with("event lane · glyph A · full at 10^6 · labels on · lane 40 pt · laid out "), "{r}");
     let z1 = status(&h, "z1").expect("z1");
     assert!(!z1.contains(" 0 labels"), "frame 2's whole run has labels: {z1}");
     for name in ["B", "labels", "64 pt"] {
@@ -65,15 +65,15 @@ fn the_switches_apply_to_every_row() {
         h.run_steps(2);
     }
     let r = readout(&h);
-    assert!(r.starts_with("event row · glyph B · full at 10^6 · labels off · row 64 pt · "), "{r}");
+    assert!(r.starts_with("event lane · glyph B · full at 10^6 · labels off · lane 64 pt · "), "{r}");
     for p in laid_out(&h) {
         let s = status(&h, p).expect("a status");
-        assert!(s.contains(" · 0 labels · "), "labels off on every row: {s}");
+        assert!(s.contains(" · 0 labels · "), "labels off on every lane: {s}");
     }
 }
 
 #[test]
-fn every_row_in_view_is_read_whole_in_both_orientations() {
+fn every_lane_in_view_is_read_whole_in_both_orientations() {
     for o in Orientation::ALL {
         let mut h = page(o);
         let first = laid_out(&h);
@@ -88,7 +88,7 @@ fn every_row_in_view_is_read_whole_in_both_orientations() {
     }
 }
 
-/// Each of `panels` read its row to the end.
+/// Each of `panels` read its lane to the end.
 fn read_whole(h: &H, panels: &[&str], o: Orientation) {
     for p in panels {
         let s = status(h, p).expect("a status");
