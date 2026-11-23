@@ -2,7 +2,7 @@
 
 The data figures of the ww_tape book as eventfull screenshots, so a figure never drifts from how eventfull looks.
 
-ww_tape_example records the drive's hour, the book's running example; eventfull's reader opens its pieces as ww_tape wrote them. Each shot is a stack of panels, a compact ruler over the `mode`, `can0` and `phase_a` rows, drawn by the timeline's painters at a fixed size on a CPU rasteriser, in the light and the dark theme:
+ww_tape_example records the drive's hour, the book's running example; eventfull's reader opens its pieces as ww_tape wrote them. Each shot is a stack of panels, a compact ruler over the `mode`, `can0` and `phase_a` lanes, drawn by the timeline's painters at a fixed size on a CPU rasteriser, in the light and the dark theme:
 
 | Shot | Shows |
 |---|---|

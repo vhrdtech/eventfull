@@ -1,8 +1,8 @@
-//! The shots the book takes: their names, windows and rows.
+//! The shots the book takes: their names, windows and lanes.
 
-/// A row of one of the recordings.
+/// A lane of one of the recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Row {
+pub enum Lane {
     /// The mode's state track, its puts as instants.
     Mode,
     /// The CAN frames, labelled by identifier.
@@ -13,7 +13,7 @@ pub enum Row {
     Iq,
 }
 
-/// Which recording a row comes from.
+/// Which recording a lane comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tape {
     /// The drive's hour, on the board's µs clock.
@@ -22,8 +22,8 @@ pub enum Tape {
     Rf,
 }
 
-impl Row {
-    /// The name in the row's head.
+impl Lane {
+    /// The name in the lane's head.
     pub fn name(self) -> &'static str {
         match self {
             Self::Mode => "mode",
@@ -42,17 +42,17 @@ impl Row {
     }
 }
 
-/// One window of a recording: a ruler over its rows, all of one [Tape].
+/// One window of a recording: a ruler over its lanes, all of one [Tape].
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
     /// A line above the ruler, or none.
     pub caption: Option<&'static str>,
-    /// Seconds on the rows' clock the window starts at.
+    /// Seconds on the lanes' clock the window starts at.
     pub start_s: f64,
     /// Seconds the window spans.
     pub span_s: f64,
-    /// The rows under the ruler, top down.
-    pub rows: &'static [Row],
+    /// The lanes under the ruler, top down.
+    pub lanes: &'static [Lane],
 }
 
 /// One picture of the book.
@@ -64,7 +64,7 @@ pub struct Shot {
     pub panels: &'static [Panel],
 }
 
-const ALL_ROWS: &[Row] = &[Row::Mode, Row::Can0, Row::PhaseA];
+const ALL_LANES: &[Lane] = &[Lane::Mode, Lane::Can0, Lane::PhaseA];
 /// The second the drive faults: minute 52.
 const FAULT_S: f64 = 52.0 * 60.0;
 /// The second the RF capture's first burst starts.
@@ -75,7 +75,7 @@ pub const SHOTS: [Shot; 4] = [
     Shot {
         name: "drive-hour",
         // 64 minutes: the fault's label at minute 52 has room to show whole
-        panels: &[Panel { caption: None, start_s: 0.0, span_s: 3840.0, rows: ALL_ROWS }],
+        panels: &[Panel { caption: None, start_s: 0.0, span_s: 3840.0, lanes: ALL_LANES }],
     },
     Shot {
         name: "fault",
@@ -84,13 +84,13 @@ pub const SHOTS: [Shot; 4] = [
                 caption: Some("40 ms up to the fault at minute 52: the current rises past its limit, then the drive stops it"),
                 start_s: FAULT_S - 0.03,
                 span_s: 0.04,
-                rows: ALL_ROWS,
+                lanes: ALL_LANES,
             },
             Panel {
                 caption: Some("5 ms of it: each frame by its identifier"),
                 start_s: FAULT_S - 0.003,
                 span_s: 0.005,
-                rows: &[Row::Mode, Row::Can0],
+                lanes: &[Lane::Mode, Lane::Can0],
             },
         ],
     },
@@ -101,19 +101,19 @@ pub const SHOTS: [Shot; 4] = [
                 caption: Some("The hour: each column the range of the summary nodes in it"),
                 start_s: 0.0,
                 span_s: 3600.0,
-                rows: &[Row::PhaseA],
+                lanes: &[Lane::PhaseA],
             },
             Panel {
                 caption: Some("The second before the trip, from 51:59"),
                 start_s: FAULT_S - 1.0,
                 span_s: 1.0,
-                rows: &[Row::PhaseA],
+                lanes: &[Lane::PhaseA],
             },
             Panel {
                 caption: Some("4 ms at the highest current, near 51:59.985: each sample a dot"),
                 start_s: FAULT_S - 0.017,
                 span_s: 0.004,
-                rows: &[Row::PhaseA],
+                lanes: &[Lane::PhaseA],
             },
         ],
     },
@@ -124,19 +124,19 @@ pub const SHOTS: [Shot; 4] = [
                 caption: Some("The minute: five bursts above the carriers, from the summaries"),
                 start_s: 0.0,
                 span_s: 60.0,
-                rows: &[Row::Iq],
+                lanes: &[Lane::Iq],
             },
             Panel {
                 caption: Some("200 ms around the burst at 7.3 s"),
                 start_s: BURST_S - 0.1,
                 span_s: 0.2,
-                rows: &[Row::Iq],
+                lanes: &[Lane::Iq],
             },
             Panel {
                 caption: Some("3 ms around it: the 2 ms burst, sample by sample"),
                 start_s: BURST_S - 0.0005,
                 span_s: 0.003,
-                rows: &[Row::Iq],
+                lanes: &[Lane::Iq],
             },
         ],
     },

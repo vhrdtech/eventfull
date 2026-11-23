@@ -1,26 +1,26 @@
-//! A shot painted: per panel a caption, a compact ruler and the rows under it, from the same painters the timeline
+//! A shot painted: per panel a caption, a compact ruler and the lanes under it, from the same painters the timeline
 //! uses.
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
-use eventfull_view::events::{CountScale, EventRowInput, FlagTable, GroupGlyph};
+use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::series::{Channels, SeriesRowInput, ValueAxisState};
+use eventfull_view::series::{Channels, SeriesLaneInput, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::drive::{Hour, Tapes, frame_labels, mode_labels};
-use crate::shots::{Panel, Row, Shot, Tape};
+use crate::shots::{Lane, Panel, Shot, Tape};
 
-/// The head column with the rows' names and value axes.
+/// The head column with the lanes' names and value axes.
 pub const HEAD_PX: f32 = 120.0;
 /// The time axis: the book's text column less the head.
 pub const BODY_PX: f32 = 760.0;
-const EVENT_ROW_PX: f32 = 40.0;
-const SERIES_ROW_PX: f32 = 72.0;
-/// The IQ row: a lane for I and one for Q.
-const IQ_ROW_PX: f32 = 112.0;
+const EVENT_LANE_PX: f32 = 40.0;
+const SERIES_LANE_PX: f32 = 72.0;
+/// The IQ lane: a sub-lane for I and one for Q.
+const IQ_LANE_PX: f32 = 112.0;
 const CAPTION_PX: f32 = 18.0;
 /// Between panels, and after the last.
 const GAP_PX: f32 = 8.0;
@@ -31,21 +31,21 @@ const ORIENTATION: Orientation = Orientation::Horizontal;
 pub enum BoardError {
     /// The window or axis was refused.
     Axis(String),
-    /// A row's layout failed.
-    Row(String),
+    /// A lane's layout failed.
+    Lane(String),
 }
 
-fn row_px(row: Row) -> f32 {
-    match row {
-        Row::Mode | Row::Can0 => EVENT_ROW_PX,
-        Row::PhaseA => SERIES_ROW_PX,
-        Row::Iq => IQ_ROW_PX,
+fn lane_px(lane: Lane) -> f32 {
+    match lane {
+        Lane::Mode | Lane::Can0 => EVENT_LANE_PX,
+        Lane::PhaseA => SERIES_LANE_PX,
+        Lane::Iq => IQ_LANE_PX,
     }
 }
 
 fn panel_px(theme: &Theme, panel: &Panel) -> f32 {
     let caption = if panel.caption.is_some() { CAPTION_PX } else { 0.0 };
-    caption + ruler::thickness(theme, RulerStyle::Compact, ORIENTATION) + panel.rows.iter().map(|r| row_px(*r)).sum::<f32>() + GAP_PX
+    caption + ruler::thickness(theme, RulerStyle::Compact, ORIENTATION) + panel.lanes.iter().map(|r| lane_px(*r)).sum::<f32>() + GAP_PX
 }
 
 /// The shot's size in points.
@@ -56,7 +56,7 @@ pub fn size(theme: &Theme, shot: &Shot) -> Vec2 {
 /// Paint `shot` of `tapes`; nothing until the theme's fonts are in.
 ///
 /// # Errors
-/// A panel's axis or a row's layout was refused.
+/// A panel's axis or a lane's layout was refused.
 pub fn paint(ui: &Ui, theme: &Theme, tapes: &Tapes, shot: &Shot) -> Result<(), BoardError> {
     if !theme::install_fonts(ui.ctx()) {
         return Ok(());
@@ -83,9 +83,9 @@ fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f3
             Rect::from_min_size(pos2(HEAD_PX, y), vec2(BODY_PX, h)),
         )
     };
-    let tape = panel.rows.first().map_or(Tape::Drive, |r| r.tape());
-    if panel.rows.iter().any(|r| r.tape() != tape) {
-        return Err(BoardError::Row("a panel's rows come from one recording".to_owned()));
+    let tape = panel.lanes.first().map_or(Tape::Drive, |r| r.tape());
+    if panel.lanes.iter().any(|r| r.tape() != tape) {
+        return Err(BoardError::Lane("a panel's lanes come from one recording".to_owned()));
     }
     let (clock, clock_name) = match tape {
         Tape::Drive => (&tapes.hour.clock, "board"),
@@ -115,67 +115,73 @@ fn paint_panel(p: &Painter, theme: &Theme, tapes: &Tapes, panel: &Panel, top: f3
     let span_ns = (panel.span_s * 1e9).round() as i128;
     ruler::paint_head(p, rhead, theme, &rl, &format!("{clock_name} · {}", fmt_dur(span_ns, 1_000_000_000)));
     y += thick;
-    for row in panel.rows {
-        let (head, body) = cells(y, row_px(*row));
+    for lane in panel.lanes {
+        let (head, body) = cells(y, lane_px(*lane));
         p.rect_filled(head, 0.0, theme.colors.surface);
-        match row {
-            Row::Mode | Row::Can0 => {
+        match lane {
+            Lane::Mode | Lane::Can0 => {
                 p.text(
                     head.left_center() + vec2(8.0, 0.0),
                     Align2::LEFT_CENTER,
-                    row.name(),
+                    lane.name(),
                     theme.label_font(),
                     theme.colors.ink,
                 );
-                paint_events(p, theme, &tapes.hour, &axis, *row, body)?;
+                paint_events(p, theme, &tapes.hour, &axis, *lane, body)?;
             }
-            Row::PhaseA | Row::Iq => {
-                p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, row.name(), theme.label_font(), theme.colors.ink);
-                let (reader, track, unit, channels) = match row {
-                    Row::Iq => (&tapes.rf.reader, &tapes.rf.iq, "", Channels::Auto),
+            Lane::PhaseA | Lane::Iq => {
+                p.text(
+                    head.left_top() + vec2(8.0, 6.0),
+                    Align2::LEFT_TOP,
+                    lane.name(),
+                    theme.label_font(),
+                    theme.colors.ink,
+                );
+                let (reader, track, unit, channels) = match lane {
+                    Lane::Iq => (&tapes.rf.reader, &tapes.rf.iq, "", Channels::Auto),
                     _ => (&tapes.hour.reader, &tapes.hour.phase_a, "A", Channels::Overlay),
                 };
-                let input = SeriesRowInput {
+                let input = SeriesLaneInput {
                     axis: &axis,
                     clock,
                     orientation: ORIENTATION,
-                    across_px: f64::from(row_px(*row)),
+                    across_px: f64::from(lane_px(*lane)),
                     channels,
                     unit,
                     value: &ValueAxisState::default(),
                     cursor: None,
                 };
-                let laid = eventfull_view::series::layout(reader, track, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+                let laid = eventfull_view::series::layout(reader, track, &input).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
                 if let Some(at) = laid.truncated_at {
-                    return Err(BoardError::Row(format!("{}: the read stopped at {at:?}", row.name())));
+                    return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
                 }
                 series::paint_value_axis(p, head, ORIENTATION, theme, &laid);
                 series::paint(p, body, ORIENTATION, theme, &laid);
             }
         }
-        y += row_px(*row);
+        y += lane_px(*lane);
     }
     Ok(())
 }
 
-fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, row: Row, body: Rect) -> Result<(), BoardError> {
-    let track = if row == Row::Mode { hour.mode } else { hour.can0 };
-    let reads = hour.reader.event_reads(track).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, lane: Lane, body: Rect) -> Result<(), BoardError> {
+    let track = if lane == Lane::Mode { hour.mode } else { hour.can0 };
+    let reads = hour.reader.event_reads(track).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     let labels = |payload: &[u8]| {
-        if row == Row::Mode {
+        if lane == Lane::Mode {
             mode_labels(payload)
         } else {
             frame_labels(payload)
         }
     };
     let look = |ordinal: u64, _flags: u32| reads.payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b));
-    let no_flags = FlagTable::new([]).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+    let no_flags = FlagTable::new([]).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     let width = events::label_width(p, theme);
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis,
         clock: &hour.clock,
         orientation: ORIENTATION,
-        across_px: f64::from(EVENT_ROW_PX),
+        across_px: f64::from(EVENT_LANE_PX),
         flags: &no_flags,
         glyph: GroupGlyph::Histogram,
         scale: CountScale::default(),
@@ -185,9 +191,9 @@ fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, row: R
         look: &look,
         explain: false,
     };
-    let laid = eventfull_view::events::layout(&reads, &input).map_err(|e| BoardError::Row(format!("{e:?}")))?;
+    let laid = eventfull_view::events::layout(&reads, &input).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     if let Some(at) = laid.truncated_at {
-        return Err(BoardError::Row(format!("{}: the read stopped at {at:?}", row.name())));
+        return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
     }
     events::paint(p, body, ORIENTATION, theme, &laid);
     Ok(())

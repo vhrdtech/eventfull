@@ -4,7 +4,7 @@ use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChainReader, PieceBytes, ReadMode, StoreError};
 use eventfull_time::Clock;
-use eventfull_view::series::{SeriesRowError, SeriesTrack};
+use eventfull_view::series::{SeriesLaneError, SeriesTrack};
 
 /// Why the drive's hour could not be made or read.
 #[derive(Debug)]
@@ -14,7 +14,7 @@ pub enum DriveError {
     /// eventfull refused the tapes.
     Read(StoreError),
     /// The series track did not open.
-    Series(SeriesRowError),
+    Series(SeriesLaneError),
     /// The recording lacks a clock or track the shots draw.
     Missing(&'static str),
     /// ww_tape_example could not record the RF capture.
