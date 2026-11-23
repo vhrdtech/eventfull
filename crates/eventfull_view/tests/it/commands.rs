@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::lanes::TrackInfo;
-use eventfull_view::{COMMANDS, Command, CommandArg, CommandEnv, CommandError, Direction, GroupKeyOwned, LayoutOwned, Selection, apply};
+use eventfull_view::{
+    COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LayoutOwned, Selection, apply,
+};
 
 use crate::{close, item, span, view};
 
@@ -26,6 +28,8 @@ impl Env {
 }
 
 const SECOND: i64 = 1_000_000_000;
+/// Items with an error.
+const ERRORS: [u64; 2] = [2, 5];
 
 fn item_span(i: u64) -> TickSpan {
     let start = i64::try_from(i).expect("small") * SECOND;
@@ -51,6 +55,20 @@ impl CommandEnv for Env {
         (next < 10).then(|| (item(1, next), item_span(next)))
     }
 
+    fn step_error(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)> {
+        let (mut at, past) = (from.0 / SECOND, current.map(|i| i.ordinal));
+        loop {
+            at += if dir == Direction::Forward { 1 } else { -1 };
+            if !(0..10).contains(&at) {
+                return None;
+            }
+            let n = u64::try_from(at).ok()?;
+            if ERRORS.contains(&n) && past != Some(n) {
+                return Some((item(1, n), item_span(n)));
+            }
+        }
+    }
+
     fn tracks(&self) -> &[TrackInfo] {
         &self.tracks
     }
@@ -69,12 +87,16 @@ fn ids_are_unique_and_parse_back() {
         Command::PinView(true),
         Command::NextItem,
         Command::PreviousItem,
+        Command::NextError,
+        Command::PreviousError,
+        Command::UndoLayout,
+        Command::RedoLayout,
         Command::ClearSelection,
         Command::PinLanesMatching("a.".into()),
         Command::UnpinAllLanes,
         Command::HideLane(TrackId(4)),
         Command::ShowLane(TrackId(4)),
-        Command::Fold(GroupKeyOwned::User { name: "g".into() }),
+        Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
         Command::DebugOverlayStyle(eventfull_view::overlay::OverlayStyle::Layout),
@@ -98,27 +120,28 @@ fn navigation_commands() {
     let env = Env::new();
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
-    apply(&Command::FitAll, &mut v, &mut layout, &env).expect("fits");
+    let mut h = CommandHistory::new();
+    apply(&Command::FitAll, &mut v, &mut layout, &mut h, &env).expect("fits");
     assert!(close(v.window().span_s(), 11.0));
 
-    apply(&Command::GoTo(Tick(3 * SECOND)), &mut v, &mut layout, &env).expect("goes");
+    apply(&Command::GoTo(Tick(3 * SECOND)), &mut v, &mut layout, &mut h, &env).expect("goes");
     assert_eq!(v.cursor(), Some(Tick(3 * SECOND)));
-    apply(&Command::NextItem, &mut v, &mut layout, &env).expect("steps");
+    apply(&Command::NextItem, &mut v, &mut layout, &mut h, &env).expect("steps");
     assert_eq!(v.selection().items(), &[item(1, 3)]);
-    apply(&Command::NextItem, &mut v, &mut layout, &env).expect("steps");
+    apply(&Command::NextItem, &mut v, &mut layout, &mut h, &env).expect("steps");
     assert_eq!(v.selection().items(), &[item(1, 4)]);
-    apply(&Command::PreviousItem, &mut v, &mut layout, &env).expect("steps");
+    apply(&Command::PreviousItem, &mut v, &mut layout, &mut h, &env).expect("steps");
     assert_eq!(v.selection().items(), &[item(1, 3)]);
     assert_eq!(v.cursor(), Some(Tick(3 * SECOND)));
 
-    apply(&Command::ZoomToSelection, &mut v, &mut layout, &env).expect("zooms");
+    apply(&Command::ZoomToSelection, &mut v, &mut layout, &mut h, &env).expect("zooms");
     assert!(close(v.window().span_s(), 0.11));
-    apply(&Command::ZoomOut, &mut v, &mut layout, &env).expect("zooms");
+    apply(&Command::ZoomOut, &mut v, &mut layout, &mut h, &env).expect("zooms");
     assert!(close(v.window().span_s(), 0.22));
-    apply(&Command::ClearSelection, &mut v, &mut layout, &env).expect("clears");
+    apply(&Command::ClearSelection, &mut v, &mut layout, &mut h, &env).expect("clears");
     assert_eq!(v.selection(), &Selection::default());
-    assert_eq!(apply(&Command::ZoomToSelection, &mut v, &mut layout, &env), Err(CommandError::NoSelection));
-    apply(&Command::PinView(true), &mut v, &mut layout, &env).expect("pins");
+    assert_eq!(apply(&Command::ZoomToSelection, &mut v, &mut layout, &mut h, &env), Err(CommandError::NoSelection));
+    apply(&Command::PinView(true), &mut v, &mut layout, &mut h, &env).expect("pins");
     assert!(v.is_pinned());
 }
 
@@ -127,22 +150,23 @@ fn lane_commands_change_the_layout() {
     let env = Env::new();
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
-    apply(&Command::PinLanesMatching("a.".into()), &mut v, &mut layout, &env).expect("pins");
+    let mut h = CommandHistory::new();
+    apply(&Command::PinLanesMatching("a.".into()), &mut v, &mut layout, &mut h, &env).expect("pins");
     let pinned: Vec<TrackId> = layout.lanes.iter().filter(|r| r.pinned).map(|r| r.track).collect();
     assert_eq!(pinned, [TrackId(1), TrackId(2)]);
-    apply(&Command::UnpinAllLanes, &mut v, &mut layout, &env).expect("unpins");
+    apply(&Command::UnpinAllLanes, &mut v, &mut layout, &mut h, &env).expect("unpins");
     assert_eq!(
-        apply(&Command::PinLanesMatching(String::new()), &mut v, &mut layout, &env),
+        apply(&Command::PinLanesMatching(String::new()), &mut v, &mut layout, &mut h, &env),
         Err(CommandError::EmptyPattern)
     );
     assert!(layout.lanes.iter().all(|r| !r.pinned), "an empty pattern pins nothing");
     assert!(layout.lanes.iter().all(|r| !r.pinned));
-    apply(&Command::HideLane(TrackId(3)), &mut v, &mut layout, &env).expect("hides");
+    apply(&Command::HideLane(TrackId(3)), &mut v, &mut layout, &mut h, &env).expect("hides");
     assert!(layout.lane(TrackId(3)).is_some_and(|r| r.hidden));
     let g = GroupKeyOwned::Path { segments: vec!["a".into()] };
-    apply(&Command::Fold(g.clone()), &mut v, &mut layout, &env).expect("folds");
+    apply(&Command::Fold(g.clone()), &mut v, &mut layout, &mut h, &env).expect("folds");
     assert!(layout.is_collapsed(&g));
-    apply(&Command::Unfold(g.clone()), &mut v, &mut layout, &env).expect("unfolds");
+    apply(&Command::Unfold(g.clone()), &mut v, &mut layout, &mut h, &env).expect("unfolds");
     assert!(!layout.is_collapsed(&g));
 }
 
@@ -153,11 +177,12 @@ fn the_debug_overlay_is_a_layout_setting() {
     let env = Env::new();
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
     assert!(!layout.overlay.on, "off by default");
     layout.overlay.timings = false;
-    apply(&Command::DebugOverlay(true), &mut v, &mut layout, &env).expect("turns on");
+    apply(&Command::DebugOverlay(true), &mut v, &mut layout, &mut h, &env).expect("turns on");
     assert!(layout.overlay.on && !layout.overlay.timings && layout.overlay.damage);
-    apply(&Command::DebugOverlay(false), &mut v, &mut layout, &env).expect("turns off");
+    apply(&Command::DebugOverlay(false), &mut v, &mut layout, &mut h, &env).expect("turns off");
     assert!(!layout.overlay.on && !layout.overlay.timings);
 }
 
@@ -170,11 +195,12 @@ fn the_debug_overlay_style_is_a_layout_setting() {
     let env = Env::new();
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
     assert_eq!(layout.overlay.style, OverlayStyle::Facts);
     layout.overlay.pyramid = false;
     let cmd = Command::from_id("view.debug_overlay_style", vec![CommandArg::OverlayStyle(OverlayStyle::Memory)]).expect("a command");
     assert_eq!(cmd.args(), [CommandArg::OverlayStyle(OverlayStyle::Memory)]);
-    apply(&cmd, &mut v, &mut layout, &env).expect("sets the style");
+    apply(&cmd, &mut v, &mut layout, &mut h, &env).expect("sets the style");
     assert_eq!(layout.overlay.style, OverlayStyle::Memory);
     assert!(!layout.overlay.pyramid && layout.overlay.memory, "the parts stay as set");
     assert_eq!(
@@ -184,4 +210,88 @@ fn the_debug_overlay_style_is_a_layout_setting() {
     let bytes = layout.to_ww_bytes_owned().expect("saves");
     let back = LayoutOwned::from_ww_bytes_owned(&bytes).expect("loads");
     assert_eq!(back.overlay, layout.overlay);
+}
+
+#[test]
+fn every_command_has_a_description_and_default_keys_are_unique() {
+    let mut keys = BTreeSet::new();
+    for c in COMMANDS {
+        assert!(!c.description.is_empty(), "{} has no description", c.id);
+        assert!(c.description.ends_with('.'), "{}: a sentence", c.id);
+        if let Some(k) = c.key {
+            assert!(keys.insert(k), "{k} is bound twice");
+        }
+    }
+    let key = |id| COMMANDS.iter().find(|c| c.id == id).and_then(|c| c.key);
+    assert_eq!(key("nav.next_error"), Some("E"));
+    assert_eq!(key("layout.undo"), Some("Ctrl+Z"));
+    assert_eq!(key("view.go_to"), None, "a command with an argument has no key");
+}
+
+#[test]
+fn next_error_steps_over_items_without_one() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    apply(&Command::GoTo(Tick(0)), &mut v, &mut layout, &mut h, &env).expect("goes");
+    apply(&Command::NextError, &mut v, &mut layout, &mut h, &env).expect("steps");
+    assert_eq!(v.selection().items(), &[item(1, 2)]);
+    apply(&Command::NextError, &mut v, &mut layout, &mut h, &env).expect("steps");
+    assert_eq!(v.selection().items(), &[item(1, 5)]);
+    assert_eq!(apply(&Command::NextError, &mut v, &mut layout, &mut h, &env), Err(CommandError::NoError));
+    apply(&Command::PreviousError, &mut v, &mut layout, &mut h, &env).expect("steps");
+    assert_eq!(v.selection().items(), &[item(1, 2)]);
+    assert!(!h.can_undo(), "moving about is not a layout change");
+}
+
+#[test]
+fn layout_commands_undo_and_redo() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    assert_eq!(apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env), Err(CommandError::NothingToUndo));
+
+    apply(&Command::HideLane(TrackId(3)), &mut v, &mut layout, &mut h, &env).expect("hides");
+    apply(&Command::PinLanesMatching("a.".into()), &mut v, &mut layout, &mut h, &env).expect("pins");
+    apply(
+        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
+        &mut v,
+        &mut layout,
+        &mut h,
+        &env,
+    )
+    .expect("folds");
+    apply(
+        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
+        &mut v,
+        &mut layout,
+        &mut h,
+        &env,
+    )
+    .expect("folds again, no change");
+    apply(&Command::FitAll, &mut v, &mut layout, &mut h, &env).expect("fits");
+    v.to_layout(&mut layout);
+    let window = layout.window;
+    let after_all = layout.clone();
+
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes the fold");
+    assert_eq!(layout.collapsed.len(), 0);
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes the pins");
+    assert!(layout.lanes.iter().all(|l| !l.pinned));
+    assert_eq!(layout.window, window, "the window is the view's, not undone");
+    assert!(layout.lane(TrackId(3)).is_some_and(|l| l.hidden));
+    apply(&Command::RedoLayout, &mut v, &mut layout, &mut h, &env).expect("does the pins again");
+    assert!(layout.lanes.iter().any(|l| l.pinned));
+
+    apply(&Command::ShowLane(TrackId(3)), &mut v, &mut layout, &mut h, &env).expect("shows");
+    assert!(!h.can_redo(), "a new change drops what was undone");
+    assert_eq!(apply(&Command::RedoLayout, &mut v, &mut layout, &mut h, &env), Err(CommandError::NothingToRedo));
+    for _ in 0..3 {
+        apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
+    }
+    assert_eq!(layout.lanes, LayoutOwned::new("x").lanes);
+    assert_ne!(layout, after_all);
+    assert_eq!(apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env), Err(CommandError::NothingToUndo));
 }

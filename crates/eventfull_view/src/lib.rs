@@ -56,7 +56,9 @@ pub const API_HASH: [u8; 8] = include!(concat!(env!("OUT_DIR"), "/api_hash.rs"))
 pub use axis::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_RAMP_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, FoldOptions, IdleMode, Orientation, Piece, TimeAxis,
 };
-pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
+pub use command::{
+    ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction, HISTORY_MAX, apply,
+};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use dropped::DroppedMark;
 pub use intent::{EditIntent, IntentError, ItemVersion, OpStamp};

@@ -52,16 +52,21 @@ pub struct CommandSpec {
     pub id: &'static str,
     /// What a palette shows.
     pub title: &'static str,
+    /// One sentence on what it does, for a palette's detail line and a key map's help.
+    pub description: &'static str,
+    /// The key it is bound to unless the host binds another, as `Ctrl+Shift+Z`: modifiers and a key name, joined by
+    /// `+`. None leaves it unbound. The host owns the mapping from keys to commands (IX-11); this is its default.
+    pub key: Option<&'static str>,
     /// Argument names and kinds, in order.
     pub args: &'static [(&'static str, ArgKind)],
 }
 
-/// The one table of view commands: each line gives the variant, its argument, its stable id and its title, and
+/// The one table of view commands: each line gives the variant, its argument, its stable id, title, description and default key, and
 /// [Command], [COMMANDS], [Command::id], [Command::args] and [Command::from_id] are all made from it.
 macro_rules! commands {
     ($(
         $(#[doc = $doc:literal])*
-        $variant:ident $( ( $kind:ident : $ty:ty, $arg:literal ) )? => $id:literal, $title:literal;
+        $variant:ident $( ( $kind:ident : $ty:ty, $arg:literal ) )? => $id:literal, $title:literal, $desc:literal, $key:expr;
     )*) => {
         /// One view command with its arguments.
         #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +76,7 @@ macro_rules! commands {
 
         /// Every view command, in palette order.
         pub const COMMANDS: &[CommandSpec] = &[
-            $( CommandSpec { id: $id, title: $title, args: &[ $( ($arg, ArgKind::$kind) )? ] }, )*
+            $( CommandSpec { id: $id, title: $title, description: $desc, key: $key, args: &[ $( ($arg, ArgKind::$kind) )? ] }, )*
         ];
 
         impl Command {
@@ -117,39 +122,47 @@ macro_rules! commands {
 
 commands! {
     /// Fits everything the view's tracks cover.
-    FitAll => "view.fit_all", "Fit all";
+    FitAll => "view.fit_all", "Fit all", "Fits everything the view's tracks cover.", Some("Home");
     /// Fits the selected range and items.
-    ZoomToSelection => "view.zoom_to_selection", "Zoom to selection";
+    ZoomToSelection => "view.zoom_to_selection", "Zoom to selection", "Fits the selected range and the selected items.", Some("Z");
     /// Zooms in by one step about the middle.
-    ZoomIn => "view.zoom_in", "Zoom in";
+    ZoomIn => "view.zoom_in", "Zoom in", "Zooms in by one step about the middle of the window.", Some("W");
     /// Zooms out by one step about the middle.
-    ZoomOut => "view.zoom_out", "Zoom out";
+    ZoomOut => "view.zoom_out", "Zoom out", "Zooms out by one step about the middle of the window.", Some("S");
     /// Puts the cursor on a tick and centres the window there.
-    GoTo(Tick: Tick, "tick") => "view.go_to", "Go to tick";
+    GoTo(Tick: Tick, "tick") => "view.go_to", "Go to tick", "Puts the cursor on a tick and centres the window there.", None;
     /// Pins the view to its own range, or unpins it.
-    PinView(Bool: bool, "pinned") => "view.pin", "Pin view to its own range";
+    PinView(Bool: bool, "pinned") => "view.pin", "Pin view to its own range", "Keeps the view on its own range while linked, or follows the shared one again.", None;
     /// Selects the next item from the cursor.
-    NextItem => "nav.next_item", "Next item";
+    NextItem => "nav.next_item", "Next item", "Selects the next item after the cursor and brings it into view.", Some("N");
     /// Selects the previous item from the cursor.
-    PreviousItem => "nav.previous_item", "Previous item";
+    PreviousItem => "nav.previous_item", "Previous item", "Selects the previous item before the cursor and brings it into view.", Some("Shift+N");
+    /// Selects the next item with an error after the cursor.
+    NextError => "nav.next_error", "Next error", "Selects the next item with an error after the cursor and brings it into view.", Some("E");
+    /// Selects the previous item with an error before the cursor.
+    PreviousError => "nav.previous_error", "Previous error", "Selects the previous item with an error before the cursor and brings it into view.", Some("Shift+E");
     /// Clears the selection.
-    ClearSelection => "select.clear", "Clear selection";
+    ClearSelection => "select.clear", "Clear selection", "Clears the selected items and range.", Some("Escape");
     /// Pins every lane whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
-    PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching";
+    PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching", "Keeps lanes whose path contains the pattern at the start of their lane group.", None;
     /// Unpins every lane.
-    UnpinAllLanes => "lanes.unpin_all", "Unpin all lanes";
+    UnpinAllLanes => "lanes.unpin_all", "Unpin all lanes", "Releases every pinned lane.", None;
     /// Hides a track's lane.
-    HideLane(Track: TrackId, "track") => "lanes.hide", "Hide lane";
+    HideLane(Track: TrackId, "track") => "lanes.hide", "Hide lane", "Leaves a track's lane out until it is shown again.", None;
     /// Shows a hidden track's lane again.
-    ShowLane(Track: TrackId, "track") => "lanes.show", "Show lane";
+    ShowLane(Track: TrackId, "track") => "lanes.show", "Show lane", "Brings a hidden track's lane back.", None;
     /// Folds a group.
-    Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group";
+    Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group", "Folds a group into one summary lane.", None;
     /// Unfolds a group.
-    Unfold(Group: GroupKeyOwned, "group") => "lanes.unfold", "Unfold group";
+    Unfold(Group: GroupKeyOwned, "group") => "lanes.unfold", "Unfold group", "Opens a folded group.", None;
+    /// Undoes the last layout command (pin, hide, show, fold, overlay); the view's window and reference stay.
+    UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes and the overlay.", Some("Ctrl+Z");
+    /// Does again a layout command that was undone.
+    RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
-    DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay";
+    DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay", "Draws the debug overlay over the lanes, or stops.", None;
     /// Sets the debug overlay's style (TL-76): facts, layout or memory; its parts as the layout keeps them.
-    DebugOverlayStyle(OverlayStyle: OverlayStyle, "style") => "view.debug_overlay_style", "Debug overlay style";
+    DebugOverlayStyle(OverlayStyle: OverlayStyle, "style") => "view.debug_overlay_style", "Debug overlay style", "Picks what the debug overlay shows: facts, layout or memory.", None;
 }
 
 /// Which way to step.
@@ -169,6 +182,8 @@ pub trait CommandEnv {
     fn span_of(&self, item: &ItemRef) -> Option<TickSpan>;
     /// The nearest item from `from` in `dir`, skipping `current`, with its span.
     fn step(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>;
+    /// The nearest item with an error from `from` in `dir`, skipping `current`, with its span.
+    fn step_error(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>;
     /// The tracks the view shows.
     fn tracks(&self) -> &[TrackInfo];
 }
@@ -189,6 +204,12 @@ pub enum CommandError {
     NoSelection,
     /// No item that way.
     NoItem,
+    /// No item with an error that way.
+    NoError,
+    /// No layout change to undo.
+    NothingToUndo,
+    /// No undone layout change to do again.
+    NothingToRedo,
     /// An empty pattern, which every lane would match.
     EmptyPattern,
     /// The view refused the window the command asked for.
@@ -203,6 +224,9 @@ impl fmt::Display for CommandError {
             Self::NoExtent => write!(f, "no data to fit"),
             Self::NoSelection => write!(f, "nothing selected"),
             Self::NoItem => write!(f, "no item that way"),
+            Self::NoError => write!(f, "no error that way"),
+            Self::NothingToUndo => write!(f, "no layout change to undo"),
+            Self::NothingToRedo => write!(f, "no layout change to do again"),
             Self::EmptyPattern => write!(f, "an empty pattern matches every lane"),
             Self::Window(e) => write!(f, "{e}"),
         }
@@ -224,8 +248,85 @@ impl From<WindowError> for CommandError {
     }
 }
 
-/// Runs `cmd` on a view and its layout.
-pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn CommandEnv) -> Result<(), CommandError> {
+/// Layout changes a person can take back: the layout as it was before each layout command that changed it.
+///
+/// Only the layout commands are in it (pin, hide, show, fold, overlay); moving the window or the selection is not.
+/// A new change drops what was undone. [apply] records into it and runs [Command::UndoLayout] and
+/// [Command::RedoLayout] from it. Undoing puts back lanes, groups, folds and the overlay; the layout's reference
+/// clock and saved window are the view's and stay as they are.
+#[derive(Debug, Clone, Default)]
+pub struct CommandHistory {
+    undo: Vec<LayoutOwned>,
+    redo: Vec<LayoutOwned>,
+}
+
+/// Layout changes kept; the oldest go first.
+pub const HISTORY_MAX: usize = 100;
+
+impl CommandHistory {
+    /// An empty history.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a layout change can be taken back.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether an undone layout change can be done again.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    fn record(&mut self, before: LayoutOwned) {
+        if self.undo.len() == HISTORY_MAX {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+        self.redo.clear();
+    }
+}
+
+/// `to`'s lanes, groups, folds and overlay put on `layout`, whose reference and window stay.
+fn restore(layout: &mut LayoutOwned, mut to: LayoutOwned) -> LayoutOwned {
+    to.reference = layout.reference;
+    to.window = layout.window;
+    std::mem::replace(layout, to)
+}
+
+/// Runs `cmd` on a view and its layout; a layout command that changes the layout is recorded in `history`.
+pub fn apply(
+    cmd: &Command,
+    view: &mut ViewState,
+    layout: &mut LayoutOwned,
+    history: &mut CommandHistory,
+    env: &dyn CommandEnv,
+) -> Result<(), CommandError> {
+    match cmd {
+        Command::UndoLayout => {
+            let to = history.undo.pop().ok_or(CommandError::NothingToUndo)?;
+            let was = restore(layout, to);
+            history.redo.push(was);
+            return Ok(());
+        }
+        Command::RedoLayout => {
+            let to = history.redo.pop().ok_or(CommandError::NothingToRedo)?;
+            let was = restore(layout, to);
+            history.undo.push(was);
+            return Ok(());
+        }
+        _ => {}
+    }
+    let before = layout.clone();
+    run(cmd, view, layout, env)?;
+    if *layout != before {
+        history.record(before);
+    }
+    Ok(())
+}
+
+fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn CommandEnv) -> Result<(), CommandError> {
     match cmd {
         Command::FitAll => view.fit(env.extent().ok_or(CommandError::NoExtent)?)?,
         Command::ZoomToSelection => view.fit(selection_span(view.selection(), env).ok_or(CommandError::NoSelection)?)?,
@@ -233,23 +334,10 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
         Command::ZoomOut => view.zoom(1.0 / view.settings().zoom_step())?,
         Command::GoTo(t) => view.go_to(*t)?,
         Command::PinView(p) => view.set_pinned(*p),
-        Command::NextItem | Command::PreviousItem => {
-            let dir = if *cmd == Command::NextItem {
-                Direction::Forward
-            } else {
-                Direction::Backward
-            };
-            let current = match view.selection().items() {
-                [one] => Some(*one),
-                _ => None,
-            };
-            let from = match view.cursor() {
-                Some(t) => t,
-                None => view.visible()?.start(),
-            };
-            let (item, span) = env.step(from, dir, current.as_ref()).ok_or(CommandError::NoItem)?;
-            view.focus(item, span)?;
-        }
+        Command::NextItem => step(view, Direction::Forward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
+        Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
+        Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
+        Command::PreviousError => step(view, Direction::Backward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
         Command::ClearSelection => view.select(Selection::default()),
         Command::PinLanesMatching(pattern) => {
             if pattern.is_empty() {
@@ -270,7 +358,28 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
         Command::Unfold(g) => {
             layout.set_collapsed(g, false);
         }
+        Command::UndoLayout | Command::RedoLayout => unreachable!("run by apply from the history"),
     }
+    Ok(())
+}
+
+/// Selects the item `find` gives from the cursor (else the window start) in `dir`, skipping the selected one.
+fn step(
+    view: &mut ViewState,
+    dir: Direction,
+    none: CommandError,
+    find: impl FnOnce(Tick, Direction, Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>,
+) -> Result<(), CommandError> {
+    let current = match view.selection().items() {
+        [one] => Some(*one),
+        _ => None,
+    };
+    let from = match view.cursor() {
+        Some(t) => t,
+        None => view.visible()?.start(),
+    };
+    let (item, span) = find(from, dir, current.as_ref()).ok_or(none)?;
+    view.focus(item, span)?;
     Ok(())
 }
 

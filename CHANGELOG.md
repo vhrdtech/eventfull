@@ -15,12 +15,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
+- Commands have a `description` and a default `key`; `nav.next_error`, `nav.previous_error`, `layout.undo` and `layout.redo` with `CommandHistory` (IX-12).
 - `Selection::retain`, `ViewState::retain_items` and `ViewContext::retain_items`: the host drops selected and hovered items the store no longer holds (API-1).
 - `eventfull_view::{VERSION, BUNDLE, API_HASH}`: the saved layout's wire version and bundle, checked against the source (API-2).
 
 ### Changed
 
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
+- **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `EventRow`, `SeriesRow`, `RowDef`, `Rows` and `Row*` types are `*Lane*`; `rows.*` command ids are `lanes.*`.
 
 ### Removed

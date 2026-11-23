@@ -1442,7 +1442,10 @@ that model; the new viewer starts here.
   kittest suite (TL-11) drives commands, not pixels (Perfetto commands and macros, Reaper's action list, Surfer's
   command prompt and remote control; an automation API was Saleae's top request). *differentiator* View commands
   by stable id with typed arguments, listed in `COMMANDS` (`eventfull_view/src/command.rs`, tests
-  `tests/it/commands.rs`); the palette, key bindings and macros come with the widget.
+  `tests/it/commands.rs`); each has a description and a default key (`CommandSpec::description`, `key`; the host owns
+  the key map, IX-11), `nav.next_error` and `nav.previous_error` step to items with an error (`CommandEnv::step_error`), and
+  layout commands (pin, hide, fold, overlay) undo and redo through `CommandHistory` (`layout.undo`, `layout.redo`);
+  the palette, key bindings and macros come with the widget (P2555#18nov-0936).
 - 💡 **IX-13 ruler-as-control**: dragging on the ruler scrolls horizontally and zooms vertically in one gesture,
   anchored where it was pressed; double-click fits the selection, or everything; the cursor shape says so. One
   band of the ruler navigates, another holds markers and range selection (Ableton, Bitwig). *differentiator*
