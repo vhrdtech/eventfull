@@ -1305,7 +1305,7 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
   columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
   with nested lanes and path groups (E8).
-- 🚧 **TL-87 lane-layout-allocs**: a warm frame's lane layout and its store reads allocate nothing (tpm
+- ✅ **TL-87 lane-layout-allocs**: a warm frame's lane layout and its store reads allocate nothing (tpm
   P2555#23nov-2000). Measured before: an event lane's worst warm frame 22 163 allocations, 8.2 MiB, of which layout
   1390; a series lane's 6787, 21.5 MiB, of which layout about 6800 and 4 MiB, and a raw window of 4 samples 2 MiB a
   frame from a 1 MiB chunk read again.
@@ -1334,6 +1334,14 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     its budget. A reader of pieces of no known run keeps them in the process' cache under its own verdict table's
     number. Residency's RAM is what the cache keeps; `EventReads::without_cache` reads with none. On the bench, 2000
     and 5000 items a point now allocate nothing warm too (4 and 12 before, the reads' own 64 MiB spent).
+  - After, on the benches (`event-lane` 120 M events, `series-lane` 10 h of 3 channels at 48 kHz): a warm layout
+    and its store read allocate nothing at every zoom, both orientations. What a warm frame still allocates is egui's
+    painting and tessellation (TL-88): event lane 98 to 20 888, series lane 43 to 80 (6787 before). Tested by
+    `tests/it/event_allocs.rs` and `tests/it/series_allocs.rs`.
+- 📋 **TL-89 summary-blocks-in-cache**: decoded series summary blocks are kept per chain reader, up to
+  `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the store's `ChunkCache`. So the RAM of many runs read at once grows by
+  32 MiB a chain reader, while parsed chunks share one budget. Keep them in the `ChunkCache` too, one budget for
+  every decoded block (`read/series_summaries.rs`, `SeriesBlocks`).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
