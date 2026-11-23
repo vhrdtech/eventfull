@@ -59,7 +59,7 @@ pub use axis::{
 pub use command::{ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandSpec, Direction, apply};
 pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use dropped::DroppedMark;
-pub use intent::{EditIntent, IntentError, OpStamp};
+pub use intent::{EditIntent, IntentError, ItemVersion, OpStamp};
 pub use layout::{
     DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, Layout, LayoutOwned, Layouts, LayoutsOwned, SavedWindow,
 };

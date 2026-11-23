@@ -11,7 +11,22 @@ use eventfull_core::{
 };
 use shrink_wrap::prelude::{SerializeShrinkWrapOwned, ShrinkWrapError};
 
+/// The version of a user item: the id of the op that last put it. A new item is at its own id; a move or a resize
+/// puts it again, so the stamp of that op is its next version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ItemVersion(pub OpId);
+
+impl ItemVersion {
+    /// The version of `item` as the log first put it, before any move or resize.
+    pub fn first(item: &UserItemOwned) -> Self {
+        Self(item.id)
+    }
+}
+
 /// An edit of user items.
+///
+/// An edit of an item carries the version the item was read at, and is refused when the item has moved on since
+/// ([IntentError::Stale]) or is gone ([IntentError::Gone]): what a person saw is what the edit changes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditIntent {
     /// A new marker at the anchor's place.
@@ -31,6 +46,8 @@ pub enum EditIntent {
     /// `item` moved to `to`, a place of the same kind and, for a span, the same length, on its anchor's clock.
     /// It no longer sits on an exact derived item, so the anchor's `item` and `field` are dropped; its track stays.
     Move {
+        /// The version the item was read at.
+        read_at: ItemVersion,
         /// The item as it is now.
         item: UserItemOwned,
         /// Where it goes.
@@ -38,6 +55,8 @@ pub enum EditIntent {
     },
     /// A span item given a new span on its anchor's clock.
     Resize {
+        /// The version the item was read at.
+        read_at: ItemVersion,
         /// The item as it is now.
         item: UserItemOwned,
         /// Its new span.
@@ -45,6 +64,8 @@ pub enum EditIntent {
     },
     /// A user item deleted.
     Delete {
+        /// The version the item was read at.
+        read_at: ItemVersion,
         /// The item as it is now, kept in the inverse.
         item: UserItemOwned,
     },
@@ -70,6 +91,20 @@ pub enum IntentError {
     LengthChanged,
     /// A resize to an instant; an item at one tick is placed with [Place::At].
     Instant,
+    /// The item was edited since it was read: its version is not the one the intent carries.
+    Stale {
+        /// The item's id.
+        item: OpId,
+        /// The version the intent was made at.
+        read_at: ItemVersion,
+        /// The version the item has now.
+        now: ItemVersion,
+    },
+    /// The item is deleted, or was never there.
+    Gone {
+        /// The item's id.
+        item: OpId,
+    },
     /// The payload did not encode.
     Encode(ShrinkWrapError),
 }
@@ -81,6 +116,8 @@ impl fmt::Display for IntentError {
             Self::NotASpan => write!(f, "only a span item resizes"),
             Self::LengthChanged => write!(f, "a move keeps a span's length"),
             Self::Instant => write!(f, "a span item resizes to a span longer than an instant"),
+            Self::Stale { .. } => write!(f, "the item was edited since it was read"),
+            Self::Gone { .. } => write!(f, "the item is gone"),
             Self::Encode(e) => write!(f, "encoding the payload: {e}"),
         }
     }
@@ -96,8 +133,20 @@ impl core::error::Error for IntentError {
 }
 
 impl EditIntent {
-    /// The changes this intent makes and the changes that undo it; a new item takes the id `id`.
-    pub fn changes(&self, id: OpId) -> Result<(Vec<ChangeOwned>, Vec<ChangeOwned>), IntentError> {
+    /// The changes this intent makes and the changes that undo it; a new item takes the id `id`. `now` tells the
+    /// version an item has in the log now, none when it is gone; an edit of an item at another version is refused.
+    pub fn changes(
+        &self,
+        id: OpId,
+        now: &dyn Fn(OpId) -> Option<ItemVersion>,
+    ) -> Result<(Vec<ChangeOwned>, Vec<ChangeOwned>), IntentError> {
+        if let Self::Move { item, read_at, .. } | Self::Resize { item, read_at, .. } | Self::Delete { item, read_at } = self {
+            match now(item.id) {
+                None => return Err(IntentError::Gone { item: item.id }),
+                Some(v) if v != *read_at => return Err(IntentError::Stale { item: item.id, read_at: *read_at, now: v }),
+                Some(_) => {}
+            }
+        }
         let created = |anchor: &AnchorOwned, payload: TypedItemOwned| {
             let item = UserItemOwned { id, anchor: anchor.clone(), payload, based_on: None };
             (vec![ChangeOwned::PutItem(item)], vec![ChangeOwned::DeleteItem { id }])
@@ -105,7 +154,7 @@ impl EditIntent {
         Ok(match self {
             Self::CreateMarker { anchor, marker } => created(anchor, typed("Marker", marker)?),
             Self::Label { anchor, label } => created(anchor, typed("Label", label)?),
-            Self::Move { item, to } => {
+            Self::Move { item, to, .. } => {
                 let same_kind = matches!((item.anchor.place, to), (Place::At(_), Place::At(_)) | (Place::Span(_), Place::Span(_)));
                 if !same_kind {
                     return Err(IntentError::PlaceKind);
@@ -121,7 +170,7 @@ impl EditIntent {
                 moved.anchor.field.clear();
                 replaced(item, moved)
             }
-            Self::Resize { item, span } => {
+            Self::Resize { item, span, .. } => {
                 if !matches!(item.anchor.place, Place::Span(_)) {
                     return Err(IntentError::NotASpan);
                 }
@@ -132,13 +181,13 @@ impl EditIntent {
                 resized.anchor.place = Place::Span(*span);
                 replaced(item, resized)
             }
-            Self::Delete { item } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
+            Self::Delete { item, .. } => (vec![ChangeOwned::DeleteItem { id: item.id }], vec![ChangeOwned::PutItem(item.clone())]),
         })
     }
 
-    /// The op of this intent, stamped by `stamp`.
-    pub fn into_op(&self, stamp: OpStamp) -> Result<OpOwned, IntentError> {
-        let (changes, inverse) = self.changes(stamp.id)?;
+    /// The op of this intent, stamped by `stamp`; `now` as in [EditIntent::changes].
+    pub fn into_op(&self, stamp: OpStamp, now: &dyn Fn(OpId) -> Option<ItemVersion>) -> Result<OpOwned, IntentError> {
+        let (changes, inverse) = self.changes(stamp.id, now)?;
         Ok(OpOwned {
             id: stamp.id,
             wall: stamp.wall,

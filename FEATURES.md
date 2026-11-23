@@ -1695,7 +1695,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*
 - 💡 **API-5 editable-user-items**: user items (markers, user events, replay ranges) that can be moved and
   resized, with callbacks that can veto or adjust, snapping, and background ranges as a public primitive
-  (vis-timeline). *differentiator*
+  (vis-timeline). *differentiator* `EditIntent` (`eventfull_view/src/intent.rs`) turns an edit into an op; Move, Resize and Delete carry the
+  `ItemVersion` (the op that last put the item) they were read at, and a stale or gone item is refused (P2555#18nov-0935c).
 
 ## Build and CI (`BUILD`)
 
