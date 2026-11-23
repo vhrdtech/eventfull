@@ -23,7 +23,16 @@ exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 
+[build-dependencies]
+# build.rs only: walks the source into the API bundle and encodes it with its ApiHash; nothing is linked
+wire_weaver_core = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
 [dev-dependencies]
+wire_weaver_core = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 wire_weaver_evolution = { workspace = true }

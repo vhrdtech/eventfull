@@ -1073,9 +1073,12 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "wire_weaver_core",
  "wire_weaver_evolution",
+ "ww_self",
  "ww_tape",
  "ww_tape_example",
+ "ww_version",
 ]
 
 [[package]]

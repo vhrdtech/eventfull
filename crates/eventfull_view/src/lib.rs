@@ -20,8 +20,9 @@
 //!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
-//! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
-//! a saved snapshot.
+//! The saved layout is on wire_weaver's wire version [VERSION] (`w0.0`), the design line, checked by the evolution test
+//! without a saved snapshot. [BUNDLE] is the layout types' API bundle, made from the source at build time, and
+//! [API_HASH] its hash: a layout file can carry both, so a reader knows which layout it holds.
 
 #![warn(missing_docs)]
 
@@ -41,6 +42,16 @@ pub mod series;
 mod spans;
 mod state;
 mod window;
+
+/// Wire version of the saved layout's types, as `[package.metadata.wire_weaver]` declares it.
+pub const VERSION: eventfull_core::WireVersion = eventfull_core::WireVersion::new(0, 0);
+
+/// The saved layout's API bundle (`ww_self` `ApiBundle`) in shrink_wrap, made from this crate's source when it is built,
+/// with every definition in-line.
+pub const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.bin"));
+
+/// ApiHash of [BUNDLE] (`ww_self::signature::api_hash`).
+pub const API_HASH: [u8; 8] = include!(concat!(env!("OUT_DIR"), "/api_hash.rs"));
 
 pub use axis::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_RAMP_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, FoldOptions, IdleMode, Orientation, Piece, TimeAxis,

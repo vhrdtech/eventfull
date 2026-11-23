@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
+- `eventfull_view::{VERSION, BUNDLE, API_HASH}`: the saved layout's wire version and bundle, checked against the source (API-2).
 
 ### Changed
 

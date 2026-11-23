@@ -1683,7 +1683,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   *expected* Built so far: `eventfull_view::Layout` and named `Layouts` as wire_weaver types (`layout.rs`): lanes by
   track id, heights, hidden and pinned lanes, a lane's channels (S5), group glyph and range rule, groups, depth
   limit, reference clock, zoom; round-trips in
-  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. Formats,
+  `tests/it/layout.rs`; `ViewState::to_layout` and `apply_layout` save and restore the exact window. The layout is versioned as
+  eventfull_core is: wire `w0.0` in the manifest, `VERSION`, `BUNDLE` and `API_HASH` made by `build.rs` from the source,
+  checked by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`); the move to `w1.0` waits until layouts
+  reach users' disks (P2555#18nov-0935). Formats,
   colour rules, markers and picking a layout by content are not yet in it.
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
   index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
