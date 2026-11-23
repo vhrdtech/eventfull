@@ -1,7 +1,9 @@
 //! The texts of a laid-out lane in one buffer: labels, tick texts and a mark's candidate texts, longest first. A lane
 //! laid out again into the same value clears it and writes its texts anew, so a warm frame allocates none.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
+
+use eventfull_time::PushArgs as _;
 use std::ops::Range;
 
 /// A text of a [Texts]: where its bytes lie.
@@ -68,8 +70,7 @@ impl Texts {
     /// Adds the text `args` formats.
     pub fn push_fmt(&mut self, args: fmt::Arguments<'_>) -> Text {
         let from = self.bytes.len();
-        // writing into a String cannot fail
-        let _ = self.bytes.write_fmt(args);
+        self.bytes.push_args(args);
         Text { from, to: self.bytes.len() }
     }
 
@@ -108,6 +109,11 @@ impl Texts {
     /// The texts of list `l`, in order.
     pub fn list(&self, l: TextList) -> impl ExactSizeIterator<Item = &str> + '_ {
         self.listed.get(l.from..l.to).unwrap_or_default().iter().map(|t| self.get(*t))
+    }
+
+    /// The texts of list `l` as handles, in order.
+    pub fn list_texts(&self, l: TextList) -> impl DoubleEndedIterator<Item = Text> + ExactSizeIterator + Clone + '_ {
+        self.listed.get(l.from..l.to).unwrap_or_default().iter().copied()
     }
 
     /// The `k`th text of list `l`.
