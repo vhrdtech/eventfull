@@ -129,3 +129,41 @@ fn reference_clock_picks_the_main_lane_group() {
     let clocks: Vec<(ClockKey, bool)> = lanes.groups.iter().map(|g| (g.clock, g.main)).collect();
     assert_eq!(clocks, [(ClockKey(3), true), (ClockKey(1), false), (ClockKey(2), false)]);
 }
+
+/// One user group with members on two clocks shows a header on each lane group: with keys of their own.
+#[test]
+fn a_user_group_across_clocks_has_a_key_per_lane_group() {
+    let mut layout = LayoutOwned::new("x");
+    layout.groups.push(GroupDefOwned {
+        name: "mix".into(),
+        members: vec![TrackId(10), TrackId(30), TrackId(20)],
+    });
+    let keys = |lanes: &Lanes| -> Vec<(ClockKey, GroupKeyOwned)> {
+        lanes
+            .groups
+            .iter()
+            .flat_map(|g| {
+                g.entries.iter().filter_map(|e| match e {
+                    Entry::Group { key, .. } if matches!(key, GroupKeyOwned::User { .. }) => Some((g.clock, key.clone())),
+                    _ => None,
+                })
+            })
+            .collect()
+    };
+    let lanes = build(&tracks(), &layout, ClockKey(1), has_path);
+    let user = |clock| GroupKeyOwned::User { name: "mix".into(), clock };
+    assert_eq!(keys(&lanes), [(ClockKey(1), user(None)), (ClockKey(3), user(Some(ClockKey(3))))]);
+
+    layout.set_collapsed(&user(Some(ClockKey(3))), true);
+    let lanes = build(&tracks(), &layout, ClockKey(1), has_path);
+    let folded: Vec<bool> = lanes
+        .groups
+        .iter()
+        .flat_map(|g| &g.entries)
+        .filter_map(|e| match e {
+            Entry::Group { key: GroupKeyOwned::User { .. }, collapsed, .. } => Some(*collapsed),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(folded, [false, true], "folding one header leaves the other open");
+}

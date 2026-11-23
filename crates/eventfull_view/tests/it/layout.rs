@@ -3,10 +3,14 @@
 use core::fmt::Debug;
 
 use eventfull_core::TrackId;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
 use eventfull_view::events::GroupGlyph;
 use eventfull_view::series::{Channels, RangeRule, ValueScale};
-use eventfull_view::{GroupDefOwned, GroupKeyOwned, LaneDef, LayoutOwned, LayoutsOwned, SavedWindow, WindowError};
+use eventfull_view::{
+    ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayoutOwned, LayoutsOwned, SavedWindow, ViewState, Window,
+    WindowError,
+};
+use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 
 use crate::view;
@@ -20,7 +24,11 @@ fn rt<T: SerializeShrinkWrapOwned + DeserializeShrinkWrapOwned + PartialEq + Deb
 
 fn layout(name: &str) -> LayoutOwned {
     let mut l = LayoutOwned::new(name);
-    l.reference = Some(ClockKey(1));
+    l.reference = Some(ClockRefOwned {
+        key: ClockKey(1),
+        origin: ClockOrigin::Free,
+        label: "host".into(),
+    });
     l.window = Some(SavedWindow { anchor: Tick(-5), start_s: 0.25, span_s: 1e-3 });
     l.lane_mut(TrackId(3)).across_px = Some(48);
     l.lane_mut(TrackId(1)).hidden = true;
@@ -31,7 +39,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.lane_mut(TrackId(4)).values = ValueScale::Log;
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
-    l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true);
+    l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true);
     l.depth_max = 2;
     l.overlay.on = true;
     l.overlay.levels = false;
@@ -65,8 +73,8 @@ fn lane_settings_keep_their_order() {
     let order: Vec<TrackId> = l.lanes.iter().map(|r| r.track).collect();
     assert_eq!(order, [TrackId(3), TrackId(1), TrackId(2), TrackId(4)]);
     let mut l = l;
-    assert!(!l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true), "already folded");
-    assert!(l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, false));
+    assert!(!l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true), "already folded");
+    assert!(l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, false));
 }
 
 /// A view's window survives view -> layout -> bytes -> layout -> view exactly, below one tick and far from 0.
@@ -86,7 +94,11 @@ fn view_layout_view_round_trips() {
     assert_eq!(b.window(), a.window(), "no margin creeps in");
 
     let mut other = back.clone();
-    other.reference = Some(ClockKey(9));
+    other.reference = Some(ClockRefOwned {
+        key: ClockKey(9),
+        origin: ClockOrigin::Free,
+        label: "host".into(),
+    });
     assert!(matches!(b.apply_layout(&other), Err(WindowError::ClockMismatch { .. })));
 }
 
@@ -100,9 +112,63 @@ fn saved_windows_are_checked() {
 
     for (start_s, span_s) in [(f64::NAN, 1.0), (0.0, f64::INFINITY), (0.0, -1.0), (0.0, 0.0), (f64::MAX, f64::MAX)] {
         let mut l = LayoutOwned::new("bad");
-        l.reference = Some(ClockKey(1));
+        l.reference = Some(ClockRefOwned {
+            key: ClockKey(1),
+            origin: ClockOrigin::Free,
+            label: "host".into(),
+        });
         l.window = Some(SavedWindow { anchor: Tick(0), start_s, span_s });
         let bytes = l.to_ww_bytes_owned().expect("encodes");
         assert!(LayoutOwned::from_ww_bytes_owned(&bytes).is_err(), "start {start_s} span {span_s}");
     }
+}
+
+/// A boot clock's key holds the boot count: after a restart the layout still finds the clock by origin and label.
+#[test]
+fn the_reference_clock_survives_a_device_restart() {
+    let boot = |key| {
+        Clock::with_tick_resolution(ClockKey(key), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "mcu".to_owned()).expect("valid")
+    };
+    let window = |key| Window::new(AxisAnchor::new(ClockKey(key), Tick(0)), 10.0, 2.0).expect("valid window");
+    let before = ViewState::new(boot(11), window(11)).expect("same clock");
+    let mut l = LayoutOwned::new("mcu");
+    before.to_layout(&mut l);
+    let l = LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("decodes");
+
+    let mut after = ViewState::new(boot(12), window(12)).expect("same clock");
+    let was = after.window();
+    after.apply_layout(&l).expect("the restarted clock is the same thing counting");
+    assert_eq!(after.window(), was, "the saved window counts the old boot: not shown");
+    after.to_layout(&mut l.clone());
+
+    let same = ViewState::new(boot(11), window(11)).expect("same clock");
+    assert_eq!(l.reference.as_ref().map(|r| r.matches(same.clock())), Some(ClockMatch::Same));
+
+    let mut other = ViewState::new(boot(13), window(13)).expect("same clock");
+    let mut renamed = l.clone();
+    renamed.reference.as_mut().expect("saved").label = "other mcu".into();
+    assert!(
+        matches!(other.apply_layout(&renamed), Err(WindowError::ClockMismatch { .. })),
+        "another label is another clock"
+    );
+    // A clock with no boot in its key is only ever itself.
+    let mut free = view(0.0, 1.0);
+    let mut by_label = l.clone();
+    by_label.reference = Some(ClockRefOwned {
+        key: ClockKey(99),
+        origin: ClockOrigin::Free,
+        label: "host".into(),
+    });
+    assert!(matches!(free.apply_layout(&by_label), Err(WindowError::ClockMismatch { .. })));
+}
+
+#[test]
+fn lanes_of_gone_tracks_are_dropped() {
+    let mut l = layout("x");
+    assert_eq!(l.drop_gone(|t| t == TrackId(2) || t == TrackId(7) || t == TrackId(8)), 1, "one lane had settings");
+    assert!(l.lane(TrackId(2)).is_none() && l.lane(TrackId(3)).is_some());
+    assert!(l.groups.is_empty(), "a group left with no member goes");
+    assert!(!l.is_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }), "and its fold");
+    assert!(l.is_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }), "paths stay");
+    assert_eq!(l.drop_gone(|_| false), 0);
 }

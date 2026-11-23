@@ -290,7 +290,7 @@ impl CommandHistory {
 
 /// `to`'s lanes, groups, folds and overlay put on `layout`, whose reference and window stay.
 fn restore(layout: &mut LayoutOwned, mut to: LayoutOwned) -> LayoutOwned {
-    to.reference = layout.reference;
+    to.reference = layout.reference.clone();
     to.window = layout.window;
     std::mem::replace(layout, to)
 }

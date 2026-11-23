@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::axis::IdleMode;
 use crate::context::{Hover, Shared, ViewContext, ViewId};
-use crate::layout::{LayoutOwned, SavedWindow};
+use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
@@ -306,7 +306,7 @@ impl ViewState {
 
     /// Writes the view's reference clock and exact window into `layout`.
     pub fn to_layout(&self, layout: &mut LayoutOwned) {
-        layout.reference = Some(self.clock.key());
+        layout.reference = Some(ClockRefOwned::of(&self.clock));
         layout.window = Some(SavedWindow {
             anchor: self.window.anchor().tick,
             start_s: self.window.start_s(),
@@ -315,13 +315,17 @@ impl ViewState {
     }
 
     /// Shows the window `layout` saved, exactly, with no fit margin; a layout without one leaves the window as it is.
-    /// Refused when the layout counts another reference clock, or saves a window without naming its clock.
+    /// Refused when the layout counts another reference clock, or saves a window without naming its clock. A layout saved
+    /// before a device restart names the clock by origin and label too: it matches the restarted clock, and its window,
+    /// ticks of the old boot, is not shown.
     pub fn apply_layout(&mut self, layout: &LayoutOwned) -> Result<(), WindowError> {
         let Some(w) = layout.window else { return Ok(()) };
-        match layout.reference {
+        match layout.reference.as_ref().map(|r| (r, r.matches(&self.clock))) {
             None => Err(WindowError::NoReference),
-            Some(r) if r != self.clock.key() => Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r }),
-            Some(_) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
+            Some((r, ClockMatch::Other)) => Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r.key }),
+            // The device restarted: the saved ticks count the old boot, so the window stays where it is.
+            Some((_, ClockMatch::Restarted)) => Ok(()),
+            Some((_, ClockMatch::Same)) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
         }
     }
 

@@ -127,7 +127,7 @@ fn lane_group(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> La
             continue;
         }
         claimed.extend(members.iter().map(|t| t.id));
-        let key = GroupKeyOwned::User { name: g.name.clone() };
+        let key = GroupKeyOwned::User { name: g.name.clone(), clock: (!main).then_some(clock) };
         let collapsed = layout.is_collapsed(&key);
         out.entries.push(Entry::Group {
             label: g.name.clone(),

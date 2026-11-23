@@ -63,7 +63,8 @@ pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use dropped::DroppedMark;
 pub use intent::{EditIntent, IntentError, ItemVersion, OpStamp};
 pub use layout::{
-    DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, Layout, LayoutOwned, Layouts, LayoutsOwned, SavedWindow,
+    ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, Layout, LayoutOwned,
+    Layouts, LayoutsOwned, SavedWindow,
 };
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};

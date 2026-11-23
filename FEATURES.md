@@ -1693,6 +1693,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   checked by `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`); the move to `w1.0` waits until layouts
   reach users' disks (P2555#18nov-0935). Formats,
   colour rules, markers and picking a layout by content are not yet in it.
+  The reference clock is saved as `ClockRef` (key, origin, label): a restarted boot clock still matches by origin and label
+  and its saved window, ticks of the old boot, is not shown; a user group across clocks has a header per lane group, keyed
+  by `GroupKey::User { name, clock }`; `LayoutOwned::drop_gone` drops lanes and group members of tracks that will not return
+  (P2555#18nov-0936b).
 - 💡 **API-4 stable-references**: an event reference that survives a reload (track, start, duration, not an
   index) and a short string for a view (window, layout, selection) that the host turns into a link or pastes
   into a bug report (Perfetto deep links; #525 and #2551 ask for more). *differentiator*

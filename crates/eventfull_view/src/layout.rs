@@ -3,7 +3,7 @@
 use shrink_wrap::prelude::*;
 
 use eventfull_core::TrackId;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::events::{CountScale, GroupGlyph};
 use crate::overlay::OverlaySettings;
@@ -18,8 +18,8 @@ pub const DEPTH_DEFAULT: u8 = 4;
 pub struct Layout<'i> {
     /// The name a person picks it by among [Layouts].
     pub name: &'i str,
-    /// The clock the view's axis counts; none picks the first track's.
-    pub reference: Option<ClockKey>,
+    /// The clock the view's axis counts, named so a device restart still finds it; none picks the first track's.
+    pub reference: Option<ClockRef<'i>>,
     /// The visible window on the reference clock, as the view held it; none leaves the view where it is.
     pub window: Option<SavedWindow>,
     /// Lanes a person has placed or changed, in display order; tracks not listed follow in identity order.
@@ -34,6 +34,57 @@ pub struct Layout<'i> {
     pub ruler_style: RulerStyle,
     /// The debug overlay over the lanes, off by default (TL-68).
     pub overlay: OverlaySettings,
+}
+
+/// The reference clock a layout names: its key and what survives a restart of the device that counts it.
+///
+/// A [ClockKey] of a boot or epoch clock holds the boot count, so after a restart the same clock has a new key. The
+/// origin and the label stay, and [ClockRefOwned::matches] finds the clock again by them.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct ClockRef<'i> {
+    /// The clock's key when the layout was saved.
+    pub key: ClockKey,
+    /// What tick 0 is, as the clock told when it was saved.
+    pub origin: ClockOrigin,
+    /// The clock's label when it was saved.
+    pub label: &'i str,
+}
+
+/// How a saved reference clock relates to a clock now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockMatch {
+    /// The same key: the same clock.
+    Same,
+    /// Another key of a boot or epoch clock with the same origin and label: the same thing counting after a restart.
+    /// Ticks saved against the old clock mean nothing on it, so a saved window is not shown.
+    Restarted,
+    /// Another clock.
+    Other,
+}
+
+impl ClockRefOwned {
+    /// The reference to write for `clock`.
+    pub fn of(clock: &Clock) -> Self {
+        Self {
+            key: clock.key(),
+            origin: clock.origin(),
+            label: clock.label().to_owned(),
+        }
+    }
+
+    /// How this reference relates to `clock`.
+    pub fn matches(&self, clock: &Clock) -> ClockMatch {
+        if self.key == clock.key() {
+            ClockMatch::Same
+        } else if matches!(self.origin, ClockOrigin::Boot | ClockOrigin::Epoch)
+            && self.origin == clock.origin()
+            && self.label == clock.label()
+        {
+            ClockMatch::Restarted
+        } else {
+            ClockMatch::Other
+        }
+    }
 }
 
 /// A view's window exactly: its anchor tick and the f64 seconds from it, so zoom below one tick survives a save.
@@ -99,10 +150,13 @@ pub enum GroupKey<'i> {
         /// The segments, outermost first.
         segments: RefVec<'i, &'i str>,
     },
-    /// A group a person made.
+    /// A group a person made. Its members on another clock than the view's axis form a group of their own under the
+    /// same name, which folds on its own.
     User {
         /// Its name.
         name: &'i str,
+        /// The clock of the lane group the header is in; none on the view's axis.
+        clock: Option<ClockKey>,
     },
 }
 
@@ -166,6 +220,24 @@ impl LayoutOwned {
             self.lanes.len() - 1
         };
         self.lanes.get_mut(i).expect("the index was found or just pushed")
+    }
+
+    /// Drops what names a track `gone` accepts: its lane settings and its place in groups, and a group left with no
+    /// member and its fold. Returns how many tracks' settings went.
+    ///
+    /// `gone` says a track will not return (its runs are deleted and collected): a track that is only not shown now,
+    /// like a device not yet connected, keeps its lane. Without this, lanes of tracks that never return pile up.
+    pub fn drop_gone(&mut self, gone: impl Fn(TrackId) -> bool) -> usize {
+        let before = self.lanes.len();
+        self.lanes.retain(|l| !gone(l.track));
+        let dropped = before - self.lanes.len();
+        for g in &mut self.groups {
+            g.members.retain(|t| !gone(*t));
+        }
+        let emptied: Vec<String> = self.groups.iter().filter(|g| g.members.is_empty()).map(|g| g.name.clone()).collect();
+        self.groups.retain(|g| !g.members.is_empty());
+        self.collapsed.retain(|k| !matches!(k, GroupKeyOwned::User { name, .. } if emptied.contains(name)));
+        dropped
     }
 
     /// Whether `key` is folded.
