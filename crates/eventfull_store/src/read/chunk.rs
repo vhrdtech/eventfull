@@ -15,6 +15,7 @@
 //! and a bound of the durations, not the latest end, and they line up with ordinal blocks only when the chunk's first
 //! item is a multiple of 128; the sums are made from the decoded groups instead.
 
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use eventfull_time::TickSpan;
@@ -166,7 +167,10 @@ struct Views<'b> {
 
 /// A chunk block, checked (or salvaged) once and its columns parsed in place over its bytes, held side by side.
 pub(crate) struct ParsedChunk {
+    /// The columns, parsed over the block's bytes: the block's own, or the piece in memory holding it
     views: yoke::Yoke<Views<'static>, Arc<[u8]>>,
+    /// Bytes of the block
+    len: usize,
     /// The sums of its ordinal-aligned blocks, for the chunk's first item they were made for
     sums: OnceLock<BlockSums>,
 }
@@ -219,9 +223,26 @@ impl ParsedChunk {
         parsed
     }
 
+    /// The block at `at` in `piece`, bytes already in memory, checked and parsed where it lies: nothing is copied,
+    /// the parse borrows the piece. A block that fails its check is salvaged with `salvage`. None when it doesn't read.
+    pub(crate) fn parse_in(piece: Arc<[u8]>, at: Range<usize>, salvage: bool) -> Option<Self> {
+        let t = crate::read_times::Timer::start();
+        let parsed = Self::parse_window(piece, at, salvage);
+        t.parse();
+        parsed
+    }
+
     /// [Self::parse] without counting its time.
     fn parse_untimed(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
-        yoke::Yoke::try_attach_to_cart(bytes, |b: &[u8]| {
+        let all = 0..bytes.len();
+        Self::parse_window(bytes, all, salvage)
+    }
+
+    /// The block at `at` in `bytes`, parsed where it lies.
+    fn parse_window(bytes: Arc<[u8]>, at: Range<usize>, salvage: bool) -> Option<Self> {
+        let len = at.len();
+        yoke::Yoke::try_attach_to_cart(bytes, |all: &[u8]| {
+            let b = all.get(at).ok_or(())?;
             let block = match Block::read(b) {
                 Ok(block) => block,
                 Err(_) if salvage => Block::salvage(b).map_err(|_e| ())?,
@@ -230,14 +251,15 @@ impl ParsedChunk {
             Ok(views(&block))
         })
         .ok()
-        .map(|views| Self { views, sums: OnceLock::new() })
+        .map(|views| Self { views, len, sums: OnceLock::new() })
     }
 
     /// `bytes` as a block that is not a chunk, not checked: for tests of what holds chunks.
     #[cfg(test)]
     pub(crate) fn bare(bytes: Arc<[u8]>) -> Self {
+        let len = bytes.len();
         let views = yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true });
-        Self { views, sums: OnceLock::new() }
+        Self { views, len, sums: OnceLock::new() }
     }
 
     fn views(&self) -> &Views<'_> {
@@ -246,7 +268,7 @@ impl ParsedChunk {
 
     /// Bytes of the block.
     pub(crate) fn bytes_len(&self) -> usize {
-        self.views.backing_cart().len()
+        self.len
     }
 
     /// Bytes an lz4 payloads column decoded to, held beside the block; 0 for a raw one or none.

@@ -80,8 +80,8 @@ pub use read::{
     CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,
     ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PARSED_BYTES_DEFAULT, PieceAt,
     Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion,
-    RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, Scanned, Segment, Segments, SeriesColumns, SeriesReads, StateAt, SummaryNode,
-    SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
+    RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, Segment, Segments, SeriesColumns, SeriesReads, StateAt,
+    SummaryNode, SummaryRead, TimesBatch, TimesIter, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
@@ -90,7 +90,7 @@ pub use repeating::{
 };
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
-pub use sources::{MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
+pub use sources::{ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceFiles, PieceSources, Rescanned};
 pub use store::{Change, FollowOthers, HeldRelations, HeldRun, Store, StoreOptions, StoreRoots, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use timeline::{

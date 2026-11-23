@@ -845,7 +845,9 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
     assert_eq!(rel.find(PARENT, 0, 5).expect("find").items.iter().map(ord).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     let second = rel.name(Placed::Run(1)).expect("held");
     crate::damage::agreement::hurt_file(&first, u64::from(first.len) / 2);
-    // another read of the chunk finds it bad
+    // a verify reads the chunk's bytes again and finds it bad; a read after keeps no copy of a chunk found bad
+    let verified = r.events.event_reads(related_id()).expect("reads").verify(0..6).expect("verify");
+    assert_eq!(verified.damaged.len(), 1);
     let read = r.events.items(related_id(), None).expect("items");
     assert!(read.stopped.is_some() && read.items.is_empty(), "a prefix read stops at the first chunk");
     assert!(

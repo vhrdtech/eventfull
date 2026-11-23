@@ -1126,7 +1126,12 @@ impl RunWriter {
     /// The pieces of a run kept in memory, as a reader in this process reads them ([ChainReader](crate::ChainReader)
     /// over [MemoryChain]); None for a run in a folder.
     pub fn memory_chain(&self) -> Option<MemoryChain> {
-        self.shared.core().chain.memory_tapes().map(|t| MemoryChain::new(t.clone()))
+        let place = crate::sources::ChainPlace {
+            run: self.id(),
+            chain: EVENTS_CHAIN,
+            files: self.shared.live.verdicts().id(),
+        };
+        self.shared.core().chain.memory_tapes().map(|t| MemoryChain::new(t.clone(), place))
     }
 
     /// What a run kept in memory holds and what its bound dropped; None for a run in a folder, and once it ended.

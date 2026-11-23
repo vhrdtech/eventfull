@@ -308,8 +308,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 
     /// The chain read again whole from its sources, its verdicts kept where they were.
     fn reopen(&mut self) -> Result<Refreshed, StoreError> {
-        let fresh = Self::open(self.sources.clone(), self.mode)?;
-        *self = fresh.with_verdicts(Arc::clone(&self.verdicts), self.run, self.generation);
+        let mut fresh = Self::open(self.sources.clone(), self.mode)?.with_verdicts(Arc::clone(&self.verdicts), self.run, self.generation);
+        fresh.cache = self.cache.take();
+        *self = fresh;
         let mut tracks: BTreeSet<TrackId> = self.chunks.keys().map(|id| TrackId(*id)).collect();
         tracks.extend(self.described.tracks.values().map(track_def_id));
         Ok(Refreshed { tracks, described: true, reopened: true })
@@ -589,10 +590,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             !list.is_empty()
         });
         self.series_blocks.get_mut().expect("no panic holds the series blocks").drop_before(piece);
-        self.relation_chunks
-            .get_mut()
-            .expect("no panic holds the relation chunks")
-            .retain(|(_, p, _)| *p >= piece);
+        if let Some((cache, p)) = &self.cache {
+            cache.drop_before((p.run, p.chain), p.files, self.sources.seq(self.sources.first()));
+        }
         self.relation_bounds
             .get_mut()
             .expect("no panic holds the bounds kept")

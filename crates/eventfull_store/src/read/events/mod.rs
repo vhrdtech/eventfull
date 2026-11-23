@@ -685,9 +685,14 @@ impl<'a> EventReads<'a> {
 
     /// `f`, a block's bytes counted as a parse when they are to be checked, whether they then read or not.
     fn fetched(&self, f: Result<Fetched, StoreError>) -> Result<Fetched, StoreError> {
-        if let Ok(Fetched::Bytes(b)) = &f {
+        let read = match &f {
+            Ok(Fetched::Bytes(b)) => Some(b.len()),
+            Ok(Fetched::InPiece(_, at)) => Some(at.len()),
+            _ => None,
+        };
+        if let Some(n) = read {
             self.parses.fetch_add(1, Ordering::Relaxed);
-            self.bytes_read.fetch_add(b.len() as u64, Ordering::Relaxed);
+            self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
         }
         f
     }

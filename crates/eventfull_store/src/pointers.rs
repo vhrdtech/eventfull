@@ -190,7 +190,7 @@ impl Inner {
     /// its run record) and, unless `aborted` allows it, when a chain's last close was an abort or a recovery. The
     /// caller holds it.
     fn read_checked(&self, id: RunId, aborted: Aborted) -> Result<Readable, StoreError> {
-        let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, self.files(), &self.verdicts)?;
+        let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, (self.files(), &self.cache), &self.verdicts)?;
         if !r.failed.is_empty() || !r.missing.is_empty() || run_of(&r).is_none() {
             return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
         }

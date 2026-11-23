@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 8158a2e0c041229065e251e25cd81a88a891faef443e852b351f2c8d2bd2863d # shrinks to runs = [[46, 0]], ranges = [None], query = (0, 21)
+cc 64ddaa2cf504309e6896ee0a71ff4341cf7ffb724d3b5ea91f7d2f40571db3d6 # shrinks to runs = [[(0, 0)], [(0, 0)], [(49, 0), (11, 2), (43, 3), (19, 4), (9, 5), (21, 0), (44, 4), (17, 1), (18, 2), (1, 3), (31, 5), (51, 1), (35, 0), (18, 4), (52, 1), (8, 4), (16, 5), (42, 2), (24, 4), (44, 0), (15, 5)]], ranges = [None, None, None], query = (39, 10), slack = 0

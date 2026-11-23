@@ -654,8 +654,12 @@ impl Store {
     /// Read the run `id` from its files, held while the reader lives.
     pub fn read_run(&self, id: RunId) -> Result<HeldRun, StoreError> {
         let hold = self.inner.holds.take(id)?;
-        let reader =
-            RunReader::open_in(&RunDir::new(&self.inner.roots.runs, id), ReadMode::Prefix, &self.inner.files, &self.inner.verdicts)?;
+        let reader = RunReader::open_in(
+            &RunDir::new(&self.inner.roots.runs, id),
+            ReadMode::Prefix,
+            (&self.inner.files, &self.inner.cache),
+            &self.inner.verdicts,
+        )?;
         Ok(HeldRun { reader, _hold: hold })
     }
 
@@ -1511,7 +1515,8 @@ impl Inner {
     /// every track's chunks. None, so readers take every tick, when the extent may be too small: the files don't
     /// read whole (damage, a chain failed or missing or not finished) or the run has more clocks than an extent holds.
     fn extent_of(&self, id: RunId) -> Option<JournalKindOwned> {
-        let r = RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, self.files(), &self.verdicts).ok()?;
+        let r =
+            RunReader::open_in(&RunDir::new(&self.roots.runs, id), ReadMode::Prefix, (self.files(), &self.cache), &self.verdicts).ok()?;
         let chains = || std::iter::once(&r.events).chain(r.series.values());
         let whole = r.failed.is_empty() && r.missing.is_empty() && chains().all(|c| c.damage().is_empty() && c.end() != ChainEnd::Unclosed);
         if !whole {

@@ -1273,6 +1273,19 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-84 envelope-edge-lines**: an envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the
   channel's colour (`series::envelope`). A short burst one column wide stands out of the band as a spike, where the
   band alone showed it as a faint hairline (the book's `rf-minute` shot: five 2 ms bursts in a minute).
+- 🚧 **TL-87 lane-layout-allocs**: a warm frame's lane layout and its store reads allocate nothing (tpm
+  P2555#23nov-2000). Measured before: an event lane's worst warm frame 22 163 allocations, 8.2 MiB, of which layout
+  1390; a series lane's 6787, 21.5 MiB, of which layout about 6800 and 4 MiB, and a raw window of 4 samples 2 MiB a
+  frame from a 1 MiB chunk read again.
+  - Store: a chain reader keeps the chunks its reads parse in a `ChunkCache`, keyed by run, chain, files, piece and
+    offset, so the readers of one run share one parsed copy (a decoder's and the UI's). Readers a store opens use the
+    store's cache (`StoreOptions::chunk_cache_bytes`); `RunReader::open` and readers of a run kept in memory use the
+    process' cache (`ChunkCache::process`, 64 MiB until `set_budget`); a reader of pieces of no known run keeps
+    nothing. A limit drops only the cache's copies, never a run's data. A hit allocates nothing (`read/kept.rs`).
+  - A verify and a strict check read the backing and keep nothing. Pieces given as bytes (`PieceBytes`) are parsed in
+    place, not copied; a run kept in memory still copies a block once per parse until ww_tape freezes closed pieces
+    (P2646#23nov-1608). `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
+  - `eventfull_view::Texts`: a lane's texts in one buffer kept across frames.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
@@ -1889,6 +1902,7 @@ They use the timeline but know a protocol, a device or an app's UI, so they are 
 
 ## Dropped and superseded
 
+- ❌ **TL-88 egui-lane-body-painters**: lane bodies drawn as egui shapes and tessellated by egui go with drawing them on the GPU directly (P2555#23nov-2029); their per-frame allocations (the hatch's bands, meshes grown without a reserve, the tessellator's output) are left as they are until then.
 - ❌ **CORE-1 Track**: removed with `eventfull_legacy`; events tracks of the store (CORE-19). Host-time pushes: P2555#20nov-0714.
 - ❌ **CORE-2 Track queries**: removed with `eventfull_legacy`; `EventReads` by range and ordinal, `ItemRef`.
 - ❌ **CORE-3 Track mutation**: removed with `eventfull_legacy`. Growing spans: P2555#20nov-0714b; timeshift as a map segment (P2555#14nov-2105).

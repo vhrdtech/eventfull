@@ -45,76 +45,9 @@ pub const PARENT: &str = "parent";
 /// Past it the lookup is refused ([Refused::ScanAboveMax]).
 pub const RELATION_SCAN_CHUNKS_MAX: usize = 4096;
 
-/// Bytes of parsed chunks a [ChainReader] keeps for relation lookups, the least recently used dropped first: the parent
-/// column of 32 M items in chunks of 4096 (2 bytes an item).
-///
-/// A snapshot's lookups read through its [ChunkCache].
-pub const RELATION_CHUNKS_KEPT_BYTES_MAX: usize = 64 << 20;
-
 /// Bounds of relation columns a reader keeps once read, for lookups to pass over chunks without a value in the asked
 /// span: about 64 bytes each. At the max the bounds kept are dropped and learnt again.
 pub const RELATION_BOUNDS_KEPT_MAX: usize = 1 << 18;
-
-/// Values kept by key, each with its bytes, the least recently used dropped while past a byte budget.
-#[derive(Debug)]
-pub(crate) struct Kept<K, V> {
-    entries: BTreeMap<K, (Arc<V>, u64, usize)>,
-    /// Keys by when they were last used, the least recent first.
-    by_use: BTreeMap<u64, K>,
-    bytes: usize,
-    uses: u64,
-    max_bytes: usize,
-}
-
-impl<K: Ord + Copy, V> Kept<K, V> {
-    pub(crate) fn new(max_bytes: usize) -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            by_use: BTreeMap::new(),
-            bytes: 0,
-            uses: 0,
-            max_bytes,
-        }
-    }
-
-    pub(crate) fn get(&mut self, key: &K) -> Option<Arc<V>> {
-        let (v, used, _) = self.entries.get_mut(key)?;
-        self.by_use.remove(used);
-        self.uses += 1;
-        *used = self.uses;
-        self.by_use.insert(self.uses, *key);
-        Some(Arc::clone(v))
-    }
-
-    /// Keep `v` of `bytes` as `key`; the least recently used are dropped while past the budget, O(log kept) each,
-    /// all but the newest.
-    pub(crate) fn put(&mut self, key: K, v: Arc<V>, bytes: usize) {
-        self.remove(&key);
-        self.uses += 1;
-        self.entries.insert(key, (v, self.uses, bytes));
-        self.by_use.insert(self.uses, key);
-        self.bytes += bytes;
-        while self.bytes > self.max_bytes && self.entries.len() > 1 {
-            let (_, oldest) = self.by_use.pop_first().expect("one use per entry kept");
-            self.remove(&oldest);
-        }
-    }
-
-    /// Drop the entries `keep` refuses.
-    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
-        let gone: Vec<K> = self.entries.keys().filter(|k| !keep(k)).copied().collect();
-        for k in &gone {
-            self.remove(k);
-        }
-    }
-
-    pub(crate) fn remove(&mut self, key: &K) {
-        if let Some((_, used, bytes)) = self.entries.remove(key) {
-            self.by_use.remove(&used);
-            self.bytes -= bytes;
-        }
-    }
-}
 
 /// The smallest and the largest value of relation columns read, by key, at most [RELATION_BOUNDS_KEPT_MAX].
 #[derive(Debug)]
@@ -531,7 +464,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
     let dir = r.directory_kept(track);
     let fetch: FetchChunk<'_> = Box::new(move |i| {
         let c = at(i);
-        match r.parsed_chunk_kept(track, c, &dir)? {
+        match r.parsed_chunk_in(track, c, &dir, super::check::Keep::Yes)? {
             ChunkParsed::Read(p) => Ok(p),
             ChunkParsed::Skip => Err(StoreError::Damaged(r.chunk_damage(c))),
             ChunkParsed::Stop(d) => Err(StoreError::Damaged(d)),
@@ -824,9 +757,8 @@ impl EventReads<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
-    use super::{BoundsKept, Kept, RELATION_BOUNDS_KEPT_MAX, encloses, stretches_hit};
+    use super::{BoundsKept, RELATION_BOUNDS_KEPT_MAX, encloses, stretches_hit};
 
     #[test]
     fn open_items_join_the_last_stretch_only() {
@@ -847,27 +779,6 @@ mod tests {
         assert!(!encloses(2, 10, 1, 5));
         assert!(encloses(4, 4, 4, 4), "an instant encloses an instant at its tick");
         assert!(!encloses(4, 4, 4, 5));
-    }
-
-    #[test]
-    fn kept_entries_drop_the_least_recently_used_past_the_budget() {
-        let mut kept = Kept::<u32, u32>::new(90);
-        kept.put(0, Arc::new(0), 30);
-        kept.put(1, Arc::new(10), 30);
-        kept.put(2, Arc::new(20), 30);
-        assert_eq!(kept.get(&0).as_deref(), Some(&0), "three of 30 fit 90");
-        // 1 is now the least recently used: a fourth drops it, not 0
-        kept.put(3, Arc::new(30), 30);
-        assert_eq!(kept.get(&1), None, "dropped");
-        assert_eq!([0, 2, 3].map(|k| kept.get(&k).map(|v| *v)), [Some(0), Some(20), Some(30)]);
-        assert_eq!(kept.bytes, 90);
-        assert_eq!(kept.by_use.len(), kept.entries.len(), "one use per entry kept");
-        kept.put(3, Arc::new(31), 30);
-        assert_eq!(kept.bytes, 90, "a key kept again replaces its value and bytes");
-        // one alone past the budget is still kept: the read that fetched it takes it next
-        kept.put(4, Arc::new(40), 200);
-        assert_eq!(kept.entries.len(), 1);
-        assert_eq!(kept.get(&4).as_deref(), Some(&40));
     }
 
     #[test]

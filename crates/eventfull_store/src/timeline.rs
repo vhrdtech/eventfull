@@ -810,7 +810,12 @@ impl Inner {
             return Ok(index);
         }
         // the stamp is taken first: files changing while they are opened make the next lookup open them again
-        let index = Arc::new(RunIndex::new(RunReader::open_in(&dir, ReadMode::Prefix, self.files(), &self.verdicts)?));
+        let index = Arc::new(RunIndex::new(RunReader::open_in(
+            &dir,
+            ReadMode::Prefix,
+            (self.files(), &self.cache),
+            &self.verdicts,
+        )?));
         self.lock_readers().put(id, Arc::clone(&index), stamp);
         Ok(index)
     }
