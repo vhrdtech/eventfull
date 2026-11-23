@@ -20,6 +20,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Selection::retain`, `ViewState::retain_items` and `ViewContext::retain_items`: the host drops selected and hovered items the store no longer holds (API-1).
 - `eventfull_view::{VERSION, BUNDLE, API_HASH}`: the saved layout's wire version and bundle, checked against the source (API-2).
 - `eventfull_view::arrange`: a window's parts with time across or down, lanes scrolled across, hit testing, wheel, readout (TL-85).
+- `eventfull_timeline::window`: the window's chrome with time across or down, the orientation switch, lanes through `LaneContent` (TL-85).
+- `theme::Sizes`: the marker column, head band tiers, folded group column and clock comb column with time down (TL-85).
 - `Layout::arrangement`: orientation, overview place and marker column saved with a layout (S1, S11, S12) (TL-85).
 
 ### Changed

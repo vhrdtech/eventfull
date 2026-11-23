@@ -1290,7 +1290,14 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - Input: `hit` names the part, slot or group head under a point with its along and across; `wheel` maps the wheel
     to time (down is later) and Shift+wheel to the lanes across (frame v10). `readout` gives the readout bar's fields
     (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
-  - Tested: `eventfull_view` `tests/it/arrange.rs`.
+  - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
+    switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
+    overview strip with the window's box, readout bar, the "+N cols" hint, the scroll bar) and takes the frame's
+    input: the switch, the ruler style, a group head's click to fold, the wheel, a drag along time, a click for the
+    cursor. Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
+    list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
+  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
+    `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
   - E7 still owes: the store-backed draw list and view cache on a worker thread, the readout's item counts and
     selected item, the marker lane's content, the overview's content (TL-51), the old widget's removal.
 - 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its

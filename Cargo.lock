@@ -1053,6 +1053,7 @@ version = "0.16.0"
 dependencies = [
  "egui",
  "egui_kittest",
+ "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
  "eventfull_samples",

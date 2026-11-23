@@ -1,0 +1,378 @@
+//! The window's parts, each painted from the arrangement.
+
+use std::f32::consts::FRAC_PI_2;
+
+use egui::epaint::TextShape;
+use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eventfull_view::arrange::{Arrangement, GroupHead, SlotKind, readout as readout_fields};
+use eventfull_view::ruler::RulerLayout;
+use eventfull_view::{GroupKeyOwned, Orientation, ViewState};
+
+use super::{LaneContent, WindowInput, rect};
+use crate::cut;
+use crate::theme::Theme;
+
+/// Room inside a cell before its text, in points.
+const PAD_PX: f32 = 8.0;
+/// Indent per group depth in the header column.
+const INDENT_PX: f32 = 12.0;
+/// The toolbar switch's cells.
+const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
+/// Gap between readout fields, and between a field's label and value.
+const READOUT_GAP_PX: f32 = 24.0;
+const LABEL_GAP_PX: f32 = 6.0;
+/// The scroll bar's thickness.
+const SCROLL_BAR_PX: f32 = 4.0;
+/// The dashes of the selection's edges.
+const DASH_PX: (f32, f32) = (4.0, 3.0);
+
+/// The lanes: their bodies through `content`, clipped to the lanes' area, a separator after each.
+pub(super) fn lanes(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, content: &mut dyn LaneContent) {
+    let a = input.arrangement;
+    let clip = painter.with_clip_rect(rect(origin, a.body));
+    let c = &theme.colors;
+    for (i, slot) in a.visible_slots() {
+        let r = rect(origin, slot.body);
+        let fill = match slot.kind {
+            SlotKind::Track(_) if i % 2 == 1 => c.stripe,
+            SlotKind::Track(_) => c.bg,
+            _ => c.surface,
+        };
+        clip.rect_filled(r, 0.0, fill);
+        content.body(&clip, slot, r, a.orientation, input.axis);
+        let (p0, p1) = match a.orientation {
+            Orientation::Horizontal => (pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)),
+            Orientation::Vertical => (pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())),
+        };
+        clip.line_segment([p0, p1], Stroke::new(theme.sizes.hairline_px, c.grid));
+    }
+}
+
+/// A line across the lanes at `along` points from their start, from `a0` to `a1` of the window across.
+fn across_line(o: Orientation, body: Rect, along: f32) -> [Pos2; 2] {
+    match o {
+        Orientation::Horizontal => [pos2(body.left() + along, body.top()), pos2(body.left() + along, body.bottom())],
+        Orientation::Vertical => [pos2(body.left(), body.top() + along), pos2(body.right(), body.top() + along)],
+    }
+}
+
+/// The span of `body` from `along0` to `along1` points along time.
+fn along_span(o: Orientation, body: Rect, along0: f32, along1: f32) -> Rect {
+    match o {
+        Orientation::Horizontal => Rect::from_x_y_ranges(body.left() + along0..=body.left() + along1, body.y_range()),
+        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.top() + along0..=body.top() + along1),
+    }
+}
+
+/// The selection's wash with dashed edges and the cursor's line, over the lanes and the marker column.
+pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, ruler: &RulerLayout) {
+    let c = &theme.colors;
+    let o = a.orientation;
+    for part in [a.body, a.markers] {
+        let body = rect(origin, part);
+        let clip = painter.with_clip_rect(body);
+        if let Some(sel) = &ruler.selection {
+            let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
+            clip.rect_filled(along_span(o, body, a0, a1), 0.0, c.accent_wash);
+            for edge in [a0, a1] {
+                let line = across_line(o, body, edge.round() + 0.5);
+                let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
+                clip.extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
+            }
+        }
+        if let Some(flag) = &ruler.cursor {
+            let line = across_line(o, body, (flag.along as f32).round() + 0.5);
+            clip.line_segment(line, Stroke::new(theme.sizes.hairline_px, c.accent));
+        }
+    }
+}
+
+/// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names.
+pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {
+    let a = input.arrangement;
+    let c = &theme.colors;
+    let area = rect(origin, a.markers);
+    painter.rect_filled(area, 0.0, c.surface);
+    divider(painter, theme, area, a.orientation);
+    let head = rect(origin, a.markers_head);
+    painter.rect_filled(head, 0.0, c.surface);
+    let title = if a.marker_names || a.orientation == Orientation::Horizontal {
+        "▸ markers"
+    } else {
+        "▸"
+    };
+    painter.text(head.left_top() + vec2(PAD_PX, 6.0), Align2::LEFT_TOP, title, theme.ui_font(), c.ink3);
+    let clip = painter.with_clip_rect(area);
+    let font = theme.label_bold_font();
+    for m in input.markers {
+        let Some(along) = input.axis.seconds_of(view.clock(), m.tick).and_then(|s| input.axis.along_at(s)) else {
+            continue;
+        };
+        let at = match a.orientation {
+            Orientation::Horizontal => pos2(area.left() + along as f32, area.center().y),
+            Orientation::Vertical => pos2(area.left() + 4.0, area.top() + along as f32),
+        };
+        let number = m.number.to_string();
+        let galley = clip.layout_no_wrap(number, font.clone(), c.bg);
+        let box_ = Rect::from_min_size(at - vec2(0.0, galley.size().y / 2.0 + 1.0), galley.size() + vec2(6.0, 2.0));
+        clip.rect_filled(box_, 1.0, c.ink);
+        clip.galley(box_.min + vec2(3.0, 1.0), galley, c.bg);
+        if a.marker_names || a.orientation == Orientation::Horizontal {
+            clip.text(box_.right_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, m.name, theme.label_font(), c.ink);
+        }
+    }
+}
+
+/// A divider on the side of `r` that faces the lanes.
+fn divider(painter: &Painter, theme: &Theme, r: Rect, o: Orientation) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.line);
+    match o {
+        Orientation::Horizontal => painter.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], stroke),
+        Orientation::Vertical => painter.line_segment([pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())], stroke),
+    };
+}
+
+/// The heads: the band's or column's ground, every visible slot's head through `content` and the group heads, which
+/// fold on a click; the group clicked, if any.
+pub(super) fn heads(
+    ui: &Ui,
+    painter: &Painter,
+    origin: Pos2,
+    theme: &Theme,
+    a: &Arrangement,
+    content: &mut dyn LaneContent,
+) -> Option<GroupKeyOwned> {
+    let c = &theme.colors;
+    let area = rect(origin, a.heads);
+    painter.rect_filled(area, 0.0, c.surface);
+    let clip = painter.with_clip_rect(area);
+    for (_, slot) in a.visible_slots() {
+        let r = rect(origin, slot.head);
+        if !matches!(slot.kind, SlotKind::Group { .. }) {
+            content.head(&clip, slot, r, a.orientation);
+        }
+        let stroke = Stroke::new(theme.sizes.hairline_px, c.grid);
+        match a.orientation {
+            Orientation::Horizontal => clip.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], stroke),
+            Orientation::Vertical => clip.line_segment([pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())], stroke),
+        };
+    }
+    let mut toggled = None;
+    for (i, g) in a.groups.iter().enumerate() {
+        let r = rect(origin, g.area).intersect(area);
+        if !r.is_positive() {
+            continue;
+        }
+        group_head(&clip, theme, a.orientation, g, r);
+        let id = ui.id().with(("eventfull-group-head", i));
+        let resp = ui.interact(r, id, Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("group {}", g.label)));
+        if resp.clicked() {
+            toggled = Some(g.key.clone());
+        }
+    }
+    let line = Stroke::new(theme.sizes.hairline_px, c.line);
+    match a.orientation {
+        Orientation::Horizontal => {
+            painter.line_segment([pos2(area.right() - 0.5, area.top()), pos2(area.right() - 0.5, area.bottom())], line)
+        }
+        Orientation::Vertical => {
+            painter.line_segment([pos2(area.left(), area.bottom() - 0.5), pos2(area.right(), area.bottom() - 0.5)], line)
+        }
+    };
+    toggled
+}
+
+/// One group's head: a chevron and its name; a folded group's column with time down has its name written down it.
+fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) {
+    let c = &theme.colors;
+    let chevron = if g.collapsed { "›" } else { "⌄" };
+    let font = theme.caption_font();
+    if o == Orientation::Vertical && g.collapsed {
+        painter.text(r.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, chevron, font.clone(), c.ink3);
+        let galley = painter.layout_no_wrap(g.label.clone(), font, c.ink);
+        let at = pos2(r.center().x + galley.size().y / 2.0, r.top() + 22.0);
+        painter.add(TextShape::new(at, galley, c.ink).with_angle(FRAC_PI_2));
+        return;
+    }
+    let indent = match o {
+        Orientation::Horizontal => f32::from(g.depth) * INDENT_PX,
+        Orientation::Vertical => 0.0,
+    };
+    let at = pos2(r.left() + 4.0 + indent, r.center().y);
+    painter.text(at, Align2::LEFT_CENTER, chevron, font.clone(), c.ink3);
+    let room = r.right() - at.x - 18.0 - 4.0;
+    let (text, _) = cut::fit(painter, &g.label, &font, room.max(0.0));
+    painter.text(at + vec2(14.0, 0.0), Align2::LEFT_CENTER, text, font, c.ink);
+    if o == Orientation::Vertical {
+        let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
+        painter.line_segment([pos2(r.left() + 0.5, r.top()), pos2(r.left() + 0.5, r.bottom())], stroke);
+        painter.line_segment(
+            [pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)],
+            Stroke::new(theme.sizes.hairline_px, c.grid),
+        );
+    }
+}
+
+/// The overview strip: its ground, the host's content, the window's box over the run, and its name.
+pub(super) fn overview(
+    painter: &Painter,
+    origin: Pos2,
+    theme: &Theme,
+    input: &WindowInput,
+    view: &ViewState,
+    content: &mut dyn LaneContent,
+) {
+    let a = input.arrangement;
+    let c = &theme.colors;
+    let strip = rect(origin, a.overview);
+    painter.rect_filled(strip, 0.0, c.surface);
+    let head = rect(origin, a.overview_head);
+    if head.is_positive() {
+        painter.rect_filled(head, 0.0, c.surface);
+        painter.text(head.left_center() + vec2(PAD_PX, 0.0), Align2::LEFT_CENTER, "overview", theme.ui_font(), c.ink3);
+    }
+    // down the right edge, it runs along its height and its name is written down its top
+    let down = a.orientation == Orientation::Vertical && !head.is_positive();
+    let clip = painter.with_clip_rect(strip);
+    content.overview(&clip, strip, if down { Orientation::Vertical } else { Orientation::Horizontal });
+    if down {
+        let galley = painter.layout_no_wrap("overview".to_owned(), theme.ui_font(), c.ink3);
+        let at = pos2(strip.center().x + galley.size().y / 2.0, strip.top() + 6.0);
+        painter.add(TextShape::new(at, galley, c.ink3).with_angle(FRAC_PI_2));
+    }
+    if let Some(run) = input.run
+        && let Some(b) = window_box(strip, down, view, run)
+    {
+        let b = if down {
+            b.shrink2(vec2(2.0, 0.0))
+        } else {
+            b.shrink2(vec2(0.0, 2.0))
+        };
+        painter.rect_stroke(b, 1.0, Stroke::new(theme.sizes.emphasis_px, c.accent), egui::StrokeKind::Inside);
+    }
+    let edge = Stroke::new(theme.sizes.hairline_px, c.line);
+    if down {
+        painter.line_segment([pos2(strip.left() + 0.5, strip.top()), pos2(strip.left() + 0.5, strip.bottom())], edge);
+    } else {
+        painter.line_segment([pos2(strip.left(), strip.bottom() - 0.5), pos2(strip.right(), strip.bottom() - 0.5)], edge);
+    }
+}
+
+/// The view's window as a box over `strip`, which shows `run`; at least 3 points long.
+fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::TickSpan) -> Option<Rect> {
+    let w = view.window();
+    let (r0, r1) = (w.seconds_of(view.clock(), run.start()).ok()?, w.seconds_of(view.clock(), run.end()).ok()?);
+    if r1 <= r0 {
+        return None;
+    }
+    let len = f64::from(if down { strip.height() } else { strip.width() });
+    let at = |s: f64| ((s - r0) / (r1 - r0)).clamp(0.0, 1.0) * len;
+    let (a0, a1) = (at(w.start_s()) as f32, at(w.end_s()) as f32);
+    let a1 = a1.max(a0 + 3.0);
+    Some(if down {
+        Rect::from_x_y_ranges(strip.x_range(), strip.top() + a0..=strip.top() + a1)
+    } else {
+        Rect::from_x_y_ranges(strip.left() + a0..=strip.left() + a1, strip.y_range())
+    })
+}
+
+/// The toolbar: the name, the project's title and the orientation switch (S1); the orientation picked, if any.
+pub(super) fn toolbar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, title: &str) -> Option<Orientation> {
+    let c = &theme.colors;
+    let bar = rect(origin, a.toolbar);
+    painter.rect_filled(bar, 0.0, c.surface);
+    painter.line_segment(
+        [pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)],
+        Stroke::new(theme.sizes.hairline_px, c.line),
+    );
+    let mid = bar.center().y;
+    painter.rect_filled(Rect::from_min_size(pos2(bar.left() + 12.0, mid - 7.0), vec2(3.0, 14.0)), 0.0, c.accent);
+    let name = painter.text(pos2(bar.left() + 20.0, mid), Align2::LEFT_CENTER, "eventfull", theme.caption_font(), c.ink);
+    let title = painter.text(pos2(name.right() + 18.0, mid), Align2::LEFT_CENTER, title, theme.label_font(), c.ink2);
+    let x0 = title.right() + 24.0;
+    let mut picked = None;
+    for (k, (o, glyph, what)) in [
+        (Orientation::Horizontal, "⟶", "time across"),
+        (Orientation::Vertical, "↓", "time down"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = Rect::from_min_size(
+            pos2(x0 + k as f32 * SWITCH_CELL_PX.0, mid - SWITCH_CELL_PX.1 / 2.0),
+            vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1),
+        );
+        let on = a.orientation == o;
+        let (fill, ink) = if on { (c.ink, c.bg) } else { (c.bg, c.ink3) };
+        painter.rect(cell, 2.0, fill, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
+        painter.text(cell.center(), Align2::CENTER_CENTER, glyph, theme.ui_font(), ink);
+        let resp = ui.interact(cell, ui.id().with(("eventfull-orientation", k)), Sense::click()).on_hover_text(what);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, what));
+        if resp.clicked() && !on {
+            picked = Some(o);
+        }
+    }
+    picked
+}
+
+/// The readout bar: the view's fields and the host's, cut to its length.
+pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput) {
+    let c = &theme.colors;
+    let a = input.arrangement;
+    let bar = rect(origin, a.readout);
+    painter.rect_filled(bar, 0.0, c.surface);
+    painter.line_segment(
+        [pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)],
+        Stroke::new(theme.sizes.hairline_px, c.line),
+    );
+    let w = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x;
+    let width = |f: &eventfull_view::arrange::ReadoutField| w(&f.label, &theme.ui_font()) + LABEL_GAP_PX + w(&f.value, &theme.label_font());
+    let room = bar.width() - 2.0 * PAD_PX * 1.5;
+    let fields = readout_fields(view, a.orientation, input.readout, room, &width, READOUT_GAP_PX);
+    let mut x = bar.left() + PAD_PX * 1.5;
+    for f in &fields {
+        let l = painter.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &f.label, theme.ui_font(), c.ink3);
+        let v = painter.text(
+            pos2(l.right() + LABEL_GAP_PX, bar.center().y),
+            Align2::LEFT_CENTER,
+            &f.value,
+            theme.label_font(),
+            c.ink2,
+        );
+        x = v.right() + READOUT_GAP_PX;
+    }
+}
+
+/// The "+N cols ›" hint over the head band where columns continue past its edge, and a scroll bar when the lanes
+/// overflow.
+pub(super) fn hint(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement) {
+    let c = &theme.colors;
+    let heads = rect(origin, a.heads);
+    let body = rect(origin, a.body);
+    if a.after > 0 {
+        let (text, anchor, at) = match a.orientation {
+            Orientation::Vertical => (format!("+{} cols ›", a.after), Align2::RIGHT_TOP, heads.right_top() + vec2(-4.0, 4.0)),
+            Orientation::Horizontal => (format!("+{} rows ⌄", a.after), Align2::RIGHT_BOTTOM, heads.right_bottom() + vec2(-6.0, -3.0)),
+        };
+        let galley = painter.layout_no_wrap(text, theme.ui_font(), c.ink2);
+        let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
+        painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
+        painter.galley(r.min + vec2(5.0, 2.0), galley, c.ink2);
+    }
+    let s = a.scroll;
+    if s.max <= 0.0 || s.content <= 0.0 {
+        return;
+    }
+    let (len, start) = match a.orientation {
+        Orientation::Vertical => (body.width(), body.left()),
+        Orientation::Horizontal => (body.height(), body.top()),
+    };
+    let thumb = (s.view / s.content * len).max(16.0).min(len);
+    let at = start + s.offset / s.max * (len - thumb);
+    let bar = match a.orientation {
+        Orientation::Vertical => Rect::from_min_size(pos2(at, body.bottom() - SCROLL_BAR_PX - 2.0), vec2(thumb, SCROLL_BAR_PX)),
+        Orientation::Horizontal => Rect::from_min_size(pos2(body.right() - SCROLL_BAR_PX - 2.0, at), vec2(SCROLL_BAR_PX, thumb)),
+    };
+    painter.rect_filled(bar, SCROLL_BAR_PX / 2.0, c.ink4);
+}
