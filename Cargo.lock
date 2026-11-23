@@ -902,6 +902,7 @@ dependencies = [
  "exact_units",
  "pollster",
  "shrink_wrap",
+ "stats_alloc",
  "tempfile",
  "wgpu",
  "ww_tape",

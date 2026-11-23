@@ -8,6 +8,7 @@ Benchmarks of event time representations:
 - live append with a reorder window
 - bit layouts for SIMD decoding
 - per-pixel rendering of a timeline lane
+- allocations and bytes allocated per frame, warm and cold, in the lane and store read benches (a counting global allocator in this binary only)
 
 Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
 

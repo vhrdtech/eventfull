@@ -24,6 +24,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use crate::allocs;
 use crate::painting::Painting;
 use crate::timing::{frame_text, time};
 
@@ -39,6 +40,8 @@ const BUDGET_MS: f64 = 3.0;
 const ZOOM_STEP: f64 = 100.0;
 /// Windows timed: the whole run and this many zooms in.
 const ZOOMS: i32 = 4;
+/// Fresh readers a case's cold frame is counted on.
+const COLD_FRAMES: usize = 3;
 /// The lane's thickness across: frame 4's horizontal lane, and a column of three lanes.
 const ACROSS_H_PX: f64 = 72.0;
 const ACROSS_V_PX: f64 = 150.0;
@@ -70,6 +73,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let mut line = format!("{span_s:>12.6} s");
         let mut store = None;
+        let mut warm_allocs = Vec::new();
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for channels in [Channels::Overlay, Channels::Lanes] {
                 let input = SeriesLaneInput {
@@ -92,11 +96,16 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     Orientation::Vertical => vec2(across as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
-                let frame = time(|| {
-                    if let Ok(lane) = layout(run.chain(), &track, &input) {
-                        painted.push(painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &lane)));
-                    }
-                });
+                let draw = || {
+                    layout(run.chain(), &track, &input)
+                        .ok()
+                        .map(|lane| painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &lane)))
+                };
+                let frame = time(|| painted.extend(draw()));
+                // one more warm frame, counted: layout, painting and tessellation together
+                warm_allocs.push(allocs::count(|| {
+                    draw();
+                }));
                 let median = frame.0;
                 worst = worst.max(median);
                 let verdict = if median <= BUDGET_MS {
@@ -114,6 +123,33 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 store.get_or_insert(lane.level);
             }
         }
+        // the first layout on a reader just opened (horizontal overlay), its `SeriesTrack::open` in it
+        let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
+        for _ in 0..COLD_FRAMES {
+            let fresh = run.reopen()?;
+            let input = SeriesLaneInput {
+                axis: &axis,
+                clock,
+                orientation: Orientation::Horizontal,
+                across_px: ACROSS_H_PX,
+                channels: Channels::Overlay,
+                unit: "A",
+                value: &Default::default(),
+                cursor: None,
+            };
+            cold_allocs.push(allocs::count(|| {
+                if let Ok(t) = SeriesTrack::open(fresh.chain_of(run.track()), run.track()) {
+                    std::hint::black_box(layout(fresh.chain_of(run.track()), &t, &input).ok());
+                }
+            }));
+        }
+        let warm: Vec<String> = warm_allocs.iter().map(ToString::to_string).collect();
+        let allocs_line = format!(
+            "{:>16}  allocs a frame, warm (horizontal overlay, lanes, vertical overlay, lanes): {} | cold horizontal overlay layout: {}",
+            "",
+            warm.join(", "),
+            allocs::median(cold_allocs)
+        );
         // what the lane's reads cost alone: its columns of its level's nodes, or its samples, over the window
         let samples = (start_s * rate).floor() as u64..((start_s + span_s) * rate).ceil() as u64 + 1;
         let (median, slowest) = match store.flatten() {
@@ -126,6 +162,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         };
         push_fmt!(line, "  | store {median:.3}/{slowest:.3}");
         println!("{line}");
+        println!("{allocs_line}");
     }
     println!("columns: the lane horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");
     println!("worst median frame {worst:.3} ms against a budget of {BUDGET_MS} ms");

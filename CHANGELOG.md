@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
+
 ### Changed
 
 - **Breaking:** `EventRow`, `SeriesRow`, `RowDef`, `Rows` and `Row*` types are `*Lane*`; `rows.*` command ids are `lanes.*`.

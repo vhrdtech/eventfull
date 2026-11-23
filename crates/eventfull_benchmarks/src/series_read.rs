@@ -12,6 +12,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use ww_tape::{Codec, Element, SampleShape};
 
+use crate::allocs;
 use crate::series_ingest::{def, noise_i16, record};
 
 /// Samples the track holds.
@@ -56,6 +57,12 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     drop(s);
     let done = w.close(CloseAs::Closed)?;
     let open = || RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("the run opens");
+    let open_allocs = |f: &dyn Fn(&RunReader)| {
+        allocs::count(|| {
+            let r = open();
+            f(&r);
+        })
+    };
     let r = open();
     let level = r.chain_of(id).series_level(id, SAMPLES as u64 / NODES)?.unwrap_or(0);
     let all = 0..SAMPLES as u64;
@@ -70,7 +77,14 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let r = open();
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
     });
+    let kept_allocs = allocs::count(|| {
+        r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
+    });
+    let first_allocs = open_allocs(&|r| {
+        r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
+    });
     println!("summaries {nodes:>5} nodes: reader kept {kept:8.3} ms per frame, new reader {first:8.3} ms (the open in it)");
+    println!("          allocs a frame: reader kept {kept_allocs}, new reader {first_allocs}");
     let kept = median_ms(|| {
         r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
     });
@@ -78,7 +92,14 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let r = open();
         r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
     });
+    let kept_allocs = allocs::count(|| {
+        r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
+    });
+    let first_allocs = open_allocs(&|r| {
+        r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
+    });
     println!("samples   {WINDOW:>5} of the middle: reader kept {kept:8.3} ms per frame, new reader {first:8.3} ms (the open in it)");
+    println!("          allocs a frame: reader kept {kept_allocs}, new reader {first_allocs}");
     let opened = median_ms(|| {
         open();
     });

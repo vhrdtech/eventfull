@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use eventfull_samples::series::long_phase_run;
 
+use crate::allocs;
 use crate::timing::time;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -64,15 +65,24 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             let (warm_ms, _) = time(|| {
                 std::hint::black_box(read(&warm).unwrap_or_default());
             });
+            let warm_allocs = allocs::count(|| {
+                std::hint::black_box(read(&warm).unwrap_or_default());
+            });
             let mut cold = f64::INFINITY;
+            let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
             for _ in 0..COLD_FRAMES {
                 let fresh = run.reopen()?;
                 let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
                 let t = Instant::now();
-                std::hint::black_box(read(&reads)?);
+                cold_allocs.push(allocs::count(|| {
+                    std::hint::black_box(read(&reads).unwrap_or_default());
+                }));
                 cold = cold.min(t.elapsed().as_secs_f64() * 1e3);
             }
-            println!(" 2^{k:<2} {len:>10} samples: no level, samples read   {warm_ms:7.3} warm / {cold:7.3} cold (best)");
+            println!(
+                " 2^{k:<2} {len:>10} samples: no level, samples read   {warm_ms:7.3} warm / {cold:7.3} cold (best)   allocs warm {warm_allocs}, cold {}",
+                allocs::median(cold_allocs)
+            );
             if only.is_some() {
                 return Ok(());
             }
@@ -105,13 +115,19 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             visit_cold = visit_cold.min(t.elapsed().as_secs_f64() * 1e3);
         }
         let mut cold = Vec::with_capacity(COLD_FRAMES);
+        let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
         for _ in 0..COLD_FRAMES {
             let fresh = run.reopen()?;
             let reads = fresh.series.get(&track).ok_or("the track")?.series_reads(track)?;
             let t = Instant::now();
-            std::hint::black_box(reads.columns(range.clone(), COLUMNS)?.stats.len());
+            cold_allocs.push(allocs::count(|| {
+                std::hint::black_box(reads.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());
+            }));
             cold.push(t.elapsed().as_secs_f64() * 1e3);
         }
+        let warm_allocs = allocs::count(|| {
+            std::hint::black_box(warm.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());
+        });
         cold.sort_by(f64::total_cmp);
         println!(
             " 2^{k:<2} {len:>10} samples: level {:>4} {:>5} columns {nodes:>6} nodes {:>4} blocks   {warm_ms:7.3} ({warm_best:7.3}) / {:7.3} ({:7.3})   one by one {visit_warm:7.3} / {visit_cold:7.3}",
@@ -121,6 +137,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             cold[cold.len() / 2],
             cold[0]
         );
+        println!("{:>8}allocs a frame: warm {warm_allocs}, cold {}", "", allocs::median(cold_allocs));
         if len == total || only.is_some() {
             return Ok(());
         }

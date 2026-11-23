@@ -34,10 +34,13 @@
 //!   not, over chunk sizes and up to 512 Ki items (`N=` sets the largest count).
 //! - `lineage [SCRATCH]`: `context_at` and `read_by` per call against the runs in the root, and `verify_lineage` per
 //!   source item, overview and strict, 1 Mi items (`N=` sets the count).
+//! - allocations: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` also print allocations and
+//!   bytes allocated per frame, warm and cold (`allocs.rs`; `gpu-lanes` counts every thread, the driver's too).
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
 
+mod allocs;
 mod bits;
 mod blocking;
 mod codec;

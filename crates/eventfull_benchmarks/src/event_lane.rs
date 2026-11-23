@@ -23,6 +23,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
+use crate::allocs;
 use crate::painting::Painting;
 use crate::timing::{FRAMES, frame_text, time};
 
@@ -80,6 +81,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let range = TickSpan::new(Tick(t0), Tick(t0 + (span_s * 1e9) as i64)).ok_or("an empty window")?;
         let items = reads.lower_bound(range.end().0)? - reads.lower_bound(t0)?;
         let mut line = format!("{per_px:>9.0}  {span_s:>10.4} s  {items:>9}");
+        let mut warm_allocs = Vec::new();
         let window = (span_s * 1e9 / LANE_PX) as u64;
         let mut n = 0;
         let (median, slowest) = time(|| {
@@ -111,13 +113,18 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     Orientation::Vertical => vec2(input.across_px as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
-                let frame = time(|| {
-                    if let Ok(lane) = layout(&reads, &input) {
-                        painted.push(painting.frame(size, |p, body, theme| {
+                let draw = || {
+                    layout(&reads, &input).ok().map(|lane| {
+                        painting.frame(size, |p, body, theme| {
                             events::paint(p, body, o, theme, &lane);
-                        }));
-                    }
-                });
+                        })
+                    })
+                };
+                let frame = time(|| painted.extend(draw()));
+                // one more warm frame, counted: layout, painting and tessellation together
+                warm_allocs.push(allocs::count(|| {
+                    draw();
+                }));
                 worst = worst.max(frame.0);
                 let cut = if lane.truncated_at.is_some() { " cut" } else { "" };
                 push_fmt!(line, "  {} {}{cut}", frame_text(layout_ms, &painted, frame), lane.segments_read);
@@ -125,6 +132,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         }
         // cold: the first frame on a reader just opened, the histogram glyph across
         let mut cold = Vec::with_capacity(COLD_FRAMES);
+        let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
         for _ in 0..COLD_FRAMES {
             let reader = run.reopen()?;
             let fresh = reader.event_reads(run.track())?;
@@ -145,14 +153,23 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 explain: false,
             };
             let t = Instant::now();
-            std::hint::black_box(layout(&fresh, &input).ok());
+            cold_allocs.push(allocs::count(|| {
+                std::hint::black_box(layout(&fresh, &input).ok());
+            }));
             cold.push(t.elapsed().as_secs_f64() * 1e3);
         }
         cold.sort_by(f64::total_cmp);
+        let cold_allocs = allocs::median(cold_allocs);
         let (median, slowest) = (cold.get(cold.len() / 2).copied().unwrap_or_default(), cold.last().copied().unwrap_or_default());
         worst_cold = worst_cold.max(median);
         push_fmt!(line, " | {median:.3}/{slowest:.3}");
         println!("{line}");
+        let warm: Vec<String> = warm_allocs.iter().map(ToString::to_string).collect();
+        println!(
+            "{:>34}  allocs a frame, warm (A B C, horizontal then vertical): {} | cold horizontal A layout: {cold_allocs}",
+            "",
+            warm.join(", ")
+        );
     }
     println!(
         "worst median frame {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first layout on a new reader, worst median {worst_cold:.3} ms"

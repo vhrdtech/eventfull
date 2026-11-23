@@ -21,6 +21,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use crate::allocs::{self, Allocs};
+
 use egui::{CornerRadius, LayerId, Rect, pos2, vec2};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
@@ -68,6 +70,8 @@ struct Cost {
     wall_ms: f64,
     bytes: u64,
     draws: usize,
+    /// Allocations of the whole frame on every thread, the driver's included.
+    allocs: Allocs,
 }
 
 /// egui, its renderer and the direct path's resources on one device.
@@ -214,7 +218,11 @@ impl Bench {
         }
         let mut costs = Vec::with_capacity(frames);
         for _ in 0..frames {
-            costs.push(self.frame(scene, path, &target)?);
+            let mut made = None;
+            let allocs = allocs::count(|| made = Some(self.frame(scene, path, &target)));
+            let mut cost = made.ok_or("a frame")??;
+            cost.allocs = allocs;
+            costs.push(cost);
         }
         Ok(median(&costs))
     }
@@ -255,6 +263,10 @@ fn median(costs: &[Cost]) -> Cost {
         wall_ms: mid(&|c| c.wall_ms),
         bytes: mid(&|c| c.bytes as f64) as u64,
         draws: mid(&|c| c.draws as f64) as usize,
+        allocs: Allocs {
+            count: mid(&|c| c.allocs.count as f64) as u64,
+            bytes: mid(&|c| c.allocs.bytes as f64) as u64,
+        },
     }
 }
 
@@ -318,7 +330,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     let ns = t.elapsed().as_secs_f64() * 1e9 / calls as f64;
     println!("ValueMap::across, three a column as the series painter calls it: {ns:.0} ns a call (TL-67)");
     println!("median of {frames} frames after {WARM_FRAMES}, ms; bytes written to the GPU and draw calls a frame");
-    println!("kind    lanes path    build  (inst.)  tessel.   encode      gpu     wall       bytes  draws");
+    println!("kind    lanes path    build  (inst.)  tessel.   encode      gpu     wall       bytes  draws  allocs  alloc KiB");
     let cases = [Kind::Series, Kind::Events]
         .into_iter()
         .flat_map(|k| LANES.map(|n| (k, n)))
@@ -342,7 +354,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
                 k => format!("{k:?}"),
             };
             println!(
-                "{name:<7} {n:>4} {:<6} {} {} {} {} {} {} {:>11} {:>6}",
+                "{name:<7} {n:>4} {:<6} {} {} {} {} {} {} {:>11} {:>6} {:>7} {:>10.1}",
                 format!("{path:?}"),
                 ms(c.build_ms),
                 inst,
@@ -351,7 +363,9 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
                 gpu,
                 ms(c.wall_ms),
                 c.bytes,
-                c.draws
+                c.draws,
+                c.allocs.count,
+                c.allocs.bytes as f64 / 1024.0
             );
         }
     }
