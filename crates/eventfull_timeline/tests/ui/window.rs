@@ -14,7 +14,7 @@ use egui_kittest::SnapshotOptions;
 use egui_kittest::kittest::Queryable as _;
 use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name_of};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
@@ -169,7 +169,10 @@ impl LaneContent for Samples<'_> {
             Kind::Can { labels } => {
                 let run = frames();
                 let reads = run.reads().expect("reads");
-                let look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
+                let look = |ordinal: u64, _: u32, out: &mut eventfull_view::Texts| {
+                    // an item whose payload does not read has no label
+                    write_labels_of(&reads, ordinal, |t| out.list_fmt(t)).unwrap_or(());
+                };
                 let width = events::label_width(painter, self.theme);
                 let input = EventLaneInput {
                     axis,

@@ -1,19 +1,41 @@
 //! Counts written for people: digits grouped by three.
 
+use std::fmt::Write as _;
+
 /// The group separator of counts: a narrow no-break space.
 const GROUP_SEP: char = '\u{202F}';
 
 /// `n` with its digits grouped by three: "23 430".
 pub fn group_digits(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3 * 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(GROUP_SEP);
+    Grouped(n).to_string()
+}
+
+/// A count written with its digits grouped by three, allocating nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Grouped(pub(crate) u64);
+
+impl std::fmt::Display for Grouped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // u64::MAX has 20 digits
+        let mut digits = [0u8; 20];
+        let mut len = 0;
+        let mut v = self.0;
+        while let Some(d) = digits.get_mut(len) {
+            *d = b'0' + u8::try_from(v % 10).expect("a digit is under 10");
+            len += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
         }
-        out.push(c);
+        for (i, d) in digits.iter().take(len).rev().enumerate() {
+            if i > 0 && (len - i).is_multiple_of(3) {
+                f.write_char(GROUP_SEP)?;
+            }
+            f.write_char(char::from(*d))?;
+        }
+        Ok(())
     }
-    out
 }
 
 #[cfg(test)]

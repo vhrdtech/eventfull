@@ -4,27 +4,27 @@
 use eventfull_time::push_fmt;
 use std::sync::OnceLock;
 
-use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, name};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, write_labels_of};
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
     self, CategoryBits, Checked, CountScale, EDGE_PAD_PX, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
     LabelKind, Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
 };
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
 
 /// A label's width: 6.6 points a character, the label font's.
-fn width(text: &str) -> f64 {
+pub(crate) fn width(text: &str) -> f64 {
     text.chars().count() as f64 * 6.6
 }
 
 /// A label line's height, points.
-const LINE_PX: f64 = 14.0;
+pub(crate) const LINE_PX: f64 = 14.0;
 /// Frame 2's lane, points thick.
-const LANE_PX: f64 = 40.0;
+pub(crate) const LANE_PX: f64 = 40.0;
 /// Frame 2's panel, points long.
-const PANEL_PX: f64 = 1320.0;
+pub(crate) const PANEL_PX: f64 = 1320.0;
 
 /// The CAN samples' flag bits by name.
 pub(crate) fn can() -> FlagTable {
@@ -48,17 +48,14 @@ pub(crate) fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
 fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, flags: &FlagTable) -> EventLane {
     let reads = run.reads().expect("reads");
     // CAN frames by their payload; items without one by their ordinal
-    let look = |ordinal: u64, _flags: u32| {
-        let p = reads.payload(ordinal).ok().flatten().unwrap_or_default();
-        if p.is_empty() {
-            return vec![
-                format!("item {ordinal} of the lane"),
-                format!("item {ordinal}"),
-                format!("{ordinal}"),
-            ];
+    let look = |ordinal: u64, _flags: u32, out: &mut Texts| {
+        if reads.with_payload(ordinal, <[u8]>::is_empty).expect("a payload read").unwrap_or(true) {
+            out.list_fmt(format_args!("item {ordinal} of the lane"));
+            out.list_fmt(format_args!("item {ordinal}"));
+            out.list_fmt(format_args!("{ordinal}"));
+            return;
         }
-        let n = name(&p);
-        n.labels
+        write_labels_of(&reads, ordinal, |a| out.list_fmt(a)).expect("a payload read");
     };
     let input = EventLaneInput {
         axis,
@@ -101,13 +98,22 @@ fn show(r: &EventLane) -> String {
         push_fmt!(out, "{:?} {g} {:.1}..{:.1} ×{}\n", m.severity, m.along0, m.along1, m.count);
     }
     for l in &r.labels {
-        push_fmt!(out, "label {:?} {:.1}..{:.1} {:?}\n", l.kind, l.along0, l.along1, l.text);
+        push_fmt!(out, "label {:?} {:.1}..{:.1} {:?}\n", l.kind, l.along0, l.along1, r.text(l));
     }
     out
 }
 
 fn texts(r: &EventLane, severity: Severity) -> Vec<&str> {
-    r.labels.iter().filter(|l| l.severity == severity).map(|l| l.text.as_str()).collect()
+    r.labels.iter().filter(|l| l.severity == severity).map(|l| r.text(l)).collect()
+}
+
+/// The texts `f` lists.
+fn listed(f: impl FnOnce(&mut Texts)) -> Vec<String> {
+    let mut t = Texts::default();
+    let start = t.list_start();
+    f(&mut t);
+    let l = t.list_since(start);
+    t.list(l).map(str::to_owned).collect()
 }
 
 /// Counts read: "×23 430", "~23k".
@@ -116,29 +122,40 @@ fn count_label_texts() {
     assert_eq!(group_digits(7), "7");
     assert_eq!(group_digits(23_430), "23\u{202F}430");
     assert_eq!(group_digits(1_234_567), "1\u{202F}234\u{202F}567");
-    assert_eq!(count_texts(12), ["×12", "12"]);
-    assert_eq!(count_texts(23_430), ["×23\u{202F}430", "23\u{202F}430", "~23k"]);
-    assert_eq!(count_texts(2_340), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
-    assert_eq!(count_texts(5_000), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
-    assert_eq!(count_texts(44_000), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
+    assert_eq!(listed(|t| count_texts(12, t)), ["×12", "12"]);
+    assert_eq!(listed(|t| count_texts(23_430, t)), ["×23\u{202F}430", "23\u{202F}430", "~23k"]);
+    assert_eq!(listed(|t| count_texts(2_340, t)), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
+    assert_eq!(listed(|t| count_texts(5_000, t)), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
+    assert_eq!(listed(|t| count_texts(44_000, t)), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
 }
 
 /// Errors by the names of their flag bits, with a count only where their items were read.
 #[test]
 fn error_label_texts() {
-    assert_eq!(error_texts(3, true, &["CRC", "form"]), ["3 errors \u{b7} CRC, form", "3 errors", "3 err", "3"]);
-    assert_eq!(error_texts(3, true, &[]), ["3 errors", "3 err", "3"]);
-    assert_eq!(error_texts(30, false, &["CRC", "form"]), ["CRC, form", "2 kinds", "!"], "kinds without a number");
-    assert_eq!(error_texts(30, false, &["CRC"]), ["CRC", "!"]);
-    assert_eq!(error_texts(30, false, &[]), ["errors", "err", "!"], "no bit named");
+    assert_eq!(
+        listed(|t| error_texts(3, true, ["CRC", "form"], t)),
+        ["3 errors \u{b7} CRC, form", "3 errors", "3 err", "3"]
+    );
+    assert_eq!(listed(|t| error_texts(3, true, [] as [&str; 0], t)), ["3 errors", "3 err", "3"]);
+    assert_eq!(
+        listed(|t| error_texts(30, false, ["CRC", "form"], t)),
+        ["CRC, form", "2 kinds", "!"],
+        "kinds without a number"
+    );
+    assert_eq!(listed(|t| error_texts(30, false, ["CRC"], t)), ["CRC", "!"]);
+    assert_eq!(listed(|t| error_texts(30, false, [] as [&str; 0], t)), ["errors", "err", "!"], "no bit named");
 }
 
 /// A group's count, marked where its flags were not read or no read has checked it.
 #[test]
 fn group_label_texts() {
-    assert_eq!(group_texts(23_430, Checked::Read), count_texts(23_430), "a whole group's count");
     assert_eq!(
-        group_texts(4_096, Checked::FlagsUnread),
+        listed(|t| group_texts(23_430, Checked::Read, t)),
+        listed(|t| count_texts(23_430, t)),
+        "a whole group's count"
+    );
+    assert_eq!(
+        listed(|t| group_texts(4_096, Checked::FlagsUnread, t)),
         [
             "×4\u{202F}096 \u{b7} flags unread",
             "×4\u{202F}096 ?",
@@ -149,7 +166,7 @@ fn group_label_texts() {
         "a chunk whose flags were not read"
     );
     assert_eq!(
-        group_texts(4_096, Checked::Unchecked),
+        listed(|t| group_texts(4_096, Checked::Unchecked, t)),
         [
             "×4\u{202F}096 \u{b7} unchecked",
             "×4\u{202F}096 ?",
@@ -178,7 +195,7 @@ fn frame2_zoom1_whole_run() {
     assert_eq!(normal.iter().filter(|m| matches!(m.glyph, Glyph::Instant { .. })).count(), 35, "{}", show(&r));
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), run.len());
     assert_eq!(errors.len(), 2, "{}", show(&r));
-    let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
+    let all: Vec<&str> = r.labels.iter().map(|l| r.text(l)).collect();
     let want = [
         "×8\u{202F}192",
         "×8\u{202F}192",
@@ -218,7 +235,7 @@ fn frame2_zooms_around_the_error() {
     for (from, span, want) in zooms {
         let a = axis(run.clock(), te + from, span, PANEL_PX);
         let r = layout_lane(run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &can());
-        let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
+        let all: Vec<&str> = r.labels.iter().map(|l| r.text(l)).collect();
         assert_eq!(all, want, "{span} s:\n{}", show(&r));
         assert_eq!(r.marks.len() - r.errors_from, 1, "{span} s: the error alone in its pass");
         assert_eq!(r.labels.last().map(|l| l.severity), Some(Severity::Error));
@@ -226,14 +243,14 @@ fn frame2_zooms_around_the_error() {
 }
 
 /// Bit 0 an error named "fault", bit 1 a warning.
-fn plain() -> FlagTable {
+pub(crate) fn plain() -> FlagTable {
     FlagTable::named(&[(0, "fault"), (1, "warning")], FlagMasks { error: 1, warning: 2 }).expect("bits under 32")
 }
 /// A 1 kHz clock: a tick a millisecond, a point a tick on a 1 s axis of 1000 points.
-const KHZ: u64 = 1000;
+pub(crate) const KHZ: u64 = 1000;
 
 /// A run of `items` (start, end ticks, flags) on a clock ticking `per_second` times a second.
-fn run_of(per_second: Magnitude, items: &[(i64, i64, u32)]) -> EventsRun {
+pub(crate) fn run_of(per_second: Magnitude, items: &[(i64, i64, u32)]) -> EventsRun {
     let c = eventfull_samples::clock(ClockKey(7), per_second, "c").expect("a clock");
     let items = items.iter().map(|&(a, b, f)| Item { start: Tick(a), end: Tick(b), flags: f, payload: vec![] });
     eventfull_samples::events_run(c, "t", items).expect("a run")
@@ -247,7 +264,7 @@ fn khz_lane(items: &[(i64, i64, u32)], glyph: GroupGlyph) -> EventLane {
 }
 
 /// Points as ticks of [khz_lane].
-fn px(p: f64) -> i64 {
+pub(crate) fn px(p: f64) -> i64 {
     (p * 1e3).round() as i64
 }
 
@@ -360,10 +377,10 @@ fn group_glyph_settings() {
         let (wide, g) = groups.first().copied().expect("the wide group");
         assert_eq!((wide.count, g.shape), (200, shape));
         if shape == GroupShape::Histogram {
-            assert_eq!(g.bins.len(), 10, "20 px wide, a bar per 2 px");
-            assert!(g.bins.iter().all(|b| *b >= events::LEVEL_MIN && *b <= 1.0), "{:?}", g.bins);
+            assert_eq!(r.bins(g).len(), 10, "20 px wide, a bar per 2 px");
+            assert!(r.bins(g).iter().all(|b| *b >= events::LEVEL_MIN && *b <= 1.0), "{:?}", r.bins(g));
         } else {
-            assert_eq!(g.bins, [] as [f64; 0]);
+            assert_eq!(r.bins(g), [] as [f64; 0]);
         }
         let (narrow, g) = groups.get(1).copied().expect("the narrow group");
         assert_eq!((narrow.count, g.shape), (5, GroupShape::Solid));
@@ -383,8 +400,8 @@ fn a_dense_group_of_short_spans_keeps_its_histogram() {
         .find_map(|m| if let Glyph::Group(g) = &m.glyph { Some(g) } else { None })
         .expect("a group");
     assert_eq!(g.shape, GroupShape::Histogram, "{}", show(&r));
-    let (lo, hi) = g.bins.iter().fold((f64::MAX, 0.0f64), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
-    assert!(hi > lo, "denser at its start: {:?}", g.bins);
+    let (lo, hi) = r.bins(g).iter().fold((f64::MAX, 0.0f64), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
+    assert!(hi > lo, "denser at its start: {:?}", r.bins(g));
 }
 
 /// A lane reads at most SEGMENTS_PER_PX_MAX segments per point however dense its track: 200 000 overlapping spans,
@@ -539,7 +556,7 @@ fn shown(r: &EventLane, len: f64, edge: f64) -> Vec<Shown> {
         .filter(|m| m.along0 > edge && m.along1 < len - edge)
         .map(|m| {
             let (glyph, bins) = match &m.glyph {
-                Glyph::Group(g) => (format!("{:?}", g.shape), g.bins.iter().map(|b| (b * 1000.0).round() as u64).collect()),
+                Glyph::Group(g) => (format!("{:?}", g.shape), r.bins(g).iter().map(|b| (b * 1000.0).round() as u64).collect()),
                 g => (format!("{g:?}"), Vec::new()),
             };
             (m.start.0, glyph, m.count, bins)
@@ -587,9 +604,9 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
     let flags = can();
     let asks = |start_s: f64, span_s: f64, labels: bool| {
         let calls = std::cell::Cell::new(0);
-        let look = |ordinal: u64, _: u32| {
+        let look = |ordinal: u64, _: u32, out: &mut Texts| {
             calls.set(calls.get() + 1);
-            name(&reads.payload(ordinal).ok().flatten().unwrap_or_default()).labels
+            write_labels_of(&reads, ordinal, |a| out.list_fmt(a)).expect("a payload read");
         };
         let a = axis(run.clock(), start_s, span_s, PANEL_PX);
         let input = EventLaneInput {
@@ -637,7 +654,11 @@ fn an_error_past_the_read_bound_is_marked() {
             show(&r)
         );
     }
-    assert!(r.labels.iter().any(|l| l.severity == Severity::Error && l.text.contains("fault")), "{}", show(&r));
+    assert!(
+        r.labels.iter().any(|l| l.severity == Severity::Error && r.text(l).contains("fault")),
+        "{}",
+        show(&r)
+    );
 }
 
 /// Every glyph is held to the lane in the layout itself, a group's least width and an instant's diamond included,
@@ -687,13 +708,13 @@ pub(crate) fn busy() -> &'static EventsRun {
 }
 
 /// A busy bus with an error in 500 frames, in bursts of 200 every 10 ms.
-fn busy_errors() -> &'static EventsRun {
+pub(crate) fn busy_errors() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
     RUN.get_or_init(|| eventfull_samples::can::busy_run(3, (0.01, 200.0, 0.002), 400_000).expect("the busy run"))
 }
 
 /// The first and last seconds of `run`'s items.
-fn extent(run: &EventsRun) -> (f64, f64) {
+pub(crate) fn extent(run: &EventsRun) -> (f64, f64) {
     let (a, b) = run.reads().expect("reads").extent().expect("items");
     (a as f64 / 1e9, b as f64 / 1e9)
 }
@@ -702,14 +723,14 @@ fn extent(run: &EventsRun) -> (f64, f64) {
 /// mark, bars, width and where its bars start against it, in hundredths of a point and millionths of the band.
 type Shows = (String, u64, u32, i64, bool, Vec<i64>, i64, i64);
 
-fn shows(m: &Mark) -> Shows {
+fn shows(r: &EventLane, m: &Mark) -> Shows {
     let px = |x: f64| (x * 100.0).round() as i64;
     let (shape, level, over, bins, from) = match &m.glyph {
         Glyph::Group(g) => (
             format!("{:?} {:?} exact {}", m.severity, g.shape, g.exact),
             (g.level * 1e6).round() as i64,
             g.over,
-            g.bins.iter().map(|b| (b * 1e4).round() as i64).collect(),
+            r.bins(g).iter().map(|b| (b * 1e4).round() as i64).collect(),
             px(g.bins_from - m.reach.0),
         ),
         g => (format!("{:?} {g:?}", m.severity), 0, false, Vec::new(), 0),
@@ -733,8 +754,8 @@ fn pan_changes(p: &EventLane, c: &EventLane, d: f64, len: f64) -> Vec<String> {
             if m.checked() != q.checked() {
                 checked.push(m.ordinals.clone());
             }
-            if shows(m) != shows(q) {
-                out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(m), shows(q)));
+            if shows(c, m) != shows(p, q) {
+                out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(c, m), shows(p, q)));
             }
             if ((m.reach.0 + d) - q.reach.0).abs() > 1e-6 {
                 out.push(format!("{:?} at {:?}, was {:?}", m.ordinals, m.reach, q.reach));
@@ -759,19 +780,26 @@ fn pan_changes(p: &EventLane, c: &EventLane, d: f64, len: f64) -> Vec<String> {
         }
         match p.labels.iter().find(|q| key(q) == key(l)) {
             Some(q)
-                if q.text == l.text
+                if p.text(q) == c.text(l)
                     && q.inside == l.inside
                     && q.backed == l.backed
                     && q.across0 == l.across0
                     && ((l.reach.0 + d) - q.reach.0).abs() < 1e-6 => {}
-            Some(q) => out.push(format!("label {:?} {:?} at {:?}, was {:?} at {:?}", l.ordinals, l.text, l.reach, q.text, q.reach)),
-            None => out.push(format!("label {:?} {:?} appears at {:?}", l.ordinals, l.text, l.reach)),
+            Some(q) => out.push(format!(
+                "label {:?} {:?} at {:?}, was {:?} at {:?}",
+                l.ordinals,
+                c.text(l),
+                l.reach,
+                p.text(q),
+                q.reach
+            )),
+            None => out.push(format!("label {:?} {:?} appears at {:?}", l.ordinals, c.text(l), l.reach)),
         }
     }
     for q in &p.labels {
         let kept = inside(q.reach) && inside((q.reach.0 - d, q.reach.1 - d)) && !checked.contains(&q.ordinals);
         if kept && !c.labels.iter().any(|l| key(l) == key(q)) {
-            out.push(format!("label {:?} {:?} goes from {:?}", q.ordinals, q.text, q.reach));
+            out.push(format!("label {:?} {:?} goes from {:?}", q.ordinals, p.text(q), q.reach));
         }
     }
     out
@@ -855,7 +883,7 @@ fn a_count_from_unchecked_chunks_is_marked() {
         payload: vec![],
     };
     let flags = can();
-    let look = |_: u64, _: u32| Vec::new();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
     for o in [Orientation::Horizontal, Orientation::Vertical] {
         let run = eventfull_samples::StoredEvents::new(c.clone(), "t", (0..200_000).map(item)).expect("a run");
         let reads = run.reads().expect("reads");
@@ -881,9 +909,9 @@ fn a_count_from_unchecked_chunks_is_marked() {
         let mut labelled = 0;
         for m in r.marks.iter().filter(|m| m.unread > 0) {
             assert_eq!(m.checked(), if m.flags_known { Checked::Unchecked } else { Checked::FlagsUnread }, "{o:?}: {m:?}");
-            let bare = count_texts(m.count);
+            let bare = listed(|t| count_texts(m.count, t));
             let named = r.labels.iter().filter(|l| l.ordinals == m.ordinals);
-            assert!(named.clone().all(|l| !bare.contains(&l.text)), "{o:?}: {m:?}");
+            assert!(named.clone().all(|l| !bare.iter().any(|b| b == r.text(l))), "{o:?}: {m:?}");
             labelled += named.count();
         }
         assert!(labelled > 0, "{o:?}: labels on marks over unread chunks: {}", show(&r));
@@ -917,7 +945,7 @@ fn a_count_past_the_scale_is_marked() {
     let reads = run.reads().expect("reads");
     let a = axis(run.clock(), 0.0, 1000.0, 1000.0);
     let flags = plain();
-    let look = |_: u64, _: u32| Vec::new();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
     for (scale, over) in [(CountScale::To10k, true), (CountScale::To1M, false)] {
         let input = EventLaneInput {
             axis: &a,
@@ -963,7 +991,7 @@ fn a_growing_run_is_shown_as_it_is_now() {
     let item = |t: i64| Item { start: Tick(t), end: Tick(t), flags: 0, payload: vec![] };
     let burst = |b: i64| (0..40).map(move |k| b * 100 + k);
     let flags = plain();
-    let look = |_: u64, _: u32| Vec::new();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
     for o in [Orientation::Horizontal, Orientation::Vertical] {
         let mut live = eventfull_samples::LiveEvents::new(c.clone(), "t").expect("a live run");
         for t in (0..30).flat_map(burst).take(30 * 40 - 25) {

@@ -139,7 +139,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let a = axis(run.clock(), window, len);
             let reads = run.reads().expect("reads");
             let width = events::label_width(p, theme);
-            let none = |_: u64, _: u32| Vec::new();
+            let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
             let input = EventLaneInput {
                 axis: &a,
                 clock: run.clock(),
@@ -308,7 +308,7 @@ fn layout_overlay(o: Orientation, len: f64, across: f64) -> LaneOverlay {
     let run = frame2();
     let a = axis(run.clock(), (0.0, 120.0), len);
     let reads = run.reads().expect("reads");
-    let none = |_: u64, _: u32| Vec::new();
+    let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis: &a,
         clock: run.clock(),

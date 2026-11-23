@@ -33,7 +33,11 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let r = live.memory_reader().expect("in memory").expect("a reader");
     let reads = r.event_reads(live.events()).expect("reads");
-    let (flags, width, look) = (FlagTable::default(), |s: &str| s.len() as f64 * 7.0, |_: u64, _: u32| Vec::new());
+    let (flags, width, look) = (
+        FlagTable::default(),
+        |s: &str| s.len() as f64 * 7.0,
+        |_: u64, _: u32, _: &mut eventfull_view::Texts| {},
+    );
     let ev = eventfull_view::events::layout(
         &reads,
         &EventLaneInput {

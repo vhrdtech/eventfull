@@ -174,7 +174,12 @@ fn paint_events(p: &Painter, theme: &Theme, hour: &Hour, axis: &TimeAxis, lane: 
             frame_labels(payload)
         }
     };
-    let look = |ordinal: u64, _flags: u32| reads.payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b));
+    let look = |ordinal: u64, _flags: u32, out: &mut eventfull_view::Texts| {
+        // an item whose payload does not read has no label
+        for l in reads.payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b)) {
+            out.list_str(&l);
+        }
+    };
     let no_flags = FlagTable::new([]).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     let width = events::label_width(p, theme);
     let input = EventLaneInput {

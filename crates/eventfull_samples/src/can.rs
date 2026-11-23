@@ -3,6 +3,8 @@
 //! Each frame an item with its id, fault and data in the payload, errors and warnings in the flags; a decoder that
 //! names a frame in labels from longest to shortest; frame 2's zooms and its group glyph board.
 
+use std::fmt;
+
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::{Fault, Frame, IDS, busy, traffic};
 use eventfull_store::{EventReads, StoreError};
@@ -106,38 +108,69 @@ pub fn frame2_run(seed: u64) -> Result<EventsRun, SampleError> {
 /// The labels of a frame from its payload: `0x123 [8] 11 22 ..`, `0x123 [8]`, `123`; an error frame names its
 /// error. A payload too short for a frame is named "?".
 pub fn name(payload: &[u8]) -> Named {
-    let (Some(head), Some(data)) = (payload.get(..HEAD_BYTES), payload.get(HEAD_BYTES..)) else {
-        return Named { labels: vec!["?".into()], category: 0 };
-    };
-    let &[lo, hi, fault, bit] = head else {
-        return Named { labels: vec!["?".into()], category: 0 };
+    let mut labels = Vec::new();
+    let category = write_labels(payload, |a| labels.push(a.to_string()));
+    Named { labels, category }
+}
+
+/// Gives each label of a frame from its payload to `label`, longest first, as [name] names them, allocating nothing;
+/// returns its colour category.
+pub fn write_labels(payload: &[u8], mut label: impl FnMut(fmt::Arguments<'_>)) -> u8 {
+    let (Some(&[lo, hi, fault, bit]), Some(data)) = (payload.get(..HEAD_BYTES), payload.get(HEAD_BYTES..)) else {
+        label(format_args!("?"));
+        return 0;
     };
     let id = u16::from_le_bytes([lo, hi]);
     let category = IDS.iter().position(|x| *x == id).map_or(0, |i| (i % 4) as u8);
-    let labels = match fault {
-        2 => vec![
-            format!("0x{id:03X} CRC error, stuff bit {bit}"),
-            format!("0x{id:03X} CRC error"),
-            "CRC".into(),
-            "!".into(),
-        ],
-        3 => vec![format!("0x{id:03X} form error"), "form err".into(), "!".into()],
-        _ => {
-            let shown: Vec<String> = data.iter().take(2).map(|b| format!("{b:02X}")).collect();
-            let more = if data.len() > 2 { " .." } else { "" };
-            vec![
-                format!("0x{id:03X} [{}] {}{more}", data.len(), shown.join(" ")),
-                format!("0x{id:03X} [{}]", data.len()),
-                format!("{id:03X}"),
-            ]
+    match fault {
+        2 => {
+            label(format_args!("0x{id:03X} CRC error, stuff bit {bit}"));
+            label(format_args!("0x{id:03X} CRC error"));
+            label(format_args!("CRC"));
+            label(format_args!("!"));
         }
-    };
-    Named { labels, category }
+        3 => {
+            label(format_args!("0x{id:03X} form error"));
+            label(format_args!("form err"));
+            label(format_args!("!"));
+        }
+        _ => {
+            let more = if data.len() > 2 { " .." } else { "" };
+            label(format_args!("0x{id:03X} [{}] {}{more}", data.len(), Shown(data)));
+            label(format_args!("0x{id:03X} [{}]", data.len()));
+            label(format_args!("{id:03X}"));
+        }
+    }
+    category
+}
+
+/// A frame's first two data bytes in hex: `11 22`.
+struct Shown<'a>(&'a [u8]);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, b) in self.0.iter().take(2).enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{b:02X}")?;
+        }
+        Ok(())
+    }
 }
 
 /// The name of item `ordinal` of `reads`, a track [run] wrote; "?" for an item without a payload.
 pub fn name_of(reads: &EventReads<'_>, ordinal: u64) -> Result<Named, StoreError> {
     Ok(name(&reads.payload(ordinal)?.unwrap_or_default()))
+}
+
+/// Gives each label of item `ordinal` of `reads` to `label`, as [name_of] names it, reading its payload in place and
+/// allocating nothing.
+pub fn write_labels_of(reads: &EventReads<'_>, ordinal: u64, mut label: impl FnMut(fmt::Arguments<'_>)) -> Result<(), StoreError> {
+    if reads.with_payload(ordinal, |p| write_labels(p, &mut label))?.is_none() {
+        write_labels(&[], label);
+    }
+    Ok(())
 }
 
 /// One of frame 2's zooms: a window and what it shows.

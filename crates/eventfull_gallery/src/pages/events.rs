@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run,
+    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
+    write_labels_of,
 };
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::Theme;
@@ -326,7 +327,10 @@ fn lane(
 ) -> Result<EventLane, String> {
     let body = band.body;
     let reads = run.reads().map_err(|e| e.to_string())?;
-    let item_look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
+    let item_look = |ordinal: u64, _: u32, out: &mut eventfull_view::Texts| {
+        // an item whose payload does not read has no label
+        write_labels_of(&reads, ordinal, |t| out.list_fmt(t)).unwrap_or(());
+    };
     let width = events::label_width(painter, theme);
     let across_px = f64::from(match vo {
         eventfull_view::Orientation::Horizontal => body.height(),

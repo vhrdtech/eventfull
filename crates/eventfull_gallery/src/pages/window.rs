@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use egui::{Align2, Painter, Rect, RichText, Sense, Ui, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{frame2_run, name_of};
+use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
@@ -285,7 +285,10 @@ impl LaneContent for Samples<'_> {
 impl Samples<'_> {
     fn can_lane(&self, painter: &Painter, (rect, o, axis, across_px): (Rect, Orientation, &TimeAxis, f64), labels: bool) {
         let Ok(reads) = self.frames.reads() else { return };
-        let look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
+        let look = |ordinal: u64, _: u32, out: &mut eventfull_view::Texts| {
+            // an item whose payload does not read has no label
+            write_labels_of(&reads, ordinal, |t| out.list_fmt(t)).unwrap_or(());
+        };
         let width = events::label_width(painter, self.theme);
         let input = EventLaneInput {
             axis,

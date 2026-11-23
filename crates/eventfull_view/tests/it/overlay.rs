@@ -13,7 +13,7 @@ use crate::events::{axis, can, frame2};
 const LEN_PX: f64 = 1320.0;
 
 fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventLane {
-    let none = |_: u64, _: u32| Vec::new();
+    let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis: a,
         clock: run.clock(),
@@ -78,12 +78,10 @@ fn the_overlay_changes_no_read_count_of_the_lane() {
         // off, the lane builds nothing for the overlay; on, its cells and levels, and nothing else differs
         assert!(r0.cells.is_empty() && r0.answered.is_empty(), "{start}: off builds no cells");
         assert!(!r1.cells.is_empty() && !r1.answered.is_empty(), "{start}: on builds cells");
-        let bare = EventLane {
-            cells: Vec::new(),
-            answered: Vec::new(),
-            read: Vec::new(),
-            ..r1.clone()
-        };
+        let mut bare = r1.clone();
+        bare.cells.clear();
+        bare.answered.clear();
+        bare.read.clear();
         assert_eq!(r0, bare, "the overlay changes nothing drawn");
         assert_eq!(cold_off.pieces, cold_on.pieces, "{start}: {cold_off:?} {cold_on:?}");
         assert_eq!((cold_off.parses, cold_off.bytes_read), (cold_on.parses, cold_on.bytes_read), "{start}");

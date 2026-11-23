@@ -1318,6 +1318,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     place, not copied; a run kept in memory still copies a block once per parse until ww_tape freezes closed pieces
     (P2646#23nov-1608). `ChainReader::visit_samples` decodes each chunk's part into the caller's buffer.
   - `eventfull_view::Texts`: a lane's texts in one buffer kept across frames.
+  - Event lane: `events::layout_into` lays a lane out again into the `EventLane` it keeps, its room kept: bars and
+    texts in lane-owned buffers (`EventLane::bins`, `EventLane::text`), the decoder writes into `Texts`, the store's
+    segment walk and scans hold their buffers in place. A warm layout with its store reads allocates nothing at any
+    zoom (`tests/it/event_allocs.rs`); before, 783 to 1609 allocations a layout and up to 1259 a store read on the
+    `event-lane` bench of 12 M events.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

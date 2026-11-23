@@ -34,12 +34,13 @@ mod read;
 
 use std::ops::Range;
 
-use eventfull_store::{Answered, EventReads, StoreError};
+use eventfull_store::{Answered, EventReads, Segment, StoreError};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
+use crate::texts::{Text, Texts};
 
 pub use crate::digits::group_digits;
 pub use labels::{count_texts, error_texts, group_texts};
@@ -202,12 +203,11 @@ impl FlagTable {
     }
 
     /// The names of the error bits set in `flags`, in bit order.
-    pub fn error_names(&self, flags: u32) -> Vec<&str> {
+    pub fn error_names(&self, flags: u32) -> impl Iterator<Item = &str> + Clone {
         self.bits
             .iter()
-            .filter(|b| b.severity == Severity::Error && 1u32.checked_shl(u32::from(b.bit)).is_some_and(|m| flags & m != 0))
+            .filter(move |b| b.severity == Severity::Error && 1u32.checked_shl(u32::from(b.bit)).is_some_and(|m| flags & m != 0))
             .map(|b| b.name.as_str())
-            .collect()
     }
 }
 
@@ -281,10 +281,10 @@ pub struct EventLaneInput<'a> {
     pub width: &'a dyn Fn(&str) -> f64,
     /// A label line's height in points.
     pub line_px: f64,
-    /// The decoder: an item's labels from its ordinal and flags, longest first: full, short, id (TL-43). Asked only
-    /// for an item drawn alone with room for a three character label by it, and for every error alone, while labels
-    /// are on.
-    pub look: &'a dyn Fn(u64, u32) -> Vec<String>,
+    /// The decoder: lists an item's labels from its ordinal and flags in the texts given, longest first: full,
+    /// short, id (TL-43), each by [Texts::list_str] or [Texts::list_fmt]. Asked only for an item drawn alone with room
+    /// for a three character label by it, and for every error alone, while labels are on.
+    pub look: &'a dyn Fn(u64, u32, &mut Texts),
     /// Whether to lay out what the debug overlay shows (TL-68): [EventLane::cells] and [EventLane::answered], left
     /// empty when false.
     pub explain: bool,
@@ -299,9 +299,10 @@ pub struct GroupMark {
     pub level: f64,
     /// Its count is past the [CountScale]'s full count: drawn full height with an overflow tick.
     pub over: bool,
-    /// The histogram's bars, one per [BIN_PX] of time from `bins_from`, on a grid of ticks fixed by the scale alone,
-    /// each a share of the band (0 for an empty bin); empty unless the shape is [GroupShape::Histogram].
-    pub bins: Vec<f64>,
+    /// The histogram's bars in its lane's ([EventLane::bins]), one per [BIN_PX] of time from `bins_from`, on a grid of
+    /// ticks fixed by the scale alone, each a share of the band (0 for an empty bin); empty unless the shape is
+    /// [GroupShape::Histogram].
+    pub bins: Range<usize>,
     /// Where the first bar starts along the axis, at or before the group's start.
     pub bins_from: f64,
     /// Whether the count is known: a store group holding an error also holds normal items, and its errors are not
@@ -417,8 +418,8 @@ pub struct Label {
     pub across0: f64,
     /// ... to.
     pub across1: f64,
-    /// The text.
-    pub text: String,
+    /// The text, in its lane's texts ([EventLane::text]).
+    pub text: Text,
     /// The mark's severity.
     pub severity: Severity,
     /// What it names.
@@ -431,7 +432,8 @@ pub struct Label {
     pub ordinals: Range<u64>,
 }
 
-/// An event lane laid out.
+/// An event lane laid out. Laid out again into the same value ([layout_into]), it keeps its room: a warm frame
+/// allocates nothing.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EventLane {
     /// The band items are drawn in across the lane, from and to.
@@ -458,6 +460,93 @@ pub struct EventLane {
     /// The segments read, neighbours answered from one level by blocks of one size joined, in order: what the debug
     /// overlay marks as read this frame (TL-76). Empty unless the input asks to explain.
     pub read: Vec<ReadSpan>,
+    /// The histograms' bars, each group's at [GroupMark::bins].
+    bins: Vec<f64>,
+    /// The labels' texts, each at [Label::text], and the texts they were chosen from.
+    texts: Texts,
+    /// What a layout fills anew, its room kept.
+    scratch: Scratch,
+}
+
+impl EventLane {
+    /// The text of `label`, a label of this lane; empty for one of another lane.
+    pub fn text(&self, label: &Label) -> &str {
+        self.texts.get(label.text)
+    }
+
+    /// Gives label `i` the text `text`; false, nothing changed, when the lane has no label `i`.
+    pub fn set_text(&mut self, i: usize, text: &str) -> bool {
+        let Some(l) = self.labels.get_mut(i) else { return false };
+        l.text = self.texts.push(text);
+        true
+    }
+
+    /// The bars of `group`, a group of this lane; empty for one of another lane.
+    pub fn bins(&self, group: &GroupMark) -> &[f64] {
+        self.bins.get(group.bins.clone()).unwrap_or_default()
+    }
+
+    /// Empties the lane for a layout `across_px` thick, keeping its room.
+    fn clear(&mut self, across_px: f64) {
+        self.band = band(across_px);
+        self.dropped = None;
+        self.marks.clear();
+        self.errors_from = 0;
+        self.labels.clear();
+        self.truncated_at = None;
+        self.segments_read = 0;
+        self.errors_past = 0;
+        self.cells.clear();
+        self.answered.clear();
+        self.read.clear();
+        self.bins.clear();
+        self.texts.clear();
+    }
+}
+
+/// What a layout fills anew and drops after, kept in the lane for its room; not part of what the lane is.
+#[derive(Default)]
+struct Scratch {
+    /// The cells meeting the window, in order.
+    cells: Vec<cells::Cell>,
+    /// Blocks of the item tree still to look at while finding the cells.
+    stack: Vec<Range<u64>>,
+    /// The segments read.
+    read: Vec<Segment>,
+    /// Of them, those the lane lays out, then the blocks past the read bound holding errors.
+    leaves: Vec<Segment>,
+    /// The cell of each leaf.
+    cell_of: Vec<usize>,
+    /// The normal pass merged.
+    normal: Vec<merge::Merged>,
+    /// The errors' pass merged.
+    errors: Vec<merge::Merged>,
+    /// The cell of each mark.
+    mark_cells: Vec<usize>,
+    /// Where each cell's glyphs may start, then where what follows the last does.
+    cell_starts: Vec<f64>,
+    /// A histogram's counts per bar.
+    counts: Vec<u64>,
+    /// The labels' own.
+    labels: labels::Scratch,
+}
+
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Scratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scratch")
+    }
 }
 
 /// Neighbouring segments a lane read, answered from one level by blocks of one size.
@@ -475,9 +564,8 @@ pub struct ReadSpan {
     pub along1: f64,
 }
 
-/// The segments `leaves` as read spans.
-fn read_spans(leaves: &[eventfull_store::Segment], along: &dyn Fn(i64) -> f64) -> Vec<ReadSpan> {
-    let mut out: Vec<ReadSpan> = Vec::new();
+/// The segments `leaves` as read spans, into `out`.
+fn read_spans(leaves: &[Segment], along: &dyn Fn(i64) -> f64, out: &mut Vec<ReadSpan>) {
     for s in leaves {
         let (answered, ordinals) = (Answered::of_segment(s), s.ordinals());
         let block = (ordinals.end - ordinals.start).max(1).next_power_of_two();
@@ -490,7 +578,6 @@ fn read_spans(leaves: &[eventfull_store::Segment], along: &dyn Fn(i64) -> f64) -
             _ => out.push(ReadSpan { answered, block, ordinals, along0: a, along1: z }),
         }
     }
-    out
 }
 
 /// A cell of the lane ([CELL_PX]): where its items start along the axis, past the lane's edges too, and the finest level
@@ -560,25 +647,33 @@ pub fn level(count: u64, scale: CountScale) -> f64 {
 
 /// Lays out the lane of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
 pub fn layout(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
-    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    let mut lane = layout_held(reads, input)?;
-    lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
+    let mut lane = EventLane::default();
+    layout_into(reads, input, &mut lane)?;
     Ok(lane)
 }
 
-/// The lane of the items `reads` holds.
-fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
+/// Lays out the lane of the events track `reads` over `input.axis` into `lane`, as [layout] does, keeping its room: laid
+/// out again, a lane allocates nothing. On an error the lane is left empty.
+pub fn layout_into(reads: &EventReads<'_>, input: &EventLaneInput<'_>, lane: &mut EventLane) -> Result<(), EventLaneError> {
+    lane.clear(input.across_px);
+    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
+    layout_held(reads, input, lane)?;
+    lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
+    Ok(())
+}
+
+/// Lays out the items `reads` holds into `lane`, cleared.
+fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>, lane: &mut EventLane) -> Result<(), EventLaneError> {
     let axis = input.axis;
-    let empty = || Ok(EventLane { band: band(input.across_px), ..EventLane::default() });
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let (Some(lo), Some(hi)) = (
         anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
         anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
     ) else {
-        return empty();
+        return Ok(());
     };
-    let Some(first) = reads.first_ordinal() else { return empty() };
+    let Some(first) = reads.first_ordinal() else { return Ok(()) };
     let len = axis.len_px();
     // the ticks of a point: every rule of the merge and the bars is in ticks against it
     let tpp = axis.s_per_px() / aff.per_tick;
@@ -586,13 +681,14 @@ fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<Eve
     let (o_lo, o_hi) = (reads.lower_bound(lo.0)?, reads.lower_bound(hi.0)?);
     let from = if o_lo > first { o_lo - 1 } else { o_lo };
     let want = from..o_hi.max(from + 1);
-    let cells = cells::cells(reads, &want, CELL_PX * tpp)?;
-    let (Some(c0), Some(c1)) = (cells.first(), cells.last()) else {
-        return empty();
+    let s = &mut lane.scratch;
+    cells::cells(reads, &want, CELL_PX * tpp, (&mut s.cells, &mut s.stack))?;
+    let (Some(c0), Some(c1)) = (s.cells.first(), s.cells.last()) else {
+        return Ok(());
     };
     let held = c0.ordinals.start..c1.ordinals.end;
     let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
-        return empty();
+        return Ok(());
     };
     let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
     // past the edges along runs on at the true-time scale; drawn, a glyph is held to the lane
@@ -618,105 +714,94 @@ fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<Eve
         reason = "the budget from the lane's length"
     )]
     let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * EDGE_SEGMENTS_MAX;
-    let (read_all, stopped) = read::lane(reads, range, window, budget)?;
+    let stopped = read::lane(reads, range, window, budget, &mut s.read)?;
     // the cells' segments, each with its cell; what only reaches in from before them never merges, and is kept where
     // it reaches the window
-    let mut leaves = Vec::with_capacity(read_all.len());
-    let mut cell_of = Vec::with_capacity(read_all.len());
+    s.leaves.clear();
+    s.cell_of.clear();
     let mut c = 0;
-    for s in read_all {
-        let o = s.ordinals();
+    for seg in s.read.drain(..) {
+        let o = seg.ordinals();
         if o.start >= held.end {
             continue;
         }
         if o.end <= held.start {
-            if s.end() >= lo.0 {
-                leaves.push(s);
-                cell_of.push(merge::ALONE);
+            if seg.end() >= lo.0 {
+                s.leaves.push(seg);
+                s.cell_of.push(merge::ALONE);
             }
             continue;
         }
-        while cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
+        while s.cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
             c += 1;
         }
-        leaves.push(s);
-        cell_of.push(c);
+        s.leaves.push(seg);
+        s.cell_of.push(c);
     }
-    let read = leaves.len();
-    if let Some(s) = &stopped {
+    let read = s.leaves.len();
+    if let Some(st) = &stopped {
         // past the bound, errors alone in a cell of their own after the cells read
-        let past = read::errors_past(reads, s.ordinals().start, hi.0, input.flags.masks())?;
-        cell_of.extend(std::iter::repeat_n(cells.len(), past.len()));
-        leaves.extend(past);
+        read::errors_past(reads, st.ordinals().start, hi.0, input.flags.masks(), &mut s.leaves)?;
+        s.cell_of.resize(s.leaves.len(), s.cells.len());
     }
-    let (cell_marks, answered) = if input.explain {
-        explained(&cells, leaves.get(..read).unwrap_or_default(), &cell_of, &along)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let read_spans = if input.explain { read_spans(&leaves, &along) } else { Vec::new() };
-    let (normal, errors) = merge::passes(&leaves, &cell_of, read, tpp, input.flags.masks());
-    let mut marks = Vec::with_capacity(normal.len() + errors.len());
-    for m in normal.iter().chain(&errors) {
-        marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
+    let leaves_read = s.leaves.get(..read).unwrap_or_default();
+    if input.explain {
+        explained(&s.cells, leaves_read, &s.cell_of, &along, (&mut lane.cells, &mut lane.answered));
+        read_spans(&s.leaves, &along, &mut lane.read);
+    }
+    merge::passes(&s.leaves, &s.cell_of, read, (tpp, input.flags.masks()), (&mut s.normal, &mut s.errors));
+    for m in s.normal.iter().chain(&s.errors) {
+        lane.marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
     }
     read::histograms(
-        &mut marks,
-        &normal,
-        leaves.get(..read).unwrap_or_default(),
+        (&mut lane.marks, &s.normal, leaves_read),
         input.flags.masks(),
         (&along, tpp),
         input.scale,
+        (&mut s.counts, &mut lane.bins),
     );
-    let band = band(input.across_px);
     // labels from every glyph read, the next cell's first item as what comes after the last; then what the lane shows
     // where each cell's glyphs may start, from its first item (an error's diamond reaching before it), and where
     // what follows the last cell read does: no label of a cell reaches the next
     let next = cells::start_at(reads, held.end)?.map_or(f64::INFINITY, |t| along(t) - INSTANT_ERROR_HALF_PX);
-    let mut cell_starts: Vec<f64> = cells.iter().map(|c| along(c.first_start) - INSTANT_ERROR_HALF_PX).collect();
-    cell_starts.push(next);
-    let cell_of: Vec<usize> = normal.iter().chain(&errors).map(|m| m.cell).collect();
-    let labels = if input.labels {
-        labels::place(&marks, (normal.len(), &cell_of, &cell_starts), input, band)
-    } else {
-        Vec::new()
-    };
+    s.cell_starts.clear();
+    s.cell_starts.extend(s.cells.iter().map(|c| along(c.first_start) - INSTANT_ERROR_HALF_PX));
+    s.cell_starts.push(next);
+    s.mark_cells.clear();
+    s.mark_cells.extend(s.normal.iter().chain(&s.errors).map(|m| m.cell));
+    if input.labels {
+        labels::place(
+            &lane.marks,
+            (s.normal.len(), &s.mark_cells, &s.cell_starts),
+            (input, lane.band),
+            &mut s.labels,
+            (&mut lane.texts, &mut lane.labels),
+        );
+    }
     let shown = |m: &Mark| m.reach.1 >= 0.0 && m.reach.0 <= len;
-    let errors_from = marks.get(..normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
-    marks.retain(shown);
-    Ok(EventLane {
-        band,
-        marks,
-        errors_from,
-        labels,
-        truncated_at: stopped.map(|s| along(s.start()).clamp(0.0, len)),
-        segments_read: leaves.len(),
-        errors_past: leaves.len() - read,
-        cells: cell_marks,
-        answered,
-        dropped: None,
-        read: read_spans,
-    })
+    lane.errors_from = lane.marks.get(..s.normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
+    lane.marks.retain(shown);
+    lane.truncated_at = stopped.map(|st| along(st.start()).clamp(0.0, len));
+    lane.segments_read = s.leaves.len();
+    lane.errors_past = s.leaves.len() - read;
+    Ok(())
 }
 
-/// The cells' marks and the segments by the level that answered them, from what the lane read: `cell_of[i]` is
-/// `leaves[i]`'s cell.
+/// The cells' marks and the segments by the level that answered them, from what the lane read, into `marks` and
+/// `answered`: `cell_of[i]` is `leaves[i]`'s cell.
 fn explained(
     cells: &[cells::Cell],
-    leaves: &[eventfull_store::Segment],
+    leaves: &[Segment],
     cell_of: &[usize],
     along: &dyn Fn(i64) -> f64,
-) -> (Vec<CellMark>, Vec<(Answered, usize)>) {
-    let mut marks: Vec<CellMark> = cells
-        .iter()
-        .map(|c| CellMark {
-            along0: along(c.first_start),
-            along1: along(c.last_start),
-            items: c.ordinals.end - c.ordinals.start,
-            finest: None,
-        })
-        .collect();
-    let mut answered: Vec<(Answered, usize)> = Vec::new();
+    (marks, answered): (&mut Vec<CellMark>, &mut Vec<(Answered, usize)>),
+) {
+    marks.extend(cells.iter().map(|c| CellMark {
+        along0: along(c.first_start),
+        along1: along(c.last_start),
+        items: c.ordinals.end - c.ordinals.start,
+        finest: None,
+    }));
     for (s, c) in leaves.iter().zip(cell_of) {
         let a = Answered::of_segment(s);
         match answered.iter_mut().find(|(x, _)| *x == a) {
@@ -728,5 +813,4 @@ fn explained(
         }
     }
     answered.sort_unstable();
-    (marks, answered)
 }

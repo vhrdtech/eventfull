@@ -2,80 +2,122 @@
 //! labels placed before it; error labels first, and an error that finds no room still shows its shortest label on
 //! a backing.
 
+use std::fmt;
+
 use crate::axis::Orientation;
-use crate::digits::group_digits;
+use crate::digits::Grouped;
+use crate::texts::{Text, TextList, Texts};
 
 use super::merge;
 use super::{
     COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventLaneInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity,
 };
 
-/// `n` in thousands or millions: "23k", "~2.3k"; `~` when rounded; `None` under 1000.
-#[expect(clippy::cast_precision_loss, reason = "a short count, marked ~ when rounded")]
-fn compact(n: u64) -> Option<String> {
-    let (unit, suffix) = match n {
-        0..1000 => return None,
-        1000..1_000_000 => (1e3, "k"),
-        _ => (1e6, "M"),
-    };
-    let v = n as f64 / unit;
-    let (text, back) = if v >= 10.0 {
-        (format!("{:.0}", v.round()), v.round())
-    } else {
-        (format!("{:.1}", (v * 10.0).round() / 10.0), (v * 10.0).round() / 10.0)
-    };
-    let rounded = (back * unit - n as f64).abs() > 0.5;
-    Some(format!("{}{text}{suffix}", if rounded { "~" } else { "" }))
+/// A count of 1000 or more in thousands or millions: "23k", "~2.3k"; `~` when rounded.
+struct Compact(u64);
+
+impl Compact {
+    /// `n` written short; None under 1000.
+    fn of(n: u64) -> Option<Self> {
+        (n >= 1000).then_some(Self(n))
+    }
 }
 
-/// A group's count texts, longest first: "×23 430", "23 430", "~23k".
-pub fn count_texts(count: u64) -> Vec<String> {
-    let g = group_digits(count);
-    let mut v = vec![format!("×{g}"), g];
-    v.extend(compact(count));
-    v
+impl fmt::Display for Compact {
+    #[expect(clippy::cast_precision_loss, reason = "a short count, marked ~ when rounded")]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = self.0;
+        let (unit, suffix) = if n < 1_000_000 { (1e3, "k") } else { (1e6, "M") };
+        let v = n as f64 / unit;
+        let (back, places) = if v >= 10.0 {
+            (v.round(), 0)
+        } else {
+            ((v * 10.0).round() / 10.0, 1)
+        };
+        let rounded = (back * unit - n as f64).abs() > 0.5;
+        write!(f, "{}{back:.places$}{suffix}", if rounded { "~" } else { "" })
+    }
 }
 
-/// A group's count texts, longest first: the count of the whole group wherever the window cuts it.
+/// Names joined by ", ".
+#[derive(Clone)]
+struct Joined<I>(I);
+
+impl<'k, I: Iterator<Item = &'k str> + Clone> fmt::Display for Joined<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, k) in self.0.clone().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(k)?;
+        }
+        Ok(())
+    }
+}
+
+/// Lists a group's count texts in `out`, each ending in `tail`: "×23 430", "23 430", "~23k".
+fn count_variants(count: u64, tail: &str, out: &mut Texts) {
+    let g = Grouped(count);
+    out.list_fmt(format_args!("×{g}{tail}"));
+    out.list_fmt(format_args!("{g}{tail}"));
+    if let Some(c) = Compact::of(count) {
+        out.list_fmt(format_args!("{c}{tail}"));
+    }
+}
+
+/// Lists a group's count texts in `out`, longest first: "×23 430", "23 430", "~23k".
+pub fn count_texts(count: u64, out: &mut Texts) {
+    count_variants(count, "", out);
+}
+
+/// Lists a group's count texts in `out`, longest first: the count of the whole group wherever the window cuts it.
 ///
 /// Marked "flags unread" when some of its items' flags are unknown ("×4 096 · flags unread", "×4 096 ?", ..., "?"),
 /// "unchecked" when some of its chunks were counted with no read checking them ("×4 096 · unchecked", ..., "?").
-pub fn group_texts(count: u64, checked: Checked) -> Vec<String> {
-    let v = count_texts(count);
+pub fn group_texts(count: u64, checked: Checked, out: &mut Texts) {
     let why = match checked {
-        Checked::Read => return v,
+        Checked::Read => return count_texts(count, out),
         Checked::Unchecked => "unchecked",
         Checked::FlagsUnread => "flags unread",
     };
-    let mut out = Vec::with_capacity(v.len() + 2);
-    out.extend(v.first().map(|t| format!("{t} \u{b7} {why}")));
-    out.extend(v.iter().map(|t| format!("{t} ?")));
-    out.push("?".to_owned());
-    out
+    out.list_fmt(format_args!("×{} \u{b7} {why}", Grouped(count)));
+    count_variants(count, " ?", out);
+    out.list_str("?");
 }
 
-/// An error mark's texts, longest first, from the names of the error bits in its flags.
+/// Lists an error mark's texts in `out`, longest first, from the names of the error bits in its flags.
 ///
 /// Where its items were read (`exact`), with their count: "3 errors · CRC, form", "3 errors", "3 err", "3". Else the
 /// kinds without a number: "CRC, form", "2 kinds", "!"; "errors", "err", "!" when no bit has a name.
-pub fn error_texts(count: u64, exact: bool, kinds: &[&str]) -> Vec<String> {
-    let names = kinds.join(", ");
-    let mut v = Vec::new();
+pub fn error_texts<'k, K>(count: u64, exact: bool, kinds: K, out: &mut Texts)
+where
+    K: IntoIterator<Item = &'k str>,
+    K::IntoIter: Clone,
+{
+    let names = Joined(kinds.into_iter());
+    let n = names.0.clone().count();
     if exact {
-        let g = group_digits(count);
-        if !kinds.is_empty() {
-            v.push(format!("{g} errors \u{b7} {names}"));
+        let g = Grouped(count);
+        if n > 0 {
+            out.list_fmt(format_args!("{g} errors \u{b7} {names}"));
         }
-        v.extend([format!("{g} errors"), format!("{g} err"), g]);
-        return v;
+        out.list_fmt(format_args!("{g} errors"));
+        out.list_fmt(format_args!("{g} err"));
+        out.list_fmt(format_args!("{g}"));
+        return;
     }
-    match kinds.len() {
-        0 => v.extend(["errors".into(), "err".into()]),
-        1 => v.push(names),
-        k => v.extend([names, format!("{k} kinds")]),
+    match n {
+        0 => {
+            out.list_str("errors");
+            out.list_str("err");
+        }
+        1 => out.list_fmt(format_args!("{names}")),
+        k => {
+            out.list_fmt(format_args!("{names}"));
+            out.list_fmt(format_args!("{k} kinds"));
+        }
     }
-    v.push("!".into());
-    v
+    out.list_str("!");
 }
 
 /// A label's box: along, then across.
@@ -169,20 +211,22 @@ impl Room<'_> {
 struct Obstacles<'m> {
     marks: &'m [Mark],
     /// The furthest end along of the marks before each index.
-    reach: Vec<f64>,
+    reach: &'m [f64],
     next: f64,
 }
 
 impl<'m> Obstacles<'m> {
-    fn new(marks: &'m [Mark], next: f64) -> Self {
-        let mut reach = Vec::with_capacity(marks.len() + 1);
+    /// The obstacles of `marks`, their reach written into `reach`.
+    fn new(marks: &'m [Mark], next: f64, reach: &'m mut Vec<f64>) -> Self {
+        reach.clear();
         let mut r = f64::NEG_INFINITY;
         reach.push(r);
         for m in marks {
             r = r.max(m.reach.1);
             reach.push(r);
         }
-        Obstacles { marks, reach, next }
+        let reach: &'m Vec<f64> = reach;
+        Obstacles { marks, reach: reach.as_slice(), next }
     }
 
     /// Whether a mark other than `own` (an index into this pass) lies within `a0..a1 + LABEL_GAP_PX / 2`.
@@ -244,34 +288,57 @@ impl Prev {
     }
 }
 
-/// The texts of mark `m`: its decoder's labels for an item alone, asked only when `room` says a label as wide as
-/// [CANDIDATE] fits; its count for a group.
-fn texts(m: &Mark, input: &EventLaneInput<'_>, room: impl Fn() -> bool) -> (Vec<String>, LabelKind) {
-    match &m.glyph {
+/// Lists the texts of mark `m` in `out`: its decoder's labels for an item alone, asked only when `room`, a label as
+/// wide as [CANDIDATE] fitting by it; its count for a group.
+fn texts(m: &Mark, input: &EventLaneInput<'_>, room: bool, out: &mut Texts) -> (TextList, LabelKind) {
+    let start = out.list_start();
+    let kind = match &m.glyph {
         Glyph::Group(g) if m.severity == Severity::Error => {
-            (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
+            error_texts(m.count, g.exact, input.flags.error_names(m.flags), out);
+            LabelKind::Count
         }
-        Glyph::Group(_) => (group_texts(m.count, m.checked()), LabelKind::Count),
-        _ if room() => ((input.look)(m.ordinals.start, m.flags), LabelKind::Item),
-        _ => (Vec::new(), LabelKind::Item),
-    }
+        Glyph::Group(_) => {
+            group_texts(m.count, m.checked(), out);
+            LabelKind::Count
+        }
+        _ if room => {
+            (input.look)(m.ordinals.start, m.flags, out);
+            LabelKind::Item
+        }
+        _ => LabelKind::Item,
+    };
+    (out.list_since(start), kind)
 }
 
 /// An item alone is asked for its labels only when a label this wide fits by it: an id's width.
 const CANDIDATE: &str = "000";
 
-/// The labels of `marks`, every glyph read, the cells at the lane's edges whole: the errors' pass from `errors_from`
-/// placed first, normal labels after, avoiding them; `cells[i]` is the cell of `marks[i]`, and `next` is where what
-/// follows the last mark starts. A label depends on the glyphs and labels of its own cell alone, never on the lane's
-/// ends: labels are placed in order within a cell, none reaches the next cell's first glyph, and those of glyphs
-/// starting up to [LABEL_REACH_PX] before the lane and ending in it or after are laid out, those reaching into the lane
-/// kept.
+/// What placing labels fills anew each layout, its room kept.
+#[derive(Default)]
+pub(super) struct Scratch {
+    /// The normal pass' obstacles' reach.
+    n_reach: Vec<f64>,
+    /// The errors' pass' obstacles' reach.
+    e_reach: Vec<f64>,
+    /// Every error label laid out, drawn or not.
+    err_all: Vec<Bx>,
+    /// The error labels drawn, added after the normal ones.
+    err_labels: Vec<Label>,
+}
+
+/// Places the labels of `marks` in `out`, their texts in `texts`; every glyph read, the cells at the lane's edges
+/// whole: the errors' pass from `errors_from` placed first, normal labels after, avoiding them; `cells[i]` is the cell
+/// of `marks[i]`, and the last of `cell_starts` is where what follows the last mark starts. A label depends on the
+/// glyphs and labels of its own cell alone, never on the lane's ends: labels are placed in order within a cell, none
+/// reaches the next cell's first glyph, and those of glyphs starting up to [LABEL_REACH_PX] before the lane and ending
+/// in it or after are laid out, those reaching into the lane kept.
 pub(super) fn place(
     marks: &[Mark],
     (errors_from, cells, cell_starts): (usize, &[usize], &[f64]),
-    input: &EventLaneInput<'_>,
-    band: (f64, f64),
-) -> Vec<Label> {
+    (input, band): (&EventLaneInput<'_>, (f64, f64)),
+    scratch: &mut Scratch,
+    (texts, out): (&mut Texts, &mut Vec<Label>),
+) {
     let room = Room {
         o: input.orientation,
         len: input.axis.len_px(),
@@ -280,11 +347,19 @@ pub(super) fn place(
         line: input.line_px,
         width: input.width,
     };
+    let Scratch { n_reach, e_reach, err_all, err_labels } = scratch;
+    err_all.clear();
+    err_labels.clear();
     let near = |m: &Mark| m.reach.1 >= -LABEL_REACH_PX && m.reach.0 <= room.len;
     let next = cell_starts.last().copied().unwrap_or(f64::INFINITY);
     let (normal, errors) = marks.split_at(errors_from.min(marks.len()));
-    let (n_obs, e_obs) = (Obstacles::new(normal, next), Obstacles::new(errors, next));
+    let (n_obs, e_obs) = (Obstacles::new(normal, next, n_reach), Obstacles::new(errors, next, e_reach));
     let (n_cells, e_cells) = cells.split_at(errors_from.min(cells.len()));
+    let candidate = {
+        let start = texts.list_start();
+        texts.list_str(CANDIDATE);
+        texts.list_since(start)
+    };
     // where the cell after a mark's own starts: no label of a cell reaches it
     let end_of_cell = |c: Option<usize>| match c {
         Some(merge::ALONE) | None => cell_starts.first().copied().unwrap_or(next),
@@ -294,25 +369,15 @@ pub(super) fn place(
     // [LABEL_REACH_PX] wide) on either side, the errors' a reach further, as normal labels avoid them, and the one
     // before each, whose label alone theirs avoids
     let span = LABEL_REACH_PX + 2.0 * LABEL_GAP_PX;
-    let wanted = |pass: &[Mark], reaches: f64| -> Vec<bool> {
+    let wanted = |pass: &[Mark], i: usize, reaches: f64| {
         let reaches = |m: &Mark| m.reach.1 >= -reaches * span && m.reach.0 <= room.len + (reaches - 1.0) * span;
-        let mut w: Vec<bool> = pass.iter().map(reaches).collect();
-        for i in 0..w.len() {
-            if pass.get(i + 1).is_some_and(reaches)
-                && let Some(x) = w.get_mut(i)
-            {
-                *x = true;
-            }
-        }
-        w
+        pass.get(i).is_some_and(reaches) || pass.get(i + 1).is_some_and(reaches)
     };
     // errors first: each label from its glyph and the glyphs around it, shortened to clear the label the error
     // before it in its cell would have alone, and dropped where it still meets a label chosen before it in its cell
-    let mut err_labels = Vec::new();
-    let mut err_all: Vec<Bx> = Vec::new();
     let mut prev = Prev::default();
-    for (i, (m, want)) in errors.iter().zip(wanted(errors, 3.0)).enumerate() {
-        if !want {
+    for (i, m) in errors.iter().enumerate() {
+        if !wanted(errors, i, 3.0) {
             prev = Prev::default();
             continue;
         }
@@ -329,16 +394,17 @@ pub(super) fn place(
         let base = |b: &Bx, spot: Spot| {
             room.clear(b) && (spot == Spot::Inside || (!e_obs.hit(b.a0, b.a1, Some(i)) && b.a1 + LABEL_GAP_PX / 2.0 <= next))
         };
-        let (texts, kind) = texts(m, input, || true);
+        let (list, kind) = self::texts(m, input, true, texts);
+        let texts = &*texts;
         // an error is labelled wherever its cell has room, backed where nothing else is free
         let found = |extra: &dyn Fn(&Bx) -> bool| {
-            fit(&room, m, &texts, &|b, spot| base(b, spot) && extra(b))
+            fit(&room, m, (texts, list), &|b, spot| base(b, spot) && extra(b))
                 .map(|(b, t, spot)| (b, t, spot, false))
                 .or_else(|| {
-                    let t = texts.last()?;
-                    let b = room.place(m, t, Spot::After)?;
+                    let t = texts.list_texts(list).last()?;
+                    let b = room.place(m, texts.get(t), Spot::After)?;
                     let fits = room.clear(&b) && extra(&b) && b.a1 + LABEL_GAP_PX / 2.0 <= end;
-                    fits.then(|| (b, t.clone(), Spot::After, true))
+                    fits.then_some((b, t, Spot::After, true))
                 })
         };
         let alone = found(&|_| true).map(|f| f.0);
@@ -354,10 +420,9 @@ pub(super) fn place(
         }
     }
     // normal labels the same way, clear of every error label
-    let mut out = Vec::new();
     let mut prev = Prev::default();
-    for (i, (m, want)) in normal.iter().zip(wanted(normal, 2.0)).enumerate() {
-        if !want {
+    for (i, m) in normal.iter().enumerate() {
+        if !wanted(normal, i, 2.0) {
             prev = Prev::default();
             continue;
         }
@@ -370,26 +435,26 @@ pub(super) fn place(
                 && !err_all.iter().any(|x| overlaps(x, b))
                 && (spot == Spot::Inside || (!n_obs.hit(b.a0, b.a1, Some(i)) && !e_obs.hit(b.a0, b.a1, None)))
         };
-        let (texts, kind) = texts(m, input, || fit(&room, m, &[CANDIDATE.to_owned()], &base).is_some());
-        let alone = fit(&room, m, &texts, &base).map(|f| f.0);
-        let chosen = fit(&room, m, &texts, &|b, spot| base(b, spot) && !before_alone.is_some_and(|x| overlaps(&x, b)));
+        let fits = !matches!(m.glyph, Glyph::Group(_)) && fit(&room, m, (texts, candidate), &base).is_some();
+        let (list, kind) = self::texts(m, input, fits, texts);
+        let alone = fit(&room, m, (texts, list), &base).map(|f| f.0);
+        let chosen = fit(&room, m, (texts, list), &|b, spot| base(b, spot) && !before_alone.is_some_and(|x| overlaps(&x, b)));
         prev.next(c, alone, chosen.as_ref().map(|f| f.0));
         let kept = chosen.filter(|f| f.0.a0 >= taken);
         if let Some((b, text, spot)) = kept.filter(|_| near(m)) {
             out.push(label(m, b, text, (kind, spot), false));
         }
     }
-    out.extend(err_labels);
+    out.append(err_labels);
     out.retain(|l| l.along1 > 0.0 && l.along0 < room.len);
-    for l in &mut out {
+    for l in out.iter_mut() {
         l.along0 = l.along0.max(0.0);
         l.along1 = l.along1.min(room.len);
     }
-    out
 }
 
-/// The first text of `texts` that fits inside `m`, else the first that fits after it, with its box.
-fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, String, Spot)> {
+/// The first text of `list` that fits inside `m`, else the first that fits after it, with its box.
+fn fit(room: &Room<'_>, m: &Mark, (texts, list): (&Texts, TextList), free: &dyn Fn(&Bx, Spot) -> bool) -> Option<(Bx, Text, Spot)> {
     let spots: &[Spot] = if matches!(m.glyph, Glyph::Span) {
         &[Spot::Inside]
     } else {
@@ -397,16 +462,20 @@ fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> 
     };
     for &spot in spots {
         // no label is wider than [LABEL_REACH_PX]: a lane lays out the labels that can reach it from before it
-        for t in texts.iter().filter(|t| (room.width)(t) <= LABEL_REACH_PX - LABEL_GAP_PX) {
-            if let Some(b) = room.place(m, t, spot).filter(|b| free(b, spot)) {
-                return Some((b, t.clone(), spot));
+        for t in texts.list_texts(list) {
+            let s = texts.get(t);
+            if (room.width)(s) > LABEL_REACH_PX - LABEL_GAP_PX {
+                continue;
+            }
+            if let Some(b) = room.place(m, s, spot).filter(|b| free(b, spot)) {
+                return Some((b, t, spot));
             }
         }
     }
     None
 }
 
-fn label(m: &Mark, b: Bx, text: String, (kind, spot): (LabelKind, Spot), backed: bool) -> Label {
+fn label(m: &Mark, b: Bx, text: Text, (kind, spot): (LabelKind, Spot), backed: bool) -> Label {
     Label {
         along0: b.a0,
         along1: b.a1,

@@ -8,7 +8,7 @@ use egui::{Pos2, Rect, Shape, vec2};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board,
-    name_of, run,
+    run, write_labels_of,
 };
 use eventfull_samples::series::frame4_phase_run;
 use eventfull_time::{AxisAnchor, Tick};
@@ -53,6 +53,10 @@ pub(crate) enum Kind {
 
 /// One laid-out lane.
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a few lanes a scene, built once: their size costs nothing a frame"
+)]
 pub(crate) enum Laid {
     Series(SeriesLane),
     Events(EventLane),
@@ -158,7 +162,10 @@ fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f6
     let flags = flags()?;
     let width = events::label_width(painter, theme);
     let reads = run.reads()?;
-    let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
+    let look = |o: u64, _: u32, out: &mut eventfull_view::Texts| {
+        // an item whose payload does not read has no label
+        write_labels_of(&reads, o, |t| out.list_fmt(t)).unwrap_or(());
+    };
     let axis = axis(run.clock(), window)?;
     let input = EventLaneInput {
         axis: &axis,

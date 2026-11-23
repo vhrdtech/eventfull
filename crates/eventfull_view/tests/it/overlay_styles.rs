@@ -19,7 +19,7 @@ fn style(s: OverlayStyle) -> OverlaySettings {
 }
 
 fn event_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLane {
-    let none = |_: u64, _: u32| Vec::new();
+    let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let flags = can();
     let input = EventLaneInput {
         axis: a,

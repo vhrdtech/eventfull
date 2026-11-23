@@ -7,34 +7,34 @@ use eventfull_time::TickSpan;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
-/// The segments of `range` at `window`, at most `budget` of them, in order; and the first segment the budget left
-/// out.
+/// The segments of `range` at `window`, at most `budget` of them, in order, into `out`, cleared; and the first segment
+/// the budget left out.
 pub(super) fn lane(
     reads: &EventReads<'_>,
     range: TickSpan,
     window: u64,
     budget: usize,
-) -> Result<(Vec<Segment>, Option<Segment>), StoreError> {
-    let mut out = Vec::new();
+    out: &mut Vec<Segment>,
+) -> Result<Option<Segment>, StoreError> {
+    out.clear();
     for s in reads.segments(range, window)? {
         let s = s?;
         if out.len() >= budget {
-            return Ok((out, Some(s)));
+            return Ok(Some(s));
         }
         out.push(s);
     }
-    Ok((out, None))
+    Ok(None)
 }
 
 /// The errors among items `from` on that start by tick `hi`, the part of the window past the lane's bound: the items
 /// in blocks of 2^k ordinals, aligned so a pan keeps them, at most [ERROR_COLUMNS_MAX] and one, each summarised
 /// by [EventReads::node] from the stored tree; a block whose flags hold an error is a group of it, its count of
-/// errors unknown.
-pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: FlagMasks) -> Result<Vec<Segment>, StoreError> {
+/// errors unknown. Added to `out`.
+pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: FlagMasks, out: &mut Vec<Segment>) -> Result<(), StoreError> {
     let past = reads.lower_bound(hi.saturating_add(1))?;
     let n = past.saturating_sub(from);
     let size = n.div_ceil(ERROR_COLUMNS_MAX).max(1).next_power_of_two();
-    let mut out = Vec::new();
     let mut a = from;
     while a < past {
         let b = ((a / size + 1) * size).min(past);
@@ -51,21 +51,20 @@ pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: Fla
         }
         a = b;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Fills the bars of each histogram group of `marks` from the segments it merged, `normal[i]` for `marks[i]`: a bar
 /// per [BIN_PX] of time on a grid of ticks from tick 0 (`tpp` ticks a point), each segment's count in the bar its
 /// start falls in, on the lane's fixed log scale ([level](super::level)). A bar depends on its own items and the
 /// scale only, so a pan never changes it. The segments are a point wide at most, so the bars need no read of their
-/// own. `along` lays a tick out along the axis, past the lane's edges too.
+/// own. `along` lays a tick out along the axis, past the lane's edges too. The bars go to `bins`, counted in `counts`.
 pub(super) fn histograms(
-    marks: &mut [Mark],
-    normal: &[Merged],
-    leaves: &[Segment],
+    (marks, normal, leaves): (&mut [Mark], &[Merged], &[Segment]),
     masks: FlagMasks,
     (along, tpp): (&dyn Fn(i64) -> f64, f64),
     scale: CountScale,
+    (counts, bins): (&mut Vec<u64>, &mut Vec<f64>),
 ) {
     let bin_t = BIN_PX * tpp;
     #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a bin of the tick grid")]
@@ -75,20 +74,16 @@ pub(super) fn histograms(
         if g.shape != GroupShape::Histogram {
             continue;
         }
-        let ours: Vec<&Segment> = leaves
-            .get(merged.leaves.clone())
-            .unwrap_or_default()
-            .iter()
-            .filter(|s| merge::normal(s, masks))
-            .collect();
-        let (Some(k0), Some(k1)) = (ours.first().map(|s| bin_of(s.start())), ours.last().map(|s| bin_of(s.start()))) else {
+        let ours = || leaves.get(merged.leaves.clone()).unwrap_or_default().iter().filter(|s| merge::normal(s, masks));
+        let (Some(k0), Some(k1)) = (ours().next().map(|s| bin_of(s.start())), ours().next_back().map(|s| bin_of(s.start()))) else {
             continue;
         };
         let n = usize::try_from(k1.saturating_sub(k0)).map_or(1, |d| d.saturating_add(1)).min(BINS_MAX);
-        let mut bins = vec![0u64; n];
-        for s in ours {
+        counts.clear();
+        counts.resize(n, 0);
+        for s in ours() {
             let k = usize::try_from(bin_of(s.start()).saturating_sub(k0)).unwrap_or(0).min(n - 1);
-            if let Some(b) = bins.get_mut(k) {
+            if let Some(b) = counts.get_mut(k) {
                 *b += s.count();
             }
         }
@@ -96,7 +91,9 @@ pub(super) fn histograms(
         let from = (k0 as f64 * bin_t).floor() as i64;
         g.bins_from = along(from);
         let bar = |c: u64| if c == 0 { 0.0 } else { super::level(c, scale) };
-        g.bins = bins.into_iter().map(bar).collect();
+        let at = bins.len();
+        bins.extend(counts.iter().map(|&c| bar(c)));
+        g.bins = at..bins.len();
     }
 }
 

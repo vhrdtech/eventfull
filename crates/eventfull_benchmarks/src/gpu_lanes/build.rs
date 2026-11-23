@@ -317,7 +317,7 @@ pub(crate) fn events(body: Rect, theme: &Theme, lane: &EventLane) -> (Instances,
     let band = (lane.band.0 as f32, lane.band.1 as f32);
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     for m in normal {
-        mark(&mut o, body, theme, m, band);
+        mark(&mut o, body, theme, (lane, m), band);
     }
     if let Some(at) = lane.truncated_at {
         let r = span_rect(body, at, f64::from(body.width()), band.0, band.1);
@@ -325,13 +325,15 @@ pub(crate) fn events(body: Rect, theme: &Theme, lane: &EventLane) -> (Instances,
         o.hatch(r, hatch_anchor(body, (at, f64::from(body.width())), band), -1.0, theme.colors.ink4);
     }
     for m in errors {
-        mark(&mut o, body, theme, m, band);
+        mark(&mut o, body, theme, (lane, m), band);
     }
-    let rest = EventLane { labels: lane.labels.clone(), ..EventLane::default() };
+    let mut rest = lane.clone();
+    rest.marks.clear();
+    (rest.errors_from, rest.truncated_at, rest.dropped) = (0, None, None);
     (out, rest)
 }
 
-fn mark(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, band: (f32, f32)) {
+fn mark(o: &mut Out, body: Rect, theme: &Theme, (lane, m): (&EventLane, &Mark), band: (f32, f32)) {
     let (fg, bg) = colours(&theme.colors, m);
     let hair = theme.sizes.hairline_px;
     match &m.glyph {
@@ -347,7 +349,7 @@ fn mark(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, band: (f32, f32)) {
                 o.fill(span_rect(body, m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0, theme.colors.warn);
             }
         }
-        Glyph::Group(g) => group(o, body, theme, m, g, band),
+        Glyph::Group(g) => group(o, body, theme, m, (g, lane.bins(g)), band),
     }
 }
 
@@ -356,13 +358,13 @@ fn from_foot(body: Rect, along0: f64, along1: f64, band: (f32, f32), share: f32)
     span_rect(body, along0, along1, band.1 - h, band.1)
 }
 
-fn group(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, g: &GroupMark, band: (f32, f32)) {
+fn group(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     let (fg, bg) = colours(&theme.colors, m);
     let r = span_rect(body, m.along0, m.along1, band.0, band.1);
     let hair = theme.sizes.hairline_px;
     match g.shape {
         GroupShape::Solid => o.fill(from_foot(body, m.along0, m.along1, band, g.level as f32), 0, fg),
-        GroupShape::Histogram => histogram(o, body, (fg, bg), m, g, band),
+        GroupShape::Histogram => histogram(o, body, (fg, bg), m, (g, bins), band),
         GroupShape::Block => {
             o.fill(r, 1, fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
             o.rect(r, 1, Color32::TRANSPARENT, (hair, fg));
@@ -390,7 +392,7 @@ fn group(o: &mut Out, body: Rect, theme: &Theme, m: &Mark, g: &GroupMark, band: 
     }
 }
 
-fn histogram(o: &mut Out, body: Rect, (fg, bg): (Color32, Color32), m: &Mark, g: &GroupMark, band: (f32, f32)) {
+fn histogram(o: &mut Out, body: Rect, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     o.fill(span_rect(body, m.along0, m.along1, band.0, band.1), 0, bg.gamma_multiply(HISTOGRAM_FILL_ALPHA));
     let alpha = if m.severity == Severity::Error {
         ERROR_BAR_ALPHA
@@ -399,7 +401,7 @@ fn histogram(o: &mut Out, body: Rect, (fg, bg): (Color32, Color32), m: &Mark, g:
     };
     let bar = fg.gamma_multiply(alpha);
     let mut at = g.bins_from;
-    for share in &g.bins {
+    for share in bins {
         let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
         if *share > 0.0 && a1 > a0 {
             o.fill(from_foot(body, a0, a1, band, *share as f32), 0, bar);
