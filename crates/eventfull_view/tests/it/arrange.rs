@@ -1,0 +1,356 @@
+//! The window's arrangement in both orientations: the parts of frames 1 and v01, slots and groups across, scrolling,
+//! the hint counts, hit testing, the wheel, the readout.
+
+#![expect(clippy::indexing_slicing, reason = "the tests index the slots and parts they arranged")]
+
+use eventfull_core::TrackId;
+use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_view::arrange::{
+    Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, Wheel, WheelAction,
+    WindowSettings, arrange, readout, wheel,
+};
+use eventfull_view::lanes::{Lanes, TrackInfo, build};
+use eventfull_view::ruler::RulerStyle;
+use eventfull_view::{LayoutOwned, Orientation, Selection};
+use shrink_wrap::prelude::*;
+
+/// The design's sizes per orientation (the theme's `Sizes::DEFAULT`).
+fn sizes(o: Orientation) -> Sizes {
+    Sizes {
+        toolbar: 36.0,
+        readout: 28.0,
+        overview: 28.0,
+        ruler: match o {
+            Orientation::Horizontal => [52.0, 48.0, 36.0],
+            Orientation::Vertical => [160.0, 150.0, 76.0],
+        },
+        marker_lane: 24.0,
+        marker_column: (24.0, 76.0),
+        header: [232.0, 170.0, 128.0],
+        group_row: 20.0,
+        group_tier: 22.0,
+        track_tier: (54.0, 66.0),
+        group_column: 30.0,
+        clock_comb: match o {
+            Orientation::Horizontal => 26.0,
+            Orientation::Vertical => 84.0,
+        },
+    }
+}
+
+fn t(id: u64, path: &str, clock: u64) -> TrackInfo {
+    TrackInfo {
+        id: TrackId(id),
+        path: path.split('.').map(str::to_owned).collect(),
+        clock: ClockKey(clock),
+    }
+}
+
+/// v01's tracks: can0 (frames, repeats, can1 folded), motor (phase, state, speed), power, log, a device clock.
+fn tracks() -> Vec<TrackInfo> {
+    vec![
+        t(1, "can0.frames", 1),
+        t(2, "can0.repeats", 1),
+        t(3, "can0.can1.a", 1),
+        t(4, "can0.can1.b", 1),
+        t(5, "motor.phase", 1),
+        t(6, "motor.state", 1),
+        t(7, "motor.speed", 1),
+        t(8, "power.vbus", 1),
+        t(9, "log", 1),
+        t(10, "dev0.imu", 2),
+    ]
+}
+
+fn lanes(folded: bool) -> Lanes {
+    let mut layout = LayoutOwned::new("v01");
+    if folded {
+        let key = eventfull_view::GroupKeyOwned::Path { segments: vec!["can0".to_owned(), "can1".to_owned()] };
+        layout.set_collapsed(&key, true);
+    }
+    build(&tracks(), &layout, ClockKey(1), |_, _| false)
+}
+
+/// Phase is a series lane with a value axis; frames a wide packet column.
+fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
+    move |t, px| {
+        let across = match (o, t.0) {
+            (_, _) if px.is_some() => f32::from(px.unwrap_or(0)),
+            (Orientation::Vertical, 1) => 384.0,
+            (Orientation::Vertical, 5) => 160.0,
+            (Orientation::Vertical, _) => 110.0,
+            (Orientation::Horizontal, 5) => 136.0,
+            (Orientation::Horizontal, _) => 32.0,
+        };
+        LaneSize { across, tall_head: t.0 == 5 }
+    }
+}
+
+fn arranged(o: Orientation, size: [f32; 2], scroll: f32, settings: WindowSettings) -> Arrangement {
+    let sizes = sizes(o);
+    let lanes = lanes(true);
+    let lane = lane_size(o);
+    arrange(&Input {
+        settings: WindowSettings { orientation: o, ..settings },
+        ruler_style: RulerStyle::Instrument,
+        narrow_ruler: NarrowRuler::AsSet,
+        size,
+        sizes: &sizes,
+        lanes: &lanes,
+        lane: &lane,
+        scroll,
+    })
+}
+
+fn v01(size: [f32; 2]) -> Arrangement {
+    arranged(Orientation::Vertical, size, 0.0, WindowSettings::default())
+}
+
+fn fixed(a: &Arrangement) -> Vec<(&'static str, Area)> {
+    vec![
+        ("toolbar", a.toolbar),
+        ("readout", a.readout),
+        ("overview_head", a.overview_head),
+        ("overview", a.overview),
+        ("ruler_head", a.ruler_head),
+        ("ruler", a.ruler),
+        ("markers_head", a.markers_head),
+        ("markers", a.markers),
+        ("heads", a.heads),
+        ("body", a.body),
+    ]
+}
+
+/// The fixed parts never overlap and together cover the window.
+fn assert_tiles(a: &Arrangement, size: [f32; 2]) {
+    let parts = fixed(a);
+    for (i, (n, x)) in parts.iter().enumerate() {
+        for (m, y) in &parts[i + 1..] {
+            assert!(!x.overlaps(y), "{n} {x:?} overlaps {m} {y:?}");
+        }
+    }
+    let covered: f32 = parts.iter().map(|(_, x)| x.width() * x.height()).sum();
+    assert!((covered - size[0] * size[1]).abs() < 0.5, "parts cover {covered} of {}", size[0] * size[1]);
+}
+
+#[test]
+fn v01_wide_puts_the_ruler_left_the_head_band_on_top_and_the_overview_right() {
+    let a = v01([1600.0, 1000.0]);
+    assert_tiles(&a, [1600.0, 1000.0]);
+    assert_eq!(a.toolbar, Area::new(0.0, 0.0, 1600.0, 36.0));
+    assert_eq!(a.readout, Area::new(0.0, 972.0, 1600.0, 1000.0));
+    assert_eq!(a.overview, Area::new(1572.0, 36.0, 1600.0, 972.0), "28 px down the right edge");
+    assert!(a.overview_head.is_empty());
+    // phase has a value axis: the track tier grows to 66, the band to 22 + 66
+    assert_eq!(a.ruler_head, Area::new(0.0, 36.0, 160.0, 124.0));
+    assert_eq!(a.ruler, Area::new(0.0, 124.0, 160.0, 972.0), "style A is 160 px wide");
+    assert!(a.marker_names, "names from 1000 px on");
+    assert_eq!(a.markers, Area::new(160.0, 124.0, 236.0, 972.0), "the marker column is 76 px with names");
+    assert_eq!(a.body, Area::new(236.0, 124.0, 1572.0, 972.0));
+    assert_eq!(a.along_len(), 848.0);
+}
+
+#[test]
+fn v01_narrow_has_the_numbers_column_and_counts_the_columns_past_the_edge() {
+    let a = v01([720.0, 1200.0]);
+    assert_tiles(&a, [720.0, 1200.0]);
+    assert!(!a.marker_names);
+    assert_eq!(a.markers.width(), 24.0);
+    assert_eq!(a.body.x0, 184.0);
+    assert!(a.after > 0, "columns continue past the right edge");
+    assert_eq!(a.before, 0);
+    let shown = a.slots.iter().filter(|s| a.visible(s)).count();
+    assert_eq!(shown + a.after, a.slots.len(), "every slot shows or is counted past the edge");
+}
+
+#[test]
+fn columns_sit_side_by_side_under_their_group_tier() {
+    let a = v01([1600.0, 1000.0]);
+    let names: Vec<String> = a
+        .slots
+        .iter()
+        .map(|s| match &s.kind {
+            SlotKind::Track(t) => format!("t{}", t.0),
+            SlotKind::Group { label, collapsed, .. } => format!("{label}{}", if *collapsed { "-" } else { "+" }),
+            SlotKind::Clock(c) => format!("clock{}", c.0),
+        })
+        .collect();
+    // open groups have no column of their own when time runs down; the folded can1 is a 30 px column
+    // lane order is the lane list's: paths in order, so can1 before frames and log before motor
+    assert_eq!(names, ["can1-", "t1", "t2", "t9", "t5", "t7", "t6", "t8", "clock2", "t10"]);
+    let can1 = &a.slots[0];
+    assert_eq!(can1.body.width(), 30.0);
+    assert_eq!(can1.head.y0, a.heads.y0 + 22.0, "a folded inner group's column sits under its outer group's tier");
+    let frames = &a.slots[1];
+    assert_eq!(frames.body.width(), 384.0);
+    assert_eq!(frames.head.y0, a.heads.y0 + 22.0, "a track's head sits in the track tier");
+    for w in a.slots.windows(2) {
+        assert_eq!(w[0].body.x1, w[1].body.x0, "columns touch");
+    }
+    let label = |i: usize| a.groups[i].label.as_str();
+    assert_eq!(
+        a.groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(),
+        ["can0", "can1", "motor", "power", "dev0"]
+    );
+    let can0 = &a.groups[0];
+    assert_eq!(
+        (can0.area.x0, can0.area.x1),
+        (a.slots[0].body.x0, a.slots[2].body.x1),
+        "{} spans its columns",
+        label(0)
+    );
+    assert_eq!(can0.area.height(), 22.0);
+    let motor = &a.groups[2];
+    assert_eq!((motor.area.x0, motor.area.x1), (a.slots[4].body.x0, a.slots[6].body.x1));
+    assert_eq!(a.groups[1].area, can1.head, "a folded group's head is its column's");
+}
+
+#[test]
+fn frame1_stacks_overview_markers_and_ruler_over_rows_beside_the_header() {
+    let size = [1600.0, 900.0];
+    let a = arranged(Orientation::Horizontal, size, 0.0, WindowSettings::default());
+    assert_tiles(&a, size);
+    assert_eq!(a.overview, Area::new(232.0, 36.0, 1600.0, 64.0));
+    assert_eq!(a.markers, Area::new(232.0, 64.0, 1600.0, 88.0));
+    assert_eq!(a.ruler, Area::new(232.0, 88.0, 1600.0, 140.0), "style A is 52 px tall");
+    assert_eq!(a.heads, Area::new(0.0, 140.0, 232.0, 872.0));
+    assert_eq!(a.along_len(), 1368.0);
+    // across, every group has a row of its own, open or folded
+    let rows: Vec<f32> = a.slots.iter().map(|s| s.body.height()).collect();
+    // can0, can1 (folded), frames, repeats, log, motor, phase, speed, state, power, vbus, dev0's comb, dev0, imu
+    assert_eq!(rows, [20.0, 20.0, 32.0, 32.0, 32.0, 20.0, 136.0, 32.0, 32.0, 20.0, 32.0, 26.0, 20.0, 32.0]);
+    let can0 = &a.groups[0];
+    assert_eq!(can0.area, a.slots[0].head);
+    assert_eq!(can0.slots, 0..4, "can0's row stands for its members down to the next group");
+}
+
+#[test]
+fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
+    let sizes = sizes(Orientation::Horizontal);
+    let lanes = lanes(false);
+    let lane = lane_size(Orientation::Horizontal);
+    let input = |w: f32, narrow| Input {
+        settings: WindowSettings::default(),
+        ruler_style: RulerStyle::Vernier,
+        narrow_ruler: narrow,
+        size: [w, 800.0],
+        sizes: &sizes,
+        lanes: &lanes,
+        lane: &lane,
+        scroll: 0.0,
+    };
+    let a = arrange(&input(720.0, NarrowRuler::AsSet));
+    assert_eq!((a.ruler_style, a.ruler.height(), a.heads.width()), (RulerStyle::Vernier, 48.0, 170.0));
+    let a = arrange(&input(720.0, NarrowRuler::CompactUnder900));
+    assert_eq!((a.ruler_style, a.ruler.height()), (RulerStyle::Compact, 36.0));
+    let a = arrange(&input(500.0, NarrowRuler::AsSet));
+    assert_eq!(a.heads.width(), 128.0);
+    let a = arrange(&input(1200.0, NarrowRuler::CompactUnder900));
+    assert_eq!(a.ruler_style, RulerStyle::Vernier, "wide windows keep the set style");
+}
+
+#[test]
+fn the_overview_moves_on_top_and_the_marker_column_follows_its_setting() {
+    let settings = WindowSettings {
+        overview: OverviewPlace::Top,
+        markers: MarkerColumn::Numbers,
+        ..WindowSettings::default()
+    };
+    let a = arranged(Orientation::Vertical, [1600.0, 1000.0], 0.0, settings);
+    assert_tiles(&a, [1600.0, 1000.0]);
+    assert_eq!(a.overview, Area::new(184.0, 36.0, 1600.0, 64.0));
+    assert_eq!(a.overview_head, Area::new(0.0, 36.0, 184.0, 64.0));
+    assert_eq!(a.body.x1, 1600.0);
+    assert!(!a.marker_names);
+    let settings = WindowSettings { markers: MarkerColumn::Names, ..WindowSettings::default() };
+    let a = arranged(Orientation::Vertical, [720.0, 1000.0], 0.0, settings);
+    assert_eq!(a.markers.width(), 76.0);
+}
+
+#[test]
+fn scrolling_across_is_held_to_the_content_and_moves_heads_with_bodies() {
+    let a = v01([720.0, 1200.0]);
+    let max = a.scroll.max;
+    assert!(max > 0.0);
+    assert_eq!(a.scroll.content, a.scroll.view + max);
+    let b = arranged(Orientation::Vertical, [720.0, 1200.0], 1e9, WindowSettings::default());
+    assert_eq!(b.scroll.offset, max);
+    assert_eq!(b.after, 0);
+    assert!(b.before > 0);
+    let last = b.slots.last().expect("slots");
+    assert_eq!(last.body.x1, b.body.x1, "the last column ends at the edge");
+    let c = arranged(Orientation::Vertical, [720.0, 1200.0], 100.0, WindowSettings::default());
+    for (s, t) in a.slots.iter().zip(&c.slots) {
+        assert_eq!(s.body.x0 - 100.0, t.body.x0);
+        assert_eq!(s.head.x0 - 100.0, t.head.x0);
+    }
+    assert_eq!(c.clamp_scroll(-5.0), 0.0);
+    let d = arranged(Orientation::Vertical, [720.0, 1200.0], f32::NAN, WindowSettings::default());
+    assert_eq!(d.scroll.offset, 0.0);
+}
+
+#[test]
+fn hit_testing_finds_every_part() {
+    let a = v01([1600.0, 1000.0]);
+    assert_eq!(a.hit(10.0, 10.0), Some(Hit::Toolbar));
+    assert_eq!(a.hit(10.0, 990.0), Some(Hit::Readout));
+    assert_eq!(a.hit(1590.0, 136.0), Some(Hit::Overview(100.0)));
+    assert_eq!(a.hit(10.0, 50.0), Some(Hit::RulerHead));
+    assert_eq!(a.hit(10.0, 224.0), Some(Hit::Ruler(100.0)));
+    assert_eq!(a.hit(200.0, 50.0), Some(Hit::MarkersHead));
+    assert_eq!(a.hit(200.0, 324.0), Some(Hit::Markers(200.0)));
+    assert_eq!(a.hit(240.0, 40.0), Some(Hit::GroupHead(0)));
+    assert_eq!(a.hit(240.0, 100.0), Some(Hit::GroupHead(1)), "the folded can1's column head");
+    assert_eq!(a.hit(280.0, 100.0), Some(Hit::Head(1)));
+    assert_eq!(a.hit(286.0, 224.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 20.0 }));
+}
+
+#[test]
+fn hit_testing_turns_with_the_window() {
+    let h = arranged(Orientation::Horizontal, [1600.0, 900.0], 0.0, WindowSettings::default());
+    assert_eq!(h.hit(332.0, 160.0), Some(Hit::Lane { slot: 1, along: 100.0, across: 0.0 }));
+    assert_eq!(h.hit(332.0, 100.0), Some(Hit::Ruler(100.0)));
+    assert_eq!(h.hit(10.0, 150.0), Some(Hit::GroupHead(0)));
+    assert_eq!(h.hit(-1.0, 150.0), None);
+}
+
+#[test]
+fn the_wheel_scrolls_time_shift_scrolls_across_and_ctrl_is_left_to_zoom() {
+    let w = |dx, dy, shift, zoom| wheel(Wheel { dx, dy, shift, zoom });
+    assert_eq!(w(0.0, -40.0, false, false), Some(WheelAction::Time(40.0)), "down is later");
+    assert_eq!(w(0.0, -40.0, true, false), Some(WheelAction::Across(40.0)));
+    assert_eq!(w(-40.0, 0.0, true, false), Some(WheelAction::Across(40.0)), "Shift that turns the wheel into dx");
+    assert_eq!(w(0.0, -40.0, false, true), None);
+    assert_eq!(w(0.0, 0.0, false, false), None);
+}
+
+#[test]
+fn a_saved_layout_keeps_the_arrangement() {
+    let mut layout = LayoutOwned::new("v");
+    layout.arrangement = WindowSettings {
+        orientation: Orientation::Vertical,
+        overview: OverviewPlace::Top,
+        markers: MarkerColumn::Numbers,
+    };
+    let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("decodes");
+    assert_eq!(back.arrangement, layout.arrangement);
+}
+
+#[test]
+fn readout_fields_drop_by_priority_to_fit() {
+    let mut view = crate::view(14.3, 0.2);
+    view.set_cursor(Some(Tick(14_452_800_000)));
+    let span = TickSpan::new(Tick(14_437_000_000), Tick(14_460_500_000)).expect("ordered");
+    view.select(Selection::new([crate::item(1, 4)], Some(span)));
+    let extra = [ReadoutField::new("in view", "1 096 items")];
+    let width = |f: &ReadoutField| (f.label.chars().count() + f.value.chars().count() + 1) as f32 * 7.0;
+    let all = readout(&view, Orientation::Vertical, &extra, 10_000.0, &width, 20.0);
+    let labels: Vec<&str> = all.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["cursor", "selection", "Δ", "view", "in view"]);
+    assert_eq!(all[2].value, "23.500 ms · ~42.55 Hz");
+    assert_eq!(all[3].value, "200 ms down");
+    let room = width(&all[0]) + width(&all[2]) + 20.0;
+    let narrow = readout(&view, Orientation::Vertical, &extra, room, &width, 20.0);
+    let labels: Vec<&str> = narrow.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["cursor", "Δ"]);
+}

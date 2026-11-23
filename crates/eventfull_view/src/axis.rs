@@ -4,6 +4,7 @@
 //! x (time across) or y (time down) by [Orientation].
 
 use eventfull_time::{AxisAnchor, Clock, Rounding, Tick, TickSpan};
+use shrink_wrap::prelude::*;
 
 use crate::exact::{Grid, Instant};
 use crate::spans::{Spans, gallop, within};
@@ -65,8 +66,9 @@ impl FoldOptions {
     }
 }
 
-/// Which way time runs on screen. The view model never uses it; painters and the widget map along and across by it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Which way time runs on screen (S1). The view model's layouts never use it; painters and the window's arrangement
+/// map along and across by it. Saved in a layout; it has two values for good, so a newer layout cannot add one.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4, no_future_version)]
 pub enum Orientation {
     /// Time runs left to right; along is x, across is y.
     #[default]

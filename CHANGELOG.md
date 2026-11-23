@@ -19,12 +19,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Commands have a `description` and a default `key`; `nav.next_error`, `nav.previous_error`, `layout.undo` and `layout.redo` with `CommandHistory` (IX-12).
 - `Selection::retain`, `ViewState::retain_items` and `ViewContext::retain_items`: the host drops selected and hovered items the store no longer holds (API-1).
 - `eventfull_view::{VERSION, BUNDLE, API_HASH}`: the saved layout's wire version and bundle, checked against the source (API-2).
+- `eventfull_view::arrange`: a window's parts with time across or down, lanes scrolled across, hit testing, wheel, readout (TL-85).
+- `Layout::arrangement`: orientation, overview place and marker column saved with a layout (S1, S11, S12) (TL-85).
 
 ### Changed
 
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
 - **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `Layout.reference` is a `ClockRef`; `GroupKey::User` has a `clock` (API-2).
+- `Orientation` is a wire type, saved in a layout (TL-85).
 - **Breaking:** `EventRow`, `SeriesRow`, `RowDef`, `Rows` and `Row*` types are `*Lane*`; `rows.*` command ids are `lanes.*`.
 
 ### Removed

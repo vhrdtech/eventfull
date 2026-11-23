@@ -1,0 +1,522 @@
+//! The window's arrangement, with time running across (frame 1) or down (frame v01).
+//!
+//! Where the toolbar, the ruler, the marker column, the lane heads, the lanes, the overview strip and the readout bar
+//! sit.
+//!
+//! One arrangement serves both orientations ([Orientation] in [WindowSettings], S1): the window turns as a whole, and
+//! nothing else changes. Lanes sit side by side across the time axis: rows under a header column when time runs
+//! across, columns under a head band when it runs down. They scroll across with Shift+wheel; the wheel scrolls time
+//! ([wheel]).
+//!
+//! The arrangement speaks in screen points from the window's top left corner ([Area]): it is the one place where
+//! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
+//! painters.
+
+mod place;
+mod readout;
+
+use eventfull_core::TrackId;
+use eventfull_time::ClockKey;
+use shrink_wrap::prelude::*;
+
+use crate::axis::Orientation;
+use crate::lanes::Lanes;
+use crate::layout::GroupKeyOwned;
+use crate::ruler::RulerStyle;
+
+pub use readout::{ReadoutField, readout};
+
+/// From this window width on, the vertical marker column shows names and the header column is wide (S12).
+pub const WIDE_FROM_PX: f32 = 1000.0;
+/// Under this window width, [NarrowRuler::CompactUnder900] turns the ruler compact (S3).
+pub const COMPACT_RULER_UNDER_PX: f32 = 900.0;
+/// Under this window width the header column is at its narrowest (OQ11).
+pub const TINY_UNDER_PX: f32 = 600.0;
+
+/// Where the overview strip sits when time runs down (S11); time running across always puts it on top.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum OverviewPlace {
+    /// Down the right edge, full height (v01).
+    #[default]
+    Side,
+    /// Across the top, under the toolbar.
+    Top,
+}
+
+/// What the marker column shows when time runs down (S12).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum MarkerColumn {
+    /// Names from [WIDE_FROM_PX] of window width on, numbers only under it.
+    #[default]
+    ByWidth,
+    /// Always names, the wide column.
+    Names,
+    /// Always numbers only, the narrow column.
+    Numbers,
+}
+
+/// How a narrow window draws the ruler (S3, an app setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NarrowRuler {
+    /// The style the layout sets, at every width.
+    #[default]
+    AsSet,
+    /// The compact style under [COMPACT_RULER_UNDER_PX] of window width.
+    CompactUnder900,
+}
+
+/// A window's arrangement settings, saved in its layout: S1, S11 and S12.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default))]
+pub struct WindowSettings {
+    /// Which way time runs (S1).
+    pub orientation: Orientation,
+    /// Where the overview strip sits when time runs down (S11).
+    pub overview: OverviewPlace,
+    /// What the marker column shows when time runs down (S12).
+    pub markers: MarkerColumn,
+}
+
+/// The sizes an arrangement takes, in points, for one orientation; the widget fills them from its theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizes {
+    /// The toolbar's height.
+    pub toolbar: f32,
+    /// The readout bar's height.
+    pub readout: f32,
+    /// The overview strip's thickness.
+    pub overview: f32,
+    /// The ruler's thickness across time per style: instrument, vernier, compact.
+    pub ruler: [f32; 3],
+    /// The marker lane's height when time runs across.
+    pub marker_lane: f32,
+    /// The marker column's width when time runs down: numbers only, and with names.
+    pub marker_column: (f32, f32),
+    /// The header column when time runs across: wide, narrow, and under [TINY_UNDER_PX].
+    pub header: [f32; 3],
+    /// A group's row when time runs across, open or folded.
+    pub group_row: f32,
+    /// The head band's group tier when time runs down.
+    pub group_tier: f32,
+    /// The head band's track tier when time runs down: plain, and over a lane with a value axis.
+    pub track_tier: (f32, f32),
+    /// A folded group's column when time runs down.
+    pub group_column: f32,
+    /// A clock lane group's comb: its row when time runs across, its column when time runs down (TL-23).
+    pub clock_comb: f32,
+}
+
+/// One lane's size across the time axis and whether its head needs the taller track tier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneSize {
+    /// Points across the time axis.
+    pub across: f32,
+    /// Its head carries a value axis: the track tier grows to its taller size.
+    pub tall_head: bool,
+}
+
+/// What an arrangement is made from.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    /// The window's saved settings.
+    pub settings: WindowSettings,
+    /// The ruler style the layout sets (S2).
+    pub ruler_style: RulerStyle,
+    /// The app's narrow-ruler setting (S3).
+    pub narrow_ruler: NarrowRuler,
+    /// The window's size in points, width and height.
+    pub size: [f32; 2],
+    /// The sizes for the orientation in `settings`.
+    pub sizes: &'a Sizes,
+    /// The lanes to place, from [crate::lanes::build].
+    pub lanes: &'a Lanes,
+    /// A track's lane size from its layout size ([crate::lanes::Entry::Track]'s `across_px`).
+    pub lane: &'a dyn Fn(TrackId, Option<u16>) -> LaneSize,
+    /// Points the lanes are scrolled across; held to the content by [arrange].
+    pub scroll: f32,
+}
+
+/// A rectangle in screen points from the window's top left corner; empty when a side is not above zero.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Area {
+    /// Left edge.
+    pub x0: f32,
+    /// Top edge.
+    pub y0: f32,
+    /// Right edge.
+    pub x1: f32,
+    /// Bottom edge.
+    pub y1: f32,
+}
+
+impl Area {
+    /// The area from `(x0, y0)` to `(x1, y1)`.
+    pub const fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        Self { x0, y0, x1, y1 }
+    }
+
+    /// Its width, 0 when empty.
+    pub fn width(&self) -> f32 {
+        (self.x1 - self.x0).max(0.0)
+    }
+
+    /// Its height, 0 when empty.
+    pub fn height(&self) -> f32 {
+        (self.y1 - self.y0).max(0.0)
+    }
+
+    /// Whether it covers nothing.
+    pub fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+
+    /// Whether `(x, y)` is inside: left and top edges in, right and bottom out.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
+
+    /// The part inside `other`.
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self::new(self.x0.max(other.x0), self.y0.max(other.y0), self.x1.min(other.x1), self.y1.min(other.y1))
+    }
+
+    /// Whether the two overlap by more than an edge.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        !self.intersect(other).is_empty()
+    }
+}
+
+/// What a slot across the time axis holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotKind {
+    /// A track's lane.
+    Track(TrackId),
+    /// A group's own lane: its row when time runs across, open or folded; a folded group's column when it runs down.
+    Group {
+        /// Which group, for folding.
+        key: GroupKeyOwned,
+        /// Its name.
+        label: String,
+        /// Whether it is folded.
+        collapsed: bool,
+        /// Every track inside, for its summary (TRK-11).
+        members: Vec<TrackId>,
+    },
+    /// The comb of a lane group on a clock without a map to the reference clock (TL-23).
+    Clock(ClockKey),
+}
+
+/// One slot across the time axis: a lane with its head and body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    /// What it holds.
+    pub kind: SlotKind,
+    /// Its lane group, an index into [Lanes::groups]; 0 is the main one.
+    pub lane_group: usize,
+    /// Groups around it.
+    pub depth: u8,
+    /// Its start across, in points from the first slot's start, before scrolling.
+    pub across0: f32,
+    /// Its end across.
+    pub across1: f32,
+    /// Its head cell: in the header column, or in the head band's track tier (both tiers for a folded group).
+    pub head: Area,
+    /// Its body, where its lane draws along time; the painter clips it to [Arrangement::body].
+    pub body: Area,
+}
+
+impl Slot {
+    /// The track it shows, if it is a track's lane.
+    pub fn track(&self) -> Option<TrackId> {
+        match self.kind {
+            SlotKind::Track(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// A group's head: a header row when time runs across, a cell of the group tier over its columns when it runs down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupHead {
+    /// Which group.
+    pub key: GroupKeyOwned,
+    /// Its name.
+    pub label: String,
+    /// Whether it is folded.
+    pub collapsed: bool,
+    /// Groups around it.
+    pub depth: u8,
+    /// Its cell; the painter clips it to [Arrangement::heads].
+    pub area: Area,
+    /// Its slots, a range of [Arrangement::slots]: its own row and its members when time runs across, the columns
+    /// under it when time runs down.
+    pub slots: std::ops::Range<usize>,
+}
+
+/// How far the lanes scroll across.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Scroll {
+    /// Points scrolled, from 0 to `max`.
+    pub offset: f32,
+    /// The furthest it scrolls; 0 when every lane fits.
+    pub max: f32,
+    /// Points across of every slot together.
+    pub content: f32,
+    /// Points across the lanes' area shows.
+    pub view: f32,
+}
+
+/// Where everything of a window sits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrangement {
+    /// Which way time runs.
+    pub orientation: Orientation,
+    /// The ruler style drawn: the layout's, or compact in a narrow window (S3).
+    pub ruler_style: RulerStyle,
+    /// Whether the marker column shows names; numbers only when not.
+    pub marker_names: bool,
+    /// The toolbar, across the top.
+    pub toolbar: Area,
+    /// The readout bar, across the bottom.
+    pub readout: Area,
+    /// The overview strip's head cell; empty where the strip runs down the side.
+    pub overview_head: Area,
+    /// The overview strip.
+    pub overview: Area,
+    /// The ruler's head cell, where the lanes' heads meet the ruler.
+    pub ruler_head: Area,
+    /// The ruler, along time beside the lanes.
+    pub ruler: Area,
+    /// The marker column's (or lane's) head cell.
+    pub markers_head: Area,
+    /// The marker column, or the marker lane.
+    pub markers: Area,
+    /// Where the lanes' heads sit: the header column, or the head band.
+    pub heads: Area,
+    /// Where the lanes' bodies sit.
+    pub body: Area,
+    /// Every slot in order across, visible or not.
+    pub slots: Vec<Slot>,
+    /// Every group head in order.
+    pub groups: Vec<GroupHead>,
+    /// How far the lanes scroll.
+    pub scroll: Scroll,
+    /// Slots wholly before the lanes' area, scrolled past.
+    pub before: usize,
+    /// Slots wholly after it: the "+N cols ›" hint.
+    pub after: usize,
+}
+
+/// What a point of the window is over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hit {
+    /// The toolbar.
+    Toolbar,
+    /// The readout bar.
+    Readout,
+    /// The overview strip, at points along it from its start.
+    Overview(f32),
+    /// The ruler's head cell.
+    RulerHead,
+    /// The ruler, at points along time from the lanes' start.
+    Ruler(f32),
+    /// The marker column's head cell.
+    MarkersHead,
+    /// The marker column, at points along time.
+    Markers(f32),
+    /// A group's head, an index into [Arrangement::groups].
+    GroupHead(usize),
+    /// A slot's head, an index into [Arrangement::slots].
+    Head(usize),
+    /// A slot's body, at points along time and across from the slot's start.
+    Lane {
+        /// Index into [Arrangement::slots].
+        slot: usize,
+        /// Points along time from the lanes' start.
+        along: f32,
+        /// Points across from the slot's start.
+        across: f32,
+    },
+}
+
+impl Arrangement {
+    /// The lanes' length along time: the viewport's length.
+    pub fn along_len(&self) -> f32 {
+        match self.orientation {
+            Orientation::Horizontal => self.body.width(),
+            Orientation::Vertical => self.body.height(),
+        }
+    }
+
+    /// Points along time from the lanes' start at `(x, y)`.
+    pub fn along_at(&self, x: f32, y: f32) -> f32 {
+        match self.orientation {
+            Orientation::Horizontal => x - self.body.x0,
+            Orientation::Vertical => y - self.body.y0,
+        }
+    }
+
+    /// Whether `slot` shows any of itself in the lanes' area.
+    pub fn visible(&self, slot: &Slot) -> bool {
+        slot.body.overlaps(&self.body)
+    }
+
+    /// The slots that show, with their indices.
+    pub fn visible_slots(&self) -> impl Iterator<Item = (usize, &Slot)> {
+        self.slots.iter().enumerate().filter(|(_, s)| self.visible(s))
+    }
+
+    /// `offset` held to what the lanes scroll.
+    pub fn clamp_scroll(&self, offset: f32) -> f32 {
+        offset.clamp(0.0, self.scroll.max)
+    }
+
+    /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let along = self.along_at(x, y);
+        if self.toolbar.contains(x, y) {
+            return Some(Hit::Toolbar);
+        }
+        if self.readout.contains(x, y) {
+            return Some(Hit::Readout);
+        }
+        if self.overview.contains(x, y) {
+            let a = match self.orientation {
+                Orientation::Vertical if self.overview_head.is_empty() => y - self.overview.y0,
+                _ => x - self.overview.x0,
+            };
+            return Some(Hit::Overview(a));
+        }
+        let fixed = [
+            (self.ruler_head, Some(Hit::RulerHead)),
+            (self.ruler, Some(Hit::Ruler(along))),
+            (self.markers_head, Some(Hit::MarkersHead)),
+            (self.markers, Some(Hit::Markers(along))),
+        ];
+        if let Some((_, hit)) = fixed.iter().find(|(a, _)| a.contains(x, y)) {
+            return *hit;
+        }
+        if self.heads.contains(x, y) {
+            if let Some(i) = self.groups.iter().position(|g| g.area.contains(x, y)) {
+                return Some(Hit::GroupHead(i));
+            }
+            return self.slots.iter().position(|s| s.head.contains(x, y)).map(Hit::Head);
+        }
+        if self.body.contains(x, y) {
+            return self.slots.iter().enumerate().find(|(_, s)| s.body.contains(x, y)).map(|(slot, s)| {
+                let across = match self.orientation {
+                    Orientation::Horizontal => y - s.body.y0,
+                    Orientation::Vertical => x - s.body.x0,
+                };
+                Hit::Lane { slot, along, across }
+            });
+        }
+        None
+    }
+}
+
+/// Lays out a window: its fixed parts by orientation, then its slots across, scrolled.
+pub fn arrange(input: &Input) -> Arrangement {
+    let ruler_style = match input.narrow_ruler {
+        NarrowRuler::CompactUnder900 if input.size[0] < COMPACT_RULER_UNDER_PX => RulerStyle::Compact,
+        _ => input.ruler_style.known(),
+    };
+    let marker_names = match input.settings.markers.known() {
+        MarkerColumn::Names => true,
+        MarkerColumn::Numbers => false,
+        _ => input.size[0] >= WIDE_FROM_PX,
+    };
+    let ruler_px = match ruler_style {
+        RulerStyle::Vernier => input.sizes.ruler[1],
+        RulerStyle::Compact => input.sizes.ruler[2],
+        _ => input.sizes.ruler[0],
+    };
+    let placed = place::slots(input);
+    let fixed = match input.settings.orientation {
+        Orientation::Horizontal => place::across_frame(input, ruler_px),
+        Orientation::Vertical => {
+            let s = input.sizes;
+            let marker_px = if marker_names { s.marker_column.1 } else { s.marker_column.0 };
+            let track_tier = if placed.tall_head { s.track_tier.1 } else { s.track_tier.0 };
+            place::down_frame(input, ruler_px, marker_px, s.group_tier + track_tier)
+        }
+    };
+    let mut out = Arrangement {
+        orientation: input.settings.orientation,
+        ruler_style,
+        marker_names,
+        toolbar: fixed.toolbar,
+        readout: fixed.readout,
+        overview_head: fixed.overview_head,
+        overview: fixed.overview,
+        ruler_head: fixed.ruler_head,
+        ruler: fixed.ruler,
+        markers_head: fixed.markers_head,
+        markers: fixed.markers,
+        heads: fixed.heads,
+        body: fixed.body,
+        slots: Vec::new(),
+        groups: Vec::new(),
+        scroll: Scroll::default(),
+        before: 0,
+        after: 0,
+    };
+    place::finish(&mut out, placed, input);
+    out
+}
+
+impl OverviewPlace {
+    /// The place itself, or the default for one a newer layout saved that this build does not know.
+    pub fn known(self) -> Self {
+        match self {
+            Self::Unknown(_) => Self::Side,
+            s => s,
+        }
+    }
+}
+
+impl MarkerColumn {
+    /// The setting itself, or the default for one a newer layout saved that this build does not know.
+    pub fn known(self) -> Self {
+        match self {
+            Self::Unknown(_) => Self::ByWidth,
+            s => s,
+        }
+    }
+}
+
+/// The modifiers and deltas of one wheel event, in points as the platform reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Wheel {
+    /// Delta across the screen, positive to the right.
+    pub dx: f32,
+    /// Delta down the screen, positive down.
+    pub dy: f32,
+    /// Shift held.
+    pub shift: bool,
+    /// Ctrl (Cmd) held: the widget zooms instead.
+    pub zoom: bool,
+}
+
+/// What a wheel event does to a view (frame v10's table; the same in both orientations).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelAction {
+    /// Scroll time by points along it: positive is later.
+    Time(f32),
+    /// Scroll the lanes across by points: positive shows lanes further on.
+    Across(f32),
+}
+
+/// What `w` does: the wheel scrolls time, down being later in both orientations; Shift+wheel scrolls the lanes
+/// across; none with Ctrl held, which zooms, or with no delta.
+pub fn wheel(w: Wheel) -> Option<WheelAction> {
+    if w.zoom {
+        return None;
+    }
+    // a wheel turned with Shift held comes as dx on some platforms, as dy on others
+    let d = if w.dy == 0.0 { w.dx } else { w.dy };
+    if d == 0.0 {
+        return None;
+    }
+    // egui reports the content's motion: a wheel turned down moves content up, a negative dy
+    Some(if w.shift { WheelAction::Across(-d) } else { WheelAction::Time(-d) })
+}

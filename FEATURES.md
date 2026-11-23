@@ -1273,6 +1273,29 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-84 envelope-edge-lines**: an envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the
   channel's colour (`series::envelope`). A short burst one column wide stands out of the band as a spike, where the
   band alone showed it as a faint hairline (the book's `rf-minute` shot: five 2 ms bursts in a minute).
+- 🚧 **TL-85 window-arrangement**: the window's parts with time across (frame 1) or down (frame v01), one arrangement
+  for both orientations (tpm P2555#18nov-1722, element E13, and the arrangement part of E7).
+  - Layout: `eventfull_view::arrange::arrange` places the toolbar, readout bar, overview strip, ruler, marker column
+    (marker lane across), lane heads and lane bodies in screen points from the window's top left (`Area`). Across: the
+    header column (232, 170 or 128 points by width) left of the rows. Down: the ruler (160, 150 or 76 points by
+    style) and the marker column on the left, the head band over the columns (group tier 22, track tier 54, 66 over a
+    lane with a value axis), the overview down the right edge.
+  - Slots: every lane, group lane and clock comb in order across (`Slot`), scrolled across and held to the content
+    (`Scroll`), with the counts past either edge for the "+N cols" hint. Across, every group has its row; down, the
+    outermost groups sit on the group tier over their columns and a folded group is a 30 point column. A lane group on
+    a clock without a map starts with its comb (TL-23). Inner open groups have no head down yet (TL-86).
+  - Settings in `Layout::arrangement` (`WindowSettings`): orientation (S1, `Orientation` now a wire type), the overview
+    down the side or on top (S11), the marker column by width, names or numbers (S12). The narrow ruler (S3,
+    `NarrowRuler`) is the app's: compact under 900 points when set.
+  - Input: `hit` names the part, slot or group head under a point with its along and across; `wheel` maps the wheel
+    to time (down is later) and Shift+wheel to the lanes across (frame v10). `readout` gives the readout bar's fields
+    (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
+  - Tested: `eventfull_view` `tests/it/arrange.rs`.
+  - E7 still owes: the store-backed draw list and view cache on a worker thread, the readout's item counts and
+    selected item, the marker lane's content, the overview's content (TL-51), the old widget's removal.
+- 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
+  columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
+  with nested lanes and path groups (E8).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app
