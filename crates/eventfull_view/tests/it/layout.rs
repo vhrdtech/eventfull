@@ -6,7 +6,7 @@ use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::events::GroupGlyph;
 use eventfull_view::series::{Channels, RangeRule, ValueScale};
-use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned, LayoutsOwned, RowDef, SavedWindow, WindowError};
+use eventfull_view::{GroupDefOwned, GroupKeyOwned, LaneDef, LayoutOwned, LayoutsOwned, SavedWindow, WindowError};
 use shrink_wrap::prelude::*;
 
 use crate::view;
@@ -22,13 +22,13 @@ fn layout(name: &str) -> LayoutOwned {
     let mut l = LayoutOwned::new(name);
     l.reference = Some(ClockKey(1));
     l.window = Some(SavedWindow { anchor: Tick(-5), start_s: 0.25, span_s: 1e-3 });
-    l.row_mut(TrackId(3)).across_px = Some(48);
-    l.row_mut(TrackId(1)).hidden = true;
-    l.row_mut(TrackId(2)).pinned = true;
-    l.row_mut(TrackId(3)).channels = Channels::Lanes;
-    l.row_mut(TrackId(4)).glyph = GroupGlyph::Hatched;
-    l.row_mut(TrackId(4)).range = RangeRule::Fixed;
-    l.row_mut(TrackId(4)).values = ValueScale::Log;
+    l.lane_mut(TrackId(3)).across_px = Some(48);
+    l.lane_mut(TrackId(1)).hidden = true;
+    l.lane_mut(TrackId(2)).pinned = true;
+    l.lane_mut(TrackId(3)).channels = Channels::Lanes;
+    l.lane_mut(TrackId(4)).glyph = GroupGlyph::Hatched;
+    l.lane_mut(TrackId(4)).range = RangeRule::Fixed;
+    l.lane_mut(TrackId(4)).values = ValueScale::Log;
     l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true);
@@ -42,7 +42,7 @@ fn layout(name: &str) -> LayoutOwned {
 fn layout_round_trips() {
     rt(&layout("debug"));
     rt(&LayoutOwned::new("empty"));
-    rt(&RowDef::new(TrackId(u64::MAX)));
+    rt(&LaneDef::new(TrackId(u64::MAX)));
 }
 
 #[test]
@@ -60,9 +60,9 @@ fn named_layouts_round_trip() {
 }
 
 #[test]
-fn row_settings_keep_their_order() {
+fn lane_settings_keep_their_order() {
     let l = layout("x");
-    let order: Vec<TrackId> = l.rows.iter().map(|r| r.track).collect();
+    let order: Vec<TrackId> = l.lanes.iter().map(|r| r.track).collect();
     assert_eq!(order, [TrackId(3), TrackId(1), TrackId(2), TrackId(4)]);
     let mut l = l;
     assert!(!l.set_collapsed(&GroupKeyOwned::User { name: "power".into() }, true), "already folded");

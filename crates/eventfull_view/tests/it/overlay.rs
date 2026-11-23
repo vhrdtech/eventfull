@@ -1,20 +1,20 @@
-//! The debug overlay (TL-68) over frame 2's CAN run in the real store: built from the row and the store's explain, it
-//! changes no read count of the row, says the levels that answered and the chunks of the window, and is empty off.
+//! The debug overlay (TL-68) over frame 2's CAN run in the real store: built from the lane and the store's explain, it
+//! changes no read count of the lane, says the levels that answered and the chunks of the window, and is empty off.
 
 use eventfull_samples::EventsRun;
 use eventfull_store::{Answered, EventReads, ReadCounters};
 use eventfull_time::{Rounding, TickSpan};
-use eventfull_view::events::{self, CountScale, EventRow, EventRowInput, FlagTable, GroupGlyph};
-use eventfull_view::overlay::{self, BandKind, LineKind, OverlayInput, OverlaySettings, RowCost, RowFacts, RowOverlay};
+use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::overlay::{self, BandKind, LaneCost, LaneFacts, LaneOverlay, LineKind, OverlayInput, OverlaySettings};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::{axis, can, frame2};
 
 const LEN_PX: f64 = 1320.0;
 
-fn row(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventRow {
+fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventLane {
     let none = |_: u64, _: u32| Vec::new();
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: a,
         clock: run.clock(),
         orientation: Orientation::Horizontal,
@@ -28,7 +28,7 @@ fn row(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable,
         look: &none,
         explain,
     };
-    events::layout(reads, &input).expect("a row")
+    events::layout(reads, &input).expect("a lane")
 }
 
 /// The ticks of `a`.
@@ -38,11 +38,11 @@ fn ticks(run: &EventsRun, a: &TimeAxis) -> TickSpan {
     TickSpan::new(lo, hi).expect("ordered")
 }
 
-/// One frame: the row, and with the overlay on its explain and overlay; what the reads counted over it.
-fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventRow, RowOverlay, ReadCounters) {
+/// One frame: the lane, and with the overlay on its explain and overlay; what the reads counted over it.
+fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventLane, LaneOverlay, ReadCounters) {
     let before = reads.counters();
-    let r = row(reads, run, a, &can(), settings.on);
-    let cost = RowCost {
+    let r = layout_lane(reads, run, a, &can(), settings.on);
+    let cost = LaneCost {
         layout_us: None,
         reads: Some(reads.counters().since(&before)),
         stamp: None,
@@ -54,20 +54,20 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
             clock: run.clock(),
             settings,
             explain: &explain,
-            row: RowFacts::Events(&r),
+            lane: LaneFacts::Events(&r),
             cost,
             sample_tick: None,
         })
     } else {
-        RowOverlay::default()
+        LaneOverlay::default()
     };
     (r, o, reads.counters().since(&before))
 }
 
 /// Cold and warm, at three zooms, a frame with the overlay on reads exactly what the same frame off reads, and
-/// draws the same row; off, the row lays out no cells or levels for it.
+/// draws the same lane; off, the lane lays out no cells or levels for it.
 #[test]
-fn the_overlay_changes_no_read_count_of_the_row() {
+fn the_overlay_changes_no_read_count_of_the_lane() {
     let run = frame2();
     let on = OverlaySettings { on: true, ..OverlaySettings::default() };
     for (start, span) in [(0.0, 120.0), (30.0, 2.0), (31.0, 0.01)] {
@@ -75,10 +75,10 @@ fn the_overlay_changes_no_read_count_of_the_row() {
         let (off_reads, with_reads) = (run.reads().expect("reads"), run.reads().expect("reads"));
         let (r0, _, cold_off) = frame(&off_reads, run, &a, OverlaySettings::default());
         let (r1, o1, cold_on) = frame(&with_reads, run, &a, on);
-        // off, the row builds nothing for the overlay; on, its cells and levels, and nothing else differs
+        // off, the lane builds nothing for the overlay; on, its cells and levels, and nothing else differs
         assert!(r0.cells.is_empty() && r0.answered.is_empty(), "{start}: off builds no cells");
         assert!(!r1.cells.is_empty() && !r1.answered.is_empty(), "{start}: on builds cells");
-        let bare = EventRow {
+        let bare = EventLane {
             cells: Vec::new(),
             answered: Vec::new(),
             read: Vec::new(),
@@ -97,7 +97,7 @@ fn the_overlay_changes_no_read_count_of_the_row() {
 /// The whole run: cells and their levels from the item tree, chunk lines or their count, the store's chunk count;
 /// zoomed in, finer levels; off, nothing.
 #[test]
-fn the_overlay_says_what_answered_the_row() {
+fn the_overlay_says_what_answered_the_lane() {
     let run = frame2();
     let reads = run.reads().expect("reads");
     let on = OverlaySettings { on: true, ..OverlaySettings::default() };
@@ -133,7 +133,7 @@ fn the_overlay_says_what_answered_the_row() {
     assert!(t.texts.first().is_some_and(|l| l.contains("parses")), "{t:?}");
     // off
     let (_, none, _) = frame(&reads, run, &a, OverlaySettings::default());
-    assert_eq!(none, RowOverlay::default());
+    assert_eq!(none, LaneOverlay::default());
 }
 
 /// The overlay's own counters over a zoom ladder and one-point pans at three scales on one reader: building it moves
@@ -158,9 +158,9 @@ fn over_many_frames_the_overlay_reads_nothing() {
     let on = OverlaySettings { on: true, ..OverlaySettings::default() };
     for (start, span) in windows {
         let a = axis(run.clock(), start, span, LEN_PX);
-        let r = row(&reads, run, &a, &can(), true);
+        let r = layout_lane(&reads, run, &a, &can(), true);
         let before = reads.counters();
-        let o = overlay::events(&reads, &r, (&a, run.clock()), on, RowCost::default());
+        let o = overlay::events(&reads, &r, (&a, run.clock()), on, LaneCost::default());
         assert_eq!(reads.counters(), before, "{start} {span}: the overlay read");
         assert_eq!(
             reads.explain(ticks(run, &a), LEN_PX as usize),
@@ -175,7 +175,7 @@ fn over_many_frames_the_overlay_reads_nothing() {
 /// point.
 type Inner = (Vec<(LineKind, i64)>, Vec<(BandKind, i64, i64)>);
 
-fn inner(o: &RowOverlay, shift: f64) -> Inner {
+fn inner(o: &LaneOverlay, shift: f64) -> Inner {
     let q = |x: f64| ((x + shift) * 1000.0).round() as i64;
     // by the place after the shift: the same stretch of time in both windows
     let inside = |x: f64| x + shift > 6.0 && x + shift < LEN_PX - 6.0;
@@ -202,13 +202,13 @@ fn a_one_point_pan_moves_the_overlay_one_point() {
     for frac in [3.0, 1.0, 0.1, 0.01, 1e-4] {
         let span = total * frac;
         let base = t0 + 0.37 * total - span / 2.0;
-        let mut prev: Option<RowOverlay> = None;
+        let mut prev: Option<LaneOverlay> = None;
         for k in 0..40 {
             let a = axis(run.clock(), base + f64::from(k) * span / LEN_PX, span, LEN_PX);
-            let r = row(&reads, run, &a, &can(), true);
-            let o = overlay::events(&reads, &r, (&a, run.clock()), parts, RowCost::default());
+            let r = layout_lane(&reads, run, &a, &can(), true);
+            let o = overlay::events(&reads, &r, (&a, run.clock()), parts, LaneCost::default());
             if let Some(p) = &prev {
-                let hidden = |x: &RowOverlay| x.texts.iter().any(|t| t.contains("hidden"));
+                let hidden = |x: &LaneOverlay| x.texts.iter().any(|t| t.contains("hidden"));
                 if hidden(p) == hidden(&o) {
                     let (then, now) = (inner(p, -1.0), inner(&o, 0.0));
                     assert_eq!(then, now, "{frac} step {k}");

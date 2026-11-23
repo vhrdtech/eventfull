@@ -1,4 +1,4 @@
-//! Labels by fitting (TL-43): each glyph's longest text that fits clear of the row's edges, the next glyph and the
+//! Labels by fitting (TL-43): each glyph's longest text that fits clear of the lane's edges, the next glyph and the
 //! labels placed before it; error labels first, and an error that finds no room still shows its shortest label on
 //! a backing.
 
@@ -7,7 +7,7 @@ use crate::digits::group_digits;
 
 use super::merge;
 use super::{
-    COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventRowInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity,
+    COUNT_INSIDE_KEEP_PX, Checked, EDGE_PAD_PX, EventLaneInput, Glyph, LABEL_GAP_PX, LABEL_REACH_PX, Label, LabelKind, Mark, Severity,
 };
 
 /// `n` in thousands or millions: "23k", "~2.3k"; `~` when rounded; `None` under 1000.
@@ -96,7 +96,7 @@ enum Spot {
     After,
 }
 
-/// The row's room.
+/// The lane's room.
 struct Room<'a> {
     o: Orientation,
     len: f64,
@@ -126,7 +126,7 @@ impl Room<'_> {
         }
     }
 
-    /// Clear of the row's edges across. Along, a label is anchored to its whole glyph and cut by the row's ends as
+    /// Clear of the lane's edges across. Along, a label is anchored to its whole glyph and cut by the lane's ends as
     /// the glyph is, so what it says never depends on where the window starts.
     fn clear(&self, b: &Bx) -> bool {
         b.c0 >= EDGE_PAD_PX && b.c1 <= self.across - EDGE_PAD_PX
@@ -164,7 +164,7 @@ impl Room<'_> {
     }
 }
 
-/// Glyph extents of one pass in along order, whole past the row's edges, for "is anything drawn here"; `next` is
+/// Glyph extents of one pass in along order, whole past the lane's edges, for "is anything drawn here"; `next` is
 /// where what follows the marks read starts (the next cell's first item), infinity when nothing does.
 struct Obstacles<'m> {
     marks: &'m [Mark],
@@ -246,7 +246,7 @@ impl Prev {
 
 /// The texts of mark `m`: its decoder's labels for an item alone, asked only when `room` says a label as wide as
 /// [CANDIDATE] fits; its count for a group.
-fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<String>, LabelKind) {
+fn texts(m: &Mark, input: &EventLaneInput<'_>, room: impl Fn() -> bool) -> (Vec<String>, LabelKind) {
     match &m.glyph {
         Glyph::Group(g) if m.severity == Severity::Error => {
             (error_texts(m.count, g.exact, &input.flags.error_names(m.flags)), LabelKind::Count)
@@ -260,16 +260,16 @@ fn texts(m: &Mark, input: &EventRowInput<'_>, room: impl Fn() -> bool) -> (Vec<S
 /// An item alone is asked for its labels only when a label this wide fits by it: an id's width.
 const CANDIDATE: &str = "000";
 
-/// The labels of `marks`, every glyph read, the cells at the row's edges whole: the errors' pass from `errors_from`
+/// The labels of `marks`, every glyph read, the cells at the lane's edges whole: the errors' pass from `errors_from`
 /// placed first, normal labels after, avoiding them; `cells[i]` is the cell of `marks[i]`, and `next` is where what
-/// follows the last mark starts. A label depends on the glyphs and labels of its own cell alone, never on the row's
+/// follows the last mark starts. A label depends on the glyphs and labels of its own cell alone, never on the lane's
 /// ends: labels are placed in order within a cell, none reaches the next cell's first glyph, and those of glyphs
-/// starting up to [LABEL_REACH_PX] before the row and ending in it or after are laid out, those reaching into the row
+/// starting up to [LABEL_REACH_PX] before the lane and ending in it or after are laid out, those reaching into the lane
 /// kept.
 pub(super) fn place(
     marks: &[Mark],
     (errors_from, cells, cell_starts): (usize, &[usize], &[f64]),
-    input: &EventRowInput<'_>,
+    input: &EventLaneInput<'_>,
     band: (f64, f64),
 ) -> Vec<Label> {
     let room = Room {
@@ -290,7 +290,7 @@ pub(super) fn place(
         Some(merge::ALONE) | None => cell_starts.first().copied().unwrap_or(next),
         Some(c) => cell_starts.get(c.saturating_add(1)).copied().unwrap_or(next),
     };
-    // which marks get a label laid out: those whose label could meet one in the row (a label is at most
+    // which marks get a label laid out: those whose label could meet one in the lane (a label is at most
     // [LABEL_REACH_PX] wide) on either side, the errors' a reach further, as normal labels avoid them, and the one
     // before each, whose label alone theirs avoids
     let span = LABEL_REACH_PX + 2.0 * LABEL_GAP_PX;
@@ -396,7 +396,7 @@ fn fit(room: &Room<'_>, m: &Mark, texts: &[String], free: &dyn Fn(&Bx, Spot) -> 
         &[Spot::Inside, Spot::After]
     };
     for &spot in spots {
-        // no label is wider than [LABEL_REACH_PX]: a row lays out the labels that can reach it from before it
+        // no label is wider than [LABEL_REACH_PX]: a lane lays out the labels that can reach it from before it
         for t in texts.iter().filter(|t| (room.width)(t) <= LABEL_REACH_PX - LABEL_GAP_PX) {
             if let Some(b) = room.place(m, t, spot).filter(|b| free(b, spot)) {
                 return Some((b, t.clone(), spot));

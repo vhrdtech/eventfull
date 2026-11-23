@@ -1,16 +1,16 @@
-//! The debug overlay over a row (TL-68): what the store did to draw it, laid out along the axis as lines, bands and
-//! texts for a painter to draw over the row.
+//! The debug overlay over a lane (TL-68): what the store did to draw it, laid out along the axis as lines, bands and
+//! texts for a painter to draw over the lane.
 //!
-//! It is built from what the row's frame already has: the store's explain of the window ([ChunksExplain], which reads
-//! nothing), the row's own layout (its cells and the levels that answered them, a series row's level and column
-//! width) and the frame's cost as the host measured it ([RowCost]). So turning it on changes no read of the row.
+//! It is built from what the lane's frame already has: the store's explain of the window ([ChunksExplain], which reads
+//! nothing), the lane's own layout (its cells and the levels that answered them, a series lane's level and column
+//! width) and the frame's cost as the host measured it ([LaneCost]). So turning it on changes no read of the lane.
 //!
 //! Its parts switch separately ([OverlaySettings]): chunk and piece boundaries with each chunk's items, bytes, ratio
-//! and codec; the levels that answered and the cell or column grid; the row's timings and read counts; the unread,
+//! and codec; the levels that answered and the cell or column grid; the lane's timings and read counts; the unread,
 //! lost and damaged stretches. The explain answers at the lane's resolution, a column a point, chunks starting in one
 //! column merged and counted; lines too dense to draw are said in the texts, with their full counts: the overlay
-//! never shows a smaller count than the store gave. No text is drawn over the row's data: the
-//! row's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
+//! never shows a smaller count than the store gave. No text is drawn over the lane's data: the
+//! lane's facts make a readout line beside it, the labels of lines and bands a hover readout ([hover]).
 
 pub use eventfull_store::{Answered, Residency, Rung, StretchKind};
 use eventfull_store::{
@@ -22,8 +22,8 @@ use shrink_wrap::prelude::*;
 
 use crate::axis::TimeAxis;
 use crate::digits::group_digits;
-use crate::events::EventRow;
-use crate::series::{SeriesRow, SeriesTrack};
+use crate::events::EventLane;
+use crate::series::{SeriesLane, SeriesTrack};
 
 mod lane;
 
@@ -81,7 +81,7 @@ pub struct OverlaySettings {
     pub boundaries: bool,
     /// The levels that answered and the cell or column grid.
     pub levels: bool,
-    /// The row's time and read counts this frame, cold or warm.
+    /// The lane's time and read counts this frame, cold or warm.
     pub timings: bool,
     /// Unread, lost and damaged stretches with their places.
     pub damage: bool,
@@ -112,9 +112,9 @@ impl Default for OverlaySettings {
     }
 }
 
-/// A row's cost over one frame, as its host measured it around the layout.
+/// A lane's cost over one frame, as its host measured it around the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RowCost {
+pub struct LaneCost {
     /// The layout's time, in microseconds; None when not measured.
     pub layout_us: Option<u64>,
     /// The track's read counters' difference over the layout; None for a series track, which keeps none.
@@ -131,11 +131,11 @@ pub enum LineKind {
     Chunk,
     /// A chunk in another source (piece) than the one before.
     Piece,
-    /// A cell of an event row or a column of a series row.
+    /// A cell of an event lane or a column of a series lane.
     Cell,
 }
 
-/// A line across the row at `along`, with its label for the hover readout.
+/// A line across the lane at `along`, with its label for the hover readout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayLine {
     /// Where it is along the axis.
@@ -157,7 +157,7 @@ pub enum BandKind {
     Open,
 }
 
-/// A band along the axis from `along0` to `along1`, held to the row.
+/// A band along the axis from `along0` to `along1`, held to the lane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayBand {
     /// Where it starts along the axis.
@@ -170,26 +170,26 @@ pub struct OverlayBand {
     pub texts: Vec<String>,
 }
 
-/// A row's overlay laid out.
+/// A lane's overlay laid out.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct RowOverlay {
-    /// Lines across the row.
+pub struct LaneOverlay {
+    /// Lines across the lane.
     pub lines: Vec<OverlayLine>,
     /// Bands along it: levels first, then stretches, then the open items.
     pub bands: Vec<OverlayBand>,
-    /// The row's facts, a line each, for a readout beside the row.
+    /// The lane's facts, a line each, for a readout beside the lane.
     pub texts: Vec<String>,
     /// The bands under the lane, in the layout and memory styles.
     pub lane: LaneBands,
 }
 
-/// The row the overlay explains.
+/// The lane the overlay explains.
 #[derive(Debug, Clone, Copy)]
-pub enum RowFacts<'a> {
-    /// An event row.
-    Events(&'a EventRow),
-    /// A series row.
-    Series(&'a SeriesRow),
+pub enum LaneFacts<'a> {
+    /// An event lane.
+    Events(&'a EventLane),
+    /// A series lane.
+    Series(&'a SeriesLane),
 }
 
 /// What an overlay is laid out from.
@@ -202,17 +202,17 @@ pub struct OverlayInput<'a> {
     pub settings: OverlaySettings,
     /// The store's explain of the window.
     pub explain: &'a ChunksExplain,
-    /// The row laid out.
-    pub row: RowFacts<'a>,
+    /// The lane laid out.
+    pub lane: LaneFacts<'a>,
     /// The frame's cost.
-    pub cost: RowCost,
+    pub cost: LaneCost,
     /// A series track's tick of a sample, to place its summary blocks; None for an events track.
     pub sample_tick: Option<&'a dyn Fn(u64) -> Option<i64>>,
 }
 
-/// Lays out the overlay of `input.row`; empty when it is off or the track's clock is not the axis'.
-pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
-    let mut out = RowOverlay::default();
+/// Lays out the overlay of `input.lane`; empty when it is off or the track's clock is not the axis'.
+pub fn layout(input: &OverlayInput<'_>) -> LaneOverlay {
+    let mut out = LaneOverlay::default();
     let s = input.settings;
     let axis = input.axis;
     let Some(aff) = axis.anchor().same_clock(input.clock).filter(|_| s.on) else {
@@ -231,7 +231,7 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
     };
     let e = input.explain;
     if s.levels {
-        levels(&mut out, input.row, len);
+        levels(&mut out, input.lane, len);
     }
     if s.damage {
         stretches(&mut out, e, &along, len);
@@ -240,7 +240,7 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
         boundaries(&mut out, e, &along, len);
     }
     if s.timings {
-        out.texts.push(timings(input.cost, input.row));
+        out.texts.push(timings(input.cost, input.lane));
     }
     let style = s.style.known();
     if style != OverlayStyle::Facts {
@@ -253,10 +253,10 @@ pub fn layout(input: &OverlayInput<'_>) -> RowOverlay {
             pyramid: s.pyramid && style == OverlayStyle::Layout,
             memory: s.memory && style == OverlayStyle::Memory,
         };
-        let taken = match (input.row, input.cost.stamp) {
-            (RowFacts::Events(r), _) => Taken::Segments(&r.read),
-            (RowFacts::Series(r), Some(st)) => Taken::Stamp(st, r.answered),
-            (RowFacts::Series(_), None) => Taken::Unknown,
+        let taken = match (input.lane, input.cost.stamp) {
+            (LaneFacts::Events(r), _) => Taken::Segments(&r.read),
+            (LaneFacts::Series(r), Some(st)) => Taken::Stamp(st, r.answered),
+            (LaneFacts::Series(_), None) => Taken::Unknown,
         };
         let span = |x: i128| match input.sample_tick {
             Some(f) => f(u64::try_from(x.max(0)).unwrap_or(u64::MAX)).map(&along),
@@ -277,20 +277,20 @@ fn window_ticks(axis: &TimeAxis, clock: &Clock) -> Option<(i64, i64)> {
     ))
 }
 
-/// The overlay of event row `row` of `reads` over `axis`: the store's explain of the window, asked only when the
+/// The overlay of event lane `lane` of `reads` over `axis`: the store's explain of the window, asked only when the
 /// overlay is on.
 pub fn events(
     reads: &EventReads<'_>,
-    row: &EventRow,
+    lane: &EventLane,
     (axis, clock): (&TimeAxis, &Clock),
     settings: OverlaySettings,
-    cost: RowCost,
-) -> RowOverlay {
+    cost: LaneCost,
+) -> LaneOverlay {
     let Some(span) = window_ticks(axis, clock)
         .filter(|_| settings.on)
         .and_then(|(lo, hi)| TickSpan::new(Tick(lo), Tick(hi)))
     else {
-        return RowOverlay::default();
+        return LaneOverlay::default();
     };
     let explain = reads.explain(span, columns(axis));
     layout(&OverlayInput {
@@ -298,24 +298,24 @@ pub fn events(
         clock,
         settings,
         explain: &explain,
-        row: RowFacts::Events(row),
+        lane: LaneFacts::Events(lane),
         cost,
         sample_tick: None,
     })
 }
 
-/// The overlay of series row `row` of `track` in `chain` over `axis`: the store's explain of the samples the window
+/// The overlay of series lane `lane` of `track` in `chain` over `axis`: the store's explain of the samples the window
 /// reads, asked only when the overlay is on.
 pub fn series<P: PieceSources>(
     chain: &ChainReader<P>,
     track: &SeriesTrack,
-    row: &SeriesRow,
+    lane: &SeriesLane,
     (axis, clock): (&TimeAxis, &Clock),
     settings: OverlaySettings,
-    cost: RowCost,
-) -> Result<RowOverlay, StoreError> {
+    cost: LaneCost,
+) -> Result<LaneOverlay, StoreError> {
     let Some((lo, hi)) = window_ticks(axis, clock).filter(|_| settings.on) else {
-        return Ok(RowOverlay::default());
+        return Ok(LaneOverlay::default());
     };
     let explain = chain.series_reads(track.track())?.explain(track.samples_in(lo, hi), columns(axis));
     let sample_tick = |i: u64| track.tick_of(i);
@@ -325,7 +325,7 @@ pub fn series<P: PieceSources>(
         settings,
         explain: &explain,
         sample_tick: Some(&sample_tick),
-        row: RowFacts::Series(row),
+        lane: LaneFacts::Series(lane),
         cost,
     }))
 }
@@ -341,15 +341,15 @@ fn columns(axis: &TimeAxis) -> usize {
     n
 }
 
-/// Whether `a..b` meets the row `len` long.
+/// Whether `a..b` meets the lane `len` long.
 fn meets(a: f64, b: f64, len: f64) -> bool {
     b >= 0.0 && a <= len
 }
 
-/// The cell or column grid and the levels that answered it, and the row's line of levels.
-fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
-    match row {
-        RowFacts::Events(r) => {
+/// The cell or column grid and the levels that answered it, and the lane's line of levels.
+fn levels(out: &mut LaneOverlay, lane: LaneFacts<'_>, len: f64) {
+    match lane {
+        LaneFacts::Events(r) => {
             let shown: Vec<_> = r.cells.iter().filter(|c| meets(c.along0, c.along1, len)).collect();
             let dense = too_dense(shown.iter().map(|c| c.along0), len);
             for c in &shown {
@@ -377,7 +377,7 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
             }
             out.texts.push(line);
         }
-        RowFacts::Series(r) => {
+        LaneFacts::Series(r) => {
             let cols = r.envelopes.first().map(|e| e.columns.as_slice()).unwrap_or_default();
             let edges: Vec<f64> = cols.iter().zip(cols.iter().skip(1)).map(|(a, b)| f64::midpoint(a.along, b.along)).collect();
             let dense = too_dense(edges.iter().copied(), len);
@@ -411,15 +411,15 @@ fn levels(out: &mut RowOverlay, row: RowFacts<'_>, len: f64) {
     }
 }
 
-/// Whether lines at `at` come closer than [LINE_GAP_MIN_PX] on average over a row `len` long.
+/// Whether lines at `at` come closer than [LINE_GAP_MIN_PX] on average over a lane `len` long.
 fn too_dense(at: impl Iterator<Item = f64>, len: f64) -> bool {
     #[expect(clippy::cast_precision_loss, reason = "a count of lines against a drawn length")]
     let n = at.count() as f64;
     n > 1.0 && len / n < LINE_GAP_MIN_PX
 }
 
-/// The unread, lost and damaged stretches as bands, and the row's line of them.
-fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
+/// The unread, lost and damaged stretches as bands, and the lane's line of them.
+fn stretches(out: &mut LaneOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
     for st in &e.stretches {
         let (a, b) = (along(st.ticks.0), along(st.ticks.1));
         if !meets(a, b, len) {
@@ -465,8 +465,8 @@ fn stretches(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64
 }
 
 /// The chunk and piece lines with the chunks' labels, a line per chunk or per chunks merged in a column, the open
-/// items' band, and the row's line of chunks.
-fn boundaries(out: &mut RowOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
+/// items' band, and the lane's line of chunks.
+fn boundaries(out: &mut LaneOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f64, len: f64) {
     let shown: Vec<&ChunkGroup> = e.groups.iter().filter(|g| meets(along(g.ticks.0), along(g.ticks.1), len)).collect();
     let dense = too_dense(shown.iter().map(|g| along(g.ticks.0)), len);
     let mut prev_source = None;
@@ -555,7 +555,7 @@ fn chunk_texts(c: &ChunkFacts) -> Vec<String> {
 
 /// What the overlay says at `along`: the label of each band over it, then that of the chunk or piece line at or
 /// before it, each its longest text; empty off every band and before the first such line.
-pub fn hover(overlay: &RowOverlay, along: f64) -> Vec<String> {
+pub fn hover(overlay: &LaneOverlay, along: f64) -> Vec<String> {
     let bands = overlay.bands.iter().filter(|b| b.along0 <= along && along <= b.along1.max(b.along0 + 1.0));
     let chunk = overlay
         .lines
@@ -565,12 +565,12 @@ pub fn hover(overlay: &RowOverlay, along: f64) -> Vec<String> {
     bands.map(|b| &b.texts).chain(chunk.map(|l| &l.texts)).filter_map(|t| t.first().cloned()).collect()
 }
 
-/// The row's line of timings and reads.
-fn timings(cost: RowCost, row: RowFacts<'_>) -> String {
+/// The lane's line of timings and reads.
+fn timings(cost: LaneCost, lane: LaneFacts<'_>) -> String {
     let time = cost
         .layout_us
         .map_or_else(|| "layout untimed".to_owned(), |us| format!("layout {}.{:03} ms", us / 1000, us % 1000));
-    match (cost.reads, row) {
+    match (cost.reads, lane) {
         (Some(r), _) => format!(
             "{time} \u{b7} {} \u{b7} {} parses \u{b7} {} read \u{b7} {} pieces \u{b7} {} kept",
             if r.warm() { "warm" } else { "cold" },
@@ -579,12 +579,12 @@ fn timings(cost: RowCost, row: RowFacts<'_>) -> String {
             group_digits(r.pieces as u64),
             bytes(r.kept_bytes as u64)
         ),
-        (None, RowFacts::Series(s)) => format!(
+        (None, LaneFacts::Series(s)) => format!(
             "{time} \u{b7} {} nodes \u{b7} {} samples read",
             group_digits(s.nodes_read as u64),
             group_digits(s.samples_read as u64)
         ),
-        (None, RowFacts::Events(r)) => format!("{time} \u{b7} {} segments", group_digits(r.segments_read as u64)),
+        (None, LaneFacts::Events(r)) => format!("{time} \u{b7} {} segments", group_digits(r.segments_read as u64)),
     }
 }
 
@@ -634,7 +634,7 @@ mod tests {
             stretches: vec![one(0, 10, 1), one(20, 1000, 136)],
             ..ChunksExplain::default()
         };
-        let mut out = RowOverlay::default();
+        let mut out = LaneOverlay::default();
         stretches(&mut out, &e, &|t| t as f64, 2000.0);
         let texts: Vec<_> = out.bands.iter().filter_map(|b| b.texts.first().cloned()).collect();
         assert_eq!(texts, ["unread 10 items", "and 136 more unread stretches"]);

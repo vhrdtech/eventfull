@@ -5,9 +5,9 @@ use core::fmt;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
+use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
-use crate::rows::TrackInfo;
 use crate::state::{Selection, ViewState};
 use crate::window::WindowError;
 
@@ -134,19 +134,19 @@ commands! {
     PreviousItem => "nav.previous_item", "Previous item";
     /// Clears the selection.
     ClearSelection => "select.clear", "Clear selection";
-    /// Pins every row whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
-    PinRowsMatching(Text: String, "pattern") => "rows.pin_matching", "Pin rows matching";
-    /// Unpins every row.
-    UnpinAllRows => "rows.unpin_all", "Unpin all rows";
-    /// Hides a track's row.
-    HideRow(Track: TrackId, "track") => "rows.hide", "Hide row";
-    /// Shows a hidden track's row again.
-    ShowRow(Track: TrackId, "track") => "rows.show", "Show row";
+    /// Pins every lane whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
+    PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching";
+    /// Unpins every lane.
+    UnpinAllLanes => "lanes.unpin_all", "Unpin all lanes";
+    /// Hides a track's lane.
+    HideLane(Track: TrackId, "track") => "lanes.hide", "Hide lane";
+    /// Shows a hidden track's lane again.
+    ShowLane(Track: TrackId, "track") => "lanes.show", "Show lane";
     /// Folds a group.
-    Fold(Group: GroupKeyOwned, "group") => "rows.fold", "Fold group";
+    Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group";
     /// Unfolds a group.
-    Unfold(Group: GroupKeyOwned, "group") => "rows.unfold", "Unfold group";
-    /// Draws the debug overlay over the rows, or stops (TL-68): its parts as the layout keeps them.
+    Unfold(Group: GroupKeyOwned, "group") => "lanes.unfold", "Unfold group";
+    /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
     DebugOverlay(Bool: bool, "on") => "view.debug_overlay", "Debug overlay";
     /// Sets the debug overlay's style (TL-76): facts, layout or memory; its parts as the layout keeps them.
     DebugOverlayStyle(OverlayStyle: OverlayStyle, "style") => "view.debug_overlay_style", "Debug overlay style";
@@ -189,7 +189,7 @@ pub enum CommandError {
     NoSelection,
     /// No item that way.
     NoItem,
-    /// An empty pattern, which every row would match.
+    /// An empty pattern, which every lane would match.
     EmptyPattern,
     /// The view refused the window the command asked for.
     Window(WindowError),
@@ -203,7 +203,7 @@ impl fmt::Display for CommandError {
             Self::NoExtent => write!(f, "no data to fit"),
             Self::NoSelection => write!(f, "nothing selected"),
             Self::NoItem => write!(f, "no item that way"),
-            Self::EmptyPattern => write!(f, "an empty pattern matches every row"),
+            Self::EmptyPattern => write!(f, "an empty pattern matches every lane"),
             Self::Window(e) => write!(f, "{e}"),
         }
     }
@@ -251,17 +251,17 @@ pub fn apply(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env:
             view.focus(item, span)?;
         }
         Command::ClearSelection => view.select(Selection::default()),
-        Command::PinRowsMatching(pattern) => {
+        Command::PinLanesMatching(pattern) => {
             if pattern.is_empty() {
                 return Err(CommandError::EmptyPattern);
             }
             for t in env.tracks().iter().filter(|t| t.path.join(".").contains(pattern.as_str())) {
-                layout.row_mut(t.id).pinned = true;
+                layout.lane_mut(t.id).pinned = true;
             }
         }
-        Command::UnpinAllRows => layout.rows.iter_mut().for_each(|r| r.pinned = false),
-        Command::HideRow(t) => layout.row_mut(*t).hidden = true,
-        Command::ShowRow(t) => layout.row_mut(*t).hidden = false,
+        Command::UnpinAllLanes => layout.lanes.iter_mut().for_each(|l| l.pinned = false),
+        Command::HideLane(t) => layout.lane_mut(*t).hidden = true,
+        Command::ShowLane(t) => layout.lane_mut(*t).hidden = false,
         Command::DebugOverlay(on) => layout.overlay.on = *on,
         Command::DebugOverlayStyle(s) => layout.overlay.style = *s,
         Command::Fold(g) => {

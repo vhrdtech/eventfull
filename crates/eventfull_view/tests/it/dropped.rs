@@ -4,13 +4,13 @@
 
 use eventfull_samples::series::LiveSeries;
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound};
-use eventfull_view::events::{self, CountScale, EventRowInput, FlagTable, GroupGlyph};
-use eventfull_view::series::{self, Channels, SeriesRowInput, SeriesTrack};
+use eventfull_view::events::{self, CountScale, EventLaneInput, FlagTable, GroupGlyph};
+use eventfull_view::series::{self, Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
 
-const ROW_PX: f64 = 40.0;
+const LANE_PX: f64 = 40.0;
 const LEN_PX: f64 = 1000.0;
 /// Seconds written: past the smallest bound several times.
 const SECONDS: u64 = 600;
@@ -26,17 +26,17 @@ fn dropped_run() -> LiveSeries {
     live
 }
 
-fn event_row(live: &LiveSeries, axis: &TimeAxis) -> events::EventRow {
+fn event_lane(live: &LiveSeries, axis: &TimeAxis) -> events::EventLane {
     let r = live.memory_reader().expect("in memory").expect("a reader");
     let reads = r.event_reads(live.events()).expect("reads");
     let width = |s: &str| s.len() as f64 * 7.0;
     let look = |_: u64, _: u32| Vec::new();
     let flags = FlagTable::default();
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
         orientation: Orientation::Horizontal,
-        across_px: ROW_PX,
+        across_px: LANE_PX,
         flags: &flags,
         glyph: GroupGlyph::default(),
         scale: CountScale::default(),
@@ -46,24 +46,24 @@ fn event_row(live: &LiveSeries, axis: &TimeAxis) -> events::EventRow {
         look: &look,
         explain: false,
     };
-    events::layout(&reads, &input).expect("a row")
+    events::layout(&reads, &input).expect("a lane")
 }
 
-fn series_row(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesRow {
+fn series_lane(live: &LiveSeries, axis: &TimeAxis) -> series::SeriesLane {
     let r = live.memory_reader().expect("in memory").expect("a reader");
     let t = *live.series().first().expect("a series");
     let track = SeriesTrack::open(&r, t).expect("a track");
-    let input = SeriesRowInput {
+    let input = SeriesLaneInput {
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
         orientation: Orientation::Horizontal,
-        across_px: ROW_PX,
+        across_px: LANE_PX,
         channels: Channels::Overlay,
         unit: "",
         value: &Default::default(),
         cursor: None,
     };
-    series::layout(&r, &track, &input).expect("a row")
+    series::layout(&r, &track, &input).expect("a lane")
 }
 
 /// Over the whole run, both lanes mark the stretch up to the start of the last item dropped, with every item
@@ -76,8 +76,8 @@ fn lanes_mark_what_the_bound_dropped() {
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]
     let a = axis(&clock, 0.0, SECONDS as f64, LEN_PX);
     for (what, track, mark) in [
-        ("events", live.events(), event_row(&live, &a).dropped),
-        ("series", *live.series().first().expect("a series"), series_row(&live, &a).dropped),
+        ("events", live.events(), event_lane(&live, &a).dropped),
+        ("series", *live.series().first().expect("a series"), series_lane(&live, &a).dropped),
     ] {
         let d = r.dropped(track).expect("dropped");
         let mark = mark.unwrap_or_else(|| panic!("{what}: a dropped mark"));
@@ -90,7 +90,7 @@ fn lanes_mark_what_the_bound_dropped() {
         let held = d.first_tick_held.expect("items held");
         assert!(d.last_tick_dropped < held, "{what}: the last dropped starts before the first held");
     }
-    let ev = event_row(&live, &a);
+    let ev = event_lane(&live, &a);
     let first_mark = ev.marks.iter().map(|m| m.reach.0).fold(f64::INFINITY, f64::min);
     let end = ev.dropped.expect("dropped").along.1;
     assert!(first_mark >= end - 1.0, "no item drawn in the dropped stretch: {first_mark} before {end}");
@@ -114,14 +114,14 @@ fn a_quiet_track_wholly_dropped_marks_only_what_it_dropped() {
     let clock = eventfull_samples::ns_clock().expect("the clock");
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]
     let whole = axis(&clock, 0.0, SECONDS as f64, LEN_PX);
-    let mark = event_row(&live, &whole).dropped.expect("a dropped mark");
+    let mark = event_lane(&live, &whole).dropped.expect("a dropped mark");
     #[expect(clippy::cast_precision_loss, reason = "ticks of a few hundred seconds")]
     let at = d.last_tick_dropped as f64 / 1e9 / SECONDS as f64 * LEN_PX;
     assert!((mark.along.1 - at).abs() < 1.0, "to the last item dropped: {} against {at}", mark.along.1);
     assert!(mark.along.1 < LEN_PX / 10.0, "not across the time held: {mark:?}");
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]
     let late = axis(&clock, SECONDS as f64 - 10.0, 10.0, LEN_PX);
-    assert_eq!(event_row(&live, &late).dropped, None, "the last 10 s hold nothing dropped");
+    assert_eq!(event_lane(&live, &late).dropped, None, "the last 10 s hold nothing dropped");
 }
 
 /// A window after the first item held marks nothing.
@@ -131,6 +131,6 @@ fn a_window_of_items_held_marks_nothing() {
     let clock = eventfull_samples::ns_clock().expect("the clock");
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]
     let a = axis(&clock, SECONDS as f64 - 10.0, 10.0, LEN_PX);
-    assert_eq!(event_row(&live, &a).dropped, None);
-    assert_eq!(series_row(&live, &a).dropped, None);
+    assert_eq!(event_lane(&live, &a).dropped, None);
+    assert_eq!(series_lane(&live, &a).dropped, None);
 }

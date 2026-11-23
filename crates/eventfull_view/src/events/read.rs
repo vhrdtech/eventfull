@@ -1,4 +1,4 @@
-//! The row's one read: the store's segments of the window at a point's ticks, within the row's budget; and the
+//! The lane's one read: the store's segments of the window at a point's ticks, within the lane's budget; and the
 //! histograms built from them.
 
 use eventfull_store::{EventReads, Segment, StoreError};
@@ -9,7 +9,7 @@ use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape,
 
 /// The segments of `range` at `window`, at most `budget` of them, in order; and the first segment the budget left
 /// out.
-pub(super) fn row(
+pub(super) fn lane(
     reads: &EventReads<'_>,
     range: TickSpan,
     window: u64,
@@ -26,7 +26,7 @@ pub(super) fn row(
     Ok((out, None))
 }
 
-/// The errors among items `from` on that start by tick `hi`, the part of the window past the row's bound: the items
+/// The errors among items `from` on that start by tick `hi`, the part of the window past the lane's bound: the items
 /// in blocks of 2^k ordinals, aligned so a pan keeps them, at most [ERROR_COLUMNS_MAX] and one, each summarised
 /// by [EventReads::node] from the stored tree; a block whose flags hold an error is a group of it, its count of
 /// errors unknown.
@@ -56,9 +56,9 @@ pub(super) fn errors_past(reads: &EventReads<'_>, from: u64, hi: i64, masks: Fla
 
 /// Fills the bars of each histogram group of `marks` from the segments it merged, `normal[i]` for `marks[i]`: a bar
 /// per [BIN_PX] of time on a grid of ticks from tick 0 (`tpp` ticks a point), each segment's count in the bar its
-/// start falls in, on the row's fixed log scale ([level](super::level)). A bar depends on its own items and the
+/// start falls in, on the lane's fixed log scale ([level](super::level)). A bar depends on its own items and the
 /// scale only, so a pan never changes it. The segments are a point wide at most, so the bars need no read of their
-/// own. `along` lays a tick out along the axis, past the row's edges too.
+/// own. `along` lays a tick out along the axis, past the lane's edges too.
 pub(super) fn histograms(
     marks: &mut [Mark],
     normal: &[Merged],

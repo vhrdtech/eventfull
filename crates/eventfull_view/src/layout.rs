@@ -1,4 +1,4 @@
-//! The saved layout (API-2): rows by track identity, groups, the reference clock and the zoom, as wire_weaver types.
+//! The saved layout (API-2): lanes by track identity, groups, the reference clock and the zoom, as wire_weaver types.
 
 use shrink_wrap::prelude::*;
 
@@ -13,7 +13,7 @@ use crate::series::{Channels, RangeRule, ValueScale};
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
 
-/// One view's layout: what rows show in which order, how they group, and where the view looks.
+/// One view's layout: what lanes show in which order, how they group, and where the view looks.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Layout<'i> {
     /// The name a person picks it by among [Layouts].
@@ -22,8 +22,8 @@ pub struct Layout<'i> {
     pub reference: Option<ClockKey>,
     /// The visible window on the reference clock, as the view held it; none leaves the view where it is.
     pub window: Option<SavedWindow>,
-    /// Rows a person has placed or changed, in display order; tracks not listed follow in identity order.
-    pub rows: RefVec<'i, RowDef>,
+    /// Lanes a person has placed or changed, in display order; tracks not listed follow in identity order.
+    pub lanes: RefVec<'i, LaneDef>,
     /// Groups a person made, in order; a track sits in the first that names it.
     pub groups: RefVec<'i, GroupDef<'i>>,
     /// Groups shown folded, user groups and default ones alike.
@@ -32,7 +32,7 @@ pub struct Layout<'i> {
     pub depth_max: u8,
     /// The time ruler's style (S2).
     pub ruler_style: RulerStyle,
-    /// The debug overlay over the rows, off by default (TL-68).
+    /// The debug overlay over the lanes, off by default (TL-68).
     pub overlay: OverlaySettings,
 }
 
@@ -59,26 +59,26 @@ impl SavedWindow {
     }
 }
 
-/// One row's settings, by the identity of its track.
+/// One lane's settings, by the identity of its track.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
-pub struct RowDef {
-    /// The track the row shows.
+pub struct LaneDef {
+    /// The track the lane shows.
     pub track: TrackId,
     /// Size across the time axis in points; none is the widget's default.
     pub across_px: Option<u16>,
-    /// Left out of the rows and listed among the hidden.
+    /// Left out of the lanes and listed among the hidden.
     pub hidden: bool,
     /// Kept at the start of its lane group, out of any group.
     pub pinned: bool,
-    /// A series row's channels: overlaid or a lane each (S5).
+    /// A series lane's channels: overlaid or a lane each (S5).
     pub channels: Channels,
-    /// An event row's groups: histogram, block or hatched (OQ1).
+    /// An event lane's groups: histogram, block or hatched (OQ1).
     pub glyph: GroupGlyph,
     /// How a growing series track's value range follows its samples.
     pub range: RangeRule,
-    /// The count an event row's group draws at full height (S31).
+    /// The count an event lane's group draws at full height (S31).
     pub scale: CountScale,
-    /// How a series row spaces its values: linear or log (TL-45).
+    /// How a series lane spaces its values: linear or log (TL-45).
     pub values: ValueScale,
 }
 
@@ -115,8 +115,8 @@ pub struct Layouts<'i> {
     pub layouts: RefVec<'i, Layout<'i>>,
 }
 
-impl RowDef {
-    /// A row with no settings changed.
+impl LaneDef {
+    /// A lane with no settings changed.
     pub fn new(track: TrackId) -> Self {
         Self {
             track,
@@ -139,7 +139,7 @@ impl LayoutOwned {
             name: name.into(),
             reference: None,
             window: None,
-            rows: Vec::new(),
+            lanes: Vec::new(),
             groups: Vec::new(),
             collapsed: Vec::new(),
             depth_max: DEPTH_DEFAULT,
@@ -148,24 +148,24 @@ impl LayoutOwned {
         }
     }
 
-    /// The settings of `track`'s row, if any were saved.
-    pub fn row(&self, track: TrackId) -> Option<&RowDef> {
-        self.rows.iter().find(|r| r.track == track)
+    /// The settings of `track`'s lane, if any were saved.
+    pub fn lane(&self, track: TrackId) -> Option<&LaneDef> {
+        self.lanes.iter().find(|l| l.track == track)
     }
 
-    /// The settings of `track`'s row, added at the end of the order when missing.
+    /// The settings of `track`'s lane, added at the end of the order when missing.
     ///
     /// # Panics
     ///
     /// Only on a broken invariant of this crate: the index was found or just pushed.
-    pub fn row_mut(&mut self, track: TrackId) -> &mut RowDef {
-        let i = if let Some(i) = self.rows.iter().position(|r| r.track == track) {
+    pub fn lane_mut(&mut self, track: TrackId) -> &mut LaneDef {
+        let i = if let Some(i) = self.lanes.iter().position(|l| l.track == track) {
             i
         } else {
-            self.rows.push(RowDef::new(track));
-            self.rows.len() - 1
+            self.lanes.push(LaneDef::new(track));
+            self.lanes.len() - 1
         };
-        self.rows.get_mut(i).expect("the index was found or just pushed")
+        self.lanes.get_mut(i).expect("the index was found or just pushed")
     }
 
     /// Whether `key` is folded.

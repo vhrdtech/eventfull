@@ -1,4 +1,4 @@
-//! How a series track's value axes follow its data while it grows (a live track): a setting per row. Either rule
+//! How a series track's value axes follow its data while it grows (a live track): a setting per lane. Either rule
 //! hangs only on the samples the track holds, never on the window, so panning and zooming never change an axis.
 
 use std::ops::Range;
@@ -7,12 +7,12 @@ use eventfull_store::{ChainReader, PieceSources, StoreError};
 use shrink_wrap::prelude::*;
 use ww_tape::SeriesStretch;
 
-use super::{SeriesRowError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
+use super::{SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
 
-/// How a growing track's value axes follow samples past them, saved per row ([crate::RowDef]).
+/// How a growing track's value axes follow samples past them, saved per lane ([crate::LaneDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum RangeRule {
-    /// The range widens to take them, never narrows, and the row marks the sample where it widened.
+    /// The range widens to take them, never narrows, and the lane marks the sample where it widened.
     #[default]
     Widen,
     /// The range stays as first found; samples past it are marked at the lane's edge.
@@ -34,7 +34,7 @@ pub struct Widening {
 impl SeriesTrack {
     /// Takes the samples written since the track was opened or last refreshed: its stretches and levels anew, and
     /// their extent; past an axis, [RangeRule] says what follows. Returns whether an axis widened.
-    pub fn refresh<P: PieceSources>(&mut self, chain: &ChainReader<P>) -> Result<bool, SeriesRowError> {
+    pub fn refresh<P: PieceSources>(&mut self, chain: &ChainReader<P>) -> Result<bool, SeriesLaneError> {
         let (timeline, _) = chain.series_timeline(self.track)?;
         let mut levels = chain.series_levels(self.track)?;
         levels.sort_unstable();

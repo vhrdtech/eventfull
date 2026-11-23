@@ -1,4 +1,4 @@
-//! A series row's reads: the window as sample ranges per stretch, summary nodes and raw samples folded into
+//! A series lane's reads: the window as sample ranges per stretch, summary nodes and raw samples folded into
 //! columns a point wide, raw samples as points.
 
 use std::num::NonZeroU64;
@@ -149,7 +149,7 @@ fn off_of(x: f64) -> Off {
     }
 }
 
-/// A run of one channel's samples of one kind left out of its columns or line, along the row.
+/// A run of one channel's samples of one kind left out of its columns or line, along the lane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct OffRun {
     pub off: Off,
@@ -207,7 +207,7 @@ impl Grid {
 }
 
 /// Folds values into the columns of a [Grid], one run of columns per channel; a column left empty ends a run. A
-/// column is drawn at the middle of its samples along, and only within the row. Samples past the lane's range are
+/// column is drawn at the middle of its samples along, and only within the lane. Samples past the lane's range are
 /// marked too: counted where read one by one.
 pub(super) struct Columns<'a> {
     grid: Grid,
@@ -225,7 +225,7 @@ pub(super) struct Columns<'a> {
 }
 
 impl<'a> Columns<'a> {
-    /// Columns of `grid` for `channels` channels in a row `len_px` long; `along` places a sample.
+    /// Columns of `grid` for `channels` channels in a lane `len_px` long; `along` places a sample.
     pub fn new(grid: Grid, len_px: f64, channels: usize, along: &'a dyn Fn(u64) -> Option<f64>, range: (f64, f64)) -> Self {
         Columns {
             grid,
@@ -375,7 +375,7 @@ pub(super) fn samples<P: PieceSources>(
 /// Raw sample runs as points per channel, `scale` making a count a value, `along` placing a sample by its index; a
 /// run that does not follow the one before starts a new trace. A sample that is not a finite number breaks its
 /// channel's trace and is marked instead; one past `range` is marked too. Marks are made only for samples within a
-/// row `len_px` long.
+/// lane `len_px` long.
 pub(super) fn points(
     runs: &[(u64, Vec<f64>)],
     channels: usize,

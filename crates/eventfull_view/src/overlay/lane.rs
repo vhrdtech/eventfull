@@ -326,10 +326,10 @@ pub fn nice_scale(n: u64) -> u64 {
     }
 }
 
-/// What a read of this frame took, for the pyramid band: from an events lane's segments ([EventRow::read]) or a
+/// What a read of this frame took, for the pyramid band: from an events lane's segments ([EventLane::read]) or a
 /// series lane's read stamp.
 ///
-/// [EventRow::read]: crate::events::EventRow::read
+/// [EventLane::read]: crate::events::EventLane::read
 #[derive(Debug, Clone, Copy)]
 pub enum Taken<'a> {
     /// The segments an events lane read, each with the level that answered it.

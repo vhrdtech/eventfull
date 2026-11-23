@@ -1,4 +1,4 @@
-//! The event row's layout (E3, frame 2): merge rule, errors' pass, diamonds, group glyphs, label fitting and the
+//! The event lane's layout (E3, frame 2): merge rule, errors' pass, diamonds, group glyphs, label fitting and the
 //! cost bound, over runs written to the real store.
 
 use eventfull_time::push_fmt;
@@ -8,7 +8,7 @@ use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NA
 use eventfull_samples::{EventsRun, Item};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
 use eventfull_view::events::{
-    self, CategoryBits, Checked, CountScale, EDGE_PAD_PX, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
+    self, CategoryBits, Checked, CountScale, EDGE_PAD_PX, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
     LabelKind, Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -21,8 +21,8 @@ fn width(text: &str) -> f64 {
 
 /// A label line's height, points.
 const LINE_PX: f64 = 14.0;
-/// Frame 2's row, points thick.
-const ROW_PX: f64 = 40.0;
+/// Frame 2's lane, points thick.
+const LANE_PX: f64 = 40.0;
 /// Frame 2's panel, points long.
 const PANEL_PX: f64 = 1320.0;
 
@@ -44,15 +44,15 @@ pub(crate) fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
     TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
 }
 
-/// The row of `run` over `axis`.
-fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, flags: &FlagTable) -> EventRow {
+/// The lane of `run` over `axis`.
+fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, flags: &FlagTable) -> EventLane {
     let reads = run.reads().expect("reads");
     // CAN frames by their payload; items without one by their ordinal
     let look = |ordinal: u64, _flags: u32| {
         let p = reads.payload(ordinal).ok().flatten().unwrap_or_default();
         if p.is_empty() {
             return vec![
-                format!("item {ordinal} of the row"),
+                format!("item {ordinal} of the lane"),
                 format!("item {ordinal}"),
                 format!("{ordinal}"),
             ];
@@ -60,7 +60,7 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
         let n = name(&p);
         n.labels
     };
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis,
         clock: run.clock(),
         orientation: o,
@@ -74,7 +74,7 @@ fn row(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: Gro
         look: &look,
         explain: false,
     };
-    events::layout(&reads, &input).expect("a row")
+    events::layout(&reads, &input).expect("a lane")
 }
 
 /// Seconds of the CRC error in frame 2's run.
@@ -89,8 +89,8 @@ fn crc_s() -> f64 {
     s.expect("an error").start() as f64 / 1e9
 }
 
-/// What a row shows, for a failing assert.
-fn show(r: &EventRow) -> String {
+/// What a lane shows, for a failing assert.
+fn show(r: &EventLane) -> String {
     let mut out = String::new();
     for m in &r.marks {
         let g = match &m.glyph {
@@ -106,7 +106,7 @@ fn show(r: &EventRow) -> String {
     out
 }
 
-fn texts(r: &EventRow, severity: Severity) -> Vec<&str> {
+fn texts(r: &EventLane, severity: Severity) -> Vec<&str> {
     r.labels.iter().filter(|l| l.severity == severity).map(|l| l.text.as_str()).collect()
 }
 
@@ -168,7 +168,7 @@ fn group_label_texts() {
 fn frame2_zoom1_whole_run() {
     let run = frame2();
     let a = axis(run.clock(), 0.0, 120.0, PANEL_PX);
-    let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &can());
+    let r = layout_lane(run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &can());
     let (normal, errors) = r.marks.split_at(r.errors_from);
     let groups: Vec<_> = normal.iter().filter(|m| matches!(m.glyph, Glyph::Group(_))).collect();
     // the two busy stretches, each cut into the aligned blocks of the cell grid ([events::CELL_PX] wide at most)
@@ -217,7 +217,7 @@ fn frame2_zooms_around_the_error() {
     ];
     for (from, span, want) in zooms {
         let a = axis(run.clock(), te + from, span, PANEL_PX);
-        let r = row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &can());
+        let r = layout_lane(run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &can());
         let all: Vec<&str> = r.labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(all, want, "{span} s:\n{}", show(&r));
         assert_eq!(r.marks.len() - r.errors_from, 1, "{span} s: the error alone in its pass");
@@ -239,14 +239,14 @@ fn run_of(per_second: Magnitude, items: &[(i64, i64, u32)]) -> EventsRun {
     eventfull_samples::events_run(c, "t", items).expect("a run")
 }
 
-/// The row of `items` on a 1 kHz clock over 1000 s and 1000 points: a point a second, a tick a millisecond.
-fn khz_row(items: &[(i64, i64, u32)], glyph: GroupGlyph) -> EventRow {
+/// The lane of `items` on a 1 kHz clock over 1000 s and 1000 points: a point a second, a tick a millisecond.
+fn khz_lane(items: &[(i64, i64, u32)], glyph: GroupGlyph) -> EventLane {
     let run = run_of(Magnitude::ratio(KHZ, 1), items);
     let a = axis(run.clock(), 0.0, 1000.0, 1000.0);
-    row(&run, &a, Orientation::Horizontal, ROW_PX, glyph, &plain())
+    layout_lane(&run, &a, Orientation::Horizontal, LANE_PX, glyph, &plain())
 }
 
-/// Points as ticks of [khz_row].
+/// Points as ticks of [khz_lane].
 fn px(p: f64) -> i64 {
     (p * 1e3).round() as i64
 }
@@ -254,7 +254,7 @@ fn px(p: f64) -> i64 {
 /// Neighbours merge under a 3 px gap when one is under 4 px wide; two wide spans never do.
 #[test]
 fn the_merge_rule() {
-    let r = khz_row(
+    let r = khz_lane(
         &[
             (px(100.0), px(100.0), 0),
             (px(102.9), px(102.9), 0),
@@ -288,7 +288,7 @@ fn the_merge_rule() {
 /// a diamond of its own size on top, and errors merge only with errors, as "2 errors · fault".
 #[test]
 fn errors_never_merge_into_normal_items() {
-    let r = khz_row(
+    let r = khz_lane(
         &[
             (px(100.0), px(100.0), 0),
             (px(101.0), px(101.0), 1),
@@ -304,7 +304,7 @@ fn errors_never_merge_into_normal_items() {
     assert_eq!(errors.len(), 2, "{}", show(&r));
     assert_eq!(errors.first().map(|m| &m.glyph), Some(&Glyph::Instant { half_px: events::INSTANT_ERROR_HALF_PX }));
     assert!(errors.iter().all(|m| m.severity == Severity::Error && m.flags & 1 != 0));
-    assert_eq!(texts(&r, Severity::Error), ["item 1 of the row", "2 errors \u{b7} fault"], "{}", show(&r));
+    assert_eq!(texts(&r, Severity::Error), ["item 1 of the lane", "2 errors \u{b7} fault"], "{}", show(&r));
 }
 
 /// A lone instant keeps its diamond at any zoom (TL-44), its label beside it.
@@ -313,12 +313,12 @@ fn a_lone_instant_never_disappears() {
     let run = run_of(Magnitude::pow10(9), &[(500_000_000_000, 500_000_000_000, 0)]);
     for span_s in [1e-6, 1.0, 1e3, 3e7] {
         let a = axis(run.clock(), 500.0 - span_s / 2.0, span_s, 800.0);
-        let r = row(&run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &plain());
+        let r = layout_lane(&run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &plain());
         assert_eq!(r.marks.len(), 1, "{span_s} s");
         let m = r.marks.first().expect("a mark");
         assert_eq!(m.glyph, Glyph::Instant { half_px: events::INSTANT_HALF_PX });
         assert!((m.along0 + m.along1 - 800.0).abs() < 1e-3, "{span_s} s: centred, {m:?}");
-        assert_eq!(texts(&r, Severity::Normal), ["item 0 of the row"]);
+        assert_eq!(texts(&r, Severity::Normal), ["item 0 of the lane"]);
     }
 }
 
@@ -327,7 +327,7 @@ fn a_lone_instant_never_disappears() {
 #[test]
 fn an_error_in_a_dense_pixel_is_marked_on_it() {
     let items: Vec<(i64, i64, u32)> = (0..100_000).map(|i| (px(500.0) + i / 200, px(500.0) + i / 200, u32::from(i == 61_234))).collect();
-    let r = khz_row(&items, GroupGlyph::Histogram);
+    let r = khz_lane(&items, GroupGlyph::Histogram);
     let (normal, errors) = r.marks.split_at(r.errors_from);
     let inexact = |m: &Mark| matches!(&m.glyph, Glyph::Group(g) if !g.exact);
     assert_eq!(errors.len(), 1, "{}", show(&r));
@@ -350,7 +350,7 @@ fn group_glyph_settings() {
         (GroupGlyph::Block, GroupShape::Block),
         (GroupGlyph::Hatched, GroupShape::Hatched),
     ] {
-        let r = khz_row(&items, glyph);
+        let r = khz_lane(&items, glyph);
         let groups: Vec<_> = r
             .marks
             .iter()
@@ -372,11 +372,11 @@ fn group_glyph_settings() {
 }
 
 /// 10 000 items each 0.66 points long over 260 points keep their histogram: its read groups items by the bar's
-/// 2 points, where a quarter-point read would leave every item alone and run out of the row's budget.
+/// 2 points, where a quarter-point read would leave every item alone and run out of the lane's budget.
 #[test]
 fn a_dense_group_of_short_spans_keeps_its_histogram() {
     let items: Vec<(i64, i64, u32)> = (0..10_000).map(|i| (px(500.0) + i * i / 3846, px(500.0) + i * i / 3846 + 660, 0)).collect();
-    let r = khz_row(&items, GroupGlyph::Histogram);
+    let r = khz_lane(&items, GroupGlyph::Histogram);
     let g = r
         .marks
         .iter()
@@ -387,17 +387,17 @@ fn a_dense_group_of_short_spans_keeps_its_histogram() {
     assert!(hi > lo, "denser at its start: {:?}", g.bins);
 }
 
-/// A row reads at most SEGMENTS_PER_PX_MAX segments per point however dense its track: 200 000 overlapping spans,
-/// each too long to group, stop the row with a mark where; 1 M instants read whole within the bound.
+/// A lane reads at most SEGMENTS_PER_PX_MAX segments per point however dense its track: 200 000 overlapping spans,
+/// each too long to group, stop the lane with a mark where; 1 M instants read whole within the bound.
 #[test]
 fn the_cost_follows_the_pixels() {
     let spans: Vec<(i64, i64, u32)> = (0..200_000).map(|i| (i * 5, i * 5 + px(20.0), 0)).collect();
-    let r = khz_row(&spans, GroupGlyph::Histogram);
+    let r = khz_lane(&spans, GroupGlyph::Histogram);
     let bound = 8000 + 2 * events::EDGE_SEGMENTS_MAX;
     assert!(r.segments_read <= bound, "{}", r.segments_read);
     assert!(r.truncated_at.is_some_and(|a| a < 1000.0), "{:?}", r.truncated_at);
     let dense: Vec<(i64, i64, u32)> = (0..1_000_000).map(|i| (i, i, u32::from(i % 50_000 == 7) * 2)).collect();
-    let r = khz_row(&dense, GroupGlyph::Histogram);
+    let r = khz_lane(&dense, GroupGlyph::Histogram);
     assert!(r.segments_read <= bound, "{}", r.segments_read);
     assert_eq!(r.truncated_at, None);
     assert_eq!(r.marks.iter().map(|m| m.count).sum::<u64>(), 1_000_000);
@@ -405,7 +405,7 @@ fn the_cost_follows_the_pixels() {
 
 /// Every item of `reads` starting in ticks `window` (both ends in) is in a glyph of `r` and none is counted twice: the normal
 /// glyphs' ordinals never overlap, and the counts add up to at most the items the glyphs hold.
-fn counted_once(r: &EventRow, reads: &eventfull_store::EventReads<'_>, window: std::ops::Range<i64>, at: &str) {
+fn counted_once(r: &EventLane, reads: &eventfull_store::EventReads<'_>, window: std::ops::Range<i64>, at: &str) {
     let normal = r.marks.get(..r.errors_from).unwrap_or_default();
     for w in normal.windows(2) {
         if let [p, q] = w {
@@ -423,7 +423,7 @@ fn counted_once(r: &EventRow, reads: &eventfull_store::EventReads<'_>, window: s
         union += o.end.saturating_sub(from);
         reach = reach.max(o.end);
     }
-    // an error alone in the part of a group past the edge is not drawn, its mark outside the row
+    // an error alone in the part of a group past the edge is not drawn, its mark outside the lane
     let counted: u64 = r.marks.iter().map(|m| m.count).sum();
     assert!(counted <= union, "{at}: no item counted twice: {counted} of {union}");
     let (o_lo, o_hi) = (
@@ -436,10 +436,10 @@ fn counted_once(r: &EventRow, reads: &eventfull_store::EventReads<'_>, window: s
     }
 }
 
-/// Over random windows on four clocks, both orientations and several row sizes: every item counted once, errors
+/// Over random windows on four clocks, both orientations and several lane sizes: every item counted once, errors
 /// only in their pass, labels clear of the edges and of each other, fitted across, the read within its bound.
 #[test]
-fn rows_hold_their_rules_over_random_windows() {
+fn lanes_hold_their_rules_over_random_windows() {
     let mut rng = eventfull_datagen::Rng::new(64);
     let seconds: Vec<(f64, f64, u32)> = {
         let w = eventfull_datagen::bursty(20_000, 3);
@@ -488,7 +488,7 @@ fn rows_hold_their_rules_over_random_windows() {
                 .copied()
                 .unwrap_or_default();
             let a = axis(run.clock(), start, span, len);
-            let r = row(&run, &a, o, across, glyph, &plain());
+            let r = layout_lane(&run, &a, o, across, glyph, &plain());
             let at = format!("{per_s} Hz, {start} s + {span} s over {len:.0} x {across:.0} {o:?}");
             let bound = (len * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * events::EDGE_SEGMENTS_MAX;
             assert!(r.segments_read <= bound, "{at}");
@@ -503,9 +503,9 @@ fn rows_hold_their_rules_over_random_windows() {
     }
 }
 
-/// Asserts the rules of row `r`'s marks and labels: errors in their own pass, labels held to the row and clear of
+/// Asserts the rules of lane `r`'s marks and labels: errors in their own pass, labels held to the lane and clear of
 /// each other.
-fn marks_and_labels_hold(r: &EventRow, len: f64, across: f64, at: &str) {
+fn marks_and_labels_hold(r: &EventLane, len: f64, across: f64, at: &str) {
     let (normal, errors) = r.marks.split_at(r.errors_from);
     assert!(normal.iter().all(|m| m.severity != Severity::Error), "{at}: errors are drawn in their own pass");
     assert!(errors.iter().all(|m| m.flags & 1 != 0), "{at}");
@@ -516,8 +516,8 @@ fn marks_and_labels_hold(r: &EventRow, len: f64, across: f64, at: &str) {
     }
     let mut boxes: Vec<_> = r.labels.iter().collect();
     for l in &boxes {
-        // along, a label is anchored to its glyph and cut by the row's ends as the glyph is
-        assert!(l.along0 >= 0.0 && l.along1 <= len && l.along0 < l.along1, "{at}: held to the row: {l:?}");
+        // along, a label is anchored to its glyph and cut by the lane's ends as the glyph is
+        assert!(l.along0 >= 0.0 && l.along1 <= len && l.along0 < l.along1, "{at}: held to the lane: {l:?}");
         assert!(l.reach.0 <= l.along0 && l.reach.1 >= l.along1, "{at}: {l:?}");
         assert!(l.across0 >= EDGE_PAD_PX && l.across1 <= across - EDGE_PAD_PX, "{at}: {l:?}");
     }
@@ -533,7 +533,7 @@ fn marks_and_labels_hold(r: &EventRow, len: f64, across: f64, at: &str) {
 /// What a mark shows, by its first tick: glyph, count and bars in thousandths.
 type Shown = (i64, String, u64, Vec<u64>);
 
-fn shown(r: &EventRow, len: f64, edge: f64) -> Vec<Shown> {
+fn shown(r: &EventLane, len: f64, edge: f64) -> Vec<Shown> {
     r.marks
         .iter()
         .filter(|m| m.along0 > edge && m.along1 < len - edge)
@@ -548,7 +548,7 @@ fn shown(r: &EventRow, len: f64, edge: f64) -> Vec<Shown> {
 }
 
 /// A pan at a fixed scale changes nothing a mark away from the edges shows: its glyph, count and bars are those of
-/// its own items, whatever else enters or leaves the row.
+/// its own items, whatever else enters or leaves the lane.
 #[test]
 fn a_pan_never_changes_a_mark_in_view() {
     let flags = can();
@@ -562,7 +562,11 @@ fn a_pan_never_changes_a_mark_in_view() {
         let mut prev: Option<Vec<Shown>> = None;
         for k in 0..120 {
             let a = axis(&c, base + f64::from(k) * px_s, span, PANEL_PX);
-            let cur = shown(&row(run, &a, Orientation::Horizontal, ROW_PX, GroupGlyph::Histogram, &flags), PANEL_PX, edge);
+            let cur = shown(
+                &layout_lane(run, &a, Orientation::Horizontal, LANE_PX, GroupGlyph::Histogram, &flags),
+                PANEL_PX,
+                edge,
+            );
             if let Some(p) = &prev {
                 for m in cur.iter().filter(|m| p.iter().any(|q| q.0 == m.0)) {
                     let was = p.iter().find(|q| q.0 == m.0);
@@ -588,11 +592,11 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             name(&reads.payload(ordinal).ok().flatten().unwrap_or_default()).labels
         };
         let a = axis(run.clock(), start_s, span_s, PANEL_PX);
-        let input = EventRowInput {
+        let input = EventLaneInput {
             axis: &a,
             clock: run.clock(),
             orientation: Orientation::Horizontal,
-            across_px: ROW_PX,
+            across_px: LANE_PX,
             flags: &flags,
             glyph: GroupGlyph::Histogram,
             scale: CountScale::default(),
@@ -602,7 +606,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             look: &look,
             explain: false,
         };
-        let r = events::layout(&reads, &input).expect("a row");
+        let r = events::layout(&reads, &input).expect("a lane");
         let items = r.labels.iter().filter(|l| l.kind == LabelKind::Item).count();
         (calls.get(), items)
     };
@@ -613,13 +617,13 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
     assert!(calls >= items && calls <= items + 2, "zoom 5: {calls} asks for {items} item labels");
 }
 
-/// Past the read bound the row keeps its errors: a coarse read of the rest marks each error there, its kinds named.
+/// Past the read bound the lane keeps its errors: a coarse read of the rest marks each error there, its kinds named.
 #[test]
 fn an_error_past_the_read_bound_is_marked() {
     let errors_at = [120_000, 160_000, 199_000];
     let spans: Vec<(i64, i64, u32)> = (0..200_000).map(|i| (i * 5, i * 5 + px(20.0), u32::from(errors_at.contains(&i)))).collect();
-    let r = khz_row(&spans, GroupGlyph::Histogram);
-    let cut = r.truncated_at.expect("the bound stops the row");
+    let r = khz_lane(&spans, GroupGlyph::Histogram);
+    let cut = r.truncated_at.expect("the bound stops the lane");
     let a = |i: i64| (i * 5) as f64 / 1000.0;
     let past: Vec<i64> = errors_at.into_iter().filter(|&i| a(i) > cut).collect();
     assert!(!past.is_empty(), "an error past the cut at {cut}");
@@ -636,11 +640,11 @@ fn an_error_past_the_read_bound_is_marked() {
     assert!(r.labels.iter().any(|l| l.severity == Severity::Error && l.text.contains("fault")), "{}", show(&r));
 }
 
-/// Every glyph is held to the row in the layout itself, a group's least width and an instant's diamond included,
+/// Every glyph is held to the lane in the layout itself, a group's least width and an instant's diamond included,
 /// while its reach is the whole glyph; over random pans and zooms of a busy bus of [BUSY_ITEMS] frames, from items
 /// alone to a few hundred items a point, each item starting in view is counted once in a whole group.
 #[test]
-fn every_glyph_is_held_to_the_row() {
+fn every_glyph_is_held_to_the_lane() {
     let run = busy();
     let reads = run.reads().expect("reads");
     let (t0, t1) = extent(run);
@@ -656,12 +660,12 @@ fn every_glyph_is_held_to_the_row() {
             Orientation::Vertical
         };
         let a = axis(run.clock(), start, span, len);
-        let r = row(run, &a, o, ROW_PX, GroupGlyph::Histogram, &flags);
+        let r = layout_lane(run, &a, o, LANE_PX, GroupGlyph::Histogram, &flags);
         let at = format!("{start} s + {span} s over {len:.0} {o:?}");
         for m in &r.marks {
-            assert!(m.along0 >= 0.0 && m.along1 <= len, "{at}: held to the row: {m:?}");
+            assert!(m.along0 >= 0.0 && m.along1 <= len, "{at}: held to the lane: {m:?}");
             assert!(m.reach.0 <= m.along0 && m.reach.1 >= m.along1, "{at}: the reach holds the glyph: {m:?}");
-            assert!(m.reach.1 >= 0.0 && m.reach.0 <= len, "{at}: in the row: {m:?}");
+            assert!(m.reach.1 >= 0.0 && m.reach.0 <= len, "{at}: in the lane: {m:?}");
         }
         let anchor = a.anchor();
         let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Ceil).expect("a tick");
@@ -675,7 +679,7 @@ fn every_glyph_is_held_to_the_row() {
 /// Frames of the busy bus [busy] writes.
 const BUSY_ITEMS: usize = 1_000_000;
 
-/// A busy CAN bus of [BUSY_ITEMS] frames, as the event-row bench writes it but without errors, whose labels would win
+/// A busy CAN bus of [BUSY_ITEMS] frames, as the event-lane bench writes it but without errors, whose labels would win
 /// the room of the counts.
 pub(crate) fn busy() -> &'static EventsRun {
     static RUN: OnceLock<EventsRun> = OnceLock::new();
@@ -713,15 +717,15 @@ fn shows(m: &Mark) -> Shows {
     (shape, m.count, m.flags, level, over, bins, px(m.reach.1 - m.reach.0), from)
 }
 
-/// What one pan by `d` points changed from row `p` to row `c` over a row `len` long, one line a change: a mark of the
+/// What one pan by `d` points changed from lane `p` to lane `c` over a lane `len` long, one line a change: a mark of the
 /// same ordinals and pass that shows otherwise or moved by other than `d`, a mark regrouping ordinals of the other
-/// row, a mark wholly inside both windows that only one row has, and a label wholly inside both windows whose text,
-/// place or kind changed or that only one row has. A read the pan made may check chunks: the label of a mark whose
+/// lane, a mark wholly inside both windows that only one lane has, and a label wholly inside both windows whose text,
+/// place or kind changed or that only one lane has. A read the pan made may check chunks: the label of a mark whose
 /// checked state changed may say so.
-fn pan_changes(p: &EventRow, c: &EventRow, d: f64, len: f64) -> Vec<String> {
+fn pan_changes(p: &EventLane, c: &EventLane, d: f64, len: f64) -> Vec<String> {
     let mut out = Vec::new();
     let inside = |r: (f64, f64)| r.0 >= 0.0 && r.1 <= len;
-    let pass = |r: &EventRow, i: usize| i >= r.errors_from;
+    let pass = |r: &EventLane, i: usize| i >= r.errors_from;
     let mut checked = Vec::new();
     for (i, m) in c.marks.iter().enumerate() {
         let same = p.marks.iter().enumerate().find(|(j, q)| q.ordinals == m.ordinals && pass(p, *j) == pass(c, i));
@@ -775,8 +779,8 @@ fn pan_changes(p: &EventRow, c: &EventRow, d: f64, len: f64) -> Vec<String> {
 
 /// The owner's rule: panning never changes what is shown of the same items. At scales from three times a run's
 /// length to a few items, one-point pans over three screens of frame 2 and two busy buses, in both orientations:
-/// every mark in both rows shows the same (shape, count, flags, height, bars) and moves by the pan alone, no mark
-/// regroups, and a mark or label wholly inside both windows is in both rows, the same; a group the edge cuts counts
+/// every mark in both lanes shows the same (shape, count, flags, height, bars) and moves by the pan alone, no mark
+/// regroups, and a mark or label wholly inside both windows is in both lanes, the same; a group the edge cuts counts
 /// the whole group, the cells at the edges read whole. The busy bus of a million frames is panned horizontally only.
 #[test]
 fn a_pan_never_changes_a_glyph_or_its_label() {
@@ -796,12 +800,12 @@ fn a_pan_never_changes_a_glyph_or_its_label() {
         let random: Vec<(f64, f64)> = (0..3).map(|_| ((t1 - t0) * 3.0 * 10f64.powf(-6.0 * rng.unit()), rng.unit())).collect();
         for (span, at) in fixed.into_iter().chain(random) {
             for &o in orientations {
-                let across = if o == Orientation::Horizontal { ROW_PX } else { 110.0 };
+                let across = if o == Orientation::Horizontal { LANE_PX } else { 110.0 };
                 let base = t0 + at * (t1 - t0) - span / 2.0;
-                let mut prev: Option<EventRow> = None;
+                let mut prev: Option<EventLane> = None;
                 for k in 0..(3 * len as usize) {
                     let a = axis(run.clock(), base + k as f64 * span / len, span, len);
-                    let cur = row(run, &a, o, across, GroupGlyph::Histogram, &flags);
+                    let cur = layout_lane(run, &a, o, across, GroupGlyph::Histogram, &flags);
                     if let Some(p) = &prev {
                         let changes = pan_changes(p, &cur, 1.0, len);
                         assert!(changes.is_empty(), "{name}, span {span} s, {o:?}, step {k}: {changes:#?}");
@@ -857,11 +861,11 @@ fn a_count_from_unchecked_chunks_is_marked() {
         let reads = run.reads().expect("reads");
         // 500 items a point: blocks from the sums the store kept, no chunk read
         let a = axis(&c, 0.0, 400.0, PANEL_PX);
-        let input = EventRowInput {
+        let input = EventLaneInput {
             axis: &a,
             clock: &c,
             orientation: o,
-            across_px: ROW_PX,
+            across_px: LANE_PX,
             flags: &flags,
             glyph: GroupGlyph::Histogram,
             scale: CountScale::default(),
@@ -871,7 +875,7 @@ fn a_count_from_unchecked_chunks_is_marked() {
             look: &look,
             explain: false,
         };
-        let r = events::layout(&reads, &input).expect("a row");
+        let r = events::layout(&reads, &input).expect("a lane");
         let unread = r.marks.iter().filter(|m| m.unread > 0).count();
         assert!(unread > 0, "{o:?}: marks over unread chunks: {}", show(&r));
         let mut labelled = 0;
@@ -915,11 +919,11 @@ fn a_count_past_the_scale_is_marked() {
     let flags = plain();
     let look = |_: u64, _: u32| Vec::new();
     for (scale, over) in [(CountScale::To10k, true), (CountScale::To1M, false)] {
-        let input = EventRowInput {
+        let input = EventLaneInput {
             axis: &a,
             clock: run.clock(),
             orientation: Orientation::Horizontal,
-            across_px: ROW_PX,
+            across_px: LANE_PX,
             flags: &flags,
             glyph: GroupGlyph::Histogram,
             scale,
@@ -929,7 +933,7 @@ fn a_count_past_the_scale_is_marked() {
             look: &look,
             explain: false,
         };
-        let r = events::layout(&reads, &input).expect("a row");
+        let r = events::layout(&reads, &input).expect("a lane");
         let groups: Vec<(u64, f64, bool)> = r
             .marks
             .iter()
@@ -949,7 +953,7 @@ fn a_count_past_the_scale_is_marked() {
     }
 }
 
-/// A row over a run still written never shows a stale picture: laid out again after more items come, it holds every
+/// A lane over a run still written never shows a stale picture: laid out again after more items come, it holds every
 /// item now in the window, the burst that grew counted with its new items, in both orientations, each on a run of
 /// its own; what was whole before and lies in cells the new items do not reach is unchanged.
 #[test]
@@ -966,11 +970,11 @@ fn a_growing_run_is_shown_as_it_is_now() {
             live.push(&item(t)).expect("a push");
         }
         let a = axis(&c, 0.0, 4.0, 800.0);
-        let input = EventRowInput {
+        let input = EventLaneInput {
             axis: &a,
             clock: &c,
             orientation: o,
-            across_px: ROW_PX,
+            across_px: LANE_PX,
             flags: &flags,
             glyph: GroupGlyph::Histogram,
             scale: CountScale::default(),
@@ -980,19 +984,19 @@ fn a_growing_run_is_shown_as_it_is_now() {
             look: &look,
             explain: false,
         };
-        let before = events::layout(&live.reads().expect("reads"), &input).expect("a row");
+        let before = events::layout(&live.reads().expect("reads"), &input).expect("a lane");
         for t in (0..30).flat_map(burst).skip(30 * 40 - 25).chain((30..35).flat_map(burst)) {
             live.push(&item(t)).expect("a push");
         }
         let reads = live.reads().expect("reads");
-        let after = events::layout(&reads, &input).expect("a row");
+        let after = events::layout(&reads, &input).expect("a lane");
         let total: u64 = after.marks.iter().map(|m| m.count).sum();
         assert_eq!(total, 35 * 40, "{o:?}: every item now in the window: {}", show(&after));
-        let last = |r: &EventRow| r.marks.iter().find(|m| m.ordinals.contains(&(29 * 40))).map(|m| m.count);
+        let last = |r: &EventLane| r.marks.iter().find(|m| m.ordinals.contains(&(29 * 40))).map(|m| m.count);
         assert_eq!(last(&after), Some(40), "{o:?}: the cut burst whole now");
         assert_eq!(last(&before), Some(15), "{o:?}: the burst as it was");
         let grown = 29 * 40;
-        let kept = |r: &EventRow| -> Vec<(std::ops::Range<u64>, u64)> {
+        let kept = |r: &EventLane| -> Vec<(std::ops::Range<u64>, u64)> {
             r.marks
                 .iter()
                 .filter(|m| m.ordinals.end <= grown.min(16 * 40))

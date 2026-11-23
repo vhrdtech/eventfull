@@ -1,9 +1,9 @@
-//! The row's cells: the grid a group never crosses, made from the track and the scale alone, never from the window.
+//! The lane's cells: the grid a group never crosses, made from the track and the scale alone, never from the window.
 //!
 //! A cell is an aligned block of the item tree, a power of two ordinals from a multiple of its size: the largest
 //! whose items start within [CELL_PX](super::CELL_PX) points of each other, or a leaf block ([LEAF_ITEMS] items)
 //! however long it is. The store's segments are aligned blocks of the same tree (or items alone), each no wider than
-//! a point, so a segment never crosses a cell line. A row reads every cell its window meets whole, the cells at its
+//! a point, so a segment never crosses a cell line. A lane reads every cell its window meets whole, the cells at its
 //! edges too, so a group's items, count and flags are the same whichever window shows it.
 
 use std::ops::Range;

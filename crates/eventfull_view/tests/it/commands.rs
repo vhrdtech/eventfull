@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
-use eventfull_view::rows::TrackInfo;
+use eventfull_view::lanes::TrackInfo;
 use eventfull_view::{COMMANDS, Command, CommandArg, CommandEnv, CommandError, Direction, GroupKeyOwned, LayoutOwned, Selection, apply};
 
 use crate::{close, item, span, view};
@@ -70,10 +70,10 @@ fn ids_are_unique_and_parse_back() {
         Command::NextItem,
         Command::PreviousItem,
         Command::ClearSelection,
-        Command::PinRowsMatching("a.".into()),
-        Command::UnpinAllRows,
-        Command::HideRow(TrackId(4)),
-        Command::ShowRow(TrackId(4)),
+        Command::PinLanesMatching("a.".into()),
+        Command::UnpinAllLanes,
+        Command::HideLane(TrackId(4)),
+        Command::ShowLane(TrackId(4)),
         Command::Fold(GroupKeyOwned::User { name: "g".into() }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
@@ -123,22 +123,22 @@ fn navigation_commands() {
 }
 
 #[test]
-fn row_commands_change_the_layout() {
+fn lane_commands_change_the_layout() {
     let env = Env::new();
     let mut v = view(0.0, 1.0);
     let mut layout = LayoutOwned::new("x");
-    apply(&Command::PinRowsMatching("a.".into()), &mut v, &mut layout, &env).expect("pins");
-    let pinned: Vec<TrackId> = layout.rows.iter().filter(|r| r.pinned).map(|r| r.track).collect();
+    apply(&Command::PinLanesMatching("a.".into()), &mut v, &mut layout, &env).expect("pins");
+    let pinned: Vec<TrackId> = layout.lanes.iter().filter(|r| r.pinned).map(|r| r.track).collect();
     assert_eq!(pinned, [TrackId(1), TrackId(2)]);
-    apply(&Command::UnpinAllRows, &mut v, &mut layout, &env).expect("unpins");
+    apply(&Command::UnpinAllLanes, &mut v, &mut layout, &env).expect("unpins");
     assert_eq!(
-        apply(&Command::PinRowsMatching(String::new()), &mut v, &mut layout, &env),
+        apply(&Command::PinLanesMatching(String::new()), &mut v, &mut layout, &env),
         Err(CommandError::EmptyPattern)
     );
-    assert!(layout.rows.iter().all(|r| !r.pinned), "an empty pattern pins nothing");
-    assert!(layout.rows.iter().all(|r| !r.pinned));
-    apply(&Command::HideRow(TrackId(3)), &mut v, &mut layout, &env).expect("hides");
-    assert!(layout.row(TrackId(3)).is_some_and(|r| r.hidden));
+    assert!(layout.lanes.iter().all(|r| !r.pinned), "an empty pattern pins nothing");
+    assert!(layout.lanes.iter().all(|r| !r.pinned));
+    apply(&Command::HideLane(TrackId(3)), &mut v, &mut layout, &env).expect("hides");
+    assert!(layout.lane(TrackId(3)).is_some_and(|r| r.hidden));
     let g = GroupKeyOwned::Path { segments: vec!["a".into()] };
     apply(&Command::Fold(g.clone()), &mut v, &mut layout, &env).expect("folds");
     assert!(layout.is_collapsed(&g));

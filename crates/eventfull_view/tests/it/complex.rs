@@ -1,11 +1,11 @@
-//! A series row over complex samples (TL-82): ww_tape_example's RF capture, its I and Q drawn as two values.
+//! A series lane over complex samples (TL-82): ww_tape_example's RF capture, its I and Q drawn as two values.
 
 use std::sync::OnceLock;
 
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChainReader, PieceBytes, ReadMode};
 use eventfull_time::{AxisAnchor, Clock, Tick};
-use eventfull_view::series::{self, Channels, SeriesRow, SeriesRowInput, SeriesTrack, ValueAxisState};
+use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use ww_tape_example::rf::{IQ, RF_CLOCK, Rf};
 
@@ -34,10 +34,10 @@ fn capture() -> &'static Capture {
     })
 }
 
-fn row(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> SeriesRow {
+fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> SeriesLane {
     let w = Window::new(AxisAnchor::new(c.clock.key(), Tick(0)), start_s, span_s).expect("a window");
     let axis = TimeAxis::new(&c.clock, w, Viewport::new(PANEL_PX).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
-    let input = SeriesRowInput {
+    let input = SeriesLaneInput {
         axis: &axis,
         clock: &c.clock,
         orientation: Orientation::Horizontal,
@@ -47,14 +47,14 @@ fn row(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> SeriesRow 
         value: &ValueAxisState::default(),
         cursor: None,
     };
-    series::layout(&c.chain, &c.track, &input).expect("a row")
+    series::layout(&c.chain, &c.track, &input).expect("a lane")
 }
 
 #[test]
 fn a_complex_channel_draws_i_and_q_apart() {
     let c = capture();
     assert_eq!(c.track.channels(), 2, "one channel, I and Q");
-    let r = row(c, 0.0, 60.0, Channels::Auto);
+    let r = layout_lane(c, 0.0, 60.0, Channels::Auto);
     let names: Vec<_> = r.lanes.iter().map(|l| l.name.as_deref()).collect();
     assert_eq!(names, [Some("I"), Some("Q")]);
     assert!(r.level.is_some(), "the minute reads summaries");
@@ -73,7 +73,7 @@ fn a_complex_channel_draws_i_and_q_apart() {
 #[test]
 fn zoomed_in_a_complex_channel_draws_its_samples() {
     let c = capture();
-    let r = row(c, 7.3, 0.001, Channels::Overlay);
+    let r = layout_lane(c, 7.3, 0.001, Channels::Overlay);
     assert_eq!(r.level, None);
     assert_eq!(r.traces.len(), 2, "a trace each for I and Q");
     for t in &r.traces {

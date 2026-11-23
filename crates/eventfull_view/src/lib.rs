@@ -4,20 +4,20 @@
 //!   pan, zoom, fit and focus, and pixel to tick conversion over a [Viewport].
 //! - [ViewContext]: shared by several views and the host (API-1). Linked views follow it both ways; a pinned view
 //!   keeps its own window but shares the cursor, hover and selection. A version counter tells a view it changed.
-//! - [Layout]: the saved layout (API-2) as wire_weaver types: rows by [TrackId](eventfull_core::TrackId), row sizes, hidden and pinned rows,
-//!   groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.
-//! - [rows]: the ordered row list from track identities and a layout, in identity order, grouped by path prefix,
+//! - [Layout]: the saved layout (API-2) as wire_weaver types: lanes by [TrackId](eventfull_core::TrackId), lane sizes, hidden and pinned
+//!   lanes, groups, the depth limit, the reference clock and the zoom; [Layouts] holds named ones.
+//! - [lanes]: the ordered lane list from track identities and a layout, in identity order, grouped by path prefix,
 //!   with a lane group per clock that has no map path to the reference clock (TL-23).
 //! - [Command]: view commands by stable id with typed arguments (IX-12), listed in [COMMANDS] for a palette.
 //! - [TimeAxis]: the window as pieces of true time and folded idle stretches, in points along the axis, with no
 //!   direction: painters map along and across by [Orientation].
 //! - [ruler]: the time ruler's layout (frame 12) in its three styles, and a second clock's comb.
-//! - [events]: an event row's layout (frame 2) from a store track's segments: the merge rule, errors in their own
-//!   pass, instant diamonds, group glyphs and labels by fitting, its reads bounded by the row's length.
-//! - [series]: a series row's layout (frame 4) from a store track's summaries and samples: min-max envelopes with a
+//! - [events]: an event lane's layout (frame 2) from a store track's segments: the merge rule, errors in their own
+//!   pass, instant diamonds, group glyphs and labels by fitting, its reads bounded by the lane's length.
+//! - [series]: a series lane's layout (frame 4) from a store track's summaries and samples: min-max envelopes with a
 //!   mean, lines with dots, restarts cut, a pill and a range per scale, lanes per channel, reads bounded by its length.
-//! - [overlay]: the debug overlay over a row (TL-68): chunk and piece boundaries, the levels that answered, the
-//!   row's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
+//! - [overlay]: the debug overlay over a lane (TL-68): chunk and piece boundaries, the levels that answered, the
+//!   lane's reads and timings, unread, lost and damaged stretches, from the store's explain; off by default.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Op](eventfull_core::Op).
 //!
 //! The saved layout is on wire_weaver's wire version `w0.0`, the design line, checked by the evolution test without
@@ -33,9 +33,9 @@ mod dropped;
 pub mod events;
 mod exact;
 mod intent;
+pub mod lanes;
 mod layout;
 pub mod overlay;
-pub mod rows;
 pub mod ruler;
 pub mod series;
 mod spans;
@@ -50,7 +50,7 @@ pub use context::{Hover, Shared, ViewContext, ViewId};
 pub use dropped::DroppedMark;
 pub use intent::{EditIntent, IntentError, OpStamp};
 pub use layout::{
-    DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, Layout, LayoutOwned, Layouts, LayoutsOwned, RowDef, SavedWindow,
+    DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, Layout, LayoutOwned, Layouts, LayoutsOwned, SavedWindow,
 };
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, Selection, ViewState};

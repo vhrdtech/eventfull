@@ -1,7 +1,7 @@
-//! The row list of a view, built from track identities and a [LayoutOwned].
+//! The lane list of a view, built from track identities and a [LayoutOwned].
 //!
 //! Order comes from the layout first, then from the readable path and the [TrackId]; never from a hash map, so the
-//! same tracks and layout give the same rows every time (TL-13). Tracks whose clock has a map path to the reference
+//! same tracks and layout give the same lanes every time (TL-13). Tracks whose clock has a map path to the reference
 //! clock share the main axis; every other clock gets a lane group of its own (TL-23).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use eventfull_core::TrackId;
 use eventfull_time::ClockKey;
 
-use crate::layout::{GroupKeyOwned, LayoutOwned, RowDef};
+use crate::layout::{GroupKeyOwned, LaneDef, LayoutOwned};
 
-/// What the rows are made from: one track's identity, readable path and clock.
+/// What the lanes are made from: one track's identity, readable path and clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackInfo {
     /// The track's identity.
@@ -22,7 +22,7 @@ pub struct TrackInfo {
     pub clock: ClockKey,
 }
 
-/// One line of a lane: a group header or a track.
+/// One line of a lane group: a group header or a track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     /// A group header.
@@ -33,16 +33,16 @@ pub enum Entry {
         label: String,
         /// Groups around this one.
         depth: u8,
-        /// Whether it is folded: then its members show as one summary row.
+        /// Whether it is folded: then its members show as one summary lane.
         collapsed: bool,
-        /// Every track inside, at any depth, for a folded group's summary row (TRK-11).
+        /// Every track inside, at any depth, for a folded group's summary lane (TRK-11).
         members: Vec<TrackId>,
     },
-    /// A track's row.
+    /// A track's lane.
     Track {
         /// The track it shows.
         track: TrackId,
-        /// Groups around this row.
+        /// Groups around this lane.
         depth: u8,
         /// Size across the time axis in points, from the layout; none is the widget's default.
         across_px: Option<u16>,
@@ -51,34 +51,35 @@ pub enum Entry {
 
 /// A lane group: tracks drawn on one time axis.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lane {
-    /// The reference clock for the main lane, else the clock of the lane's tracks, with an origin of its own.
+pub struct LaneGroup {
+    /// The reference clock for the main lane group, else the clock of the lane group's tracks, with an origin of its
+    /// own.
     pub clock: ClockKey,
-    /// Whether this is the main lane, on the view's axis.
+    /// Whether this is the main lane group, on the view's axis.
     pub main: bool,
-    /// Pinned rows, kept at the start of the lane.
+    /// Pinned lanes, kept at the start of the lane group.
     pub pinned: Vec<Entry>,
-    /// The other rows and group headers, in order.
+    /// The other lanes and group headers, in order.
     pub entries: Vec<Entry>,
 }
 
-/// The rows of a view.
+/// The lanes of a view.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Rows {
-    /// The main lane first, then one per unmapped clock in the order of their first track.
-    pub lanes: Vec<Lane>,
-    /// Hidden tracks, in row order, for a "show hidden" list.
+pub struct Lanes {
+    /// The main lane group first, then one per unmapped clock in the order of their first track.
+    pub groups: Vec<LaneGroup>,
+    /// Hidden tracks, in lane order, for a "show hidden" list.
     pub hidden: Vec<TrackId>,
 }
 
-/// The rows for `tracks` under `layout`, on the axis of `reference`; `has_path(from, to)` tells whether clock `from`
+/// The lanes for `tracks` under `layout`, on the axis of `reference`; `has_path(from, to)` tells whether clock `from`
 /// has a map path to `to`. A track listed twice counts once.
-pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Rows {
+pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let mut placed = BTreeMap::new();
     let mut defs = BTreeMap::new();
-    for (i, r) in layout.rows.iter().enumerate() {
-        placed.entry(r.track).or_insert(i);
-        defs.entry(r.track).or_insert(*r);
+    for (i, l) in layout.lanes.iter().enumerate() {
+        placed.entry(l.track).or_insert(i);
+        defs.entry(l.track).or_insert(*l);
     }
     let cx = Cx { layout, defs };
     let mut order: Vec<&TrackInfo> = tracks.iter().collect();
@@ -90,30 +91,33 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.id));
 
-    let mut rows = Rows::default();
+    let mut lanes = Lanes::default();
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
-    let mut lanes: Vec<(ClockKey, Vec<&TrackInfo>)> = Vec::new();
+    let mut groups: Vec<(ClockKey, Vec<&TrackInfo>)> = Vec::new();
     for t in order {
-        if cx.def(t.id).is_some_and(|r| r.hidden) {
-            rows.hidden.push(t.id);
+        if cx.def(t.id).is_some_and(|l| l.hidden) {
+            lanes.hidden.push(t.id);
             continue;
         }
         let main = t.clock == reference || *mapped.entry(t.clock).or_insert_with(|| has_path(t.clock, reference));
         let clock = if main { reference } else { t.clock };
-        match lanes.iter_mut().find(|(c, _)| *c == clock) {
+        match groups.iter_mut().find(|(c, _)| *c == clock) {
             Some((_, l)) => l.push(t),
-            None => lanes.push((clock, vec![t])),
+            None => groups.push((clock, vec![t])),
         }
     }
-    lanes.sort_by_key(|(c, _)| *c != reference);
-    rows.lanes = lanes.into_iter().map(|(clock, tracks)| lane(clock, clock == reference, &tracks, &cx)).collect();
-    rows
+    groups.sort_by_key(|(c, _)| *c != reference);
+    lanes.groups = groups
+        .into_iter()
+        .map(|(clock, tracks)| lane_group(clock, clock == reference, &tracks, &cx))
+        .collect();
+    lanes
 }
 
-fn lane(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> Lane {
+fn lane_group(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> LaneGroup {
     let layout = cx.layout;
-    let mut out = Lane { clock, main, pinned: Vec::new(), entries: Vec::new() };
-    let (pinned, rest): (Vec<&TrackInfo>, Vec<&TrackInfo>) = tracks.iter().partition(|t| cx.def(t.id).is_some_and(|r| r.pinned));
+    let mut out = LaneGroup { clock, main, pinned: Vec::new(), entries: Vec::new() };
+    let (pinned, rest): (Vec<&TrackInfo>, Vec<&TrackInfo>) = tracks.iter().partition(|t| cx.def(t.id).is_some_and(|l| l.pinned));
     out.pinned = pinned.iter().map(|t| track(t, 0, cx)).collect();
 
     let mut claimed = BTreeSet::new();
@@ -190,14 +194,14 @@ fn by_prefix(tracks: &[&TrackInfo], depth: u8, prefix: &mut Vec<String>, cx: &Cx
     }
 }
 
-/// The layout with its row settings by track.
+/// The layout with its lane settings by track.
 struct Cx<'a> {
     layout: &'a LayoutOwned,
-    defs: BTreeMap<TrackId, RowDef>,
+    defs: BTreeMap<TrackId, LaneDef>,
 }
 
 impl Cx<'_> {
-    fn def(&self, track: TrackId) -> Option<&RowDef> {
+    fn def(&self, track: TrackId) -> Option<&LaneDef> {
         self.defs.get(&track)
     }
 }
@@ -206,6 +210,6 @@ fn track(t: &TrackInfo, depth: u8, cx: &Cx) -> Entry {
     Entry::Track {
         track: t.id,
         depth,
-        across_px: cx.def(t.id).and_then(|r| r.across_px),
+        across_px: cx.def(t.id).and_then(|l| l.across_px),
     }
 }

@@ -1,4 +1,4 @@
-//! The event row's layout (E3, frame 2): an events track's items along the axis as diamonds, bars and merged
+//! The event lane's layout (E3, frame 2): an events track's items along the axis as diamonds, bars and merged
 //! groups, errors in a pass of their own on top, labels by fitting.
 //!
 //! The store gives segments of about a pixel ([EventReads::segments]); the layout merges neighbours whose gap is
@@ -13,18 +13,18 @@
 //!
 //! Panning never changes what is shown of the same items: what merges, a group's count, flags, bars and label come
 //! from the items and the scale alone, never from where the window starts. Groups never cross a cell line (`cells.rs`:
-//! aligned blocks of the item tree whose starts lie within [CELL_PX]), and a row reads every cell it meets whole, so
+//! aligned blocks of the item tree whose starts lie within [CELL_PX]), and a lane reads every cell it meets whole, so
 //! a group the edge cuts is counted whole; every rule is in ticks against the ticks of a point; a glyph and its label
-//! are laid out whole and held to the row after, cut by its edge; labels are placed within their cell, from the
+//! are laid out whole and held to the lane after, cut by its edge; labels are placed within their cell, from the
 //! glyphs and labels of the cell alone.
 //!
 //! What a frame asks the store: the cells meeting the window from the item tree ([EventReads::node]), one
 //! [EventReads::segments] call over them at the ticks of a point, and the payload of each item drawn alone whose
-//! label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per point of the row and
+//! label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per point of the lane and
 //! [EDGE_SEGMENTS_MAX] for the two edge cells, so the cost follows the pixels, never the track's length; past it the
-//! row says where it stopped ([EventRow::truncated_at]).
+//! lane says where it stopped ([EventLane::truncated_at]).
 //!
-//! The layout answers along the axis and across the row, as the ruler does: a painter maps both by
+//! The layout answers along the axis and across the lane, as the ruler does: a painter maps both by
 //! [Orientation]. Glyphs turn with the axis, text never does.
 
 mod cells;
@@ -63,31 +63,31 @@ pub const BIN_PX: f64 = 2.0;
 /// The height of a group or a histogram bar of one item, as a share of the band; more items draw higher by the log
 /// of the count, up to 1 at the [CountScale]'s full count.
 pub const LEVEL_MIN: f64 = 0.3;
-/// The most segments a row reads per point of its length: the row's cost bound.
+/// The most segments a lane reads per point of its length: the lane's cost bound.
 pub const SEGMENTS_PER_PX_MAX: f64 = 8.0;
 /// Past the bound, the rest of the window's items are summarised in at most this many blocks and one, for their
 /// errors alone: an error never hides.
 pub const ERROR_COLUMNS_MAX: u64 = 256;
 /// A cell's items start within this many points of each other (or it is a leaf block of the item tree): groups never
-/// cross a cell line, and a row reads each cell it meets whole (`cells.rs`).
+/// cross a cell line, and a lane reads each cell it meets whole (`cells.rs`).
 pub const CELL_PX: f64 = 256.0;
-/// The most segments a row reads in its two edge cells past its own [SEGMENTS_PER_PX_MAX]: a cell is [CELL_PX] wide
+/// The most segments a lane reads in its two edge cells past its own [SEGMENTS_PER_PX_MAX]: a cell is [CELL_PX] wide
 /// or a leaf block of 2048 items, at each end.
 pub const EDGE_SEGMENTS_MAX: usize = 4096;
-/// Labels are laid out for marks starting this far before the row too, in points: a label reaching in from a glyph
+/// Labels are laid out for marks starting this far before the lane too, in points: a label reaching in from a glyph
 /// past the edge is drawn, cut by the edge as its glyph is.
 pub const LABEL_REACH_PX: f64 = 256.0;
 /// Between a glyph and its label, and between a label and the next glyph, in points.
 pub const LABEL_GAP_PX: f64 = 4.0;
-/// Labels keep this clear of the row's edges, along and across, in points.
+/// Labels keep this clear of the lane's edges, along and across, in points.
 pub const EDGE_PAD_PX: f64 = 2.0;
 /// A count goes inside its group only when this many points of the group stay clear of it.
 pub const COUNT_INSIDE_KEEP_PX: f64 = 24.0;
-/// Items keep this clear of a row's edges across, in points.
+/// Items keep this clear of a lane's edges across, in points.
 pub const BAND_PAD_PX: f64 = 5.0;
-/// ... on a row under [BAND_THIN_BELOW_PX] thick.
+/// ... on a lane under [BAND_THIN_BELOW_PX] thick.
 pub const BAND_PAD_THIN_PX: f64 = 2.0;
-/// Rows thinner than this get the thin pad.
+/// Lanes thinner than this get the thin pad.
 pub const BAND_THIN_BELOW_PX: f64 = 24.0;
 
 /// Which flag bits mean an error and a warning on this track. The store's flags are plain bits; the track's
@@ -222,7 +222,7 @@ pub enum Severity {
     Error,
 }
 
-/// How a group is drawn (OQ1), saved per row ([crate::RowDef]); a group narrower than [HISTOGRAM_MIN_PX] is a solid
+/// How a group is drawn (OQ1), saved per lane ([crate::LaneDef]); a group narrower than [HISTOGRAM_MIN_PX] is a solid
 /// bar in each.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum GroupGlyph {
@@ -235,7 +235,7 @@ pub enum GroupGlyph {
     Hatched,
 }
 
-/// The count a group draws at full height (S31), saved per row ([crate::RowDef]): a group of one item draws at
+/// The count a group draws at full height (S31), saved per lane ([crate::LaneDef]): a group of one item draws at
 /// [LEVEL_MIN], each decade above it higher by the same step, a count past the full one at the top.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum CountScale {
@@ -259,15 +259,15 @@ impl CountScale {
     }
 }
 
-/// What an event row is laid out from, besides the track's reads.
-pub struct EventRowInput<'a> {
+/// What an event lane is laid out from, besides the track's reads.
+pub struct EventLaneInput<'a> {
     /// The view's axis.
     pub axis: &'a TimeAxis,
     /// The track's clock, the axis' clock.
     pub clock: &'a Clock,
     /// Which way time runs.
     pub orientation: Orientation,
-    /// The row's thickness across the axis, in points.
+    /// The lane's thickness across the axis, in points.
     pub across_px: f64,
     /// What the track's flag bits mean.
     pub flags: &'a FlagTable,
@@ -285,7 +285,7 @@ pub struct EventRowInput<'a> {
     /// for an item drawn alone with room for a three character label by it, and for every error alone, while labels
     /// are on.
     pub look: &'a dyn Fn(u64, u32) -> Vec<String>,
-    /// Whether to lay out what the debug overlay shows (TL-68): [EventRow::cells] and [EventRow::answered], left
+    /// Whether to lay out what the debug overlay shows (TL-68): [EventLane::cells] and [EventLane::answered], left
     /// empty when false.
     pub explain: bool,
 }
@@ -295,7 +295,7 @@ pub struct EventRowInput<'a> {
 pub struct GroupMark {
     /// How it is drawn.
     pub shape: GroupShape,
-    /// Its height as a share of the band, the log of its count on the row's [CountScale]: [LEVEL_MIN] to 1.
+    /// Its height as a share of the band, the log of its count on the lane's [CountScale]: [LEVEL_MIN] to 1.
     pub level: f64,
     /// Its count is past the [CountScale]'s full count: drawn full height with an overflow tick.
     pub over: bool,
@@ -336,14 +336,14 @@ pub enum Glyph {
     Group(GroupMark),
 }
 
-/// One glyph of the row.
+/// One glyph of the lane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
-    /// Where it is drawn along the axis, from, held to the row.
+    /// Where it is drawn along the axis, from, held to the lane.
     pub along0: f64,
     /// ... to.
     pub along1: f64,
-    /// Where the whole glyph lies along the axis, past the row's edges too: a glyph the edge cuts is drawn to it, its
+    /// Where the whole glyph lies along the axis, past the lane's edges too: a glyph the edge cuts is drawn to it, its
     /// label anchored to the whole glyph; an instant's diamond is centred in it.
     pub reach: (f64, f64),
     /// Its first item's start.
@@ -404,16 +404,16 @@ pub enum LabelKind {
     Count,
 }
 
-/// A label, in a box along and across the row; text never turns.
+/// A label, in a box along and across the lane; text never turns.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Label {
-    /// Its box along the axis, from, held to the row: a label anchored to a glyph the edge cuts is cut there too.
+    /// Its box along the axis, from, held to the lane: a label anchored to a glyph the edge cuts is cut there too.
     pub along0: f64,
     /// ... to.
     pub along1: f64,
-    /// Where the whole text lies along the axis, past the row's edges too: drawn from here, clipped to the box.
+    /// Where the whole text lies along the axis, past the lane's edges too: drawn from here, clipped to the box.
     pub reach: (f64, f64),
-    /// Its box across the row, from.
+    /// Its box across the lane, from.
     pub across0: f64,
     /// ... to.
     pub across1: f64,
@@ -431,10 +431,10 @@ pub struct Label {
     pub ordinals: Range<u64>,
 }
 
-/// An event row laid out.
+/// An event lane laid out.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct EventRow {
-    /// The band items are drawn in across the row, from and to.
+pub struct EventLane {
+    /// The band items are drawn in across the lane, from and to.
     pub band: (f64, f64),
     /// Where a run kept in memory dropped the track's items, drawn as dropped, never as no items.
     pub dropped: Option<DroppedMark>,
@@ -444,7 +444,7 @@ pub struct EventRow {
     pub errors_from: usize,
     /// The labels, drawn after every glyph: normal ones, then the errors' labels.
     pub labels: Vec<Label>,
-    /// Where along the axis the row stopped reading, having read [SEGMENTS_PER_PX_MAX] per point: nothing past it is
+    /// Where along the axis the lane stopped reading, having read [SEGMENTS_PER_PX_MAX] per point: nothing past it is
     /// drawn.
     pub truncated_at: Option<f64>,
     /// Segments read, all reads counted.
@@ -493,7 +493,7 @@ fn read_spans(leaves: &[eventfull_store::Segment], along: &dyn Fn(i64) -> f64) -
     out
 }
 
-/// A cell of the row ([CELL_PX]): where its items start along the axis, past the row's edges too, and the finest level
+/// A cell of the lane ([CELL_PX]): where its items start along the axis, past the lane's edges too, and the finest level
 /// that answered one of its segments; None for a cell no segment was read in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CellMark {
@@ -507,16 +507,16 @@ pub struct CellMark {
     pub finest: Option<Answered>,
 }
 
-/// Why a row could not be laid out.
+/// Why a lane could not be laid out.
 #[derive(Debug)]
-pub enum EventRowError {
+pub enum EventLaneError {
     /// The store failed a read.
     Store(StoreError),
     /// The track's clock is not the axis' clock.
     OtherClock,
 }
 
-impl std::fmt::Display for EventRowError {
+impl std::fmt::Display for EventLaneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Store(e) => write!(f, "store: {e}"),
@@ -525,7 +525,7 @@ impl std::fmt::Display for EventRowError {
     }
 }
 
-impl std::error::Error for EventRowError {
+impl std::error::Error for EventLaneError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(e),
@@ -534,13 +534,13 @@ impl std::error::Error for EventRowError {
     }
 }
 
-impl From<StoreError> for EventRowError {
+impl From<StoreError> for EventLaneError {
     fn from(e: StoreError) -> Self {
         Self::Store(e)
     }
 }
 
-/// The band across a row `across_px` thick.
+/// The band across a lane `across_px` thick.
 pub fn band(across_px: f64) -> (f64, f64) {
     let pad = if across_px < BAND_THIN_BELOW_PX {
         BAND_PAD_THIN_PX
@@ -558,19 +558,19 @@ pub fn level(count: u64, scale: CountScale) -> f64 {
     LEVEL_MIN + (1.0 - LEVEL_MIN) * share.clamp(0.0, 1.0)
 }
 
-/// Lays out the row of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
-pub fn layout(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
-    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
-    let mut row = layout_held(reads, input)?;
-    row.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
-    Ok(row)
+/// Lays out the lane of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
+pub fn layout(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
+    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
+    let mut lane = layout_held(reads, input)?;
+    lane.dropped = crate::dropped::mark(reads.dropped(), input.axis, &aff);
+    Ok(lane)
 }
 
-/// The row of the items `reads` holds.
-fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<EventRow, EventRowError> {
+/// The lane of the items `reads` holds.
+fn layout_held(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
     let axis = input.axis;
-    let empty = || Ok(EventRow { band: band(input.across_px), ..EventRow::default() });
-    let aff = axis.anchor().same_clock(input.clock).ok_or(EventRowError::OtherClock)?;
+    let empty = || Ok(EventLane { band: band(input.across_px), ..EventLane::default() });
+    let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let (Some(lo), Some(hi)) = (
         anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
@@ -595,7 +595,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
         return empty();
     };
     let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
-    // past the edges along runs on at the true-time scale; drawn, a glyph is held to the row
+    // past the edges along runs on at the true-time scale; drawn, a glyph is held to the lane
     let beyond = |s: f64| {
         if s < start_s {
             (s - start_s) / s_per_px
@@ -615,10 +615,10 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "the budget from the row's length"
+        reason = "the budget from the lane's length"
     )]
     let budget = (len.max(1.0) * SEGMENTS_PER_PX_MAX).ceil() as usize + 2 * EDGE_SEGMENTS_MAX;
-    let (read_all, stopped) = read::row(reads, range, window, budget)?;
+    let (read_all, stopped) = read::lane(reads, range, window, budget)?;
     // the cells' segments, each with its cell; what only reaches in from before them never merges, and is kept where
     // it reaches the window
     let mut leaves = Vec::with_capacity(read_all.len());
@@ -669,7 +669,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
         input.scale,
     );
     let band = band(input.across_px);
-    // labels from every glyph read, the next cell's first item as what comes after the last; then what the row shows
+    // labels from every glyph read, the next cell's first item as what comes after the last; then what the lane shows
     // where each cell's glyphs may start, from its first item (an error's diamond reaching before it), and where
     // what follows the last cell read does: no label of a cell reaches the next
     let next = cells::start_at(reads, held.end)?.map_or(f64::INFINITY, |t| along(t) - INSTANT_ERROR_HALF_PX);
@@ -684,7 +684,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
     let shown = |m: &Mark| m.reach.1 >= 0.0 && m.reach.0 <= len;
     let errors_from = marks.get(..normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
     marks.retain(shown);
-    Ok(EventRow {
+    Ok(EventLane {
         band,
         marks,
         errors_from,
@@ -699,7 +699,7 @@ fn layout_held(reads: &EventReads<'_>, input: &EventRowInput<'_>) -> Result<Even
     })
 }
 
-/// The cells' marks and the segments by the level that answered them, from what the row read: `cell_of[i]` is
+/// The cells' marks and the segments by the level that answered them, from what the lane read: `cell_of[i]` is
 /// `leaves[i]`'s cell.
 fn explained(
     cells: &[cells::Cell],

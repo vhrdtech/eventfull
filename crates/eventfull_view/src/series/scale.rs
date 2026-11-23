@@ -191,7 +191,7 @@ pub(super) fn with_unit(t: String, unit: &str) -> String {
     if unit.is_empty() { t } else { format!("{t} {unit}") }
 }
 
-/// How a series row spaces values across its lanes, saved per row ([crate::RowDef]); rows that share a scale share
+/// How a series lane spaces values across its lanes, saved per lane ([crate::LaneDef]); lanes that share a scale share
 /// it too.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum ValueScale {
@@ -345,7 +345,7 @@ fn decade_down(x: f64) -> Option<i32> {
     Some(if r.value() > x * (1.0 + ROUND_SLACK) { e - 1 } else { e })
 }
 
-/// The data a series row's axis is found from: the lowest and highest value per scale of the track, in the unit,
+/// The data a series lane's axis is found from: the lowest and highest value per scale of the track, in the unit,
 /// finite values only.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Extents {
@@ -467,7 +467,7 @@ pub struct ValueMap {
 
 impl ValueMap {
     /// The map of `axis` over a lane from `across0` to `across1`, `pad` points clear of each edge: higher values
-    /// up a horizontal row, to the right in a vertical one.
+    /// up a horizontal lane, to the right in a vertical one.
     pub fn new(axis: ValueAxis, (across0, across1): (f64, f64), pad: f64, o: Orientation) -> Self {
         let (a, b) = (across0 + pad, (across1 - pad).max(across0 + pad));
         let (across_lo, across_hi) = match o {

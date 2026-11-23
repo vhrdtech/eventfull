@@ -9,7 +9,7 @@ use eventfull_store::Segment;
 use eventfull_time::Tick;
 
 use super::{
-    EventRowInput, FlagMasks, GROUP_MIN_PX, Glyph, GroupGlyph, GroupMark, GroupShape, HISTOGRAM_MIN_PX, INSTANT_BELOW_PX,
+    EventLaneInput, FlagMasks, GROUP_MIN_PX, Glyph, GroupGlyph, GroupMark, GroupShape, HISTOGRAM_MIN_PX, INSTANT_BELOW_PX,
     INSTANT_ERROR_HALF_PX, INSTANT_HALF_PX, MERGE_GAP_PX, MERGE_NARROW_PX, Mark, Severity, level,
 };
 
@@ -29,7 +29,7 @@ pub(super) struct Merged {
     flags_known: bool,
     /// Chunks of its items no read has checked ([Segment::Group]'s `unread`).
     unread: u32,
-    /// The indices of the row's segments it took in, first to last; those of the other pass among them are not its.
+    /// The indices of the lane's segments it took in, first to last; those of the other pass among them are not its.
     pub(super) leaves: Range<usize>,
     /// The ordinal of an item alone.
     pub(super) single: Option<u64>,
@@ -118,7 +118,7 @@ pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
     s.flags().is_some_and(|f| f & masks.error != 0)
 }
 
-/// The segments of a row merged in two passes, normal items and errors, each in along order; `cells[i]` is the cell
+/// The segments of a lane merged in two passes, normal items and errors, each in along order; `cells[i]` is the cell
 /// of `leaves[i]`, and segments from `errors_only` on go to the errors' pass alone. `tpp` is the ticks of a point.
 pub(super) fn passes(leaves: &[Segment], cells: &[usize], errors_only: usize, tpp: f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
     let mut normal: Vec<Merged> = Vec::new();
@@ -140,12 +140,12 @@ pub(super) fn passes(leaves: &[Segment], cells: &[usize], errors_only: usize, tp
     (normal, errors)
 }
 
-/// The glyph of `m`, laid out whole along the axis by `along` (past the row's edges too), then held to a row `len`
+/// The glyph of `m`, laid out whole along the axis by `along` (past the lane's edges too), then held to a lane `len`
 /// long: the glyph's size and shape come from its ticks and `tpp`, the ticks of a point, before it is held.
 pub(super) fn mark(
     m: &Merged,
     category: Option<u8>,
-    input: &EventRowInput<'_>,
+    input: &EventLaneInput<'_>,
     (along, len, tpp): (&dyn Fn(i64) -> f64, f64, f64),
 ) -> Mark {
     // a normal glyph holding an error is drawn with the error's own mark on top of it

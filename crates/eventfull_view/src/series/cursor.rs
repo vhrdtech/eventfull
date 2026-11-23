@@ -1,4 +1,4 @@
-//! A series row's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
+//! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or the two samples it lies
 //! between, marked as such. Values are written exactly; one that cannot be gets "~" and four significant digits.
 
 use eventfull_store::{ChainReader, PieceSources, StoreError};
@@ -21,7 +21,7 @@ pub enum CursorSample {
     NoData,
 }
 
-/// A series row's value at the cursor.
+/// A series lane's value at the cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorValue {
     /// The cursor along the axis.
