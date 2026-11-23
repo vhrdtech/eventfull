@@ -1323,6 +1323,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     (`series_columns_into`, `series_visit_into`). A column is the smallest power of two samples at or above a point,
     so the store answers at most one column a point; the painter draws a column as long as it is. Column sums are
     taken in stored steps and scaled once per scale, so a pan never moves a column's mean.
+  - Event lane: `events::layout_into` lays a lane out again into the `EventLane` it keeps, its room kept: bars and
+    texts in lane-owned buffers (`EventLane::bins`, `EventLane::text`), the decoder writes into `Texts`, the store's
+    segment walk and scans hold their buffers in place. A warm layout with its store reads allocates nothing at any
+    zoom (`tests/it/event_allocs.rs`); before, 783 to 1609 allocations a layout and up to 1259 a store read on the
+    `event-lane` bench of 12 M events.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

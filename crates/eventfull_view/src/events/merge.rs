@@ -119,10 +119,17 @@ pub(super) fn error(s: &Segment, masks: FlagMasks) -> bool {
 }
 
 /// The segments of a lane merged in two passes, normal items and errors, each in along order; `cells[i]` is the cell
-/// of `leaves[i]`, and segments from `errors_only` on go to the errors' pass alone. `tpp` is the ticks of a point.
-pub(super) fn passes(leaves: &[Segment], cells: &[usize], errors_only: usize, tpp: f64, masks: FlagMasks) -> (Vec<Merged>, Vec<Merged>) {
-    let mut normal: Vec<Merged> = Vec::new();
-    let mut errors: Vec<Merged> = Vec::new();
+/// of `leaves[i]`, and segments from `errors_only` on go to the errors' pass alone. `tpp` is the ticks of a point. The
+/// passes go to `normal` and `errors`, cleared.
+pub(super) fn passes(
+    leaves: &[Segment],
+    cells: &[usize],
+    errors_only: usize,
+    (tpp, masks): (f64, FlagMasks),
+    (normal, errors): (&mut Vec<Merged>, &mut Vec<Merged>),
+) {
+    normal.clear();
+    errors.clear();
     let push = |pass: &mut Vec<Merged>, m: Merged| {
         if !pass.last_mut().is_some_and(|l| l.absorb(&m, tpp)) {
             pass.push(m);
@@ -131,13 +138,12 @@ pub(super) fn passes(leaves: &[Segment], cells: &[usize], errors_only: usize, tp
     for (at, s) in leaves.iter().enumerate() {
         let cell = cells.get(at).copied().unwrap_or(ALONE);
         if error(s, masks) {
-            push(&mut errors, Merged::of(s, at, cell, true));
+            push(errors, Merged::of(s, at, cell, true));
         }
         if at < errors_only && self::normal(s, masks) {
-            push(&mut normal, Merged::of(s, at, cell, false));
+            push(normal, Merged::of(s, at, cell, false));
         }
     }
-    (normal, errors)
 }
 
 /// The glyph of `m`, laid out whole along the axis by `along` (past the lane's edges too), then held to a lane `len`
@@ -178,7 +184,7 @@ pub(super) fn mark(
             shape,
             level: level(m.count, input.scale),
             over: m.count > input.scale.full_count(),
-            bins: Vec::new(),
+            bins: 0..0,
             bins_from: a0,
             exact: m.exact,
         };
@@ -235,7 +241,8 @@ mod tests {
             },
             Segment::Single { ordinal: 20, start: 100, end: 100, flags: 0 },
         ];
-        let (normal, errors) = passes(&leaves, &[0, 0, 0], leaves.len(), 1.0, MASKS);
+        let (mut normal, mut errors) = (Vec::new(), Vec::new());
+        passes(&leaves, &[0, 0, 0], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
         assert_eq!(normal.len(), 2, "{normal:?}");
         let joined = normal.first().expect("the merged groups");
         assert_eq!(joined.leaves, 0..2, "{joined:?}");
@@ -250,10 +257,11 @@ mod tests {
     fn nothing_merges_across_a_cell_line() {
         let one = |ordinal: u64, start: i64| Segment::Single { ordinal, start, end: start, flags: 0 };
         let leaves = [one(0, 0), one(1, 1), one(2, 2), one(3, 3)];
-        let (normal, _) = passes(&leaves, &[0, 0, 1, 1], leaves.len(), 1.0, MASKS);
+        let (mut normal, mut errors) = (Vec::new(), Vec::new());
+        passes(&leaves, &[0, 0, 1, 1], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
         let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
         assert_eq!(parts, [0..2, 2..4], "{normal:?}");
-        let (normal, _) = passes(&leaves, &[ALONE, 0, 0, 0], leaves.len(), 1.0, MASKS);
+        passes(&leaves, &[ALONE, 0, 0, 0], leaves.len(), (1.0, MASKS), (&mut normal, &mut errors));
         let parts: Vec<_> = normal.iter().map(|m| m.leaves.clone()).collect();
         assert_eq!(parts, [0..1, 1..4], "{normal:?}");
     }

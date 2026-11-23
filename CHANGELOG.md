@@ -18,7 +18,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).
 - `series::layout_into`, `series_columns_into`, `series_visit_into`: series reads and layout into kept buffers (TL-87).
+- `events::layout_into` lays an event lane out again into the lane it keeps, allocating nothing warm (TL-87).
+- `EventReads::with_payload` reads an item's payload in place; `can::write_labels` and `write_labels_of` name a frame without allocating (TL-87).
 - `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
+- `eventfull_benchmarks event-lane`: allocations of a warm layout alone and of the store read alone, per case (TL-87).
 - `LayoutOwned::drop_gone` drops lanes and group members of tracks that are gone for good; `ClockRef`, `ClockMatch` (API-2).
 - Commands have a `description` and a default `key`; `nav.next_error`, `nav.previous_error`, `layout.undo` and `layout.redo` with `CommandHistory` (IX-12).
 - `Selection::retain`, `ViewState::retain_items` and `ViewContext::retain_items`: the host drops selected and hovered items the store no longer holds (API-1).
@@ -34,6 +37,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
 - A series column holds the smallest power of two samples at or above a point (TL-87).
+- **Breaking:** `EventLaneInput::look` lists an item's labels into `&mut Texts` (`Texts::list_str`, `list_fmt`) instead of returning `Vec<String>` (TL-87).
+- **Breaking:** `Label::text` is a `Text`, read with `EventLane::text`; `GroupMark::bins` is a range, read with `EventLane::bins` (TL-87).
+- **Breaking:** `count_texts`, `group_texts` and `error_texts` list into `&mut Texts`; `FlagTable::error_names` returns an iterator (TL-87).
+- The store's segment walk and item scans allocate nothing (TL-87).
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
 - **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `Layout.reference` is a `ClockRef`; `GroupKey::User` has a `clock` (API-2).
@@ -287,8 +294,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - An unread or unknown hatch leans across a hatched group's own lines, so the two read apart (TL-74).
-- Breaking: `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-73).
-- Breaking: `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-72).
+- **Breaking:** `ruler::show_head` takes a painter and the style to set; `paint_head` draws no style switch (TL-73).
+- **Breaking:** `paint_head`, `paint_clock_head` and `events::paint` return the texts they cut, for `cut::show` (TL-72).
 
 ### Fixed
 
@@ -350,7 +357,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `EventReads::parses` counts every block fetched to check, a failed one too (CORE-94).
 - Saved layout (wire w0.0) gains `overlay`, a new field on the wire (TL-68).
-- Breaking: `EventRowInput` gains `explain`; callers set it false unless they draw the debug overlay (TL-68).
+- **Breaking:** `EventRowInput` gains `explain`; callers set it false unless they draw the debug overlay (TL-68).
 
 ## [0.12.34] - 2026-11-19
 
@@ -548,7 +555,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Segments are often narrower than the window; strict end segments are clipped to the range (CORE-81).
 - Overview segments zoomed out read no chunk: whole blocks, the end ones reaching past the range (CORE-81).
 - Overview segments zoomed in read only the range's chunks, items reaching in included, and cut like strict (CORE-81).
-- Breaking: `Segment::flags` returns `Option<u32>`; new `Segment::Entries` gives unread chunks without leaf nodes (CORE-81).
+- **Breaking:** `Segment::flags` returns `Option<u32>`; new `Segment::Entries` gives unread chunks without leaf nodes (CORE-81).
 - Segments find the items reaching into the range lazily, without collecting them first (CORE-81).
 - `EventReads::node` takes summaries of aligned blocks: at most two per size, not every leaf node (CORE-81).
 

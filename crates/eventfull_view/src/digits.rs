@@ -12,7 +12,7 @@ pub fn group_digits(n: u64) -> String {
 }
 
 /// A count written with its digits grouped by three, as [group_digits] writes it, straight into a formatter.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Grouped(pub u64);
 
 impl fmt::Display for Grouped {

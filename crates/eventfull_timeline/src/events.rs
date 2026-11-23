@@ -74,7 +74,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane:
     let mark = |m: &Mark| match &m.glyph {
         Glyph::Instant { half_px } => diamond(&painter, &f, theme, m, *half_px as f32, band),
         Glyph::Span => span(&painter, &f, theme, m, band),
-        Glyph::Group(g) => group(&painter, &f, theme, m, g, band),
+        Glyph::Group(g) => group(&painter, &f, theme, m, (g, lane.bins(g)), band),
     };
     if let Some(d) = &lane.dropped {
         dropped(&painter, &f, theme, d, (0.0, f.thick()));
@@ -93,7 +93,7 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, lane:
         );
     }
     errors.iter().for_each(mark);
-    lane.labels.iter().filter_map(|l| label(&painter, &f, theme, l)).collect()
+    lane.labels.iter().filter_map(|l| label(&painter, &f, theme, l, lane.text(l))).collect()
 }
 
 /// Paints the stretch whose items a run kept in memory dropped, `band` across (the whole lane): hatched on the stripe
@@ -172,7 +172,7 @@ fn from_foot(f: &Frame, along0: f64, along1: f64, band: (f32, f32), share: f32) 
     }
 }
 
-fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, band: (f32, f32)) {
+fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     let (fg, bg) = colours(&theme.colors, m);
     let r = f.rect(m.along0, m.along1, band.0, band.1);
     // a hatch keeps its phase with the whole group, so it moves with the group while the lane's edge cuts it
@@ -182,7 +182,7 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
         GroupShape::Solid => {
             painter.rect_filled(from_foot(f, m.along0, m.along1, band, g.level as f32), CornerRadius::ZERO, fg);
         }
-        GroupShape::Histogram => histogram(painter, f, (fg, bg), m, g, band),
+        GroupShape::Histogram => histogram(painter, f, (fg, bg), m, (g, bins), band),
         GroupShape::Block => {
             painter.rect_filled(r, theme.sizes.corner_small_px, fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
             painter.rect_stroke(r, theme.sizes.corner_small_px, line, StrokeKind::Inside);
@@ -214,7 +214,7 @@ fn group(painter: &Painter, f: &Frame, theme: &Theme, m: &Mark, g: &GroupMark, b
 
 /// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a
 /// faint fill, with the group's extent marked on its foot and at both ends.
-fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, g: &GroupMark, band: (f32, f32)) {
+fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     painter.rect_filled(
         f.rect(m.along0, m.along1, band.0, band.1),
         CornerRadius::ZERO,
@@ -228,7 +228,7 @@ fn histogram(painter: &Painter, f: &Frame, (fg, bg): (Color32, Color32), m: &Mar
     let bar = fg.gamma_multiply(alpha);
     // bars on the scale's grid of time, held to the glyph
     let mut at = g.bins_from;
-    for share in &g.bins {
+    for share in bins {
         let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
         if *share > 0.0 && a1 > a0 {
             painter.rect_filled(from_foot(f, a0, a1, band, *share as f32), CornerRadius::ZERO, bar);
@@ -374,7 +374,7 @@ fn cut_band(pts: &[Pos2], k: f32, lo: f32, hi: f32) -> Vec<Pos2> {
 }
 
 /// Paints `l`; the cut where the lane's edge cuts it.
-fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> {
+fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label, text: &str) -> Option<Cut> {
     let c = &theme.colors;
     let colour = match (l.severity, l.kind, l.inside) {
         (Severity::Error, LabelKind::Item, true) => c.on_accent,
@@ -391,8 +391,8 @@ fn label(painter: &Painter, f: &Frame, theme: &Theme, l: &Label) -> Option<Cut> 
     // drawn from its anchor, cut by its box where the lane's edge cuts it
     let whole = f.rect(l.reach.0, l.reach.1, l.across0 as f32, l.across1 as f32);
     let p = painter.with_clip_rect(r.expand(BACKING_PAD_PX).intersect(painter.clip_rect()));
-    p.text(whole.left_center(), Align2::LEFT_CENTER, &l.text, theme.label_font(), colour);
-    (l.reach.0 < l.along0 || l.reach.1 > l.along1).then(|| Cut { rect: r, shown: l.text.clone(), full: l.text.clone() })
+    p.text(whole.left_center(), Align2::LEFT_CENTER, text, theme.label_font(), colour);
+    (l.reach.0 < l.along0 || l.reach.1 > l.along1).then(|| Cut { rect: r, shown: text.to_owned(), full: text.to_owned() })
 }
 
 #[cfg(test)]

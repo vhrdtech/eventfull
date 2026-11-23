@@ -367,7 +367,7 @@ fn event_lane(
         eventfull_view::Orientation::Horizontal => body.height(),
         eventfull_view::Orientation::Vertical => body.width(),
     });
-    let look = |_: u64, _: u32| Vec::new();
+    let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis,
         clock,

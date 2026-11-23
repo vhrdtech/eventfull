@@ -8,7 +8,9 @@
 //! group glyph; the median of up to [FRAMES] layouts alone, of the painter's egui frame and of its tessellation, the
 //! median and the slowest of whole frames, and the segments read. Labels are on; the layout takes their widths as 6.5
 //! points a character, the painter lays them out in the theme's fonts. The decoder reads each labelled frame's
-//! payload, as the widget's does. The cold column is the layout alone, the first on a reader just opened.
+//! payload, as the widget's does. The cold column is the layout alone, the first on a reader just opened. Warm, a
+//! lane is laid out again into the value it keeps, as a widget does; each case counts the allocations of one such
+//! layout alone, of the store's read alone and of a whole frame.
 
 use eventfull_time::push_fmt;
 use std::time::Instant;
@@ -16,11 +18,11 @@ use std::time::Instant;
 use egui::vec2;
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
-use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, name_of, stream};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream, write_labels_of};
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::events;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout};
+use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::allocs;
@@ -61,7 +63,10 @@ pub fn run(events: Option<usize>) -> Res<()> {
     );
     let flags = FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
         .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))?;
-    let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
+    let look = |o: u64, _: u32, out: &mut eventfull_view::Texts| {
+        // an item whose payload does not read has no label
+        write_labels_of(&reads, o, |t| out.list_fmt(t)).unwrap_or(());
+    };
     let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let (mut worst, mut worst_cold): (f64, f64) = (0.0, 0.0);
@@ -81,10 +86,13 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let range = TickSpan::new(Tick(t0), Tick(t0 + (span_s * 1e9) as i64)).ok_or("an empty window")?;
         let items = reads.lower_bound(range.end().0)? - reads.lower_bound(t0)?;
         let mut line = format!("{per_px:>9.0}  {span_s:>10.4} s  {items:>9}");
-        let mut warm_allocs = Vec::new();
+        let (mut warm_allocs, mut layout_allocs) = (Vec::new(), Vec::new());
         let window = (span_s * 1e9 / LANE_PX) as u64;
         let mut n = 0;
         let (median, slowest) = time(|| {
+            n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
+        });
+        let store_allocs = allocs::count(|| {
             n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
         });
         push_fmt!(line, "  store {median:.3}/{slowest:.3} {n} |");
@@ -104,19 +112,25 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     look: &look,
                     explain: false,
                 };
-                let lane = layout(&reads, &input)?;
+                // a lane kept across frames, as a widget keeps it: laid out again into the same value
+                let mut lane = layout(&reads, &input)?;
                 let (layout_ms, _) = time(|| {
-                    std::hint::black_box(layout(&reads, &input).ok());
+                    std::hint::black_box(layout_into(&reads, &input, &mut lane).ok());
                 });
+                // one more warm layout alone, counted: the layout and the store reads it makes
+                layout_allocs.push(allocs::count(|| {
+                    std::hint::black_box(layout_into(&reads, &input, &mut lane).ok());
+                }));
                 let size = match o {
                     Orientation::Horizontal => vec2(LANE_PX as f32, input.across_px as f32),
                     Orientation::Vertical => vec2(input.across_px as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
-                let draw = || {
-                    layout(&reads, &input).ok().map(|lane| {
+                let mut kept = EventLane::default();
+                let mut draw = || {
+                    layout_into(&reads, &input, &mut kept).ok().map(|()| {
                         painting.frame(size, |p, body, theme| {
-                            events::paint(p, body, o, theme, &lane);
+                            events::paint(p, body, o, theme, &kept);
                         })
                     })
                 };
@@ -137,7 +151,10 @@ pub fn run(events: Option<usize>) -> Res<()> {
             let reader = run.reopen()?;
             let fresh = reader.event_reads(run.track())?;
             // the decoder reads through the new reader too, as a frame after opening the run does
-            let look = |o: u64, _: u32| name_of(&fresh, o).map_or_else(|_| Vec::new(), |n| n.labels);
+            let look = |o: u64, _: u32, out: &mut eventfull_view::Texts| {
+                // an item whose payload does not read has no label
+                write_labels_of(&fresh, o, |t| out.list_fmt(t)).unwrap_or(());
+            };
             let input = EventLaneInput {
                 axis: &axis,
                 clock,
@@ -165,11 +182,13 @@ pub fn run(events: Option<usize>) -> Res<()> {
         push_fmt!(line, " | {median:.3}/{slowest:.3}");
         println!("{line}");
         let warm: Vec<String> = warm_allocs.iter().map(ToString::to_string).collect();
+        let laid: Vec<String> = layout_allocs.iter().map(|a| a.count.to_string()).collect();
         println!(
-            "{:>34}  allocs a frame, warm (A B C, horizontal then vertical): {} | cold horizontal A layout: {cold_allocs}",
+            "{:>34}  allocs warm (A B C, horizontal then vertical): layout alone {} | store read {store_allocs}",
             "",
-            warm.join(", ")
+            laid.join(" ")
         );
+        println!("{:>34}  allocs a frame, warm: {} | cold horizontal A layout: {cold_allocs}", "", warm.join(", "));
     }
     println!(
         "worst median frame {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first layout on a new reader, worst median {worst_cold:.3} ms"

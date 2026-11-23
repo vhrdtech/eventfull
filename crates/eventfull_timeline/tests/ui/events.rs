@@ -11,7 +11,8 @@ use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, name_of, run,
+    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
+    write_labels_of,
 };
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::theme::{self, Theme};
@@ -20,7 +21,7 @@ use eventfull_view::events::{
     CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts,
 };
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
-use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 
 /// The CAN samples' flag bits by name.
 fn can() -> &'static FlagTable {
@@ -117,7 +118,9 @@ fn panel(
         theme.colors.ink,
     );
     let reads = run.reads().expect("reads");
-    let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
+    let look = |o: u64, _: u32, out: &mut Texts| {
+        write_labels_of(&reads, o, |t| out.list_fmt(t)).expect("a payload read");
+    };
     let width = events::label_width(p, theme);
     let input = EventLaneInput {
         axis: &axis,
@@ -145,12 +148,18 @@ fn panel(
 /// run always reads its item tree, so the store gives none such ([eventfull_store::Segment::Entries]).
 fn flags_unread(lane: &mut EventLane) {
     let (normal, _) = lane.marks.split_at_mut(lane.errors_from);
+    let mut texts = Texts::default();
     for m in normal.iter_mut().filter(|m| matches!(m.glyph, Glyph::Group(_))) {
         m.flags_known = false;
-        let texts = count_texts(m.count);
-        for l in lane.labels.iter_mut().filter(|l| l.kind == LabelKind::Count && texts.contains(&l.text)) {
-            l.text = format!("{} ?", l.text);
-        }
+        count_texts(m.count, &mut texts);
+    }
+    let counts = texts.list_since(0);
+    let relabel: Vec<(usize, String)> = (lane.labels.iter().enumerate())
+        .filter(|(_, l)| l.kind == LabelKind::Count && texts.list(counts).any(|t| t == lane.text(l)))
+        .map(|(i, l)| (i, format!("{} ?", lane.text(l))))
+        .collect();
+    for (i, text) in relabel {
+        lane.set_text(i, &text);
     }
 }
 

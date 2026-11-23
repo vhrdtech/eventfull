@@ -6,6 +6,7 @@ mod commands;
 mod complex;
 mod context;
 mod dropped;
+mod event_allocs;
 mod events;
 mod evolution;
 mod follow;

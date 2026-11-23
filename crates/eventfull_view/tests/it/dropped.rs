@@ -30,7 +30,7 @@ fn event_lane(live: &LiveSeries, axis: &TimeAxis) -> events::EventLane {
     let r = live.memory_reader().expect("in memory").expect("a reader");
     let reads = r.event_reads(live.events()).expect("reads");
     let width = |s: &str| s.len() as f64 * 7.0;
-    let look = |_: u64, _: u32| Vec::new();
+    let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let flags = FlagTable::default();
     let input = EventLaneInput {
         axis,

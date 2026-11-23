@@ -390,7 +390,7 @@ fn events_lane(
 ) -> Result<LaneOverlay, String> {
     let painter = ui.painter();
     let width = events::label_width(painter, theme);
-    let none = |_: u64, _: u32| Vec::new();
+    let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis: &band.axis,
         clock: &band.clock,

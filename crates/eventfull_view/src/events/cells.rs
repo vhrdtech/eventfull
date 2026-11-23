@@ -18,15 +18,22 @@ pub(super) struct Cell {
     pub last_start: i64,
 }
 
-/// The cells holding ordinals `want`, in order; `span_t` is the most ticks a cell's starts may span.
-pub(super) fn cells(reads: &EventReads<'_>, want: &Range<u64>, span_t: f64) -> Result<Vec<Cell>, StoreError> {
+/// The cells holding ordinals `want`, in order, into `out`, cleared; `span_t` is the most ticks a cell's starts may
+/// span, and `stack` the room for blocks still to look at.
+pub(super) fn cells(
+    reads: &EventReads<'_>,
+    want: &Range<u64>,
+    span_t: f64,
+    (out, stack): (&mut Vec<Cell>, &mut Vec<Range<u64>>),
+) -> Result<(), StoreError> {
+    out.clear();
+    stack.clear();
     let Some(first) = reads.first_ordinal() else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let end = reads.end_ordinal();
-    let mut out = Vec::new();
     let root: Range<u64> = 0..end.next_power_of_two().max(LEAF_ITEMS);
-    let mut stack = Vec::from([root]);
+    stack.push(root);
     while let Some(b) = stack.pop() {
         let held = b.start.max(first)..b.end.min(end);
         if held.is_empty() || held.end <= want.start || held.start >= want.end {
@@ -48,7 +55,7 @@ pub(super) fn cells(reads: &EventReads<'_>, want: &Range<u64>, span_t: f64) -> R
         stack.push(mid..b.end);
         stack.push(b.start..mid);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The start of the first item at or after ordinal `at`; None past the track's end.
