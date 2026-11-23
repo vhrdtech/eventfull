@@ -155,9 +155,9 @@ fn whole_run_pyramid(o: &LaneOverlay) {
     assert!(o.lane.pyramid.iter().take(7).all(|l| l.answered.is_empty()));
 }
 
-/// Frame 4's phase currents zoomed out, read cold then warm: level 1 answers the lane, every one of its blocks held
-/// and taken by this frame's read; of level 0 only the blocks at the stretches' ends; joined and merged boxes still
-/// count every block.
+/// Frame 4's phase currents zoomed out, read cold then warm: level 0 answers the lane, every one of its blocks held
+/// and taken by this frame's read; the levels above, read once when the track opened, are not; joined and merged boxes
+/// still count every block.
 #[test]
 fn a_series_lane_marks_the_blocks_this_frame_read() {
     let p = phase();
@@ -166,16 +166,14 @@ fn a_series_lane_marks_the_blocks_this_frame_read() {
         let o = series_frame(&p, &a, style(OverlayStyle::Layout));
         let c = o.lane.chunks.as_ref().expect("the chunk band");
         assert_eq!((c.total, c.boxes.len()), (6, 6), "{frame}");
-        let l1 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(1)).expect("level 1");
-        assert_eq!((l1.total, l1.held), (111, 111), "{frame}");
-        assert_eq!(l1.boxes.iter().map(|b| b.blocks).sum::<usize>(), 111, "{frame}: merged, never dropped");
-        assert!(l1.boxes.iter().all(|b| b.read), "{frame}: every level-1 block read this frame");
-        assert_eq!(l1.answered, [(0.0, 1320.0)], "{frame}");
         let l0 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(0)).expect("level 0");
-        assert_eq!(l0.total, 1763, "{frame}");
-        assert!(l0.held < 10, "{frame}: {} level-0 blocks held", l0.held);
-        let read: usize = l0.boxes.iter().filter(|b| b.read).map(|b| b.blocks).sum();
-        assert!(read <= 4, "{frame}: level-0 blocks read at the stretches' ends only: {read} {:?}", l0.answered);
+        assert_eq!((l0.total, l0.held), (1763, 1763), "{frame}");
+        assert_eq!(l0.boxes.iter().map(|b| b.blocks).sum::<usize>(), 1763, "{frame}: merged, never dropped");
+        assert!(l0.boxes.iter().all(|b| b.read), "{frame}: every level-0 block read this frame");
+        assert_eq!(l0.answered, [(0.0, 1320.0)], "{frame}");
+        let l1 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(1)).expect("level 1");
+        assert_eq!((l1.total, l1.held), (111, 2), "{frame}");
+        assert!(l1.boxes.iter().all(|b| !b.read) && l1.answered.is_empty(), "{frame}");
     }
 }
 

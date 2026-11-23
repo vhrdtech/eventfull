@@ -176,12 +176,12 @@ pub(super) struct OffRun {
     next: u64,
 }
 
-/// Adds `count` samples of kind `off` at `along`, in column or sample `k`, to `runs`: to the last run of that kind
-/// where `k` follows it, else as a run of its own. Runs of the three kinds interleave, so the last of a kind is among
+/// Adds `count` samples of kind `off` at `along`, in the grid's columns or samples `i` to `k`, to `runs`: to the last
+/// run of that kind where `i` follows it, else as a run of its own. Runs of the three kinds interleave, so the last of a kind is among
 /// the last three.
-fn mark(runs: &mut Vec<OffRun>, (off, count): (Off, Option<u64>), along: f64, k: u64) {
+fn mark(runs: &mut Vec<OffRun>, (off, count): (Off, Option<u64>), along: f64, (i, k): (u64, u64)) {
     if let Some(r) = runs.iter_mut().rev().take(3).find(|r| r.off == off)
-        && r.next == k
+        && r.next == i
     {
         r.along1 = along;
         r.next = k + 1;
@@ -266,7 +266,8 @@ impl Chan {
 }
 
 /// Folds values into the columns of a [Grid], one run of columns per channel ([Chan]); a column left empty ends a run.
-/// A column is drawn at the middle of its samples along, and only within the lane. Samples past the lane's range are
+/// Neighbouring columns of the grid whose middles fall in one point along fold into one ([Columns::add]), so a lane has
+/// at most one column a point. A column is drawn at the middle of its samples along, and only within the lane. Samples past the lane's range are
 /// marked too: counted where read one by one.
 pub(super) struct Columns<'a> {
     grid: Grid,
@@ -274,8 +275,10 @@ pub(super) struct Columns<'a> {
     /// The lane's range, in the unit.
     range: (f64, f64),
     along: &'a dyn Fn(u64) -> Option<f64>,
-    /// The column being folded, with its first and last sample.
-    at: Option<(u64, u64, u64)>,
+    /// Whether neighbouring columns of the grid whose middles fall in one point along fold into one.
+    per_point: bool,
+    /// The column being folded: the first and last column of the grid it folds, and its first and last sample.
+    at: Option<(u64, u64, u64, u64)>,
     /// Per channel, its fold.
     chans: &'a mut [Chan],
     /// A block's statistics per channel while folding it.
@@ -283,16 +286,16 @@ pub(super) struct Columns<'a> {
 }
 
 impl<'a> Columns<'a> {
-    /// Columns of `grid` into `chans` ([Chan::reset]), one per channel, in a lane `len_px` long; `along` places a
-    /// sample.
+    /// Columns of `grid` into `chans` ([Chan::reset]), one per channel, in a lane `len_px` long, the grid's columns
+    /// folded per point when `per_point`; `along` places a sample.
     pub fn new(
-        grid: Grid,
+        (grid, per_point): (Grid, bool),
         len_px: f64,
         (chans, block): (&'a mut [Chan], &'a mut Vec<Acc>),
         along: &'a dyn Fn(u64) -> Option<f64>,
         range: (f64, f64),
     ) -> Self {
-        Columns { grid, len_px, range, along, at: None, chans, block }
+        Columns { grid, len_px, range, along, per_point, at: None, chans, block }
     }
 
     /// Adds statistics of channel `c` over samples `first` to `last`: their minimum, maximum, sum and count. They
@@ -311,16 +314,26 @@ impl<'a> Columns<'a> {
         }
     }
 
-    /// Makes column `j` the one folded, holding samples `first` to `last` too.
+    /// The point along that the middle of column `j` of the grid falls in.
+    fn point_of(&self, j: u64) -> Option<f64> {
+        (self.along)(self.grid.start(j) + self.grid.width.get() / 2).map(|a| (a + POINT_SLACK_PX).floor())
+    }
+
+    /// Makes column `j` the one folded, holding samples `first` to `last` too. The grid's next column whose middle
+    /// falls in the same point along folds into the same column: a lane draws one column a point, on the store's grid,
+    /// and a pan by whole points moves no column.
     fn enter(&mut self, j: u64, (first, last): (u64, u64)) {
+        let same = |k: u64| self.per_point && j == k + 1 && self.point_of(j).is_some_and(|p| self.point_of(k) == Some(p));
         match self.at {
-            Some((k, a, b)) if k == j => self.at = Some((j, a.min(first), b.max(last))),
+            Some((i, k, a, b)) if k == j || same(k) => {
+                self.at = Some((i, j, a.min(first), b.max(last)));
+            }
             prev => {
                 self.flush();
-                if prev.is_some_and(|(k, ..)| j > k + 1) {
+                if prev.is_some_and(|(_, k, ..)| j > k + 1) {
                     self.end_runs();
                 }
-                self.at = Some((j, first, last));
+                self.at = Some((j, j, first, last));
             }
         }
     }
@@ -367,7 +380,7 @@ impl<'a> Columns<'a> {
     }
 
     fn flush(&mut self) {
-        let Some((j, first, last)) = self.at else { return };
+        let Some((i, j, first, last)) = self.at else { return };
         let place = match ((self.along)(first), (self.along)(last)) {
             (Some(a), Some(b)) => Some(f64::midpoint(a, b)).filter(|x| *x >= 0.0 && *x <= self.len_px),
             _ => None,
@@ -384,8 +397,8 @@ impl<'a> Columns<'a> {
                 for off in Off::ALL {
                     match a.marked(off) {
                         Marked::None => {}
-                        Marked::Count(n) => mark(&mut c.marks, (off, Some(n)), along, j),
-                        Marked::Unsure => mark(&mut c.marks, (off, None), along, j),
+                        Marked::Count(n) => mark(&mut c.marks, (off, Some(n)), along, (i, j)),
+                        Marked::Unsure => mark(&mut c.marks, (off, None), along, (i, j)),
                     }
                 }
             }
@@ -492,14 +505,14 @@ impl<'a> Lines<'a> {
                     if v.is_finite() {
                         let value = v * self.scale;
                         if inside && value > hi {
-                            mark(&mut c.marks, (Off::Above, Some(1)), a, index);
+                            mark(&mut c.marks, (Off::Above, Some(1)), a, (index, index));
                         } else if inside && value < lo {
-                            mark(&mut c.marks, (Off::Below, Some(1)), a, index);
+                            mark(&mut c.marks, (Off::Below, Some(1)), a, (index, index));
                         }
                         c.points.push(TracePoint { along: a, value, index, tick });
                     } else {
                         if inside {
-                            mark(&mut c.marks, (off_of(v), Some(1)), a, index);
+                            mark(&mut c.marks, (off_of(v), Some(1)), a, (index, index));
                         }
                         c.end_run(c.points.len());
                     }
@@ -510,6 +523,10 @@ impl<'a> Lines<'a> {
         self.next = Some(index);
     }
 }
+
+/// A middle this close under a whole point counts as in that point: a position's last bits move with where the
+/// window starts, and must not move a column to the point before.
+const POINT_SLACK_PX: f64 = 1e-6;
 
 /// Index of the last sample of `s`: a stretch of a timeline holds one at least.
 pub(super) fn last(s: &SeriesStretch) -> u64 {
@@ -743,10 +760,11 @@ mod tests {
             let grid = Grid {
                 width: NonZeroU64::MIN.saturating_add(1).saturating_pow((rng.next_u64() % 6) as u32),
             };
+            let per_point = rng.next_u64().is_multiple_of(2);
             let origin = rng.next_u64() % 50;
             let first = origin + rng.next_u64() % 100;
             let (a0, step) = (rng.unit() * 40.0 - 10.0, 0.01 + rng.unit() * 3.0);
-            let along = move |i: u64| Some(a0 + (i - origin) as f64 * step);
+            let along = move |i: u64| Some(a0 + (i as f64 - origin as f64) * step);
             let block: Vec<f64> = (0..m * channels).map(|_| (rng.unit() * 200.0).round() - 100.0).collect();
             let runs = |chans: &[Chan]| -> Vec<Vec<Vec<super::Column>>> {
                 chans
@@ -756,19 +774,48 @@ mod tests {
             };
             let (mut chans, mut acc) = (Vec::new(), Vec::new());
             Chan::reset(&mut chans, channels);
-            let mut whole = Columns::new(grid, 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
+            let mut whole = Columns::new((grid, per_point), 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
             whole.add_samples(first, &block, channels, 0.5);
             whole.end_runs();
             let whole = runs(&chans);
             Chan::reset(&mut chans, channels);
-            let mut one = Columns::new(grid, 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
+            let mut one = Columns::new((grid, per_point), 300.0, (&mut chans, &mut acc), &along, (-1e9, 1e9));
             for (i, sample) in (first..).zip(block.chunks_exact(channels)) {
                 for (c, x) in sample.iter().enumerate() {
                     one.add((i, i), c, (x * 0.5, x * 0.5, x * 0.5, 1.0));
                 }
             }
             one.end_runs();
-            assert_eq!(whole, runs(&chans), "{channels} channels, {m} samples from {first} on {grid:?}");
+            let at = format!("{channels} channels, {m} samples from {first} on {grid:?}, per point {per_point}");
+            assert_eq!(whole, runs(&chans), "{at}");
+            // a column folds whole columns of the grid, all with their middles in one point; per point, never two
+            // neighbouring columns in one point
+            let w = grid.width.get();
+            let point = |j: u64| along(grid.start(j) + w / 2).map(|a| (a + super::POINT_SLACK_PX).floor());
+            for run in whole.iter().flatten() {
+                for k in run {
+                    let (a, b) = (grid.of(k.first), grid.of(k.last));
+                    assert!((a..=b).all(|j| point(j) == point(a)) || !per_point && a == b, "{at}: {k:?} in one point");
+                }
+                if per_point {
+                    for pair in run.windows(2) {
+                        if let [x, y] = pair {
+                            assert_ne!(point(grid.of(x.last)), point(grid.of(y.first)), "{at}: {x:?} {y:?} in one point");
+                        }
+                    }
+                }
+            }
+            // the fold's mean is the samples' own: their sum over their count
+            for (c, runs) in whole.iter().enumerate() {
+                for k in runs.iter().flatten() {
+                    let n = usize::try_from(k.last - k.first + 1).expect("a small column");
+                    let from = usize::try_from(k.first - first).expect("in the block");
+                    let sum: f64 = block.iter().skip(from * channels + c).step_by(channels).take(n).map(|x| x * 0.5).sum();
+                    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+                    let mean = sum / n as f64;
+                    assert!((k.mean - mean).abs() < 1e-9, "{at}: {k:?} mean {mean}");
+                }
+            }
         }
     }
 

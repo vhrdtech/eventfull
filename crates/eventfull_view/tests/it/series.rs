@@ -90,7 +90,11 @@ fn frame4_zoomed_out_h() {
     let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| r.columns_of(e).iter());
     for c in 0..3 {
         assert!(columns(c).all(|k| k.along <= cut.along0 || k.along >= cut.along1), "nothing drawn in the restart");
-        let at = |s: f64| columns(c).find(|k| (k.along - px(s)).abs() <= r.column_pt() / 2.0).expect("a column");
+        let at = |s: f64| {
+            columns(c)
+                .min_by(|a, b| (a.along - px(s)).abs().total_cmp(&(b.along - px(s)).abs()))
+                .expect("a column")
+        };
         assert!(at(3.0).max - at(3.0).min > 15.0, "a load step: {:?}", at(3.0));
         assert!(at(1.0).max < 5.0 && at(1.0).min > -5.0 && at(1.0).max - at(1.0).min > 5.0, "at rest: {:?}", at(1.0));
         assert!(columns(c).all(|k| k.min <= k.mean && k.mean <= k.max));
@@ -100,7 +104,8 @@ fn frame4_zoomed_out_h() {
 }
 
 /// Zoomed out, the lane says what the store answered and the grid it drew: summary nodes (raw samples zoomed in), and
-/// columns of `column_samples` samples each from a multiple of it, not a width guessed before the store picked its grid.
+/// columns of whole columns of `column_samples` samples each, from a multiple of it, about a point's samples each: not
+/// a width guessed before the store picked its grid.
 #[test]
 fn a_series_lane_says_the_grid_the_store_drew() {
     let p = phase();
@@ -117,7 +122,10 @@ fn a_series_lane_says_the_grid_the_store_drew() {
         let w = r.column_samples;
         assert!(w.is_power_of_two(), "{span_s} s: {w}");
         let columns: Vec<_> = r.envelopes.iter().flat_map(|e| r.columns_of(e).iter()).collect();
-        let on_grid = columns.iter().filter(|k| k.first % w == 0 && k.last / w == k.first / w).count();
+        let on_grid = columns
+            .iter()
+            .filter(|k| k.first % w == 0 && (k.last + 1) % w == 0 && k.last - k.first < 2 * w)
+            .count();
         // the stretches' ends and nodes started off the grid may not sit on it; the rest do
         assert!(on_grid * 10 >= columns.len() * 9, "{span_s} s: {on_grid} of {} on a grid of {w}", columns.len());
     }
@@ -290,8 +298,9 @@ fn columns_between(r: &SeriesLane, lo: f64, hi: f64) -> Vec<(usize, f64, f64, f6
         .collect()
 }
 
-/// Panning never changes what is shown: at a fixed scale, a window moved by any amount draws every column in view
-/// of both with the same values, moved by the same amount. Over random windows and shifts on five runs and clocks.
+/// Panning never changes what is shown: at a fixed scale, a window moved by whole points draws every column in view
+/// of both with the same values, moved by the same amount. A column is a point's columns of the grid, so a pan by part
+/// of a point may fold them otherwise. Over random windows and shifts on five runs and clocks.
 #[test]
 fn a_pan_never_changes_an_envelope_in_view() {
     let mut rng = eventfull_datagen::Rng::new(41);
@@ -303,8 +312,8 @@ fn a_pan_never_changes_an_envelope_in_view() {
             let span = span_lo * (span_hi / span_lo).powf(rng.unit());
             let len = 300.0 + 1500.0 * rng.unit();
             let start = rng.unit() * (span_hi - span / 2.0);
-            let shift = span * 0.4 * rng.unit();
-            let shift_px = shift / span * len;
+            let shift_px = (0.4 * len * rng.unit()).round();
+            let shift = shift_px / len * span;
             let a = layout_lane(run, &axis(run.0.clock(), start, span, len), Orientation::Horizontal, Channels::Overlay, "");
             let b = layout_lane(run, &axis(run.0.clock(), start + shift, span, len), Orientation::Horizontal, Channels::Overlay, "");
             assert_eq!(a.level, b.level);
@@ -321,17 +330,17 @@ fn a_pan_never_changes_an_envelope_in_view() {
     }
 }
 
-/// A column's width: the smallest power of two at or above the samples a point, a scale a last bit above a power of
+/// A column's width: the largest power of two at or under the samples a point, a scale a last bit under a power of
 /// two counted as it, never less than one sample.
 #[test]
 fn column_widths_are_powers_of_two() {
     let w = |x: f64| series::column_width(x).get();
-    assert_eq!(w(400.0 / 11.0), 64, "36.36 samples a point");
-    assert_eq!(w(2.5), 4, "2.5");
+    assert_eq!(w(400.0 / 11.0), 32, "36.36 samples a point");
+    assert_eq!(w(2.5), 2, "2.5");
     assert_eq!(w(64.0), 64, "a power of two");
-    assert_eq!(w(64.0 * (1.0 + 1e-15)), 64, "a last bit above a power of two");
-    assert_eq!(w(64.1), 128, "above 64");
-    assert_eq!(w(1.9), 2, "under 2");
+    assert_eq!(w(64.0 * (1.0 - 1e-15)), 64, "a last bit under a power of two");
+    assert_eq!(w(63.9), 32, "under 64");
+    assert_eq!(w(1.9), 1, "under 2");
     assert_eq!(w(0.5), 1, "under one sample");
     assert_eq!(w(f64::NAN), 1, "no scale");
 }
@@ -381,13 +390,14 @@ fn a_one_point_slide_at_a_round_scale_moves_whole_columns() {
 }
 
 /// Zooming in step by step at one middle, through the switch from summaries to samples: every coarser column inside
-/// the finer lane is exactly the finer columns under it, and its extremes are theirs.
+/// the finer lane is covered by the finer columns over it, and where they hold exactly its samples its extremes are
+/// theirs. A column folds whole columns of the grid, so the finer ones over a coarser one never hold less.
 #[test]
 fn columns_nest_across_the_switch_from_summaries_to_samples() {
     let p = phase();
     let c = p.0.clock().clone();
     let mut prev: Option<(Option<u8>, Inner)> = None;
-    let (mut checked, mut switches) = (0, 0);
+    let (mut checked, mut exact, mut uncovered, mut switches) = (0, 0, 0, 0);
     for i in 0..120 {
         let per = 2000.0 * (2.0_f64 / 2000.0).powf(f64::from(i) / 119.0);
         let span = per * PANEL_PX / 48_000.0;
@@ -402,18 +412,35 @@ fn columns_nest_across_the_switch_from_summaries_to_samples() {
                 continue;
             };
             for (first, (last, mn, mx, _)) in coarse.range(*lo..).filter(|(_, v)| v.0 <= hi) {
-                let under: Vec<_> = fine.range(*first..=*last).collect();
-                let held: u64 = under.iter().map(|(f, v)| v.0 - **f + 1).sum();
-                assert_eq!(held, last - first + 1, "per {per:.2}: column {first}..={last} is the finer columns under it");
+                // the finer columns reaching into it, the one starting before it too
+                let before = fine.range(..*first).next_back().filter(|(_, v)| v.0 >= *first);
+                let under: Vec<_> = before.into_iter().chain(fine.range(*first..=*last)).collect();
+                // at a restart, where the finer lane's envelopes end and their end columns are left out
+                if under.is_empty() {
+                    continue;
+                }
+                let (lo_f, hi_f) = (under.first().map(|(f, _)| **f), under.last().map(|(_, v)| v.0));
+                let at = format!("per {per:.2}: column {first}..={last} under {lo_f:?}..={hi_f:?}");
+                // around a restart the finer lane's envelopes end early: their end columns are left out
+                if !(lo_f.is_some_and(|f| f <= *first) && hi_f.is_some_and(|l| l >= *last)) {
+                    uncovered += 1;
+                    continue;
+                }
                 let fmn = under.iter().map(|(_, v)| v.1).fold(f64::INFINITY, f64::min);
                 let fmx = under.iter().map(|(_, v)| v.2).fold(f64::NEG_INFINITY, f64::max);
-                assert_eq!((fmn, fmx), (*mn, *mx), "per {per:.2}: column {first}..={last}'s extremes");
+                assert!(fmn <= *mn && fmx >= *mx, "{at}: its extremes among theirs");
+                if (lo_f, hi_f) == (Some(*first), Some(*last)) {
+                    assert_eq!((fmn, fmx), (*mn, *mx), "{at}: exactly theirs");
+                    exact += 1;
+                }
                 checked += 1;
             }
         }
         prev = Some((level, fine));
     }
     assert!(checked > 10_000, "{checked} columns checked");
+    assert!(exact * 4 > checked, "{exact} of {checked} columns held exactly");
+    assert!(uncovered * 100 < checked, "{uncovered} of {checked} columns not covered");
     assert_eq!(switches, 1, "the steps cross from summaries to samples once");
 }
 

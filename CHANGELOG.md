@@ -37,7 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Chain readers keep parsed chunks in a `ChunkCache` shared by a run's readers; a verify reads files again (TL-87).
 - **Breaking:** `SeriesLane` lists columns, points and ticks flat, named by ranges; texts live in `SeriesLane::texts` (TL-87).
-- A series column holds the smallest power of two samples at or above a point (TL-87).
+- A series lane folds the store's columns per point: one column a point, the band without gaps at 2x (TL-87).
 - **Breaking:** `EventLaneInput::look` lists an item's labels into `&mut Texts` (`Texts::list_str`, `list_fmt`) instead of returning `Vec<String>` (TL-87).
 - **Breaking:** `Label::text` is a `Text`, read with `EventLane::text`; `GroupMark::bins` is a range, read with `EventLane::bins` (TL-87).
 - **Breaking:** `count_texts`, `group_texts` and `error_texts` list into `&mut Texts`; `FlagTable::error_names` returns an iterator (TL-87).

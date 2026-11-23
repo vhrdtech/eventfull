@@ -83,7 +83,6 @@ pub fn paint(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn
             &f,
             colour(theme, e.channel),
             (&e.map, drawn.columns_of(e)),
-            drawn.column_pt() as f32,
             if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA },
         );
     }
@@ -151,10 +150,9 @@ fn dashed(painter: &Painter, theme: &Theme, a: Pos2, b: Pos2, colour: Color32) {
 /// An envelope's columns, and where their values fall across.
 type Columns<'a> = (&'a ValueMap, &'a [Column]);
 
-/// An envelope: its band of columns `column_pt` long each (a point at least), the band's edges as lines, then its
-/// mean line.
-fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: Columns<'_>, column_pt: f32, alpha: f32) {
-    let band = Stroke::new(COLUMN_PX.max(column_pt), colour.gamma_multiply(alpha));
+/// An envelope: its band of a column a point wide each, the band's edges as lines, then its mean line.
+fn envelope(painter: &Painter, f: &Frame, colour: Color32, e: Columns<'_>, alpha: f32) {
+    let band = Stroke::new(COLUMN_PX, colour.gamma_multiply(alpha));
     paint_band(painter, f, band, e, Band::of(painter, band.width));
     let (map, columns) = e;
     // the extremes outlined: a short burst one column wide still stands out of the band (TL-84)
@@ -234,8 +232,9 @@ fn paint_band(painter: &Painter, f: &Frame, band: Stroke, e: Columns<'_>, how: B
 }
 
 /// The band of `e` as whole-pixel rects, each pixel covered once. The columns whose middles fall in one pixel along
-/// fold into one; a column reaches along to the next one's pixel, `stroke` wide at most, and across over the pixels
-/// its ends fall in.
+/// fold into one; a column reaches along to the next one's pixel, the last `stroke` wide, and across over the pixels
+/// its ends fall in. An envelope's columns are neighbours on the store's grid, about a point apart, so the band has
+/// no gap at any scale.
 fn pixels(f: &Frame, ppp: f32, stroke: Stroke, (map, columns): Columns<'_>) -> Mesh {
     let (start, along_x) = match f.o {
         Orientation::Horizontal => (f.rect.top(), true),
@@ -246,8 +245,7 @@ fn pixels(f: &Frame, ppp: f32, stroke: Stroke, (map, columns): Columns<'_>) -> M
     let mut folded: Vec<(i64, f32, f32)> = Vec::with_capacity(columns.len());
     for c in columns {
         let (lo, hi) = column_ends(map.across(c.min) as f32, map.across(c.max) as f32);
-        // a column wider than a point starts that much before its middle
-        let at = f.pt(c.along - f64::from(stroke.width - COLUMN_PX) / 2.0, 0.0);
+        let at = f.pt(c.along, 0.0);
         let p = pixel_of(if along_x { at.x } else { at.y });
         match folded.last_mut() {
             Some(last) if last.0 == p => {
@@ -265,7 +263,7 @@ fn pixels(f: &Frame, ppp: f32, stroke: Stroke, (map, columns): Columns<'_>) -> M
     mesh.reserve_triangles(2 * folded.len());
     for (k, &(p, lo, hi)) in folded.iter().enumerate() {
         let next = folded.get(k + 1).map_or(p + widest, |n| n.0);
-        let len = (next - p).clamp(1, widest);
+        let len = (next - p).max(1);
         #[expect(clippy::cast_precision_loss, reason = "a pixel of the screen")]
         let (b0, b1) = (p as f32 / ppp, (p + len) as f32 / ppp);
         let a0 = ((start + lo) * ppp).floor();

@@ -48,7 +48,7 @@ pub use scale::{
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
-/// A scale this close above a power of two samples a point counts as that power: the scale's last bits move with
+/// A scale this close under a power of two samples a point counts as that power: the scale's last bits move with
 /// where the window starts, and must not move a column's width ([column_width]).
 pub const COLUMN_WIDTH_SLACK: f64 = 1e-9;
 /// Samples this many points apart or more get a dot each.
@@ -644,16 +644,6 @@ pub struct SeriesLane {
 }
 
 impl SeriesLane {
-    /// How long along a column of the envelopes is, in points: 1 to 2; 0 for lines through samples.
-    pub fn column_pt(&self) -> f64 {
-        if self.column_samples == 0 || self.samples_per_px <= 0.0 {
-            return 0.0;
-        }
-        #[expect(clippy::cast_precision_loss, reason = "a power of two samples")]
-        let samples = self.column_samples as f64;
-        samples / self.samples_per_px
-    }
-
     /// The columns of envelope `e`.
     pub fn columns_of(&self, e: &Envelope) -> &[Column] {
         self.columns.get(e.columns.clone()).unwrap_or_default()
@@ -1121,23 +1111,24 @@ fn lane_edge(l: &Lane, m: &ValueMap) -> (f64, f64) {
     }
 }
 
-/// The samples of an envelope's column at `samples_per_px`.
+/// The samples of a column of the store's grid at `samples_per_px`.
 ///
-/// It is the smallest power of two at or above it, within [COLUMN_WIDTH_SLACK], and at least 1, so a column is a
-/// point wide or more and a lane draws at most one per point. The store's columns take the same, so the two grids are
-/// one.
+/// It is the largest power of two not above it, within [COLUMN_WIDTH_SLACK], and at least 1: a point's samples hold
+/// one or two columns of the grid, which the lane folds into one. The store's columns take the same, so the two
+/// grids are one.
 pub fn column_width(samples_per_px: f64) -> NonZeroU64 {
-    let x = samples_per_px * (1.0 - COLUMN_WIDTH_SLACK);
-    if x.is_nan() || x <= 1.0 {
+    let x = samples_per_px * (1.0 + COLUMN_WIDTH_SLACK);
+    if x.is_nan() || x < 2.0 {
         return NonZeroU64::MIN;
     }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "above 1, rounded up, held under 2^62"
+        reason = "at least 2, floored, held under 2^62"
     )]
-    let n = x.min(4.6e18).ceil() as u64;
-    NonZeroU64::new(n.next_power_of_two()).unwrap_or(NonZeroU64::MIN)
+    let n = x.min(4.6e18) as u64;
+    let two = NonZeroU64::MIN.saturating_add(1);
+    two.saturating_pow(n.ilog2())
 }
 
 /// Where sample `i` of a stretch lies: along the axis, and its tick.
@@ -1191,7 +1182,7 @@ fn fold_stretch<P: PieceSources>(
         None => pieces.raw_range(range),
     }
     pieces.sort();
-    let mut cols = read::Columns::new(grid, len_px, (chans, block), &along, fit);
+    let mut cols = read::Columns::new((grid, true), len_px, (chans, block), &along, fit);
     let scale = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {

@@ -1321,9 +1321,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
   - `eventfull_view::Texts`: a lane's texts in one buffer kept across frames.
   - Series lane: `series::layout_into` refills a kept `SeriesLane`. Columns, points and ticks are flat lists named by
     ranges, texts in its `Texts`, the layout's buffers in a private scratch. The store reads into kept values
-    (`series_columns_into`, `series_visit_into`). A column is the smallest power of two samples at or above a point,
-    so the store answers at most one column a point; the painter draws a column as long as it is. Column sums are
-    taken in stored steps and scaled once per scale, so a pan never moves a column's mean.
+    (`series_columns_into`, `series_visit_into`). The store's grid stays the largest power of two at or under a
+    point's samples, from sample 0; the layout folds the grid's neighbouring columns whose middles fall in one point
+    into one (`read::Columns`): one column a point, min of mins, max of maxes, the mean of all their samples, and a
+    pan by whole points moves no column. The band reaches each column to the next, so it has no gap at 2 pixels a
+    point. Column sums are taken in stored steps and scaled once per scale, so a pan never moves a column's mean.
   - Event lane: `events::layout_into` lays a lane out again into the `EventLane` it keeps, its room kept: bars and
     texts in lane-owned buffers (`EventLane::bins`, `EventLane::text`), the decoder writes into `Texts`, the store's
     segment walk and scans hold their buffers in place. A warm layout with its store reads allocates nothing at any

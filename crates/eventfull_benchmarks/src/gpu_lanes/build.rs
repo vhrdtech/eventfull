@@ -201,17 +201,15 @@ fn span_rect(body: Rect, along0: f64, along1: f64, across0: f32, across1: f32) -
 }
 
 /// An envelope's band as the painter's whole pixels at one pixel a point: the columns whose middles fall in one pixel
-/// fold into one, across from the pixel their lowest end falls in to the one their highest end does, and reach along
-/// to the next one's pixel, `column_pt` long at most (a point at least).
-fn band_pixels(body: Rect, (e, columns): (&Envelope, &[eventfull_view::series::Column]), column_pt: f32) -> Vec<Column> {
-    let width = column_pt.max(1.0);
+/// fold into one, reaching to the next one's pixel (the last a pixel long), across from the pixel their lowest end
+/// falls in to the one their highest end does.
+fn band_pixels(body: Rect, (e, columns): (&Envelope, &[eventfull_view::series::Column])) -> Vec<Column> {
     let mut folded: Vec<Column> = Vec::with_capacity(columns.len());
     for c in columns {
         let (a, b) = (e.map.across(c.min) as f32, e.map.across(c.max) as f32);
         let mid = f32::midpoint(a, b);
         let (lo, hi) = (a.min(b).min(mid - 0.5), a.max(b).max(mid + 0.5));
-        // a column wider than a point starts that much before its middle, as the painter's
-        let p = (body.left() + c.along as f32 - (width - 1.0) / 2.0).floor();
+        let p = (body.left() + c.along as f32).floor();
         match folded.last_mut() {
             Some(last) if last[0] == p => {
                 last[1] = last[1].min(lo);
@@ -220,12 +218,10 @@ fn band_pixels(body: Rect, (e, columns): (&Envelope, &[eventfull_view::series::C
             _ => folded.push([p, lo, hi, 1.0]),
         }
     }
-    // the painter's stroke in whole pixels, rounded up
-    let widest = (width - 1e-3).ceil().max(1.0);
-    let starts: Vec<f32> = folded.iter().map(|c| c[0]).collect();
-    for (k, c) in folded.iter_mut().enumerate() {
-        let next = starts.get(k + 1).map_or(c[0] + widest, |n| *n);
-        c[3] = (next - c[0]).clamp(1.0, widest);
+    for k in 1..folded.len() {
+        if let (Some(next), Some(c)) = (folded.get(k).map(|c| c[0]), folded.get_mut(k - 1)) {
+            c[3] = (next - c[0]).max(1.0);
+        }
     }
     folded
 }
@@ -257,7 +253,7 @@ pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(In
         out.columns
             .extend(lane.columns_of(e).iter().map(|c| [c.along as f32, c.min as f32, c.max as f32, c.mean as f32]));
         let to = out.columns.len() as u32;
-        out.columns.extend(band_pixels(body, (e, lane.columns_of(e)), lane.column_pt() as f32));
+        out.columns.extend(band_pixels(body, (e, lane.columns_of(e))));
         let c = colour(e.channel);
         let f = [
             body.left(),
