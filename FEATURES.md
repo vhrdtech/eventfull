@@ -1296,7 +1296,9 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     input: the switch, the ruler style, a group head's click to fold, the wheel, a drag along time, a click for the
     cursor. Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
     list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
-  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
+  - Gallery: page Window (group Assembly) shows frame v01's window over the CAN and phase samples, turned by its
+    toolbar's switch or the gallery's, with switches for S3, S11 and S12.
+  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_gallery` `tests/it/window.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
     `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
   - E7 still owes: the store-backed draw list and view cache on a worker thread, the readout's item counts and
     selected item, the marker lane's content, the overview's content (TL-51), the old widget's removal.

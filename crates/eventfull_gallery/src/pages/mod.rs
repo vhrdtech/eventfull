@@ -8,3 +8,4 @@ mod ruler;
 mod series;
 mod theme;
 mod view_model;
+mod window;

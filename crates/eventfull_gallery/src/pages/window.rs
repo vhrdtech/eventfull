@@ -1,0 +1,308 @@
+//! The window page (E13, frames 1 and v01): the window's arrangement with real lanes, time across or down, turned by
+//! its toolbar's switch or the gallery's. Its switches: the overview's place (S11), the marker column (S12) and the
+//! narrow ruler (S3). Wheel: time; Shift+wheel: the lanes across; Ctrl+wheel: zoom; a click puts the cursor; a group's
+//! head folds it.
+
+use std::collections::BTreeMap;
+
+use egui::{Align2, Painter, Rect, RichText, Sense, Ui, vec2};
+use eventfull_core::TrackId;
+use eventfull_samples::EventsRun;
+use eventfull_samples::can::{frame2_run, name_of};
+use eventfull_samples::series::{SeriesRun, frame4_phase_run};
+use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_timeline::theme::Theme;
+use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
+use eventfull_timeline::{events, series};
+use eventfull_view::arrange::{self, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, Slot, SlotKind};
+use eventfull_view::events::{CountScale, EventLaneInput, GroupGlyph};
+use eventfull_view::lanes::{TrackInfo, build};
+use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
+use eventfull_view::{IdleMode, LayoutOwned, NO_SPANS, Orientation, Selection, TimeAxis, ViewState, Viewport, Window};
+
+use super::events::can;
+use super::ruler::view_orientation;
+use crate::{Globals, Page, PageEntry};
+
+inventory::submit! { PageEntry { name: "Window", group: "Assembly", make: || Box::new(WindowPage::new()) } }
+
+/// The seeds of frame 2's CAN run and frame 4's phase run.
+const SEEDS: (u64, u64) = (2, 4);
+/// v01's window: 150 ms around the CRC burst, the cursor on it, a 23.5 ms selection.
+const WINDOW_S: (f64, f64) = (14.375, 0.15);
+const CURSOR_NS: i64 = 14_452_800_000;
+const SELECTION_NS: (i64, i64) = (14_437_000_000, 14_460_500_000);
+/// The phase run's length, the overview's run.
+const RUN_NS: i64 = 20_000_000_000;
+
+/// What a track of the page shows.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// CAN frames, with item labels or without.
+    Can(bool),
+    /// The phase currents, a lane per channel or overlaid.
+    Phase(Channels),
+}
+
+/// The page's tracks: id, path, what it shows, its size across with time across and down.
+const TRACKS: [(u64, &str, Kind, [f32; 2]); 10] = [
+    (1, "can0.frames", Kind::Can(true), [40.0, 384.0]),
+    (2, "can0.repeats", Kind::Can(false), [32.0, 110.0]),
+    (3, "can0.can1.rx", Kind::Can(false), [32.0, 110.0]),
+    (4, "can0.can1.tx", Kind::Can(false), [32.0, 110.0]),
+    (5, "motor.phase", Kind::Phase(Channels::Auto), [136.0, 170.0]),
+    (6, "motor.state", Kind::Can(false), [32.0, 76.0]),
+    (7, "motor.current", Kind::Phase(Channels::Overlay), [72.0, 110.0]),
+    (8, "power.events", Kind::Can(false), [32.0, 110.0]),
+    (9, "log", Kind::Can(true), [32.0, 180.0]),
+    (10, "i2c0.transfer", Kind::Can(false), [32.0, 140.0]),
+];
+
+fn kind(t: TrackId) -> Option<(Kind, &'static str, [f32; 2])> {
+    TRACKS.iter().find(|x| x.0 == t.0).map(|x| (x.2, x.1, x.3))
+}
+
+/// The page's state: its layout (the window's settings among them), its view, the lanes' scroll.
+struct WindowPage {
+    runs: Result<(EventsRun, SeriesRun, SeriesTrack), String>,
+    view: Option<ViewState>,
+    layout: LayoutOwned,
+    scroll: f32,
+    narrow_ruler: NarrowRuler,
+    /// The gallery's orientation last frame: when it turns, the window follows.
+    global: Option<Orientation>,
+    error: Option<String>,
+}
+
+impl WindowPage {
+    fn new() -> Self {
+        let runs = (|| {
+            let frames = frame2_run(SEEDS.0).map_err(|e| e.to_string())?;
+            let phase = frame4_phase_run(SEEDS.1).map_err(|e| e.to_string())?;
+            let track = SeriesTrack::open(phase.chain(), phase.track()).map_err(|e| e.to_string())?;
+            Ok((frames, phase, track))
+        })();
+        let view = runs.as_ref().ok().and_then(|(frames, ..)| {
+            let clock = frames.clock().clone();
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let mut v = ViewState::new(clock, w).ok()?;
+            v.set_cursor(Some(Tick(CURSOR_NS)));
+            v.select(Selection::range_only(TickSpan::new(Tick(SELECTION_NS.0), Tick(SELECTION_NS.1))?));
+            Some(v)
+        });
+        let mut layout = LayoutOwned::new("v01");
+        layout.set_collapsed(&eventfull_view::GroupKeyOwned::Path { segments: vec!["can0".to_owned(), "can1".to_owned()] }, true);
+        Self {
+            runs,
+            view,
+            layout,
+            scroll: 0.0,
+            narrow_ruler: NarrowRuler::AsSet,
+            global: None,
+            error: None,
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("wheel: time · Shift+wheel: lanes across · Ctrl+wheel: zoom · click: cursor · a group's head folds it")
+                .font(theme.ui_font())
+                .color(theme.colors.ink2),
+        );
+        let a = &mut self.layout.arrangement;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Overview, time down:");
+            ui.radio_value(&mut a.overview, OverviewPlace::Side, "right edge");
+            ui.radio_value(&mut a.overview, OverviewPlace::Top, "top");
+            ui.separator();
+            ui.label("Marker column:");
+            ui.radio_value(&mut a.markers, MarkerColumn::ByWidth, "by width");
+            ui.radio_value(&mut a.markers, MarkerColumn::Names, "names");
+            ui.radio_value(&mut a.markers, MarkerColumn::Numbers, "numbers");
+            ui.separator();
+            ui.label("Narrow ruler:");
+            ui.radio_value(&mut self.narrow_ruler, NarrowRuler::AsSet, "as set");
+            ui.radio_value(&mut self.narrow_ruler, NarrowRuler::CompactUnder900, "compact under 900");
+        });
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(e).color(theme.colors.error));
+        }
+    }
+
+    /// The window in the rest of the page.
+    fn window(&mut self, ui: &mut Ui, theme: &Theme) -> Result<(), String> {
+        let (Ok((frames, phase, track)), Some(view)) = (&self.runs, self.view.as_mut()) else {
+            return Ok(());
+        };
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let o = self.layout.arrangement.orientation;
+        let infos: Vec<TrackInfo> = TRACKS
+            .iter()
+            .map(|(id, path, ..)| TrackInfo {
+                id: TrackId(*id),
+                path: path.split('.').map(str::to_owned).collect(),
+                clock: ClockKey(0),
+            })
+            .collect();
+        let lanes = build(&infos, &self.layout, ClockKey(0), |_, _| false);
+        let sizes = window::sizes(theme, o);
+        let lane = |t: TrackId, _: Option<u16>| {
+            let (k, _, px) = kind(t).unwrap_or((Kind::Can(false), "", [32.0, 110.0]));
+            let across = if o == Orientation::Horizontal { px[0] } else { px[1] };
+            LaneSize { across, tall_head: matches!(k, Kind::Phase(_)) }
+        };
+        let a = arrange::arrange(&Input {
+            settings: self.layout.arrangement,
+            ruler_style: self.layout.ruler_style,
+            narrow_ruler: self.narrow_ruler,
+            size: [rect.width(), rect.height()],
+            sizes: &sizes,
+            lanes: &lanes,
+            lane: &lane,
+            scroll: self.scroll,
+        });
+        self.scroll = a.scroll.offset;
+        let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
+            return Ok(());
+        };
+        let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, IdleMode::Folded).map_err(|e| e.to_string())?;
+        let markers = [
+            Marker { tick: Tick(14_385_200_000), number: 1, name: "ramp start" },
+            Marker { tick: Tick(CURSOR_NS), number: 2, name: "CRC burst" },
+        ];
+        let input = WindowInput {
+            arrangement: &a,
+            axis: &axis,
+            title: "bench-17.wwt",
+            clock_name: "host · 1 ns",
+            markers: &markers,
+            data: NO_SPANS,
+            idle: NO_SPANS,
+            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            readout: &[],
+        };
+        let mut content = Samples {
+            theme,
+            frames,
+            phase: (phase, track),
+            series: BTreeMap::new(),
+            cursor: view.cursor(),
+        };
+        let r = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll).map_err(|e| e.to_string())?;
+        if let Some(o) = r.orientation {
+            self.layout.arrangement.orientation = o;
+        }
+        if let Some(s) = r.ruler_style {
+            self.layout.ruler_style = s;
+        }
+        if let Some(key) = r.toggled {
+            let folded = self.layout.is_collapsed(&key);
+            self.layout.set_collapsed(&key, !folded);
+        }
+        Ok(())
+    }
+}
+
+impl Page for WindowPage {
+    fn ui(&mut self, ui: &mut Ui, g: &Globals) {
+        let global = view_orientation(g.orientation);
+        if self.global != Some(global) {
+            self.layout.arrangement.orientation = global;
+            self.global = Some(global);
+        }
+        self.controls(ui, &g.theme);
+        if let Err(e) = &self.runs {
+            ui.label(format!("No sample data: {e}"));
+            return;
+        }
+        self.error = self.window(ui, &g.theme).err();
+    }
+}
+
+/// The sample runs as lanes; series lanes kept from their body for their head's value axis.
+struct Samples<'a> {
+    theme: &'a Theme,
+    frames: &'a EventsRun,
+    phase: (&'a SeriesRun, &'a SeriesTrack),
+    series: BTreeMap<u64, SeriesLane>,
+    cursor: Option<Tick>,
+}
+
+impl LaneContent for Samples<'_> {
+    fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        let SlotKind::Track(t) = slot.kind else { return };
+        let Some((k, path, _)) = kind(t) else { return };
+        let name = path.rsplit('.').next().unwrap_or(path);
+        let indent = if o == Orientation::Horizontal {
+            f32::from(slot.depth) * 12.0
+        } else {
+            0.0
+        };
+        let glyph = if matches!(k, Kind::Can(_)) { "◆" } else { "~" };
+        painter.text(
+            rect.left_top() + vec2(8.0 + indent, 6.0),
+            Align2::LEFT_TOP,
+            format!("{glyph} {name}"),
+            self.theme.label_font(),
+            self.theme.colors.ink,
+        );
+        if let Some(lane) = self.series.get(&t.0) {
+            series::paint_value_axis(painter, rect, o, self.theme, lane);
+        }
+    }
+
+    fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis) {
+        let SlotKind::Track(t) = slot.kind else { return };
+        let Some((k, ..)) = kind(t) else { return };
+        let across_px = f64::from(if o == Orientation::Horizontal {
+            rect.height()
+        } else {
+            rect.width()
+        });
+        match k {
+            Kind::Can(labels) => self.can_lane(painter, (rect, o, axis, across_px), labels),
+            Kind::Phase(channels) => {
+                let (run, track) = self.phase;
+                let input = SeriesLaneInput {
+                    axis,
+                    clock: run.clock(),
+                    orientation: o,
+                    across_px,
+                    channels,
+                    unit: "A",
+                    value: &ValueAxisState::default(),
+                    cursor: self.cursor,
+                };
+                if let Ok(lane) = eventfull_view::series::layout(run.chain(), track, &input) {
+                    series::paint(painter, rect, o, self.theme, &lane);
+                    self.series.insert(t.0, lane);
+                }
+            }
+        }
+    }
+}
+
+impl Samples<'_> {
+    fn can_lane(&self, painter: &Painter, (rect, o, axis, across_px): (Rect, Orientation, &TimeAxis, f64), labels: bool) {
+        let Ok(reads) = self.frames.reads() else { return };
+        let look = |ordinal: u64, _: u32| name_of(&reads, ordinal).map_or_else(|_| Vec::new(), |n| n.labels);
+        let width = events::label_width(painter, self.theme);
+        let input = EventLaneInput {
+            axis,
+            clock: self.frames.clock(),
+            orientation: o,
+            across_px,
+            flags: can(),
+            glyph: GroupGlyph::default(),
+            scale: CountScale::default(),
+            labels,
+            width: &width,
+            line_px: events::line_px(self.theme),
+            look: &look,
+            explain: false,
+        };
+        if let Ok(lane) = eventfull_view::events::layout(&reads, &input) {
+            events::paint(painter, rect, o, self.theme, &lane);
+        }
+    }
+}
