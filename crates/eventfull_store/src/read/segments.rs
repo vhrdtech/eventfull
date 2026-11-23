@@ -221,23 +221,20 @@ const _: () = assert!(1 << GROUP_SHIFT == ww_tape::bitpack::GROUP, "a chunk's gr
 const FINE_SHIFT: u32 = super::chunk::FINE_SHIFT;
 
 /// The blocks of one aligned block of `1 << top` ordinals from its blocks of `1 << lo`: level `m` from offset
-/// [LeafTree::offset]`(1 << (top - lo), m - lo)`.
-struct Tier {
+/// [LeafTree::offset]`(1 << (top - lo), m - lo)`. `N` is the nodes of the tree, `(2 << (top - lo)) - 1`: held in
+/// place, a cut allocates nothing for them.
+struct Tier<const N: usize> {
     lo: u32,
     top: u32,
     /// The first ordinal of the block; `u64::MAX` for none
     first: u64,
-    nodes: Vec<Small>,
+    nodes: [Small; N],
 }
 
-impl Tier {
+impl<const N: usize> Tier<N> {
     fn new(lo: u32, top: u32) -> Self {
-        Self {
-            lo,
-            top,
-            first: u64::MAX,
-            nodes: vec![Small::default(); (2 << (top - lo)) - 1],
-        }
+        assert_eq!(N, (2 << (top - lo)) - 1, "a tier holds the nodes of its tree");
+        Self { lo, top, first: u64::MAX, nodes: [Small::default(); N] }
     }
 
     fn leaves(&mut self) -> &mut [Small] {
@@ -271,9 +268,9 @@ struct LeafTree {
     refused: Vec<Range<u64>>,
     /// The open items' ordinals in the leaf block
     open: Range<u64>,
-    upper: Tier,
-    mid: Tier,
-    lower: Tier,
+    upper: Tier<{ (2 << (LEAF_SHIFT - GROUP_SHIFT)) - 1 }>,
+    mid: Tier<{ (2 << (GROUP_SHIFT - FINE_SHIFT)) - 1 }>,
+    lower: Tier<{ (2 << FINE_SHIFT) - 1 }>,
     /// Items decoded so far
     decoded: usize,
 }
@@ -509,6 +506,36 @@ impl Units {
     }
 }
 
+/// The most blocks [Blocks] holds: a walk down from a block of `1 << 63` ordinals holds the block it looks at and one
+/// sibling a level at most, 65.
+const BLOCKS_MAX: usize = 2 * u64::BITS as usize;
+
+/// Blocks still to look at, the next on top, held in place: a walk allocates nothing.
+struct Blocks {
+    blocks: [(u32, u64); BLOCKS_MAX],
+    len: usize,
+}
+
+impl Blocks {
+    /// The stack holding `b` alone.
+    fn of(b: (u32, u64)) -> Self {
+        let mut s = Self { blocks: [(0, 0); BLOCKS_MAX], len: 0 };
+        s.push(b);
+        s
+    }
+
+    fn push(&mut self, b: (u32, u64)) {
+        let slot = self.blocks.get_mut(self.len).expect("a walk holds a block and a sibling a level at most");
+        *slot = b;
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<(u32, u64)> {
+        self.len = self.len.checked_sub(1)?;
+        self.blocks.get(self.len).copied()
+    }
+}
+
 /// The segments of [EventReads::segments], in order; after an error, none.
 pub struct Segments<'r, 'a> {
     reads: &'r EventReads<'a>,
@@ -521,7 +548,7 @@ pub struct Segments<'r, 'a> {
     /// The tick past the range's starts; None for every tick from `from` on
     past: Option<i64>,
     /// Blocks before `limit` still to look at for items reaching into the range, the next on top
-    stack: Vec<(u32, u64)>,
+    stack: Blocks,
     /// Where the segments of the range start: what reaching in is looked for before
     limit: u64,
     /// An overview's block holding the range's first leaf block when the range holds no item: given when it reaches
@@ -593,7 +620,7 @@ impl<'a> EventReads<'a> {
             span: range,
             from: range.start().0,
             past,
-            stack: vec![(top, 0)],
+            stack: Blocks::of((top, 0)),
             limit: ordinals.start,
             straddle: None,
             at: ordinals.start,
@@ -686,12 +713,10 @@ impl Segments<'_, '_> {
     }
 
     /// Whether the cut may take the items of chunk `ci` to judge a block of a leaf block or more: an overview none.
-    fn may_cut(&self) -> Box<dyn Fn(usize) -> Result<bool, StoreError> + '_> {
-        if self.overview {
-            Box::new(|_| Ok(false))
-        } else {
-            Box::new(Self::may_items_of(self.reads, self.inside.clone(), None))
-        }
+    fn may_cut(&self) -> impl Fn(usize) -> Result<bool, StoreError> + use<'_> {
+        let strict = Self::may_items_of(self.reads, self.inside.clone(), None);
+        let overview = self.overview;
+        move |ci| if overview { Ok(false) } else { strict(ci) }
     }
 
     /// What block `first..` of `1 << s` ordinals holds.
@@ -711,7 +736,7 @@ impl Segments<'_, '_> {
                 {
                     Reach::Wide
                 }
-                _ => match reads.narrower(first..end, self.window, &*self.may_cut())? {
+                _ => match reads.narrower(first..end, self.window, &self.may_cut())? {
                     None => Reach::Empty,
                     Some(true) => Reach::Segment,
                     Some(false) => Reach::Wide,
@@ -771,9 +796,10 @@ impl Segments<'_, '_> {
             if end <= self.units_done {
                 continue;
             }
-            let halves = |stack: &mut Vec<(u32, u64)>| {
+            let halves = |stack: &mut Blocks| {
                 if s > 0 {
-                    stack.extend([(s - 1, first + (1 << (s - 1))), (s - 1, first)]);
+                    stack.push((s - 1, first + (1 << (s - 1))));
+                    stack.push((s - 1, first));
                 }
             };
             // a block crossing the limit is wider than a segment before it
@@ -852,7 +878,7 @@ impl Segments<'_, '_> {
             return Ok(n.count > 0 && n.latest_end > self.from);
         }
         let end = end.min(self.reads.end_ordinal());
-        let known = self.reads.known_end(first..end, &*self.may_cut(), self.overview)?;
+        let known = self.reads.known_end(first..end, &self.may_cut(), self.overview)?;
         Ok(known.is_some_and(|e| e > self.from))
     }
 
