@@ -10,6 +10,7 @@ mod ruler;
 mod scale;
 mod series;
 mod view_model;
+mod window;
 
 use egui::vec2;
 use egui_kittest::Harness;

@@ -26,7 +26,7 @@ inventory::submit! { PageEntry { name: "Event lane", group: "Elements", make: ||
 /// The seed of frame 2's run.
 const SEED: u64 = 2;
 /// The CAN samples' flag bits by name.
-fn can() -> &'static FlagTable {
+pub(super) fn can() -> &'static FlagTable {
     static T: std::sync::OnceLock<FlagTable> = std::sync::OnceLock::new();
     T.get_or_init(|| {
         FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })

@@ -239,6 +239,16 @@ pub struct Sizes {
     pub header_px: f32,
     /// The header column on a narrow view, from the first value to the second.
     pub header_narrow_px: (f32, f32),
+    /// The marker column with time running down: numbers only, and with names.
+    pub marker_column_px: (f32, f32),
+    /// The head band's group tier with time running down.
+    pub head_group_tier_px: f32,
+    /// The head band's track tier with time running down: plain, and over a lane with a value axis.
+    pub head_track_tier_px: (f32, f32),
+    /// A folded group's column with time running down, its name written down it.
+    pub group_column_px: f32,
+    /// A clock lane group's comb column with time running down.
+    pub clock_comb_down_px: f32,
     /// A micro lane, from the first value to the second (TRK-5).
     pub lane_micro_px: (f32, f32),
     /// A small lane.
@@ -295,6 +305,11 @@ impl Sizes {
         readout_px: 28.0,
         header_px: 232.0,
         header_narrow_px: (128.0, 170.0),
+        marker_column_px: (24.0, 76.0),
+        head_group_tier_px: 22.0,
+        head_track_tier_px: (54.0, 66.0),
+        group_column_px: 30.0,
+        clock_comb_down_px: 84.0,
         lane_micro_px: (6.0, 8.0),
         lane_small_px: 20.0,
         lane_medium_px: 32.0,

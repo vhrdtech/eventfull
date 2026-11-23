@@ -13,8 +13,12 @@ publish = false
 [dependencies]
 egui = { workspace = true }
 eventfull_view = { workspace = true }
+# Ticks and tick spans of the window's markers, cursor and run (window)
+eventfull_time = { workspace = true }
 
 [dev-dependencies]
+# Track ids of the window test's lanes (tests/ui/window.rs)
+eventfull_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 # A run kept in memory whose bound dropped pieces (tests/ui/dropped.rs)
@@ -23,7 +27,6 @@ eventfull_store = { workspace = true }
 egui_kittest = { workspace = true }
 # The harness on a CPU rasteriser (tests/ui/main.rs)
 eventfull_headless = { workspace = true }
-eventfull_time = { workspace = true }
 exact_units = { workspace = true }
 
 [lints]

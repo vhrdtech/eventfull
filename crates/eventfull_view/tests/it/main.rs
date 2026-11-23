@@ -1,6 +1,7 @@
 //! eventfull_view's tests: one binary, a module per part.
 
 mod alloc;
+mod arrange;
 mod commands;
 mod complex;
 mod context;

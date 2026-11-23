@@ -1273,6 +1273,38 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
 - ✅ **TL-84 envelope-edge-lines**: an envelope's band has its extremes drawn as lines, 1 point wide at 0.8 of the
   channel's colour (`series::envelope`). A short burst one column wide stands out of the band as a spike, where the
   band alone showed it as a faint hairline (the book's `rf-minute` shot: five 2 ms bursts in a minute).
+- 🚧 **TL-85 window-arrangement**: the window's parts with time across (frame 1) or down (frame v01), one arrangement
+  for both orientations (tpm P2555#18nov-1722, element E13, and the arrangement part of E7).
+  - Layout: `eventfull_view::arrange::arrange` places the toolbar, readout bar, overview strip, ruler, marker column
+    (marker lane across), lane heads and lane bodies in screen points from the window's top left (`Area`). Across: the
+    header column (232, 170 or 128 points by width) left of the rows. Down: the ruler (160, 150 or 76 points by
+    style) and the marker column on the left, the head band over the columns (group tier 22, track tier 54, 66 over a
+    lane with a value axis), the overview down the right edge.
+  - Slots: every lane, group lane and clock comb in order across (`Slot`), scrolled across and held to the content
+    (`Scroll`), with the counts past either edge for the "+N cols" hint. Across, every group has its row; down, the
+    outermost groups sit on the group tier over their columns and a folded group is a 30 point column. A lane group on
+    a clock without a map starts with its comb (TL-23). Inner open groups have no head down yet (TL-86).
+  - Settings in `Layout::arrangement` (`WindowSettings`): orientation (S1, `Orientation` now a wire type), the overview
+    down the side or on top (S11), the marker column by width, names or numbers (S12). The narrow ruler (S3,
+    `NarrowRuler`) is the app's: compact under 900 points when set.
+  - Input: `hit` names the part, slot or group head under a point with its along and across; `wheel` maps the wheel
+    to time (down is later) and Shift+wheel to the lanes across (frame v10). `readout` gives the readout bar's fields
+    (cursor, selection, its extent and rate, the view's span, the host's own), dropped by need to the bar's length.
+  - Painter: `eventfull_timeline::window::show` paints the chrome over an arrangement (toolbar with the orientation
+    switch, ruler and its A B C head, marker column, group and lane heads, cursor and selection across the lanes,
+    overview strip with the window's box, readout bar, the "+N cols" hint, the scroll bar) and takes the frame's
+    input: the switch, the ruler style, a group head's click to fold, the wheel, a drag along time, a click for the
+    cursor. Lanes come from the host through `LaneContent` (head, body, overview content), so packet lanes (E14) and
+    list mode (E16) fill the same slots. Sizes from the theme (`window::sizes`; vertical ones new in `Sizes`).
+  - Gallery: page Window (group Assembly) shows frame v01's window over the CAN and phase samples, turned by its
+    toolbar's switch or the gallery's, with switches for S3, S11 and S12.
+  - Tested: `eventfull_view` `tests/it/arrange.rs`; `eventfull_gallery` `tests/it/window.rs`; `eventfull_timeline` `tests/ui/window.rs`, snapshots
+    `v01_window_{wide,narrow}_{light,dark}` and `frame1_window_wide_{light,dark}` with event and series lanes.
+  - E7 still owes: the store-backed draw list and view cache on a worker thread, the readout's item counts and
+    selected item, the marker lane's content, the overview's content (TL-51), the old widget's removal.
+- 📋 **TL-86 vertical-inner-group-heads**: with time down, an open group inside another has no head of its own: its
+  columns sit under the outer group's tier. Nested group heads, as stacked tiers or a prefix in the track tier, come
+  with nested lanes and path groups (E8).
 - 🚧 **TL-87 lane-layout-allocs**: a warm frame's lane layout and its store reads allocate nothing (tpm
   P2555#23nov-2000). Measured before: an event lane's worst warm frame 22 163 allocations, 8.2 MiB, of which layout
   1390; a series lane's 6787, 21.5 MiB, of which layout about 6800 and 4 MiB, and a raw window of 4 samples 2 MiB a

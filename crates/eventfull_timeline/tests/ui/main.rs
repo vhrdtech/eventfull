@@ -11,5 +11,6 @@ mod overlay;
 mod ruler;
 mod series;
 mod theme;
+mod window;
 
 pub use eventfull_headless::cpu_harness;

@@ -5,6 +5,7 @@ use shrink_wrap::prelude::*;
 use eventfull_core::TrackId;
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
+use crate::arrange::WindowSettings;
 use crate::events::{CountScale, GroupGlyph};
 use crate::overlay::OverlaySettings;
 use crate::ruler::RulerStyle;
@@ -34,6 +35,8 @@ pub struct Layout<'i> {
     pub ruler_style: RulerStyle,
     /// The debug overlay over the lanes, off by default (TL-68).
     pub overlay: OverlaySettings,
+    /// The window's arrangement: orientation, overview strip and marker column (S1, S11, S12).
+    pub arrangement: WindowSettings,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -199,6 +202,7 @@ impl LayoutOwned {
             depth_max: DEPTH_DEFAULT,
             ruler_style: RulerStyle::Instrument,
             overlay: OverlaySettings::default(),
+            arrangement: WindowSettings::default(),
         }
     }
 
