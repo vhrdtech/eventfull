@@ -36,7 +36,7 @@ use ww_tape_codecs::samples::SampleError as SampleColumnError;
 use crate::describe::Described;
 use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
-use crate::live::{Dropped, OpenChunk};
+use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::relations::StoredValues;
 use crate::sync::Guarded;
@@ -50,6 +50,7 @@ mod events;
 mod explain;
 pub(crate) mod group_sums;
 pub mod held;
+pub(crate) mod kept;
 mod pyramid;
 mod refresh;
 mod relations;
@@ -58,7 +59,7 @@ mod segments;
 mod series_columns;
 mod series_reads;
 mod series_summaries;
-use crate::sources::{OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
+use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, default_open_files};
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ItemColumns, ParsedChunk, decode_items, read_items};
 pub(crate) use directory::{Directory, Entry};
@@ -77,8 +78,8 @@ pub use held::{Held, Numbered};
 pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
 pub use relations::{
-    CONTEXT, ContextAt, PARENT, Placed, RELATION_BOUNDS_KEPT_MAX, RELATION_CHUNKS_KEPT_BYTES_MAX, RELATION_SCAN_CHUNKS_MAX, Related,
-    Relations, Scanned, TARGET_RUN_LEN, target_run,
+    CONTEXT, ContextAt, PARENT, Placed, RELATION_BOUNDS_KEPT_MAX, RELATION_SCAN_CHUNKS_MAX, Related, Relations, Scanned, TARGET_RUN_LEN,
+    target_run,
 };
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use segments::{Segment, Segments};
@@ -205,6 +206,15 @@ pub struct SamplesRead<T> {
     pub chunks_visited: usize,
 }
 
+/// How a [ChainReader::visit_samples] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplesVisited {
+    /// The first bad chunk; None when every chunk read.
+    pub stopped: Option<Damage>,
+    /// The chunks the read looked at, as [SamplesRead::chunks_visited] counts them.
+    pub chunks_visited: usize,
+}
+
 /// The pieces of one chain, see the [module docs](self).
 pub struct ChainReader<P: PieceSources> {
     sources: P,
@@ -253,8 +263,9 @@ pub struct ChainReader<P: PieceSources> {
     verdicts: Arc<VerdictTable>,
     run: RunId,
     generation: u64,
-    /// Chunks relation lookups read, parsed, by (track, piece, offset), kept for the lookups after them
-    relation_chunks: Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>,
+    /// Where the chunks its reads parse are kept for the reads after them, and the place they are keyed by; None for
+    /// sources of no known run, which keep nothing
+    cache: Option<(Arc<ChunkCache>, ChainPlace)>,
     /// Bounds of the relation columns read, by (track, piece, offset, relation)
     relation_bounds: Mutex<relations::BoundsKept<(TrackId, usize, u64, u16)>>,
     /// The piece still being written that [Self::refresh] reads on, and where
@@ -367,6 +378,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// doesn't open is [unread](Self::unread), and a bad block stops its piece there ([Self::damage]).
     pub fn open(sources: P, mode: ReadMode) -> Result<Self, StoreError> {
         let first = sources.first();
+        let place = sources.place();
         let mut r = Self {
             sources,
             mode,
@@ -392,7 +404,7 @@ impl<P: PieceSources> ChainReader<P> {
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,
-            relation_chunks: Mutex::new(relations::Kept::new(relations::RELATION_CHUNKS_KEPT_BYTES_MAX)),
+            cache: None,
             relation_bounds: Mutex::default(),
             walk: None,
             moved: false,
@@ -469,6 +481,10 @@ impl<P: PieceSources> ChainReader<P> {
             *list = Held::from(v);
         }
         r.walk = r.open_piece(indexed);
+        // sources that know their run keep their chunks in the process' cache, shared by the readers of those pieces
+        if let Some(p) = place {
+            r.cache = Some((ChunkCache::process(), p));
+        }
         Ok(r)
     }
 
@@ -659,6 +675,14 @@ impl<P: PieceSources> ChainReader<P> {
     /// The reader with its chunks' verdicts kept in `table` as run `run`'s, files of generation `generation`
     /// ([VerdictTable::generation]), shared with every other reader of the table and those files: a reader opened
     /// alone keeps them in a table of its own, which no other reader sees.
+    /// The reader keeping the chunks its reads parse in `cache`, as those of chain `chain` of run `run`, the files of
+    /// its verdict table's generation ([Self::with_verdicts] first).
+    pub(crate) fn with_cache(mut self, cache: &Arc<ChunkCache>, (run, chain): (RunId, u64)) -> Self {
+        let files = (self.verdicts.id() << 20) ^ self.generation;
+        self.cache = Some((Arc::clone(cache), ChainPlace { run, chain, files }));
+        self
+    }
+
     pub(crate) fn with_verdicts(mut self, table: Arc<VerdictTable>, run: RunId, generation: u64) -> Self {
         self.verdicts = table;
         self.run = run;
@@ -830,9 +854,7 @@ impl<P: PieceSources> ChainReader<P> {
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch: events::Fetch<'_> = Box::new(move |i, _copy, _keep| {
             let c = chunks.get(i).expect("the directory is made of these chunks");
-            let mut buf = Vec::new();
-            self.chunk_bytes(c, &mut buf)?;
-            Ok(Fetched::Bytes(Arc::from(buf)))
+            self.chunk_block(c)
         });
         let open = OpenItems { chunk: Arc::new(open), first: open_first, suspect: Vec::new() };
         let ram = if self.sources.in_memory() {
@@ -1247,14 +1269,47 @@ impl<P: PieceSources> ChainReader<P> {
     /// [ReadMode::Salvage] read leaves such a chunk out. The samples' ticks are the timeline's. The first read of a track
     /// builds its timeline from every chunk head, whatever the range: [Self::series_timeline] says what that costs.
     pub fn samples<T: Sample>(&self, track: TrackId, range: Option<Range<u64>>) -> Result<SamplesRead<T>, StoreError> {
+        let (_, lanes) = self.sample_shape(track)?;
+        let mut runs: Vec<SampleRun<T>> = Vec::new();
+        let mut buf = Vec::new();
+        let visited = self.visit_samples(track, range, &mut buf, |first_index, values, suspect| match runs.last_mut() {
+            Some(r) if r.first_index + (r.values.len() / lanes) as u64 == first_index && r.suspect == suspect => {
+                r.values.extend_from_slice(values);
+            }
+            _ => runs.push(SampleRun { first_index, values: values.to_vec(), suspect }),
+        })?;
+        Ok(SamplesRead {
+            runs,
+            stopped: visited.stopped,
+            chunks_visited: visited.chunks_visited,
+        })
+    }
+
+    /// Series track `track`'s sample shape and the values a sample holds: every channel, a complex value as its two
+    /// parts.
+    fn sample_shape(&self, track: TrackId) -> Result<(SampleShape, usize), StoreError> {
         let (_, shape, _) = self.series_def(track)?;
-        let range = range.unwrap_or(0..u64::MAX);
-        let series = self.series_read_to(track, range.end)?;
         let lanes = shape
             .lanes()
             .and_then(|l| usize::try_from(l).ok())
             .ok_or(StoreError::Codec(CodecError::Samples(ww_tape::SampleError::BadShape)))?;
-        let mut runs: Vec<SampleRun<T>> = Vec::new();
+        Ok((shape, lanes))
+    }
+
+    /// The samples [Self::samples] reads, each chunk's part handed to `f` as it is decoded into `buf`: its first
+    /// sample's index, every channel of each sample (a complex value as its two parts), and whether it was read from a
+    /// damaged column. `buf` is the caller's, kept across reads, so a read of chunks kept parsed allocates nothing.
+    /// Parts come in sample order; a part that does not follow the one before starts a new run.
+    pub fn visit_samples<T: Sample>(
+        &self,
+        track: TrackId,
+        range: Option<Range<u64>>,
+        buf: &mut Vec<T>,
+        mut f: impl FnMut(u64, &[T], bool),
+    ) -> Result<SamplesVisited, StoreError> {
+        let (shape, lanes) = self.sample_shape(track)?;
+        let range = range.unwrap_or(0..u64::MAX);
+        let series = self.series_read_to(track, range.end)?;
         let mut next = range.start;
         let chunks = self.chunks(track);
         // chunks the timeline took don't overlap, so their ends ascend as their first items do: the read starts at
@@ -1279,25 +1334,22 @@ impl<P: PieceSources> ChainReader<P> {
             let d = self.chunk_damage(c);
             if series.refused.contains(&(d.source, d.offset)) {
                 match self.mode {
-                    ReadMode::Prefix => return Ok(SamplesRead { runs, stopped: Some(d), chunks_visited: visited }),
+                    ReadMode::Prefix => return Ok(SamplesVisited { stopped: Some(d), chunks_visited: visited }),
                     ReadMode::Salvage => continue,
                 }
             }
             let chunk = match self.parsed_chunk(track, c)? {
-                ChunkParsed::Stop(d) => return Ok(SamplesRead { runs, stopped: Some(d), chunks_visited: visited }),
+                ChunkParsed::Stop(d) => return Ok(SamplesVisited { stopped: Some(d), chunks_visited: visited }),
                 ChunkParsed::Skip => continue,
                 ChunkParsed::Read(chunk) => chunk,
             };
-            let Some((values, suspect)) = read_samples::<T>(&chunk, self.mode, shape, lanes, from - c.first_item, to - from)? else {
+            let Some(suspect) = read_samples::<T>(&chunk, self.mode, (shape, lanes), (from - c.first_item, to - from), buf)? else {
                 continue;
             };
-            match runs.last_mut() {
-                Some(r) if r.first_index + (r.values.len() / lanes) as u64 == from && r.suspect == suspect => r.values.extend(values),
-                _ => runs.push(SampleRun { first_index: from, values, suspect }),
-            }
+            f(from, buf, suspect);
             next = to;
         }
-        Ok(SamplesRead { runs, stopped: None, chunks_visited: visited })
+        Ok(SamplesVisited { stopped: None, chunks_visited: visited })
     }
 
     /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.
@@ -1306,6 +1358,19 @@ impl<P: PieceSources> ChainReader<P> {
         let src = self.sources.open(at.source)?;
         buf.resize(c.len as usize, 0);
         src.read_at(c.offset, buf).map_err(source_err)
+    }
+
+    /// Chunk `c`'s block, to check and parse: where it lies in a piece already in memory, else read into a buffer of
+    /// its own.
+    fn chunk_block(&self, c: &ChunkRef) -> Result<Fetched, StoreError> {
+        let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
+        let block = usize::try_from(c.offset).ok().and_then(|from| Some(from..from.checked_add(c.len as usize)?));
+        if let (Some(piece), Some(block)) = (self.sources.in_place(at.source), block) {
+            return Ok(Fetched::InPiece(piece, block));
+        }
+        let mut buf = Vec::new();
+        self.chunk_bytes(c, &mut buf)?;
+        Ok(Fetched::Bytes(Arc::from(buf)))
     }
 
     /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage].
@@ -1352,46 +1417,46 @@ impl<P: PieceSources> ChainReader<P> {
         self.chunk_bytes(c, &mut buf).is_ok() && Block::read(&buf).is_ok()
     }
 
+    /// Chunk `c` of track `track` read and checked, kept parsed in the reader's [ChunkCache] for the reads after it:
+    /// a lane reading the same window each frame parses and copies nothing, and readers of one run share one copy. A
+    /// kept chunk's verdict is asked on each read.
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, &self.directory_kept(track), None)
+        self.parsed_chunk_in(track, c, &self.directory_kept(track), Keep::Yes)
     }
 
-    /// [Self::parsed_chunk] with the track's directory `d`, kept parsed for the relation lookups after it
-    /// ([Self::relation_chunks]); the chunk's verdict is asked on each read, as of a chunk a
-    /// [ChunkCache](crate::ChunkCache) holds.
-    fn parsed_chunk_kept(&self, track: TrackId, c: &ChunkRef, d: &Directory) -> Result<ChunkParsed, StoreError> {
-        self.parsed_chunk_in(track, c, d, Some(&self.relation_chunks))
+    /// Chunk `c` of track `track` checked from its backing, an intact one too, keeping nothing and leaving a kept copy
+    /// as it is: what a verify and a strict check read. What was found moves its verdict for every reader.
+    pub(crate) fn check_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
+        self.parsed_chunk_in(track, c, &self.directory_kept(track), Keep::No).map(drop)
     }
 
-    #[expect(clippy::type_complexity, reason = "the keep of relation lookups, named by its field")]
-    fn parsed_chunk_in(
-        &self,
-        track: TrackId,
-        c: &ChunkRef,
-        d: &Directory,
-        kept: Option<&Mutex<relations::Kept<(TrackId, usize, u64), ParsedChunk>>>,
-    ) -> Result<ChunkParsed, StoreError> {
+    /// Chunk `c`'s key in the reader's cache, and the cache; None for a reader that keeps nothing.
+    fn cached(&self, c: &ChunkRef) -> Option<(&ChunkCache, ChunkKey)> {
+        let (cache, p) = self.cache.as_ref()?;
+        let at = self.pieces.get(c.piece)?;
+        Some((cache, (p.run, p.chain, p.files, self.sources.seq(at.source), c.offset)))
+    }
+
+    /// [Self::parsed_chunk] with the track's directory `d`; `keep` says whether it goes through the chunks kept.
+    fn parsed_chunk_in(&self, track: TrackId, c: &ChunkRef, d: &Directory, keep: Keep) -> Result<ChunkParsed, StoreError> {
         let i = d.ending_after(c.first_item);
         let salvage = self.mode == ReadMode::Salvage;
-        let key = (track, c.piece, c.offset);
-        let keep = || kept.map(|k| k.held("no panic holds the chunks kept"));
+        let cached = self.cached(c).filter(|_| keep == Keep::Yes);
         let hit = std::cell::Cell::new(false);
         // the bytes read are the backing's own: a fresh copy is another read of them
         let fetch = |copy| {
             hit.set(false);
-            match (copy, keep()) {
-                (Copy::Any, Some(mut k)) => {
-                    if let Some(p) = k.get(&key) {
+            match (copy, &cached) {
+                (Copy::Any, Some((cache, key))) => {
+                    if let Some(p) = cache.parsed(key) {
                         hit.set(true);
                         return Ok(Fetched::Parsed(p));
                     }
                 }
-                (Copy::Fresh, Some(mut k)) => k.remove(&key),
+                (Copy::Fresh, Some((cache, key))) => cache.forget(key),
                 _ => {}
             }
-            let mut buf = Vec::new();
-            self.chunk_bytes(c, &mut buf)?;
-            Ok(Fetched::Bytes(Arc::from(buf)))
+            self.chunk_block(c)
         };
         let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, &self.entry(c), salvage, cell, &fetch);
         // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
@@ -1402,10 +1467,12 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let read = read?;
         // a kept copy that read again is kept already, its use counted by the fetch
-        if let Some(mut k) = keep().filter(|_| !(hit.get() && read.is_ok())) {
+        if let Some((cache, key)) = cached.filter(|_| !(hit.get() && read.is_ok())) {
             match &read {
-                Ok(good) => k.put(key, Arc::clone(&good.chunk), good.chunk.held_bytes()),
-                Err(_) => k.remove(&key),
+                Ok(good) => {
+                    cache.keep_parsed(key, Arc::clone(&good.chunk));
+                }
+                Err(_) => cache.forget(&key),
             }
         }
         Ok(match read {
@@ -1445,13 +1512,12 @@ enum ChunkParsed {
 fn read_samples<T: Sample>(
     chunk: &ParsedChunk,
     mode: ReadMode,
-    shape: SampleShape,
-    lanes: usize,
-    skip: u64,
-    count: u64,
-) -> Result<Option<(Vec<T>, bool)>, StoreError> {
+    shape: (SampleShape, usize),
+    span: (u64, u64),
+    out: &mut Vec<T>,
+) -> Result<Option<bool>, StoreError> {
     let t = crate::read_times::Timer::start();
-    let read = read_samples_untimed(chunk, mode, shape, lanes, skip, count);
+    let read = read_samples_untimed(chunk, mode, shape, span, out);
     t.parse();
     read
 }
@@ -1460,11 +1526,10 @@ fn read_samples<T: Sample>(
 fn read_samples_untimed<T: Sample>(
     chunk: &ParsedChunk,
     mode: ReadMode,
-    shape: SampleShape,
-    lanes: usize,
-    skip: u64,
-    count: u64,
-) -> Result<Option<(Vec<T>, bool)>, StoreError> {
+    (shape, lanes): (SampleShape, usize),
+    (skip, count): (u64, u64),
+    out: &mut Vec<T>,
+) -> Result<Option<bool>, StoreError> {
     let salvage = mode == ReadMode::Salvage;
     let samples_err = |e| StoreError::Codec(CodecError::Samples(e));
     // the check took only chunks with a samples column
@@ -1481,11 +1546,12 @@ fn read_samples_untimed<T: Sample>(
         let out_of_range = |_e| ww_tape::SampleError::Column { shape, error: SampleColumnError::OutOfRange };
         let n = usize::try_from(count).map_err(out_of_range)?;
         let first = usize::try_from(skip).map_err(out_of_range)?;
-        let mut out = vec![T::default(); n.checked_mul(lanes).ok_or(ww_tape::SampleError::BadShape)?];
-        samples.decode(first, &mut out).map(|()| out)
+        out.clear();
+        out.resize(n.checked_mul(lanes).ok_or(ww_tape::SampleError::BadShape)?, T::default());
+        samples.decode(first, out)
     });
     match decoded {
-        Ok(values) => Ok(Some((values, suspect))),
+        Ok(()) => Ok(Some(suspect)),
         Err(_) if salvage => Ok(None),
         Err(e) => Err(samples_err(e)),
     }
@@ -1855,25 +1921,31 @@ impl RunReader {
             ReadMode::Prefix => VerdictTable::of_run(dir),
             ReadMode::Salvage => VerdictTable::new(),
         };
-        Self::open_in(dir, mode, open, &verdicts)
+        Self::open_in(dir, mode, (open, &ChunkCache::process()), &verdicts)
     }
 
     /// Read the chains of the run in `dir`: its events chain and every folder named as a series track's, their
     /// files opened through `open`, their chunks' verdicts kept in `verdicts`, which only the store's own runs may
     /// share. Fails only when the run's folder can't be listed.
-    pub(crate) fn open_in(dir: &RunDir, mode: ReadMode, open: &Arc<OpenFiles>, verdicts: &Arc<VerdictTable>) -> Result<Self, StoreError> {
+    pub(crate) fn open_in(
+        dir: &RunDir,
+        mode: ReadMode,
+        (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
+        verdicts: &Arc<VerdictTable>,
+    ) -> Result<Self, StoreError> {
         let mut failed = Vec::new();
-        let chain = |files: PieceFiles| {
+        let chain = |files: PieceFiles, number: u64| {
             // the files as they are before the read: replaced ones start a generation of verdicts of their own
             let folder = files.paths().first().and_then(|p| p.parent()?.file_name()).map(ToOwned::to_owned);
             let pieces = files.paths().iter().filter_map(|p| open.look(p)).collect();
             let generation = folder.map_or(0, |f| verdicts.generation(dir.id(), &f, pieces));
-            ChainReader::open(files, mode).map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation))
+            ChainReader::open(files, mode)
+                .map(|r| r.with_verdicts(Arc::clone(verdicts), dir.id(), generation).with_cache(cache, (dir.id(), number)))
         };
-        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(open)));
+        let empty = || chain(PieceFiles::new(Vec::new(), Arc::clone(open)), crate::write::EVENTS_CHAIN);
         let events_dir = dir.events();
         let opened = if events_dir.is_dir() {
-            PieceFiles::in_dir(&events_dir, Arc::clone(open)).and_then(chain)
+            PieceFiles::in_dir(&events_dir, Arc::clone(open)).and_then(|f| chain(f, crate::write::EVENTS_CHAIN))
         } else {
             empty()
         };
@@ -1888,7 +1960,7 @@ impl RunReader {
         };
         let mut series = BTreeMap::new();
         for (id, path) in dir.series_chains().map_err(crate::error::io("listing the series chains", dir.path()))? {
-            match PieceFiles::in_dir(&path, Arc::clone(open)).and_then(chain) {
+            match PieceFiles::in_dir(&path, Arc::clone(open)).and_then(|f| chain(f, id.0)) {
                 Ok(r) => {
                     series.insert(id, r);
                 }

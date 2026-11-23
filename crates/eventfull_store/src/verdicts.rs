@@ -303,15 +303,37 @@ impl RootKey {
 static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> = Mutex::new(BTreeMap::new());
 
 /// The verdicts of a run root, see the [module docs](self).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct VerdictTable {
+    /// A number no other table of the process has: a [ChunkCache](crate::ChunkCache) keeps the chunks read under it
+    /// apart from those of another root's runs, whose ids may be the same
+    id: u64,
     tracks: Mutex<BTreeMap<TrackKey, Arc<TrackVerdicts>>>,
     chains: Mutex<Chains>,
     /// The sums of the chunks' blocks of 128 items, apart from their bodies, by track and cell
     sums: Arc<GroupSums<TrackKey>>,
 }
 
+// spirit-level: allow(static-interior-mutability) a counter: each table of the process gets its own number
+static TABLES: AtomicU64 = AtomicU64::new(1);
+
+impl Default for VerdictTable {
+    fn default() -> Self {
+        Self {
+            id: TABLES.fetch_add(1, Ordering::Relaxed),
+            tracks: Mutex::default(),
+            chains: Mutex::default(),
+            sums: Arc::default(),
+        }
+    }
+}
+
 impl VerdictTable {
+    /// The table's number in the process, never 0.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// A table of its own, for readers outside any run root: pieces given as bytes, salvaging readers.
     pub(crate) fn new() -> Arc<Self> {
         Arc::default()

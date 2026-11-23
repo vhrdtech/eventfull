@@ -16,6 +16,8 @@ use ww_tape::ByteSource;
 use ww_tape::sink::{MemError, MemTape, MemTapes};
 use ww_tape_fs::{FileSource, FsError};
 
+use eventfull_core::RunId;
+
 use crate::error::{StoreError, fs_err, io};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
@@ -42,6 +44,25 @@ pub trait PieceSources {
     /// Source `i`, from [Self::first] to below [Self::count]; the reader drops it before it asks for another.
     fn open(&self, i: usize) -> Result<Arc<Self::Source>, StoreError>;
 
+    /// Source `i`'s bytes when they are in memory as one byte string a chunk's parse may borrow: no copy is made.
+    /// None reads a chunk's block into a buffer of its own.
+    fn in_place(&self, i: usize) -> Option<Arc<[u8]>> {
+        let _ = i;
+        None
+    }
+
+    /// The seq of source `i`: its piece's number in the chain, the key a [ChunkCache](crate::ChunkCache) keeps its
+    /// chunks by. Sources numbered from the chain's first piece have it as their number.
+    fn seq(&self, i: usize) -> u64 {
+        i as u64
+    }
+
+    /// The run and chain the sources are the pieces of, when they know it: a reader keeps the chunks it parses in a
+    /// [ChunkCache](crate::ChunkCache) by it. None keeps nothing: sources of no known run could share another's keys.
+    fn place(&self) -> Option<ChainPlace> {
+        None
+    }
+
     /// Whether the sources' bytes are all in memory, each the only copy: a residency read gives their chunks as in
     /// RAM. Files are not.
     fn in_memory(&self) -> bool {
@@ -54,6 +75,17 @@ pub trait PieceSources {
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         Ok(Rescanned::default())
     }
+}
+
+/// Where a chain's pieces belong, so the readers of these pieces share the chunks they keep parsed.
+///
+/// Its run, its number (0 for the events chain, the track id for a series chain) and which bytes they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainPlace {
+    pub(crate) run: RunId,
+    pub(crate) chain: u64,
+    /// The pieces' bytes among the run's: the number of the verdict table of their writer, never 0
+    pub(crate) files: u64,
 }
 
 /// What a [PieceSources::rescan] found.
@@ -91,6 +123,10 @@ impl PieceSources for PieceBytes {
         Ok(Arc::clone(self.0.get(i).expect("the reader asks only for sources below the count")))
     }
 
+    fn in_place(&self, i: usize) -> Option<Arc<[u8]>> {
+        self.0.get(i).cloned()
+    }
+
     fn in_memory(&self) -> bool {
         true
     }
@@ -103,6 +139,8 @@ impl PieceSources for PieceBytes {
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
     tapes: MemTapes,
+    /// The run and chain the pieces are of
+    place: ChainPlace,
     /// The seq of the first piece held: the pieces before it were dropped
     first: u64,
     /// The pieces found from `first` on, in order
@@ -110,10 +148,10 @@ pub struct MemoryChain {
 }
 
 impl MemoryChain {
-    /// The pieces of `tapes` there now.
-    pub(crate) fn new(tapes: MemTapes) -> Self {
+    /// The pieces of `tapes` there now, of chain `place`.
+    pub(crate) fn new(tapes: MemTapes, place: ChainPlace) -> Self {
         let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
-        let mut chain = Self { tapes, first, held: Vec::new() };
+        let mut chain = Self { tapes, place, first, held: Vec::new() };
         chain.find_on();
         chain
     }
@@ -161,6 +199,13 @@ impl PieceSources for MemoryChain {
             None => Err(StoreError::NoLongerHeld { piece: seq }),
         }
     }
+
+    fn place(&self) -> Option<ChainPlace> {
+        Some(self.place)
+    }
+
+    // TODO(TL-87): borrow a closed piece's bytes (in_place) once ww_tape freezes it into one Arc<[u8]>
+    // (P2646#23nov-1608); until then a chunk's block is copied before its parse.
 
     fn in_memory(&self) -> bool {
         true
@@ -358,6 +403,12 @@ impl PieceSources for PieceFiles {
 
     fn open(&self, i: usize) -> Result<Arc<PieceFile>, StoreError> {
         self.open.get(self.paths.get(i).expect("the reader asks only for sources below the count"))
+    }
+
+    /// The seq its file is named by; its number among the files for a file of another name.
+    fn seq(&self, i: usize) -> u64 {
+        let named = self.paths.get(i).and_then(|p| p.file_name()?.to_str()).and_then(crate::layout::piece_seq);
+        named.unwrap_or(i as u64)
     }
 
     /// For files made with [PieceFiles::in_dir]: a partial piece renamed to its final name is moved, and the pieces

@@ -802,12 +802,14 @@ mod every_shape {
     }
 
     /// What the model knows: the chunks (first item, end, damage), whose bytes are bad, which a read found bad, which
-    /// a read checked and found good.
+    /// a read checked and found good, and which samples keep parsed: the readers of a root keep the chunks their
+    /// samples read in one cache, and read a chunk kept there from its copy, finding no rot since.
     struct Model {
         chunks: Vec<(u64, u64, Damage)>,
         rotten: BTreeSet<usize>,
         found: BTreeSet<usize>,
         good: BTreeSet<usize>,
+        kept: BTreeSet<usize>,
         /// The chunk the timeline refuses, its bytes good: found by a timeline built past its start
         refused: Option<usize>,
     }
@@ -828,6 +830,21 @@ mod every_shape {
         /// Whether a strict summary or a verify found `range` clean, with no bit rot since.
         fn cleared(clean: &[(Range<u64>, usize)], range: &Range<u64>, rots: usize) -> bool {
             clean.iter().any(|(r, at)| *at == rots && r.start <= range.start && range.end <= r.end)
+        }
+
+        /// Samples over chunks `under`, in order: a chunk kept parsed is read from its copy, any other from its bytes,
+        /// then kept; the first found bad stops it.
+        fn samples(&mut self, under: &[usize]) -> Option<usize> {
+            for &k in under {
+                if !self.kept.contains(&k) {
+                    self.read(k);
+                }
+                if self.found.contains(&k) {
+                    return Some(k);
+                }
+                self.kept.insert(k);
+            }
+            None
         }
 
         /// A read of chunk `k`'s bytes, unless found bad already: what it finds.
@@ -883,6 +900,7 @@ mod every_shape {
                 rotten: refused.into_iter().collect(),
                 found: BTreeSet::new(),
                 good: BTreeSet::new(),
+                kept: BTreeSet::new(),
                 refused,
             };
             // ranges a strict summary or a verify found clean, and the bit rots before
@@ -895,14 +913,7 @@ mod every_shape {
                     Op::Samples(range) => {
                         let got = chain(r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
                         m.timeline_to(range.end);
-                        let mut stop = None;
-                        for k in m.overlapping(&range) {
-                            m.read(k);
-                            if m.found.contains(&k) {
-                                stop = Some(k);
-                                break;
-                            }
-                        }
+                        let stop = m.samples(&m.overlapping(&range));
                         prop_assert_eq!(got.stopped, stop.map(|k| m.chunks[k].2), "{:?}", range);
                         prop_assert!(got.stopped.is_none() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
                         let end = stop.map_or(range.end, |k| m.chunks[k].0.max(range.start));
@@ -956,12 +967,7 @@ mod every_shape {
                             // a chunk gone bad after a good read
                             let samples = chain(r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
                             let unseen = under.iter().any(|k| m.good.contains(k) && m.rotten.contains(k));
-                            for &k in &under {
-                                m.read(k);
-                                if m.found.contains(&k) {
-                                    break;
-                                }
-                            }
+                            m.samples(&under);
                             if !unseen {
                                 prop_assert_eq!(samples.stopped, got.stopped, "a strict summary is damaged as samples are");
                             }

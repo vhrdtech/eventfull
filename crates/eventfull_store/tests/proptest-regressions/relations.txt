@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc c4a8d288d0c009d3d60d64ee733713357b828e546cac58a20ac2d61e207f813d # shrinks to chunk = 1, window = 0, steps = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (5, 3, 0)], asks = [(18, 1)]
 cc d32bae6e66da23fb489e18c5353e4cae55dd2284107a8f53ffec2d07f3df9897 # shrinks to chunk = 1, window = 3, steps = [(0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 2, 0), (1, 0, 2, 1)], asks = [(0, 0)]
+cc 041ecb6f33749e1f0d0177cc28e9e6e008e5124b1bc950a4f2f5f1dc607df633 # shrinks to chunk = 1, window = 0, steps = [(0, 1, 0, 0)], asks = [(46, 0)]

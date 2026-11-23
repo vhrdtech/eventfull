@@ -139,8 +139,13 @@ impl Missing for ww_tape_fs::FsError {
 /// Whether `name` is a piece file's name as ww_tape's `piece_name` makes it (`00000003.wwt`), finished or not; never
 /// the lock file a piece's writer holds beside it (`00000003.wwt.lock`).
 pub(crate) fn is_piece_name(name: &str) -> bool {
-    let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"));
-    stem.is_some_and(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()))
+    piece_seq(name).is_some()
+}
+
+/// The seq a piece file `name` is named by: `00000003.wwt` or `00000003.wwt.partial`; None for another name.
+pub(crate) fn piece_seq(name: &str) -> Option<u64> {
+    let stem = name.strip_suffix(".wwt").or_else(|| name.strip_suffix(".wwt.partial"))?;
+    (stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit())).then(|| stem.parse().ok()).flatten()
 }
 
 #[cfg(test)]

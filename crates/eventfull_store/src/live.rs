@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
@@ -30,6 +30,7 @@ use crate::parts::ChunkOrder;
 use crate::read::BoundsKept;
 use crate::read::check::read_checked;
 use crate::read::group_sums::ChunkSums;
+use crate::read::kept::Kept;
 use crate::read::{
     Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk, ordered_prefix,
     overlaps, read_items,
@@ -1637,7 +1638,7 @@ impl LiveRun {
 /// budget; shared by readers.
 #[derive(Debug)]
 pub struct ChunkCache {
-    budget_bytes: usize,
+    budget_bytes: AtomicUsize,
     files: Arc<OpenFiles>,
     inner: Mutex<CacheInner>,
     /// Blocks checked
@@ -1649,67 +1650,46 @@ pub struct ChunkCache {
     relation_bounds: Mutex<BoundsKept<(ChunkKey, u16)>>,
 }
 
-/// A chunk's place, as the cache keys it.
-type ChunkKey = (RunId, u64, u64, u64);
+/// A chunk's place, as the cache keys it: its run, its chain's number (0 for the events chain, the track id for a
+/// series chain), which bytes a reader read (0 for the pieces as a live run's writer makes them, else the number of
+/// the run root's verdict table with the generation of its files, or of a run in memory's own table), its piece's seq
+/// and where its block starts in the piece.
+pub(crate) type ChunkKey = (RunId, u64, u64, u64, u64);
 
-#[derive(Debug, Default)]
+/// The chunks a [ChunkCache] holds, the least recently used dropped first; a hit allocates nothing.
+#[derive(Debug)]
 struct CacheInner {
-    /// Each chunk and the use that last read it
-    chunks: BTreeMap<ChunkKey, (Arc<ParsedChunk>, u64)>,
-    /// Chunks by their last use, least recent first
-    order: BTreeMap<u64, ChunkKey>,
-    /// Counts uses
-    uses: u64,
-    bytes: usize,
+    kept: Kept<ChunkKey, ParsedChunk>,
 }
 
 impl CacheInner {
-    /// Let go of the chunks of the pieces chunk `c`'s run in memory dropped: O(log + those dropped); true when one
-    /// went.
-    fn drop_dropped(&mut self, c: &ChunkLoc) -> bool {
-        let PieceHome::Memory(home) = &c.piece.home else { return false };
-        let first = home.first_piece.load(Ordering::Acquire);
-        let (run, chain) = (c.piece.run, c.piece.chain);
-        let gone: Vec<ChunkKey> = self.chunks.range((run, chain, 0, 0)..(run, chain, first, 0)).map(|(k, _)| *k).collect();
-        for k in &gone {
-            self.remove(k);
-        }
-        !gone.is_empty()
+    fn new(budget_bytes: usize) -> Self {
+        Self { kept: Kept::new(budget_bytes) }
+    }
+
+    /// Let go of the chunks of the pieces before seq `first` of chain `chain` of run `run`, files `generation`: those
+    /// its run in memory dropped. O(log + those dropped); true when one went.
+    fn drop_before(&mut self, (run, chain): (RunId, u64), generation: u64, first: u64) -> bool {
+        self.kept.remove_range((run, chain, generation, 0, 0)..(run, chain, generation, first, 0))
     }
 
     /// Chunk `key` when cached, now used last.
     fn hit(&mut self, key: &ChunkKey) -> Option<Arc<ParsedChunk>> {
-        self.uses += 1;
-        let (bytes, used) = self.chunks.get_mut(key)?;
-        self.order.remove(used);
-        *used = self.uses;
-        self.order.insert(self.uses, *key);
-        Some(Arc::clone(bytes))
+        self.kept.get(key)
     }
 
     /// Let go of chunk `key`.
     fn remove(&mut self, key: &ChunkKey) {
-        if let Some((c, used)) = self.chunks.remove(key) {
-            self.order.remove(&used);
-            self.bytes -= c.held_bytes();
-        }
+        self.kept.remove(key);
     }
 
     /// Keep `chunk` as chunk `key`, unless another reader did first (its chunk is returned then), and drop the least
-    /// recently used past `budget_bytes`.
-    fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>, budget_bytes: usize) -> Arc<ParsedChunk> {
+    /// recently used past the budget, all but this one.
+    fn insert(&mut self, key: ChunkKey, chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
         if let Some(c) = self.hit(&key) {
             return c;
         }
-        self.bytes += chunk.held_bytes();
-        self.chunks.insert(key, (Arc::clone(&chunk), self.uses));
-        self.order.insert(self.uses, key);
-        while self.bytes > budget_bytes
-            && let Some((_, old)) = self.order.pop_first()
-        {
-            let (c, _) = self.chunks.remove(&old).expect("order and chunks hold the same keys");
-            self.bytes -= c.held_bytes();
-        }
+        self.kept.put(key, Arc::clone(&chunk), chunk.held_bytes());
         chunk
     }
 }
@@ -1718,9 +1698,9 @@ impl ChunkCache {
     /// A cache of at most `budget_bytes` of chunk bytes, its pieces opened through `files`.
     pub fn new(budget_bytes: usize, files: Arc<OpenFiles>) -> Arc<Self> {
         Arc::new(Self {
-            budget_bytes,
+            budget_bytes: AtomicUsize::new(budget_bytes),
             files,
-            inner: Mutex::default(),
+            inner: Mutex::new(CacheInner::new(budget_bytes)),
             checks: AtomicU64::new(0),
             changes: AtomicU64::new(0),
             relation_bounds: Mutex::default(),
@@ -1737,13 +1717,34 @@ impl ChunkCache {
         self.relation_bounds.held("no panic holds the bounds kept").put((Self::key(c), relation), bounds);
     }
 
+    /// The cache every reader of the process keeps its chunks in when no store gives it one ([RunReader::open],
+    /// a run kept in memory read through [MemoryChain](crate::MemoryChain)): [CHUNK_CACHE_BYTES_DEFAULT] until an app
+    /// sets another budget ([Self::set_budget]). Its budget bounds those readers together, however many lanes, runs
+    /// or chains they read.
+    pub fn process() -> Arc<Self> {
+        // spirit-level: allow(static-interior-mutability) one cache for the process' readers outside a store, so one budget bounds them
+        static PROCESS: LazyLock<Arc<ChunkCache>> =
+            LazyLock::new(|| ChunkCache::new(CHUNK_CACHE_BYTES_DEFAULT, crate::sources::default_open_files()));
+        Arc::clone(&PROCESS)
+    }
+
+    /// The most bytes of chunks it keeps.
     pub fn budget_bytes(&self) -> usize {
-        self.budget_bytes
+        self.budget_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Keep at most `bytes` of chunks from now on, the least recently used let go at once past it. Only the cache's
+    /// copies go: a run's own data, in its files or in memory, is never touched by the cache.
+    pub fn set_budget(&self, bytes: usize) {
+        self.budget_bytes.store(bytes, Ordering::Relaxed);
+        if self.lock().kept.set_max_bytes(bytes) {
+            self.changes.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Bytes held now.
     pub fn bytes(&self) -> usize {
-        self.lock().bytes
+        self.lock().kept.bytes()
     }
 
     fn lock(&self) -> MutexGuard<'_, CacheInner> {
@@ -1764,7 +1765,7 @@ impl ChunkCache {
     /// place: O(log + those held).
     pub(crate) fn held_between(&self, from: &ChunkLoc, to: &ChunkLoc, mut f: impl FnMut(u64, u64)) {
         let inner = self.lock();
-        for (_, _, seq, offset) in inner.chunks.range(Self::key(from)..=Self::key(to)).map(|(k, _)| *k) {
+        for (_, _, _, seq, offset) in inner.kept.keys_in(Self::key(from)..=Self::key(to)) {
             f(seq, offset);
         }
     }
@@ -1806,7 +1807,7 @@ impl ChunkCache {
         self.checks.fetch_add(1, Ordering::Relaxed);
         Ok(match (ParsedChunk::parse(Arc::from(bytes), false), keep) {
             (Some(parsed), Keep::Yes) => {
-                let kept = self.lock().insert(key, Arc::new(parsed), self.budget_bytes);
+                let kept = self.lock().insert(key, Arc::new(parsed));
                 self.changes.fetch_add(1, Ordering::Release);
                 Fetched::Parsed(kept)
             }
@@ -1815,22 +1816,46 @@ impl ChunkCache {
         })
     }
 
-    /// Chunk `c`'s place, as the cache keys it.
     /// Let go of the chunks and relation bounds of the pieces chunk `c`'s run in memory dropped.
     fn drop_dropped(&self, c: &ChunkLoc) {
         let PieceHome::Memory(home) = &c.piece.home else { return };
-        if self.lock().drop_dropped(c) {
+        let (run, chain, first) = (c.piece.run, c.piece.chain, home.first_piece.load(Ordering::Acquire));
+        self.drop_before((run, chain), 0, first);
+    }
+
+    /// Let go of the chunks and relation bounds of the pieces before seq `first` of chain `chain` of run `run`, files
+    /// `files` (the third part of a [ChunkKey]): those its run in memory dropped. Only the cache's copies go; the run's own data is
+    /// never touched.
+    pub(crate) fn drop_before(&self, (run, chain): (RunId, u64), generation: u64, first: u64) {
+        if self.lock().drop_before((run, chain), generation, first) {
             self.changes.fetch_add(1, Ordering::Release);
         }
-        let (run, chain, first) = (c.piece.run, c.piece.chain, home.first_piece.load(Ordering::Acquire));
         self.relation_bounds
             .lock()
             .expect("no panic holds the bounds kept")
-            .remove_range(((run, chain, 0, 0), 0)..((run, chain, first, 0), 0));
+            .remove_range(((run, chain, generation, 0, 0), 0)..((run, chain, generation, first, 0), 0));
+    }
+
+    /// Chunk `key` parsed, when the cache holds it: now used last.
+    pub(crate) fn parsed(&self, key: &ChunkKey) -> Option<Arc<ParsedChunk>> {
+        self.lock().hit(key)
+    }
+
+    /// Keep `chunk`, checked, as chunk `key`, unless another reader did first: the chunk kept is returned.
+    pub(crate) fn keep_parsed(&self, key: ChunkKey, chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
+        let kept = self.lock().insert(key, chunk);
+        self.changes.fetch_add(1, Ordering::Release);
+        kept
+    }
+
+    /// Let go of chunk `key`'s copy.
+    pub(crate) fn forget(&self, key: &ChunkKey) {
+        self.lock().remove(key);
+        self.changes.fetch_add(1, Ordering::Release);
     }
 
     fn key(c: &ChunkLoc) -> ChunkKey {
-        (c.piece.run, c.piece.chain, c.piece.seq, c.offset)
+        (c.piece.run, c.piece.chain, 0, c.piece.seq, c.offset)
     }
 
     /// The bytes of chunk `c`'s block, read from its piece: where the cache's chunk bytes are fetched. None for one
@@ -2086,27 +2111,27 @@ mod tests {
 
     #[test]
     fn a_chunk_two_readers_read_is_held_and_counted_once() {
-        let mut c = CacheInner::default();
-        let key = (piece().run, 0, 0, 0);
-        let first = c.insert(key, bare(10), 100);
-        let second = c.insert(key, bare(10), 100);
+        let mut c = CacheInner::new(100);
+        let key = (piece().run, 0, 0, 0, 0);
+        let first = c.insert(key, bare(10));
+        let second = c.insert(key, bare(10));
         assert!(Arc::ptr_eq(&second, &first), "the first reader's chunk is kept");
-        assert_eq!(c.bytes, 10);
-        assert_eq!((c.chunks.len(), c.order.len()), (1, 1));
+        assert_eq!(c.kept.bytes(), 10);
+        assert_eq!(c.kept.keys_in(..).count(), 1);
     }
 
     #[test]
     fn the_least_recently_used_chunk_goes_first() {
-        let mut c = CacheInner::default();
-        let key = |n| (piece().run, 0, 0, n);
-        c.insert(key(1), bare(10), 20);
-        c.insert(key(2), bare(10), 20);
+        let mut c = CacheInner::new(20);
+        let key = |n| (piece().run, 0, 0, 0, n);
+        c.insert(key(1), bare(10));
+        c.insert(key(2), bare(10));
         assert!(c.hit(&key(1)).is_some());
-        c.insert(key(3), bare(10), 20);
+        c.insert(key(3), bare(10));
         assert!(c.hit(&key(2)).is_none(), "2 was used least recently");
         assert!(c.hit(&key(1)).is_some());
         assert!(c.hit(&key(3)).is_some());
-        assert_eq!(c.bytes, 20);
+        assert_eq!(c.kept.bytes(), 20);
     }
 
     #[test]

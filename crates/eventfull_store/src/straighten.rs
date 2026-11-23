@@ -259,7 +259,7 @@ impl Store {
         }
         // a writer holds it while it lives; the operating system lets it go when the writer's process dies
         let lock = crate::recover::writer_lock(&dir)?;
-        let reader = RunReader::open_in(&dir, ReadMode::Prefix, self.inner.files(), &self.inner.verdicts)?;
+        let reader = RunReader::open_in(&dir, ReadMode::Prefix, (self.inner.files(), &self.inner.cache), &self.inner.verdicts)?;
         if !reader.events.described().notes.contains(&StoreNote::Straightened { of }) {
             return Err(StoreError::Refused(Refused::Exists));
         }

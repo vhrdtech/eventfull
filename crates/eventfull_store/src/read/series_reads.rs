@@ -193,14 +193,15 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
         Ok(Verified { checked, damaged })
     }
 
-    /// What [Self::residency] depends on: the track's verdicts alone, series chunks being held by no cache.
+    /// What [Self::residency] depends on: the track's verdicts alone; the series chunks a reader keeps parsed are not
+    /// counted as held.
     pub fn residency_version(&self) -> ResidencyVersion {
         ResidencyVersion { verdicts: self.dir.verdicts().changes(), held: 0 }
     }
 
     /// Where the samples `range` are, in `columns` columns of equal samples (`read/residency.rs`): a chunk
-    /// counts in the columns its samples reach. Series chunks are read and let go, no cache keeps them: on disk
-    /// checked, unread or damaged, all in RAM when the pieces are in memory. Reads nothing: O(log chunks) a column
+    /// counts in the columns its samples reach. The series chunks a reader keeps parsed are not counted as held: on
+    /// disk checked, unread or damaged, all in RAM when the pieces are in memory. Reads nothing: O(log chunks) a column
     /// and a sixty-fourth of the chunks of the range.
     pub fn residency(&self, range: Range<u64>, columns: usize) -> ResidencyRead {
         let version = self.residency_version();
@@ -321,7 +322,7 @@ impl<'a, P: PieceSources> SeriesReads<'a, P> {
             .chunks(self.track)
             .get(self.dir.given(ci))
             .expect("the directory was made of the chain's chunks");
-        self.chain.parsed_chunk(self.track, c).map(drop)
+        self.chain.check_chunk(self.track, c)
     }
 
     /// The chunks holding samples `range`.

@@ -8,6 +8,7 @@
 //! before takes the salvage of the first copy it fetches: the backing was read again when the chunk was found bad. A
 //! fetch that could not be made is the caller's error and records nothing.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
@@ -42,6 +43,8 @@ pub(crate) enum Keep {
 pub(crate) enum Fetched {
     /// The block's bytes, not checked yet.
     Bytes(Arc<[u8]>),
+    /// The block's bytes where they lie in a piece already in memory, not checked yet: parsed there, not copied.
+    InPiece(Arc<[u8]>, Range<usize>),
     /// The block, its CRCs checked and parsed already.
     Parsed(Arc<ParsedChunk>),
     /// Bytes that are no block (longer than a block can be, or failing their CRCs).
@@ -90,6 +93,7 @@ pub(crate) fn read_checked(
     for copy in [Copy::Any, Copy::Fresh] {
         let p = match fetch(copy)? {
             Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, salvage).map(Arc::new),
+            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, salvage).map(Arc::new),
             Fetched::Parsed(p) => Some(p),
             Fetched::Bad => None,
         };
