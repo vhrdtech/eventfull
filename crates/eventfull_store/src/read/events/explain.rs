@@ -21,7 +21,7 @@ impl EventReads<'_> {
     pub fn explain(&self, range: TickSpan, columns: usize) -> ChunksExplain {
         let cols = self.columns(range, columns);
         let held = |r: Range<usize>| {
-            let mut all: Vec<usize> = self.parsed.held_in(r.clone()).collect();
+            let mut all = self.held_in(r.clone());
             if let Ram::Cache { held, .. } = &self.ram {
                 held(r, &mut |i| all.push(i));
                 all.sort_unstable();
@@ -30,13 +30,13 @@ impl EventReads<'_> {
             all
         };
         let codec = |i: usize| {
-            let p = self.parsed.peek(i)?;
-            let head = p.0.head()?;
+            let p = self.peek_parsed(i)?;
+            let head = p.head()?;
             Some(ChunkCodec {
                 time_mode: head.time_mode,
                 ends: head.end_mode != EndMode::Absent,
-                lz4_bytes: p.0.lz4_bytes() as u64,
-                held_bytes: p.0.held_bytes() as u64,
+                lz4_bytes: p.lz4_bytes() as u64,
+                held_bytes: p.held_bytes() as u64,
             })
         };
         let sums = |r: Range<usize>| self.sums.held_in(r).map(|i| (i, self.sums.peek(i).map_or(0, |k| k.bytes() as u64))).collect();
@@ -52,7 +52,7 @@ impl EventReads<'_> {
         explain::count_memory(&mut out);
         let c = self.counters();
         let tree = (self.dir.pyramid().blocks_total() * size_of::<Block>()) as u64;
-        out.track_held_bytes = (c.kept_bytes + c.sums_bytes) as u64 + tree + self.cached_bytes();
+        out.track_held_bytes = c.sums_bytes as u64 + tree + self.cached_bytes();
         let o = &self.open;
         if let (Some(a), Some(b)) = (o.starts.first(), o.starts.last())
             && *a < range.end().0
@@ -63,21 +63,20 @@ impl EventReads<'_> {
         out
     }
 
-    /// Block bytes of the chunks a cache or pieces in memory hold and the reads did not parse: what an explain counts
-    /// held for them. One look per chunk held.
+    /// Bytes of the chunks a cache or pieces in memory hold: a chunk the reads' cache keeps parsed counts as it is held,
+    /// another its block's bytes. One look per chunk.
     fn cached_bytes(&self) -> u64 {
         let all = 0..self.dir.len();
-        let len = |i: usize| self.dir.entry(i).map_or(0, |e| e.at.len);
+        let bytes = |i: usize| match self.peek_parsed(i) {
+            Some(p) => p.held_bytes() as u64,
+            None => self.dir.entry(i).map_or(0, |e| e.at.len),
+        };
         match &self.ram {
-            Ram::Own => 0,
-            Ram::All => (self.dir.bytes_before(all.end)) - self.parsed.held_in(all).map(len).sum::<u64>(),
+            Ram::Own => self.held_in(all).into_iter().map(bytes).sum(),
+            Ram::All => self.dir.bytes_before(all.end),
             Ram::Cache { held, .. } => {
                 let mut n = 0;
-                held(all, &mut |i| {
-                    if self.parsed.peek(i).is_none() {
-                        n += len(i);
-                    }
-                });
+                held(all, &mut |i| n += bytes(i));
                 n
             }
         }
@@ -151,9 +150,9 @@ impl EventReads<'_> {
         let c = g.column;
         let chunks = cols.chunks.get(c).copied().unwrap_or(0)..cols.chunks.get(c + 1).copied().unwrap_or(0);
         let mut held: Vec<(usize, u64)> = self
-            .parsed
             .held_in(chunks.clone())
-            .filter_map(|i| Some((i, self.parsed.peek(i)?.0.block_sums_made()?.bytes_of(shift) as u64)))
+            .into_iter()
+            .filter_map(|i| Some((i, self.peek_parsed(i)?.block_sums_made()?.bytes_of(shift) as u64)))
             .collect();
         if rung == Rung::Sums128 {
             held.extend(self.sums.held_in(chunks).map(|i| (i, self.sums.peek(i).map_or(0, |k| k.bytes() as u64))));

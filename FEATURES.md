@@ -1323,10 +1323,11 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     segment walk and scans hold their buffers in place. A warm layout with its store reads allocates nothing at any
     zoom (`tests/it/event_allocs.rs`); before, 783 to 1609 allocations a layout and up to 1259 a store read on the
     `event-lane` bench of 12 M events.
-  - Open: `EventReads` keeps parsed chunks first come up to its budget (64 MiB) and never lets one go, so once a
-    long session has spent it, a chunk read later is parsed again each frame (4 to 12 allocations a warm layout at
-    2000 to 5000 items a point on the bench; 0 with the budget unbounded). Its slots want the least recently used
-    dropped first, as the chain reader's chunk cache does.
+  - `EventReads` keeps no parsed chunks or budget of its own: the chunks it parses go to its reader's `ChunkCache`
+    and are looked up there, so the reads of a run share one copy and the cache's least recently used go first past
+    its budget. A reader of pieces of no known run keeps them in the process' cache under its own verdict table's
+    number. Residency's RAM is what the cache keeps; `EventReads::without_cache` reads with none. On the bench, 2000
+    and 5000 items a point now allocate nothing warm too (4 and 12 before, the reads' own 64 MiB spent).
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
   lanes on the same axis, so a hitch lines up with what the data did (`eventfull_selfperf`, tpm P2555#19nov-1515).
   - Producer: `SelfPerf::attach(&mut RunWriter, &Settings, host)` declares its clock and five tracks in a run the app

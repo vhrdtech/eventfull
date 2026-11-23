@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store::ChainReader::visit_samples`: a series read into the caller's buffer, each chunk's part in turn (TL-87).
 - `ChunkCache::process` and `ChunkCache::set_budget`: the cache of readers outside a store, and its budget (TL-87).
 - `eventfull_view::{Texts, Text, TextList}`: a lane's texts in one buffer kept across frames (TL-87).
+- `EventReads::without_cache`: reads that keep no chunk they parse (TL-87).
 - `events::layout_into` lays an event lane out again into the lane it keeps, allocating nothing warm (TL-87).
 - `EventReads::with_payload` reads an item's payload in place; `can::write_labels` and `write_labels_of` name a frame without allocating (TL-87).
 - `eventfull_benchmarks`: `event-lane`, `series-lane`, `series-sweep`, `series-read` and `gpu-lanes` report allocations and bytes allocated per frame, warm and cold.
@@ -38,6 +39,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Label::text` is a `Text`, read with `EventLane::text`; `GroupMark::bins` is a range, read with `EventLane::bins` (TL-87).
 - **Breaking:** `count_texts`, `group_texts` and `error_texts` list into `&mut Texts`; `FlagTable::error_names` returns an iterator (TL-87).
 - The store's segment walk and item scans allocate nothing (TL-87).
+- `EventReads` keep parsed chunks in their reader's `ChunkCache`, shared by the run's reads; residency's RAM is what it keeps (TL-87).
+- A reader of pieces of no known run keeps chunks in the process' cache under a place of its own (TL-87).
 - **Breaking:** `EditIntent` Move, Resize and Delete carry `read_at: ItemVersion`; a stale or gone item is refused (API-5).
 - **Breaking:** `apply` takes a `CommandHistory`; `CommandEnv::step_error` and `CommandSpec` description and key are new (IX-12).
 - **Breaking:** `Layout.reference` is a `ClockRef`; `GroupKey::User` has a `clock` (API-2).
@@ -46,6 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Removed
 
+- **Breaking:** `EventReads::with_budget` and `PARSED_BYTES_DEFAULT`: the reader's `ChunkCache` budget bounds parsed chunks (TL-87).
 - **Breaking:** `Op::lamport` and `OpStamp::lamport` go: the user log merges in log order (CORE-63).
 
 ## [0.16.0] - 2026-11-21

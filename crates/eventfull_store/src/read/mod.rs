@@ -66,9 +66,9 @@ pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub use events::{
     ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX, LeafNode,
-    PARSED_BYTES_DEFAULT, TimesBatch, TimesIter, Verified,
+    TimesBatch, TimesIter, Verified,
 };
-pub(crate) use events::{Fetch, HeldBy, OpenItems, Ram};
+pub(crate) use events::{Fetch, HeldBy, KeptIn, OpenItems, Ram};
 pub use explain::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
@@ -481,10 +481,14 @@ impl<P: PieceSources> ChainReader<P> {
             *list = Held::from(v);
         }
         r.walk = r.open_piece(indexed);
-        // sources that know their run keep their chunks in the process' cache, shared by the readers of those pieces
-        if let Some(p) = place {
-            r.cache = Some((ChunkCache::process(), p));
-        }
+        // sources that know their run keep their chunks in the process' cache, shared by the readers of those pieces;
+        // others under a place of their own, their reader's own verdict table, which no other reader's keys share
+        let own = ChainPlace {
+            run: r.run,
+            chain: 0,
+            files: (r.verdicts.id() << 20) ^ r.generation,
+        };
+        r.cache = Some((ChunkCache::process(), place.unwrap_or(own)));
         Ok(r)
     }
 
@@ -867,10 +871,18 @@ impl<P: PieceSources> ChainReader<P> {
             Some(ww_tape::TrackKindOwned::Events(e)) => e.flags,
             _ => true,
         };
-        Ok(EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
+        let reads = EventReads::new(track, dir, fetch, open, self.mode == ReadMode::Salvage)?
             .with_flags(flagged)
             .with_ram(ram)
-            .with_lost_tail(lost, unknown, places))
+            .with_lost_tail(lost, unknown, places);
+        // the chunks parsed are kept in the reader's cache, shared with its other reads of the run
+        Ok(match &self.cache {
+            Some((cache, _)) => reads.with_kept(events::KeptIn {
+                cache: Arc::clone(cache),
+                key: Box::new(move |i| self.cached(chunks.get(i)?).map(|(_, key)| key)),
+            }),
+            None => reads,
+        })
     }
 
     /// Items of events track `track` lost past its last chunk, to the furthest end its item tree, an index entry or

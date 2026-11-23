@@ -58,7 +58,8 @@ pub trait PieceSources {
     }
 
     /// The run and chain the sources are the pieces of, when they know it: a reader keeps the chunks it parses in a
-    /// [ChunkCache](crate::ChunkCache) by it. None keeps nothing: sources of no known run could share another's keys.
+    /// [ChunkCache](crate::ChunkCache) by it, shared with the other readers of the run. None: the reader keeps them under a
+    /// place of its own.
     fn place(&self) -> Option<ChainPlace> {
         None
     }

@@ -48,6 +48,11 @@ impl<K: Ord + Copy, V> Kept<K, V> {
         Some(Arc::clone(&e.value))
     }
 
+    /// The value kept as `key`, its use not counted: what a look at what is held takes.
+    pub(crate) fn peek(&self, key: &K) -> Option<&Arc<V>> {
+        self.entries.get(key).map(|e| &e.value)
+    }
+
     /// Keep `v` of `bytes` as `key`; the least recently used are dropped while past the budget, O(log kept) each,
     /// this one too when it alone is past it.
     pub(crate) fn put(&mut self, key: K, v: Arc<V>, bytes: usize) {

@@ -226,7 +226,7 @@ fn an_explain_gives_the_summary_levels_and_the_bytes_held() {
     assert_eq!(reads.counters(), at, "an explain reads nothing");
     assert_eq!(reads.explain(all, FINE), e, "nor makes sums");
     sums_of_three_chunks(&e);
-    // the memory total, each byte once: the parse budget's count, the sums kept apart, the item tree
+    // the memory total, each byte once: the chunks the reader's cache keeps, the sums kept apart, the item tree
     let c = reads.counters();
     assert_eq!(c.sums_bytes, 3 * (32 * 32 + 96));
     assert_eq!(e.held_bytes, (c.kept_bytes + c.sums_bytes) as u64 + tree_bytes);

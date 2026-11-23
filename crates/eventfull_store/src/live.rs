@@ -1323,10 +1323,11 @@ impl TrackSnapshot {
     pub fn reads(&self, cache: Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
         let dir = self.sealed.directory(self.id)?;
         let sealed = self.sealed.clone();
-        let cache_for_held = Arc::clone(&cache);
+        let (cache_for_held, cache_for_kept) = (Arc::clone(&cache), Arc::clone(&cache));
         let fetch: crate::read::Fetch<'static> = Box::new(move |i, copy, keep| {
             let c = sealed.get(i).expect("the directory is made of these chunks");
-            cache.copy(c, copy, keep)
+            // the reads keep what they check in the cache themselves
+            cache.copy(c, copy, if keep == Keep::Yes { Keep::No } else { keep })
         });
         let open = OpenItems {
             chunk: Arc::clone(&self.open),
@@ -1351,8 +1352,14 @@ impl TrackSnapshot {
         });
         let ram = crate::read::Ram::Cache { cache: cache_for_held, held };
         let tail = (self.tail_damage.clone(), self.tail_damage_places);
+        let (list, kept_cache) = (self.sealed.clone(), Arc::clone(&cache_for_kept));
+        let kept = crate::read::KeptIn {
+            cache: kept_cache,
+            key: Box::new(move |i| list.get(i).map(ChunkCache::key)),
+        };
         Ok(EventReads::new(self.id, dir, fetch, open, false)?
             .with_ram(ram)
+            .with_kept(kept)
             .with_lost_tail(None, tail.0, tail.1))
     }
 
@@ -1841,6 +1848,11 @@ impl ChunkCache {
         self.lock().hit(key)
     }
 
+    /// Chunk `key` when cached, its use not counted: what a look at what is held takes, allocating nothing.
+    pub(crate) fn peek(&self, key: &ChunkKey) -> Option<Arc<ParsedChunk>> {
+        self.lock().kept.peek(key).cloned()
+    }
+
     /// Keep `chunk`, checked, as chunk `key`, unless another reader did first: the chunk kept is returned.
     pub(crate) fn keep_parsed(&self, key: ChunkKey, chunk: Arc<ParsedChunk>) -> Arc<ParsedChunk> {
         let kept = self.lock().insert(key, chunk);
@@ -1854,7 +1866,8 @@ impl ChunkCache {
         self.changes.fetch_add(1, Ordering::Release);
     }
 
-    fn key(c: &ChunkLoc) -> ChunkKey {
+    /// Chunk `c`'s key.
+    pub(crate) fn key(c: &ChunkLoc) -> ChunkKey {
         (c.piece.run, c.piece.chain, 0, c.piece.seq, c.offset)
     }
 

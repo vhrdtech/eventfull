@@ -514,23 +514,22 @@ fn a_whole_block_over_a_salvaged_chunk_takes_its_items() {
     }
 }
 
-/// A copy parsed by a thread that lost the race to keep it leaves the budget as it was.
+/// The reads of one reader share the chunks its cache keeps: a chunk one parsed, another takes as it is, parsing
+/// nothing; reads with no cache parse it again.
 #[test]
-fn a_lost_parse_race_counts_one_copy() {
+fn reads_of_a_reader_share_the_chunks_it_keeps() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run(root.path());
-    let reads = r.event_reads(crate::describe::track_def_id(&def())).expect("reads");
-    drop(reads.chunk(0).expect("chunk 0"));
-    let kept = reads.parsed_bytes.load(Ordering::Relaxed);
-    assert!(kept > 0, "chunk 0 kept");
-    // the loser's copy: parsed apart, then offered for the slot the winner filled
-    let reads2 = r.event_reads(crate::describe::track_def_id(&def())).expect("reads").with_budget(0);
-    let Held::Own(copy) = reads2.chunk(0).expect("chunk 0") else {
-        panic!("past a budget of 0")
-    };
-    let slot = reads.parsed.slot(0);
-    assert!(matches!(reads.hold(0, slot, copy, kept), Held::Kept(_)));
-    assert_eq!(reads.parsed_bytes.load(Ordering::Relaxed), kept);
+    let id = crate::describe::track_def_id(&def());
+    let (a, b) = (r.event_reads(id).expect("reads"), r.event_reads(id).expect("reads"));
+    let first = a.chunk(0).expect("chunk 0");
+    assert_eq!(a.parses(), 1, "parsed once");
+    let again = b.chunk(0).expect("chunk 0");
+    assert!(Arc::ptr_eq(&first.0, &again.0), "one copy kept");
+    assert_eq!(b.parses(), 0, "taken from the cache");
+    let none = r.event_reads(id).expect("reads").without_cache();
+    none.chunk(0).expect("chunk 0");
+    assert_eq!(none.parses(), 1, "no cache: parsed again");
 }
 
 /// A copy of a chunk in the directory (damage left two) is passed over; the chunks after it fetch their own bytes.
@@ -612,13 +611,13 @@ fn a_short_walk_decodes_a_short_batch() {
     assert_eq!(rest, 4096 - 5 - 1);
 }
 
-/// Past a parse budget of 0, a walk takes each chunk once, not once per item or per group (CORE-79).
+/// With no cache, a walk takes each chunk once, not once per item or per group (CORE-79).
 #[test]
 fn a_walk_past_the_budget_parses_each_chunk_once() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run_with(root.path(), 1000, 3000);
     let id = crate::describe::track_def_id(&def());
-    let reads = || r.event_reads(id).expect("reads").with_budget(0);
+    let reads = || r.event_reads(id).expect("reads").without_cache();
     let want: Vec<(i64, u8)> = (0..3000).map(|i| (i * 10, i as u8)).collect();
     let walk = reads();
     let got: Vec<(i64, u8)> = walk.iter_items(0..3000).map(|i| i.expect("an item")).map(|i| (i.start, i.payload[0])).collect();
@@ -667,7 +666,7 @@ fn a_walk_past_the_budget_parses_each_chunk_once() {
 }
 
 /// Reads over the same chunks share one directory: a snapshot's reads until a chunk is sealed, a reader's reads
-/// always; slots for parsed chunks are allocated for the pages queries reach (CORE-79).
+/// always (CORE-79).
 #[test]
 fn reads_over_the_same_chunks_share_one_directory() {
     let root = tempfile::tempdir().expect("scratch");
@@ -675,7 +674,6 @@ fn reads_over_the_same_chunks_share_one_directory() {
     let id = crate::describe::track_def_id(&def());
     let (a, b) = (r.event_reads(id).expect("reads"), r.event_reads(id).expect("reads"));
     assert!(Arc::ptr_eq(a.directory(), b.directory()), "a reader's reads");
-    assert!(a.parsed.pages.iter().all(|p| p.get().is_none()), "no slot before a query");
 
     let live_root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -1069,11 +1067,14 @@ fn a_lost_last_chunk_is_never_a_smaller_count() {
 fn a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run_with(root.path(), 1000, 200_000);
+    // a cache of 64 KiB: about 4 of the window's 200 chunks
+    let small = crate::ChunkCache::new(64 << 10, crate::OpenFiles::new(core::num::NonZeroUsize::MIN));
+    let run_id = r.run;
+    let r = r.with_cache(&small, (run_id, 0));
     let id = crate::describe::track_def_id(&def());
     let all = TickSpan::new(Tick(0), Tick(2_000_000)).expect("a span");
-    // a frame: reads kept parsed in 64 KiB, about 4 of the window's 200 chunks
     let frame = |window: u64| {
-        let reads = r.event_reads(id).expect("reads").with_budget(64 << 10);
+        let reads = r.event_reads(id).expect("reads");
         let got = cut(&reads, all, window).expect("segments");
         (got, reads.parses())
     };
@@ -1094,7 +1095,7 @@ fn a_cut_of_128_item_blocks_parses_no_chunk_after_the_first_frame() {
         }
     }
     // a frame whose ends fall inside chunks reads those two for its bounds, no other
-    let reads = r.event_reads(id).expect("reads").with_budget(64 << 10);
+    let reads = r.event_reads(id).expect("reads");
     let mid = TickSpan::new(Tick(500_005), Tick(1_500_005)).expect("a span");
     cut(&reads, mid, 3_000).expect("segments");
     assert!(reads.parses() <= 2, "{}", reads.parses());

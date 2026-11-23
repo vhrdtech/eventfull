@@ -45,9 +45,9 @@ fn states(cols: &[ResidencyColumn]) -> Vec<Residency> {
     cols.iter().map(ResidencyColumn::state).collect()
 }
 
-/// A finished run on files, one column per chunk: unread until read; a chunk a read keeps is in RAM for those reads
-/// and on disk, checked, for the next; one found bad is damaged for every reads. The version moves with each, and only
-/// then.
+/// A finished run on files, one column per chunk: unread until read; a chunk a read keeps is in RAM for every reads
+/// of the run, kept in the cache its readers share; one found bad is damaged for every reads. The version moves with
+/// each, and only then.
 #[test]
 fn a_finished_run_shows_what_reads_found_and_keep() {
     use Residency::*;
@@ -70,13 +70,12 @@ fn a_finished_run_shows_what_reads_found_and_keep() {
     want[7] = Damaged;
     assert_eq!(states(&after.columns), want);
     let next = r.events.event_reads(track_id()).expect("reads");
-    want[2] = Disk;
-    assert_eq!(states(&next.residency(all, 10).columns), want, "checked, not held by these reads");
+    assert_eq!(states(&next.residency(all, 10).columns), want, "kept by the reader's cache for all its reads");
     let other = RunReader::open(done.dir.as_ref().expect("a folder"), ReadMode::Prefix).expect("open");
     assert_eq!(
         states(&other.events.event_reads(track_id()).expect("reads").residency(all, 10).columns),
         want,
-        "a second reader"
+        "a second reader of the run shares the cache"
     );
     // a column over three chunks gives the worst and the mix
     let wide = next.residency(span(6000, 9000), 1);
@@ -116,7 +115,7 @@ fn a_live_run_shows_the_cache_and_the_open_items() {
     let none = ChunkCache::new(1, OpenFiles::new(std::num::NonZeroUsize::new(4).expect("4")));
     let held = t.reads(Arc::clone(&none)).expect("reads");
     held.get(50).expect("chunk 0 reads");
-    assert_eq!(held.residency(all, 4).columns[0].state(), Ram, "kept by these reads");
+    assert_eq!(held.residency(all, 4).columns[0].state(), Disk, "checked, kept by no cache");
     let later = t.reads(none).expect("reads");
     assert_eq!(states(&later.residency(all, 4).columns), vec![Disk, Disk, Unread, Ram]);
     // a chunk already checked, kept by the shared cache through other reads: no verdict moves, the cache's count does
@@ -177,7 +176,7 @@ fn a_residency_read_reads_nothing() {
 
 mod model {
     //! Residency against a model that knows each chunk's ticks, which chunks' bytes are bad, what reads found and
-    //! which chunks the current reads keep.
+    //! which chunks the reader's cache keeps.
 
     use super::*;
 
@@ -189,7 +188,7 @@ mod model {
         Verify(u64, u64),
         /// Bit rot in chunk `k`
         Rot(usize),
-        /// New reads of the same reader: nothing kept
+        /// New reads of the same reader: what its cache keeps stays
         NewReads,
     }
 
@@ -262,7 +261,6 @@ mod model {
                     }
                     Op::NewReads => {
                         reads = r.events.event_reads(track_id()).expect("reads");
-                        held.clear();
                         last = reads.residency(range, columns);
                     }
                 }

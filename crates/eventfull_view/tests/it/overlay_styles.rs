@@ -82,7 +82,7 @@ fn the_layout_and_memory_styles_of_the_whole_run() {
 
     let m = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Memory), LaneCost::default());
     let mem = m.lane.memory.as_ref().expect("the memory total");
-    // each byte once: the parse budget's count, the sums kept apart, the item tree's 85 blocks of 48 bytes
+    // each byte once: the chunks the reader's cache keeps, the sums kept apart, the item tree's 85 blocks of 48 bytes
     let k = reads.counters();
     assert_eq!(mem.total, (k.kept_bytes + k.sums_bytes) as u64 + 85 * 48, "counted apart from the explain");
     assert_eq!((mem.total, mem.track, mem.scale), (e.held_bytes, e.held_bytes, 2_000_000));

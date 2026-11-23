@@ -130,8 +130,8 @@ fn event_reads_match_a_naive_model() {
         let id = eventfull_store::describe::track_def_id(&w.def);
         let reads = r.event_reads(id).expect("reads");
         assert_matches(&reads, &w.items, &w.def.label);
-        // a budget too small to keep a chunk parses each one per call and gives the same answers
-        let reads = r.event_reads(id).expect("reads").with_budget(0);
+        // reads keeping no chunk parse each one per call and give the same answers
+        let reads = r.event_reads(id).expect("reads").without_cache();
         assert_matches(&reads, &w.items, &w.def.label);
     }
 }
@@ -402,9 +402,9 @@ fn edges(n: usize, chunk: u32, window: u32) {
     let r = common::read_dir(&done.dir.as_ref().expect("a folder").events());
     check(&r.event_reads(id).expect("reads"), &items, &format!("done n={n} chunk={chunk}"));
     check(
-        &r.event_reads(id).expect("reads").with_budget(0),
+        &r.event_reads(id).expect("reads").without_cache(),
         &items,
-        &format!("done, budget 0, n={n} chunk={chunk}"),
+        &format!("done, no cache, n={n} chunk={chunk}"),
     );
 }
 
