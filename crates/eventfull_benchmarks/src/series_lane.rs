@@ -1,13 +1,13 @@
-//! The series row's frame, timed: what a frame pays to lay out a 2000 point row of a long series track read through
+//! The series lane's frame, timed: what a frame pays to lay out a 2000 point lane of a long series track read through
 //! the store, paint it with egui and tessellate it (E4, budget 3 ms); the GPU's upload and drawing are not in it
-//! (`gpu-rows` has them).
+//! (`gpu-lanes` has them).
 //!
 //! The track is frame 4's phase currents without a restart (`eventfull_samples::series::long_phase_run`): three
 //! `i16` channels at 48 kHz for [HOURS_DEFAULT] hours, about 1 GB an hour, written into a folder in the scratch
 //! folder and deleted after. Windows: the whole run, then zooms by 100 down to a few samples, each at a random start
 //! of a fixed seed; both orientations, channels overlaid and in lanes; the median of up to
 //! [FRAMES](crate::timing::FRAMES) layouts alone, of the painter's egui frame and of its tessellation, and the median
-//! and the slowest of whole frames. The store's column reads what the row reads alone: its columns of the summary
+//! and the slowest of whole frames. The store's column reads what the lane reads alone: its columns of the summary
 //! level it picked, or the samples. A case whose frame is over budget fails the run.
 
 use eventfull_time::push_fmt;
@@ -21,7 +21,7 @@ use eventfull_samples::series::long_phase_run;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::series;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack, layout};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::painting::Painting;
@@ -31,15 +31,15 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Hours of samples unless the command line asks for another length.
 const HOURS_DEFAULT: f64 = 10.0;
-/// The row's length, in points.
-const ROW_PX: f64 = 2000.0;
-/// The frame budget of a row: layout, painting and tessellation, in milliseconds.
+/// The lane's length, in points.
+const LANE_PX: f64 = 2000.0;
+/// The frame budget of a lane: layout, painting and tessellation, in milliseconds.
 const BUDGET_MS: f64 = 3.0;
 /// Each window is this many times shorter than the one before.
 const ZOOM_STEP: f64 = 100.0;
 /// Windows timed: the whole run and this many zooms in.
 const ZOOMS: i32 = 4;
-/// The row's thickness across: frame 4's horizontal row, and a column of three lanes.
+/// The lane's thickness across: frame 4's horizontal lane, and a column of three lanes.
 const ACROSS_H_PX: f64 = 72.0;
 const ACROSS_V_PX: f64 = 150.0;
 
@@ -56,10 +56,10 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     let rate = f64::from(PHASE_RATE_HZ);
     let painting = Painting::new(&Theme::LIGHT)?;
     println!(
-        "== series row frame, {} channels at {PHASE_RATE_HZ} Hz over {end_s:.0} s written in {written_s:.1} s; {ROW_PX} points, medians of layout+paint+tessellate=frame/slowest frame (ms), nodes or samples read",
+        "== series lane frame, {} channels at {PHASE_RATE_HZ} Hz over {end_s:.0} s written in {written_s:.1} s; {LANE_PX} points, medians of layout+paint+tessellate=frame/slowest frame (ms), nodes or samples read",
         run.channels()
     );
-    let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
+    let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let mut worst: f64 = 0.0;
     let mut over = 0;
@@ -72,7 +72,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let mut store = None;
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for channels in [Channels::Overlay, Channels::Lanes] {
-                let input = SeriesRowInput {
+                let input = SeriesLaneInput {
                     axis: &axis,
                     clock,
                     orientation: o,
@@ -82,19 +82,19 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     value: &Default::default(),
                     cursor: None,
                 };
-                let row = layout(run.chain(), &track, &input)?;
+                let lane = layout(run.chain(), &track, &input)?;
                 let (layout_ms, _) = time(|| {
                     std::hint::black_box(layout(run.chain(), &track, &input).ok());
                 });
                 let across = if o == Orientation::Horizontal { ACROSS_H_PX } else { ACROSS_V_PX };
                 let size = match o {
-                    Orientation::Horizontal => vec2(ROW_PX as f32, across as f32),
-                    Orientation::Vertical => vec2(across as f32, ROW_PX as f32),
+                    Orientation::Horizontal => vec2(LANE_PX as f32, across as f32),
+                    Orientation::Vertical => vec2(across as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
                 let frame = time(|| {
-                    if let Ok(row) = layout(run.chain(), &track, &input) {
-                        painted.push(painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &row)));
+                    if let Ok(lane) = layout(run.chain(), &track, &input) {
+                        painted.push(painting.frame(size, |p, body, theme| series::paint(p, body, o, theme, &lane)));
                     }
                 });
                 let median = frame.0;
@@ -105,20 +105,20 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     over += 1;
                     " OVER BUDGET"
                 };
-                let cut = if row.truncated_at.is_some() { " cut" } else { "" };
-                let read = match row.level {
-                    Some(l) => format!("L{l} {}", row.nodes_read),
-                    None => format!("raw {}", row.samples_read),
+                let cut = if lane.truncated_at.is_some() { " cut" } else { "" };
+                let read = match lane.level {
+                    Some(l) => format!("L{l} {}", lane.nodes_read),
+                    None => format!("raw {}", lane.samples_read),
                 };
                 push_fmt!(line, "  {} {read}{cut}{verdict}", frame_text(layout_ms, &painted, frame));
-                store.get_or_insert(row.level);
+                store.get_or_insert(lane.level);
             }
         }
-        // what the row's reads cost alone: its columns of its level's nodes, or its samples, over the window
+        // what the lane's reads cost alone: its columns of its level's nodes, or its samples, over the window
         let samples = (start_s * rate).floor() as u64..((start_s + span_s) * rate).ceil() as u64 + 1;
         let (median, slowest) = match store.flatten() {
             Some(_) => time(|| {
-                std::hint::black_box(run.chain().series_columns(run.track(), samples.clone(), ROW_PX as usize).ok());
+                std::hint::black_box(run.chain().series_columns(run.track(), samples.clone(), LANE_PX as usize).ok());
             }),
             None => time(|| {
                 std::hint::black_box(run.chain().samples::<i16>(run.track(), Some(samples.clone())).ok());
@@ -127,7 +127,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         push_fmt!(line, "  | store {median:.3}/{slowest:.3}");
         println!("{line}");
     }
-    println!("columns: the row horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");
+    println!("columns: the lane horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");
     println!("worst median frame {worst:.3} ms against a budget of {BUDGET_MS} ms");
     if over > 0 {
         return Err(format!("{over} cases over the {BUDGET_MS} ms budget").into());

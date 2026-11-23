@@ -1,4 +1,4 @@
-//! Timing shared by the row benchmarks: the median and the slowest of a case's frames.
+//! Timing shared by the lane benchmarks: the median and the slowest of a case's frames.
 
 use std::time::Instant;
 

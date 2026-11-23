@@ -16,7 +16,7 @@ use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
 use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ReadMode, RunOptions, RunWriter};
 use eventfull_time::{AxisAnchor, Tick};
-use eventfull_view::series::{Channels, SeriesRowInput, SeriesTrack, layout};
+use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::timing::time;
@@ -192,7 +192,7 @@ fn show<P: PieceSources + Clone>(
             std::hint::black_box(SeriesTrack::open(&chain, id).ok());
         });
         let track = SeriesTrack::open(&chain, id)?;
-        let input = SeriesRowInput {
+        let input = SeriesLaneInput {
             axis: &axis,
             clock: &clock,
             orientation: Orientation::Horizontal,

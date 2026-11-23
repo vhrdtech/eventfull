@@ -157,7 +157,7 @@ fn fs_shape(i: ShapeOut) -> @location(0) vec4<f32> {
     return out;
 }
 
-// One envelope: where its row is, its lane's clip across, its value map and colours.
+// One envelope: where its lane is, its lane's clip across, its value map and colours.
 struct Env {
     // body left, top; lane across0, across1
     place: vec4<f32>,

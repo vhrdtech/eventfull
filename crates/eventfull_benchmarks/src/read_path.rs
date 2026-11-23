@@ -8,7 +8,7 @@
 //! - snapshots: `LiveRun::snapshot` after each track took 1000 items, with N busy tracks, as a widget at 60 Hz
 //!   would take it; dropping the last snapshot first, or holding it.
 //! - timeline: a timeline `Cursor` per item, on a finished run and on a live one, against `EventReads`' scan.
-//! - nodes: 1600 `EventReads::node` over 10 M items per frame, as a zoomed-out row asks them.
+//! - nodes: 1600 `EventReads::node` over 10 M items per frame, as a zoomed-out lane asks them.
 //! - segments: `EventReads::segments` of 10 M items at windows that give 160 and 1600 segments per frame.
 //! - zoom: `EventReads::segments` of a 10 M item busy bus at 1, 1/100 and 1/10 000 of the run, 1600 columns.
 //! - residency: `EventReads::residency` of 10 M items in 160 and 1600 columns, and `residency_version`.
@@ -317,7 +317,7 @@ fn snapshots(scratch: &str) -> Res<()> {
     Ok(())
 }
 
-/// 160 and 1600 nodes over equal slices of 10 M items, as a zoomed-out row of a widget asks them each frame: new
+/// 160 and 1600 nodes over equal slices of 10 M items, as a zoomed-out lane of a widget asks them each frame: new
 /// reads per frame, from a finished run and from a snapshot; the slices' edges exact, and moved to the nearer edge of a
 /// level-0 node ([EventReads::leaf_edge](eventfull_store::EventReads::leaf_edge)).
 fn nodes(scratch: &str) -> Res<()> {
@@ -414,7 +414,7 @@ fn nodes(scratch: &str) -> Res<()> {
     Ok(())
 }
 
-/// The segments of 10 M items at windows that give about 160 and 1600 of them, as a zoomed-out row draws them each
+/// The segments of 10 M items at windows that give about 160 and 1600 of them, as a zoomed-out lane draws them each
 /// frame: new reads per frame, from a finished run and from a snapshot.
 fn segments(scratch: &str) -> Res<()> {
     let n = 2442 * 4096i64;
@@ -475,7 +475,7 @@ fn segments(scratch: &str) -> Res<()> {
 
 /// Items of the zoom case.
 const ZOOM_ITEMS: i64 = 10_000_000;
-/// Columns of the zoom case: a row's width in pixels.
+/// Columns of the zoom case: a lane's width in pixels.
 const ZOOM_COLUMNS: u64 = 1600;
 
 /// A busy CAN bus as spans of 1 ns ticks: bursts of 5 to 19 frames of 260 us, back to back with short gaps, a burst
@@ -555,7 +555,7 @@ fn zoom_frames(r: &ChainReader<eventfull_store::PieceFiles>, id: eventfull_core:
     Ok(())
 }
 
-/// The residency of 10 M items in 160 and 1600 columns, as a row's thin strip asks it each frame: new reads per frame
+/// The residency of 10 M items in 160 and 1600 columns, as a lane's thin strip asks it each frame: new reads per frame
 /// from a snapshot whose cache holds 64 chunks, and from a finished run whose reads hold 64 and verified half; then the
 /// version a view compares each frame.
 fn residency(scratch: &str) -> Res<()> {

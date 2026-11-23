@@ -1,6 +1,6 @@
-//! The event row's frame, timed: what a frame pays to lay out a 2000 point row of an event track read through the
+//! The event lane's frame, timed: what a frame pays to lay out a 2000 point lane of an event track read through the
 //! store, paint it with egui and tessellate it (E3, budget 2 ms), in every regime of items per point; the GPU's
-//! upload and drawing are not in it (`gpu-rows` has them).
+//! upload and drawing are not in it (`gpu-lanes` has them).
 //!
 //! The track is a busy CAN bus (`eventfull_datagen::can::busy`): bursts every 2 ms of about 12 frames, a CRC error
 //! in 20 000; [EVENTS_DEFAULT] of them, so the window of the densest case fits. Windows: [ITEMS_PER_PX] items a
@@ -20,7 +20,7 @@ use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NA
 use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::events;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::events::{CategoryBits, CountScale, EventRowInput, FlagMasks, FlagTable, GroupGlyph, layout};
+use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::painting::Painting;
@@ -30,13 +30,13 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Items in the track unless the command line asks for another count: the densest case's window and a margin.
 const EVENTS_DEFAULT: usize = 120_000_000;
-/// The row's length, in points.
-const ROW_PX: f64 = 2000.0;
-/// The frame budget of a row: layout, painting and tessellation, in milliseconds.
+/// The lane's length, in points.
+const LANE_PX: f64 = 2000.0;
+/// The frame budget of a lane: layout, painting and tessellation, in milliseconds.
 const BUDGET_MS: f64 = 2.0;
 /// Fresh readers a case's cold frame is timed on: the first layout after opening the run, nothing parsed yet.
 const COLD_FRAMES: usize = 5;
-/// The windows timed, by the items they hold per point of the row: single items, merged items, a leaf block of 2048
+/// The windows timed, by the items they hold per point of the lane: single items, merged items, a leaf block of 2048
 /// items a point and the summaries above it.
 const ITEMS_PER_PX: [f64; 7] = [1.0, 10.0, 100.0, 500.0, 2000.0, 5000.0, 50_000.0];
 
@@ -54,19 +54,19 @@ pub fn run(events: Option<usize>) -> Res<()> {
     let last = reads.len().checked_sub(1).ok_or("an empty track")?;
     let end_s = reads.get(last)?.ok_or("the last item")?.start as f64 / 1e9;
     println!(
-        "== event row frame, {} events over {end_s:.0} s written in {:.1} s; {ROW_PX} points, medians of layout+paint+tessellate=frame/slowest frame of up to {FRAMES} (ms), segments read",
+        "== event lane frame, {} events over {end_s:.0} s written in {:.1} s; {LANE_PX} points, medians of layout+paint+tessellate=frame/slowest frame of up to {FRAMES} (ms), segments read",
         run.len(),
         start.elapsed().as_secs_f64()
     );
     let flags = FlagTable::named(&FLAG_NAMES, FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING })
         .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))?;
     let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
-    let vp = Viewport::new(ROW_PX).ok_or("an empty viewport")?;
+    let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let mut r = Rng::new(7);
     let (mut worst, mut worst_cold): (f64, f64) = (0.0, 0.0);
     println!("items/pt      window      items  store | horizontal A B C | vertical A B C | cold horizontal A");
     for per_px in ITEMS_PER_PX {
-        let want = per_px * ROW_PX;
+        let want = per_px * LANE_PX;
         if want > run.len() as f64 {
             println!("{per_px:>9.0}  skipped: needs {want:.0} items, the track holds {}", run.len());
             continue;
@@ -75,12 +75,12 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let start_s = r.unit() * (end_s - span_s);
         let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
-        // the store's segments at a point's window alone: what the row's reads cost at least
+        // the store's segments at a point's window alone: what the lane's reads cost at least
         let t0 = (start_s * 1e9) as i64;
         let range = TickSpan::new(Tick(t0), Tick(t0 + (span_s * 1e9) as i64)).ok_or("an empty window")?;
         let items = reads.lower_bound(range.end().0)? - reads.lower_bound(t0)?;
         let mut line = format!("{per_px:>9.0}  {span_s:>10.4} s  {items:>9}");
-        let window = (span_s * 1e9 / ROW_PX) as u64;
+        let window = (span_s * 1e9 / LANE_PX) as u64;
         let mut n = 0;
         let (median, slowest) = time(|| {
             n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
@@ -88,7 +88,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         push_fmt!(line, "  store {median:.3}/{slowest:.3} {n} |");
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for glyph in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched] {
-                let input = EventRowInput {
+                let input = EventLaneInput {
                     axis: &axis,
                     clock,
                     orientation: o,
@@ -102,25 +102,25 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     look: &look,
                     explain: false,
                 };
-                let row = layout(&reads, &input)?;
+                let lane = layout(&reads, &input)?;
                 let (layout_ms, _) = time(|| {
                     std::hint::black_box(layout(&reads, &input).ok());
                 });
                 let size = match o {
-                    Orientation::Horizontal => vec2(ROW_PX as f32, input.across_px as f32),
-                    Orientation::Vertical => vec2(input.across_px as f32, ROW_PX as f32),
+                    Orientation::Horizontal => vec2(LANE_PX as f32, input.across_px as f32),
+                    Orientation::Vertical => vec2(input.across_px as f32, LANE_PX as f32),
                 };
                 let mut painted = Vec::new();
                 let frame = time(|| {
-                    if let Ok(row) = layout(&reads, &input) {
+                    if let Ok(lane) = layout(&reads, &input) {
                         painted.push(painting.frame(size, |p, body, theme| {
-                            events::paint(p, body, o, theme, &row);
+                            events::paint(p, body, o, theme, &lane);
                         }));
                     }
                 });
                 worst = worst.max(frame.0);
-                let cut = if row.truncated_at.is_some() { " cut" } else { "" };
-                push_fmt!(line, "  {} {}{cut}", frame_text(layout_ms, &painted, frame), row.segments_read);
+                let cut = if lane.truncated_at.is_some() { " cut" } else { "" };
+                push_fmt!(line, "  {} {}{cut}", frame_text(layout_ms, &painted, frame), lane.segments_read);
             }
         }
         // cold: the first frame on a reader just opened, the histogram glyph across
@@ -130,7 +130,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
             let fresh = reader.event_reads(run.track())?;
             // the decoder reads through the new reader too, as a frame after opening the run does
             let look = |o: u64, _: u32| name_of(&fresh, o).map_or_else(|_| Vec::new(), |n| n.labels);
-            let input = EventRowInput {
+            let input = EventLaneInput {
                 axis: &axis,
                 clock,
                 orientation: Orientation::Horizontal,

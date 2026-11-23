@@ -1,4 +1,4 @@
-//! egui on the CPU alone for the row benchmarks: the theme's fonts bound, a frame of a row's painter, then its
+//! egui on the CPU alone for the lane benchmarks: the theme's fonts bound, a frame of a lane's painter, then its
 //! tessellation into meshes. What a frame pays before the renderer uploads and draws.
 
 use egui::{LayerId, Painter, Rect, pos2, vec2};
@@ -39,7 +39,7 @@ pub(crate) fn bind_fonts<T>(
     Err("the theme's fonts never bound".into())
 }
 
-/// An egui context with the theme's fonts bound, for painting rows without a GPU.
+/// An egui context with the theme's fonts bound, for painting lanes without a GPU.
 pub(crate) struct Painting {
     ctx: egui::Context,
     theme: Theme,
@@ -68,7 +68,7 @@ impl Painting {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
         let start = std::time::Instant::now();
         let mut out = self.ctx.run_ui(input(screen), |ui| {
-            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("row")));
+            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("lane")));
             paint(&p, screen, &self.theme);
         });
         let paint_ms = start.elapsed().as_secs_f64() * 1e3;

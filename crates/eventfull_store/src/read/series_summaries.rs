@@ -66,7 +66,7 @@ pub struct SummaryRead {
 }
 
 /// Bytes of decoded series summary blocks a reader keeps: about 170 000 node-channels, the top levels of a long
-/// three-channel series and the level a zoomed-out row reads.
+/// three-channel series and the level a zoomed-out lane reads.
 pub const SERIES_BLOCKS_KEPT: usize = 32 << 20;
 
 /// One stored summary node as a read hands it out, borrowed from the decoded block it is in.

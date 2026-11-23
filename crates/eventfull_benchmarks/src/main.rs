@@ -13,7 +13,7 @@
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
-//! - `series-row [SCRATCH [HOURS]]`: a series row's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
+//! - `series-lane [SCRATCH [HOURS]]`: a series lane's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
 //!   three channel track at five zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
@@ -22,10 +22,10 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
-//! - `gpu-rows [FRAMES] [--software | --any] [--save DIR]`: series and event rows drawn through egui's shapes and
+//! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn through egui's shapes and
 //!   through wgpu directly in a paint callback, headless: CPU, tessellation and GPU time, bytes uploaded, draw calls;
 //!   on the GPU, a CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
-//! - `render`: per-pixel counts and flags for one widget row, three methods.
+//! - `render`: per-pixel counts and flags for one widget lane, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
 //! - `relations [SCRATCH]`: relation values per push and lookups by value on a finished run, checked and timed,
@@ -42,9 +42,9 @@ mod bits;
 mod blocking;
 mod codec;
 mod data;
+mod event_lane;
 mod event_reads;
-mod event_row;
-mod gpu_rows;
+mod gpu_lanes;
 mod inputs;
 mod lineage;
 mod live;
@@ -57,8 +57,8 @@ mod repeating;
 mod ruler;
 mod selfperf;
 mod series_ingest;
+mod series_lane;
 mod series_read;
-mod series_row;
 mod series_sweep;
 mod simd;
 mod simd_avx2;
@@ -413,23 +413,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
-        Some("gpu-rows") => {
+        Some("gpu-lanes") => {
             let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {
-                (true, _) => gpu_rows::Pick::Software,
-                (false, true) => gpu_rows::Pick::Any,
-                (false, false) => gpu_rows::Pick::Gpu,
+                (true, _) => gpu_lanes::Pick::Software,
+                (false, true) => gpu_lanes::Pick::Any,
+                (false, false) => gpu_lanes::Pick::Gpu,
             };
             let save = args.iter().position(|a| a == "--save").and_then(|k| args.get(k + 1)).map(Path::new);
             let frames = args.iter().skip(2).find_map(|a| a.parse().ok());
-            gpu_rows::run(pick, frames, save)?;
+            gpu_lanes::run(pick, frames, save)?;
         }
         Some("ruler") => ruler::run()?,
-        Some("event-row") => event_row::run(args.get(2).map(|s| s.parse()).transpose()?)?,
+        Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
-        Some("series-row") => {
-            series_row::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
+        Some("series-lane") => {
+            series_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;

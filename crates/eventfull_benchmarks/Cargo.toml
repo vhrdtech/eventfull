@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_benchmarks"
-description = "Benchmarks of event time representations, chunk codecs and row rendering on generated and real workloads"
+description = "Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

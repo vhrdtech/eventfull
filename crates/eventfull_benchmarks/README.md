@@ -7,7 +7,7 @@ Benchmarks of event time representations:
   - delta and delta-of-delta bit-packing and varints, Elias-Fano
 - live append with a reorder window
 - bit layouts for SIMD decoding
-- per-pixel rendering of a timeline row
+- per-pixel rendering of a timeline lane
 
 Workloads come from `eventfull_datagen`; real captures are read from a data folder when present.
 
@@ -20,11 +20,11 @@ cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
-TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-row [EVENTS]
-cargo run --release -p eventfull_benchmarks -- series-row ~/data/eventfull-bench [HOURS]
+TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
+cargo run --release -p eventfull_benchmarks -- series-lane ~/data/eventfull-bench [HOURS]
 cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-bench [HOURS]
-cargo run --release -p eventfull_benchmarks -- gpu-rows [FRAMES] [--save DIR]
-LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-rows --software
+cargo run --release -p eventfull_benchmarks -- gpu-lanes [FRAMES] [--save DIR]
+LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-lanes --software
 cargo run --release -p eventfull_benchmarks -- simd
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -p eventfull_benchmarks -- simd
 ```
@@ -76,12 +76,12 @@ ww_tape's single-pass summary kernels (wire_weaver STD-133, cd108b96b):
 On that disk the ingest is as fast as the disk takes incompressible bytes. A compressing file system writes constant
 bytes almost for free, so `dd` of zeros is no measure of it.
 
-The plain-write rows use random bytes for that reason. With one piece and no sync until the finish, the pushes take
+The plain-write lanes use random bytes for that reason. With one piece and no sync until the finish, the pushes take
 2.1 s for 2 GiB and the final sync takes 10 s.
 
-## Event row
+## Event lane
 
-`event-row [EVENTS]` times the event row's layout (eventfull_view, frame 2's glyphs) on a 2000 point row of a busy
+`event-lane [EVENTS]` times the event lane's layout (eventfull_view, frame 2's glyphs) on a 2000 point lane of a busy
 CAN bus, against a budget of 2 ms. The default is 120 M frames.
 
 Windows hold 1, 10, 100, 500, 2000, 5000 and 50 000 frames a point. Every regime of the store's segments is timed that
@@ -93,9 +93,9 @@ Warm frames lay out again on a reader that has read the window. Cold ones are th
 (`EventsRun::reopen`), the median of 5 readers a window.
 
 Measured on build-1 at load 4 to 7, 19 Nov 2026, store 0.12.30. The numbers are median ms of the store's segments alone
-and of the row (horizontal histogram):
+and of the lane (horizontal histogram):
 
-| Items a point | Window | Store, warm | Row, warm | Row, cold |
+| Items a point | Window | Store, warm | Lane, warm | Lane, cold |
 |---|---|---|---|---|
 | 1 | 1.06 s | 0.15 | 0.44 | 0.61 |
 | 10 | 10.6 s | 0.53 | 0.62 | 1.01 |
@@ -105,7 +105,7 @@ and of the row (horizontal histogram):
 | 5000 | 5304 s | 0.31 | 0.55 | 0.75 |
 | 50 000 | 53 045 s | 0.40 | 0.64 | 1.20 |
 
-The row adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget.
+The lane adds about 0.1 to 0.3 ms to the store's read. Warm, every window is under the budget.
 
 Cold, between a leaf block a point and single items, the store parses every chunk of the window (TL-65).
 
@@ -116,9 +116,9 @@ Cold, between a leaf block a point and single items, the store parses every chun
 - each style in both orientations at the five zooms of frame 12 on a 2000 point ruler
 - a true-time window over 100 000 idle and data stretches
 
-## Series row
+## Series lane
 
-`series-row SCRATCH [HOURS]` times the series row's layout (eventfull_view, frame 4) on a 2000 point row over frame 4's
+`series-lane SCRATCH [HOURS]` times the series lane's layout (eventfull_view, frame 4) on a 2000 point lane over frame 4's
 phase currents. These are three `i16` channels at 48 kHz, 10 h by default.
 
 It writes the run into a new folder inside SCRATCH, deleted when done (about 1.2 GB an hour, 12 GB for 10 h).
@@ -127,9 +127,9 @@ Give a folder on disk, never `/tmp`.
 Windows: the whole run, then zooms by 100, overlay and lanes in both orientations, against a budget of 3 ms. The store's
 read of the same nodes or samples alone is timed beside them.
 
-Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and of the store alone:
+Measured on build-1, 19 Nov 2026, median ms of the lane (horizontal overlay) and of the store alone:
 
-| Run | Window | Read | Row | Store |
+| Run | Window | Read | Lane | Store |
 |---|---|---|---|---|
 | 10 h | 36 000 s | level 3, 6 592 nodes | 0.71 | 0.47 |
 | 10 h | 360 s | level 1, 16 888 nodes | 0.98 | 2.07 |
@@ -137,13 +137,13 @@ Measured on build-1, 19 Nov 2026, median ms of the row (horizontal overlay) and 
 | 10 h | 36 ms | 1 730 samples | 0.16 | 0.11 |
 | 10 h | 0.36 ms | 19 samples | 0.12 | 0.12 |
 
-Zoomed out the row reads the store's columns (`series_columns`); writing the 10 h run took 11 min. The store column is
+Zoomed out the lane reads the store's columns (`series_columns`); writing the 10 h run took 11 min. The store column is
 its `series_columns` read alone.
 
 In a 1 h run the 36 s window reads level 0 at about 13 nodes a point (27 008 nodes).
 
-Before P2555#19nov-0757 it took 3.7 to 3.9 ms of the row and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
-row and 0.36 ms of the store (build-1, load 7).
+Before P2555#19nov-0757 it took 3.7 to 3.9 ms of the lane and 4.8 ms of `series_summaries` alone. After it, 0.70 ms of the
+lane and 0.36 ms of the store (build-1, load 7).
 
 A case over budget fails the run.
 
@@ -172,18 +172,18 @@ Before P2555#19nov-0757 a column folded its 1 to 8 nodes one by one. That took w
 A cold read decodes every node of the 2 KB summary blocks under the window once, about 2.5 µs a block. Its cost follows
 the blocks, not the columns.
 
-## GPU rows
+## GPU lanes
 
-`gpu-rows [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 rows of each kind headless into one offscreen
+`gpu-lanes [FRAMES] [--software | --any] [--save DIR]` draws 1, 10 and 100 lanes of each kind headless into one offscreen
 target through egui's wgpu renderer. It draws them two ways:
 
 - the painters' egui shapes (`Egui`)
-- wgpu directly in an egui paint callback (`Direct`, `src/gpu_rows/`), with:
+- wgpu directly in an egui paint callback (`Direct`, `src/gpu_lanes/`), with:
   - envelope columns as (along, min, max, mean) instances mapped in the shader
-  - event glyphs as rect, segment, diamond and hatch instances with their antialiasing in `rows.wgsl`
+  - event glyphs as rect, segment, diamond and hatch instances with their antialiasing in `lanes.wgsl`
   - texts staying with egui
 
-Series rows are frame 4's phase currents zoomed out (about 10 500 columns a row), event rows frame 2's glyph board and
+Series lanes are frame 4's phase currents zoomed out (about 10 500 columns a lane), event lanes frame 2's glyph board and
 zooms.
 
 A line per case:
@@ -197,18 +197,18 @@ A line per case:
 On a Radeon 890M (RADV), 19 Nov 2026, median ms of a frame, before TL-67 and TL-71. The mesh column was egui with each
 envelope's columns as one mesh, which the series painter now is (TL-71):
 
-| Rows | Series egui | Series mesh | Series direct | Events egui | Events direct |
+| Lanes | Series egui | Series mesh | Series direct | Events egui | Events direct |
 |---|---|---|---|---|---|
 | 1 | 8.1 | 1.5 | 0.33 | 0.19 | 0.13 |
 | 10 | 50 | 16 | 1.3 | 0.72 | 0.40 |
 | 100 | 478 | 129 | 13 | 6.9 | 2.9 |
 
-On llvmpipe the same frames take 18, 13 and 7.3 ms for one series row, 1583, 933 and 496 ms for 100 rows.
+On llvmpipe the same frames take 18, 13 and 7.3 ms for one series lane, 1583, 933 and 496 ms for 100 lanes.
 
-The tests (`gpu_rows::tests`) draw both paths and hold them together:
+The tests (`gpu_lanes::tests`) draw both paths and hold them together:
 
-- a mean channel difference of at most 1 of 255 and at most 1 % of pixels more than 24 apart for series rows
-- 0.1 and 0.5 % for event rows
+- a mean channel difference of at most 1 of 255 and at most 1 % of pixels more than 24 apart for series lanes
+- 0.1 and 0.5 % for event lanes
 
 The differences are antialiasing of joins, rounded corners and diamond tips.
 

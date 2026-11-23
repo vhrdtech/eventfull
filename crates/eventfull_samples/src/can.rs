@@ -18,7 +18,7 @@ pub const FLAG_WARNING: u32 = 2;
 pub const FLAG_FORM: u32 = 4;
 /// The flags of the errors.
 pub const FLAG_ERROR: u32 = FLAG_CRC | FLAG_FORM;
-/// Each flag's bit and short name, as a decoder names them for a row's labels.
+/// Each flag's bit and short name, as a decoder names them for a lane's labels.
 pub const FLAG_NAMES: [(u8, &str); 3] = [(0, "CRC"), (1, "warning"), (2, "form")];
 /// A frame's colour category, [Named::category], sits in its flags from this bit ...
 pub const CATEGORY_SHIFT: u8 = 8;

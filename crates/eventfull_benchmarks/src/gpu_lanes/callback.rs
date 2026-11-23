@@ -1,5 +1,5 @@
-//! The direct path's GPU side: five pipelines of `rows.wgsl` and an egui paint callback per row that uploads the
-//! row's instances once a frame for all rows and draws them inside egui's render pass.
+//! The direct path's GPU side: five pipelines of `lanes.wgsl` and an egui paint callback per lane that uploads the
+//! lane's instances once a frame for all lanes and draws them inside egui's render pass.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ impl Grow {
     }
 }
 
-/// Where one row's instances landed this frame.
+/// Where one lane's instances landed this frame.
 #[derive(Clone, Copy)]
 struct Placed {
     before: u64,
@@ -85,15 +85,15 @@ pub(crate) struct Direct {
     pub(crate) uploaded: Arc<AtomicU64>,
 }
 
-fn key(rows: &Arc<Instances>) -> usize {
-    Arc::as_ptr(rows) as usize
+fn key(lanes: &Arc<Instances>) -> usize {
+    Arc::as_ptr(lanes) as usize
 }
 
 impl Direct {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rows"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("rows.wgsl").into()),
+            label: Some("lanes"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("lanes.wgsl").into()),
         });
         let uniform = |dynamic: bool| wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -201,23 +201,23 @@ impl Direct {
         }
     }
 
-    /// Writes every row given this frame into the buffers, one write per buffer.
+    /// Writes every lane given this frame into the buffers, one write per buffer.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.placed.clear();
         let (mut shapes, mut columns, mut envs) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
-        for rows in self.pending.drain(..) {
+        for lanes in self.pending.drain(..) {
             let before = shapes.len() as u64;
-            shapes.extend_from_slice(bytemuck::cast_slice(&rows.before));
+            shapes.extend_from_slice(bytemuck::cast_slice(&lanes.before));
             let after = shapes.len() as u64;
-            shapes.extend_from_slice(bytemuck::cast_slice(&rows.after));
+            shapes.extend_from_slice(bytemuck::cast_slice(&lanes.after));
             let c = columns.len() as u64;
-            columns.extend_from_slice(bytemuck::cast_slice(&rows.columns));
+            columns.extend_from_slice(bytemuck::cast_slice(&lanes.columns));
             let e = envs.len() as u64;
-            for d in &rows.envs {
+            for d in &lanes.envs {
                 envs.extend_from_slice(bytemuck::cast_slice(&d.uniform));
                 envs.resize(envs.len() + (self.env_stride - ENV_BYTES) as usize, 0);
             }
-            self.placed.insert(key(&rows), Placed { before, columns: c, envs: e, after });
+            self.placed.insert(key(&lanes), Placed { before, columns: c, envs: e, after });
         }
         self.shapes.reserve(device, shapes.len() as u64);
         self.columns.reserve(device, columns.len() as u64);
@@ -252,10 +252,10 @@ fn env_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgp
     })
 }
 
-/// One row's paint callback.
-pub(crate) struct RowCallback(pub(crate) Arc<Instances>);
+/// One lane's paint callback.
+pub(crate) struct LaneCallback(pub(crate) Arc<Instances>);
 
-impl CallbackTrait for RowCallback {
+impl CallbackTrait for LaneCallback {
     fn prepare(
         &self,
         _device: &wgpu::Device,
@@ -293,7 +293,7 @@ impl CallbackTrait for RowCallback {
     fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         let Some(d) = resources.get::<Direct>() else { return };
         let Some(p) = d.placed.get(&key(&self.0)) else { return };
-        let rows = &self.0;
+        let lanes = &self.0;
         let [w, h] = info.screen_size_px;
         pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
         pass.set_bind_group(0, &d.globals_group, &[]);
@@ -304,8 +304,8 @@ impl CallbackTrait for RowCallback {
                 pass.draw(0..6, 0..n as u32);
             }
         };
-        shapes(pass, p.before, rows.before.len());
-        for (k, e) in rows.envs.iter().enumerate() {
+        shapes(pass, p.before, lanes.before.len());
+        for (k, e) in lanes.envs.iter().enumerate() {
             let offset = (p.envs + k as u64 * d.env_stride) as u32;
             let n = e.columns.end - e.columns.start;
             let at = p.columns + u64::from(e.columns.start) * COLUMN_BYTES;
@@ -331,6 +331,6 @@ impl CallbackTrait for RowCallback {
                 pass.draw(0..6, 0..n - 1);
             }
         }
-        shapes(pass, p.after, rows.after.len());
+        shapes(pass, p.after, lanes.after.len());
     }
 }

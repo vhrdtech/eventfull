@@ -1,6 +1,6 @@
-//! The rows both paths draw: series rows of frame 4's phase currents zoomed out (envelopes of min-max columns, one
-//! a point), event rows of frame 2's CAN samples (histograms, blocks, hatching, spans and diamonds, with labels), and
-//! dense event rows of a busy CAN bus at a set number of egui shapes a row; laid out once and stacked down the target,
+//! The lanes both paths draw: series lanes of frame 4's phase currents zoomed out (envelopes of min-max columns, one
+//! a point), event lanes of frame 2's CAN samples (histograms, blocks, hatching, spans and diamonds, with labels), and
+//! dense event lanes of a busy CAN bus at a set number of egui shapes a lane; laid out once and stacked down the target,
 //! time across.
 
 use egui::layers::ShapeIdx;
@@ -14,90 +14,90 @@ use eventfull_samples::series::frame4_phase_run;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::events::{CategoryBits, CountScale, EventRow, EventRowInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
-use eventfull_view::series::{Channels, SeriesRow, SeriesRowInput, SeriesTrack};
+use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
+use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// A row's length along time, in points: a column a point.
-pub(crate) const ROW_PX: f32 = 2000.0;
-/// A series row's thickness: frame 4's 72 points.
+/// A lane's length along time, in points: a column a point.
+pub(crate) const LANE_PX: f32 = 2000.0;
+/// A series lane's thickness: frame 4's 72 points.
 pub(crate) const SERIES_ACROSS_PX: f32 = 72.0;
-/// An event row's thickness: frame 2's 40 points.
+/// An event lane's thickness: frame 2's 40 points.
 pub(crate) const EVENTS_ACROSS_PX: f32 = 40.0;
 
-/// egui shapes a dense event row paints, about: a thousand a track, the owner's baseline, and a lighter row. The layout
-/// merges marks closer than a few points, so a 2000 point row holds at most about 200 marks; a mark paints several
+/// egui shapes a dense event lane paints, about: a thousand a track, the owner's baseline, and a lighter lane. The layout
+/// merges marks closer than a few points, so a 2000 point lane holds at most about 200 marks; a mark paints several
 /// shapes (a histogram a bar per bin, a label its text and backing).
 pub(crate) const DENSE_SHAPES: [usize; 2] = [1000, 200];
-/// How far a dense row's shapes may be from its target, as a share of it.
+/// How far a dense lane's shapes may be from its target, as a share of it.
 const DENSE_TOLERANCE: f64 = 0.1;
-/// Frames of the busy bus the dense rows are cut from: about 1 000 s of it.
+/// Frames of the busy bus the dense lanes are cut from: about 1 000 s of it.
 const DENSE_FRAMES: usize = 2_000_000;
-/// Window spans tried for a dense row: from this, growing by [DENSE_SPAN_STEP], at most [DENSE_SPAN_STEPS_MAX] times.
+/// Window spans tried for a dense lane: from this, growing by [DENSE_SPAN_STEP], at most [DENSE_SPAN_STEPS_MAX] times.
 const DENSE_SPAN_MIN_S: f64 = 0.01;
 const DENSE_SPAN_STEP: f64 = 1.25;
 const DENSE_SPAN_STEPS_MAX: usize = 60;
 /// Halvings of the span between the last two tried, to bring the marks within the tolerance.
 const DENSE_BISECTIONS: usize = 16;
 
-/// The kind of row a case draws.
+/// The kind of lane a case draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Series,
     Events,
-    /// Dense event rows of about this many shapes each.
+    /// Dense event lanes of about this many shapes each.
     Dense(usize),
 }
 
-/// One laid-out row.
+/// One laid-out lane.
 #[derive(Clone)]
 pub(crate) enum Laid {
-    Series(SeriesRow),
-    Events(EventRow),
+    Series(SeriesLane),
+    Events(EventLane),
 }
 
-/// The rows of a frame, each with its body on the target.
+/// The lanes of a frame, each with its body on the target.
 pub(crate) struct Scene {
-    pub(crate) rows: Vec<(Rect, Laid)>,
+    pub(crate) lanes: Vec<(Rect, Laid)>,
     /// The target's size, in points (and pixels: one pixel a point).
     pub(crate) w: u32,
     pub(crate) h: u32,
 }
 
-/// The distinct rows a scene cycles through.
+/// The distinct lanes a scene cycles through.
 pub(crate) struct Layouts {
-    pub(crate) series: Vec<SeriesRow>,
-    pub(crate) events: Vec<EventRow>,
-    /// Per [DENSE_SHAPES] target, its rows.
+    pub(crate) series: Vec<SeriesLane>,
+    pub(crate) events: Vec<EventLane>,
+    /// Per [DENSE_SHAPES] target, its lanes.
     pub(crate) dense: Vec<Dense>,
 }
 
 impl Layouts {
-    /// Lays out the rows with `painter`'s fonts for label widths.
+    /// Lays out the lanes with `painter`'s fonts for label widths.
     pub(crate) fn new(painter: &egui::Painter, theme: &Theme) -> Res<Self> {
-        let dense = DENSE_SHAPES.iter().map(|&n| dense_rows(painter, theme, n)).collect::<Res<_>>()?;
+        let dense = DENSE_SHAPES.iter().map(|&n| dense_lanes(painter, theme, n)).collect::<Res<_>>()?;
         Ok(Self {
-            series: series_rows()?,
-            events: event_rows(painter, theme)?,
+            series: series_lanes()?,
+            events: event_lanes(painter, theme)?,
             dense,
         })
     }
 
-    /// `n` rows of `kind` stacked down, cycling through the distinct layouts.
+    /// `n` lanes of `kind` stacked down, cycling through the distinct layouts.
     pub(crate) fn scene(&self, kind: Kind, n: usize) -> Scene {
         let across = match kind {
             Kind::Series => SERIES_ACROSS_PX,
             Kind::Events | Kind::Dense(_) => EVENTS_ACROSS_PX,
         };
-        let dense: &[EventRow] = match kind {
-            Kind::Dense(n) => self.dense.iter().find(|d| d.shapes == n).map_or(&[], |d| d.rows.as_slice()),
+        let dense: &[EventLane] = match kind {
+            Kind::Dense(n) => self.dense.iter().find(|d| d.shapes == n).map_or(&[], |d| d.lanes.as_slice()),
             _ => &[],
         };
-        let rows = (0..n)
+        let lanes = (0..n)
             .map(|k| {
-                let body = Rect::from_min_size(Pos2::new(0.0, k as f32 * across), vec2(ROW_PX, across));
+                let body = Rect::from_min_size(Pos2::new(0.0, k as f32 * across), vec2(LANE_PX, across));
                 let laid = match kind {
                     Kind::Series => Laid::Series(self.series[k % self.series.len()].clone()),
                     Kind::Events => Laid::Events(self.events[k % self.events.len()].clone()),
@@ -106,18 +106,18 @@ impl Layouts {
                 (body, laid)
             })
             .collect();
-        Scene { rows, w: ROW_PX as u32, h: (n as f32 * across).ceil() as u32 }
+        Scene { lanes, w: LANE_PX as u32, h: (n as f32 * across).ceil() as u32 }
     }
 }
 
 fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64)) -> Res<TimeAxis> {
     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
-    let vp = Viewport::new(f64::from(ROW_PX)).ok_or("an empty viewport")?;
+    let vp = Viewport::new(f64::from(LANE_PX)).ok_or("an empty viewport")?;
     Ok(TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?)
 }
 
 /// Frame 4's phase currents: the whole run overlaid (with its restart), in lanes, and the first load step overlaid.
-fn series_rows() -> Res<Vec<SeriesRow>> {
+fn series_lanes() -> Res<Vec<SeriesLane>> {
     let run = frame4_phase_run(4)?;
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();
@@ -128,7 +128,7 @@ fn series_rows() -> Res<Vec<SeriesRow>> {
         ((2.0, 7.0), Channels::Overlay),
     ] {
         let axis = axis(clock, window)?;
-        let input = SeriesRowInput {
+        let input = SeriesLaneInput {
             axis: &axis,
             clock,
             orientation: Orientation::Horizontal,
@@ -138,11 +138,11 @@ fn series_rows() -> Res<Vec<SeriesRow>> {
             value: &Default::default(),
             cursor: None,
         };
-        let row = eventfull_view::series::layout(run.chain(), &track, &input)?;
-        if row.envelopes.is_empty() {
-            return Err("a zoomed-out series row without envelopes".into());
+        let lane = eventfull_view::series::layout(run.chain(), &track, &input)?;
+        if lane.envelopes.is_empty() {
+            return Err("a zoomed-out series lane without envelopes".into());
         }
-        out.push(row);
+        out.push(lane);
     }
     Ok(out)
 }
@@ -153,14 +153,14 @@ fn flags() -> Res<FlagTable> {
         .and_then(|t| t.with_category(CategoryBits { shift: CATEGORY_SHIFT, width: CATEGORY_WIDTH }))?)
 }
 
-/// An event row of `run` over `window`, labels on, as frame 2 lays it out.
-fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f64), glyph: GroupGlyph) -> Res<EventRow> {
+/// An event lane of `run` over `window`, labels on, as frame 2 lays it out.
+fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f64), glyph: GroupGlyph) -> Res<EventLane> {
     let flags = flags()?;
     let width = events::label_width(painter, theme);
     let reads = run.reads()?;
     let look = |o: u64, _: u32| name_of(&reads, o).map_or_else(|_| Vec::new(), |n| n.labels);
     let axis = axis(run.clock(), window)?;
-    let input = EventRowInput {
+    let input = EventLaneInput {
         axis: &axis,
         clock: run.clock(),
         orientation: Orientation::Horizontal,
@@ -178,7 +178,7 @@ fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f6
 }
 
 /// Frame 2's glyph board in each group glyph, then its run's bursts as groups and single frames with labels.
-fn event_rows(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventRow>> {
+fn event_lanes(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventLane>> {
     let board = run(&glyph_board())?;
     let frame2 = frame2_run(2)?;
     let zooms = frame2_zooms(2);
@@ -194,16 +194,16 @@ fn event_rows(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventRow>> {
     Ok(out)
 }
 
-/// One dense target's rows.
+/// One dense target's lanes.
 pub(crate) struct Dense {
-    /// egui shapes a row paints, about.
+    /// egui shapes a lane paints, about.
     pub(crate) shapes: usize,
-    pub(crate) rows: Vec<EventRow>,
-    /// What the rows paint, for the record.
+    pub(crate) lanes: Vec<EventLane>,
+    /// What the lanes paint, for the record.
     pub(crate) mix: String,
 }
 
-/// egui shapes a row paints, by kind.
+/// egui shapes a lane paints, by kind.
 #[derive(Clone, Copy, Default)]
 struct Painted {
     rects: usize,
@@ -234,12 +234,12 @@ impl Painted {
     }
 }
 
-/// The shapes `row` paints with `painter`, counted and then cleared from its layer.
-fn painted(painter: &egui::Painter, theme: &Theme, row: &EventRow) -> Painted {
-    let body = Rect::from_min_size(Pos2::ZERO, vec2(ROW_PX, EVENTS_ACROSS_PX));
+/// The shapes `lane` paints with `painter`, counted and then cleared from its layer.
+fn painted(painter: &egui::Painter, theme: &Theme, lane: &EventLane) -> Painted {
+    let body = Rect::from_min_size(Pos2::ZERO, vec2(LANE_PX, EVENTS_ACROSS_PX));
     let layer = painter.layer_id();
     let from = painter.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
-    events::paint(painter, body, Orientation::Horizontal, theme, row);
+    events::paint(painter, body, Orientation::Horizontal, theme, lane);
     painter.ctx().graphics_mut(|g| {
         let list = g.entry(layer);
         let mut p = Painted::default();
@@ -251,7 +251,7 @@ fn painted(painter: &egui::Painter, theme: &Theme, row: &EventRow) -> Painted {
     })
 }
 
-/// A window from `start_s` whose row, in `glyph`, paints `shapes` shapes within [DENSE_TOLERANCE]: its span grown
+/// A window from `start_s` whose lane, in `glyph`, paints `shapes` shapes within [DENSE_TOLERANCE]: its span grown
 /// until the shapes cross the target, then bisected; `None` where no span gets there.
 fn window(
     painter: &egui::Painter,
@@ -259,14 +259,14 @@ fn window(
     run: &EventsRun,
     (start_s, glyph): (f64, GroupGlyph),
     shapes: usize,
-) -> Res<Option<(EventRow, Painted)>> {
+) -> Res<Option<(EventLane, Painted)>> {
     let target = shapes as f64;
     let within = |p: &Painted| (p.total() as f64 - target).abs() <= DENSE_TOLERANCE * target;
     let below = |p: &Painted| (p.total() as f64) < target;
-    let at = |span_s: f64| -> Res<(EventRow, Painted)> {
-        let row = lay(painter, theme, run, (start_s, span_s), glyph)?;
-        let p = painted(painter, theme, &row);
-        Ok((row, p))
+    let at = |span_s: f64| -> Res<(EventLane, Painted)> {
+        let lane = lay(painter, theme, run, (start_s, span_s), glyph)?;
+        let p = painted(painter, theme, &lane);
+        Ok((lane, p))
     };
     let mut a = DENSE_SPAN_MIN_S;
     let mut prev = at(a)?;
@@ -296,19 +296,19 @@ fn window(
     Ok(None)
 }
 
-/// Six rows of about `shapes` egui shapes each from a busy CAN bus (bursts of about 12 frames every 2 ms): two
+/// Six lanes of about `shapes` egui shapes each from a busy CAN bus (bursts of about 12 frames every 2 ms): two
 /// windows meant for each group glyph. A block or hatched group paints one shape where a histogram paints a bar a
 /// bin, so a glyph that cannot reach the target gives way to the histogram.
-fn dense_rows(painter: &egui::Painter, theme: &Theme, shapes: usize) -> Res<Dense> {
+fn dense_lanes(painter: &egui::Painter, theme: &Theme, shapes: usize) -> Res<Dense> {
     let run = busy_run(10, (0.002, 12.0, 0.000_05), DENSE_FRAMES)?;
-    let (mut rows, mut sum, mut glyphs) = (Vec::new(), Painted::default(), Vec::new());
+    let (mut lanes, mut sum, mut glyphs) = (Vec::new(), Painted::default(), Vec::new());
     for (k, glyph) in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched].into_iter().enumerate() {
         for start_s in [10.0 + 200.0 * k as f64, 110.0 + 200.0 * k as f64] {
             let (found, used) = match window(painter, theme, &run, (start_s, glyph), shapes)? {
                 Some(f) => (Some(f), glyph),
                 None => (window(painter, theme, &run, (start_s, GroupGlyph::Histogram), shapes)?, GroupGlyph::Histogram),
             };
-            let (row, p) = found.ok_or_else(|| format!("no window at {start_s} s paints {shapes} shapes"))?;
+            let (lane, p) = found.ok_or_else(|| format!("no window at {start_s} s paints {shapes} shapes"))?;
             sum = Painted {
                 rects: sum.rects + p.rects,
                 lines: sum.lines + p.lines,
@@ -317,29 +317,29 @@ fn dense_rows(painter: &egui::Painter, theme: &Theme, shapes: usize) -> Res<Dens
                 other: sum.other + p.other,
             };
             glyphs.push(format!("{used:?}").to_lowercase());
-            rows.push(row);
+            lanes.push(lane);
         }
     }
     let pc = |n: usize| 100.0 * n as f64 / sum.total().max(1) as f64;
     let mix = format!(
-        "{} shapes a row: rects {:.0} %, line segments {:.0} %, paths {:.0} %, texts {:.0} %, other {:.0} %; rows in {}; {}",
-        sum.total() / rows.len().max(1),
+        "{} shapes a lane: rects {:.0} %, line segments {:.0} %, paths {:.0} %, texts {:.0} %, other {:.0} %; lanes in {}; {}",
+        sum.total() / lanes.len().max(1),
         pc(sum.rects),
         pc(sum.lines),
         pc(sum.paths),
         pc(sum.texts),
         pc(sum.other),
         glyphs.join(", "),
-        marks(&rows)
+        marks(&lanes)
     );
-    Ok(Dense { shapes, rows, mix })
+    Ok(Dense { shapes, lanes, mix })
 }
 
-/// The marks `rows` hold, by glyph, and their labels, as shares of the marks.
-fn marks(rows: &[EventRow]) -> String {
+/// The marks `lanes` hold, by glyph, and their labels, as shares of the marks.
+fn marks(lanes: &[EventLane]) -> String {
     let (mut instants, mut spans, mut solid, mut histogram, mut block, mut hatched, mut errors) = (0, 0, 0, 0, 0, 0, 0);
     let (mut marks, mut labels) = (0usize, 0usize);
-    for r in rows {
+    for r in lanes {
         marks += r.marks.len();
         labels += r.labels.len();
         errors += r.marks.len().saturating_sub(r.errors_from);
@@ -358,8 +358,8 @@ fn marks(rows: &[EventRow]) -> String {
     }
     let pc = |n: usize| 100.0 * n as f64 / marks.max(1) as f64;
     format!(
-        "{} marks a row: diamonds {:.0} %, spans {:.0} %, group bars {:.0} %, histograms {:.0} %, blocks {:.0} %, hatched {:.0} %, errors {:.1} %; labels {:.0} % of marks",
-        marks / rows.len().max(1),
+        "{} marks a lane: diamonds {:.0} %, spans {:.0} %, group bars {:.0} %, histograms {:.0} %, blocks {:.0} %, hatched {:.0} %, errors {:.1} %; labels {:.0} % of marks",
+        marks / lanes.len().max(1),
         pc(instants),
         pc(spans),
         pc(solid),

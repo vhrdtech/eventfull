@@ -1,10 +1,10 @@
-//! Timeline rows drawn through egui's shapes against drawn by wgpu directly in an egui paint callback, headless.
+//! Timeline lanes drawn through egui's shapes against drawn by wgpu directly in an egui paint callback, headless.
 //!
-//! Both paths draw the same rows ([scene]) into the same offscreen target through egui's wgpu renderer, one pixel a
+//! Both paths draw the same lanes ([scene]) into the same offscreen target through egui's wgpu renderer, one pixel a
 //! point, time across. The egui path calls `eventfull_timeline`'s painters, which add shapes egui tessellates into
-//! meshes. The direct path turns each row into instances ([build]): a series envelope's columns as (along, min, max,
+//! meshes. The direct path turns each lane into instances ([build]): a series envelope's columns as (along, min, max,
 //! mean), mapped and drawn in the shader, its band folded into whole pixels first, and the event glyphs as rects, segments, diamonds and hatches with their
-//! antialiasing in the shader ([callback], `rows.wgsl`); texts, pills and cuts stay with egui's painter and draw
+//! antialiasing in the shader ([callback], `lanes.wgsl`); texts, pills and cuts stay with egui's painter and draw
 //! after the callback, as they do after the glyphs in the painters.
 //!
 //! Per frame: CPU time to build shapes (egui's frame with the painters) and, for the direct path, the instances
@@ -27,7 +27,7 @@ use eventfull_timeline::{events, series};
 use eventfull_view::Orientation;
 
 use crate::painting::{bind_fonts, input};
-use callback::{Direct, RowCallback};
+use callback::{Direct, LaneCallback};
 pub(crate) use device::Pick;
 use device::{Gpu, Target};
 use scene::{Kind, Laid, Layouts, Scene};
@@ -38,12 +38,12 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const FRAMES_DEFAULT: usize = 60;
 /// Frames run before timing: fonts bound, the atlas filled, buffers grown.
 const WARM_FRAMES: usize = 5;
-/// Rows a case draws.
-const ROWS: [usize; 3] = [1, 10, 100];
-/// Dense event cases: rows, and egui shapes a row about ([scene::DENSE_SHAPES]).
+/// Lanes a case draws.
+const LANES: [usize; 3] = [1, 10, 100];
+/// Dense event cases: lanes, and egui shapes a lane about ([scene::DENSE_SHAPES]).
 const DENSE_CASES: [(usize, usize); 4] = [(10, 1000), (50, 1000), (50, 200), (200, 1000)];
 
-/// The path a frame draws its rows through.
+/// The path a frame draws its lanes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
     Egui,
@@ -106,9 +106,9 @@ impl Bench {
         let mut instances_s = 0.0;
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(scene.w as f32, scene.h as f32));
         let mut out = self.ctx.run_ui(input(screen), |ui| {
-            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("rows")));
+            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("lanes")));
             p.rect_filled(screen, CornerRadius::ZERO, theme.colors.bg);
-            for (body, laid) in &scene.rows {
+            for (body, laid) in &scene.lanes {
                 match path {
                     Path::Egui => paint(&p, *body, theme, laid),
                     Path::EguiMesh => {
@@ -123,14 +123,14 @@ impl Bench {
                     Path::Direct => {
                         let t = Instant::now();
                         let made = match laid {
-                            Laid::Series(row) => build::series(*body, theme, row).map(|(i, rest)| (i, Laid::Series(rest))),
-                            Laid::Events(row) => Ok(build::events(*body, theme, row)).map(|(i, rest)| (i, Laid::Events(rest))),
+                            Laid::Series(lane) => build::series(*body, theme, lane).map(|(i, rest)| (i, Laid::Series(rest))),
+                            Laid::Events(lane) => Ok(build::events(*body, theme, lane)).map(|(i, rest)| (i, Laid::Events(rest))),
                         };
                         instances_s += t.elapsed().as_secs_f64();
                         match made {
                             Ok((inst, rest)) => {
                                 direct_draws += inst.draws();
-                                p.add(egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(*body, RowCallback(Arc::new(inst)))));
+                                p.add(egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(*body, LaneCallback(Arc::new(inst)))));
                                 paint(&p, *body, theme, &rest);
                             }
                             Err(e) => built = Err(e),
@@ -182,7 +182,7 @@ impl Bench {
         {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("rows"),
+                    label: Some("lanes"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &target.view,
                         resolve_target: None,
@@ -231,10 +231,10 @@ impl Bench {
 
 fn paint(p: &egui::Painter, body: Rect, theme: &Theme, laid: &Laid) {
     match laid {
-        Laid::Series(row) => series::paint(p, body, Orientation::Horizontal, theme, row),
+        Laid::Series(lane) => series::paint(p, body, Orientation::Horizontal, theme, lane),
         // the bench draws no cuts
-        Laid::Events(row) => {
-            events::paint(p, body, Orientation::Horizontal, theme, row);
+        Laid::Events(lane) => {
+            events::paint(p, body, Orientation::Horizontal, theme, lane);
         }
     }
 }
@@ -292,21 +292,21 @@ fn ms(v: f64) -> String {
     format!("{v:>7.3}")
 }
 
-/// Times both paths on 1, 10 and 100 rows of each kind and prints a line per case; with `save`, writes both paths'
-/// pictures of 10 rows there as PPM files.
+/// Times both paths on 1, 10 and 100 lanes of each kind and prints a line per case; with `save`, writes both paths'
+/// pictures of 10 lanes there as PPM files.
 pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Path>) -> Res<()> {
     let frames = frames.unwrap_or(FRAMES_DEFAULT);
     let mut b = Bench::new(pick)?;
     println!(
-        "== timeline rows, egui shapes against wgpu direct; {} columns a row, one pixel a point",
-        scene::ROW_PX
+        "== timeline lanes, egui shapes against wgpu direct; {} columns a lane, one pixel a point",
+        scene::LANE_PX
     );
     println!("adapter: {}", b.gpu.name);
     let columns: Vec<usize> = b.layouts.series.iter().map(|r| r.envelopes.iter().map(|e| e.columns.len()).sum()).collect();
     let marks: Vec<usize> = b.layouts.events.iter().map(|r| r.marks.len()).collect();
-    println!("series rows cycle through {columns:?} envelope columns, event rows through {marks:?} marks");
+    println!("series lanes cycle through {columns:?} envelope columns, event lanes through {marks:?} marks");
     for d in &b.layouts.dense {
-        println!("dense event rows of about {} shapes: {}", d.shapes, d.mix);
+        println!("dense event lanes of about {} shapes: {}", d.shapes, d.mix);
     }
     let calls = b.layouts.series.iter().flat_map(|r| &r.envelopes).map(|e| 3 * e.columns.len()).sum::<usize>();
     let t = Instant::now();
@@ -318,10 +318,10 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     let ns = t.elapsed().as_secs_f64() * 1e9 / calls as f64;
     println!("ValueMap::across, three a column as the series painter calls it: {ns:.0} ns a call (TL-67)");
     println!("median of {frames} frames after {WARM_FRAMES}, ms; bytes written to the GPU and draw calls a frame");
-    println!("kind    rows path    build  (inst.)  tessel.   encode      gpu     wall       bytes  draws");
+    println!("kind    lanes path    build  (inst.)  tessel.   encode      gpu     wall       bytes  draws");
     let cases = [Kind::Series, Kind::Events]
         .into_iter()
-        .flat_map(|k| ROWS.map(|n| (k, n)))
+        .flat_map(|k| LANES.map(|n| (k, n)))
         .chain(DENSE_CASES.map(|(n, m)| (Kind::Dense(m), n)));
     for (kind, n) in cases {
         let scene = b.layouts.scene(kind, n);
@@ -355,7 +355,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
             );
         }
     }
-    println!("pictures of 10 rows against egui's: max channel difference, mean, pixels more than {DIFF_LOUD} apart");
+    println!("pictures of 10 lanes against egui's: max channel difference, mean, pixels more than {DIFF_LOUD} apart");
     for kind in [Kind::Series, Kind::Events, Kind::Dense(1000), Kind::Dense(200)] {
         let scene = b.layouts.scene(kind, 10);
         let a = b.picture(&scene, Path::Egui)?;
@@ -373,7 +373,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
         }
         if let Some(dir) = save {
             for (name, px) in [("egui", &a), ("direct", &d)] {
-                let path = dir.join(format!("gpu-rows-{kind:?}-{name}.ppm").to_lowercase());
+                let path = dir.join(format!("gpu-lanes-{kind:?}-{name}.ppm").to_lowercase());
                 std::fs::write(&path, ppm(px, scene.w, scene.h))?;
                 println!("  wrote {}", path.display());
             }
@@ -395,7 +395,7 @@ fn ppm(px: &[u8], w: u32, h: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// How far the direct path's picture of `n` rows of `kind` is from egui's.
+    /// How far the direct path's picture of `n` lanes of `kind` is from egui's.
     fn compare(pick: Pick, kind: Kind, n: usize, path: Path) -> Res<Diff> {
         let mut b = Bench::new(pick)?;
         let scene = b.layouts.scene(kind, n);
@@ -428,14 +428,14 @@ mod tests {
     }
 
     #[test]
-    fn both_paths_draw_the_same_series_rows() {
+    fn both_paths_draw_the_same_series_lanes() {
         let d = compare(Pick::Any, Kind::Series, 10, Path::Direct).expect("both pictures");
         assert!(d.mean <= SERIES_MEAN_MAX, "{d:?}");
         assert!(d.loud_share <= SERIES_LOUD_MAX, "{d:?}");
     }
 
     #[test]
-    fn both_paths_draw_the_same_event_rows() {
+    fn both_paths_draw_the_same_event_lanes() {
         for (kind, n) in [(Kind::Events, 12), (Kind::Dense(1000), 10), (Kind::Dense(200), 10)] {
             for path in [Path::Direct, Path::EguiMesh] {
                 let d = compare(Pick::Any, kind, n, path).expect("both pictures");
@@ -446,9 +446,9 @@ mod tests {
         }
     }
 
-    /// The tolerance tells rows apart: the same rows one place down fail it.
+    /// The tolerance tells lanes apart: the same lanes one place down fail it.
     #[test]
-    fn rows_one_place_down_fail_the_tolerance() {
+    fn lanes_one_place_down_fail_the_tolerance() {
         let mut b = Bench::new(Pick::Any).expect("a device");
         for (kind, (mean_max, loud_max)) in [
             (Kind::Series, (SERIES_MEAN_MAX, SERIES_LOUD_MAX)),
@@ -457,9 +457,9 @@ mod tests {
         ] {
             let scene = b.layouts.scene(kind, 10);
             let mut moved = b.layouts.scene(kind, 11);
-            moved.rows.remove(0);
-            for (k, (body, _)) in moved.rows.iter_mut().enumerate() {
-                *body = scene.rows[k].0;
+            moved.lanes.remove(0);
+            for (k, (body, _)) in moved.lanes.iter_mut().enumerate() {
+                *body = scene.lanes[k].0;
             }
             let a = b.picture(&scene, Path::Egui).expect("egui's picture");
             let d = b.picture(&moved, Path::Direct).expect("the direct picture");

@@ -1,4 +1,4 @@
-//! Per-pixel counts and flags for one widget row: one lower bound per column edge, against a walk over the
+//! Per-pixel counts and flags for one widget lane: one lower bound per column edge, against a walk over the
 //! visible ordinals that adds a whole group (128 items) or node (2048 items) when it falls inside one pixel.
 
 use crate::codec::Lin128;
@@ -11,7 +11,7 @@ const P: usize = 2000;
 const G: usize = 128;
 const NODE: usize = 2048;
 
-struct Row {
+struct Lane {
     tr: Track<Lin128>,
     flags: Vec<u32>,
     g_first: Vec<i64>,
@@ -22,7 +22,7 @@ struct Row {
     n_or: Vec<u32>,
 }
 
-fn row(w: &Workload) -> Row {
+fn lane(w: &Workload) -> Lane {
     let v = &w.starts;
     let mut r = Rng::new(11);
     let flags: Vec<u32> = (0..v.len())
@@ -35,7 +35,7 @@ fn row(w: &Workload) -> Row {
         })
         .collect();
     let or = |c: &[u32]| c.iter().fold(0, |a, &f| a | f);
-    Row {
+    Lane {
         tr: Track::build(v, 4096),
         g_first: v.chunks(G).map(|c| c[0]).collect(),
         g_last: v.chunks(G).map(|c| c[c.len() - 1]).collect(),
@@ -65,7 +65,7 @@ fn edge(k: usize, t0: i64, span: i64) -> i64 {
     t0 + ((k as i128 * span as i128 + P as i128 - 1) / P as i128) as i64
 }
 
-fn by_edges(r: &Row, t0: i64, t1: i64) -> Out {
+fn by_edges(r: &Lane, t0: i64, t1: i64) -> Out {
     let span = t1 - t0;
     let mut o = Out { count: vec![0; P], flags: vec![0; P], decoded: 0, skipped: 0 };
     let mut prev = r.tr.lower_bound(t0);
@@ -93,7 +93,7 @@ fn by_edges(r: &Row, t0: i64, t1: i64) -> Out {
     o
 }
 
-fn walk(r: &Row, t0: i64, t1: i64, nodes: bool) -> Out {
+fn walk(r: &Lane, t0: i64, t1: i64, nodes: bool) -> Out {
     let span = t1 - t0;
     let mut o = Out { count: vec![0; P], flags: vec![0; P], decoded: 0, skipped: 0 };
     let a = r.tr.lower_bound(t0);
@@ -139,7 +139,7 @@ fn walk(r: &Row, t0: i64, t1: i64, nodes: bool) -> Out {
 
 /// [walk] where a group spans a few pixels: each pixel edge inside it is found by bisecting the group (one load
 /// per probe), and the flags of each part are ORed from the flags column, instead of decoding all 128 items.
-fn hybrid(r: &Row, t0: i64, t1: i64) -> Out {
+fn hybrid(r: &Lane, t0: i64, t1: i64) -> Out {
     let span = t1 - t0;
     let mut o = Out { count: vec![0; P], flags: vec![0; P], decoded: 0, skipped: 0 };
     let a = r.tr.lower_bound(t0);
@@ -219,7 +219,7 @@ pub(crate) fn run() {
         data::jitter(10_000_000),
         data::spans_back_to_back(10_000_000),
     ] {
-        let r = row(&w);
+        let r = lane(&w);
         let v = &w.starts;
         let n = v.len();
         println!("  == {} ({n} items)", w.name);
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn three_methods_agree_at_every_zoom() {
         for w in [data::bursty(50_000, false), data::jitter(50_000)] {
-            let r = row(&w);
+            let r = lane(&w);
             let v = &w.starts;
             let n = v.len();
             for (a, b) in [(0, n - 1), (n / 2, n / 2 + n / 10), (n / 2, n / 2 + 500)] {

@@ -1,7 +1,7 @@
-//! Reads of one finished series track: what a zoomed-out row and a zoomed-in one ask of it per frame.
+//! Reads of one finished series track: what a zoomed-out lane and a zoomed-in one ask of it per frame.
 //!
 //! One i16 series of [SAMPLES] samples in a chain of its own, summaries on, raw codec, written once into a scratch
-//! folder. A frame is either the summary nodes of a level over the whole track (about 1600 of them, a row's pixels
+//! folder. A frame is either the summary nodes of a level over the whole track (about 1600 of them, a lane's pixels
 //! zoomed out) or 2000 samples from the middle (zoomed in). Each case is timed with the reader kept between frames,
 //! as a view keeps it, and with a new reader each frame (the first look at a run); the medians of [REPS] frames.
 

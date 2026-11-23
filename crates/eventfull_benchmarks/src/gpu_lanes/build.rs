@@ -1,4 +1,4 @@
-//! The direct path's CPU side: a laid-out row turned into instances for [rows.wgsl](super::callback), and the row
+//! The direct path's CPU side: a laid-out lane turned into instances for [lanes.wgsl](super::callback), and the lane
 //! left for egui to paint (its texts, pills and cuts).
 //!
 //! The glyphs follow `eventfull_timeline`'s painters (`series.rs`, `events.rs`) shape for shape, time across only,
@@ -7,8 +7,8 @@
 
 use egui::{Color32, Pos2, Rect, pos2};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
-use eventfull_view::events::{BIN_PX, Checked, EventRow, Glyph, GroupMark, GroupShape, Mark, Severity};
-use eventfull_view::series::{Envelope, SeriesRow};
+use eventfull_view::events::{BIN_PX, Checked, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::series::{Envelope, SeriesLane};
 
 const BAND_SHARED_ALPHA: f32 = 0.35;
 const BAND_ALONE_ALPHA: f32 = 0.45;
@@ -47,7 +47,7 @@ pub(crate) struct EnvDraw {
     pub(crate) band: std::ops::Range<u32>,
 }
 
-/// What one row draws through the direct path, in order: shapes before, envelopes, shapes after.
+/// What one lane draws through the direct path, in order: shapes before, envelopes, shapes after.
 #[derive(Default)]
 pub(crate) struct Instances {
     pub(crate) before: Vec<Shape>,
@@ -57,7 +57,7 @@ pub(crate) struct Instances {
 }
 
 impl Instances {
-    /// Draw calls this row issues.
+    /// Draw calls this lane issues.
     pub(crate) fn draws(&self) -> usize {
         usize::from(!self.before.is_empty()) + 4 * self.envs.len() + usize::from(!self.after.is_empty())
     }
@@ -220,10 +220,10 @@ fn band_pixels(body: Rect, e: &Envelope) -> Vec<Column> {
     folded
 }
 
-/// A series row's instances: zero lines, then each envelope's columns and mean, then the traces; and the row left
+/// A series lane's instances: zero lines, then each envelope's columns and mean, then the traces; and the lane left
 /// for egui: lanes without their zero tick, no envelopes, no traces.
-pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Instances, SeriesRow), &'static str> {
-    if row.dots && !row.traces.is_empty() {
+pub(crate) fn series(body: Rect, theme: &Theme, lane: &SeriesLane) -> Result<(Instances, SeriesLane), &'static str> {
+    if lane.dots && !lane.traces.is_empty() {
         return Err("a trace with dots: the direct path draws no rings");
     }
     let mut out = Instances::default();
@@ -231,17 +231,17 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
     out.columns.push([0.0; 4]);
     let clip = scissor(body);
     let colour = |c: usize| theme.colors.cat.get(c % CATEGORIES).copied().unwrap_or(theme.colors.ink2);
-    for l in &row.lanes {
+    for l in &lane.lanes {
         if let Some(zero) = l.ticks.iter().find(|t| t.text == "0") {
             let (a, b) = (pt(body, 0.0, zero.across as f32), pt(body, f64::from(body.width()), zero.across as f32));
             Out { v: &mut out.before, clip }.segment([a, b], 1.0, theme.colors.grid, Some((DASH_PX, DASH_GAP_PX)));
         }
     }
-    let shared = row.lanes.iter().any(|l| l.channels.len() > 1);
+    let shared = lane.lanes.iter().any(|l| l.channels.len() > 1);
     let alpha = if shared { BAND_SHARED_ALPHA } else { BAND_ALONE_ALPHA };
-    for e in &row.envelopes {
-        let lane = row.lanes.get(e.lane).map_or((0.0, body.height()), |l| (l.across0 as f32, l.across1 as f32));
-        // the lane's clip as egui scissors it, from the row's top
+    for e in &lane.envelopes {
+        let lane = lane.lanes.get(e.lane).map_or((0.0, body.height()), |l| (l.across0 as f32, l.across1 as f32));
+        // the lane's clip as egui scissors it, from the lane's top
         let lane = ((body.top() + lane.0).round() - body.top(), (body.top() + lane.1).round() - body.top());
         let from = out.columns.len() as u32;
         out.columns
@@ -274,8 +274,8 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
             band: to..out.columns.len() as u32,
         });
     }
-    for t in &row.traces {
-        let lane = row
+    for t in &lane.traces {
+        let lane = lane
             .lanes
             .get(t.lane)
             .map_or(body, |l| span_rect(body, 0.0, f64::from(body.width()), l.across0 as f32, l.across1 as f32));
@@ -287,7 +287,7 @@ pub(crate) fn series(body: Rect, theme: &Theme, row: &SeriesRow) -> Result<(Inst
             }
         }
     }
-    let mut rest = row.clone();
+    let mut rest = lane.clone();
     rest.envelopes.clear();
     rest.traces.clear();
     for l in &mut rest.lanes {
@@ -309,17 +309,17 @@ fn colours(c: &Colors, m: &Mark) -> (Color32, Color32) {
     }
 }
 
-/// An event row's instances: normal marks, the hatch past the read bound, error marks; and the row left for egui:
+/// An event lane's instances: normal marks, the hatch past the read bound, error marks; and the lane left for egui:
 /// its labels alone.
-pub(crate) fn events(body: Rect, theme: &Theme, row: &EventRow) -> (Instances, EventRow) {
+pub(crate) fn events(body: Rect, theme: &Theme, lane: &EventLane) -> (Instances, EventLane) {
     let mut out = Instances::default();
     let mut o = Out { v: &mut out.after, clip: scissor(body) };
-    let band = (row.band.0 as f32, row.band.1 as f32);
-    let (normal, errors) = row.marks.split_at(row.errors_from.min(row.marks.len()));
+    let band = (lane.band.0 as f32, lane.band.1 as f32);
+    let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
     for m in normal {
         mark(&mut o, body, theme, m, band);
     }
-    if let Some(at) = row.truncated_at {
+    if let Some(at) = lane.truncated_at {
         let r = span_rect(body, at, f64::from(body.width()), band.0, band.1);
         o.fill(r, 0, theme.colors.stripe);
         o.hatch(r, hatch_anchor(body, (at, f64::from(body.width())), band), -1.0, theme.colors.ink4);
@@ -327,7 +327,7 @@ pub(crate) fn events(body: Rect, theme: &Theme, row: &EventRow) -> (Instances, E
     for m in errors {
         mark(&mut o, body, theme, m, band);
     }
-    let rest = EventRow { labels: row.labels.clone(), ..EventRow::default() };
+    let rest = EventLane { labels: lane.labels.clone(), ..EventLane::default() };
     (out, rest)
 }
 

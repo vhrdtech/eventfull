@@ -6,7 +6,7 @@
 //! the columns returned, the nodes folded a frame (a merged group counts one) and the summary blocks under them, and
 //! the median and best of the read with the reader kept between frames (warm) and with a reader that read nothing yet
 //! (cold); then the visit of the same nodes one by one, unfolded. Windows no level holds a column of give the samples
-//! read instead, as the row reads them there.
+//! read instead, as the lane reads them there.
 
 use std::path::Path;
 use std::time::Instant;
@@ -19,7 +19,7 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Hours of samples unless the command line asks for another length.
 const HOURS_DEFAULT: f64 = 1.0;
-/// Columns asked for: a 2000 point row.
+/// Columns asked for: a 2000 point lane.
 const COLUMNS: usize = 2000;
 /// Cold frames timed per window, each on a reader opened anew.
 const COLD_FRAMES: usize = 9;
@@ -56,7 +56,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
         let warm = chain.series_reads(track)?;
         let cols = warm.columns(range.clone(), COLUMNS)?;
         if cols.level.is_none() {
-            // no level holds a column: the row reads the samples
+            // no level holds a column: the lane reads the samples
             let read = |reads: &eventfull_store::SeriesReads<'_, eventfull_store::PieceFiles>| -> Res<usize> {
                 Ok(reads.samples::<i16>(Some(range.clone()))?.runs.iter().map(|r| r.values.len()).sum())
             };

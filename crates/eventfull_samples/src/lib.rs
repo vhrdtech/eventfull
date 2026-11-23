@@ -232,7 +232,7 @@ pub(crate) fn write_events(
     Ok(())
 }
 
-/// A run of one events track read while it is written: what a row shows of a capture still going on.
+/// A run of one events track read while it is written: what a lane shows of a capture still going on.
 ///
 /// Written in a scratch folder deleted with it; each [LiveEvents::reads] is a snapshot of what was pushed so far.
 pub struct LiveEvents {
