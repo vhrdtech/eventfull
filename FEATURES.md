@@ -1670,6 +1670,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   button, Surfer viewports). *expected* The model is built:
   `eventfull_view::ViewContext` (`context.rs`) and `ViewState` (`state.rs`), pinned views sharing cursor, hover
   and selection; tested by `tests/it/context.rs`. The widget takes it up in widget-on-store (P2555#14nov-2105d).
+  After the store drops items from memory the host calls `ViewContext::retain_items` (or `ViewState::retain_items`),
+  which drops selected and hovered `ItemRef`s it refuses (`Selection::retain`) (P2555#18nov-0935b).
 - 📋 **API-3 navigation-and-events**: calls the host can make: set the window, fit, focus an event, move to a
   time (animated), limits for panning and for the visible span (which closes TL-7 by design), the visible
   items, what is under the pointer. Events the host receives: window changing and changed, selection, hover in

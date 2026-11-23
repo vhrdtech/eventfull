@@ -207,3 +207,41 @@ fn a_panicking_update_changes_nothing() {
     a.set_cursor(Some(Tick(6)));
     assert_eq!(ctx.get().1.cursor, Some(Tick(6)));
 }
+
+#[test]
+fn retain_drops_gone_items_from_selection_and_hover() {
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut a = view(0.0, 1.0);
+    let mut b = view(0.0, 1.0);
+    a.link(&ctx).expect("same clock");
+    b.link(&ctx).expect("same clock");
+    let range = eventfull_time::TickSpan::new(Tick(1), Tick(9)).expect("ordered");
+    a.select(Selection::new([item(3, 1), item(3, 2), item(3, 3)], Some(range)));
+    a.set_hover(Some(item(3, 2)));
+    assert!(b.sync());
+
+    assert!(!ctx.retain_items(|_| true), "nothing dropped, nothing changed");
+    let v = ctx.version();
+    assert!(ctx.retain_items(|i| i.ordinal != 2), "the host drops one item");
+    assert_eq!(ctx.version(), v + 1);
+    assert!(b.sync());
+    assert_eq!(b.selection().items(), &[item(3, 1), item(3, 3)]);
+    assert_eq!(b.selection().range(), Some(range), "the range stays");
+    assert_eq!(b.hover(), None, "the hovered item went");
+
+    assert!(b.retain_items(|i| i.ordinal == 3), "a view does the same");
+    assert_eq!(b.selection().items(), &[item(3, 3)]);
+    assert!(a.sync());
+    assert_eq!(a.selection().items(), &[item(3, 3)], "and the context follows");
+    assert!(!b.retain_items(|_| true));
+}
+
+#[test]
+fn retain_on_an_unlinked_view() {
+    let mut a = view(0.0, 1.0);
+    a.select(Selection::new([item(3, 1), item(3, 2)], None));
+    a.set_hover(Some(item(3, 1)));
+    assert!(a.retain_items(|i| i.ordinal == 2));
+    assert_eq!(a.selection().items(), &[item(3, 2)]);
+    assert_eq!(a.hover(), None);
+}

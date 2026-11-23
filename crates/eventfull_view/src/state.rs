@@ -50,6 +50,19 @@ impl Selection {
         self.range
     }
 
+    /// Keeps the items `keep` accepts; the range stays. True when an item went.
+    ///
+    /// The host calls it (through [ViewState::retain_items] or [ViewContext::retain_items]) after the store dropped
+    /// items from memory, so no selection names an item that is gone.
+    pub fn retain(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        if self.items.iter().all(&mut keep) {
+            return false;
+        }
+        let kept: Vec<ItemRef> = self.items.iter().copied().filter(&mut keep).collect();
+        self.items = kept.into();
+        true
+    }
+
     /// Whether nothing is selected.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.range.is_none()
@@ -380,6 +393,22 @@ impl ViewState {
             shared = s.hover.map(|h| h.item);
         });
         self.hover = shared;
+    }
+
+    /// Drops the selected and the hovered item `keep` refuses, here and, linked, in the context: the host's hook after
+    /// the store dropped items from memory. The range stays. True when anything went.
+    ///
+    /// `keep` is called for each item once here, and again under the context's lock: it must not call the context.
+    pub fn retain_items(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        let mut changed = self.selection.retain(&mut keep);
+        if self.hover.is_some_and(|h| !keep(&h)) {
+            self.hover = None;
+            changed = true;
+        }
+        self.push(|s| {
+            s.retain_items(&mut keep);
+        });
+        changed
     }
 
     /// Sets the selection.

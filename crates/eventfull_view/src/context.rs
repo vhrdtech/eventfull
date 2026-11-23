@@ -34,6 +34,18 @@ pub struct Shared {
     pub window: Option<Window>,
 }
 
+impl Shared {
+    /// Drops the selected and the hovered item `keep` refuses; true when anything went.
+    pub fn retain_items(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        let mut changed = self.selection.retain(&mut keep);
+        if self.hover.is_some_and(|h| !keep(&h.item)) {
+            self.hover = None;
+            changed = true;
+        }
+        changed
+    }
+}
+
 /// A shared, versioned [Shared] on one reference clock; clones point at the same state.
 ///
 /// Each change that alters the state raises [ViewContext::version] by one, so a view repaints only when it moved.
@@ -97,6 +109,19 @@ impl ViewContext {
             g.version += 1;
         }
         Ok(g.version)
+    }
+
+    /// Drops the selected and the hovered item `keep` refuses, as the host does after the store dropped items from
+    /// memory; linked views take it in by [ViewState::sync](crate::ViewState::sync). True when anything went.
+    ///
+    /// `keep` runs under the context's lock, as in [ViewContext::update].
+    pub fn retain_items(&self, keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        let before = self.version();
+        // `update` only refuses a window on another clock, which a retain never touches.
+        let after = self.update(|s| {
+            s.retain_items(keep);
+        });
+        after.is_ok_and(|v| v != before)
     }
 
     /// The state and its version when the version moved past `seen`; nothing is copied when it did not.
