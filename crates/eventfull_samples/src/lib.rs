@@ -3,6 +3,7 @@
 //! - [events_run]: one events track of any items on a clock of choice.
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
+//! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
@@ -18,6 +19,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 pub mod cache;
 pub mod can;
 pub mod series;
+pub mod store;
 
 /// The key of the clock [ns_clock] makes.
 pub const HOST: ClockKey = ClockKey(0x4057);
