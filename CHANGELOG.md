@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ProjectModel::layers`, `Layer`: a track's layers from puts, ordered by over-references, concurrent ones marked (CORE-119).
+
+### Changed
+
+- **Breaking:** `ProjectModel::apply` takes the entry's wall time (CORE-119).
+
 ## [0.17.1] - 2026-11-24
 
 ### Changed
@@ -27,7 +35,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `ProjectModel::layers`, `Layer`: a track's layers from puts, ordered by over-references, concurrent ones marked (CORE-119).
 - `Project` trait: one call per change to a project; an `Entry` holds a `Call` on its track (CORE-117).
 - `Refusal`, `Missing`, `EntryRef`, `ProjectRef`, `ProjectId`, `OpenId`, `Actor`, `FileId`: who calls, where entries go, why refused (CORE-117).
 - `ProjectModel`, `ProjectState`: what each call does and the calls that undo it, held in memory (CORE-117).
@@ -122,7 +129,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** `ProjectModel::apply` takes the entry's wall time (CORE-119).
 - ww_tape 0.9: a grid's overview chunks are not read as a track's items; written chunks carry level 0.
 - `LargeStore::events` types its frames as `store::frame_type()` (TL-99).
 - **Breaking:** run facts are `Entry` records of `Call`s; `ChainReader::facts` gives `EntryOwned` (CORE-117).
