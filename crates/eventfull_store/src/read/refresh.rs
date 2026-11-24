@@ -143,7 +143,7 @@ impl<P: PieceSources> ChainReader<P> {
             chunks.entry(e.track_id.get()).or_default().push(chunk_ref(i, info.start, e));
         })?;
         self.definitions.clone_from(&found.definitions);
-        for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary) {
+        for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary && self.described.reads(e.number)) {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
         Ok(())
@@ -303,7 +303,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
 
     /// The chain read again whole from its sources, its verdicts kept where they were.
     fn reopen(&mut self) -> Result<Refreshed, StoreError> {
-        let mut fresh = Self::open(self.sources.clone(), self.mode)?.with_verdicts(Arc::clone(&self.verdicts), self.run, self.generation);
+        let mut fresh = Self::open_as(self.sources.clone(), self.mode, self.described.owner())?.with_verdicts(
+            Arc::clone(&self.verdicts),
+            self.run,
+            self.generation,
+        );
         fresh.cache = self.cache.take();
         *self = fresh;
         let mut tracks: BTreeSet<TrackId> = self.chunks.keys().map(|id| TrackId(*id)).collect();
@@ -374,7 +378,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Events | BlockKind::Series => {
                         // a grid's overview chunks (level above 0) are not the track's items
-                        if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0) {
+                        if let Some(e) =
+                            IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.reads(e.number))
+                        {
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.number, e.first_item.get(), e.count);
                             }
@@ -382,7 +388,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                         }
                     }
                     BlockKind::Summary => {
-                        if let Some(e) = IndexEntry::of_block(piece_offset, &block) {
+                        if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads(e.number)) {
                             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(w.pos, start, &e));
                         }
                     }

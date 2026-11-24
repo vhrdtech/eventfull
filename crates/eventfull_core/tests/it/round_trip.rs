@@ -238,7 +238,7 @@ fn input_checkpoints() {
     c.late = 3;
     c.at_finish = true;
     rt(&c);
-    rt(&LineageOff { run: run(2), track: TrackId(9) });
+    rt(&LineageOff { of: run(1), run: run(2), track: TrackId(9) });
 }
 
 #[test]
@@ -259,7 +259,11 @@ fn hints() {
                 SizeClass::Medium,
                 SizeClass::Large,
             ] {
-                rt(&HintedTrack { track: TrackId(9), hints: TrackHints { place, shown, size } });
+                rt(&HintedTrack {
+                    run: run(1),
+                    track: TrackId(9),
+                    hints: TrackHints { place, shown, size },
+                });
             }
         }
     }

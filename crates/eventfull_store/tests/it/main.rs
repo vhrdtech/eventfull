@@ -19,6 +19,7 @@ mod live;
 mod livelog;
 mod lone;
 mod memory;
+mod owners;
 mod procs;
 mod read_times;
 mod recover;

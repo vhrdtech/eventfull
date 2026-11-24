@@ -56,7 +56,7 @@ pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, Val
 pub use chain::{ClosedPiece, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
-pub use describe::Described;
+pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
 pub use follow::RunFollower;

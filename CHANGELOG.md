@@ -15,10 +15,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ProjectModel::layers`, `Layer`: a track's layers from puts, ordered by over-references, concurrent ones marked (CORE-119).
+- `TrackOwner`, `ChainReader::open_as`: read one owner's tracks, items and run describe from a chain shared by many runs (CORE-120).
 
 ### Changed
 
 - **Breaking:** `ProjectModel::apply` takes the entry's wall time (CORE-119).
+- **Breaking:** `HintedTrack` names its `run`, `LineageOff` the run it is `of`: one file holds many runs (CORE-120).
+- `ChainReader::open` skips tracks naming another owner; `Described::others` lists them (CORE-120).
 
 ## [0.17.1] - 2026-11-24
 

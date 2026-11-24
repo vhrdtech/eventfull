@@ -306,14 +306,7 @@ pub fn check_span<P: PieceSources + Sync>(
     checks: ChunkChecks,
     proofs: &mut SourceProofs<P::Source>,
 ) -> Result<SpanCheck, StoreError> {
-    if let Some(owner) = chain
-        .described()
-        .tracks
-        .values()
-        .find(|d| crate::describe::track_def_id(d) == track)
-        .map(|d| d.owner)
-        && owner != [0; 32]
-    {
+    if let Some(owner) = chain.described().others.get(&track).copied() {
         return Ok(SpanCheck::Absent(Absent::ForeignOwner { owner }));
     }
     let all = chain.chunks(track);

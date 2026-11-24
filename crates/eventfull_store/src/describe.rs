@@ -515,7 +515,9 @@ impl DescribeState {
         let id = track_def_id(def);
         let hinted = match self.hints.get(&id) {
             Some(&hints) => {
-                let value = eventfull_core::HintedTrack { track: id, hints }.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+                let value = eventfull_core::HintedTrack { run: self.run, track: id, hints }
+                    .to_ww_bytes_owned()
+                    .map_err(StoreError::Encode)?;
                 Some(item_record(HINTS_PATH, value)?)
             }
             None => None,
@@ -542,8 +544,9 @@ impl DescribeState {
         Ok(())
     }
 
-    /// Records that the run reads inputs and keeps no lineage of them, `off` naming the first.
-    pub fn add_lineage_off(&mut self, off: &eventfull_core::LineageOff) -> Result<(), StoreError> {
+    /// Records that the run reads inputs and keeps no lineage of them, the first opened track `track` of run `run`.
+    pub fn add_lineage_off(&mut self, run: RunId, track: TrackId) -> Result<(), StoreError> {
+        let off = eventfull_core::LineageOff { of: self.run, run, track };
         let value = off.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(LINEAGE_OFF_PATH, value)
     }
@@ -760,10 +763,28 @@ pub struct Described {
     pub items: Vec<TypedItemOwned>,
     /// What the store noted about the run, each once.
     pub notes: Vec<StoreNote>,
+    /// Tracks of other owners it passed over, by identity, with the owner each names: there, but not its to read.
+    pub others: BTreeMap<TrackId, [u8; 32]>,
     /// The number of each track by identity id
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
     /// Records taken that changed what it says
     changes: Changes,
+    /// Whose tracks it takes
+    owner: TrackOwner,
+    /// The owner of the piece whose records it takes; none when not known (a piece whose head is lost)
+    piece: Option<ww_tape::OwnerId>,
+}
+
+/// Whose tracks a reader takes from a chain: one chain may hold the tracks of many owners, a ww_tape track definition
+/// naming its owner, or none for the piece's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrackOwner {
+    /// The pieces' own tracks: those naming no owner, or the piece's (a run's own chain, a lone tape).
+    #[default]
+    Piece,
+    /// One owner's tracks among those of many: those naming it, and in its own pieces those naming none (a run in a
+    /// project file, by [RunId::to_tape]).
+    Of(ww_tape::OwnerId),
 }
 
 /// A count of changes, not part of what definitions say: any two are equal.
@@ -805,6 +826,10 @@ impl Described {
             // the live log's and the facts' own: not the run's
             DescribeOwned::Clock(c) if c.number.get() == LIVE_LOG_CLOCK || c.number.get() == FACT_CLOCK => false,
             DescribeOwned::Track(t) if t.number.get() == LIVE_LOG_TRACK || t.number.get() == FACT_TRACK => false,
+            DescribeOwned::Track(t) if !self.owns(&t.owner) => {
+                let other = self.others.insert(track_def_id(&t), t.owner) != Some(t.owner);
+                self.forget(t.number.get()) || other
+            }
             DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(&c)?),
             DescribeOwned::Map(m) => {
                 let from = self.clocks.get(&m.from.get()).map(Clock::key);
@@ -829,6 +854,7 @@ impl Described {
                 {
                     self.by_id.remove(&track_def_id(old));
                 }
+                self.others.remove(&track_def_id(&t));
                 self.by_id.insert(track_def_id(&t), number);
                 self.tracks.insert(number, t);
                 true
@@ -838,6 +864,56 @@ impl Described {
         };
         self.changes.0 += u64::from(changed);
         Ok(())
+    }
+
+    /// Nothing described yet, taking the tracks of `owner`.
+    pub fn of(owner: TrackOwner) -> Self {
+        Self { owner, ..Self::default() }
+    }
+
+    /// Whose tracks it takes.
+    pub fn owner(&self) -> TrackOwner {
+        self.owner
+    }
+
+    /// The records taken next are of a piece of `owner`; none when it is not known.
+    pub(crate) fn at_piece(&mut self, owner: Option<ww_tape::OwnerId>) {
+        self.piece = owner;
+    }
+
+    /// Whether a track definition naming `owner` (zeros for the piece's) is one it takes.
+    fn owns(&self, owner: &[u8; 32]) -> bool {
+        let piece = self.piece.is_some_and(|p| p.0 == *owner);
+        let unnamed = *owner == [0; 32];
+        match self.owner {
+            TrackOwner::Piece => unnamed || piece,
+            TrackOwner::Of(o) => o.0 == *owner || (unnamed && self.piece == Some(o)),
+        }
+    }
+
+    /// Whether an item about run `run` is of the tracks it takes: of its owner, or in a piece of no known owner.
+    fn owns_run(&self, run: RunId) -> bool {
+        let owner = run.to_tape();
+        match self.owner {
+            TrackOwner::Piece => self.piece.is_none_or(|p| p == owner),
+            TrackOwner::Of(o) => o == owner,
+        }
+    }
+
+    /// Whether the records and chunks of track number `number` are of the tracks it takes: a track it holds, or one
+    /// of the store's own numbers in a run's chain.
+    pub(crate) fn reads(&self, number: u32) -> bool {
+        self.tracks.contains_key(&number) || (self.owner == TrackOwner::Piece && number >= FACT_TRACK)
+    }
+
+    /// A definition of another owner's track numbered `number`: a track it holds under that number is no longer
+    /// there; whether that changed anything.
+    fn forget(&mut self, number: u32) -> bool {
+        let Some(old) = self.tracks.remove(&number) else { return false };
+        if self.by_id.get(&track_def_id(&old)) == Some(&number) {
+            self.by_id.remove(&track_def_id(&old));
+        }
+        true
     }
 
     /// Records taken so far that changed what it says: equal counts of one reader say the same.
@@ -865,17 +941,20 @@ impl Described {
         let changed = if is_eventfull(&item, RUN_DESCRIBE_PATH)
             && let Ok(d) = RunDescribeOwned::from_ww_bytes_owned(&item.value)
         {
-            self.take_describe(d)
+            self.owns_run(d.id) && self.take_describe(d)
         } else if is_eventfull(&item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
+            if !self.owns_run(off.of) {
+                return Ok(false);
+            }
             let changed = self.lineage_off.as_ref() != Some(&off);
             self.lineage_off = Some(off);
             changed
         } else if is_eventfull(&item, HINTS_PATH)
             && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
         {
-            put(&mut self.hints, h.track, h.hints)
+            self.owns_run(h.run) && put(&mut self.hints, h.track, h.hints)
         } else if !self.items.contains(&item) {
             self.items.push(item);
             true
@@ -916,4 +995,57 @@ impl Described {
 pub fn track_def_id(def: &TrackDefOwned) -> eventfull_core::TrackId {
     let dims = def.dimensions.iter().map(|d| ww_tape::Dimension { name: &d.name, value: &d.value });
     eventfull_core::TrackId(ww_tape::track_id(def.key, dims).get())
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{HintedTrack, LineageOff, RunId, TrackHints, TrackId};
+    use shrink_wrap::prelude::*;
+
+    use super::{Described, HINTS_PATH, LINEAGE_OFF_PATH, TrackOwner, item_record};
+
+    const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
+    const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
+
+    /// The hints and lineage-off records of runs [A] and [B], A's first: each names its run's track `run.nonce`.
+    fn records() -> Vec<Vec<u8>> {
+        [A, B]
+            .into_iter()
+            .flat_map(|run| {
+                let track = TrackId(run.nonce);
+                let hints = HintedTrack { run, track, hints: TrackHints::default() }.to_ww_bytes_owned().expect("hints");
+                let off = LineageOff { of: run, run, track }.to_ww_bytes_owned().expect("lineage off");
+                [
+                    item_record(HINTS_PATH, hints).expect("item"),
+                    item_record(LINEAGE_OFF_PATH, off).expect("item"),
+                ]
+            })
+            .collect()
+    }
+
+    /// What `d` took of [records]: the runs of its hints' tracks and of its lineage-off record.
+    fn taken(mut d: Described) -> (Vec<u64>, Option<RunId>) {
+        for r in records() {
+            d.take(&r).expect("taken");
+        }
+        (d.hints.keys().map(|t| t.0).collect(), d.lineage_off.map(|o| o.of))
+    }
+
+    #[test]
+    fn a_reader_by_owner_takes_only_its_runs_items() {
+        assert_eq!(taken(Described::of(TrackOwner::Of(A.to_tape()))), (vec![1], Some(A)));
+        assert_eq!(taken(Described::of(TrackOwner::Of(B.to_tape()))), (vec![2], Some(B)));
+    }
+
+    #[test]
+    fn a_reader_of_the_pieces_own_takes_the_piece_owners_items_or_all_when_not_known() {
+        let mut d = Described::default();
+        d.at_piece(Some(B.to_tape()));
+        assert_eq!(taken(d), (vec![2], Some(B)), "the piece's owner's");
+        assert_eq!(
+            taken(Described::default()),
+            (vec![1, 2], Some(B)),
+            "no owner known: every run's, the later one standing"
+        );
+    }
 }

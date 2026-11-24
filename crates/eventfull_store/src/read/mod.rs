@@ -33,7 +33,7 @@ use ww_tape::{
 };
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
-use crate::describe::Described;
+use crate::describe::{Described, TrackOwner};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::layout::RunDir;
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
@@ -372,9 +372,16 @@ pub(crate) struct PieceFound {
 pub(crate) type SourceFound = (Vec<PieceInfo>, u64, Vec<Option<PieceFound>>);
 
 impl<P: PieceSources> ChainReader<P> {
-    /// Read the pieces of `sources`, the files of one chain in any order. Damage never fails it: a source that
-    /// doesn't open is [unread](Self::unread), and a bad block stops its piece there ([Self::damage]).
+    /// Read the pieces of `sources`, the files of one chain in any order, taking the pieces' own tracks
+    /// ([TrackOwner::Piece]). Damage never fails it: a source that doesn't open is [unread](Self::unread), and a bad block
+    /// stops its piece there ([Self::damage]).
     pub fn open(sources: P, mode: ReadMode) -> Result<Self, StoreError> {
+        Self::open_as(sources, mode, TrackOwner::Piece)
+    }
+
+    /// Read the pieces of `sources` as [Self::open] does, taking the tracks of `owner` alone: those of one run in a
+    /// chain holding many.
+    pub fn open_as(sources: P, mode: ReadMode, owner: TrackOwner) -> Result<Self, StoreError> {
         let first = sources.first();
         let place = sources.place();
         let mut r = Self {
@@ -384,7 +391,7 @@ impl<P: PieceSources> ChainReader<P> {
             lens: Numbered::starting_at(first),
             pieces: Numbered::starting_at(first),
             report: ww_tape::piece::check_chain(&[]),
-            described: Described::default(),
+            described: Described::of(owner),
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
             records: BTreeMap::new(),
@@ -569,6 +576,7 @@ impl<P: PieceSources> ChainReader<P> {
             let next_start = infos.get(at.piece + 1).map(|p| p.start);
             let len = next_start.unwrap_or(self.lens.get(at.source).copied().unwrap_or(0));
             let src = self.sources.open(at.source)?;
+            self.described.at_piece(piece_owner(&info));
             let rd = SourceRead { src: &*src, at: info.start, len };
             let mut blocks = FileBlocks::with_recovery(rd, Recovery::Resync);
             // the track of the chunk block just taken, so a replacing copy of it takes its place
@@ -633,7 +641,7 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Records if is_state_block(&block) => take_state(&mut self.described, &mut self.records, &block, true)?,
                     BlockKind::Records => take_records(&self.described, &mut self.records, &mut self.log, &block)?,
                     BlockKind::Summary => {
-                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
+                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
                             self.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, &e));
                         }
                     }
@@ -642,14 +650,14 @@ impl<P: PieceSources> ChainReader<P> {
                         if let Ok(ix) = ww_tape::IndexBlock::read(&block) {
                             for e in ix.entries() {
                                 listed.push((at.source, info.start + e.offset));
-                                if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+                                if matches!(e.kind, BlockKind::Events | BlockKind::Series) && self.described.reads(e.number) {
                                     named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                                 }
                             }
                         }
                     }
                     BlockKind::Events | BlockKind::Series => {
-                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block) {
+                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
                             named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.number, e.first_item.get(), e.count);
@@ -721,7 +729,7 @@ impl<P: PieceSources> ChainReader<P> {
         let dropped = self
             .first_starts()
             .iter()
-            .filter(|s| s.next_item > ww_tape::ItemNum::ZERO)
+            .filter(|s| s.next_item > ww_tape::ItemNum::ZERO && self.described.reads(s.track_number.get()))
             .map(|s| s.track_id.get());
         let ids: BTreeSet<u64> = self.chunks.keys().copied().chain(dropped).collect();
         ids.into_iter().map(|id| (TrackId(id), self.described.track_by_id(TrackId(id))))
@@ -740,7 +748,7 @@ impl<P: PieceSources> ChainReader<P> {
         let start = self
             .first_starts()
             .iter()
-            .find(|s| s.track_id.get() == track.0 && s.next_item > ww_tape::ItemNum::ZERO)?;
+            .find(|s| s.track_id.get() == track.0 && s.next_item > ww_tape::ItemNum::ZERO && self.described.reads(s.track_number.get()))?;
         Some((start.next_item.get(), start.from_tick))
     }
 
@@ -1680,6 +1688,12 @@ where
     Ok((t.pieces().to_vec(), t.len(), entries))
 }
 
+/// The owner a piece names in its head or its close; none when neither reads.
+pub(crate) fn piece_owner(p: &PieceInfo) -> Option<ww_tape::OwnerId> {
+    let head = p.head.as_ref().map(|(h, _)| h.ident.owner);
+    head.or_else(|| p.close.as_ref().and_then(|(c, _)| c.ident).map(|i| i.owner))
+}
+
 /// Whether a piece is a lone tape, one a writer started without a piece head and closed: its close names no ident.
 /// A piece whose head is lost to damage has a close that names its ident.
 fn is_lone(p: &PieceInfo) -> bool {
@@ -1711,6 +1725,7 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
+    into.described.at_piece(piece_owner(info));
     for item in found.definitions.iter().filter(|d| !into.known.contains(d)) {
         into.described.take(item)?;
     }
@@ -1719,6 +1734,9 @@ where
     let mut last_read = None;
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+            if !into.described.reads(e.number) {
+                continue;
+            }
             if e.kind == BlockKind::Events {
                 into.log.chunk(e.number, e.first_item.get(), e.count);
             }
@@ -1867,7 +1885,9 @@ pub(crate) fn take_state(d: &mut Described, records: &mut TrackRecords, block: &
             if definitions {
                 d.take(r.item)?;
             }
-        } else if let (Some(at), ww_tape::RecordTrack::Data(track)) = (r.at, r.track) {
+        } else if let (Some(at), ww_tape::RecordTrack::Data(track)) = (r.at, r.track)
+            && d.reads(track.get())
+        {
             records.entry(track.get()).or_default().push((at.ticks, r.item.to_vec()));
         }
     }
@@ -1885,6 +1905,9 @@ pub(crate) fn take_records(d: &Described, records: &mut TrackRecords, log: &mut 
             continue;
         };
         let track = track.get();
+        if !d.reads(track) {
+            continue;
+        }
         let logged = track == LIVE_LOG_TRACK || d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_)));
         if logged {
             log.record(track, at.ticks, r.item);

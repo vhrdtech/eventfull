@@ -106,6 +106,13 @@ by IOWeaver" rather than "verified here".
   puts the tracks back on the put withdrawn, in its place. Tested: puts and withdrawals in any interleaving match a
   stack per track (`tests/it/layers.rs`). Open: the store's timeline, coverage, stale and catalogue read layers from
   the journal until the project file (tpm P2555 `project-file.md`, piece C) writes puts.
+- 🚧 **CORE-120 owner-reads**: `ChainReader::open_as` with `TrackOwner::Of(owner)` reads one owner's tracks of a
+  chain shared by many runs, as a project file holds them (`describe.rs`, `read/mod.rs`): track definitions of other
+  owners are passed over (`Described::others`), and with them their chunks, summaries and records; `RunDescribe`,
+  `HintedTrack` and `LineageOff` are taken only for the owner's run. `TrackOwner::Piece` (`ChainReader::open`) reads
+  the pieces' own tracks. Tested: one file of two pieces written by `TapeMux` with a track per owner, each reader in
+  prefix and salvage mode gets only its items (`tests/it/owners.rs`); describe items by run (`describe.rs`). Open:
+  the project file's writer (tpm P2555 `project-file.md`, piece C).
 - ✅ **CORE-11 Pre-existing clippy warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, carried
   over from IOWeaver): fixed while bumping `egui` for TL-10, since clippy now gates that port too. Included a
   real bug, not just style: `Track::sink_blocking()`'s dispatcher future was constructed but never `.await`ed

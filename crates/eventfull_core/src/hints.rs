@@ -7,7 +7,7 @@
 
 use shrink_wrap::prelude::*;
 
-use crate::ids::TrackId;
+use crate::ids::{RunId, TrackId};
 
 /// How a producer would have one track placed and shown; the default says nothing.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
@@ -65,9 +65,11 @@ pub enum SizeClass {
     Large,
 }
 
-/// The hints a producer gives track `track` of its run: a typed describe item, written once with the track.
+/// The hints a producer gives track `track` of run `run`: a typed describe item, written once with the track.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct HintedTrack {
+    /// The run the track is of: one file holds many runs.
+    pub run: RunId,
     pub track: TrackId,
     pub hints: TrackHints,
 }

@@ -149,6 +149,8 @@ pub struct OpenRead {
 /// item written when it opens its first input, so what it read is known to be unknown, never taken for nothing read.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct LineageOff {
+    /// The run that kept no lineage: one file holds many runs.
+    pub of: RunId,
     /// The first input opened: its run and track.
     pub run: RunId,
     pub track: TrackId,

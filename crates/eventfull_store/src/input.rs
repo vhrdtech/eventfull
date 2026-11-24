@@ -446,7 +446,7 @@ pub(crate) fn open(
         }
         None if reader == 0 => {
             let mut core = shared.core();
-            core.describe.add_lineage_off(&LineageOff { run, track })?;
+            core.describe.add_lineage_off(run, track)?;
             core.flush_describe()?;
         }
         _ => {}

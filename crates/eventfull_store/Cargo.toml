@@ -34,6 +34,8 @@ ww_version = { workspace = true, features = ["std"] }
 example_drive = { workspace = true }
 example_capture = { workspace = true }
 example_rf = { workspace = true }
+# one chain of several owners, as a project file holds its runs
+ww_tape_mux = { workspace = true }
 
 [lints]
 workspace = true
