@@ -43,8 +43,8 @@ impl SeriesTrack {
         let mut widened = false;
         let stretches = self.timeline.stretches().to_vec();
         let seen = self.seen;
-        for st in stretches.iter().filter(|s| s.end_item > seen) {
-            let part = st.first_item.max(self.seen)..st.end_item;
+        for st in stretches.iter().filter(|s| s.end_item.get() > seen) {
+            let part = st.first_item.get().max(self.seen)..st.end_item.get();
             let (lo, hi) = match self.levels.len().checked_sub(1) {
                 Some(top) => stretch_extent(chain, (self.track, self.element), st, part.clone(), (&self.levels, top))?,
                 None => continue,
@@ -70,7 +70,7 @@ impl SeriesTrack {
                 widened = true;
             }
         }
-        self.seen = self.timeline.stretches().last().map_or(self.seen, |s| s.end_item.max(self.seen));
+        self.seen = self.timeline.stretches().last().map_or(self.seen, |s| s.end_item.get().max(self.seen));
         Ok(widened)
     }
 
@@ -99,7 +99,7 @@ fn first_beyond<P: PieceSources>(
     pieces.reset(track.parts);
     match at {
         Some(i) => {
-            let stretch = s.first_item..s.end_item;
+            let stretch = s.first_item.get()..s.end_item.get();
             read::pieces(chain, track.track, (&track.levels, i), part, &stretch, (&mut pieces, &mut SummaryRead::default()))?;
         }
         None => pieces.raw_range(part),

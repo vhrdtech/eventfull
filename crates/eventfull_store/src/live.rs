@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
-use ww_tape::sink::MemTapes;
+use ww_tape::sink::MemPieces;
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
 use crate::describe::Described;
@@ -71,7 +71,7 @@ pub enum PieceHome {
 /// with its writer. Every two compare equal: a piece in memory is named by its run, chain and seq.
 #[derive(Debug, Clone)]
 pub struct MemoryHome {
-    pub(crate) tapes: MemTapes,
+    pub(crate) tapes: MemPieces,
     /// The first piece its run holds: caches let go of the chunks before it
     pub(crate) first_piece: Arc<AtomicU64>,
 }
@@ -844,7 +844,7 @@ impl LiveTrack {
         let mut seq = if rules.puts { IN_FILES } else { NOT_LOGGED };
         if let Some(log) = log {
             if s.logged {
-                let p = Pending::item(self.kind, self.def.number.0, self.def.clock.0, item, values)?;
+                let p = Pending::item(self.kind, self.def.number.get(), self.def.clock.get(), item, values)?;
                 // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
                 seq = log.lock().push(p);
             }
@@ -889,7 +889,7 @@ impl LiveTrack {
     /// of a relation that never decreases lies between the values of the items around the item's place: the item
     /// before it, open or the newest sealed, and the open item after it.
     fn check_values(&self, s: &TrackState, start: i64, values: &[u64]) -> Result<(), StoreError> {
-        let track = self.def.number.0;
+        let track = self.def.number.get();
         if values.len() != self.stored.len() {
             let why = ItemRule::RelationValues { want: self.stored.len(), given: values.len() };
             return Err(StoreError::Refused(Refused::BadItem { track, why }));
@@ -954,7 +954,7 @@ impl LiveTrack {
             return Ok(());
         }
         s.logged = true;
-        let (number, clock) = (self.def.number.0, self.def.clock.0);
+        let (number, clock) = (self.def.number.get(), self.def.clock.get());
         let first_ordinal = s.sealed.items() + s.sealing as u64;
         let mark = LiveLogMark { track: number, on: true, first_ordinal };
         let mut l = log.lock();
@@ -975,7 +975,7 @@ impl LiveTrack {
             s.logged = false;
             s.durable_cap = Some(n);
             let mark = LiveLogMark {
-                track: self.def.number.0,
+                track: self.def.number.get(),
                 on: false,
                 first_ordinal: s.sealed.items() + s.sealing as u64,
             };
@@ -989,7 +989,7 @@ impl LiveTrack {
     pub(crate) fn log_from_start(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut s = self.lock();
         s.logged = true;
-        let mark = LiveLogMark { track: self.def.number.0, on: true, first_ordinal: 0 };
+        let mark = LiveLogMark { track: self.def.number.get(), on: true, first_ordinal: 0 };
         // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
         log.lock().mark(mark, log.now)
     }
@@ -1118,7 +1118,7 @@ impl LiveTrack {
         let durable_open = self.durable(&mut s, final_open);
         TrackSnapshot {
             id: self.id,
-            number: self.def.number.0,
+            number: self.def.number.get(),
             clock: self.clock,
             sealed: s.sealed.clone(),
             final_open,
@@ -1967,17 +1967,18 @@ mod tests {
 
     /// A run of one instants track, number 1.
     fn one_track() -> (Arc<LiveRun>, Arc<LiveTrack>) {
-        use shrink_wrap::prelude::*;
         let def = TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(1, &[ww_tape::Segment::Name("t")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: Vec::new(),
-            api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
-            bundle: Vec::new(),
-            path: Vec::new(),
-            keys: Vec::new(),
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
+                bundle: Vec::new(),
+                path: Vec::new(),
+                keys: Vec::new(),
+                item: None,
+            },
             label: "t".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
@@ -2075,17 +2076,18 @@ mod tests {
 
     /// Definition of a stream events track numbered 1.
     fn stream_def() -> TrackDefOwned {
-        use shrink_wrap::prelude::*;
         TrackDefOwned {
-            number: UNib32(1),
+            number: ww_tape::TrackNum::new(1),
             key: ww_tape::track_key(1, &[ww_tape::Segment::Name("t")]),
-            clock: UNib32(1),
+            clock: ww_tape::ClockNum::new(1),
             dimensions: Vec::new(),
-            api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
-            bundle: Vec::new(),
-            path: Vec::new(),
-            keys: Vec::new(),
-            item: None,
+            items: ww_tape::ItemsOwned::WireWeaver {
+                api: ww_version::FullVersionOwned::new("t".into(), ww_version::VersionOwned::new(1, 0, 0)),
+                bundle: Vec::new(),
+                path: Vec::new(),
+                keys: Vec::new(),
+                item: None,
+            },
             label: "t".into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),

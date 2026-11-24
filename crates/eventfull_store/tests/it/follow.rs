@@ -23,7 +23,7 @@ fn followed(f: &RunFollower) -> Vec<EventItem> {
 fn a_follower_sees_every_sealed_chunk_of_a_writer() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = options(16, 0);
-    o.cut.chunks = 3;
+    o.cut.chunks = exact_units::Count::new(3);
     let mut w = writer(root.path(), 11, o);
     let live = w.live();
     let mut f = RunFollower::new(w.dir().expect("a folder"), files());
@@ -60,7 +60,7 @@ pub(crate) fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut
     for p in pieces {
         let bytes = std::fs::read(&p).expect("piece");
         let done = dst.join(p.file_name().expect("a name"));
-        let partial = ww_tape_fs::partial_name(&done);
+        let partial = crate::common::partial_name(&done);
         let mut at = 0;
         while at < bytes.len() {
             at = at.saturating_add(step).min(bytes.len());
@@ -76,7 +76,7 @@ pub(crate) fn grow(from: &RunDir, to: &RunDir, step: usize, mut each: impl FnMut
 
 pub(crate) fn written(root: &Path, seed: u64, chunks_per_piece: u64) -> RunDir {
     let mut o = options(8, 0);
-    o.cut.chunks = chunks_per_piece;
+    o.cut.chunks = exact_units::Count::new(chunks_per_piece);
     let mut w = writer(root, seed, o);
     for i in 0..200i64 {
         w.push(1, Tick(i * 3), Tick(i * 3), (i % 4) as u32, &[i as u8; 5]).expect("push");
@@ -130,7 +130,7 @@ fn damage_in_a_finished_piece_is_passed_and_the_next_piece_read() {
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
     let first = to.events().join(ww_tape_fs::piece_name(0));
-    let partial = ww_tape_fs::partial_name(&first);
+    let partial = crate::common::partial_name(&first);
     let mut broke = false;
     grow(&from, &to, usize::MAX, |_| {
         // the first piece, whole but not yet renamed, gets a bad byte in its middle
@@ -196,7 +196,7 @@ fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let to = RunDir::new(other.path(), from.id());
     let mut f = RunFollower::new(&to, files());
     let piece = to.events().join(&name);
-    let partial = ww_tape_fs::partial_name(&piece);
+    let partial = crate::common::partial_name(&piece);
     let len = std::fs::metadata(from.events().join(&name)).expect("len").len() as usize;
     let mut broke = false;
     grow(&from, &to, usize::MAX, |_| {

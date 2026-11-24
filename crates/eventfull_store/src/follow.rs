@@ -21,10 +21,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::layout::partial_name;
 use eventfull_core::{RunId, TrackId};
 use ww_tape::index::IndexEntry;
 use ww_tape::{BlockKind, CloseReason, Cut, FileBlocks, FileError, PieceId, TrackKindOwned};
-use ww_tape_fs::partial_name;
 use ww_tape_fs::piece_name;
 
 use crate::describe::{Described, track_def_id};
@@ -304,7 +304,7 @@ impl RunFollower {
             match step {
                 Ok((n, entry)) => {
                     if let Some(e) = entry {
-                        self.log.chunk(e.track_number, e.first_item, e.count);
+                        self.log.chunk(e.number, e.first_item.get(), e.count);
                         take_chunk(&mut self.tracks, (&self.verdicts, self.run), &loc, at, &e);
                     }
                     self.walk = Some(at + n);
@@ -337,7 +337,7 @@ impl RunFollower {
 
     /// Chunks taken, log changes and state records so far.
     fn versions(&self) -> u64 {
-        let states: u64 = self.described.tracks.values().map(|d| self.state_changes(d.number.0)).sum();
+        let states: u64 = self.described.tracks.values().map(|d| self.state_changes(d.number.get())).sum();
         self.tracks.values().map(|t| t.version).sum::<u64>() + self.log.all_changes() + states
     }
 
@@ -358,7 +358,7 @@ impl RunFollower {
         for def in self.described.tracks.values() {
             let TrackKindOwned::Events(kind) = def.kind else { continue };
             let id = track_def_id(def);
-            let number = def.number.0;
+            let number = def.number.get();
             let followed = self.tracks.get(&id);
             // a state track's items are puts, in no chunk: they show as open, read by tick and never stable; a logged
             // item's ordinal is provisional, as the follower knows no window
@@ -374,7 +374,7 @@ impl RunFollower {
             let snap = TrackSnapshot::followed(
                 id,
                 number,
-                self.described.clocks.get(&def.clock.0).map(eventfull_time::Clock::key),
+                self.described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key),
                 sealed,
                 open,
                 followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
@@ -404,12 +404,12 @@ fn take_chunk(
     if e.kind != BlockKind::Events {
         return;
     }
-    let t = tracks.entry(TrackId(e.track_id)).or_insert_with(|| Followed {
-        number: e.track_number,
-        sealed: ChunkList::new(verdicts.track(run, TrackId(e.track_id))),
+    let t = tracks.entry(TrackId(e.track_id.get())).or_insert_with(|| Followed {
+        number: e.number,
+        sealed: ChunkList::new(verdicts.track(run, TrackId(e.track_id.get()))),
         version: 0,
     });
-    if e.first_item < t.sealed.items() && !t.sealed.is_empty() {
+    if e.first_item.get() < t.sealed.items() && !t.sealed.is_empty() {
         return;
     }
     t.sealed.push(
@@ -418,7 +418,7 @@ fn take_chunk(
             offset,
             unit: e.unit,
             len: e.len,
-            first_item: e.first_item,
+            first_item: e.first_item.get(),
             count: e.count,
             first_tick: e.first_tick,
             last_tick: e.last_tick,
@@ -568,7 +568,7 @@ fn written(dir: &RunDir) -> Option<bool> {
         return Some(true);
     }
     let newest = files.last().expect("not empty, checked above");
-    if ww_tape_fs::lock_name(newest).exists() {
+    if crate::layout::lock_name(newest).exists() {
         return Some(true);
     }
     match finish_of(newest) {

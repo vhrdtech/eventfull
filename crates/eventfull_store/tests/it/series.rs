@@ -8,8 +8,7 @@ use eventfull_store::{
 };
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
-use shrink_wrap::prelude::UNib32;
-use ww_tape::{Element, SampleShape, SeriesDefOwned, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Element, GridDefOwned, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 
 use crate::common::{self, Written};
@@ -23,21 +22,29 @@ pub(crate) fn series_track(number: u32, clock: u32, label: &str, shape: SampleSh
     let stats = SeriesStats::all(shape.element);
     TrackDefOwned {
         repeat: ww_tape::TrackRepeat::Stream,
-        kind: TrackKindOwned::Series(SeriesDefOwned {
-            sample: None,
-            shape,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: shrink_wrap::UNib32(shape.channels),
             period,
             scale,
             summaries: Some(SeriesSummarySpec { base_shift: 6, stats, clip: None }),
             media: None,
+            axes: Vec::new(),
         }),
+        items: ww_tape::ItemsOwned::Numbers { element: shape.element, unit: None },
         ..common::track(number, clock, label, "s", eventfull_core::EventsDef::INSTANTS)
     }
 }
 
 /// Millivolts on the host clock at 48 kHz, as fixed-point `i32`, with a gap and a change to microvolts.
 pub fn voltage() -> TrackDefOwned {
-    series_track(10, 1, "adc.v", SampleShape::scalar(Element::I32), period_48k(), Magnitude::pow10(-3))
+    series_track(
+        10,
+        1,
+        "adc.v",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32)),
+        period_48k(),
+        Magnitude::pow10(-3),
+    )
 }
 
 /// Two channels of I/Q pairs of `i16` on the device clock, one sample per 1000 ticks.
@@ -46,7 +53,7 @@ pub fn iq() -> TrackDefOwned {
         11,
         2,
         "radio.iq",
-        SampleShape::new(Element::ComplexI16, 2),
+        SampleShape::new(ww_tape::ElementDesc::of(Element::ComplexI16), 2),
         Ratio64::new(1000, 1).expect("positive"),
         Magnitude::ONE,
     )
@@ -88,8 +95,10 @@ fn write_all_in(root: &Path, options: RunOptions, chain: eventfull_store::Series
     w.chain = chain;
     let written = common::push_events(&mut w, 300, 9);
     let (v, q) = (voltage(), iq());
-    w.add_series_track(&v, Tick(V_START), default_codec(Element::I32)).expect("voltage track");
-    w.add_series_track(&q, Tick(0), default_codec(Element::ComplexI16)).expect("iq track");
+    w.add_series_track(&v, Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("voltage track");
+    w.add_series_track(&q, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
+        .expect("iq track");
     let volts = Volts { parts: [wave_i32(4000, 1), wave_i32(1500, 2), wave_i32(1000, 3)] };
     let iq_values = wave_i16(2 * 2 * 3000, 5);
     // interleaved in batches, as a live producer would
@@ -121,16 +130,20 @@ fn voltage_timeline(v: &ChainReader<eventfull_store::PieceFiles>) {
     assert!(errors.is_empty(), "{errors:?}");
     let first = SeriesGrid::start(0, V_START, Magnitude::pow10(-3));
     let gap = SeriesGrid::start(4000, V_GAP, Magnitude::pow10(-3));
-    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.grid)).collect();
+    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item.get(), s.grid)).collect();
     assert_eq!(stretches, [(0, first), (4000, gap), (5500, gap.rescaled(Magnitude::pow10(-6)))]);
     // 48 kHz on 1 ns: sample 3 is 62500 ns after sample 0
-    assert_eq!(timeline.tick(3), Some(V_START + 62_500));
-    assert_eq!(timeline.tick(4001), Some(V_GAP + 20_833));
-    assert_eq!(timeline.scale(5499), Some(Magnitude::pow10(-3)));
-    assert_eq!(timeline.scale(5500), Some(Magnitude::pow10(-6)));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(3)), Some(V_START + 62_500));
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(4001)), Some(V_GAP + 20_833));
+    assert_eq!(timeline.scale(ww_tape::ItemNum::new(5499)), Some(Magnitude::pow10(-3)));
+    assert_eq!(timeline.scale(ww_tape::ItemNum::new(5500)), Some(Magnitude::pow10(-6)));
     for c in v.chunks(id(&voltage())) {
-        let s = timeline.stretch_of(c.first_item).expect("a stretch");
-        assert_eq!(timeline.stretch_of(c.first_item + c.count - 1), Some(s), "a chunk lies in one stretch");
+        let s = timeline.stretch_of(ww_tape::ItemNum::new(c.first_item)).expect("a stretch");
+        assert_eq!(
+            timeline.stretch_of(ww_tape::ItemNum::new(c.first_item + c.count - 1)),
+            Some(s),
+            "a chunk lies in one stretch"
+        );
     }
 }
 
@@ -235,7 +248,7 @@ fn a_run_with_events_and_two_series_round_trips() {
 fn series_with_events_write_the_same_bytes_twice() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let mut o = small_chunks();
-    o.cut.chunks = 4;
+    o.cut.chunks = exact_units::Count::new(4);
     let (done_a, ..) = write_all(a.path(), o.clone());
     write_all(b.path(), o);
     assert!(done_a.series.values().all(|p| p.len() > 1), "several pieces per series chain");
@@ -251,7 +264,7 @@ fn series_with_events_write_the_same_bytes_twice() {
 fn a_series_chain_cut_at_its_head_keeps_its_grids() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = small_chunks();
-    o.cut.chunks = 3;
+    o.cut.chunks = exact_units::Count::new(3);
     let (done, _, volts, _) = write_all(root.path(), o);
     let pieces = &done.series[&id(&voltage())];
     assert!(pieces.len() > 3);
@@ -268,9 +281,12 @@ fn a_series_chain_cut_at_its_head_keeps_its_grids() {
     assert_eq!(runs[0].values, volts.all()[from..]);
     let (timeline, errors) = r.series_timeline(id(&voltage())).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
-    assert!(timeline.stretch_of(from as u64).is_some(), "the chunk's own grid times the first sample");
+    assert!(
+        timeline.stretch_of(ww_tape::ItemNum::new(from as u64)).is_some(),
+        "the chunk's own grid times the first sample"
+    );
     assert_eq!(
-        timeline.tick(5999),
+        timeline.tick(ww_tape::ItemNum::new(5999)),
         Some(V_GAP + period_48k().apply_rounded(1999, ww_tape::Rounding::Floor).expect("fits"))
     );
 }
@@ -282,18 +298,30 @@ fn the_writer_refuses_series_out_of_rule() {
     let mut w = common::start(root.path(), 4, RunOptions::deterministic());
     let def = voltage();
     let state = TrackDefOwned { repeat: ww_tape::TrackRepeat::STATE, ..def.clone() };
-    assert!(w.add_series_track(&state, Tick(0), default_codec(Element::I32)).is_err());
+    assert!(w.add_series_track(&state, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32))).is_err());
     assert!(matches!(w.add_events_track(&def), Err(StoreError::Refused(Refused::WrongKind { .. }))));
     assert!(w.add_series_track(&def, Tick(0), ww_tape::Codec::ALP).is_err(), "a float codec for integers");
-    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&def, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     assert!(w.push_samples(10, &[1.0f32]).is_err(), "floats on an integer track");
     w.push_samples(10, &[1i32, 2, 3]).expect("samples");
     assert!(w.series_gap(10, Tick(20_000)).is_err(), "a gap that goes back in time");
     // samples 0 to 2 at 48 kHz from 0: the last at 41 666 ns; a period rounded up is 20 834 ns
     assert!(w.series_gap(10, Tick(41_666 + 20_834)).is_err(), "a new grid within a period of the last sample");
     w.series_gap(10, Tick(41_666 + 20_835)).expect("a gap of more than a period");
-    let bad_shape = series_track(12, 1, "x", SampleShape { element: Element::I32, channels: UNib32(0) }, period_48k(), Magnitude::ONE);
-    assert!(w.add_series_track(&bad_shape, Tick(0), default_codec(Element::I32)).is_err(), "no channels");
+    let bad_shape = series_track(
+        12,
+        1,
+        "x",
+        SampleShape { element: ww_tape::ElementDesc::of(Element::I32), channels: 0 },
+        period_48k(),
+        Magnitude::ONE,
+    );
+    assert!(
+        w.add_series_track(&bad_shape, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .is_err(),
+        "no channels"
+    );
 }
 
 /// The kinds of the blocks of a file, in order.
@@ -316,7 +344,8 @@ fn a_gap_writes_no_puts_of_the_series() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 6, RunOptions::deterministic());
     let def = voltage();
-    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&def, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     let gaps: i32 = 200;
     for i in 0..gaps {
         w.push_samples(10, &[i]).expect("a sample");
@@ -339,7 +368,8 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 7, RunOptions::deterministic());
     let def = voltage();
-    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&def, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     w.push_samples(10, &wave_i32(300, 1)).expect("millivolts");
     w.series_restart(10, Tick(V_GAP), Magnitude::pow10(-6)).expect("restart");
     w.push_samples(10, &wave_i32(200, 2)).expect("microvolts");
@@ -349,7 +379,7 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
     let r = ChainReader::open_dir(&done.dir.as_ref().expect("a folder").series(id(&def)), ReadMode::Prefix).expect("open");
     let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
     assert!(errors.is_empty(), "{errors:?}");
-    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+    let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item.get(), s.end_item.get(), s.grid)).collect();
     assert_eq!(
         stretches,
         [
@@ -367,10 +397,17 @@ fn series_chunks_stay_within_a_block() {
     o.chunk_bytes = usize::MAX;
     let mut w = common::start(root.path(), 8, o);
     let channels = 65_535;
-    let def = series_track(10, 1, "wide", SampleShape::new(Element::I64, channels), period_48k(), Magnitude::ONE);
+    let def = series_track(
+        10,
+        1,
+        "wide",
+        SampleShape::new(ww_tape::ElementDesc::of(Element::I64), channels),
+        period_48k(),
+        Magnitude::ONE,
+    );
     let def = TrackDefOwned {
         kind: match def.kind {
-            TrackKindOwned::Series(s) => TrackKindOwned::Series(SeriesDefOwned { summaries: None, ..s }),
+            TrackKindOwned::Series(s) => TrackKindOwned::Series(GridDefOwned { summaries: None, ..s }),
             k => k,
         },
         ..def
@@ -471,15 +508,24 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
     use eventfull_core::ChainRef;
     let root = tempfile::tempdir().expect("scratch");
     let mut o = small_chunks();
-    o.cut.chunks = 2;
+    o.cut.chunks = exact_units::Count::new(2);
     let mut w = common::start(root.path(), 13, o);
     let written = common::push_events(&mut w, 400, 13);
     let v = voltage();
-    w.add_series_track(&v, Tick(V_START), default_codec(Element::I32)).expect("voltage");
+    w.add_series_track(&v, Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("voltage");
     let before = wave_i32(3000, 1);
     w.push_samples(10, &before).expect("samples");
-    let late = series_track(12, 1, "adc.late", SampleShape::scalar(Element::I16), period_48k(), Magnitude::ONE);
-    w.add_series_track(&late, Tick(V_START), default_codec(Element::I16)).expect("late track");
+    let late = series_track(
+        12,
+        1,
+        "adc.late",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16)),
+        period_48k(),
+        Magnitude::ONE,
+    );
+    w.add_series_track(&late, Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I16)))
+        .expect("late track");
     let late_values = wave_i16(3000, 7);
     w.push_samples(12, &late_values).expect("late samples");
     let after = wave_i32(3000, 2);
@@ -522,10 +568,19 @@ fn a_float_series_is_noted_in_every_chain() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 14, small_chunks());
     let fixed = voltage();
-    w.add_series_track(&fixed, Tick(V_START), default_codec(Element::I32)).expect("fixed point");
-    let float = series_track(12, 1, "adc.f", SampleShape::scalar(Element::F32), period_48k(), Magnitude::ONE);
-    assert_eq!(default_codec(Element::F32), ww_tape::Codec::ALP, "floats default to ALP");
-    w.add_series_track(&float, Tick(V_START), default_codec(Element::F32)).expect("float");
+    w.add_series_track(&fixed, Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("fixed point");
+    let float = series_track(
+        12,
+        1,
+        "adc.f",
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::F32)),
+        period_48k(),
+        Magnitude::ONE,
+    );
+    assert_eq!(default_codec(ww_tape::ElementDesc::of(Element::F32)), ww_tape::Codec::ALP, "floats default to ALP");
+    w.add_series_track(&float, Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::F32)))
+        .expect("float");
     let values: Vec<f32> = (0..3000).map(|i| i as f32 * 0.25).collect();
     w.push_samples(12, &values).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
@@ -545,8 +600,11 @@ fn own_chains_past_the_limit_are_refused() {
     let mut o = RunOptions::deterministic();
     o.own_chains_max = 1;
     let mut w = common::start(root.path(), 12, o);
-    w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("the first");
-    let e = w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect_err("past the limit");
+    w.add_series_track(&voltage(), Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("the first");
+    let e = w
+        .add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
+        .expect_err("past the limit");
     assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
     let chains = std::fs::read_dir(w.dir().expect("a folder").path())
         .expect("list")
@@ -555,7 +613,7 @@ fn own_chains_past_the_limit_are_refused() {
     assert_eq!(chains, 2, "no chain folder for the refused track");
     w.push_samples(10, &wave_i32(100, 1)).expect("the first goes on");
     w.chain = eventfull_store::SeriesChain::Shared;
-    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16))
+    w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
         .expect("a series in the shared chain is not limited");
     w.close(CloseAs::Closed).expect("close");
 }
@@ -564,7 +622,7 @@ fn own_chains_past_the_limit_are_refused() {
 fn series_in_the_shared_chain_round_trip_across_cuts() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = small_chunks();
-    o.cut.chunks = 7;
+    o.cut.chunks = exact_units::Count::new(7);
     let (done, written, volts, iq_values) = write_all_in(root.path(), o, eventfull_store::SeriesChain::Shared);
     assert!(done.series.is_empty(), "no chain of their own");
     assert!(done.events.len() > 3, "{} pieces", done.events.len());
@@ -601,7 +659,7 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     for f in &done.events {
         let t = ww_tape::TapeReader::open(ww_tape_fs::FileSource::open(f.path.as_ref().expect("a file")).expect("open")).expect("a piece");
         let entries = t.entries(0).expect("entries");
-        let ours = |kind| entries.iter().any(|e| e.kind == kind && e.track_number == 10);
+        let ours = |kind| entries.iter().any(|e| e.kind == kind && e.number == 10);
         if ours(ww_tape::BlockKind::Series) {
             pieces_with_chunks += 1;
             assert!(ours(ww_tape::BlockKind::Summary), "summaries in {}", f.path.as_ref().expect("a file").display());
@@ -624,9 +682,11 @@ fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     let mut w = common::start(root.path(), 14, RunOptions::deterministic());
     w.chain = eventfull_store::SeriesChain::Auto;
     // 48 kHz of i32: 192 kB/s, below 1 MiB/s
-    w.add_series_track(&voltage(), Tick(V_START), default_codec(Element::I32)).expect("voltage");
+    w.add_series_track(&voltage(), Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("voltage");
     // 1 MHz of two channels of complex i16: 8 MB/s
-    w.add_series_track(&iq(), Tick(0), default_codec(Element::ComplexI16)).expect("iq");
+    w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
+        .expect("iq");
     assert!(!w.series[&10].has_own_chain());
     assert!(w.series[&11].has_own_chain());
     let done = w.close(CloseAs::Closed).expect("close");
@@ -660,7 +720,8 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 7, RunOptions::deterministic());
     let def = voltage();
-    w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&def, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     w.push_samples(10, &wave_i32(100, 1)).expect("samples");
     w.series_gap(10, Tick(1_000_000_000)).expect("gap");
     w.push_samples(10, &wave_i32(100, 2)).expect("samples");
@@ -680,7 +741,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     let (timeline, damage) = r.series_timeline(id(&def)).expect("timeline");
     assert_eq!(damage.iter().map(|d| d.offset).collect::<Vec<_>>(), [second.offset], "the chunk named");
     assert_eq!(timeline.stretches().len(), 1, "the first grid only");
-    assert_eq!(timeline.tick(150), None, "no grid times the lost chunk's samples");
+    assert_eq!(timeline.tick(ww_tape::ItemNum::new(150)), None, "no grid times the lost chunk's samples");
     let read = r.samples::<i32>(id(&def), None).expect("samples");
     assert_eq!(read.stopped.map(|d| d.offset), Some(second.offset), "the read stops at the damaged chunk");
 }
@@ -690,10 +751,11 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
 fn voltage_pieces(root: &Path, start: i64, samples: usize, frames: usize) -> Vec<Vec<u8>> {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = frames * 4;
-    o.cut.chunks = 1;
+    o.cut.chunks = exact_units::Count::new(1);
     std::fs::create_dir_all(root).expect("root");
     let mut w = common::start(root, 21, o);
-    w.add_series_track(&voltage(), Tick(start), default_codec(Element::I32)).expect("track");
+    w.add_series_track(&voltage(), Tick(start), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     w.push_samples(10, &wave_i32(samples, 1)).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
     done.series[&id(&voltage())]
@@ -771,7 +833,8 @@ fn a_gap_before_the_first_sample_moves_its_tick() {
         let mut w = common::start(root.path(), 8, RunOptions::deterministic());
         w.chain = chain;
         let def = voltage();
-        w.add_series_track(&def, Tick(0), default_codec(Element::I32)).expect("track");
+        w.add_series_track(&def, Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .expect("track");
         w.series_gap(10, Tick(5_000_000)).expect("a gap before any sample");
         w.series_gap(10, Tick(7_000_000)).expect("and again");
         w.push_samples(10, &wave_i32(100, 3)).expect("samples");
@@ -785,7 +848,7 @@ fn a_gap_before_the_first_sample_moves_its_tick() {
         let r = ChainReader::open_dir(&path, ReadMode::Prefix).expect("open");
         let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
         assert!(errors.is_empty(), "{chain:?}: {errors:?}");
-        let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item, s.end_item, s.grid)).collect();
+        let stretches: Vec<_> = timeline.stretches().iter().map(|s| (s.first_item.get(), s.end_item.get(), s.grid)).collect();
         assert_eq!(
             stretches,
             [(0, 100, SeriesGrid::start(0, 7_000_000, Magnitude::pow10(-3)))],

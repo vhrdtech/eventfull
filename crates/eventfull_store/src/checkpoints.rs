@@ -386,12 +386,19 @@ pub fn check_span<P: PieceSources + Sync>(
             }
             continue;
         }
-        let r = match tape.range_hash(track.0, ww_tape::OwnerId([0; 32]), want.clone(), folded) {
+        let r = match tape.range_hash(
+            ww_tape::TrackId::new(track.0),
+            ww_tape::OwnerId([0; 32]),
+            ww_tape::ItemNum::new(want.start)..ww_tape::ItemNum::new(want.end),
+            folded,
+        ) {
             Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
             Err(_) => return Ok(SpanCheck::SourceUnfolded(Unfolded::Unreadable)),
             Ok(r) if r.skipped != 0 => return Ok(SpanCheck::SourceUnfolded(Unfolded::Skipped { bytes: r.skipped })),
             Ok(r) if r.headless != 0 => return Ok(SpanCheck::SourceUnfolded(Unfolded::Headless { pieces: r.headless })),
-            Ok(r) if r.items != want => return Ok(SpanCheck::SourceUnfolded(Unfolded::Unreadable)),
+            Ok(r) if r.items.start.get() != want.start || r.items.end.get() != want.end => {
+                return Ok(SpanCheck::SourceUnfolded(Unfolded::Unreadable));
+            }
             Ok(r) => r,
         };
         folded = r.hash;
@@ -432,11 +439,11 @@ fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + '
         let owned = p
             .head
             .as_ref()
-            .is_some_and(|(_, starts)| starts.iter().any(|t| t.track_id == track.0 && t.owner.0 != [0; 32]));
+            .is_some_and(|(_, starts)| starts.iter().any(|t| t.track_id.get() == track.0 && t.owner.0 != [0; 32]));
         if p.close.is_none() || owned {
             return Ok(None);
         }
-        let entries = match tape.track_entries(i, track.0) {
+        let entries = match tape.track_entries(i, ww_tape::TrackId::new(track.0)) {
             Ok(e) => e,
             Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
             Err(_) => return Ok(None),
@@ -446,8 +453,8 @@ fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + '
                 return Ok(None);
             }
             out.push(Stated {
-                first: e.first_item,
-                end: e.first_item.saturating_add(e.count),
+                first: e.first_item.get(),
+                end: e.first_item.get().saturating_add(e.count),
                 unit: e.unit,
             });
         }

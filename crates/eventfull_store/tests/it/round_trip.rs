@@ -37,7 +37,7 @@ fn the_description_reads_back() {
     assert_eq!((map.from(), map.to()), (DEV, HOST));
     assert_eq!(d.tracks.len(), 3);
     for w in &written {
-        assert_eq!(d.tracks.get(&w.def.number.0), Some(&w.def));
+        assert_eq!(d.tracks.get(&w.def.number.get()), Some(&w.def));
     }
     assert!(d.bundles.contains(&eventfull_core::API_HASH.to_vec()));
 }

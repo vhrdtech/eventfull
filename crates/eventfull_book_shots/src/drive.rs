@@ -1,4 +1,4 @@
-//! The drive's hour, recorded by ww_tape_example and opened with eventfull's reader.
+//! The drive's hour, recorded by example_drive and opened with eventfull's reader.
 
 use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
@@ -9,16 +9,16 @@ use eventfull_view::series::{SeriesLaneError, SeriesTrack};
 /// Why the drive's hour could not be made or read.
 #[derive(Debug)]
 pub enum DriveError {
-    /// ww_tape_example could not record the hour.
-    Record(ww_tape_example::Error),
+    /// example_drive could not record the hour.
+    Record(example_drive::Error),
     /// eventfull refused the tapes.
     Read(StoreError),
     /// The series track did not open.
     Series(SeriesLaneError),
     /// The recording lacks a clock or track the shots draw.
     Missing(&'static str),
-    /// ww_tape_example could not record the RF capture.
-    Capture(ww_tape_example::rf::RfError<ww_tape::MemError>),
+    /// example_rf could not record the RF capture.
+    Capture(example_capture::rf::RfError<ww_tape::MemError>),
 }
 
 /// Every recording the shots read.
@@ -59,14 +59,15 @@ impl Hour {
     /// # Errors
     /// The recording failed, or eventfull's reader refused its pieces.
     pub fn record() -> Result<Self, DriveError> {
-        let recording = ww_tape_example::Drive::full().record().map_err(DriveError::Record)?;
+        let recording = example_drive::Drive::full().record().map_err(DriveError::Record)?;
+        let numbers = recording.numbers;
         let reader = ChainReader::from_bytes(recording.pieces, ReadMode::Prefix).map_err(DriveError::Read)?;
         let d = reader.described();
-        let clock = d.clocks.get(&ww_tape_example::BOARD_CLOCK).cloned().ok_or(DriveError::Missing("the board clock"))?;
-        let id = |number: u32, what| d.tracks.get(&number).map(track_def_id).ok_or(DriveError::Missing(what));
-        let mode = id(ww_tape_example::MODE, "mode")?;
-        let can0 = id(ww_tape_example::CAN0, "can0")?;
-        let phase = id(ww_tape_example::PHASE_A, "phase_a")?;
+        let clock = d.clocks.get(&numbers.board_clock.get()).cloned().ok_or(DriveError::Missing("the board clock"))?;
+        let id = |number: ww_tape::TrackNum, what| d.tracks.get(&number.get()).map(track_def_id).ok_or(DriveError::Missing(what));
+        let mode = id(numbers.mode, "mode")?;
+        let can0 = id(numbers.can0, "can0")?;
+        let phase = id(numbers.phase_a, "phase_a")?;
         let phase_a = SeriesTrack::open(&reader, phase).map_err(DriveError::Series)?;
         Ok(Self { reader, clock, mode, can0, phase_a })
     }

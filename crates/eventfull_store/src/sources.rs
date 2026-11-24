@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
-use ww_tape::sink::{MemError, MemTape, MemTapes};
+use ww_tape::sink::{MemError, MemPiece, MemPieces};
 use ww_tape_fs::{FileSource, FsError};
 
 use eventfull_core::RunId;
@@ -139,18 +139,18 @@ impl PieceSources for PieceBytes {
 /// [rescan](PieceSources::rescan) finds them dropped: their bytes are freed then, with the last reader holding them.
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
-    tapes: MemTapes,
+    tapes: MemPieces,
     /// The run and chain the pieces are of
     place: ChainPlace,
     /// The seq of the first piece held: the pieces before it were dropped
     first: u64,
     /// The pieces found from `first` on, in order
-    held: Vec<MemTape>,
+    held: Vec<MemPiece>,
 }
 
 impl MemoryChain {
     /// The pieces of `tapes` there now, of chain `place`.
-    pub(crate) fn new(tapes: MemTapes, place: ChainPlace) -> Self {
+    pub(crate) fn new(tapes: MemPieces, place: ChainPlace) -> Self {
         let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
         let mut chain = Self { tapes, place, first, held: Vec::new() };
         chain.find_on();
@@ -180,7 +180,7 @@ impl MemoryChain {
 
 impl PieceSources for MemoryChain {
     type Error = MemError;
-    type Source = MemTape;
+    type Source = MemPiece;
 
     fn count(&self) -> usize {
         usize::try_from(self.end()).expect("a run in memory holds fewer pieces than an address")
@@ -190,7 +190,7 @@ impl PieceSources for MemoryChain {
         usize::try_from(self.first).expect("a run in memory holds fewer pieces than an address")
     }
 
-    fn open(&self, i: usize) -> Result<Arc<MemTape>, StoreError> {
+    fn open(&self, i: usize) -> Result<Arc<MemPiece>, StoreError> {
         let seq = i as u64;
         match seq.checked_sub(self.first) {
             Some(k) => {
@@ -438,7 +438,7 @@ impl PieceSources for PieceFiles {
         }
         loop {
             let done = dir.join(ww_tape_fs::piece_name(next));
-            let partial = ww_tape_fs::partial_name(&done);
+            let partial = crate::layout::partial_name(&done);
             let path = match (there(&done), there(&partial)) {
                 (true, _) => done,
                 (false, true) => partial,

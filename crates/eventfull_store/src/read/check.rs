@@ -60,8 +60,8 @@ pub(crate) struct Good {
 /// an events chunk's times and payloads, a series chunk's samples column.
 pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry) -> bool {
     let Some(h) = p.head() else { return false };
-    let same = h.track_id == track.0
-        && h.first_item == e.first_item
+    let same = h.track_id.get() == track.0
+        && h.first_item.get() == e.first_item
         && u64::from(h.count) == e.count
         && h.first_tick == e.first_tick
         && h.last_tick == e.last_tick
@@ -135,9 +135,9 @@ mod tests {
     fn series_chunk(kind: ColumnKind) -> ParsedChunk {
         let head = ChunkHead {
             kind: BlockKind::Series,
-            track_id: 7,
-            track_number: 1,
-            first_item: 0,
+            track_id: ww_tape::TrackId::new(7),
+            track_number: ww_tape::TrackNum::MIN,
+            first_item: ww_tape::ItemNum::ZERO,
             count: 4,
             first_tick: 0,
             last_tick: 3,
@@ -145,6 +145,7 @@ mod tests {
             time_mode: 0,
             end_mode: EndMode::Absent,
             grid: Some(SeriesGrid { grid_index: 0, grid_tick: 0, scale: Magnitude::ONE }),
+            tile: ww_tape::TileCoords::NONE,
         };
         let column = [1u8, 0, 2, 0, 3, 0, 4, 0];
         let spec = ColumnSpec { kind, codec: Codec::RAW, param: 0, len: column.len() };

@@ -715,9 +715,9 @@ impl Timeline {
             }
             return;
         };
-        at.clock = at.clock.or_else(|| chain.described().clocks.get(&def.clock.0).map(eventfull_time::Clock::key));
+        at.clock = at.clock.or_else(|| chain.described().clocks.get(&def.clock.get()).map(eventfull_time::Clock::key));
         if matches!(def.kind, TrackKindOwned::Series(_)) {
-            at.series = Some(def.number.0);
+            at.series = Some(def.number.get());
             return;
         }
         // a state track's items are puts, in no chunk: they read as an open part

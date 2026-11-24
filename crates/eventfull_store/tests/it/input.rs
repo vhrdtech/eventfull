@@ -67,7 +67,15 @@ fn source_hash(dir: &eventfull_store::RunDir, track: TrackId, first: u64, end: u
     for p in eventfull_store::layout::piece_files(&dir.events()).expect("pieces") {
         let file = ww_tape_fs::FileSource::open(&p).expect("piece");
         let t = TapeReader::open(&file).expect("tape");
-        hash = t.range_hash(track.0, ww_tape::OwnerId([0; 32]), first..end, hash).expect("hash").hash;
+        hash = t
+            .range_hash(
+                ww_tape::TrackId::new(track.0),
+                ww_tape::OwnerId([0; 32]),
+                ww_tape::ItemNum::new(first)..ww_tape::ItemNum::new(end),
+                hash,
+            )
+            .expect("hash")
+            .hash;
     }
     hash.0
 }
@@ -227,7 +235,7 @@ fn a_read_past_the_final_items_and_references_into_its_source_exclude_each_other
         let mut def = common::track(number, 1, &format!("out{number}"), "a", EventsDef::INSTANTS);
         def.relations = vec![RelationDefOwned {
             name: "source".into(),
-            target: Some(RelationTarget { run: run.record, track: track_id().0 }),
+            target: Some(RelationTarget { run: run.record, track: ww_tape::TrackId::new(track_id().0) }),
             values,
             // values for an index only need one; the range index needs values that never decrease
             monotone: values == RelationValues::IndexOnly,
@@ -436,7 +444,7 @@ fn lineage_chunks_per_piece(dir: &eventfull_store::RunDir) -> Vec<usize> {
                 let Ok(len) = ww_tape::block_len(rest) else { break };
                 let Some(block) = rest.get(..len) else { break };
                 if let Ok(b) = ww_tape::Block::read(block)
-                    && b.chunk().is_some_and(|c| c.head().track_number == LINEAGE_TRACK)
+                    && b.chunk().is_some_and(|c| c.head().track_number.get() == LINEAGE_TRACK)
                 {
                     n += 1;
                 }
@@ -474,7 +482,7 @@ fn read_and_write(root: &Path, o: RunOptions, steps: i64, per_step: i64) -> (Run
 fn every_piece_carries_the_lineage_read_before_its_cut() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = options(16, 0);
-    o.cut.chunks = 2;
+    o.cut.chunks = exact_units::Count::new(2);
     o.lineage = Some(by_chunks(CHECKPOINT_CHUNKS_MAX, &Arc::default()));
     let (mut w, src) = read_and_write(root.path(), o, 10, 8);
     let done = w.close(CloseAs::Closed).expect("close");
@@ -499,7 +507,7 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = options(16, 0);
-    o.cut.chunks = 0;
+    o.cut.chunks = exact_units::Count::new(0);
     o.lineage = Some(by_chunks(1, &clock));
     let (w, mut src) = read_and_write(root.path(), o.clone(), 12, 400);
     let dir = w.dir().expect("a folder").clone();
@@ -565,7 +573,7 @@ fn a_run_with_inputs_writes_the_same_bytes_again() {
     for _ in 0..2 {
         let root = tempfile::tempdir().expect("scratch");
         let mut o = options(16, 0);
-        o.cut.chunks = 3;
+        o.cut.chunks = exact_units::Count::new(3);
         let (mut w, mut src) = read_and_write(root.path(), o, 6, 8);
         let done = w.close(CloseAs::Closed).expect("close");
         assert_ne!(checkpoints(done.dir.as_ref().expect("a folder")), [] as [(i64, eventfull_core::InputCheckpoint); 0]);

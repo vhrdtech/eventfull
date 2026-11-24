@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use eventfull_core::LiveLogMark;
 use shrink_wrap::prelude::*;
-use ww_tape::{BlockKind, BlockWriter, ClockTime, EventRecord, EventsDef};
+use ww_tape::{BlockKind, BlockWriter, ClockNum, ClockTime, EventRecord, EventsDef, TrackNum};
 
 use crate::error::{CodecError, Refused, StoreError, push_error};
 use crate::live::OpenChunk;
@@ -252,14 +252,14 @@ impl LogWriter {
         let mut rest: &[Pending] = &self.pending;
         while !rest.is_empty() {
             // the clocks of the records that go in this block, in first use
-            let mut clocks: Vec<u32> = Vec::new();
+            let mut clocks: Vec<ClockNum> = Vec::new();
             let mut n = 0;
             for p in rest {
-                if !clocks.contains(&p.clock) {
+                if !clocks.contains(&ClockNum::new(p.clock)) {
                     if clocks.len() == LOG_BLOCK_CLOCKS_MAX {
                         break;
                     }
-                    clocks.push(p.clock);
+                    clocks.push(ClockNum::new(p.clock));
                 }
                 n += 1;
             }
@@ -268,7 +268,7 @@ impl LogWriter {
             let mut b = BlockWriter::new(&mut buf, BlockKind::Records, writer.next_id(), &clocks)?;
             let mut taken = 0;
             for p in rest.get(..n).expect("n counts records of rest") {
-                match b.push(p.track, ClockTime::new(p.clock, p.at), &[&p.item]) {
+                match b.push(TrackNum::new(p.track), ClockTime::new(ClockNum::new(p.clock), p.at), &[&p.item]) {
                     Ok(()) => taken += 1,
                     Err(ww_tape::PushError::Full) => break,
                     Err(e) => return Err(push_error(e)),

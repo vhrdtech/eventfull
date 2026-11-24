@@ -90,7 +90,7 @@ fn a_snapshot_says_damage_from_the_read_that_finds_it() {
     let t = &snap.tracks[&track_id()];
     let c = t.sealed.iter().nth(3).expect("chunk 3").clone();
     let done = c.piece.path().expect("a file");
-    let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
+    let path = if done.exists() { done } else { crate::common::partial_name(&done) };
     let mut bytes = std::fs::read(&path).expect("read piece");
     bytes[(c.offset + u64::from(c.len) - 8) as usize] ^= 0x20;
     std::fs::write(&path, bytes).expect("write");
@@ -135,7 +135,7 @@ pub(crate) mod agreement {
     /// The piece file holding chunk `c` and its bytes before a byte `at_end` from the chunk's end was flipped.
     pub(crate) fn hurt_file(c: &eventfull_store::ChunkLoc, at_end: u64) -> (std::path::PathBuf, Vec<u8>) {
         let done = c.piece.path().expect("a file");
-        let path = if done.exists() { done } else { ww_tape_fs::partial_name(&done) };
+        let path = if done.exists() { done } else { crate::common::partial_name(&done) };
         let whole = std::fs::read(&path).expect("read piece");
         let mut bad = whole.clone();
         bad[(c.offset + u64::from(c.len) - at_end) as usize] ^= 0x20;

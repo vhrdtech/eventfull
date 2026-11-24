@@ -23,7 +23,7 @@ fn volts() -> ww_tape::TrackDefOwned {
         10,
         1,
         "adc.v",
-        SampleShape::scalar(Element::I32),
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::I32)),
         Ratio64::new(1000, 1).expect("positive"),
         Magnitude::ONE,
     )
@@ -36,7 +36,8 @@ fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
-    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     for part in wave_i32(SAMPLES, 1).chunks(700) {
         w.push_samples(10, part).expect("samples");
     }
@@ -684,7 +685,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
         10,
         1,
         "adc.xyz",
-        SampleShape::new(Element::I32, 3),
+        SampleShape::new(ww_tape::ElementDesc::of(Element::I32), 3),
         Ratio64::new(1000, 1).expect("positive"),
         Magnitude::ONE,
     );
@@ -692,7 +693,8 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     o.chunk_bytes = 2048;
     let mut w = common::start(root.path(), 28, o);
     w.chain = eventfull_store::SeriesChain::Own;
-    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     let values = wave_i32(3 * 2000, 3);
     for part in values.chunks(3 * 300) {
         w.push_samples(10, part).expect("samples");
@@ -1039,7 +1041,8 @@ fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) ->
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
-    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     let wave = wave_i32(SAMPLES, 1);
     let at = rescale_at.unwrap_or(SAMPLES);
     for part in wave[..at].chunks(700) {
@@ -1325,7 +1328,8 @@ fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> R
 fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o: RunOptions) -> RunClosed {
     let mut w = common::start(root, seed, o);
     w.chain = eventfull_store::SeriesChain::Own;
-    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(Element::I32)).expect("track");
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
     let wave = wave_i32(LONG, 1);
     let at = rescale_at.unwrap_or(LONG);
     for part in wave[..at].chunks(4096) {
@@ -1485,11 +1489,12 @@ fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
         12,
         1,
         "adc.f",
-        SampleShape::scalar(Element::F32),
+        SampleShape::scalar(ww_tape::ElementDesc::of(Element::F32)),
         Ratio64::new(1000, 1).expect("positive"),
         Magnitude::ONE,
     );
-    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(Element::F32)).expect("track");
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::F32)))
+        .expect("track");
     let mut values: Vec<f32> = (0..8192).map(|i| i as f32 * 0.25).collect();
     let (up, down, nan) = (1000, 3000, 5000);
     values[up] = f32::INFINITY;

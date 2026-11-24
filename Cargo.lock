@@ -99,15 +99,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "ar_archive_writer"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eb93bbb63b9c227414f6eb3a0adfddca591a8ce1e9b60661bb08969b87e340b"
-dependencies = [
- "object",
-]
-
-[[package]]
 name = "arboard"
 version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -850,7 +841,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -921,9 +912,11 @@ dependencies = [
  "eventfull_time",
  "eventfull_timeline",
  "eventfull_view",
+ "example_capture",
+ "example_drive",
+ "example_rf",
  "image",
  "ww_tape",
- "ww_tape_example",
 ]
 
 [[package]]
@@ -1017,13 +1010,15 @@ dependencies = [
  "eventfull_testfork",
  "eventfull_time",
  "exact_units",
+ "example_capture",
+ "example_drive",
+ "example_rf",
  "proptest",
  "sha2",
  "shrink_wrap",
  "tempfile",
  "ww_tape",
  "ww_tape_codecs",
- "ww_tape_example",
  "ww_tape_fs",
  "ww_tape_summary",
  "ww_version",
@@ -1073,12 +1068,13 @@ dependencies = [
  "eventfull_store",
  "eventfull_time",
  "exact_units",
+ "example_capture",
+ "example_rf",
  "shrink_wrap",
  "wire_weaver_core",
  "wire_weaver_evolution",
  "ww_self",
  "ww_tape",
- "ww_tape_example",
  "ww_version",
 ]
 
@@ -1090,6 +1086,47 @@ dependencies = [
  "libm",
  "serde",
  "shrink_wrap",
+]
+
+[[package]]
+name = "example_capture"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
+dependencies = [
+ "libm",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_tape_mux",
+ "ww_tape_summary",
+]
+
+[[package]]
+name = "example_drive"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
+dependencies = [
+ "exact_units",
+ "example_capture",
+ "libm",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_tape_mux",
+ "ww_tape_summary",
+]
+
+[[package]]
+name = "example_rf"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
+dependencies = [
+ "exact_units",
+ "example_capture",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_tape_mux",
 ]
 
 [[package]]
@@ -2170,15 +2207,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.37.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2260,59 +2288,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pest"
-version = "2.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8db75153506001cb36ed924f08cadc862eb3f8c4d0d534139f29074769d7660"
-dependencies = [
- "memchr",
- "pest_stack_guard",
- "ucd-trie",
-]
-
-[[package]]
-name = "pest_derive"
-version = "2.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20aa17e11fb35664b67d5214a0afac57a360d231b6ec53d6eba0700b27d933b4"
-dependencies = [
- "pest",
- "pest_generator",
-]
-
-[[package]]
-name = "pest_generator"
-version = "2.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626ec5afccf44ccbfeb2b232316510bb55b4bf34d891afcb0fb07d2b17d7fe9d"
-dependencies = [
- "pest",
- "pest_meta",
- "proc-macro2",
- "quote",
- "syn 3.0.6",
-]
-
-[[package]]
-name = "pest_meta"
-version = "2.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3f45b6caa65c1b08186832745159c2529994146340a7bf44168095469720f5d"
-dependencies = [
- "pest",
-]
-
-[[package]]
-name = "pest_stack_guard"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ac6154fd4418b8f0b82532c59c26f303f9ca59a64c883e8ce3971fd82733439"
-dependencies = [
- "psm",
- "stacker",
-]
 
 [[package]]
 name = "pin-project"
@@ -2461,16 +2436,6 @@ dependencies = [
  "rand_xorshift",
  "regex-syntax",
  "unarray",
-]
-
-[[package]]
-name = "psm"
-version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "645dbe486e346d9b5de3ef16ede18c26e6c70ad97418f4874b8b1889d6e761ea"
-dependencies = [
- "ar_archive_writer",
- "cc",
 ]
 
 [[package]]
@@ -2733,7 +2698,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2851,7 +2816,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#03e8fdfcb26a70765784c60923c8402c96040161"
+source = "git+https://github.com/romixlab/shrink_wrap#0ee1aaae75fb288b288cfd8e5a3a455532f1e7f8"
 dependencies = [
  "either",
  "pastey",
@@ -2862,7 +2827,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#03e8fdfcb26a70765784c60923c8402c96040161"
+source = "git+https://github.com/romixlab/shrink_wrap#0ee1aaae75fb288b288cfd8e5a3a455532f1e7f8"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3014,19 +2979,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
-name = "stacker"
-version = "0.1.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
-dependencies = [
- "cc",
- "cfg-if",
- "libc",
- "psm",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3072,10 +3024,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3241,12 +3193,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "ucd-trie"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2896d95c02a80c6d6a5d6e953d479f5ddf2dfdb6a244441010e373ac0fb88971"
 
 [[package]]
 name = "unarray"
@@ -3762,7 +3708,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4019,16 +3965,14 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_core"
-version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#d58cb646fafb5974974ea6042b42255727cd4ad9"
+version = "0.6.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#b274db32a308fee68c387fd52c6d64cf92dec2bd"
 dependencies = [
  "anyhow",
  "cargo_toml",
  "convert_case",
  "exact_units",
  "hex",
- "pest",
- "pest_derive",
  "proc-macro2",
  "quote",
  "regex",
@@ -4045,8 +3989,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_evolution"
-version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#d58cb646fafb5974974ea6042b42255727cd4ad9"
+version = "0.6.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#b274db32a308fee68c387fd52c6d64cf92dec2bd"
 dependencies = [
  "exact_units",
  "ron",
@@ -4068,7 +4012,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 [[package]]
 name = "ww_error"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_base#10f79f28b05b759dcadf5f30efe3dd808c7edf71"
+source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
 dependencies = [
  "shrink_wrap",
  "ww_si",
@@ -4077,7 +4021,7 @@ dependencies = [
 [[package]]
 name = "ww_global"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#10f79f28b05b759dcadf5f30efe3dd808c7edf71"
+source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
 dependencies = [
  "convert_case",
  "serde_json",
@@ -4087,7 +4031,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#d58cb646fafb5974974ea6042b42255727cd4ad9"
+source = "git+https://github.com/vhrdtech/wire_weaver#b274db32a308fee68c387fd52c6d64cf92dec2bd"
 dependencies = [
  "lz4_flex",
 ]
@@ -4095,7 +4039,7 @@ dependencies = [
 [[package]]
 name = "ww_numeric"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/ww_base#10f79f28b05b759dcadf5f30efe3dd808c7edf71"
+source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
 dependencies = [
  "serde",
  "shrink_wrap",
@@ -4104,7 +4048,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#d58cb646fafb5974974ea6042b42255727cd4ad9"
+source = "git+https://github.com/vhrdtech/wire_weaver#b274db32a308fee68c387fd52c6d64cf92dec2bd"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -4120,7 +4064,7 @@ dependencies = [
 [[package]]
 name = "ww_si"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/ww_base#10f79f28b05b759dcadf5f30efe3dd808c7edf71"
+source = "git+https://github.com/vhrdtech/ww_base#ce6476e90b55cd4bd35a43b7923dcb7d4ed2fb49"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4129,8 +4073,8 @@ dependencies = [
 
 [[package]]
 name = "ww_snapshots"
-version = "0.5.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#d58cb646fafb5974974ea6042b42255727cd4ad9"
+version = "0.6.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#b274db32a308fee68c387fd52c6d64cf92dec2bd"
 dependencies = [
  "anyhow",
  "elsa",
@@ -4146,8 +4090,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#738bf3d09e8972557f19fe62771accdab4d5f696"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
 dependencies = [
  "blake3",
  "exact_units",
@@ -4159,40 +4103,40 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#738bf3d09e8972557f19fe62771accdab4d5f696"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
 dependencies = [
  "crc",
  "lz4_flex",
 ]
 
 [[package]]
-name = "ww_tape_example"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#738bf3d09e8972557f19fe62771accdab4d5f696"
+name = "ww_tape_fs"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
 dependencies = [
- "exact_units",
- "libm",
+ "libc",
+ "rustix 1.1.6",
  "shrink_wrap",
  "ww_tape",
- "ww_tape_fs",
+ "ww_tape_mux",
+]
+
+[[package]]
+name = "ww_tape_mux"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
+dependencies = [
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
  "ww_tape_summary",
 ]
 
 [[package]]
-name = "ww_tape_fs"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#738bf3d09e8972557f19fe62771accdab4d5f696"
-dependencies = [
- "blake3",
- "rustix 1.1.6",
- "ww_tape",
-]
-
-[[package]]
 name = "ww_tape_summary"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_tape#738bf3d09e8972557f19fe62771accdab4d5f696"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/ww_tape#93d3c79752194fb10a99c7e92736e4ef515001a2"
 dependencies = [
  "exact_units",
  "ww_tape",

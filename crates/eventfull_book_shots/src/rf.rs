@@ -1,11 +1,11 @@
-//! The RF capture of ww_tape_example, recorded at 1/100 of its rate and opened with eventfull's reader.
+//! The RF capture of ww_tape's example_rf, recorded at 1/100 of its rate and opened with eventfull's reader.
 
 use eventfull_core::TrackId;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChainReader, PieceBytes, ReadMode};
 use eventfull_time::Clock;
 use eventfull_view::series::SeriesTrack;
-use ww_tape_example::rf::{IQ, RF_CLOCK, Rf};
+use example_capture::rf::Rf;
 
 use crate::drive::DriveError;
 
@@ -31,11 +31,21 @@ impl Capture {
     /// The recording failed, or eventfull's reader refused its piece.
     pub fn record() -> Result<Self, DriveError> {
         let rf = Rf::scaled(RATE_DIVISOR).ok_or(DriveError::Missing("a scaled capture"))?;
-        let captured = rf.record().map_err(DriveError::Capture)?;
+        let captured = example_rf::record(&rf).map_err(DriveError::Capture)?;
         let reader = ChainReader::from_bytes(vec![captured.bytes], ReadMode::Prefix).map_err(DriveError::Read)?;
         let d = reader.described();
-        let clock = d.clocks.get(&RF_CLOCK).cloned().ok_or(DriveError::Missing("the RF clock"))?;
-        let id = d.tracks.get(&IQ).map(track_def_id).ok_or(DriveError::Missing("iq"))?;
+        let clock = d
+            .clocks
+            .values()
+            .find(|c| c.key().0 == example_capture::rf::clock().key.get())
+            .cloned()
+            .ok_or(DriveError::Missing("the RF clock"))?;
+        let id = d
+            .tracks
+            .values()
+            .find(|t| t.key == example_capture::rf::iq_key())
+            .map(track_def_id)
+            .ok_or(DriveError::Missing("iq"))?;
         let iq = SeriesTrack::open(&reader, id).map_err(DriveError::Series)?;
         Ok(Self { reader, clock, iq, id })
     }

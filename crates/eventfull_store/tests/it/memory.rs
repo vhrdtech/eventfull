@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::sink::MemTape;
+use ww_tape::sink::MemPiece;
 use ww_tape::{ByteSource, Element, SyncPolicy};
 
 use crate::common::{self, W};
@@ -44,7 +44,8 @@ fn memory_run_with(bytes_max: u64, options: impl FnOnce(&mut RunOptions)) -> W {
     w.chain = SeriesChain::Auto;
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     for n in 0..4 {
-        w.add_series_track(&ms_series(n), Tick(0), default_codec(Element::I32)).expect("series");
+        w.add_series_track(&ms_series(n), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+            .expect("series");
     }
     w.add_events_track(&events_track()).expect("events");
     w
@@ -326,7 +327,7 @@ fn a_memory_run_refuses_late_items_and_chains_of_their_own() {
     let mut w = memory_run();
     w.chain = SeriesChain::Own;
     assert!(matches!(
-        w.add_series_track(&ms_series(9), Tick(0), default_codec(Element::I32)),
+        w.add_series_track(&ms_series(9), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32))),
         Err(StoreError::Refused(Refused::OwnChainsMax { max: 0 }))
     ));
     let mut o = RunOptions::deterministic();
@@ -383,7 +384,7 @@ fn the_live_lists_drop_the_chunks_of_dropped_pieces() {
 
 /// A piece in memory whose reads are counted.
 struct CountedTape {
-    tape: Arc<MemTape>,
+    tape: Arc<MemPiece>,
     bytes: Arc<AtomicU64>,
 }
 
@@ -615,7 +616,7 @@ fn the_chunk_cache_lets_go_of_dropped_pieces() {
 
 /// A piece in memory whose read number `fail_at` of all fails, once.
 struct FailingTape {
-    tape: Arc<MemTape>,
+    tape: Arc<MemPiece>,
     reads: Arc<AtomicU64>,
     fail_at: Arc<AtomicU64>,
 }
@@ -675,7 +676,7 @@ impl PieceSources for Failing {
 /// failing one moves through them.
 #[test]
 fn a_refresh_that_meets_a_read_error_leaves_its_reader_whole() {
-    let run = || memory_run_with(BOUND, |o| o.cut.chunks = 4);
+    let run = || memory_run_with(BOUND, |o| o.cut.chunks = exact_units::Count::new(4));
     let (mut w, mut twin) = (run(), run());
     second(&mut w, 0);
     second(&mut twin, 0);

@@ -36,15 +36,17 @@ pub fn clock(key: ClockKey, label: &str) -> Clock {
 
 pub fn track(number: u32, clock: u32, label: &str, input: &str, kind: EventsDef) -> TrackDefOwned {
     TrackDefOwned {
-        number: UNib32(number),
+        number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(label)]),
-        clock: UNib32(clock),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: vec![DimensionOwned { name: "input".into(), value: input.into() }],
-        api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
-        bundle: vec![],
-        path: vec![UNib32(number)],
-        keys: vec![],
-        item: None,
+        items: ww_tape::ItemsOwned::WireWeaver {
+            api: FullVersionOwned::new("test_api".into(), VersionOwned::new(1, 0, 0)),
+            bundle: vec![],
+            path: vec![UNib32(number)],
+            keys: vec![],
+            item: None,
+        },
         label: label.into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: ww_tape::TrackKindOwned::Events(kind),
@@ -114,7 +116,7 @@ pub fn push_events<R: Closes>(w: &mut W<R>, n: usize, seed: u64) -> Vec<Written>
     for i in 0..n {
         for (def, items) in &tracks {
             let it = &items[i];
-            w.push(def.number.0, Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
+            w.push(def.number.get(), Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
         }
     }
     tracks.into_iter().map(|(def, items)| Written { def, items }).collect()
@@ -204,13 +206,13 @@ impl<R: Closes> W<R> {
 
     pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<(), eventfull_store::StoreError> {
         let h = self.w.get_mut().add_events_track(def)?;
-        self.events.insert(def.number.0, h);
+        self.events.insert(def.number.get(), h);
         Ok(())
     }
 
     pub fn add_series_track(&mut self, def: &TrackDefOwned, first: Tick, codec: ww_tape::Codec) -> Result<(), eventfull_store::StoreError> {
         let h = self.w.get_mut().add_series_track(def, first, Some(codec), self.chain)?;
-        self.series.insert(def.number.0, h);
+        self.series.insert(def.number.get(), h);
         Ok(())
     }
 
@@ -310,4 +312,18 @@ pub fn reseal(block: &mut [u8]) {
     let n = block.len();
     let crc = crc32c(&block[..n - 4]);
     block[n - 4..].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// The name a piece is written under until it is finished: `NAME.partial`.
+pub fn partial_name(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".partial");
+    std::path::PathBuf::from(name)
+}
+
+/// The name of the lock file a piece's writer holds beside it: `NAME.lock`.
+pub fn lock_name(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    std::path::PathBuf::from(name)
 }
