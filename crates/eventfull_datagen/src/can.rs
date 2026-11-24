@@ -138,3 +138,32 @@ pub fn traffic(seed: u64) -> Vec<Frame> {
     }
     v
 }
+
+/// Frame v02's run of `seed`: [traffic], with two frames on one tick 3 ms before its CRC error and a 64-byte CAN FD
+/// frame 1.5 ms after it, frames within 0.8 ms of either taken out.
+pub fn packets(seed: u64) -> Vec<Frame> {
+    let mut v = traffic(seed);
+    let crc = v.iter().find(|f| matches!(f.fault, Fault::Crc { .. })).map_or(0, |f| f.start);
+    let (pair, fd) = (crc - ticks(0.003), crc + ticks(0.0015));
+    let clear = ticks(0.0008);
+    v.retain(|f| (f.start - pair).abs() > clear && (f.start - fd).abs() > clear);
+    for id in [0x0C4, 0x2A0] {
+        v.push(Frame {
+            start: pair,
+            end: pair + ticks(FRAME_S),
+            id,
+            data: vec![0x10, 0x27, 0x05, 0x00],
+            fault: Fault::None,
+        });
+    }
+    let data = (0u8..64).map(|k| k.wrapping_mul(37).wrapping_add(11)).collect();
+    v.push(Frame {
+        start: fd,
+        end: fd + ticks(0.000_12),
+        id: 0x301,
+        data,
+        fault: Fault::None,
+    });
+    v.sort_by_key(|f| f.start);
+    v
+}

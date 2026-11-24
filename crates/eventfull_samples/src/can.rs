@@ -105,6 +105,15 @@ pub fn frame2_run(seed: u64) -> Result<EventsRun, SampleError> {
     crate::events_cached(&key, ns_clock()?, "can0.frames", || Ok(traffic(seed).iter().map(item).collect::<Vec<_>>()))
 }
 
+/// Frame v02's run of `seed` (`eventfull_datagen::can::packets`): frame 2's with two frames on one tick and a 64-byte
+/// CAN FD frame by its CRC error.
+pub fn packets_run(seed: u64) -> Result<EventsRun, SampleError> {
+    let key = crate::cache::Key::new("can.packets").u64(seed);
+    crate::events_cached(&key, ns_clock()?, "can0.frames", || {
+        Ok(eventfull_datagen::can::packets(seed).iter().map(item).collect::<Vec<_>>())
+    })
+}
+
 /// The labels of a frame from its payload: `0x123 [8] 11 22 ..`, `0x123 [8]`, `123`; an error frame names its
 /// error. A payload too short for a frame is named "?".
 pub fn name(payload: &[u8]) -> Named {
