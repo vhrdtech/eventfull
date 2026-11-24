@@ -253,6 +253,31 @@ fn items_change_bodies_never_lanes() {
     live.close().expect("close");
 }
 
+/// How far along `track`'s series lane draws: its last column or trace point.
+fn series_reach(t: &Timeline, track: TrackId) -> Option<f64> {
+    let Some(Body::Series(l)) = t.body(track) else { return None };
+    l.columns.iter().map(|c| c.along).chain(l.points.iter().map(|p| p.along)).reduce(f64::max)
+}
+
+/// A series of a run being written is read from its files and followed as they grow (TL-92).
+#[test]
+fn a_series_being_written_grows_in_its_lane() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut live = h.state().sample.live_series("motor.live").expect("live run");
+    let track = live.track;
+    live.push(5_000).expect("push");
+    until(&mut h, "the first half second", |s| {
+        s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some()
+    });
+    let first = h.state().timeline.as_ref().and_then(|t| series_reach(t, track)).expect("drawn");
+    live.push(5_000).expect("push");
+    until(&mut h, "the second half second", |s| {
+        s.timeline.as_ref().and_then(|t| series_reach(t, track)).is_some_and(|r| r > first + 100.0)
+    });
+    live.close().expect("close");
+}
+
 #[test]
 fn a_warm_pan_allocates_nothing_on_the_worker() {
     let mut h = harness(4);

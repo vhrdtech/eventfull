@@ -967,8 +967,10 @@ the storage.
   provider veils the lane outside it in the background colour, and its other labels fade (`surface::dimmed`). A lane
   group on a clock without a map to the view's (TL-23) is laid out on its own axis: the view's span and its offset
   from the run's start (`Frame::run`), counted from the group's first item, kept once found (`worker.rs`,
-  `own_axes`). Its comb row draws that clock's own time (`ruler::own_comb`), its head names the clock. Open: series of
-  runs being written, the first frame's bin build under a budget (TL-94).
+  `own_axes`). Its comb row draws that clock's own time (`ruler::own_comb`), its head names the clock. A series of a run
+  being written is read from the run's files as far as they hold it, and followed in place at each change
+  (`reads.rs`, `followed_track`, CORE-113): a track whose chain changed takes its new samples, one whose chain was
+  read again whole is opened again. Open: the first frame's bin build under a budget (TL-94).
 - ✅ **TL-95 gpu-lane-bodies**: lane bodies are drawn on the GPU only, through wgpu (P2555#23nov-2029): `eventfull_gpu::GpuLanes`, the
   `SurfaceProvider` on vhrd_egui's `ve_gpu::Batch`. An event lane's glyphs are rects, segments, diamonds, hatches and a gradient for a dropped
   stretch's open end (`eventfull_gpu/src/events.rs`); a series lane's envelopes are range columns mapped to points on the CPU, so a log axis

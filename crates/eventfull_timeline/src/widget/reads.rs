@@ -26,7 +26,7 @@ pub enum LaneError {
     Series(SeriesLaneError),
     /// The track's run names no clock with the track's key.
     NoClock,
-    /// The run holds no such track, or a series track of a run being written, which is read once its files hold it.
+    /// The run holds no such track, or a series track of a run being written whose files hold none of it yet.
     NotReadable,
     /// The track's run could not be opened when its tracks were last listed.
     RunFailed,
@@ -121,6 +121,10 @@ pub(crate) struct Readers<'r> {
     live: BTreeMap<TrackId, EventReads<'static>>,
     /// Series tracks of closed runs.
     series: BTreeMap<TrackId, SeriesTrack>,
+    /// Runs being written whose series tracks are read from their files, followed in place after each change.
+    followed: BTreeMap<RunId, HeldRun>,
+    /// Series tracks of those runs.
+    followed_series: BTreeMap<TrackId, SeriesTrack>,
     /// Each events track's decoder, chosen from `decoders`.
     decoders: BTreeMap<TrackId, TrackDecoder>,
     /// The decoders they were chosen from.
@@ -137,16 +141,40 @@ impl<'r> Readers<'r> {
             closed: BTreeMap::new(),
             live: BTreeMap::new(),
             series: BTreeMap::new(),
+            followed: BTreeMap::new(),
+            followed_series: BTreeMap::new(),
             decoders: BTreeMap::new(),
             chosen_from: None,
             snapshot: None,
         }
     }
 
-    /// Lets go of what new items made stale: the runs being written.
+    /// Lets go of what new items made stale: the runs being written. Their series chains read on from where they
+    /// were: a track whose chain changed takes its new samples; one whose chain was read again whole, or would not
+    /// read on, is opened again on next use.
     pub(crate) fn changed(&mut self) {
         self.snapshot = None;
         self.live.clear();
+        let mut gone = Vec::new();
+        for (run, held) in &mut self.followed {
+            for (track, chain) in &mut held.series {
+                let fresh = match chain.refresh() {
+                    Ok(r) if r.reopened || r.described => false,
+                    Ok(r) if !r.tracks.contains(track) => true,
+                    Ok(_) => self.followed_series.get_mut(track).is_none_or(|t| t.refresh(chain).is_ok()),
+                    Err(_) => {
+                        gone.push(*run);
+                        false
+                    }
+                };
+                if !fresh {
+                    self.followed_series.remove(track);
+                }
+            }
+        }
+        for run in gone {
+            self.followed.remove(&run);
+        }
     }
 
     /// The definitions of `run`.
@@ -206,13 +234,34 @@ impl<'r> Readers<'r> {
     }
 
     /// The data of `facts`' series track per scale, from its top summaries.
-    pub(crate) fn series_extents(&mut self, facts: &TrackFacts) -> Result<&Extents, LaneError> {
+    pub(crate) fn series_extents(&mut self, store: &Store, facts: &TrackFacts) -> Result<&Extents, LaneError> {
+        if facts.live {
+            return Ok(self.followed_track(store, facts)?.1.extents());
+        }
         Ok(self.series_track(facts)?.1.extents())
     }
 
     /// The tick of the first sample of `facts`' series track; none when it does not open or holds none.
-    pub(crate) fn series_first(&mut self, facts: &TrackFacts) -> Option<i64> {
+    pub(crate) fn series_first(&mut self, store: &Store, facts: &TrackFacts) -> Option<i64> {
+        if facts.live {
+            return self.followed_track(store, facts).ok()?.1.tick_of(0);
+        }
         self.series_track(facts).ok()?.1.tick_of(0)
+    }
+
+    /// `facts`' series track of a run being written, read from its files: the run opened on first use and kept,
+    /// followed in place by [Self::changed].
+    fn followed_track(&mut self, store: &Store, facts: &TrackFacts) -> Result<(&ChainReader<PieceFiles>, &mut SeriesTrack), LaneError> {
+        let held = match self.followed.entry(facts.run) {
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(v) => v.insert(store.read_run(facts.run)?),
+        };
+        let chain = held.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        let track = match self.followed_series.entry(facts.id) {
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(v) => v.insert(SeriesTrack::open(chain, facts.id)?),
+        };
+        Ok((chain, track))
     }
 
     /// `facts`' series track, opened on first use and kept, with its chain.
@@ -230,8 +279,18 @@ impl<'r> Readers<'r> {
     }
 
     /// Lays out `facts`' series track into `lane`.
-    pub(crate) fn series(&mut self, facts: &TrackFacts, input: &SeriesLaneInput<'_>, lane: &mut SeriesLane) -> Result<(), LaneError> {
-        let (chain, track) = self.series_track(facts)?;
+    pub(crate) fn series(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        input: &SeriesLaneInput<'_>,
+        lane: &mut SeriesLane,
+    ) -> Result<(), LaneError> {
+        let (chain, track) = if facts.live {
+            self.followed_track(store, facts)?
+        } else {
+            self.series_track(facts)?
+        };
         eventfull_view::series::layout_into(chain, track, input, lane)?;
         Ok(())
     }

@@ -48,6 +48,42 @@ pub struct SampleStore {
     _dir: tempfile::TempDir,
 }
 
+/// A run being written, its one series track growing: i16 samples at 10 kHz from tick 0.
+pub struct LiveSeries {
+    series: eventfull_store::SeriesWriter,
+    writer: StoreWriter,
+    /// Its series track.
+    pub track: TrackId,
+    written: usize,
+}
+
+impl LiveSeries {
+    /// Pushes `n` more samples of the phase's triangle and seals them, so they are in the run's files.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push(&mut self, n: usize) -> Result<(), SampleError> {
+        let samples: Vec<i16> = (self.written..self.written + n).map(triangle).collect();
+        self.series.push_samples(&samples)?;
+        self.series.seal()?;
+        self.written += n;
+        Ok(())
+    }
+
+    /// Closes the run.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn close(self) -> Result<(), SampleError> {
+        let Self { series, mut writer, .. } = self;
+        drop(series);
+        writer.close(CloseAs::Closed)?;
+        Ok(())
+    }
+}
+
 /// What a sample store holds besides its three tracks.
 #[derive(Debug, Clone, Copy, Default)]
 struct Extras {
@@ -195,6 +231,25 @@ impl SampleStore {
         let d = def(label, number);
         let events = writer.add_events_track(&d)?;
         Ok(LiveSample { events, writer, track: track_def_id(&d), next: 0 })
+    }
+}
+
+impl SampleStore {
+    /// Starts a run of one series track `label`, i16 at 10 kHz in a chain of its own, and pushes nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn live_series(&self, label: &str) -> Result<LiveSeries, SampleError> {
+        let clock = ns_clock()?;
+        let mut r = record();
+        r.producer.git_sha = label.to_owned();
+        let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = writer.add_clock(&clock)?;
+        let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+        let series = writer.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        Ok(LiveSeries { series, writer, track: track_def_id(&d), written: 0 })
     }
 }
 

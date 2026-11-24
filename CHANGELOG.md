@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline` draws series of runs being written, followed in place as their files grow (TL-92).
+- `SampleStore::live_series`: a run being written with one growing series track (TL-92).
 - A live run's series seal raises subscribers with `Change::Track` (CORE-113).
 - `HeldRun` derefs mutably: a run being written is followed in place (CORE-113).
 - `Timeline` lays out a lane group on an unmapped clock on its own axis, under its clock's comb (TL-23).

@@ -479,7 +479,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     glyphs.use_font(ctx, &r.font.0);
     let glyphs = RefCell::new(glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
-    share_ranges(readers, tracks, &r.lanes, ranges);
+    share_ranges(store, readers, tracks, &r.lanes, ranges);
     let common = Common {
         main: axis,
         r,
@@ -505,7 +505,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
 
 /// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
 /// A key's room is kept while the request asks for it; a track that does not open adds nothing.
-fn share_ranges(readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
+fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
     ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
     for (_, v) in ranges.iter_mut() {
         v.fitted.get_or_insert_with(Extents::default).clear();
@@ -518,7 +518,7 @@ fn share_ranges(readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges
             ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
             ranges.len() - 1
         });
-        if let (Ok(extents), Some((_, v))) = (readers.series_extents(facts), ranges.get_mut(at)) {
+        if let (Ok(extents), Some((_, v))) = (readers.series_extents(store, facts), ranges.get_mut(at)) {
             v.fitted.get_or_insert_with(Extents::default).merge(extents);
         }
     }
@@ -611,7 +611,7 @@ fn lay_out_lane(
                 value: value.unwrap_or(c.value),
                 cursor,
             };
-            readers.series(facts, &input, lane)
+            readers.series(store, facts, &input, lane)
         }
     }
 }
@@ -688,7 +688,7 @@ fn first_tick(store: &Store, readers: &mut Readers, tracks: &Tracks, (asks, key)
         let Some(facts) = tracks.get(ask.track) else { continue };
         let t = match facts.kind {
             TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|r| r.extent()).map(|(t, _)| t),
-            TrackShape::Series { .. } => readers.series_first(facts),
+            TrackShape::Series { .. } => readers.series_first(store, facts),
         };
         if let Some(t) = t {
             first = Some(first.map_or(t, |f| f.min(t)));
