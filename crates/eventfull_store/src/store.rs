@@ -661,11 +661,17 @@ impl Store {
         }
         let run = self.read_run(id)?;
         let mut d = run.events.described().clone();
-        // a series in a chain of its own is defined there alone
+        // a series in a chain of its own is defined there alone, and so may its clock be: a run of series only has no
+        // events chain to define it
         for (track, chain) in &run.series {
             if d.track_by_id(*track).is_none()
                 && let Some(def) = chain.described().track_by_id(*track)
             {
+                let number = def.clock.get();
+                if let Some(c) = chain.described().clocks.get(&number).filter(|_| !d.clocks.contains_key(&number)) {
+                    let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(number, c));
+                    d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
+                }
                 d.take(&DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
             }
         }

@@ -783,6 +783,10 @@ the note says so.
   chunk it seals into the files, and `Store::subscribe` reports it as `Change::Track` as an events track's items
   (`LiveRun::series_sealed`, `series_writer.rs`). `HeldRun` derefs mutably, so a reader of a run being written follows
   it in place (`ChainReader::refresh`). Tested: `tests/it/store.rs` `a_subscriber_sees_a_series_seal`.
+- ✅ **CORE-114 series-only-run-clock**: fixed, a closed run of series in chains of their own and no events track
+  listed no track in the catalogue: `Store::described` took each series' definition from its chain but not its
+  clock, which only that chain defines. Now it takes the clock too. Tested: `tests/it/catalogue.rs`
+  `a_closed_run_of_one_series_shows_it`.
 - 📋 **CORE-100 memory-run-cut-cost**: a refresh at a cut of a run in memory costs about 250 us, at a drop about
   600 us at the high rate (load about 20): ww_tape's `TapeReader::open` and `definitions_at` of the new piece (its
   describe set read and decoded again), `FileBlocks` reading each block whole, and freeing what a drop lets go on the
