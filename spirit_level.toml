@@ -82,9 +82,6 @@ known = [
 ]
 reason = "the defaults, then units, bus terms and product names, each with its long form; prose keeps the short form (owner, 21 Nov 2026)"
 
-[lints.abbreviation-first-use.long-forms]
-RADV = "Mesa's Radeon Vulkan driver"
-
 [lints.commit-body-lines]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
