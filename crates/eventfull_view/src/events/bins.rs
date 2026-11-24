@@ -14,7 +14,8 @@
 //!   not hold is filled from the store;
 //! - else the store: where a tile holds fewer than [WALK_BELOW_ITEMS_PER_BIN] items a bin, its items are walked and
 //!   counted; where more, each bin's items are found by a lower bound at its end and summarised by
-//!   [EventReads::node] from the stored item tree, a cost per bin that holds items, not per item.
+//!   [EventReads::node] from the stored item tree, a cost per bin that holds items, not per item. Such a search still
+//!   decodes the items of a bin's two end leaf blocks, so it pays only where bins hold several leaf blocks.
 //!
 //! Either way a bin is exact: its count, flags and extent are those of its items, whatever was read.
 //!
@@ -39,8 +40,10 @@ pub const TILE_BINS: u64 = 1 << TILE_SHIFT;
 pub const TILES_MAX: usize = 4096;
 /// The widest bins, `2^SHIFT_MAX` ticks: a tile's ticks stay within an `i64`'s reach.
 pub const SHIFT_MAX: u32 = 54;
-/// A tile holding fewer items a bin than this is built by walking its items; one holding more by a search per bin.
-pub const WALK_BELOW_ITEMS_PER_BIN: u64 = 32;
+/// Items a bin under which a tile is built by walking its items, else by a search per bin.
+///
+/// About where the two cost the same; a cache may be given another ([BinCache::with_walk_below]).
+pub const WALK_BELOW_ITEMS_PER_BIN: u64 = 8192;
 /// Tiles a cache drops after a frame has not used them for this long, unless the host gives another timeout.
 pub const TIMEOUT_DEFAULT: Duration = Duration::from_secs(10);
 /// Buffers of dropped tiles kept for new ones.
@@ -187,6 +190,7 @@ pub struct BinStats {
 #[derive(Debug)]
 pub struct BinCache {
     timeout: Duration,
+    walk_below: u64,
     now: Duration,
     track: Option<(TrackId, ClockKey)>,
     stamp: Option<Stamp>,
@@ -212,6 +216,7 @@ impl BinCache {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
+            walk_below: WALK_BELOW_ITEMS_PER_BIN,
             now: Duration::ZERO,
             track: None,
             stamp: None,
@@ -222,6 +227,12 @@ impl BinCache {
             pool: Vec::new(),
             stats: BinStats::default(),
         }
+    }
+
+    /// The cache building tiles of fewer than `items_per_bin` items a bin by walking them, others by a search per bin.
+    pub fn with_walk_below(mut self, items_per_bin: u64) -> Self {
+        self.walk_below = items_per_bin;
+        self
     }
 
     /// Sets the time, from any origin the host keeps fixed: tiles used later are stamped with it, and those unused for
@@ -291,7 +302,8 @@ impl BinCache {
     }
 
     /// Lays the bins of `ticks` at `ticks_per_px` out as segments into `out`, after what it holds: the bins of the
-    /// level 2 to 4 to a point ([level_shift]) joined into columns of the largest power of two ticks at most a point.
+    /// level 2 to 4 to a point ([level_shift]) are kept, and the level of 1 to 2 to a point, the largest power of two
+    /// ticks at most a point, is joined from them, kept too and read.
     pub(super) fn columns(
         &mut self,
         reads: &EventReads<'_>,
@@ -300,22 +312,14 @@ impl BinCache {
         ticks_per_px: f64,
         out: &mut Vec<Segment>,
     ) -> Result<(), StoreError> {
-        let shift = level_shift(ticks_per_px);
-        let up = floor_log2(ticks_per_px).max(shift) - shift;
-        let Some(shift) = self.ensure(reads, clock, shift, &ticks)? else {
+        let fine = level_shift(ticks_per_px);
+        if self.ensure(reads, clock, fine, &ticks)?.is_none() {
+            return Ok(());
+        }
+        let Some(shift) = self.ensure(reads, clock, floor_log2(ticks_per_px).max(fine), &ticks)? else {
             return Ok(());
         };
-        let mut column: Option<Bin> = None;
-        for b in self.kept(shift, &ticks) {
-            match column.as_mut() {
-                Some(c) if c.index == b.index >> up => c.join(b),
-                _ => {
-                    out.extend(column.map(|c| c.segment()));
-                    column = Some(Bin { index: b.index >> up, ..*b });
-                }
-            }
-        }
-        out.extend(column.map(|c| c.segment()));
+        out.extend(self.kept(shift, &ticks).map(Bin::segment));
         Ok(())
     }
 
@@ -384,7 +388,7 @@ impl BinCache {
             return self.store_tile(reads, shift, (a, b), out);
         }
         // the finer tiles of this one, those kept joined, each stretch of those missing read from the store
-        let fshift = finer.shift;
+        let (fshift, walk_below) = (finer.shift, self.walk_below);
         let mut stats = BinStats::default();
         let mut missing: Option<i64> = None;
         for fi in f0..f1 {
@@ -394,14 +398,14 @@ impl BinCache {
                 }
                 Some(t) => {
                     if let Some(m) = missing.take() {
-                        Self::read_store(reads, shift, (tile_ticks(fshift, m).0, tile_ticks(fshift, fi).0), out, &mut stats)?;
+                        Self::read_store(reads, (shift, walk_below), (tile_ticks(fshift, m).0, tile_ticks(fshift, fi).0), out, &mut stats)?;
                     }
                     t.bins.iter().for_each(|b| push_up(out, b, up));
                 }
             }
         }
         if let Some(m) = missing {
-            Self::read_store(reads, shift, (tile_ticks(fshift, m).0, tile_ticks(fshift, f1).0), out, &mut stats)?;
+            Self::read_store(reads, (shift, walk_below), (tile_ticks(fshift, m).0, tile_ticks(fshift, f1).0), out, &mut stats)?;
         }
         self.stats.compacted += 1;
         Ok(())
@@ -410,7 +414,7 @@ impl BinCache {
     /// Builds the bins of level `shift` over ticks `[a, b)` from the store into `out`, counted as a tile built.
     fn store_tile(&mut self, reads: &EventReads<'_>, shift: u32, ticks: (i128, i128), out: &mut Vec<Bin>) -> Result<(), StoreError> {
         let mut stats = BinStats::default();
-        Self::read_store(reads, shift, ticks, out, &mut stats)?;
+        Self::read_store(reads, (shift, self.walk_below), ticks, out, &mut stats)?;
         self.stats.walked += stats.walked;
         self.stats.searched += stats.searched;
         Ok(())
@@ -420,7 +424,7 @@ impl BinCache {
     /// few a bin, else a search per bin.
     fn read_store(
         reads: &EventReads<'_>,
-        shift: u32,
+        (shift, walk_below): (u32, u64),
         (a, b): (i128, i128),
         out: &mut Vec<Bin>,
         stats: &mut BinStats,
@@ -432,7 +436,7 @@ impl BinCache {
             return Ok(());
         }
         let bins = u64::try_from((b - a) >> shift).unwrap_or(u64::MAX).max(1);
-        if (ob - oa) / bins < WALK_BELOW_ITEMS_PER_BIN {
+        if (ob - oa) / bins < walk_below {
             stats.walked += 1;
             walk(reads, shift, oa..ob, out)
         } else {

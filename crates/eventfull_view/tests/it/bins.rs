@@ -93,7 +93,7 @@ fn every_bin_is_its_items_whatever_built_it() {
     let r = run(&items);
     let reads = r.reads().expect("reads");
     let end = items.last().expect("items").0 + 1;
-    let mut cache = BinCache::default();
+    let mut cache = BinCache::default().with_walk_below(32);
     for shift in [0, 3, 8, 12, 16, 20] {
         for (lo, hi) in [
             (0, end),
@@ -104,7 +104,7 @@ fn every_bin_is_its_items_whatever_built_it() {
             if (hi - lo) >> shift > 1 << 20 {
                 continue;
             }
-            let fresh = cached(&mut BinCache::default(), &reads, shift, lo, hi);
+            let fresh = cached(&mut BinCache::default().with_walk_below(32), &reads, shift, lo, hi);
             assert_eq!(fresh, naive(&items, shift, lo, hi), "shift {shift} [{lo}, {hi}) from the store");
             let kept = cached(&mut cache, &reads, shift, lo, hi);
             assert_eq!(kept, fresh, "shift {shift} [{lo}, {hi}) from a cache holding other levels");

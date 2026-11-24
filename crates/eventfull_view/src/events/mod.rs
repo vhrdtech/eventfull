@@ -743,8 +743,15 @@ fn layout_held(
             #[expect(clippy::cast_possible_truncation, reason = "a reach in ticks from a drawn scale, saturated")]
             let reach = (BINS_REACH_PX * tpp) as i64;
             let clip = lo.0.saturating_sub(reach)..hi.0.saturating_add(reach);
-            let at = read::Cached { clock: input.clock.key(), clip, held: held.start, window, tpp };
-            read::cached(reads, cache, range, &at, &mut s.read).is_ok()
+            let at = read::Cached {
+                clock: input.clock.key(),
+                clip,
+                held: held.start,
+                window,
+                tpp,
+                error: input.flags.masks().error,
+            };
+            read::cached(reads, (cache, &s.cells), range, &at, &mut s.read).is_ok()
         }
         _ => false,
     };

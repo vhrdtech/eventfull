@@ -7,6 +7,7 @@ use eventfull_store::{EventReads, Segment, StoreError};
 use eventfull_time::{ClockKey, TickSpan};
 
 use super::bins::BinCache;
+use super::cells::Cell;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
 
@@ -42,29 +43,35 @@ pub(super) struct Cached {
     pub window: u64,
     /// The ticks of a point.
     pub tpp: f64,
+    /// The bits of an error.
+    pub error: u32,
 }
 
 /// The segments of `range` from `cache` into `out`, cleared: the store's segments reaching in from before the cells,
 /// then the bins of `range` within `at.clip`, joined into columns of a point at most. A segment reaching in whose
-/// items the first bin holds too is left out.
+/// items the first bin holds too is left out. Neighbouring columns without errors in one histogram bar and one of
+/// `cells` are joined: the merge joins them anyway, and the bars count them alike.
 pub(super) fn cached(
     reads: &EventReads<'_>,
-    cache: &mut BinCache,
+    (cache, cells): (&mut BinCache, &[Cell]),
     range: TickSpan,
     at: &Cached,
     out: &mut Vec<Segment>,
 ) -> Result<(), StoreError> {
     out.clear();
-    for s in reads.segments(range, at.window)? {
-        let s = s?;
-        if s.ordinals().end > at.held {
-            break;
+    if reads.first_ordinal().is_some_and(|f| f < at.held) {
+        for s in reads.segments(range, at.window)? {
+            let s = s?;
+            if s.ordinals().end > at.held {
+                break;
+            }
+            out.push(s);
         }
-        out.push(s);
     }
     let reaching = out.len();
     let ticks = range.start().0.max(at.clip.start)..range.end().0.min(at.clip.end);
     cache.columns(reads, at.clock, ticks, at.tpp, out)?;
+    join_in_bars(out, reaching, cells, at);
     if let Some(first) = out.get(reaching).map(|s| s.ordinals().start) {
         let mut i = 0;
         out.retain(|s| {
@@ -74,6 +81,63 @@ pub(super) fn cached(
         });
     }
     Ok(())
+}
+
+/// Joins the segments of `out` from `from` on that lie in one histogram bar and one of `cells`, neither holding an
+/// error.
+fn join_in_bars(out: &mut Vec<Segment>, from: usize, cells: &[Cell], at: &Cached) {
+    let bar_t = BIN_PX * at.tpp;
+    let mut c = 0;
+    let mut cell_of = |o: u64| {
+        while cells.get(c).is_some_and(|x| x.ordinals.end <= o) {
+            c += 1;
+        }
+        c
+    };
+    let mut kept = from;
+    let mut last: Option<(i64, usize)> = None;
+    for i in from..out.len() {
+        let Some(&s) = out.get(i) else { break };
+        let key = (s.flags().unwrap_or(0) & at.error == 0).then(|| (bar_of(s.start(), bar_t), cell_of(s.ordinals().start)));
+        let prev = kept.checked_sub(1).filter(|&p| p >= from && key.is_some() && key == last);
+        if let Some(p) = prev.and_then(|p| out.get_mut(p)) {
+            *p = joined(p, &s);
+        } else {
+            if let Some(slot) = out.get_mut(kept) {
+                *slot = s;
+            }
+            kept += 1;
+        }
+        last = key;
+    }
+    out.truncate(kept);
+}
+
+/// Segments `a` and `b`, `b` after `a`, as one group.
+fn joined(a: &Segment, b: &Segment) -> Segment {
+    Segment::Group {
+        first: a.ordinals().start,
+        past: b.ordinals().end,
+        count: a.count() + b.count(),
+        start: a.start(),
+        end: a.end().max(b.end()),
+        flags: a.flags().unwrap_or(0) | b.flags().unwrap_or(0),
+        unread: unread(a).saturating_add(unread(b)),
+    }
+}
+
+/// Chunks of the items of `s` no read has checked.
+fn unread(s: &Segment) -> u32 {
+    match s {
+        Segment::Single { .. } => 0,
+        Segment::Group { unread, .. } | Segment::Entries { unread, .. } => *unread,
+    }
+}
+
+/// The histogram bar of tick `t`, bars `bar_t` ticks wide from tick 0.
+#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a bar of the tick grid")]
+fn bar_of(t: i64, bar_t: f64) -> i64 {
+    (t as f64 / bar_t).floor() as i64
 }
 
 /// The errors among items `from` on that start by tick `hi`, the part of the window past the lane's bound: the items
@@ -116,8 +180,7 @@ pub(super) fn histograms(
     (counts, bins): (&mut Vec<u64>, &mut Vec<f64>),
 ) {
     let bin_t = BIN_PX * tpp;
-    #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a bin of the tick grid")]
-    let bin_of = |t: i64| (t as f64 / bin_t).floor() as i64;
+    let bin_of = |t: i64| bar_of(t, bin_t);
     for (m, merged) in marks.iter_mut().zip(normal) {
         let Glyph::Group(g) = &mut m.glyph else { continue };
         if g.shape != GroupShape::Histogram {

@@ -1381,14 +1381,16 @@ From the [survey of other tools](#survey-of-other-timelines-13-oct-2026): drawin
     level `shift` has bins of `2^shift` ticks, levels a factor of two apart, a frame at the level of 2 to 4 bins a
     point (`level_shift`). Kept sparse in tiles of 256 bins, built only for what a frame asks.
   - A tile is built from the nearest finer level kept (joined, the parts it lacks from the store), else from the
-    store: items walked under 32 a bin, else a lower bound and `EventReads::node` per bin holding items. Every bin
-    is exact whatever built it.
+    store: items walked under 8192 a bin (`with_walk_below`), else a lower bound and `EventReads::node` per bin
+    holding items, which still decodes the bin's two end leaf blocks. Every bin is exact whatever built it.
   - Tiles unused past the timeout go at `set_now` (time from the host); at most `TILES_MAX` kept, the request being
     served never cut. New items drop the tiles reaching past the last sealed item's start (`EventReads::open_first`),
     dropped first items the tiles holding them; another track or clock, or `clear`, empties the cache.
   - `events::layout_into(reads, input, Some(&mut cache), lane)` reads a window of at least 4 items a point from
-    the bins, joined into columns of at most a point, within 512 points past each edge; sparser windows, and any
-    store error, read the store's segments as before. A warm frame over kept bins allocates nothing.
+    the bins, within 512 points past each edge; sparser windows, and any store error, read the store's segments as
+    before. A frame keeps the level of 2 to 4 bins a point and reads the level of 1 to 2, joined from it and kept
+    too; neighbouring bins without errors in one histogram bar and one cell are joined, as the merge would join
+    them. A warm frame over kept bins allocates nothing.
   - Tested: `eventfull_view` `tests/it/bins.rs` against a naive model of counts, flags and extents per bin, for every
     source; pan reuse, timeout, growth of a live run, a lane from bins against one from the store.
 - ✅ **TL-69 self-perf-tracks**: eventfull's own performance recorded as ordinary tracks and shown under the app's
